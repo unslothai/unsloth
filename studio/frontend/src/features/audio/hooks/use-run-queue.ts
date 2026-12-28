@@ -80,7 +80,6 @@ export function useRunQueue({
   busyRef: MutableRefObject<AudioBusy>;
   model?: string | null;
   held?: boolean;
-  /** Nothing is left to wait for, and no run will end to say so. */
   onDropped?: () => void;
 }): RunGeneration {
   const waiting = useRunQueueStore((state) => state.waiting);

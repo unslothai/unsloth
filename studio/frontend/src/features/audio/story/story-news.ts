@@ -9,7 +9,6 @@ import { toast } from "@/lib/toast";
 import { onStoryStopped } from "./story-run";
 import type { StoryWay } from "./story-stage";
 
-/** Says it when a story stops before its end and its page is closed. */
 export function useStoryNews(onPage: boolean, open: (way: StoryWay) => void) {
   const navigate = useNavigate();
   useEffect(() => {

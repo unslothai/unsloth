@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Players of their own drift apart in Safari, so the parts of a song become the channels of one sound.
+// Separate players drift apart in Safari, so the parts are channels of one sound.
 // Free of app imports so the node test runner can load it directly.
 
 const SIDES = 2;
-/** Nine minutes in four parts. */
 const MOST_BYTES = 400 * 1024 * 1024;
 const HEADER_BYTES = 68;
-/** What marks plain PCM in a WAV of more than two channels. */
 const PCM = [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
 
 function wavHeader(bytes: number, channels: number, rate: number): ArrayBuffer {
@@ -35,7 +33,6 @@ function wavHeader(bytes: number, channels: number, rate: number): ArrayBuffer {
   return view.buffer;
 }
 
-/** Two channels for each part, in order, as long as the first of them. */
 export async function joinParts(
   urls: readonly string[],
   decode: (data: ArrayBuffer) => Promise<AudioBuffer>,
@@ -68,7 +65,6 @@ export async function joinParts(
   });
 }
 
-/** Sends each part's two channels through a level of its own. */
 export function levelsFor(
   source: AudioNode,
   ids: readonly string[],

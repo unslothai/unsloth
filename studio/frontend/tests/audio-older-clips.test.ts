@@ -16,7 +16,6 @@ type Cursor = { mtime: number; id: string } | null;
 const clip = (id: string, more: Partial<AudioGalleryClip> = {}) =>
   ({ id, prompt: id, workflow: "speak", ...more }) as AudioGalleryClip;
 
-/** A server that keeps `kept`, newest first. */
 async function gallery(kept: AudioGalleryClip[]) {
   const server = { kept, asked: [] as number[] };
   const { useAudioGallery: use } = loadWithStubs<{ useAudioGallery: (host: unknown) => Gallery }>(
@@ -87,7 +86,6 @@ test("what is done with a split song is done with its voice", () => {
   const parts = ["other", "bass", "drums", "vocals"].map((role) => part(role));
   const elsewhere = part("vocals", "another song");
   assert.equal(voicePart(parts[0], [elsewhere, ...parts]), parts[3]);
-  // A cleaned recording has one part, and a song without a voice keeps what it is listed as.
   assert.equal(voicePart(parts[1], [parts[1], parts[2], elsewhere]), parts[1]);
   const take = clip("take", { group_id: "song", role: "variation" });
   assert.equal(voicePart(take, [take, ...parts]), take);

@@ -226,13 +226,11 @@ test("a clip sent here does not arrive under the last one's error", async () => 
     [now().transcriptError, now().transcribedName, store.getState().source],
     [null, null, clip],
   );
-  // A saved transcript is in the list: it makes room.
   now().selectRecord(row("a", "one two"));
   await view.settle();
   now().takeSource(clip);
   await view.settle();
   assert.deepEqual([now().transcript, now().transcriptRecord], ["", null]);
-  // Words nobody saved stay, without a question.
   now().setTranscript("Heard live");
   await view.settle();
   now().takeSource(recording);

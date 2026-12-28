@@ -674,7 +674,6 @@ def test_a_kept_recording_lets_go_of_its_working_copy_after_a_day(monkeypatch):
     audio_inputs.hold(recording, True)
     source = audio_inputs.resolve_source({"input_id": recording})
     copy = audio_inputs.prepared_path(source, 16000, max_seconds = 30.0)
-    # Used again, so its day starts over.
     os.utime(copy, (clock[0] - audio_inputs.TTL_SECONDS,) * 2)
     os.utime(source.path, (clock[0] - 2 * audio_inputs.TTL_SECONDS,) * 2)
     assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0) == copy

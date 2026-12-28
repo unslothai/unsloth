@@ -11,7 +11,6 @@ import { createShell } from "./helpers/create-shell.ts";
 const picture = (id: string) =>
   ({ id: `image:${id}`, archived: false }) as LibraryItem;
 
-/** The viewer over Favorites, which hold a to d. */
 async function viewer() {
   const world = {
     items: ["a", "b", "c", "d", "e"].map(picture),

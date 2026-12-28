@@ -7,7 +7,6 @@ import type * as CreateStore from "../../src/features/create/create-store.ts";
 import { jsxRuntime, react, zustandCreate } from "./component-view.ts";
 import { loadWithStubs } from "./module-stubs.ts";
 
-/** What the shell's own hooks answer on a wide screen. */
 const PAGE = {
   "@/components/media-size-controls": {
     ASPECT_RATIOS: { "4:3": [4, 3], "3:2": [3, 2], "16:9": [16, 9] },
@@ -48,12 +47,10 @@ const plain = {
 const source = (path: string) =>
   new URL(`../../src/features/create/${path}`, import.meta.url);
 
-/** A module whose every export is a component, drawn as its own name. */
 const parts = new Proxy({}, { get: (_, name) => name, has: () => true });
 
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
 
-/** The view that the Images, Video and Audio pages share, and its components with everything else drawn by name. */
 export function createShell(more: Record<string, unknown> = {}) {
   const store = loadWithStubs<typeof CreateStore>(source("create-store.ts"), {
     react,

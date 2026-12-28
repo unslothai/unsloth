@@ -33,7 +33,6 @@ test("a song gives back its lyrics, its description and its length", () => {
     }),
     { lyrics: LYRICS, about: "Slow cumbia, brass", durationS: 42 },
   );
-  // Without a description the server keeps the start of the lyrics as the prompt.
   const start = LYRICS.split(/\s+/).join(" ").slice(0, 30);
   assert.deepEqual(
     songRecipe({ prompt: start, settings: { lyrics: LYRICS } }),
@@ -48,7 +47,6 @@ test("a song gives back its lyrics, its description and its length", () => {
     about: "Warm lo-fi piano",
     durationS: null,
   });
-  // Saved before its settings were.
   assert.deepEqual(songRecipe({ prompt: LYRICS }), {
     lyrics: LYRICS,
     about: "",
@@ -112,7 +110,6 @@ test("an edited recording comes back with the recording, what it said and what i
   assert.equal(edit().transcript, "I like old cats");
   assert.equal(edit().transcriptFor, "before");
   assert.equal(edit().edited, "I love old dogs");
-  // Its words may still be put right without losing the new ones.
   edit().setTranscript("I like cold cats", "before");
   assert.equal(edit().edited, "I love old dogs");
 
@@ -124,9 +121,7 @@ test("an edited recording comes back with the recording, what it said and what i
   );
   assert.equal(edit().mode, "delivery");
   assert.deepEqual(edit().delivery, { speed: 1.2, pitchSteps: 2 });
-  // Nobody kept what it said, so it is listened to again.
   assert.equal(edit().transcriptFor, null);
-  // Its recording was not kept: the one that is there stays.
   useAudioEditStore.setState(editRecipe({ prompt: "Hello", settings: {} }));
   assert.equal(edit().source?.id, "before");
   assert.equal(edit().edited, "Hello");
@@ -140,14 +135,12 @@ test("a changed voice comes back as high and in the way it was made", () => {
     const { mode, pitch, pitchAuto } = convert();
     return { mode, pitch, pitchAuto };
   };
-  // Saved before these were kept: nothing moves.
   assert.deepEqual(again({}), { mode: "speech", pitch: 7, pitchAuto: true });
   assert.deepEqual(again({ mode: "singing", pitch: -3, pitch_auto: false }), {
     mode: "singing",
     pitch: -3,
     pitchAuto: false,
   });
-  // No pitch is sent while it follows the new voice.
   assert.deepEqual(again({ mode: "speech", pitch: null, pitch_auto: true }), {
     mode: "speech",
     pitch: 0,

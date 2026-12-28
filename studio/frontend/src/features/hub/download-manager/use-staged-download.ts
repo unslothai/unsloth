@@ -308,7 +308,6 @@ export function useStagedDownload({
     const entries = queueRef.current;
     if (!entries) return;
     generation.current += 1;
-    // Also what is still being asked for, which has no job yet.
     run.current?.staged.cancel();
     run.current = null;
     for (const entry of entries) {

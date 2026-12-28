@@ -884,7 +884,6 @@ export function MediaWall({
   const awaited = useRef(false);
   const byPress = useRef(false);
   const [arrived, setArrived] = useState<string | null>(null);
-  // Only a press of Generate changes what is shown. A job that waited its turn does not.
   useLayoutEffect(() => {
     if (pressed.current === runs) return;
     pressed.current = runs;
@@ -917,12 +916,10 @@ export function MediaWall({
         );
         setNews(ready(kind, made.map(wallName)));
         const { single: onlyOne, subject: shownOne, sorts } = useCreateView.getState();
-        // Newest first it lands where it was made; in another order it has to be looked up.
         if (own && press === pressed.current && !isNewestFirst(sorts[kind]))
           setArrived(finishedItem(items, before.current, kind)?.id ?? null);
         const followed =
           shownOne[one] === null || last.some(({ id }) => id === shownOne[one]);
-        // The one picture shown is the one just made, also once the next job starts.
         if (press === pressed.current && onlyOne[one] && followed)
           setSubject(one, finishedItem(items, before.current, kind)?.id ?? null);
         before.current = new Set(items.map(({ id }) => id));

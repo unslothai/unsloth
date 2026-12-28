@@ -55,7 +55,6 @@ const { useAudioSource: use } = loadWithStubs<{
 URL.createObjectURL = () => "blob:x";
 URL.revokeObjectURL = () => undefined;
 
-/** One tool's recording, and the box it is drawn in while that tool is open. */
 function tool(box: string) {
   const kept: { value: AudioSourceSelection | null } = { value: null };
   const draw = async () => {
@@ -116,7 +115,6 @@ test("it gives way to a recording that was added meanwhile", async () => {
   assert.equal(again.phase(), "ready");
   await land("slow.wav");
   assert.equal(kept.value?.id, "quick.wav");
-  // Another tool's is its own.
   await land("other.wav");
   assert.equal(elsewhere.kept.value?.id, "other.wav");
 });

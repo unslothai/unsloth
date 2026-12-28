@@ -118,7 +118,6 @@ async function hearVoice(
   return url;
 }
 
-/** Counts the presses: only the last voice asked for is played. */
 let asked = 0;
 
 export function useVoicePlay(host: VoiceSpeaker, line: string) {
@@ -149,7 +148,6 @@ export function useVoicePlay(host: VoiceSpeaker, line: string) {
       try {
         const url = await track.url();
         const now = getPlayback().track;
-        // Something else was started while it was made.
         if (mine !== asked || (now && now !== before)) return;
         await playTrack({ ...track, url: async () => url });
       } catch (error) {

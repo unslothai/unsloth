@@ -12,7 +12,6 @@ import {
 } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-/** Whatever is not named here is drawn as itself, by its name. */
 const named = (own: object = {}) =>
   new Proxy(own, {
     get: (from, name) =>
@@ -75,7 +74,6 @@ test("a press outside or Escape does not throw away a recording for a new voice"
   box().onChange({ kind: "input", id: "a", name: "Recording.webm" });
   await d.settle();
   assert.deepEqual(d.stays(), [true, true]);
-  // Its own Cancel still does.
   d.find("SaveVoiceForm")[0].props.onCancel();
   assert.equal(d.closed(), 1);
 });

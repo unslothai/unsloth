@@ -30,7 +30,6 @@ const load = (name: string, stubs: Record<string, unknown> = {}) =>
     loose({ ...logic, ...stubs }),
   );
 
-/** The very list the settings are drawn from. */
 const { AUDIO_TOOL_PANELS } = load(
   "registry",
   Object.fromEntries(

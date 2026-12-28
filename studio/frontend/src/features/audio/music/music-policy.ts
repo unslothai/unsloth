@@ -82,7 +82,6 @@ export function insertSectionTag(
   };
 }
 
-/** What was picked counts only for a model that can do both. */
 export const isInstrumental = (rule: MusicModeRule, picked: boolean): boolean =>
   rule.instrumental === "toggle" ? picked : rule.instrumental === "always";
 

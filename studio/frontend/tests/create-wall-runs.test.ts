@@ -31,7 +31,6 @@ const BOX = {
   closest: () => null,
 };
 
-/** The Images wall with a library of its own; `run` is how many tiles are being made. */
 async function wall() {
   const world = {
     made: [picture("a", 1), picture("b", 2)],
@@ -115,7 +114,6 @@ async function wall() {
   };
   await settle();
   await settle();
-  /** The one picture shown, in "Focus on one image". */
   const shown = () =>
     page.find("div").find(({ props }) => props["data-wall-id"])?.props[
       "data-wall-id"

@@ -29,7 +29,6 @@ export function useGettingReady({
 }): [
   GettingReady | null,
   (id: string, work: Promise<unknown>) => void,
-  /** Nothing is on its way any more. */
   () => void,
 ] {
   const [start, setStart] = useState<{ id: string | null; since: number } | null>(null);

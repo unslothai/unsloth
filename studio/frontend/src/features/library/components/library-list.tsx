@@ -208,7 +208,6 @@ const BuiltItemRow = memo(function BuiltItemRow({
   const actions = useLibraryActions();
   const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
   const summary = audioSummary(item);
-  // There is room for one: how long it is, or which part of a song.
   const onPhone = item.audio?.workflow === "separate" ? summary.length - 1 : 0;
   return (
     <Row

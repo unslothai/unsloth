@@ -266,7 +266,7 @@ export const SAVED_VOICE_MISSING =
 export const SAVED_VOICE_DELETED =
   "That voice was deleted. Pick another one.";
 export const SAVED_VOICE_NO_TRANSCRIPT =
-  "This model needs to know what this voice's recording says. Add it under Voices, or pick another voice.";
+  "This model needs the words of this voice's recording. Add them under Voices.";
 
 const VOICE_OPTION_NAMES = ["voice", "voice_id", "speaker"] as const;
 

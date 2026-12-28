@@ -8,7 +8,6 @@ import type { EditDelivery, EditMode } from "./edit-adapters";
 type Scalar = boolean | number | string;
 
 export interface ClipRecipe {
-  /** A saved voice, a ready-made one, or the model's own. */
   voice: {
     source: "saved" | "builtin";
     voiceId: string | null;
@@ -60,7 +59,6 @@ export function clipRecipe(
   };
 }
 
-/** The recording an edit was made from, what it said, and what it was to say. */
 export function editRecipe(clip: {
   prompt: string;
   source_clip_id?: string | null;
@@ -106,7 +104,6 @@ export function editRecipe(clip: {
   };
 }
 
-/** How a voice was changed, beside its two recordings. */
 export function convertRecipe(clip: {
   settings?: Record<string, unknown> | null;
 }): { mode?: ConvertMode; pitchAuto?: boolean; pitch?: number } {

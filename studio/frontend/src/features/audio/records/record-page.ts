@@ -49,7 +49,6 @@ export function useTrackPlay(track: Track, length: number | null) {
 }
 
 let releaseSource: (() => void) | null = null;
-/** Read once however often Before is pressed, and let go for the next clip's. */
 function sourceSound(path: string): Promise<string> {
   const file = acquireObjectUrl(`source:${path}`, () => fetchAudioBlob(path));
   releaseSource?.();

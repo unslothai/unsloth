@@ -36,7 +36,6 @@ export interface StoryParagraph {
   id: string;
   kind: "text" | "heading" | "break";
   spans: StorySpan[];
-  /** Straight under the line before it. */
   runsOn?: true;
 }
 export interface StoryChapter {
@@ -313,7 +312,6 @@ function findQuotes(text: string, marks: Marks): Quote[] {
   return quotes;
 }
 
-/** 「おはよう」と田中さんは言った: nothing inside such a quote says that it ends. */
 const SAID_EAST = /^と(?!い[うっ])[^。「」]{0,12}?(?:言(?!葉)|答|聞|尋|叫|話|笑|つぶや|呟|ささや|囁)/;
 
 function isSpeech(text: string, quote: Quote, after: string, before: string): boolean {
@@ -632,7 +630,6 @@ function castLines(paras: readonly Para[], people: People) {
       who ??= people.find(SOMEONE);
     }
     if (!who && quiet > 0 && subject && waiting.length === 0) who = subject;
-    // The line before was left open, so the same person goes on.
     const goesOn = waiting.at(-1)?.at(-1)?.open === true && /^[“"«‘„]/.test(speech[0].text);
     if (who) {
       let speaking = who;
@@ -674,7 +671,6 @@ function called(paras: readonly Para[], index: number, speaker: string, people: 
   return null;
 }
 
-/** How far ahead a conversation is looked through for a name; a long one may have none. */
 const AHEAD = 60;
 
 function upcoming(paras: readonly Para[], index: number, speaker: string, people: People): string | null {
@@ -732,7 +728,6 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
   const total = new Map<string, number>();
   for (const one of words) total.set(one, (total.get(one) ?? 0) + 1);
   const seen = new Map<string, number>();
-  // By the line before it too, or another "No." would take its place; "!" is on words said once.
   said.forEach((piece, i) => {
     const place = `${words[i]}|${words[i - 1]?.slice(0, 40) ?? ""}`;
     const times = seen.get(place) ?? 0;

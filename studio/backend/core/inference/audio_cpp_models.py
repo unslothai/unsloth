@@ -2719,7 +2719,7 @@ def resolve(
         hit = _resolve_cache.get(key)
         generation = _forget_generation
     if hit is not None:
-        # A folder of the official repo is always there, so "none" means the Hub did not answer.
+        # This folder always exists, so None means the Hub did not answer.
         unsure = not network or (hit[1] is None and is_umbrella_id(ref.id))
         if time.monotonic() - hit[0] < (20.0 if unsure else _RESOLVE_TTL_SECONDS):
             return hit[1]

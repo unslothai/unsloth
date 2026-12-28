@@ -136,7 +136,6 @@ export function useSpeechGeneration({
     (mossFrameLimit ?? MOSS_TTS_MAX_FRAMES) / MOSS_TTS_FRAMES_PER_SECOND;
 
   const usualTemperature = mossFrameLimit !== null ? 1.7 : 0.6;
-  /** Null for the model's own. */
   const handleTemperatureChange = useCallback(
     (value: number | null) => {
       setTemperatureEdited(value !== null);

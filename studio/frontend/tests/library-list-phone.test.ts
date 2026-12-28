@@ -44,7 +44,6 @@ const { LibraryList } = loadWithStubs<{ LibraryList: () => unknown }>(
   }),
 );
 
-/** What a row says after the title, with and without what a phone hides. */
 async function row(audio: object) {
   const items = [
     { id: "audio:a", name: "a.wav", audio: { durationS: 64, ...audio } },

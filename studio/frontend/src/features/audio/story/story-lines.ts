@@ -75,7 +75,6 @@ export function splitLong(text: string, letters = MOST): string[] {
 export const spokenText = (text: string) =>
   text
     .replace(/(?<!\d)(\*\*|\*)(\S|\S.*?\S)\1(?!\d)/g, "$2")
-    // Not the ones inside my_file.txt or a model's own <|speed_slow|>.
     .replace(/(?<![\p{L}\p{N}])(__|_)(\S|\S.*?\S)\1(?![\p{L}\p{N}])/gu, "$2")
     .replace(/^\*+(?=\s*\S)|(?<=\S)\*+$/g, "")
     .replace(/^(?:[\s"“”„«»‹›「」『』—–―]|-(?!\d))+|[\s"“”„«»‹›「」『』]+$/gu, "")
@@ -133,7 +132,6 @@ function chapterLines(
   return lines;
 }
 
-/** Reads the same again: a name that had a line to itself needs its colon now. */
 const written = (paragraphs: StoryChapter["paragraphs"]) =>
   paragraphs
     .map(({ spans, runsOn }) => {

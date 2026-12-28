@@ -5,7 +5,6 @@ import { readSrc } from "./kit.ts";
 import { openingTag } from "./tsx-ast.ts";
 import ts from "./typescript.mjs";
 
-/** Takes any call and any property, and gives itself back. */
 const anything: unknown = new Proxy(() => undefined, {
   get: (_, name) => {
     if (name === "then") return undefined;
@@ -54,7 +53,6 @@ function run<T>(code: string, scope: Record<string, unknown>): T {
   return new Function("names", `with (names) { ${outputText} }`)(names) as T;
 }
 
-/** A handler of a page too large to render, with the parts of the page the test is about. */
 export const handler = <T>(
   path: string,
   name: string,
@@ -74,7 +72,6 @@ export const handler = <T>(
     scope,
   );
 
-/** The effect of such a page that has these words in it. */
 export const effect = (
   path: string,
   words: string,
@@ -91,7 +88,6 @@ export const effect = (
     scope,
   );
 
-/** What a page passes to one of its elements. */
 export const passed = <T>(
   path: string,
   element: string,

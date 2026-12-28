@@ -48,7 +48,6 @@ export function SettingsAhead({
   name: string;
   workflow: AudioWorkflowId;
   text: string;
-  /** How it is said, which the box keeps whatever model is open. */
   style: string;
   onStyle: (style: string) => void;
   described?: boolean;

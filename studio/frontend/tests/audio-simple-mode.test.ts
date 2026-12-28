@@ -170,7 +170,6 @@ test("a model that does one job only opens that job's page", () => {
 
 test("a model's name says what it can do before it is open", () => {
   const id = (name: string) => `${AUDIO_CPP_REPO}/${name}`;
-  // Speaks without being told who is talking, so Create lists it.
   assert.ok(nameFitsJob(id("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), "speak", null));
   assert.ok(!nameFitsJob(id("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), "speak", null));
   assert.ok(!nameSings(id("MiDashengLM-Gen-GGUF")));

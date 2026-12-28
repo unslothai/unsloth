@@ -102,7 +102,6 @@ test("showing everything leaves Favorites and its kind", () => {
   view.getState().setFavorites(true);
   view.getState().setFavoriteKind("image");
   view.getState().showNew();
-  // Or an empty "Edited images" says there are no favorite pictures.
   assert.deepEqual([view.getState().favorites, view.getState().favoriteKind], [false, null]);
 });
 

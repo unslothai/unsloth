@@ -53,7 +53,6 @@ function namesIn(
   return rules.flatMap((rule) =>
     [...text.matchAll(rule)].flatMap(({ 0: said, 1: found }) => {
       const parts = found.replace(/['’]s$/, "").split(" ");
-      // "Dr. Smith" is heard up to the dot.
       if (
         NOT_NAMES.has(parts[0].toLowerCase()) ||
         /^(?:Mrs?|Ms|Dr)$/.test(found)

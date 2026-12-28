@@ -304,7 +304,6 @@ def test_joining_a_talk_saves_the_lines_with_their_times_and_drops_the_parts(cli
         ("Hello.", 0.0),
         ("Hi again.", 0.5),
     ]
-    # Still the same conversation, by its own title, whatever was done to its sound.
     treated = client.post(f"{AUDIO}/gallery/{cut['id']}/process", json = {"effect": "hall"}).json()
     for made in (cut, treated):
         assert (made["role"], library._audio_name(made)) == ("talk", "Two friends.wav")

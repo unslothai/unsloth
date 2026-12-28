@@ -113,7 +113,6 @@ export function LibraryItemViewer({
         icon: MessageCircleIcon,
         run: () => void chatAboutItems(navigate, [shown]),
       },
-      // The Audio page does not list an archived clip.
       ...(shown.audio && !shown.archived
         ? [
             {

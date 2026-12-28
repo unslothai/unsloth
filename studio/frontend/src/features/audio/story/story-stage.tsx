@@ -284,7 +284,6 @@ export function StoryStage({
     requestAnimationFrame(() =>
       pane?.querySelector(".story-sheet [data-paper]")?.scrollTo({ top: 0 }),
     );
-  /** Another text in place of this one, which can be brought back. */
   const change = (next: string, name: string, desk: ReturnType<typeof useStoryDesk.getState>, note?: string) => {
     const before = text;
     onText(next);
@@ -305,7 +304,6 @@ export function StoryStage({
       });
     else if (note) toast(note);
   };
-  // It stopped, and something else was written since.
   const unfinished =
     run.job !== null &&
     (run.phase === "stopped" || run.phase === "trouble") &&
@@ -341,7 +339,7 @@ export function StoryStage({
   const tight = size.width < 1100;
   const writing = !running && (editing || empty);
   useEffect(() => {
-    // The cast is of the text before, another story has just let go of them, or not every voice is here yet.
+    // The deferred cast may still be of the text before.
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
     if (!writing) keepVoices(cast.voices);
   }, [cast, kept, writing, host.model, voicesKnown, read, page]);

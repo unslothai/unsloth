@@ -628,7 +628,7 @@ function LibraryView({
   }
 
   async function submitName(name: string) {
-    // Left as it was, a title in the clip's own words must not become its name.
+    // An unchanged title must not become the clip's name.
     if (!nameDialog || name === nameDialogProps.initialValue) return;
     try {
       if (nameDialog.mode === "rename") {

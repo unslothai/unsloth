@@ -11,10 +11,6 @@ const PLAIN: Record<string, unknown> = {
   "zustand/middleware": { persist: (init: unknown) => init },
 };
 
-/**
- * `stubs`, and for everything else: components drawn by name, and functions that do nothing.
- * With `near`, relative imports are left to loadWithStubs's relativePassthrough.
- */
 export const loose = (
   stubs: Record<string, unknown>,
   near = false,

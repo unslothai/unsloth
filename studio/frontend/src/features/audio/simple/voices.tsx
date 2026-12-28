@@ -434,7 +434,6 @@ export function AddVoice({
   useEffect(() => {
     if (!open) setValue(null);
   }, [open]);
-  // Only its own buttons let go of a recording and what is written about it.
   const keep = (event: Event) => {
     if (value || coming) event.preventDefault();
   };

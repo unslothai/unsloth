@@ -46,9 +46,7 @@ export function WallTileMenu({
   leadingItems?: ReactNode;
   tabIndex?: number;
   className?: string;
-  /** For this take, not all of its run. */
   alone?: boolean;
-  /** Before it is deleted or archived. */
   onGone?: () => void;
 }) {
   const navigate = useNavigate();

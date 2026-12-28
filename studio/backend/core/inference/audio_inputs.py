@@ -659,7 +659,6 @@ def sweep(
                 continue
             copies = _derived_from(derived, directory, input_id)
             if kept:
-                # The recording stays for good; its working copy is made again when needed.
                 for copy in copies:
                     if _mtime(copy) + ttl <= now:
                         with contextlib.suppress(OSError):

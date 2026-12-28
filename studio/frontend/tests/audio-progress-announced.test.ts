@@ -30,7 +30,6 @@ const words = (node: unknown): string =>
             ?.children ?? "",
         );
 
-/** What a screen reader is told of by itself, and all there is to see. */
 async function drawn(
   component: (props: Record<string, unknown>) => unknown,
   props: Record<string, unknown>,

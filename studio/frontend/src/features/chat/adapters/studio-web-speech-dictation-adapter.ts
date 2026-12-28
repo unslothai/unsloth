@@ -72,7 +72,6 @@ export async function openDictationMicrophone(
     stopStream(stream);
     return null;
   }
-  // The microphone would hear it.
   pausePlayback();
   return stream;
 }

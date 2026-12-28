@@ -19,7 +19,6 @@ import type { AudioHostState } from "./audio-host-state";
 
 const OLDER_PAGE = 200;
 
-/** Every clip after the first page. Null when `live` ends first. */
 export async function olderClips(
   before: AudioGalleryCursor | null,
   live: () => boolean,
@@ -33,7 +32,6 @@ export async function olderClips(
   return live() ? older : null;
 }
 
-/** What each clip was made with, which the Library's own list does not say. */
 export const galleryCache: {
   clips: AudioGalleryClip[];
   selectedId: string | null;
@@ -70,7 +68,6 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
         ];
         setClips(galleryCache.clips);
       };
-      // The older ones stay as they were until they are read again.
       show(page.has_more ? galleryCache.clips : []);
       if (page.has_more)
         void olderClips(audioGalleryCursor(page), live).then(

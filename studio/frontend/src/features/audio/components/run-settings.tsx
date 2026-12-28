@@ -83,7 +83,6 @@ export function RunSettings({
 > &
   Pick<AudioHostState, "audioDevice" | "busy"> &
   Pick<AudioModelSlot, "handleEject"> & {
-    /** The model is at work for any tool, so it cannot be moved. */
     modelBusy: boolean;
     status: Partial<InferenceStatusResponse> | null;
     musicGeneration: boolean;

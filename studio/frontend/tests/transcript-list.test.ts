@@ -249,7 +249,6 @@ test("a search stays put while what it found is deleted, brought back and correc
   await page.offers[0].undo();
   await page.view.settle();
   assert.deepEqual(page.ids(), ["a", "b"]);
-  // A corrected word no longer matches: the open one stays open, the list keeps to the search.
   page.server.kept = kept.map((item) =>
     item.id === "a" ? row("a", "the bucket") : item,
   );
@@ -282,6 +281,5 @@ test("the last transcript deleted is gone, not archived", async () => {
   await away.offers[0].commit(false);
   away.server.kept.push(row("c", "New"));
   await away.show(row("c", "New"));
-  // It is open above, so the list has nothing to say about the archive.
   assert.equal(away.shown(), undefined);
 });

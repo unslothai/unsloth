@@ -18,7 +18,6 @@ const { replaceText } = loadWithStubs<typeof Replace>(
   },
 );
 
-/** The two fields of Music, with `now` in them. */
 const fields = (...now: string[]) => ({
   now,
   put: (...next: string[]) =>

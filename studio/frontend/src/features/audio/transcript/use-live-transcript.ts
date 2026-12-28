@@ -243,7 +243,7 @@ export function useLiveTranscript({
       }
       session.limit = window.setTimeout(
         () => void stop(),
-        // A tab in the background fires late, and a connection refuses anything longer.
+        // A background tab fires late, and a connection refuses longer audio.
         (RECORDING_MAX_SECONDS - 5) * 1000,
       );
       setStartedAt(Date.now());

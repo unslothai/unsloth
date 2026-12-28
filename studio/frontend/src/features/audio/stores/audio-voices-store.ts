@@ -33,7 +33,6 @@ let listing: Promise<void> | null = null;
 const message = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
 
-/** Not while the list could not be read, or is not there yet. */
 export const voiceIsGone = (
   { voices, loaded, error }: Pick<AudioVoicesState, "voices" | "loaded" | "error">,
   id: string | null,

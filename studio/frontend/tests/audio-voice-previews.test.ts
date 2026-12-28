@@ -15,7 +15,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const settle = () => new Promise((done) => setTimeout(done));
 
-/** Two saved voices whose recordings come when they are let through. */
 async function voices() {
   const played: string[] = [];
   const state = { track: null as Track | null, playing: false };

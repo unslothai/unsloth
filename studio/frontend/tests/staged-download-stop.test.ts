@@ -11,7 +11,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Job = { key: string; state: string; startedAt: number; etaSeconds?: number };
 
-/** A page with two files to get, whose start requests wait for `answer`. */
 async function page() {
   const jobs: Record<string, Job> = {};
   const cancelled: string[] = [];

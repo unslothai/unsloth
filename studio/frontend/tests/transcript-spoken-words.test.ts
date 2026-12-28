@@ -110,7 +110,6 @@ test("Chinese and Japanese sentences follow each other without a space", () => {
   assert.equal(joined(["そうですね。", "「はい」と言った。"]), "そうですね。「はい」と言った。");
   assert.equal(joined(["你好。", "Hello.", "你好。"]), "你好。 Hello. 你好。");
   assert.equal(joined(["네.", "안녕하세요."]), "네. 안녕하세요.");
-  // The text and its lines split into other words here, so the text is made again from the lines.
   const content = { text: "不同的字。", segments: [seg(0, 1, "你好。"), seg(1, 2, "世界。")], words: [] };
   assert.equal(fixWord(content, read(content), 0, "您好。").text, "您好。世界。");
 });

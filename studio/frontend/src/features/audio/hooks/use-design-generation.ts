@@ -15,7 +15,6 @@ import { eachTake, seedForTake, useSpeechTakes } from "../takes";
 import type { AudioHostState } from "./audio-host-state";
 import type { RunGeneration } from "./use-generation-run";
 
-/** A voice made from its description, saying its first line. */
 export function useDesignGeneration({
   status,
   runGeneration,

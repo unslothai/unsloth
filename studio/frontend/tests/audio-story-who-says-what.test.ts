@@ -10,7 +10,6 @@ import { type Story, readStory } from "../src/features/audio/story/story-text.ts
 
 const partsOf = (story: Story) =>
   storyParts(story, new Map(story.cast.map(({ id, name }) => [id, { id, name } as VoiceCard])), "T").parts;
-/** "Iris: Morning." for each line, as the voices get them. */
 const spoken = (text: string, choices = {}, added: string[] = []) =>
   partsOf(readStory(text, choices, added)).flatMap(({ lines }) => lines.map((line) => `${line.speaker}: ${line.spoken}`));
 const names = (text: string) => readStory(text).cast.map(({ name }) => name);
@@ -21,11 +20,9 @@ test("a speaker chosen for one No. stays with it", () => {
   const { key } = readStory(text).chapters[0].paragraphs[1].spans[0];
   const above = `"Hungry?" asked Anna.\n\n"No," said Tom.\n\n${text}`;
   assert.deepEqual(no(above, { [key]: "Mina" }), ["Tom: No,", "Mina: No."]);
-  // The line before it is edited.
   assert.deepEqual(no(text.replace("Will you go", "Are you going"), { [key]: "Mina" }), ["Mina: No."]);
   const second = readStory(above).chapters[0].paragraphs[3].spans[0].key;
   assert.deepEqual(no(above, { [second]: "Mina" }), ["Tom: No,", "Mina: No."]);
-  // Its line goes; the other one is not its.
   assert.deepEqual(no(above.replace(`\n\n"No."`, ""), { [second]: "Mina" }), ["Tom: No,"]);
 });
 
@@ -123,7 +120,6 @@ test("a line of Chinese is as long to say as a line of English", () => {
   const lines = partsOf(book).flatMap((part) => part.lines);
   assert.equal(lines.map(({ spoken }) => spoken.replaceAll(" ", "")).join(""), "天黑了，路上没有人，风很大。".repeat(60));
   assert.ok(lines.every(({ spoken }) => spoken.length > 80 && spoken.length <= 160));
-  // 660 characters and their marks: some two and a half minutes, not one.
   const seconds = guessSeconds(partsOf(book));
   assert.ok(seconds > 130 && seconds < 190, String(seconds));
 });

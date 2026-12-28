@@ -468,7 +468,6 @@ export function AudioPage({
   const setSettingsOpen = useCreateView((s) => s.setPanelOpen);
   const setViewing = useCreateView((s) => s.setViewing);
   const viewing = useCreateView((s) => s.viewing);
-  // The player's bar opens a clip from any page.
   useEffect(() => {
     if (viewing) setStoryOpen(null);
   }, [viewing]);
@@ -686,10 +685,8 @@ export function AudioPage({
   const transitionWorkflow = useCallback(
     (next: AudioWorkflowId, nextJob: SimpleJob | null = null) => {
       if (!openWorkflow(next)) return false;
-      // A model picked before the next drawing is picked for that tool.
       toolRef.current = nextJob ?? next;
       showVoices(false);
-      // It is Create's text that is read there.
       if (next !== "speak") setStoryOpen(null);
       useSimpleMode.getState().setJob(nextJob);
       return true;
@@ -741,7 +738,6 @@ export function AudioPage({
     busyRef,
     model: status?.active_model ?? null,
     held: mode === "transcribe",
-    // A model picked meanwhile was to open after them.
     onDropped: useCallback(() => {
       if (activeRef.current) replayQueuedTtsPick();
     }, [replayQueuedTtsPick]),
@@ -768,7 +764,6 @@ export function AudioPage({
 
   const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
-    // A story is read by the models here only.
     mode === "speak" && ttsWorkflow === "speak" && job === null && storyOpen === null
       ? speakConnection.connection
       : null;
@@ -841,7 +836,6 @@ export function AudioPage({
     downloadedSttArtifacts.some(
       (artifact) => artifact.repoId.toLowerCase() === lastSttRepo.toLowerCase(),
     );
-  // One still on its way to Transcribe does not hold up the others.
   const arrivingSttRepo = useSimpleMode((state) => state.picks.transcribe?.id);
   const cloneSttRepo =
     (selectedSttRepo !== arrivingSttRepo ? selectedSttRepo : null) ??
@@ -898,7 +892,6 @@ export function AudioPage({
         : kept && JOB_WORKFLOW[kept] === next
           ? kept
           : null;
-      // The Voices page goes by the address of Create.
       const voices = asLeft && !model && next === "speak" && useVoicesPage.getState().open;
       if (!transitionWorkflow(next, nextJob)) return false;
       if (voices) showVoices();
@@ -1092,7 +1085,6 @@ export function AudioPage({
       const target = clipWorkflow(clip);
       if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;
-      // What was pressed for is what this one replaces.
       setAsk(target, null);
       if (target === "convert") reuseConvertInputs(clip);
       else if (target === "edit") useAudioEditStore.setState(editRecipe(clip));
@@ -1134,7 +1126,6 @@ export function AudioPage({
   useEffect(() => {
     if (!remaking || clipWorkflow(remaking) !== ttsWorkflow || busy === "loading") return;
     if (status?.active_model === remaking.model) {
-      // What was pressed for was the text this one replaced.
       setAsk("speak", null);
       takeOpenModel.current();
       restoreRecipe.current?.(remaking);
@@ -1472,13 +1463,11 @@ export function AudioPage({
     Partial<Record<SimpleTool, { id: string; meta: Parameters<typeof handleModelSelect>[1] }>>
   >({});
   const later = laters[toolKey] ?? null;
-  // Another one picked meanwhile is what is waited for then.
   sttFetchStopped.current = () => {
     if (!laters.transcribe) setAsk("transcribe", null);
   };
   const setLater = (next: typeof later) =>
     setLaters((now) => ({ ...now, [toolKey]: next ?? undefined }));
-  // Transcribe keeps its own.
   const pickedModel = useSimpleMode((state) =>
     mode === "transcribe" ? undefined : state.picks[toolKey],
   );
@@ -1508,7 +1497,7 @@ export function AudioPage({
     if (wasOpening.current && ttsOpening === null && ttsFor === toolKey) setOpenedOnce(true);
     wasOpening.current = ttsOpening !== null;
   }, [ttsOpening, ttsFor, toolKey]);
-  // Leaving the page gave up what was opening, which is not the model's fault.
+  // Leaving the page gave up the opening; the model did not fail.
   useEffect(() => {
     if (active) setTried(false);
   }, [active]);
@@ -1518,7 +1507,6 @@ export function AudioPage({
     setAsk(toolKey, inputsThere ? "run" : "choose");
   };
   const pickStarter = (id: string) => {
-    // Another tool's model is being opened, so this one has its turn after it.
     if (busy === "loading") {
       setTried(false);
       return setAsk(toolKey, asks[toolKey] ?? "choose");
@@ -2001,7 +1989,6 @@ export function AudioPage({
     if (!waiting) return;
     if (mode === "transcribe") {
       if (!transcribeSource) return setAsk("transcribe", null);
-      // Off the page it would be refused, and the wait is over once it is asked.
       if (!active || openFailure || later || !sttHere || !canTranscribe) return;
       setAsk("transcribe", null);
       return handleTranscribe();
@@ -2165,7 +2152,6 @@ export function AudioPage({
         : ([prompt, setPrompt] as const);
   const songWords = useLyrics({ rule: music.rule, lyrics: prompt, onLyrics: setPrompt });
   useOverPictures(active);
-  // The open model is this tool's own from now on, and what was to come after it is let go.
   const takeOpenModel = useRef(() => {});
   takeOpenModel.current = () => {
     const open = status?.active_model;
@@ -2236,7 +2222,7 @@ export function AudioPage({
   const laterTurn = useRef<() => void>(() => {});
   laterTurn.current = () => later && openPicked(later.id, later.meta);
   useEffect(() => {
-    // Two of one kind are not fetched at once.
+    // Two listening models are not fetched at once.
     if (later && busy === null && (mode !== "transcribe" || sttFetch === null)) laterTurn.current();
   }, [later, busy, mode, sttFetch]);
   const throughConnection =
@@ -2361,7 +2347,6 @@ export function AudioPage({
   }, [audioOptionSpecs, voiceOption, pageModelLoaded, ttsLoaded, status?.audio_family]);
   useEffect(() => {
     if (!voiceToUse || ttsWorkflow !== "speak" || needsCopy) return;
-    // It is kept with the model that will speak in it, so that one has to be open.
     if (voiceToUse.source === "saved" && !modelFits) return;
     setVoiceToUse(null);
     handleToolValueChange("speak-voice", voiceToUse);
@@ -2378,7 +2363,6 @@ export function AudioPage({
     if (voice.saved) return pickSavedVoice(voice.saved);
     if (!transitionWorkflow("speak")) return;
     setSpeakConnectionId(null);
-    // Only the open model has this voice.
     takeOpenModel.current();
     setVoiceToUse({ source: "builtin", voiceId: null, builtin: voice.option });
     focusText("speak");
@@ -2676,7 +2660,6 @@ export function AudioPage({
     if (!file) return;
     try {
       const { text, note } = await readStoryFile(file);
-      // Another tool may be open by now.
       const before = readLastPrompt(ttsDraftKey("prompt", "speak"));
       setPrompt(text, "speak");
       if (toolRef.current === "speak") setStoryOpen("story");

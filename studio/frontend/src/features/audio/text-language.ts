@@ -2,10 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-/** Each of these takes about as long to say as three letters. */
 const SYLLABLE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
-/** How long a text is to say, in letters of English. */
 export const lettersToSay = (text: string) =>
   text.length + 2 * (text.match(SYLLABLE)?.length ?? 0);
 

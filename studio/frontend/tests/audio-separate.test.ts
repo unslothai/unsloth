@@ -104,11 +104,11 @@ test("Generate says what the track needs, in order", () => {
 });
 
 test("a model held in CPU RAM says that it is slow, and how slow only where that was measured", () => {
-  assert.match(separateCpuWarning("bs_roformer", "cpu") ?? "", /very slow/);
+  assert.match(separateCpuWarning("bs_roformer", "cpu") ?? "", /Very slow/);
   assert.equal(separateCpuWarning("bs_roformer", "auto"), null);
   assert.match(separateCpuWarning("htdemucs", "cpu") ?? "", /a second for each second/);
   assert.doesNotMatch(separateCpuWarning("audiosr", "cpu") ?? "", /second per second/);
-  assert.match(separateCpuWarning("audiosr", "cpu") ?? "", /slower in CPU RAM/);
+  assert.match(separateCpuWarning("audiosr", "cpu") ?? "", /Slower in CPU RAM/);
 });
 
 test("Overlap off asks for one pass; on sends nothing; a change is a reload", () => {

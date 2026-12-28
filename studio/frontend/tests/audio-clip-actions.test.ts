@@ -14,7 +14,6 @@ import {
 } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-/** Whatever is not named here is drawn as itself, by its name. */
 const named = (own: object = {}) =>
   new Proxy(own, {
     get: (from, name) =>
@@ -124,7 +123,6 @@ test("what is selected during a search is only what the search shows", async () 
   assert.equal(all.props.shown.length, 3);
 });
 
-/** An open clip, and what its menu did. */
 async function card(
   items: LibraryItem[],
   shown: LibraryItem,
@@ -275,7 +273,6 @@ test("the Enter that settles a word does not end the renaming", async () => {
   assert.equal(left, 1);
 });
 
-/** The trim and effects panel, on a clip of 100 seconds of which 2 are kept. */
 async function panel() {
   let playing: string | null = null;
   const sent: Record<string, number>[] = [];
@@ -352,7 +349,6 @@ test("a cut clip no longer claims the words that were cut away", async () => {
     (await card([said], said, { clip: { settings } })).find("RecordWords");
   assert.equal((await words({})).length, 1);
   assert.equal((await words({ cut: true })).length, 0);
-  // A story keeps count of its lines.
   const [kept] = await words({ cut: true, lines: [{ text: "these" }] });
   assert.deepEqual(kept.props.lines, [{ text: "these" }]);
   const clip = {

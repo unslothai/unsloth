@@ -12,7 +12,6 @@ const VIDEO = "features/video/video-page.tsx";
 
 type Handler = (...args: unknown[]) => unknown;
 
-/** All favorites are open, then the page does this. */
 function fromFavorites(
   path: string,
   name: string,

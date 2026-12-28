@@ -321,7 +321,6 @@ def test_accurate_transcription_keeps_beam_search_default(monkeypatch):
         ("ar-SA", "ar"),
         ("iw-IL", "he"),
         ("nb-NO", "no"),
-        # As Qwen3-ASR and Whisper connections report them.
         ("Japanese", "ja"),
         ("english", "en"),
         ("Haitian Creole", "ht"),

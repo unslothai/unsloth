@@ -23,7 +23,6 @@ let hold: (text: string) => Promise<void> | null = () => null;
 let count = 0;
 
 const disk = new Map<string, string>();
-/** The page as a reload finds it. */
 const load = () => loadWithStubs<typeof import("../src/features/audio/story/story-run.ts")>(
   new URL("../src/features/audio/story/story-run.ts", import.meta.url),
   {
@@ -76,7 +75,6 @@ const job = (...parts: ReturnType<typeof line>[][]): StoryJob => ({
   sayings: [],
   parts: parts.map((lines, i) => ({ title: `Part ${i + 1}`, prompt: "p", lines })),
 });
-/** Holds the line that says it until it is let go. */
 const holdAt = (words: string) => {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((go) => {

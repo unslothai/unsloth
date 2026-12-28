@@ -202,7 +202,6 @@ export function leaving(item: LibraryItem, items: readonly LibraryItem[]) {
   return { gone: [item], next };
 }
 
-/** What the open picture is among. One that left the list, or was just made from it, keeps the others at its side. */
 export function beside(
   open: LibraryItem | null,
   listed: readonly LibraryItem[],

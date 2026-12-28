@@ -49,7 +49,6 @@ export const isLyrics = (text: string) => SECTIONS.test(text);
 
 const oneLine = (text: string) => text.trim().split(/\s+/).join(" ");
 
-/** What a song was made from. Its prompt is the description, or without one the start of its lyrics on one line. */
 export function songRecipe(clip: {
   prompt: string;
   settings?: Record<string, unknown> | null;

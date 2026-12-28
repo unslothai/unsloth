@@ -696,7 +696,6 @@ const TrainPanel = memo(function TrainPanel({
       const first = !preselected.current;
       preselected.current = true;
       setDataset((cur) => {
-        // The form for a new set stays open once it was shown.
         if (cur === UPLOAD_DATASET ? !first : i.datasets.some((d) => d.name === cur)) return cur;
         return i.datasets[0]?.name ?? UPLOAD_DATASET;
       });

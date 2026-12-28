@@ -58,7 +58,6 @@ export function SongChange({
   const { source } = draft;
   const length = source?.durationS ?? null;
   const [adding, setAdding] = useState<number | null>(null);
-  // One is always chosen: the same change by another name, or else the first.
   const next = actionFor(actions, draft.action) ?? actions[0] ?? null;
   useEffect(() => {
     if (action === null && next !== null) onChange({ action: next });

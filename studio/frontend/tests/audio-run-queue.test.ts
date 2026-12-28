@@ -69,7 +69,6 @@ test("a model picked meanwhile opens when the clips it waited for are dropped", 
   queue().add({ ...run("a", "kokoro"), job: { title: "a", model: "kokoro" } as never });
   await view.settle();
   assert.deepEqual(calls, []);
-  // The model went away with the clip that was being made.
   page.model = null;
   page.busy = null;
   await view.settle();

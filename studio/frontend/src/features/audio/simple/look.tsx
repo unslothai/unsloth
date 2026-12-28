@@ -49,7 +49,6 @@ export const MENU_BUTTON =
 export const PAGE_TITLE =
   "text-balance font-heading text-[clamp(1.5rem,2.7vw,2.05rem)] font-medium leading-[1.08] tracking-[-0.025em]";
 
-/** With dir="auto": the words run their own way, and start where the page does. */
 export const ANY_WAY = "text-left [[dir=rtl]_&]:text-right";
 
 export const CARD_TITLE =

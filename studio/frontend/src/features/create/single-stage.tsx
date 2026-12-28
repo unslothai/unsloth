@@ -208,14 +208,12 @@ function Strip({
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex((stack) => holds(stack, subject));
-  // Not its place in the list, which a finished job changes too.
   const asked = useCreateView(({ query, origin, favorites, sorts }) =>
     JSON.stringify([query, origin, favorites, sorts]),
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: when another one is shown, or the list is searched or sorted
   useLayoutEffect(() => {
     const box = ref.current;
-    // By its own mark: the star of a favorite is pressed too.
     const now = box?.querySelector<HTMLElement>("[data-current]");
     now?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });

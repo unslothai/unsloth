@@ -38,7 +38,6 @@ const EDGE = 20;
 const OPEN = 400;
 const AFTER_END_MS = 6000;
 
-/** Beside a bar at the foot of the page when there is room, above it when there is not, and never on the side menu. Close beside the bar, the rest opens upwards. */
 function useSpot(path: string) {
   const [spot, setSpot] = useState({ left: EDGE, bottom: EDGE, up: false });
   // biome-ignore lint/correctness/useExhaustiveDependencies: another page has another prompt bar

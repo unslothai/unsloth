@@ -294,7 +294,6 @@ test("a song keeps its change under the name the open model has for it", async (
 const FAST = model("Qwen3-ASR-0.6B");
 const BEST = model("Cohere-Transcribe-2");
 const WHO = model("MOSS-Transcribe-Diarize");
-/** Transcribe with a recording in it, a model that is here, and another one being fetched. */
 async function fetching(ask: boolean) {
   const page = await audioPage();
   const { listening } = page.world;

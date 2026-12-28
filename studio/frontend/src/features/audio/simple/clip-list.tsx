@@ -159,7 +159,6 @@ export const dayOf = (ts: number) => {
   });
 };
 
-/** What the search finds; nothing typed finds everything. */
 export function clipsFound(items: readonly LibraryItem[], query: string) {
   const words = query.trim().toLowerCase();
   if (!words) return items;
@@ -188,7 +187,6 @@ export function ClipList({
   empty,
 }: {
   items: readonly LibraryItem[];
-  /** Those of them the search leaves. */
   found: readonly LibraryItem[];
   waiting: readonly Waiting[];
   name: string;

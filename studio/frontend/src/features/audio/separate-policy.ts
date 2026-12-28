@@ -70,7 +70,6 @@ export function separateBlocker({
   return null;
 }
 
-/** The rate was measured on these only. */
 const TIMED_ON_CPU = new Set(["htdemucs", "htdemucs_6stems"]);
 
 export function separateCpuWarning(
@@ -79,11 +78,11 @@ export function separateCpuWarning(
 ): string | null {
   if (device !== "cpu" || !family) return null;
   if (ROFORMER_FAMILIES.has(family)) {
-    return "This model is very slow in CPU RAM: a short recording can take minutes. Under Load model into, Automatic uses the GPU if there is one.";
+    return "Very slow in CPU RAM: a short recording can take minutes. Automatic, under Load model into, uses a GPU if there is one.";
   }
   return TIMED_ON_CPU.has(family)
     ? "Slower in CPU RAM: about a second for each second of sound."
-    : "This model is slower in CPU RAM. Under Load model into, Automatic uses the GPU if there is one.";
+    : "Slower in CPU RAM. Automatic, under Load model into, uses a GPU if there is one.";
 }
 
 export interface OverlapValue {

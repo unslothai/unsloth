@@ -48,7 +48,7 @@ export interface Run {
   onRun: () => void;
   making: {
     status: string;
-    /** Out of a hundred. Beside the status, not in it: a screen reader would read out every change. */
+    /** Not in the status: a screen reader would read every change. */
     percent?: number | null;
     onStop: (() => void) | null;
   } | null;

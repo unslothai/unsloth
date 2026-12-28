@@ -63,7 +63,6 @@ import { PICK, PopupList, popupFocus, popupKeys } from "./popup-list";
 import { Wave } from "./wave";
 
 export interface SourceAsk {
-  /** Names the box, where another tool can be opened while it is being filled. */
   box?: string;
   title: string;
   line: string;
@@ -483,12 +482,10 @@ export function Chosen({
   );
 }
 
-/** What a press does, and all there is on a touch screen: "Add a song". */
 export const addTitle = (title: string) =>
   title.replace(/^Drop (.+) here$/, "Add $1");
 
 const MANY = 6;
-/** Older ones are found by name. */
 const MOST = 200;
 
 export function PickSound({

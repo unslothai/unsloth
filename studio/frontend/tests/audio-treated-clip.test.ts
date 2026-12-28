@@ -56,7 +56,6 @@ test("a clip whose sound was changed is heard beside what it was, a story too", 
     }),
     true,
   );
-  // A cloned line names the clip its voice came from, which is no Before.
   assert.equal(
     await hasBefore(item("made", "output", "clone"), {
       source_clip_id: "source",

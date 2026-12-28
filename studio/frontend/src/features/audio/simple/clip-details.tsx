@@ -173,7 +173,6 @@ export function ClipDetails({
     .filter(({ id }) => id !== "redo" || page.onRedo);
   const takes = !split && members.length > 1 ? members : [];
   const words = song ? song.lyrics : text;
-  // Which of its words a cut clip still says is only known line by line.
   const heard = settings.cut !== true || lines !== undefined;
   const spoken = !split && words !== "" && heard;
   const shared = {

@@ -47,7 +47,6 @@ interface CreateView {
   subject: Record<SingleKind, string | null>;
   setSubject: (kind: SingleKind, id: string | null) => void;
   showNew: () => void;
-  /** How often Generate was pressed there; the wall then shows what comes of it. */
   runs: Record<SingleKind, number>;
   startRun: (kind: SingleKind) => void;
   picked: StripSelection;
@@ -156,7 +155,6 @@ export const useCreateView = create<CreateView>()(
 export const useOnlyFavorites = () =>
   useCreateView((s) => s.favorites && s.favoriteKind === null);
 
-/** What was put in the composer has to be in sight, and all favorites together hide it. */
 export const showComposer = () => {
   const { favorites, favoriteKind, setFavorites } = useCreateView.getState();
   if (favorites && favoriteKind === null) setFavorites(false);

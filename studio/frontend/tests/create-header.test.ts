@@ -9,7 +9,6 @@ import { createShell } from "./helpers/create-shell.ts";
 
 type Component = (props: Props) => unknown;
 
-/** What watches an element's size, to be told that it changed. */
 const watchers = new Map<unknown, () => void>();
 Object.assign(globalThis, {
   ResizeObserver: class {

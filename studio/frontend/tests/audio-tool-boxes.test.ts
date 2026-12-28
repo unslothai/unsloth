@@ -68,7 +68,6 @@ test("putting right what was heard keeps what it should say", async () => {
 });
 
 test("lyrics that were put away come back, also after a reload", async (t) => {
-  // It focuses the field a moment later.
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let lyrics = "[Verse]\nTwo hours of work";
   const visit = async () => {

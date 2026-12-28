@@ -9,7 +9,6 @@ export interface Block {
   text: string;
   label?: string;
   name?: string;
-  /** Straight under the line before it, not a paragraph of its own. */
   runsOn?: true;
 }
 export interface BlockChapter {
@@ -32,7 +31,6 @@ const BREAK = /^\s*(?:[*⁂#~•_=—–-]\s*){1,9}$/u;
 const TIME = "(?:[[(]?\\d{1,2}:\\d{2}(?::\\d{2})?(?:[.,]\\d+)?[\\])]?\\s*[-–]?\\s*)?";
 const NAME = "[\\p{Lu}\\p{Lo}\\d][\\p{L}\\p{M}\\d .'’&-]{0,38}?";
 const ASIDE = "(?:\\s*[([][^)\\]\\n]{1,60}[)\\]])?";
-/** Writing without capitals puts no space after its colon either. */
 const COLON = "(?:[:：](?:\\*\\*|__)?(?:\\s+|$)|(?:：|(?<=\\p{Lo}):)(?:\\*\\*|__)?(?!\\d))";
 const LABEL = new RegExp(`^\\s*${TIME}(?:\\*\\*|__)?(${NAME})${ASIDE}\\s*(?:\\*\\*|__)?\\s*${COLON}`, "u");
 const CAPS = new RegExp(`^\\s*(\\p{Lu}[\\p{Lu}\\p{M}\\d .'’-]{1,30}?)${ASIDE}\\s*[.:]\\s+(?=\\S)`, "u");
@@ -41,12 +39,12 @@ const CAPS_ALONE = new RegExp(`^\\s*(\\p{Lu}[\\p{Lu}\\p{M}\\d .'’-]{1,30}?)${A
 /** "小明说：" and "第一章：" are not names. */
 const NO_NAME = /\p{Lo}[说說问問道答喊叫]$|\p{Lo}{2}想$|^第.{1,6}[章节節回话話幕部集]$|^제\s?\d+[장화부막]$/u;
 
-/** Also a name: "弘道", "ورد". Before a quote it is told. */
+/** Also a name, unless a quote follows. */
 const MAYBE_NAME = /\p{Lo}道$|^ورد(?:\s|$)/u;
 
 const SMALL = /^(?:of|the|de|van|von|der|and|&|la|le|da|di)$/;
 
-/** In Arabic and Hebrew the "and" of "and Ahmed said:" is written onto the verb. */
+/** Arabic and Hebrew write "and" onto the verb. */
 const isTold = (word: string) =>
   /^\p{Lo}/u.test(word) &&
   (NOT_LABELS.has(word) || (/^[وفו]/u.test(word) && NOT_LABELS.has(word.slice(1))));
@@ -68,7 +66,6 @@ function labelOf(line: string): { label: string; name: string; alone: boolean } 
   return { label: found[0], name, alone: alone !== null };
 }
 
-/** "**Podcast: Cats**", a title. "**Sam:** Hi." is not. */
 const ALL_BOLD = /^\s*(\*\*|__)(?!.*\1\s*\S).*[^\s:：]\1\s*$/;
 
 function labelsIn(lines: readonly string[]): Set<string> {
@@ -132,7 +129,6 @@ export function blocksOf(
   const lines = text.split("\n");
   const names = labelsIn(lines);
   const own = new Set(added.map((name) => name.toLowerCase()));
-  /** A name put there by hand need not look like one. */
   const labelled = (line: string) => {
     const by = /^\s*([^:：\n]{1,60})[:：]\s*/.exec(line);
     return by && own.has(by[1].trim().toLowerCase()) ? { label: by[0], name: by[1].trim(), alone: false } : labelOf(line);
@@ -155,7 +151,6 @@ export function blocksOf(
   const blocks: (Block & { head?: Head })[] = [];
   for (const own of groups) {
     let said: Block | null = null;
-    /** Who goes on after a stage direction. */
     let after: Block | null = null;
     let joins = false;
     for (const line of own) {

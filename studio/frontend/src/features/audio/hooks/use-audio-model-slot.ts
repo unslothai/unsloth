@@ -179,11 +179,8 @@ export function useAudioModelSlot({
   sttStatusRefreshGeneration,
 }: {
   selectedSpeaker: React.RefObject<string | null>;
-  /** The tool on screen, which a model is picked for unless another is named. */
   toolRef: React.RefObject<SimpleTool>;
-  /** A recording waits to be written down, which opens the model itself. */
   transcriptWaits: React.RefObject<boolean>;
-  /** A download failed or was stopped anywhere, so nothing waits for that model. */
   onFetchStopped: (tool: SimpleTool) => void;
 } & Pick<
   AudioHostState,
@@ -255,7 +252,7 @@ export function useAudioModelSlot({
   } | null>(null);
 
   const ttsPickGeneration = useRef(0);
-  /** The newest look at a model's files, which a look at another tool or page does not end. */
+  /** Unlike the pick counter, it survives a look at another tool. */
   const lookup = useRef(0);
   const ttsInspectionGeneration = useRef<number | null>(null);
   const stagedTtsGeneration = useRef(0);
@@ -269,12 +266,10 @@ export function useAudioModelSlot({
     generation: number;
     tool: SimpleTool;
   } | null>(null);
-  /** The tool the download is for, also once its opening was given up. */
   const stagedTtsTool = useRef<SimpleTool | null>(null);
   const stagedTtsLoadDeferred = useRef(false);
   const [ttsNext, setTtsNext] = useState<string | null>(null);
   const [ttsOpening, setTtsOpening] = useState<string | null>(null);
-  /** The tool the last model was opened or fetched for. */
   const [ttsFor, setTtsFor] = useState<SimpleTool | null>(null);
   const pickModelVariantRef = useRef<
     (id: string, quant?: string, orAny?: boolean, tool?: SimpleTool) => Promise<void>
@@ -526,7 +521,6 @@ export function useAudioModelSlot({
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
           selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
-          // For whichever tool asks.
           lastTtsLoad.current = (device) => loadAgain(device);
           lastTtsLoadRequest.current = request;
           useSpeechModelLoadsStore.getState().record(request);
@@ -544,7 +538,6 @@ export function useAudioModelSlot({
             audioType,
             as: res.model,
           });
-          // Another tool on screen meanwhile stays there.
           if (modeRef.current === "speak" && toolRef.current === tool)
             workspace.commitWorkflow(loadedWorkflow);
           if (res.audio_device_fallback === "cpu" && !wantsCpu) {
@@ -631,7 +624,7 @@ export function useAudioModelSlot({
           }
         }
       } finally {
-        // Opened or failed. Given up for a look at another page, it is still the choice.
+        // Given up for a look at another page, it is still the choice.
         if (isCurrent()) setPick(tool, null);
         if (pendingTtsLoad.current?.generation === generation)
           pendingTtsLoad.current = null;
@@ -741,7 +734,6 @@ export function useAudioModelSlot({
         mode === "speak" &&
         slotForWorkflow(next) === "speak"
       ) {
-        // A model being opened goes on for the tool that asked for it.
         if (!canTransitionAudioMode(busyRef.current) && busyRef.current !== "loading") {
           toast.info(waitText(busyRef.current));
           return false;
@@ -1488,7 +1480,6 @@ export function useAudioModelSlot({
   useEffect(() => {
     pickModelVariantRef.current = pickModelVariant;
   }, [pickModelVariant]);
-  /** The open model was picked again: what was to come after it is let go. */
   const keepOpenModel = useCallback(() => {
     lookup.current += 1;
     invalidatePendingTtsSelection();

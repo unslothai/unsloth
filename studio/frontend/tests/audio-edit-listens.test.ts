@@ -58,7 +58,6 @@ test("a recording is listened to once a model that listens is here, whichever to
   sttReady = true;
   await view.settle();
   assert.deepEqual(heard, ["a"]);
-  // Once is enough, also when nothing was heard.
   sttReady = false;
   await view.settle();
   sttReady = true;

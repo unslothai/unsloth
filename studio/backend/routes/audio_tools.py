@@ -164,7 +164,7 @@ async def get_audio_model_options(
 
 @router.get("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
 async def get_gallery_audio(audio_id: str, current_subject: str = Depends(get_current_subject)):
-    """One clip in full, with the lines the list leaves out of a long story."""
+    """One clip in full, with the lines the list leaves out."""
 
     def _read() -> dict:
         path, meta = _owned(audio_id)
@@ -301,11 +301,9 @@ async def process_gallery_audio(
             if "lines" in settings:
                 settings["lines"] = audio_process.shifted_lines(settings["lines"], start, end)
             if start > 0 or end < seconds:
-                # Its prompt says more than can still be heard.
                 settings["cut"] = True
             role, workflow = meta.get("role"), audio_gallery._workflow(meta)
             if role not in _JOIN_GAP_SECONDS and workflow != "separate":
-                # A story and a part of a song are known by their role.
                 role = "effect"
             keep = ("prompt", "model", "audio_type", "reference_name", "voice_id")
             return _saved(
@@ -351,7 +349,6 @@ class AudioJoinRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def _short(cls, title: Optional[str]) -> Optional[str]:
-        # Cut, not refused: a heading can run long, and by now every line is made.
         return title and title[:300]
 
 

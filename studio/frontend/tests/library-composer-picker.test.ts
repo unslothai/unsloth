@@ -224,7 +224,6 @@ test("a clip started from the picker stops with its card and when the picker clo
   const instance = host.mount();
   host.render(instance);
   host.playing.id = "upload:report";
-  // List view (the stubbed storage): no card is shown, so its clip stops once the files are listed.
   await turn();
   host.render(instance);
   assert.deepEqual(host.audioStops, ["all"]);

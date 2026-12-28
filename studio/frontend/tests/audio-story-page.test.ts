@@ -78,7 +78,6 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
   {
     react: {
       ...react,
-      // Once with the value from before, as React does.
       useDeferredValue: (value: unknown) => {
         const [late, setLate] = react.useState(value);
         react.useEffect(() => void setLate(value), [value]);
@@ -147,7 +146,6 @@ const { StorySheet } = loadWithStubs<{ StorySheet: (props: any) => unknown }>(
 const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: "", tags, saved: null, option: name });
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
-/** The story page, wide enough for everything on it. */
 async function page(text: string) {
   Object.assign(globalThis, {
     ResizeObserver: class {
@@ -239,7 +237,6 @@ test("a story that stopped is still there after something else was written", asy
   assert.ok(has("Go back to it"));
   await write("");
   assert.ok(has("Go back to it"));
-  // An edit of the story itself is no other story.
   await press("Go back to it");
   await write(`${SHOW}\nHost 1: Bye.`);
   assert.ok(!has("Go back to it"));

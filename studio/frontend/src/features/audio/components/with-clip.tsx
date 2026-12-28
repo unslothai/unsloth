@@ -7,7 +7,6 @@ import { type AudioGalleryClip, getAudioClip } from "../api";
 
 const NO_CLIPS: readonly AudioGalleryClip[] = [];
 
-/** The clip behind a library item: from `clips`, or in full from the server when they lack it or its lines. */
 export function useClip(
   itemId: string | null,
   clips: readonly AudioGalleryClip[] = NO_CLIPS,

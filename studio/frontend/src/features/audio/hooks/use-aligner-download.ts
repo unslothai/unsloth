@@ -18,7 +18,6 @@ export function useAlignerDownload(
 ) {
   const pendingRun = useRef<(() => void) | null>(null);
   useEffect(() => {
-    // Turning the times off drops the waiting run, not the download.
     if (!timestamps) pendingRun.current = null;
   }, [timestamps]);
   const { stage, staging } = useStagedDownload({
@@ -37,7 +36,7 @@ export function useAlignerDownload(
       pendingRun.current = null;
       toast.info("Transcription not started", {
         description:
-          "Times for subtitles needs one more download. Press Transcribe to get it, or turn that setting off.",
+          "Times for subtitles need one more download. Press Transcribe to get it.",
       });
     },
   });

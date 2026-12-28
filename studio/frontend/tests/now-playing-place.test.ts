@@ -16,7 +16,6 @@ interface Bar {
   height: number;
 }
 
-/** Where the player stands in a window with these bars in it. */
 async function place([width, height]: [number, number], bars: Bar[]) {
   const box = ({ left, top, height: tall }: Bar) => ({
     left,

@@ -60,7 +60,6 @@ export function useEditGeneration({
   runGeneration: RunGeneration;
   audioOptionValues: AudioOptionValues;
   sttRepo: string | null;
-  /** The model that listens is here, so this never starts a download. */
   sttReady: boolean;
 }) {
   const source = useAudioEditStore((state) => state.source);

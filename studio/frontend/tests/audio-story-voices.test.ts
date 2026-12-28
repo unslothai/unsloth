@@ -50,9 +50,7 @@ test("everyone keeps the voice they had", () => {
   const all = [HEART, ADAM, BELLA, ready("Leo", "English", "Male"), ready("Nora", "English", "Female")];
   const now = given(castVoices(cast, [saved("gran")], all, {}, null, { ...kept, iris: "made:Bella" }));
   assert.deepEqual(now, { ben: "Leo", narrator: "Heart", iris: "Bella", walter: "Adam", bella: "Nora" });
-  // Only whoever had a voice that was deleted gets another.
   assert.deepEqual(given(castVoices(story.cast, [], [HEART, ADAM, BELLA], {}, null, kept)), { narrator: "Heart", iris: "Bella", walter: "Adam" });
-  // With too few to go round, those who share go on with the one they had.
   const few = castVoices(readStory("Ben: Hi.\nTom: Hi.\nLeo: Hi.").cast, [], [ADAM, HEART], {}, null, { tom: "made:Adam", leo: "made:Heart" });
   assert.deepEqual([given(few).tom, given(few).leo], ["Adam", "Heart"]);
 });

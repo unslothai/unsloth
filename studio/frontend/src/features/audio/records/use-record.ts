@@ -51,10 +51,8 @@ export function recordTitle(
   most?: number,
 ): string {
   const own = item.fileName ?? item.name;
-  // "Interview 12.05" has no ending to take off.
   if (item.name !== own)
     return fileExtension(item.name) === fileExtension(own) ? baseName(item.name) : item.name;
-  // A story's file is named after its title; its prompt is the whole text.
   if (ROLES[item.audio?.role ?? ""] && item.audio?.role !== "effect")
     return baseName(own);
   const prompt = item.media?.prompt ?? "";

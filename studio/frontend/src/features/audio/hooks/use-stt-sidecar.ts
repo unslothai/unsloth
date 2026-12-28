@@ -36,7 +36,6 @@ import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
 import { useSimpleMode } from "../stores/simple-mode";
 
-/** Progress reads that may fail in a row before the download is given up for lost. */
 const MISSED_READS = 5;
 
 export function useSttSidecar({
@@ -44,7 +43,6 @@ export function useSttSidecar({
   activeRef,
   onFetchStopped,
 }: Pick<AudioHostState, "setBusy" | "activeRef"> & {
-  /** The download was stopped anywhere, so nothing waits for it. */
   onFetchStopped: React.RefObject<() => void>;
 }) {
   const [lastSttRepo, setLastSttRepoChoice] = usePersistedChoice("unsloth:audio:last-stt-model", "");
@@ -162,7 +160,6 @@ export function useSttSidecar({
         repoIdForSidecarKey: sttRepoIdForSidecarKey,
         engineForRepo: sttEngineFor,
       });
-      // A pick made during this read, or still on its way, owns the selection.
       if (
         selectedSttRepoRef.current !== selectedRepo ||
         (selectedRepo !== null &&
@@ -338,7 +335,7 @@ export function useSttSidecar({
           }
           fetching = false;
           if (!isCurrent()) {
-            // Still on its way until the list has it, or one that is here takes its place.
+            // Until the list has it, one that is here would take its place.
             await refreshSttStatus();
             return;
           }
@@ -360,7 +357,6 @@ export function useSttSidecar({
         return false;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Transcription model failed.";
-        // Left for another tool it is said on the way back.
         if (stillPicked() && (fetching || !controller.signal.aborted)) {
           setPick("transcribe", null);
           useSimpleMode.setState({

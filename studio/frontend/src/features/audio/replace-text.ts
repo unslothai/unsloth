@@ -3,7 +3,6 @@
 
 import { toast } from "@/lib/toast";
 
-/** Puts text where other text may be written; what was there comes back with Undo. */
 export function replaceText(
   ...fields: readonly {
     before: string;

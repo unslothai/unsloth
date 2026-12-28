@@ -37,7 +37,6 @@ interface StoryRun {
   clips: { id: string; title: string; seconds: number; part: number }[];
   joined: number[];
   made: Record<string, string>;
-  /** What was decided for the job's text, once the page has another. */
   desk: StoryDesk | null;
 }
 
@@ -66,29 +65,24 @@ export const useStoryRun = create<StoryRun>()(
 const { getState: get, setState: set } = useStoryRun;
 
 const GIVE_UP = 3;
-/** What a clip's name may be. */
 const MOST_TITLE = 300;
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : "The model sent no sound.");
 
 let turn = 0;
 let working: Promise<void> = Promise.resolve();
-/** Another model waits for the line being read. */
 let givesWay = false;
 let loaded: string | null = null;
 export function storyModelIs(model: string | null) {
   loaded = model;
 }
 const inFlight = new Map<string, Promise<string>>();
-/** Lines made for the story being read: another that was stopped keeps its own. */
 let ours = new Set<string>();
-/** Lines the reading gave up at: when it goes on and they fail again, they are to blame after all. */
 let hard = new Set<string>();
 let greet: ((clipId: string) => void) | null = null;
 export function onStoryMade(listener: ((clipId: string) => void) | null) {
   greet = listener;
 }
 
-/** Hears of a reading that ended before the story did. */
 export const onStoryStopped = (listener: (run: StoryRun) => void) =>
   useStoryRun.subscribe((now, was) => {
     if (now.phase !== was.phase && (now.phase === "stopped" || now.phase === "trouble")) listener(now);
@@ -268,7 +262,6 @@ function go(job: StoryJob, without = false) {
   working = work(job, mine, without);
 }
 
-/** Before the model goes: the line being read is finished, the rest waits. */
 export async function pauseTheStory() {
   const { phase } = get();
   if (phase !== "making" && phase !== "joining") return;
@@ -342,7 +335,6 @@ export function finishWithout() {
 
 export function startOver() {
   turn += 1;
-  // Those from before a reload too.
   const { job } = get();
   if (job) for (const { lines } of job.parts) for (const line of lines) ours.add(keyOf(line, job));
   set({
@@ -394,13 +386,10 @@ interface StoryDesk {
   picks: Record<string, string>;
   skipped: readonly string[];
   added: readonly string[];
-  /** Who has which voice now, picked or not. */
   voices: Record<string, string>;
 }
-/** As much of a story as it takes to know it again after a reload. */
 const ENOUGH = 20_000;
 
-/** What the reader decided by hand. */
 export const useStoryDesk = create<StoryDesk>()(
   persist((): StoryDesk => ({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} }), {
     name: "unsloth_audio_story_desk",
@@ -410,7 +399,6 @@ export const useStoryDesk = create<StoryDesk>()(
   }),
 );
 
-/** The cast as it is on the page. A model without voices of its own takes nobody's away. */
 export function keepVoices(voices: ReadonlyMap<string, VoiceCard>) {
   const had = useStoryDesk.getState().voices;
   const now = [...voices].flatMap(([id, voice]) => {
@@ -427,7 +415,6 @@ function phrasesOf(text: string): Set<string> {
 }
 
 function sameStory(before: string, now: string): boolean {
-  // An edit leaves both ends as they were; only another text is compared phrase by phrase.
   const most = Math.min(before.length, now.length);
   let same = 0;
   while (same < most && before[same] === now[same]) same += 1;
@@ -438,7 +425,6 @@ function sameStory(before: string, now: string): boolean {
   return [...has].filter((phrase) => had.has(phrase)).length * 4 >= Math.min(had.size, has.size);
 }
 
-/** The voices picked stay for the next story; who says which line, the names added and the chapters left out do not. */
 export function deskFor(text: string) {
   const { text: before, added } = useStoryDesk.getState();
   if (!text.trim() || text === before) return;
@@ -450,7 +436,6 @@ export function deskFor(text: string) {
   }
 }
 
-/** The text of the story that stopped, and everything decided for it. */
 export function backToStory(): string | null {
   const { job, desk } = get();
   if (!job) return null;

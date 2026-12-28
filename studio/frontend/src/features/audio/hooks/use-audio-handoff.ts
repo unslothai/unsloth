@@ -35,7 +35,6 @@ export function useAudioHandoff({
   onItemOpened,
 }: {
   onItemOpened: (clip: AudioGalleryClip) => void;
-  /** False while the page cannot turn. `asLeft` is off for a link to what a tool does, not back to it. */
   openAddress: (workflow: AudioWorkflowId, model?: string, asLeft?: boolean) => boolean;
 } & Pick<AudioHostState, "active" | "busy" | "busyRef"> &
   Pick<AudioModelSlot, "handleModelSelect"> &

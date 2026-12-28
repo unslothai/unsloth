@@ -37,7 +37,6 @@ export function castVoices(
   ready: readonly VoiceCard[],
   picks: Readonly<Record<string, string>>,
   language: string | null,
-  /** The voices they had, by character id: nobody's changes because somebody else is added. */
   kept: Readonly<Record<string, string>> = {},
 ): CastVoices {
   const all = [...saved, ...(ready.length > 0 ? ready : [OWN_VOICE])];

@@ -13,7 +13,6 @@ const LINES = [{ text: "Hello.", speaker: "Iris", start_s: 0, end_s: 1 }];
 const clip = (id: string, settings: object = {}) =>
   ({ id, prompt: id, settings }) as AudioGalleryClip;
 
-/** What the page has of the opened item, and what it asked the server for. */
 async function opened(
   itemId: string | null,
   clips: AudioGalleryClip[],

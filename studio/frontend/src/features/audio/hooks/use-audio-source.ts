@@ -61,7 +61,6 @@ export function recordingSupported(): boolean {
   );
 }
 
-/** The upload each box waits for, which goes on while the box is not drawn. */
 const awaited = new Map<string, AbortController>();
 
 export function useAudioSource({
@@ -77,7 +76,6 @@ export function useAudioSource({
   maxRecordSeconds?: number;
   active?: boolean;
   keep?: boolean;
-  /** Its name, so that an upload begun before it was drawn again gives way to a newer pick. */
   box?: string;
 }) {
   const [state, dispatch] = useReducer(

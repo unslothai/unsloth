@@ -17,7 +17,6 @@ export const model = (name: string) => `${REPO}/${name}-GGUF`;
 const voice = (values: string[]) => [{ name: "voice", type: "enum", values, default: values[0] }];
 const song = (lyrics: string) => ({ id: "song", lyrics, description: "required", instrumental: lyrics === "unused" ? "always" : "toggle", duration: { min: 5, max: 240, default: 30 } });
 const sfx = { id: "sfx", duration: { min: 1, max: 120, default: 8 } };
-/** What the backend says of a model once it is open. */
 const ABOUT: Record<string, object> = {
   PocketTTS: { audio_family: "pocket_tts", audio_workflows: ["speak", "clone"], audio_options: voice(["alba", "anna"]) },
   "Kokoro-82M": { audio_family: "kokoro_tts", audio_workflows: ["speak"], audio_options: voice(["af_heart", "ff_siwis"]) },
@@ -34,7 +33,6 @@ const about = (id: string) => {
 };
 
 const STORES = new Set(["useAudioWorkspaceStore"]);
-/** Anything the page only draws with, or that does nothing here. */
 const plain = () => {
   const made = new Map<string, unknown>();
   return new Proxy({}, {
@@ -54,11 +52,9 @@ const withPlain = (given: object) => {
 
 interface Load { id: string; finish: () => void; fail: (message: string) => void }
 
-/** The whole Audio page on a computer with these models, drawn without a browser. */
 export async function audioPage({ here = [], opened = null, ahead = false }: {
   here?: string[];
   opened?: string | null;
-  /** Draws what is in the settings of a model that is not open. */
   ahead?: boolean;
 } = {}) {
   const world = {
@@ -66,13 +62,10 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     open: opened,
     loads: [] as Load[],
     download: null as null | { ids: string[]; finish: () => void; cancel: () => void },
-    /** Every clip and transcript made: with which model, from what. */
     made: [] as { model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
     hold: false,
     release: () => {},
-    /** What a look at a model's files waits for. */
     lookup: null as Promise<void> | null,
-    /** "Open" on the notice that a story stopped. */
     openStory: (_way: string) => {},
     notes: [] as string[],
     listening: { here: new Set<string>(), fetching: null as string | null, cancelled: null as string | null, error: null as string | null, open: null as string | null, opening: null as Promise<void> | null, reads: 0, broken: 0 },
@@ -144,7 +137,6 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     sttEngineStatusFor: (all: any) => all.audiocpp,
     fetchSttStatusLight: async () => {
       listening.reads += 1;
-      // It takes a moment, in which the page is drawn with what it knew.
       await new Promise((done) => setTimeout(done, 4));
       if (listening.broken > 0) { listening.broken -= 1; throw new Error("Failed to fetch"); }
       return {
@@ -300,10 +292,8 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
   const act = async (run: () => unknown) => { run(); await settle(); };
   return {
     world, simple, clones, songs, heard, settle, story: audio("story/story-run.ts"), find: view.find,
-    /** The model by the button. */
     picker: () => selector().value as string,
     getting: () => { const now = (box().frame ?? box()).getting; return now && { id: now.id, line: now.line, opening: now.opening, stop: now.onStop }; },
-    /** The question in the box, which a model on its way hides. */
     asked: () => { const now = box().frame ?? box(); return now.getting ? null : now.asked; },
     waits: () => (box().frame ?? box()).waits as boolean,
     voice: () => one("VoiceChip")?.props.voice,

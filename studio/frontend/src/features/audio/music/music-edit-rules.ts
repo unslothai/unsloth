@@ -47,7 +47,6 @@ export function editUsesStrength(action: MusicEditAction | null): boolean {
   return action === "cover" || action === "restyle";
 }
 
-/** Each family has its own word for the same change. */
 const TWIN: Partial<Record<MusicEditAction, MusicEditAction>> = {
   repaint: "inpaint",
   inpaint: "repaint",
@@ -55,7 +54,6 @@ const TWIN: Partial<Record<MusicEditAction, MusicEditAction>> = {
   restyle: "cover",
 };
 
-/** What was asked for, as a model with these actions calls it; null when it cannot. */
 export function actionFor(
   actions: readonly MusicEditAction[],
   wanted: MusicEditAction | null,
@@ -71,7 +69,6 @@ export function actionFor(
 
 type SongToChange = Pick<MusicEditDraft, "action" | "source">;
 
-/** Whether a model does what was asked, to a song of this length. */
 export const canChange = (rule: MusicModeRule, draft: SongToChange): boolean =>
   actionFor(rule.actions ?? [], draft.action) !== null &&
   editSourceTooLong(rule, draft.source?.durationS ?? null) === null;
@@ -91,7 +88,6 @@ const EDITORS: readonly [RegExp, MusicModeRule][] = [
   ],
 ];
 
-/** The same from a model's name alone, before it is open. */
 export const nameChanges = (id: string, draft: SongToChange): boolean =>
   EDITORS.some(([name, rule]) => name.test(id) && canChange(rule, draft));
 

@@ -8,7 +8,6 @@ import { open, react } from "./helpers/component-view.ts";
 import { loose } from "./helpers/loose-stubs.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-/** Follows one address, and says how the page was asked to turn. */
 async function follow(search: Record<string, string>) {
   const turned: unknown[][] = [];
   const { useAudioHandoff } = loadWithStubs<{

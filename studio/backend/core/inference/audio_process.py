@@ -558,13 +558,11 @@ def shifted_lines(lines: Any, start_s: float, end_s: float) -> Any:
 class JoinPart(NamedTuple):
     path: Path
     gap_s: float
-    # Parts of one voice are levelled together; without one a part stays as loud as it is.
     voice: Optional[str] = None
 
 
 def _levels(parts: list[JoinPart], near: Path) -> dict[Optional[str], float]:
-    """A gain per voice that brings them together: one model's own voices lie 12 dB apart. A line
-    whispered or shouted stays so beside the others of its voice."""
+    """A gain per voice: one model's own voices lie 12 dB apart."""
     heard: dict[str, _Loudness] = {}
     peaks: dict[str, float] = {}
     for path, voice in {(part.path, part.voice) for part in parts}:

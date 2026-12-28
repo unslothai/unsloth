@@ -34,18 +34,15 @@ export const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 export const SKIP_S = 10;
 
 const NONE: ReadonlySet<string> = new Set();
-/** Closer than this, parts in players of their own are left alone: every seek is a gap in the sound. */
+/** Closer parts are left alone: every seek is a gap in the sound. */
 const LOST_S = 0.3;
 const READY_WITHIN_MS = 4000;
 let player: HTMLAudioElement | null = null;
 let single: HTMLAudioElement | null = null;
-/** Plays a song's parts as one sound, so they cannot come apart. Its player is no use for anything else. */
 let mixer: { context: AudioContext; audio: HTMLAudioElement; source: AudioNode } | null = null;
 let gains: ReadonlyMap<string, GainNode> = new Map();
-/** The last song put together, until the player is closed. */
 let song: { key: string; url: string } | null = null;
 let joining: AbortController | null = null;
-/** Players of their own are being set to one moment. */
 let gathering: symbol | null = null;
 let layers: { id: string; audio: HTMLAudioElement }[] = [];
 let state: Playback = {
@@ -106,7 +103,7 @@ function dropLayers(): void {
 
 const restMixer = (): void => void mixer?.context.suspend().catch(() => undefined);
 
-/** Called while the press is still being handled: the browser lets neither of them sound otherwise. */
+/** Must run during the press, or the browser keeps it silent. */
 function wakeMixer(): void {
   try {
     if (!mixer) {
@@ -121,7 +118,6 @@ function wakeMixer(): void {
   }
 }
 
-/** The parts as one sound; null where they have to play in players of their own. */
 async function joined(ids: readonly string[], urls: readonly string[]): Promise<string | null> {
   if (!mixer) return null;
   const { context, source } = mixer;
@@ -183,10 +179,8 @@ function failed(track: Track, error: unknown, mine: number): void {
   });
 }
 
-/** Sounds that play outside the page, where nothing can be found to pause. */
 const elsewhere = new Set<() => void>();
 
-/** Another sound begins: the player pauses, and calls `stop` when it plays again. Call what this returns once the sound has ended. */
 export function soundStarted(stop?: () => void): () => void {
   if (state.playing) pausePlayback();
   announce(null);
@@ -247,7 +241,6 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
   audio.onpause = () => {
     if (mine !== generation || gathering) return;
     for (const layer of layers) layer.audio.pause();
-    // Played again since, it needs the mixer.
     if (audio.paused) restMixer();
     set({ playing: false });
   };
@@ -283,7 +276,6 @@ function keepTogether(): void {
   }
 }
 
-/** Once it can sound at once; a broken or slow one does not hold the others up. */
 function ready(audio: HTMLAudioElement): Promise<void> {
   return new Promise((go) => {
     const waits = new AbortController();
@@ -302,7 +294,6 @@ function ready(audio: HTMLAudioElement): Promise<void> {
   });
 }
 
-/** Sets every part to the same moment; true when all may begin, in one tick. */
 async function gather(mine: number): Promise<boolean> {
   const here = Symbol();
   gathering = here;
@@ -321,7 +312,6 @@ async function gather(mine: number): Promise<boolean> {
   await allReady();
   if (!current()) return false;
   gathering = null;
-  // Played from its very end it would start over.
   if (player?.ended) set({ playing: false, ended: true });
   return state.playing;
 }
@@ -370,7 +360,6 @@ function begin(track: Track, mine: number): void {
   });
 }
 
-/** The system's media keys and panel; null gives them back to whatever sounds next. */
 function announce(track: Track | null): void {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
   if (typeof MediaMetadata === "undefined") return;

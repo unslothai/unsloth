@@ -46,7 +46,6 @@ interface SongPart {
   workflow?: string | null;
 }
 
-/** A split song is listed as whichever part was saved last; what is done with it is done with its voice. */
 export const voicePart = <T extends SongPart>(
   clip: T,
   clips: readonly T[],

@@ -45,7 +45,7 @@ export const withoutCopiedVoices = (values: Record<string, unknown>) =>
     ),
   );
 
-/** The text of the page for copied voices, which is gone, goes to Create unless something is written there. */
+/** Text left on the old Clone page goes to Create. */
 const withoutOldPage = (stored: unknown): Partial<AudioCloneState> => {
   const kept = (stored ?? {}) as Partial<AudioCloneState>;
   if (!kept.text?.trim() || readLastPrompt("audio").trim()) return kept;
@@ -62,7 +62,6 @@ export const useAudioCloneStore = create<AudioCloneState>()(
       language: "",
       toolValues: {},
       setReference: (reference) => set({ reference }),
-      // What one recording says is not what the next one says, also when it was typed.
       adoptReference: (next) =>
         set((state) => ({
           reference: next,

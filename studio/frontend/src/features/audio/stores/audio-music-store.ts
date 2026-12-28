@@ -72,7 +72,6 @@ export const useAudioMusicStore = create<AudioMusicState>()(
             action:
               action ??
               (state.edit.action === "extend" ? null : state.edit.action),
-            // Filled in from the last clip, not typed.
             prompt:
               state.edit.prompt.trim() &&
               state.edit.prompt !== state.edit.source?.name

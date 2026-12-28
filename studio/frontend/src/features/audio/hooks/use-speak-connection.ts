@@ -26,7 +26,6 @@ export interface SpeakConnection {
   model: string;
   providerName: string;
   voice: string;
-  /** Chosen for another model, which may have had other voices. */
   carried: boolean;
   speed: number;
   maxSpeed: number;
