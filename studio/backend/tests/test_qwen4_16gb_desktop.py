@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A 16 GB RTX 50 with a desktop on it keeps the prompt settings of the free card."""
 
 import pytest
 
@@ -98,7 +97,6 @@ def test_windows_keeps_its_prompt_settings(plans, model, free):
         ("win", "5060", 8, "iq3", 14421),
         # The whole launch was timed on PCIe 4 x8 only.
         ("linux", "5070 Ti", 16, "q4", 15360),
-        # A slower link and an older card were not timed.
         ("linux", "5060x4", 4, "iq3", 15360),
         ("linux", "4060 Ti", 8, "iq3", 14500),
     ],
