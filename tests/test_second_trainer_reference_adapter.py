@@ -100,3 +100,15 @@ def test_a_user_ref_after_the_trainer_copy_was_deleted_is_kept(monkeypatch):
     model.delete_adapter("ref")
     model.add_adapter("ref", LoraConfig(r = 2, target_modules = ["0"]))
     _add_ref_again(model, model.peft_config["default"], monkeypatch)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_a_second_adapter_gets_the_dtype_of_the_first(dtype):
+    torch.manual_seed(0)
+    config = LoraConfig(r = 4, target_modules = ["0"])
+    model = get_peft_model(torch.nn.Sequential(torch.nn.Linear(16, 8)).to(dtype), config)
+    model.add_adapter("second", LoraConfig(r = 4, target_modules = ["0"]))
+    _trl_reference(model)
+    dtypes = {n: p.dtype for n, p in model.named_parameters()}
+    assert {d for n, d in dtypes.items() if "lora_" in n} == {torch.float32}
+    assert {d for n, d in dtypes.items() if "lora_" not in n} == {dtype}

@@ -4,6 +4,7 @@
 import contextlib
 import copy
 import functools
+import inspect
 import json
 import os
 import threading
@@ -303,6 +304,8 @@ def guard_copied_adapter_init():
     if getattr(original, "_unsloth_copied_init", False):
         return
 
+    casts = "autocast_adapter_dtype" in inspect.signature(original).parameters
+
     @functools.wraps(original)
     def add_adapter(self, adapter_name, peft_config, *args, **kwargs):
         configs = getattr(self, "peft_config", None) or {}
@@ -315,6 +318,9 @@ def guard_copied_adapter_init():
         if is_reference and "ref" in configs and getattr(self, "_unsloth_copied_ref", False):
             self.delete_adapter("ref")
         result = original(self, adapter_name, peft_config, *args, **kwargs)
+        # PEFT below 0.19 leaves it in the base's 16 bits; it casts the first adapter only.
+        if not casts and hasattr(self.base_model, "_cast_adapter_dtype"):
+            self.base_model._cast_adapter_dtype(adapter_name)
         if adapter_name == "ref":
             self._unsloth_copied_ref = is_reference
             self._unsloth_trainer_ref = False
