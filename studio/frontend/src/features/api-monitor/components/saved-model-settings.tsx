@@ -66,7 +66,7 @@ function describeOverride(
     parts.push(`${plural(override.engine_parallel_requests, "parallel request")}`);
   }
   if (override.engine_vram_reserve_mib != null) {
-    parts.push(`${override.engine_vram_reserve_mib} MiB GPU reserve`);
+    parts.push(`${Number((override.engine_vram_reserve_mib / 1024).toFixed(1))} GB GPU kept free`);
   }
   if (override.load_in_4bit === false && (override.engine ?? "auto") === "auto") {
     parts.push("16-bit");
