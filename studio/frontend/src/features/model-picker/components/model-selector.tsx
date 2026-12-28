@@ -811,7 +811,7 @@ export function ModelSelector({
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
         currentModel={triggerLabel ? undefined : currentModel}
-        isLoaded={isLoaded && !triggerLabel}
+        isLoaded={isLoaded && (!triggerLabel || triggerLabel !== placeholder)}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}

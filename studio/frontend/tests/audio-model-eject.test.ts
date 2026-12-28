@@ -22,6 +22,11 @@ test("Audio exposes the shared picker eject action only while idle", () => {
   );
   assert.match(source, /loaded=\{modelOpen\}/);
   assert.match(source, /modelOpen && "\[&>span\[data-empty\]\]:hidden"/, "an open model has no arrow");
+  assert.match(
+    readSrc("features/model-picker/components/model-selector.tsx"),
+    /isLoaded=\{isLoaded && \(!triggerLabel \|\| triggerLabel !== placeholder\)\}/,
+    "and shows the check",
+  );
 });
 
 test("Speak eject unloads the live main model and cancels stale auto-load", () => {
