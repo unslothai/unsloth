@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Integrated-GPU memory counts against Windows' commit limit, which CUDA's free bytes ignore."""
+"""Integrated-GPU memory counts against Windows' commit limit, which CUDA's free bytes ignore, also inside WSL2."""
 
 import functools
 import os
+import platform
 import sys
+import threading
+import time
 
-__all__ = ["return_cached_memory", "spare_gpu_bytes"]
+__all__ = ["ask_windows_early", "on_windows_pc", "return_cached_memory", "spare_gpu_bytes"]
 
 _KEEP_FREE = 4 << 30
 # One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens).
@@ -16,11 +19,18 @@ _WORTH_RETURNING = 1 << 30
 
 
 @functools.lru_cache(maxsize = None)
+def _in_wsl():
+    return sys.platform == "linux" and "microsoft" in platform.release().lower()
+
+
+def on_windows_pc():
+    """Windows itself, or Linux in WSL2."""
+    return sys.platform == "win32" or _in_wsl()
+
+
+@functools.lru_cache(maxsize = None)
 def _charged_to_windows(device):
-    if (
-        sys.platform != "win32"
-        or os.environ.get("UNSLOTH_WINDOWS_COMMIT_LIMIT", "1").strip() == "0"
-    ):
+    if not on_windows_pc() or os.environ.get("UNSLOTH_WINDOWS_COMMIT_LIMIT", "1").strip() == "0":
         return False
     try:
         import torch
@@ -34,8 +44,108 @@ def _charged_to_windows(device):
         return False
 
 
-def _windows_can_allocate():
+def _vm_used_bytes():
+    """RAM that the WSL2 VM has touched; its file cache counts, Windows gave that memory too."""
+    values = {}
+    with open("/proc/meminfo", encoding = "utf-8") as file:
+        for line in file:
+            name, _, rest = line.partition(":")
+            if name in ("MemTotal", "MemFree"):
+                values[name] = int(rest.split()[0]) * 1024
+    return values["MemTotal"] - values["MemFree"]
+
+
+class _WindowsFromWSL:
+    """What Windows can still allocate, seen from WSL2. Only a Windows program can tell, which takes about a second, so it is
+    asked in the background now and then, and the memory this process and the VM took since then is subtracted."""
+
+    WAIT = 10.0
+    REFRESH = 60.0
+    # Of the memory CUDA reports (RAM plus what Windows may share again, 1.7 times the RAM on an RTX Spark).
+    SHARE = 0.4
+    COMMAND = "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.answered = threading.Event()  # an answer, or the first failure
+        self.reading = None  # bytes Windows had, bytes torch held, bytes the VM used
+        self.asked = None
+        self.asking = self.failed = False
+
+    @staticmethod
+    def _held(device):
+        import torch
+        return int(torch.cuda.memory_reserved(device))
+
+    def _ask(self):
+        import shutil
+        import subprocess
+
+        program = shutil.which("powershell.exe") or (
+            "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+        )
+        done = subprocess.run(
+            [program, "-NoProfile", "-NonInteractive", "-Command", self.COMMAND],
+            stdin = subprocess.DEVNULL,
+            stdout = subprocess.PIPE,
+            stderr = subprocess.DEVNULL,
+            cwd = "/mnt/c" if os.path.isdir("/mnt/c") else "/",
+            timeout = 60,
+        )
+        return int(done.stdout.split()[0]) * 1024
+
+    def _run(self, device):
+        try:
+            # Read before the question: what is taken meanwhile may count twice, never not at all.
+            before = self._held(device), _vm_used_bytes()
+            self.reading = (self._ask(), *before)
+        except Exception:
+            self.failed = True
+        finally:
+            self.asking = False
+            self.answered.set()
+
+    def ask(self, device):
+        with self.lock:
+            now = time.monotonic()
+            if self.asking or self.failed:
+                return
+            if self.asked is not None and now - self.asked < self.REFRESH:
+                return
+            self.asked, self.asking = now, True
+        threading.Thread(
+            target = self._run, args = (device,), name = "unsloth-windows-memory", daemon = True
+        ).start()
+
+    def available(self, device):
+        self.ask(device)
+        if self.reading is None:
+            left = self.WAIT - (time.monotonic() - self.asked)
+            self.answered.wait(max(0.0, left))
+        if self.reading is None:
+            import torch
+            free, total = torch.cuda.mem_get_info(device)
+            return int(self.SHARE * total) - (total - free) - _vm_used_bytes()
+        windows, held, vm = self.reading
+        return windows - (self._held(device) - held) - max(0, _vm_used_bytes() - vm)
+
+
+_FROM_WSL = _WindowsFromWSL()
+
+
+def ask_windows_early(device = None):
+    """At a model's load, so that the first training step finds the answer."""
+    try:
+        if _in_wsl() and _charged_to_windows(device):
+            _FROM_WSL.ask(device)
+    except Exception:
+        pass
+
+
+def _windows_can_allocate(device = None):
     """ullAvailPageFile: bytes that Windows still lets programs allocate, RAM and page file together."""
+    if _in_wsl():
+        return _FROM_WSL.available(device)
     import ctypes
 
     class Status(ctypes.Structure):
@@ -65,10 +175,10 @@ def spare_gpu_bytes(
     cached = False,
 ):
     """Caps `free` at Windows' allowance; `cached` adds torch's granted unused blocks. Speed-only: loads may exceed it."""
-    if sys.platform != "win32" or not _charged_to_windows(device):
+    if not _charged_to_windows(device):
         return free
     try:
-        limit = _windows_can_allocate() - _KEEP_FREE
+        limit = _windows_can_allocate(device) - _KEEP_FREE
         if cached:
             import torch
             limit += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
@@ -83,7 +193,7 @@ def return_cached_memory(device = None):
     try:
         import torch
 
-        if _windows_can_allocate() >= _RETURN_BELOW:
+        if _windows_can_allocate(device) >= _RETURN_BELOW:
             return False
         if (
             torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)

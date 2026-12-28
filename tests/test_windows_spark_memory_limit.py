@@ -2,7 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import os
+import platform as platform_module
+import subprocess
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -25,13 +29,14 @@ def pc(monkeypatch):
         with open(SOURCE, encoding = "utf-8") as file:
             exec(compile(file.read(), SOURCE, "exec"), ns)
         monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(platform_module, "release", lambda: "6.8.0-generic")
         monkeypatch.setattr(torch.version, "hip", hip, raising = False)
         props = types.SimpleNamespace(is_integrated = integrated)
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
         monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 30 * GB)
         monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 24 * GB)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
-        ns["_windows_can_allocate"] = lambda: 59 * GB
+        ns["_windows_can_allocate"] = lambda device = None: 59 * GB
         return ns["spare_gpu_bytes"]
 
     return build
@@ -63,7 +68,7 @@ def test_the_switch(pc, monkeypatch):
 def test_an_error_keeps_the_count_of_cuda(pc):
     spare = pc()
 
-    def fail():
+    def fail(device = None):
         raise OSError("GlobalMemoryStatusEx failed")
 
     spare.__globals__["_windows_can_allocate"] = fail
@@ -87,7 +92,7 @@ def test_unused_blocks_go_back_when_windows_runs_short(
 ):
     calls = []
     ns = pc(**where).__globals__
-    ns["_windows_can_allocate"] = lambda: left
+    ns["_windows_can_allocate"] = lambda device = None: left
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: allocated)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(1))
     assert ns["return_cached_memory"]() is returned
@@ -97,7 +102,7 @@ def test_unused_blocks_go_back_when_windows_runs_short(
 def test_the_switch_also_stops_giving_blocks_back(pc, monkeypatch):
     monkeypatch.setenv("UNSLOTH_WINDOWS_COMMIT_LIMIT", "0")
     ns = pc().__globals__
-    ns["_windows_can_allocate"] = lambda: GB
+    ns["_windows_can_allocate"] = lambda device = None: GB
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: pytest.fail("switched off"))
     assert ns["return_cached_memory"]() is False
 
@@ -108,7 +113,7 @@ def test_every_training_batch_asks_on_windows_only(monkeypatch):
     from unsloth.models import _utils
 
     _utils.patch_gradient_accumulation_fix(Trainer)
-    windows = sys.platform == "win32"
+    windows = sys.platform == "win32" or "microsoft" in platform_module.release().lower()
     assert Trainer.__dict__.get("_unsloth_returns_cached_memory", False) is windows
     if windows:
         calls = []
@@ -126,3 +131,153 @@ def test_windows_answers():
     with open(SOURCE, encoding = "utf-8") as file:
         exec(compile(file.read(), SOURCE, "exec"), ns)
     assert ns["_windows_can_allocate"]() > 1 << 20
+
+
+class _WSL:
+    """A PC with 64 GB of RAM: CUDA counts 110 GB, Windows can give `windows`, the VM has touched `vm`."""
+
+    def __init__(
+        self,
+        monkeypatch,
+        integrated = 1,
+        answer = None,
+    ):
+        self.windows, self.vm, self.held, self.used = 50 * GB, 10 * GB, 6 * GB, 5 * GB
+        self.asked, self.ns = 0, {"__name__": "windows_commit"}
+        with open(SOURCE, encoding = "utf-8") as file:
+            exec(compile(file.read(), SOURCE, "exec"), self.ns)
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(platform_module, "release", lambda: "6.18.58.1-microsoft-standard-WSL2")
+        monkeypatch.setattr(torch.version, "hip", None, raising = False)
+        props = types.SimpleNamespace(is_integrated = integrated)
+        cuda = dict(
+            get_device_properties = lambda device = None: props,
+            memory_reserved = lambda device = None: self.held,
+            memory_allocated = lambda device = None: self.used,
+            current_device = lambda: 0,
+            mem_get_info = lambda device = None: (110 * GB - self.held, 110 * GB),
+        )
+        for name, value in cuda.items():
+            monkeypatch.setattr(torch.cuda, name, value)
+        self.ns["_vm_used_bytes"] = lambda: self.vm
+        self.tracker = self.ns["_FROM_WSL"]
+        monkeypatch.setattr(self.tracker, "_ask", lambda: self.ask(answer), raising = False)
+
+    def ask(self, answer):
+        self.asked += 1
+        return self.windows if answer is None else answer()
+
+    def spare(self, **more):
+        return self.ns["spare_gpu_bytes"](110 * GB - self.held, 0, **more)
+
+
+def test_wsl_asks_windows_once_and_counts_on(monkeypatch):
+    pc = _WSL(monkeypatch)
+    assert pc.spare() == 46 * GB
+    assert pc.spare(cached = True) == 47 * GB
+    pc.held += 20 * GB
+    assert pc.spare() == 26 * GB
+    pc.vm += 8 * GB
+    assert pc.spare() == 18 * GB
+    # The VM keeps what it has touched; blocks torch gives back go to Windows.
+    pc.vm -= 9 * GB
+    pc.held -= 20 * GB
+    assert pc.spare() == 46 * GB
+    assert pc.asked == 1
+
+
+def test_wsl_asks_again_later_without_waiting(monkeypatch):
+    pc = _WSL(monkeypatch)
+    assert pc.spare() == 46 * GB
+    pc.windows = 30 * GB
+    pc.tracker.asked -= pc.tracker.REFRESH + 1
+    pc.spare()
+    for _ in range(200):
+        if pc.spare() == 26 * GB:
+            break
+        time.sleep(0.01)
+    assert pc.spare() == 26 * GB
+    assert pc.asked == 2
+
+
+def test_wsl_returns_unused_blocks_when_windows_runs_short(monkeypatch):
+    pc, calls = _WSL(monkeypatch), []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(1))
+    assert pc.ns["return_cached_memory"]() is False
+    pc.held += 35 * GB
+    assert pc.ns["return_cached_memory"]() is True
+    assert calls == [1]
+
+
+def _refused():
+    raise FileNotFoundError("powershell.exe")
+
+
+def test_a_wsl_that_cannot_ask_takes_a_careful_share(monkeypatch):
+    pc = _WSL(monkeypatch, answer = _refused)
+    # 40% of what CUDA counts, less torch's 6 GB, the VM's 10 GB and the 4 GB for other programs.
+    assert pc.spare() == pytest.approx(24 * GB, abs = 2)
+    pc.held += 30 * GB
+    assert pc.spare() == 0
+    pc.tracker.asked -= pc.tracker.REFRESH + 1
+    pc.spare()
+    assert pc.asked == 1
+
+
+def test_a_windows_that_never_answers_does_not_stop_the_run(monkeypatch):
+    release = threading.Event()
+    pc = _WSL(monkeypatch, answer = lambda: release.wait(30) and 50 * GB)
+    pc.tracker.WAIT = 0.2
+    start = time.monotonic()
+    assert pc.spare() == pytest.approx(24 * GB, abs = 2)
+    assert pc.spare() == pytest.approx(24 * GB, abs = 2)
+    assert time.monotonic() - start < 5
+    release.set()  # a late answer still counts
+    for _ in range(200):
+        if pc.spare() == 46 * GB:
+            break
+        time.sleep(0.01)
+    assert pc.spare() == 46 * GB
+
+
+@pytest.mark.parametrize("why", ["card of its own", "switched off"])
+def test_other_wsl_pcs_never_ask(monkeypatch, why):
+    if why == "switched off":
+        monkeypatch.setenv("UNSLOTH_WINDOWS_COMMIT_LIMIT", "0")
+    pc = _WSL(monkeypatch, integrated = int(why == "switched off"))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: pytest.fail("nothing to give back"))
+    pc.ns["ask_windows_early"]()
+    assert pc.spare(cached = True) == 104 * GB
+    assert pc.ns["return_cached_memory"]() is False
+    assert pc.asked == 0 and pc.tracker.asked is None
+
+
+@pytest.mark.parametrize(
+    "text, expected", [(b"51234567\r\n", 51234567 << 10), (b"\r\n", None), (b"Fehler", None)]
+)
+def test_the_question_to_windows(monkeypatch, text, expected):
+    pc, seen = _WSL(monkeypatch), []
+
+    def run(command, **options):
+        seen.append((command, options))
+        return types.SimpleNamespace(stdout = text)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    ask = type(pc.tracker)._ask
+    if expected is None:
+        with pytest.raises((IndexError, ValueError)):
+            ask(pc.tracker)
+    else:
+        assert ask(pc.tracker) == expected
+    command, options = seen[0]
+    assert command[0].endswith("powershell.exe")
+    # A terminal's input must stay with the training script.
+    assert options["stdin"] is subprocess.DEVNULL and options["timeout"]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/meminfo"), reason = "Linux")
+def test_the_memory_of_the_vm_is_read():
+    ns = {"__name__": "windows_commit"}
+    with open(SOURCE, encoding = "utf-8") as file:
+        exec(compile(file.read(), SOURCE, "exec"), ns)
+    assert ns["_vm_used_bytes"]() > 1 << 20
