@@ -21079,12 +21079,18 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                     raise
             client = getattr(self, "client", None)
             proxy = config.get("proxy")
-            if dns_servfail:
-                import httpx
+            import httpx
 
+            # The replay gets the same cap on silence as the first try.
+            read_timeout = _search_read_timeout(timeout)
+            if dns_servfail:
                 # primp may have taken its proxy from the environment, so keep that proxy on the httpx retry.
                 proxy = proxy or getattr(client, "proxy", None)
-                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
+                timeout = httpx.Timeout(
+                    timeout, connect = _search_connect_timeout(timeout), read = read_timeout
+                )
+            else:
+                timeout = httpx.Timeout(timeout, read = read_timeout)
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
