@@ -5749,6 +5749,37 @@ def _stop_rollouts_on_every_eos(source):
     )
 
 
+def _refuse_unused_peft_config(model, peft_config, trainer):
+    """Unsloth's trainers do not build a LoRA from peft_config, so without one the run would train nothing."""
+    if peft_config is None or getattr(model, "peft_config", None):
+        return
+    settings = "".join(
+        f", {name} = {sorted(value) if isinstance(value, set) else value!r}"
+        for name in ("r", "lora_alpha", "lora_dropout", "target_modules")
+        for value in (getattr(peft_config, name, None),)
+        if value is not None
+    )
+    raise ValueError(
+        f"Unsloth: {trainer} got a peft_config, but the model has no LoRA, and Unsloth's trainers do not add one. "
+        "Load the model with FastLanguageModel.from_pretrained, add the LoRA with "
+        f"model = FastLanguageModel.get_peft_model(model{settings}) and leave out peft_config. "
+        "FastVisionModel and FastModel have the same two functions."
+    )
+
+
+def _check_peft_config(init, trainer_name):
+    header = re.search(r"def __init__\(.*?\).*?:\n", init, flags = re.DOTALL)
+    if header is None or not re.search(r"\bpeft_config\b", header.group(0)):
+        return init
+    check = (
+        " " * 8
+        + "from unsloth.models.rl import _refuse_unused_peft_config\n"
+        + " " * 8
+        + f"_refuse_unused_peft_config(model, peft_config, '{trainer_name}')\n"
+    )
+    return init[: header.end()] + check + init[header.end() :]
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5784,6 +5815,7 @@ def patch_functions(
     )
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
+    init = _check_peft_config(init, RLTrainer_name)
 
     # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE).
     add_adapter_block_pattern = (

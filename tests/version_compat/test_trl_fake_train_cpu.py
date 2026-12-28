@@ -921,3 +921,81 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
             f"(train {float(grads[n].norm()):.6e}, oracle {float(want.norm()):.6e}); "
             f"use_reentrant = {trainer.args.gradient_checkpointing_kwargs.get('use_reentrant')}"
         )
+
+
+def _trainer_classes(algo):
+    import trl
+
+    where = (
+        trl
+        if hasattr(trl, f"{algo}Trainer")
+        else importlib.import_module(f"trl.experimental.{algo.lower()}")
+    )
+    trainer = getattr(where, f"{algo}Trainer")
+    if not trainer.__name__.startswith("Unsloth"):
+        pytest.skip(f"Unsloth leaves {algo}Trainer of this TRL as it is")
+    return getattr(where, f"{algo}Config"), trainer
+
+
+@pytest.mark.parametrize("algo", ["SFT", "DPO", "KTO", "ORPO", "GRPO", "RLOO", "Reward"])
+def test_a_peft_config_without_a_lora_is_refused(tmp_path, algo):
+    from datasets import Dataset
+    from peft import LoraConfig
+
+    Config, Trainer = _trainer_classes(algo)
+    model, tokenizer = _load_plain()
+    row = dict(
+        prompt = "hello",
+        chosen = " yes",
+        rejected = " no",
+        completion = " yes",
+        label = True,
+        text = "hello yes",
+    )
+    columns = dict(
+        SFT = ["text"], KTO = ["prompt", "completion", "label"], GRPO = ["prompt"], RLOO = ["prompt"]
+    ).get(algo, ["prompt", "chosen", "rejected"])
+    extra = dict(reward_funcs = lambda completions, **k: [0.0] * len(completions))
+    with pytest.raises(
+        ValueError, match = r"get_peft_model\(model, r = 4, .*target_modules = \['q_proj'\]"
+    ):
+        Trainer(
+            model = model,
+            args = Config(
+                output_dir = str(tmp_path), report_to = "none", use_cpu = True, bf16 = False, fp16 = False
+            ),
+            processing_class = tokenizer,
+            train_dataset = Dataset.from_list([{k: row[k] for k in columns}] * 8),
+            peft_config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM"),
+            **(extra if algo in ("GRPO", "RLOO") else {}),
+        )
+
+
+def test_a_model_with_a_lora_still_takes_a_peft_config(tmp_path):
+    from datasets import Dataset
+    from peft import LoraConfig, get_peft_model
+
+    Config, Trainer = _trainer_classes("SFT")
+    model, tokenizer = _load_plain()
+    config = LoraConfig(r = 4, target_modules = ["q_proj"], task_type = "CAUSAL_LM")
+    trainer = Trainer(
+        model = get_peft_model(model, config),
+        args = Config(
+            output_dir = str(tmp_path),
+            report_to = "none",
+            use_cpu = True,
+            bf16 = False,
+            fp16 = False,
+            max_steps = 1,
+            save_strategy = "no",
+            dataset_text_field = "text",
+            per_device_train_batch_size = 2,
+            gradient_checkpointing = False,
+        ),  # fmt: skip
+        processing_class = tokenizer,
+        train_dataset = Dataset.from_list([{"text": "hello there, this is a row"}] * 8),
+        peft_config = config,
+    )
+    trainer.train()
+    trained = {n for n, p in trainer.model.named_parameters() if p.requires_grad}
+    assert trained and all("lora_" in n for n in trained)
