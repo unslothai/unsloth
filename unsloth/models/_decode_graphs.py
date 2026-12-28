@@ -1999,7 +1999,10 @@ def _capture(
     try:
         with torch.cuda.stream(stream), no_cache():
             # Warmup (JIT, workspaces, lazy casts); its K / V write equals the replay's.
-            _run_step(model, fast_forward_inference, logits_fn, s, st, past_key_values)
+            kernels = sys.modules.get("unsloth.kernels.utils")
+            unpacked = getattr(kernels, "small_layers_unpacked", contextlib.nullcontext)
+            with unpacked():
+                _run_step(model, fast_forward_inference, logits_fn, s, st, past_key_values)
             stream.synchronize()
 
             def split(fn):

@@ -2485,6 +2485,22 @@ def _shim_remember(X, W, quant_state, bias):
             kept[X.numel()] = plan
 
 
+_UNPACK_SMALL = False
+
+
+@contextlib.contextmanager
+def small_layers_unpacked():
+    """For the plain step before the decode loop records one: weights of up to 4 million values are unpacked in it.
+    On an RTX 5060 Ti the recorded steps of SmolLM2-360M with 8 prompts are 6% faster after it. The recorded kernels
+    are the same, an RTX 3060 shows no difference, and the reason is not known."""
+    global _UNPACK_SMALL
+    before, _UNPACK_SMALL = _UNPACK_SMALL, True
+    try:
+        yield
+    finally:
+        _UNPACK_SMALL = before
+
+
 def shim_one_launch_again(
     X,
     W,
@@ -2840,8 +2856,15 @@ def fast_linear_forward(
             result += bias
         return result
 
+    unpack = False
     if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
-        rows = shim_one_launch_again(X, W, W_quant, bias, out)
+        # Only where the one launch is ready: a recording must not build its kernel.
+        unpack = (
+            _UNPACK_SMALL
+            and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
+            and in_dim * W_quant.shape[0] <= 1 << 22
+        )
+        rows = None if unpack else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
             return rows
 
@@ -3019,7 +3042,8 @@ def fast_linear_forward(
         out = rows
     elif (
         # bitsandbytes would run its fused gemm_4bit here; the stand-in has this kernel instead.
-        _SHIM_ROWS
+        not unpack
+        and _SHIM_ROWS
         and not _is_compiling()
         and not (torch.is_grad_enabled() and X.requires_grad)
         and 2 <= bsz <= shim_most_rows(X)

@@ -301,6 +301,34 @@ def test_plain_and_recorded_steps_take_the_one_launch():
         assert err < 2**-6, (case, err)
 
 
+def test_small_layers_are_unpacked_only_in_the_step_before_a_recording():
+    out = run(
+        """
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
+        U._gemv_rows_cap = lambda device: 4
+        res = {}
+        for N, K in ((1024, 1152), (2048, 2304)):
+            lin = bnb.nn.Linear4bit(K, N, bias = False, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
+            X, took, errs = torch.randn(8, 1, K, dtype = dtype, device = "cuda"), [], []
+            ref = reference(X, lin.weight.data, lin.weight.quant_state)
+            with torch.inference_mode():
+                for warm in (True, True, False):
+                    before = U.SHIM_ROWS_STATS["one"]
+                    if warm:
+                        with U.small_layers_unpacked(): y = U.fast_linear_forward(lin, X)
+                    else: y = U.fast_linear_forward(lin, X)
+                    took.append(U.SHIM_ROWS_STATS["one"] - before)
+                    errs.append(float((y.reshape(8, N).float() - ref).abs().max() / ref.abs().max()))
+            res[str(N)] = [took, max(errs)]
+        print("OUT " + json.dumps(res))
+        """
+    )
+    # The first call has no launch to keep ready for a recording, so it makes one.
+    assert out["1024"][0] == [1, 0, 1] and out["2048"][0] == [1, 1, 1], out
+    assert max(err for _, err in out.values()) < 2**-6, out
+
+
 def test_a_kept_launch_follows_the_stream_and_the_weight():
     out = run(
         """
