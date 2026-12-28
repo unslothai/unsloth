@@ -78,6 +78,39 @@ def test_4bit(tensors, monkeypatch, storage):
     assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))
 
 
+def test_fp8_from_load_in_fp8(tensors, monkeypatch):
+    pytest.importorskip("torchao")
+    import torchao.float8.inference as hardware
+    from torchao.quantization import quantize_
+    from unsloth.models import float8_training, loader_utils
+
+    for check in ("is_sm_at_least_89", "is_MI300"):
+        monkeypatch.setattr(hardware, check, lambda: True)
+    _, x, delta, _, dy = tensors
+    layers = {}
+    for mode in ("row", "block"):
+        layer = torch.nn.Linear(K, 256, bias = False, dtype = BF16)
+        layer.weight.data = tensors[0][torch.arange(256) % N].clone()
+        quantize_(layer, loader_utils._get_torchao_fp8_config(mode))
+        layer.weight.requires_grad_(False)
+        loader_utils._enable_float8_tensor_backward(torch.nn.Sequential(layer))
+        layers[mode] = layer
+    row = layers["row"]
+    w, pick = row.weight.dequantize(), torch.arange(256) % N
+    exact = x.float() @ w.float().t()
+    _check(
+        lambda x, delta: row._unsloth_lora_add(x)(delta), w, x, delta[:, pick], exact, dy[:, pick]
+    )
+    start = delta[:, pick].clone().requires_grad_(True)
+    y = row._unsloth_lora_add(x)(start * 1)
+    with monkeypatch.context() as m:
+        m.setattr(type(row.weight), "dequantize", lambda *args: pytest.fail("decoded the weight"))
+        assert torch.equal(torch.autograd.grad(y, start, dy[:, pick])[0], dy[:, pick])
+    assert layers["block"]._unsloth_lora_add(x) is None
+    float8_training._fp8_linear_to_16bit(row, BF16)
+    assert not hasattr(row, "_unsloth_lora_add")
+
+
 def _int8_layer(
     w,
     fp8 = True,
