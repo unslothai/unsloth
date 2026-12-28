@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const tr = {
   electricity: {
-    personal: "Tahmininiz kendi tarifenizle tüm cihazı kapsar. Sunucu sahibinin raporunda tüketim kullanıcılar arasında paylaştırılır.",
-    host: "Sunucu maliyetleri",
-    hostHint: "Geçerli dönemin tamamı için sunucu sahibinin tarifesi uygulanır. Maliyet etkin kullanıcılar arasında eşit paylaşılır. Boşta geçen süre ve bilinmeyen etkinlik ayrı hesaplanır.",
-    idle: "Boşta",
-    unknown: "Atanmamış",
+    personal: "Tahmininiz kendi tarifenizle tüm cihazı kapsar.",
+    ownerOnly: "Elektrik sayacını sunucu sahibi yönetir. Burada yalnızca geçmiş ölçümleriniz gösterilir.",
+    host: "Kullanıcı etkinliği",
+    hostHint: "Aynı kullanıcının eşzamanlı isteklerinde çakışan süre yalnızca bir kez sayılır.",
+    activeTime: "Etkin istek süresi",
+    activityGap: "Bazı istek verileri eksik. Toplamlar eksik olabilir.",
+    activityEmpty: "Kayıtlı istek yok.",
     retired: "Silinen kullanıcılar",
     archives: "Maliyet arşivi",
     archiveNotice: "Kaydedildiğinde önceki toplamlar asıl para biriminde arşivlenir. Fiyatları yeni para birimine göre güncelleyin.",

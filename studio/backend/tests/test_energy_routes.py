@@ -68,6 +68,14 @@ def test_import_is_atomic_single_use_and_isolated(api):
     assert client.post("import", json = data).status_code == 409
     who[0] = AccountContext("id2", "a", "user", "session")
     assert fetch().json()["revision"] == 0 and not fetch().json()["canImport"]
+    assert fetch().json()["ownerOnly"] and "host" not in fetch().json()
+    assert (
+        client.put(
+            "settings", json = dict(plan = dict(PLAN, enabled = True), timezone = "UTC", expected = 0)
+        ).status_code
+        == 403
+    )
+    assert fetch().json()["revision"] == 0
     assert client.post("import", json = data).status_code == 403
     assert (
         client.put("settings", json = dict(plan = PLAN, timezone = "UTC", expected = 0)).status_code == 200

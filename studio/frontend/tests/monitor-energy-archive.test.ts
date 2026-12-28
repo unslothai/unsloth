@@ -32,7 +32,7 @@ test("CSV exports all selected pages once, without labels or spreadsheet formula
   const file = await archiveCsv(archive,allDates,async offset=>{
     calls.push(offset);
     const page=rows(offset);
-    page.days[0].rows=[{kind:"user",label:"=secret()",cost:0.3,kwh:0.05,unpriced:0}];
+    page.days[0].rows=[{kind:"user",label:"=secret()",tokens:1234,seconds:0.05}];
     return page;
   });
   const csv = await file.text();
@@ -41,6 +41,29 @@ test("CSV exports all selected pages once, without labels or spreadsheet formula
   assert.match(csv,/2026-12-31,RUB,0.3,0.05,0.02,0.03,0,0,0\r\n/);
   assert.ok(csv.endsWith(",202\r\n"));
   assert.doesNotMatch(csv,/=1\+2|\+03:00|secret/);
+  assert.doesNotMatch(csv,/1234/);
+});
+test("archived activity requires output tokens and active seconds, independent of daily charges", () => {
+  const page=rows(0,1);
+  const day=page.days[0];
+  // An older day can have no activity data but must keep its energy and export.
+  day.incomplete=true;
+  checkPage(page, archive, allDates, 0);
+  const row={kind:"user" as const,label:"Ada",tokens:0,seconds:0.125};
+  day.rows=[row,{kind:"retired",label:"",tokens:7,seconds:0}];
+  checkPage(page, archive, allDates, 0);
+  for (const bad of [
+    {kind:"user",label:"Ada",kwh:1,cost:5,unpriced:0},
+    {...row,kind:"idle"}, {...row,kind:"unknown"}, {...row,tokens:0.5},
+    {...row,tokens:-1}, {...row,tokens:Number.MAX_SAFE_INTEGER+1},
+    {...row,seconds:-0.01}, {...row,seconds:Infinity}, {...row,seconds:null},
+    {...row,label:5},
+  ]) {
+    const invalid={...page,days:[{...day,rows:[bad]}]} as ArchivePage;
+    assert.throws(()=>checkPage(invalid, archive, allDates, 0),/server/);
+  }
+  Object.assign(day,{incomplete:"false"});
+  assert.throws(()=>checkPage(page, archive, allDates, 0),/server/);
 });
 test("CSV cannot combine revoked, corrupt, incomplete or repeated archive pages", async () => {
   for (const change of [
@@ -50,7 +73,7 @@ test("CSV cannot combine revoked, corrupt, incomplete or repeated archive pages"
     () => rows(0),
     (page: ArchivePage) => {page.days[0].day="=1+2";return page;},
     (page: ArchivePage) => {page.days[0].cost=Infinity;return page;},
-    (page: ArchivePage) => {page.days[0].rows=[{kind:"retired",label:"",cost:-1,kwh:0,unpriced:0}];return page;},
+    (page: ArchivePage) => {page.days[0].rows=[{kind:"retired",label:"",tokens:1,seconds:-1}];return page;},
     () => {throw Error("revoked");},
   ]) {
     await assert.rejects(archiveCsv(archive,allDates,async n=>n ? change(rows(n)) : rows(0)));

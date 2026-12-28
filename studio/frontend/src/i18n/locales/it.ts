@@ -3,11 +3,13 @@
 
 export const it = {
   electricity: {
-    personal: "La tua stima copre l’intero computer alle tue tariffe. Il riepilogo del proprietario ripartisce i consumi tra gli utenti.",
-    host: "Costi del server",
-    hostHint: "Intero periodo corrente alle tariffe del proprietario. Il costo è ripartito in parti uguali tra gli utenti attivi. Inattività e attività sconosciute sono conteggiate a parte.",
-    idle: "Inattività",
-    unknown: "Non attribuito",
+    personal: "La tua stima copre l’intero computer alle tue tariffe.",
+    ownerOnly: "Il proprietario del server gestisce il contatore elettrico. Qui vedi solo le tue letture precedenti.",
+    host: "Attività per utente",
+    hostHint: "Il tempo di sovrapposizione delle richieste dello stesso utente si conta una sola volta.",
+    activeTime: "Durata delle richieste attive",
+    activityGap: "Mancano alcuni dati sulle richieste. I totali potrebbero essere incompleti.",
+    activityEmpty: "Nessuna richiesta registrata.",
     retired: "Utenti eliminati",
     archives: "Archivio costi",
     archiveNotice: "Al salvataggio, i totali precedenti saranno archiviati nella valuta originale. Aggiorna i prezzi per la nuova valuta.",

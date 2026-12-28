@@ -84,6 +84,7 @@ def _response(access, action, *args):
         data = getattr(service, action)(scope, *args)
         if not owner:
             data.pop("host", None)
+            data["ownerOnly"] = True
         data["canImport"] = owner and not data["initialized"]
         return JSONResponse(data, headers = {"Cache-Control": "no-store"})
     except Conflict as exc:
@@ -107,6 +108,8 @@ def snapshot(access = Depends(_access)):
 @router.put("/settings")
 async def configure(request: Request, access = Depends(_access)):
     obj = await _body(request)
+    if not access[2] and isinstance(obj.get("plan"), dict) and obj["plan"].get("enabled") is True:
+        raise HTTPException(403, "Only the owner can enable host metering")
     return await run_in_threadpool(
         _response,
         access,

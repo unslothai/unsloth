@@ -16,7 +16,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     clearTimeout(id: number) { callbacks.delete(id); },
   });
   let rejectWrite=false, rejectBackup=false;
-  let account="alice", epoch=1;
+  let account="alice", epoch=1, role="owner";
   const locks=new Set<string>();
   let cpu:number|null=100;
   let stamp:number | undefined;
@@ -24,7 +24,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     getAuthSessionEpoch:()=>epoch,
     getAuthSessionMark:()=>String(epoch),
     authFetch:async(path:string)=>path==="/api/auth/account"
-      ? Response.json({account_id:account,role:"member",via_api_key:false})
+      ? Response.json({account_id:account,role,via_api_key:false})
       : new Response("",{status:404}),
     useEffect(fn: () => (() => void) | undefined) { effects.push(fn); },
     async fetchSystemInfo({gpuMaxAgeMs}:{gpuMaxAgeMs:number}) {
@@ -124,6 +124,18 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       assert.equal(locks.size,2);
       await changed("alice");
       assert.equal(state().plan.rates[0],"10");
+      await plan(true);
+      const enabled=items.get(aliceKey);
+      role="member";
+      await changed("alice");
+      assert.equal(state().ownerOnly,true);
+      assert.equal(state().plan.enabled,false);
+      assert.equal(state().plan.rates[0],"10");
+      await assert.rejects(plan(true),/owner/);
+      assert.equal(items.get(aliceKey),enabled);
+      role="owner";
+      await changed("alice");
+      assert.equal(state().plan.enabled,true);
     } finally {stop();items.clear();}
   });
   await changePlan({...initial,rates:["10"],enabled:true},0);

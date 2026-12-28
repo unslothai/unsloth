@@ -7,7 +7,7 @@ import {
   type Archive, type ArchivePage, allDates, archiveCsv, pageSize, validDates,
 } from "./energy-archive.ts";
 import { guardArchive, readArchive, removeArchiveDays, usePower } from "./energy-collector";
-import { ShareRows } from "./energy-shares";
+import { UserActivity } from "./energy-shares";
 
 const button = "min-w-0 rounded-md border bg-background px-2 py-1 text-sm hover:bg-muted disabled:opacity-40";
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
@@ -118,7 +118,9 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
                 </p>
                 {row.unpriced > 0 && <p>{t("electricity.unpriced")} · {kwh(row.unpriced)}</p>}
                 {row.missing > 0 && <p>{t("electricity.missing")} · {fmt(row.missing)} s</p>}
-                {!!row.rows?.length && <ShareRows rows={row.rows} currency={archive.currency} />}
+                {(row.rows || row.incomplete) && (
+                  <UserActivity rows={row.rows ?? []} incomplete={row.incomplete} archived />
+                )}
               </div>
             ))}
           </div>

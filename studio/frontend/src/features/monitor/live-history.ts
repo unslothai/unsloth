@@ -52,6 +52,7 @@ export interface SoftwareVersions {
 }
 
 export interface GpuSample {
+  ggufOnly?: boolean;
   key: string;
   load: number | null;
   vramUsedGb: number | null;
@@ -165,11 +166,22 @@ function timeScale(a: MonitorSample, b: MonitorSample) {
 
 // Cache only this interval, never the overlapping eight-second driver buffer.
 // A rolling window needs to re-integrate just its clipped leading interval.
+function primaryGpu(sample: MonitorSample): GpuSample | undefined {
+  // /api/system attaches a trace to a single primary CUDA device.
+  // Additional cards discovered only by llama.cpp are outside this inventory.
+  let primary: GpuSample | undefined;
+  for (const card of sample.gpus) {
+    if (card.ggufOnly) continue;
+    if (primary) return undefined;
+    primary = card;
+  }
+  return primary;
+}
+
 function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number][]): GpuEnergy | null {
-  if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000 ||
-      a.gpus.length !== 1 || b.gpus.length !== 1) return null;
-  const x = a.gpus[0], y = b.gpus[0];
-  if (x.key !== y.key || x.powerW == null || y.powerW == null ||
+  if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) return null;
+  const x = primaryGpu(a), y = primaryGpu(b);
+  if (!x || !y || x.key !== y.key || x.powerW == null || y.powerW == null ||
       !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
   const prev = a.gpuEnergy;
   const pending = prev && prev.through < a.t ? prev : undefined;

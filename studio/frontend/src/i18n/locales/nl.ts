@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const nl = {
   electricity: {
-    personal: "Uw schatting omvat de hele computer tegen uw tarieven. Het overzicht van de eigenaar verdeelt het verbruik over gebruikers.",
-    host: "Serverkosten",
-    hostHint: "De hele huidige periode tegen de tarieven van de eigenaar. Actieve gebruikers delen de kosten gelijk. Inactieve tijd en onbekende activiteit worden apart berekend.",
-    idle: "Inactief",
-    unknown: "Niet toegewezen",
+    personal: "Uw schatting omvat de hele computer tegen uw tarieven.",
+    ownerOnly: "De servereigenaar beheert de elektriciteitsmeter. U ziet alleen uw eerdere meetgegevens.",
+    host: "Gebruikersactiviteit",
+    hostHint: "Bij gelijktijdige verzoeken van dezelfde gebruiker telt de overlappende tijd maar één keer.",
+    activeTime: "Actieve verzoektijd",
+    activityGap: "Er ontbreken verzoekgegevens. De totalen kunnen onvolledig zijn.",
+    activityEmpty: "Geen verzoeken geregistreerd.",
     retired: "Verwijderde gebruikers",
     archives: "Kostenarchief",
     archiveNotice: "Bij het opslaan worden eerdere totalen in de oorspronkelijke valuta gearchiveerd. Pas de prijzen aan de nieuwe valuta aan.",

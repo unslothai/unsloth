@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const es419 = {
   electricity: {
-    personal: "Tu estimación incluye todo el equipo con tus tarifas. El desglose del propietario reparte el consumo entre los usuarios.",
-    host: "Costos del servidor",
-    hostHint: "Todo el período actual con las tarifas del propietario. El costo se reparte por igual entre los usuarios activos. La inactividad y la actividad desconocida se cuentan por separado.",
-    idle: "Inactividad",
-    unknown: "Sin asignar",
+    personal: "Tu estimación incluye todo el equipo con tus tarifas.",
+    ownerOnly: "El propietario del servidor administra el medidor de electricidad. Solo se muestran tus lecturas anteriores.",
+    host: "Actividad por usuario",
+    hostHint: "Si coinciden varias solicitudes de un usuario, el tiempo en común se cuenta una sola vez.",
+    activeTime: "Tiempo de solicitudes activas",
+    activityGap: "Faltan datos de algunas solicitudes. Los totales pueden estar incompletos.",
+    activityEmpty: "No hay solicitudes registradas.",
     retired: "Usuarios eliminados",
     archives: "Historial de costos",
     archiveNotice: "Al guardar, los totales anteriores se archivarán en su moneda original. Actualiza los precios para la nueva moneda.",

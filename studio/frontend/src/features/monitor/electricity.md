@@ -1,22 +1,22 @@
 # Energy and electricity estimates
 
-Open Settings → System → Electricity cost. Choose a meter, enter prices, enable tracking and save. On the Monitor page choose Session, Latest generation, Today, This month or All time. The floating panel shows session readings in Detailed view. Clicking its heading opens settings.
+As the server owner, open Settings → System → Electricity cost. Choose a meter, enter prices, enable tracking and save. On the Monitor page choose Session, Latest generation, Today, This month or All time. The floating panel shows session readings in Detailed view. Clicking its heading opens settings.
 
 ## Where measurements run
 
 The Studio backend samples the host about every three seconds while tracking is enabled. You can close all browser tabs or leave the dashboard. Closing Desktop to the tray may keep its backend running. Stopping the backend stops the meter. Disable tracking and save to pause it deliberately.
 
-A session lasts for the lifetime of the backend. Reopening a window or opening another tab shows the same session. Signed-in accounts have separate settings, daily totals and request counts. Each meter measures the same host, including other applications. Adding several accounts’ estimates would count shared hardware more than once.
+A session lasts for the lifetime of the backend. Reopening a window or opening another tab shows the same session. The owner's meter measures the entire host, including other applications and idle consumption. A shared server uses one meter and one tariff schedule. Other accounts retain access to their own earlier readings and archives. Their saved settings cannot start a second meter.
 
 ## Shared servers
 
-Enable the owner's meter and API Monitor logging to see the host breakdown on the owner's dashboard. The breakdown covers the current ledger across sessions. It uses the owner's meter settings, time zone and prices. Other users may have different personal estimates or leave their meters off. Only an authenticated owner can see the breakdown.
+Enable the owner's meter and API Monitor logging. On the Monitor page, open **User activity** to see output tokens and active request time by user. Only the signed-in owner sees this table. It covers the entire current ledger across sessions, regardless of the period selected for electricity readings. The output tokens on the main card still refer to the owner's own requests. Energy and charges stay with the host.
 
-The server splits each measured interval equally among the distinct accounts with overlapping requests. Two requests from the same account count as one active user. When Alice is active for two seconds and Bob joins for the second half, constant power gives Alice 75% of that interval and Bob 25%. The method estimates a share of host usage from activity windows. It cannot measure a process's physical power draw.
+The server counts the time during which a user has at least one active request. If Alice makes two overlapping requests lasting from 0 to 4 seconds and from 2 to 5 seconds, she records 5 active seconds and the output tokens of both requests. If Bob also makes a request from 2 to 5 seconds, he records 3 seconds. Consequently the sum of all users' times can exceed the elapsed time. Active time is split at midnight in the meter's time zone. Output tokens are counted on the completion date.
 
-Idle time is separate. Disabled logging, a disconnected cursor or overflow of the 4,096-completion host buffer can prevent attribution. The affected interval is marked unknown. Missing sensor coverage has its own duration. A blank tariff keeps kWh without assigning a price. The daily checkpoint stores aggregate shares by account ID, without prompts, responses or request IDs.
+Disabled logging, missing token counts, a disconnected cursor or overflow of the 4,096-completion host buffer can leave gaps. The table warns when totals may be incomplete and keeps known values visible. Older days with only cost allocations keep their original meter totals and are flagged as incomplete. There is no conversion of past charges to request durations. Hardware coverage and tariff gaps are reported separately.
 
-Renaming a user preserves their history. Deactivation and deletion stop their meter. Previously recorded charges remain in the database. The owner's breakdown groups deleted accounts under a single label. A new account that reuses a name starts with a new ID and cannot access the former account's records.
+The server stores daily activity totals by account ID, without prompts, responses or request IDs. It resolves current names when displaying results, so renaming a user preserves their history. Deleted accounts appear under one label. A new account that reuses a name starts with a new ID and cannot access the former account's records.
 
 ## Persistence
 
@@ -40,9 +40,9 @@ Settings and date-range deletions carry the revision seen by the editor. After a
 
 ## Archives
 
-Open the archives section under Electricity cost. Select a ledger and optionally set both date bounds. The table loads 100 days per page, newest first. Export CSV covers the full selected range and includes daily totals, CPU and GPU kWh, prices, output tokens, unpriced energy and missing seconds. Per-user details are visible only to the owner on days recorded with the shared meter. CSV omits account names. Each archive has its own revision. A concurrent change invalidates a stale deletion or export.
+Open the archives section under Electricity cost. Select a ledger and optionally set both date bounds. The table loads 100 days per page, newest first. Open **User activity** on a recorded day to see its per-user totals as the owner. Export CSV covers the full selected range and includes daily totals, CPU and GPU kWh, prices, output tokens, unpriced energy and missing seconds. CSV omits account names and the per-user activity table. Each archive has its own revision. A concurrent change invalidates a stale deletion or export.
 
-Archive deletion permanently removes the selected days after confirmation. Export the range first if you need a copy. Old per-name SQLite records are registered in place on first startup. Deleting dates from those archives also removes those dates from the original rows. Older records cannot be retrospectively split among users.
+Archive deletion permanently removes the selected days after confirmation. Export the range first if you need a copy of the daily meter totals. Old per-name SQLite records are registered in place on first startup. Deleting dates from those archives also removes those dates from the original rows.
 
 ## Hardware and coverage
 
@@ -70,14 +70,14 @@ The browser backup is left unchanged for rollback. New server readings, price ch
 
 An older backend that returns HTTP 404 or 405 on the initial probe uses browser collection. That mode needs a running client, secure storage and Web Locks. One tab samples the system and API Monitor and saves a daily update in local storage. Its authenticated request cursor can recover buffered completions. A server with only the original 50-entry monitor has limited token coverage. Once the client recognizes server accounting, connection failures and subsequent 404 responses show an error and never start a parallel browser sampler.
 
-Browser collection scopes its keys and locks to the account ID when available. With a server too old to identify accounts it may use a login-specific key. Server archives and the owner's shared breakdown require the updated backend.
+Browser collection scopes its keys and locks to the account ID when available. With a server too old to identify accounts it may use a login-specific key. Only the owner can start the browser sampler. An access denial never starts local tracking. Server archives and the owner's activity table require the updated backend.
 
 ## Verification
 
 From `studio/frontend` run `node --test tests/monitor-electricity.test.ts tests/monitor-energy-collector.test.ts tests/monitor-energy-server.test.ts tests/monitor-live-history.test.ts tests/monitor-sensor-energy.test.ts`. These cover calculations, graph windows, the legacy sampler and the authenticated snapshot and migration contract using isolated storage and simulated responses.
 
-After a frontend build, set `CHROMIUM` to a local Chrome or Edge executable. Run `node tests/electricity-layout.mjs` to check the editor with English and Russian labels at multiple scales. Run `node tests/electricity-dialog.mjs` to exercise the full settings dialog in both orientations, a real browser lock for the legacy sampler and a server snapshot with a deliberately different browser clock. These fixtures use isolated profiles and a simulated coarse pointer for the dialog. Set `SCREEN_DIR` to save dialog screenshots.
+After a frontend build, set `CHROMIUM` to a local Chrome or Edge executable. Run `node tests/electricity-layout.mjs` to check the editor with English and Russian labels at multiple scales. Run `node tests/electricity-dialog.mjs` to exercise the full settings dialog in both orientations, a real browser lock for the legacy sampler, member history, the owner table and archived activity. These fixtures use isolated profiles, simulated server responses and a simulated coarse pointer for the dialog. Set `SCREEN_DIR` to save dialog screenshots and the English and Russian activity cards.
 
 From `studio/backend` run `python -m pytest tests/test_energy_math.py tests/test_energy_store.py tests/test_energy_service.py tests/test_energy_routes.py tests/test_api_monitor.py`. These cover delayed readings, independent clocks, time-zone changes, partial generation groups, writer exclusion, account isolation, restart and checkpoint recovery.
 
-Run `python -m pytest tests/test_energy_accounts.py tests/test_energy_host.py tests/test_energy_archives.py tests/test_energy_sensor_boundaries.py tests/test_api_monitor_energy.py` for account lifecycle, cost allocation, archives, hardware freshness and cursor regressions. Run `node --test tests/monitor-energy-archive.test.ts` from the frontend for export and paging checks.
+Run `python -m pytest tests/test_energy_accounts.py tests/test_energy_host.py tests/test_energy_archives.py tests/test_energy_sensor_boundaries.py tests/test_api_monitor_energy.py` for account lifecycle, overlapping requests, archives, hardware freshness and cursor regressions. Run `node --test tests/monitor-energy-archive.test.ts` from the frontend for export and paging checks.

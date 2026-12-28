@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const fr = {
   electricity: {
-    personal: "Votre estimation couvre toute la machine à vos tarifs. Le bilan du propriétaire répartit la consommation entre les utilisateurs.",
-    host: "Coûts du serveur",
-    hostHint: "Toute la période en cours, aux tarifs du propriétaire. Les utilisateurs actifs partagent les coûts à parts égales. L’inactivité et les activités inconnues sont comptées séparément.",
-    idle: "Inactivité",
-    unknown: "Non attribué",
+    personal: "Votre estimation couvre toute la machine à vos tarifs.",
+    ownerOnly: "Le propriétaire du serveur gère le compteur électrique. Seuls vos anciens relevés sont affichés.",
+    host: "Activité par utilisateur",
+    hostHint: "Si des requêtes d’un même utilisateur se chevauchent, la durée commune compte une seule fois.",
+    activeTime: "Durée des requêtes actives",
+    activityGap: "Il manque des données sur les requêtes. Les totaux peuvent être incomplets.",
+    activityEmpty: "Aucune requête enregistrée.",
     retired: "Utilisateurs supprimés",
     archives: "Archives des coûts",
     archiveNotice: "L’enregistrement archive les totaux précédents dans leur devise d’origine. Mettez les prix à jour pour la nouvelle devise.",

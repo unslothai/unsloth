@@ -13,8 +13,8 @@ import {
 import { getApiPort, isTauri } from "@/lib/api-base";
 import { create } from "zustand";
 import {
-  type Archive, type ArchiveDates, type ArchivePage, type HostRow,
-  checkPage, pageSize, validDates, validRows,
+  type Archive, type ArchiveDates, type ArchivePage, type HostUsage,
+  checkPage, pageSize, validDates, validUsage,
 } from "./energy-archive.ts";
 import { freshPackage, syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
@@ -61,9 +61,7 @@ function write<T>(fn: () => T) {
     return fn();
   });
 }
-type Usage = {kwh:number; cost:number; unpriced:number};
-type Host = Usage & {currency:string; missing:number; rows:HostRow[]};
-type Summaries = {archives?: Archive[]; host?: Host};
+type Summaries = {archives?: Archive[]; host?: HostUsage; ownerOnly?: boolean};
 type Snapshot = Disk & Summaries & {
   initialized: boolean;
   canImport: boolean;
@@ -120,18 +118,16 @@ function isTotal(s: Sum | undefined) {
       .every(n => Number.isFinite(n) && n >= 0);
 }
 function validSummaries({archives, host}: Summaries) {
-  const nonnegative = (n: number) => Number.isFinite(n) && n >= 0;
-  const usage = (s: Usage) => s && [s.cost, s.kwh, s.unpriced].every(nonnegative);
-  const summary = (s: Host | Archive) => usage(s) && nonnegative(s.missing) &&
-    typeof s.currency === "string" && /^[A-Z]{3}$/.test(s.currency);
   return (archives === undefined || (Array.isArray(archives) && archives.every(a =>
-    summary(a) && typeof a.timezone === "string" && Number.isSafeInteger(a.tokens) && a.tokens >= 0 &&
+    a && [a.cost, a.kwh, a.unpriced, a.missing].every(n => Number.isFinite(n) && n >= 0) &&
+    typeof a.currency === "string" && /^[A-Z]{3}$/.test(a.currency) &&
+    typeof a.timezone === "string" && Number.isSafeInteger(a.tokens) && a.tokens >= 0 &&
     typeof a.id === "string" && /^[a-f0-9]{32}$/.test(a.id) &&
     Number.isSafeInteger(a.revision) && a.revision >= 0 && (a.label === undefined || typeof a.label === "string") &&
     ((a.first === undefined && a.last === undefined) ||
       (typeof a.first === "string" && typeof a.last === "string" && validDates({first:a.first,last:a.last}))) &&
     ["legacy","currency","zone"].includes(a.source)))) &&
-    (host === undefined || (summary(host) && validRows(host.rows)));
+    (host === undefined || (host && validUsage(host.rows, host.incomplete)));
 }
 
 function operation() {
@@ -168,6 +164,7 @@ function operation() {
     const s: Snapshot = await response.json();
     guard();
     if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
+        (s.ownerOnly !== undefined && typeof s.ownerOnly !== "boolean") ||
         (s.waiting !== undefined && typeof s.waiting !== "boolean") ||
         typeof s.initialized !== "boolean" || !valid(s.plan) ||
         !s.history || !s.totals || !s.today || !s.timezone || typeof s.session !== "string" || !validSummaries(s) ||
@@ -183,26 +180,28 @@ function display(s: Snapshot) {
   serverMark = getAuthSessionMark();
   // A poll updates totals, but should not re-render up to 1,440 tariff rows.
   const current = usePower.getState();
+  const ownerOnly = s.ownerOnly === true || !isAccountOwner();
   const samePlan = current.source === "server" && current.session === s.session &&
-    current.revision === s.revision;
+    current.revision === s.revision && current.ownerOnly === ownerOnly;
   const sameArchives = current.session === s.session && current.archives?.length === s.archives?.length &&
     s.archives?.every((a,i) => a.id === current.archives?.[i].id && a.revision === current.archives[i].revision);
   usePower.setState({
     source: "server",
-    plan: samePlan ? current.plan : s.plan,
+    ownerOnly,
+    plan: samePlan ? current.plan : ownerOnly ? { ...s.plan, enabled: false } : s.plan,
     revision: s.revision,
     session: s.session,
     history: s.history,
     totals: s.totals,
     archives: sameArchives ? current.archives : s.archives,
-    host: s.host,
+    host: ownerOnly ? undefined : s.host,
     today: s.today,
     timezone: s.initialized ? s.timezone : localZone(),
-    sample: s.sample,
-    rate: s.rate,
-    tracking: s.plan.enabled,
-    busy: s.busy,
-    waiting: s.waiting === true,
+    sample: ownerOnly ? null : s.sample,
+    rate: ownerOnly ? null : s.rate,
+    tracking: !ownerOnly && s.plan.enabled,
+    busy: !ownerOnly && s.busy,
+    waiting: !ownerOnly && s.waiting === true,
     error: s.error ? "server" : "",
   });
 }
@@ -227,12 +226,14 @@ async function openBrowserMeter(guard: () => void) {
   }, {retryNetworkErrors:false, beforeRetry:guard});
   guard();
   let scope: string;
+  let ownerOnly = !isAccountOwner();
   if (account.ok) {
     const identity = await account.json();
     if (typeof identity.account_id !== "string" || !identity.account_id ||
         identity.via_api_key !== false || (identity.account_id === "owner" && identity.role !== "owner"))
       throw Error("server");
     scope = "id:" + identity.account_id;
+    ownerOnly = identity.role !== "owner";
   } else if (account.status === 404 || account.status === 405) {
     if (isAccountOwner() && (await fetchAuthStatus()).login_mode === "single")
       scope = ownerScope;
@@ -242,6 +243,7 @@ async function openBrowserMeter(guard: () => void) {
   guard();
   if (mark !== getAuthSessionMark()) throw Error("revision");
   legacyStore = openLegacy(scope, mark);
+  return ownerOnly;
 }
 
 async function refresh() {
@@ -252,16 +254,16 @@ async function refresh() {
     const response = await op.send();
     op.guard();
     if (!serverKnown && (response.status === 404 || response.status === 405)) {
-      await openBrowserMeter(op.guard);
+      const ownerOnly = await openBrowserMeter(op.guard);
       op.guard();
-      usePower.setState({ source: "legacy" });
+      usePower.setState({ source: "legacy", ownerOnly });
       syncLocal();
       return;
     }
     if (response.ok) serverKnown = true;
     let s = await op.decode(response);
     op.guard();
-    if (!s.initialized && s.canImport === true && isTauri && getApiPort() && isAccountOwner()) {
+    if (!s.initialized && !s.ownerOnly && s.canImport === true && isTauri && getApiPort() && isAccountOwner()) {
       importing = true;
       const archive = await localOwnerArchive();
       op.guard();
@@ -349,6 +351,12 @@ export async function readArchive(
   const page: ArchivePage = await response.json();
   guard();
   checkPage(page, archive, range, offset);
+  if (usePower.getState().ownerOnly || !isAccountOwner()) {
+    for (const day of page.days) {
+      delete day.rows;
+      delete day.incomplete;
+    }
+  }
   return page;
 }
 
@@ -384,7 +392,8 @@ function publish(d: Disk) {
     }
   }
   const session = s.tracking ? s.session : d.history.session ?? d.history.days[day(d.history.last)]?.session ?? "";
-  usePower.setState({ ...d, session, error: "" });
+  // Keep old member data readable without restarting their browser sampler.
+  usePower.setState({ ...d, plan: s.ownerOnly ? { ...d.plan, enabled: false } : d.plan, session, error: "" });
 }
 function backup(d: Disk) {
   try {
@@ -398,6 +407,7 @@ function backup(d: Disk) {
 export async function changePlan(plan: Plan, expected: number) {
   if (usePower.getState().source === "checking") await refresh();
   const s = usePower.getState();
+  if (s.ownerOnly && plan.enabled) throw Error("owner");
   if (s.source !== "legacy")
     return mutate(expected, "/settings", { plan, timezone: s.timezone, archiveOnChange: true });
   await write(() => {

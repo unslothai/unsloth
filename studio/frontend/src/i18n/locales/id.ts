@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const id = {
   electricity: {
-    personal: "Perkiraan Anda mencakup seluruh perangkat dengan tarif Anda. Laporan pemilik membagi konsumsi di antara pengguna.",
-    host: "Biaya server",
-    hostHint: "Seluruh periode ini dengan tarif pemilik. Biaya dibagi rata di antara pengguna aktif. Waktu menganggur dan aktivitas tak dikenal dihitung terpisah.",
-    idle: "Menganggur",
-    unknown: "Belum dialokasikan",
+    personal: "Perkiraan Anda mencakup seluruh perangkat dengan tarif Anda.",
+    ownerOnly: "Pemilik server mengelola meteran listrik. Hanya hasil pengukuran Anda sebelumnya yang ditampilkan.",
+    host: "Aktivitas pengguna",
+    hostHint: "Waktu yang tumpang tindih untuk permintaan dari pengguna yang sama hanya dihitung sekali.",
+    activeTime: "Waktu permintaan aktif",
+    activityGap: "Sebagian data permintaan tidak tersedia. Total mungkin tidak lengkap.",
+    activityEmpty: "Belum ada permintaan yang tercatat.",
     retired: "Pengguna yang dihapus",
     archives: "Arsip biaya",
     archiveNotice: "Saat disimpan, total sebelumnya diarsipkan dalam mata uang asal. Perbarui harga untuk mata uang baru.",

@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const cs = {
   electricity: {
-    personal: "Váš odhad zahrnuje celý počítač podle vašich sazeb. V přehledu vlastníka se spotřeba dělí mezi uživatele.",
-    host: "Náklady serveru",
-    hostHint: "Celé aktuální období podle sazeb vlastníka. Aktivní uživatelé se o náklady dělí rovným dílem. Nečinnost a neznámá aktivita se účtují zvlášť.",
-    idle: "Nečinnost",
-    unknown: "Nepřiřazeno",
+    personal: "Váš odhad zahrnuje celý počítač podle vašich sazeb.",
+    ownerOnly: "Elektroměr spravuje vlastník serveru. Zobrazují se jen vaše dřívější údaje.",
+    host: "Aktivita uživatelů",
+    hostHint: "Doba souběžných požadavků stejného uživatele se započítává jen jednou.",
+    activeTime: "Doba aktivních požadavků",
+    activityGap: "Některé údaje o požadavcích chybí. Součty mohou být neúplné.",
+    activityEmpty: "Žádné zaznamenané požadavky.",
     retired: "Odstranění uživatelé",
     archives: "Archiv nákladů",
     archiveNotice: "Po uložení se dosavadní součty archivují v původní měně. Upravte ceny pro novou měnu.",

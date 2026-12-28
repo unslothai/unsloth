@@ -209,6 +209,15 @@ def _pack(value: dict) -> str:
     return json.dumps(value, allow_nan = False, separators = (",", ":"))
 
 
+def _private_days(original, days):
+    # Only the internal sampler may supply private usage, never a browser import.
+    # Preserve old allocations verbatim without interpreting them as request data.
+    for day, row in days.items():
+        for field in ("usage", "usageIncomplete", "split"):
+            if field in original[day]:
+                row[field] = original[day][field]
+
+
 def _checkpoint(source, checked, delete_range):
     """Keep only the aggregate loss if the writer dies before sensors catch up."""
     h = checked["history"]
@@ -460,11 +469,7 @@ class EnergyStore:
         # supply private recovery inputs outside the public import schema.
         if not replace_days:
             _checkpoint(disk["history"], d, delete_range)
-            # Only the internal sampler may supply host shares, never a browser import.
-            for key, row in rows.items():
-                split = disk["history"]["days"][key].get("split")
-                if split:
-                    row["split"] = split
+            _private_days(disk["history"]["days"], rows)
         if delete_range is not None:
             _check(not any(first <= key <= last for key in rows))
         records = [(*scope, key, _pack(row)) for key, row in rows.items()]

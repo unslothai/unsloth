@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const ptBR = {
   electricity: {
-    personal: "Sua estimativa considera todo o equipamento com as suas tarifas. O relatório do proprietário divide o consumo entre os usuários.",
-    host: "Custos do servidor",
-    hostHint: "Todo o período atual com as tarifas do proprietário. O custo é dividido igualmente entre os usuários ativos. A ociosidade e a atividade desconhecida são contabilizadas à parte.",
-    idle: "Ociosidade",
-    unknown: "Sem atribuição",
+    personal: "Sua estimativa considera todo o equipamento com as suas tarifas.",
+    ownerOnly: "O proprietário do servidor gerencia o medidor de energia. Apenas suas leituras anteriores são exibidas.",
+    host: "Atividade por usuário",
+    hostHint: "O tempo de sobreposição de solicitações do mesmo usuário é contado uma única vez.",
+    activeTime: "Tempo de solicitações ativas",
+    activityGap: "Faltam alguns dados das solicitações. Os totais podem estar incompletos.",
+    activityEmpty: "Nenhuma solicitação registrada.",
     retired: "Usuários excluídos",
     archives: "Arquivo de custos",
     archiveNotice: "Ao salvar, os totais anteriores serão arquivados na moeda original. Atualize os preços para a nova moeda.",

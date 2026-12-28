@@ -9,9 +9,9 @@ from core.inference.api_monitor import ApiMonitor
 from utils.account_context import AccountContext, run_as
 
 
-ALICE = AccountContext("id-a", "alice")
-RENAMED = AccountContext("id-a", "carol")
-NEW_ALICE = AccountContext("id-b", "alice")
+ALICE = AccountContext("id-a", "alice", credential_gen = "session-a")
+RENAMED = AccountContext("id-a", "carol", credential_gen = "session-a")
+NEW_ALICE = AccountContext("id-b", "alice", credential_gen = "session-b")
 
 
 def start(
@@ -140,6 +140,18 @@ def test_host_snapshot_is_separate_content_free_and_not_erased_by_ui():
     assert tokens(next_page) == [7]
     assert not next_page["partial"]
     assert not monitor.host_energy_snapshot(next_page["cursor"])["entries"]
+
+
+def test_host_feed_excludes_keyless_background_and_mismatched_subjects():
+    monitor = ApiMonitor()
+    cursor = monitor.host_energy_snapshot()["cursor"]
+    start(monitor, AccountContext("owner", "unsloth", via_api_key = True), 7)
+    start(monitor, AccountContext("id-a", "alice"), 9, done = False)
+    run_as(
+        ALICE, monitor.start, endpoint = "/chat", method = "POST", model = "x", prompt = "", subject = "carol"
+    )
+    start(monitor, AccountContext("id-b", "alice", credential_gen = "key", via_api_key = True), 11)
+    assert tokens(monitor.host_energy_snapshot(cursor)) == [11]
 
 
 def test_host_feed_capacity_and_restarts():

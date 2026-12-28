@@ -309,6 +309,7 @@ class ApiMonitorEntry:
     prompt_complete: bool = True
     # Capture attribution before a rename or a terminal callback on a worker.
     energy_key: Optional[tuple[str, str]] = field(default = None, repr = False)
+    authenticated_usage: bool = field(default = False, repr = False)
 
     def snapshot(
         self,
@@ -489,6 +490,7 @@ class ApiMonitor:
         if not self._enabled:
             return ""
         now = time.time()
+        account = current_account()
         entry = ApiMonitorEntry(
             id = f"apireq_{uuid.uuid4().hex}",
             endpoint = endpoint,
@@ -501,6 +503,9 @@ class ApiMonitor:
             updated_at = now,
             subject = subject,
             energy_key = _energy_key(subject),
+            # Background and keyless calls inherit an owner ID without authenticating.
+            # Capture only the decision at start; callbacks may run in another context.
+            authenticated_usage = account.credential_gen is not None and subject == account.username,
             via_api_key = via_api_key,
             started_monotonic = time.monotonic(),
             context_length = context_length,
@@ -1051,6 +1056,8 @@ class ApiMonitor:
             return
         now = time.monotonic()
         for key in (entry.energy_key, _HOST_ENERGY):
+            if key == _HOST_ENERGY and not entry.authenticated_usage:
+                continue
             stream = self._energy.get(key) if key else None
             if stream is not None and stream.expires > now:
                 stream.sequence += 1
@@ -1132,7 +1139,7 @@ class ApiMonitor:
                 for row in self._entries
                 if row.kind == "request"
                 and row.status == "running"
-                and (host or row.energy_key == key)
+                and (row.authenticated_usage if host else row.energy_key == key)
             )
             result["cursor"] = f"{stream.epoch}.{stream.sequence}"
             if stream.edits:

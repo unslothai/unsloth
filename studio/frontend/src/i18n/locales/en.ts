@@ -3,11 +3,13 @@
 
 export const en = {
   electricity: {
-    personal: "Your estimate covers the entire host at your rates. The owner's breakdown shares the same energy between users.",
-    host: "Server costs",
-    hostHint: "All dates in this period, at the owner's rates. Active users share the cost equally. Idle time and unknown activity are separate.",
-    idle: "Idle",
-    unknown: "Unattributed",
+    personal: "Your estimate covers the entire host at your rates.",
+    ownerOnly: "The server owner manages the electricity meter. Only your past readings are shown.",
+    host: "User activity",
+    hostHint: "Overlapping requests from the same user count once toward active time.",
+    activeTime: "Active request time",
+    activityGap: "Some request data is missing. Totals may be incomplete.",
+    activityEmpty: "No requests recorded.",
     retired: "Deleted users",
     archives: "Archived costs",
     archiveNotice: "Saving will archive the previous totals in their original currency. Update prices for the new currency.",

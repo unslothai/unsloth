@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from storage.sqlite_gate import is_busy_error
-from utils import energy_shares
+from utils import energy_usage
 from utils.account_context import OWNER_ACCOUNT_ID, AccountContext, run_as
 from utils.energy_math import _day, _tariff, empty_sum, erase, new_book, record
 from utils.energy_store import (
@@ -222,7 +222,7 @@ class _Meter:
     waiting: bool = False
     cache: dict = field(default_factory = dict)
     archives: list | None = None
-    host: energy_shares.HostWindows | None = None
+    host: energy_usage.HostUsage | None = None
     retiring: bool = False
 
     def totals(self, today, session):
@@ -279,7 +279,10 @@ class EnergyService:
         self.directory = directory
         self.people = directory() if directory else {}
         if self.directory:
-            self.active = {s for s in self.active if s[1] == LIVE}
+            self.active.intersection_update({(OWNER_ACCOUNT_ID, LIVE)})
+
+    def _owner_only(self, scope):
+        return self.directory is not None and scope[0] != OWNER_ACCOUNT_ID
 
     def _identity(self, scope):
         # The reserved alias cannot be a username. Never create a new ledger
@@ -305,6 +308,7 @@ class EnergyService:
                 if self.directory:
                     self.people = self.directory()
                     self.active = self.store.open_ledgers(self.people)
+                    self.active.intersection_update({(OWNER_ACCOUNT_ID, LIVE)})
                 self.lease = handle
                 self.thread.start()
         except BaseException:
@@ -349,6 +353,10 @@ class EnergyService:
                 disk = dict(
                     plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book()
                 )
+            if self._owner_only(scope):
+                # Older releases allowed a second meter per managed account. Preserve
+                # its ledger and rates, but never start or advance it, even on an edit.
+                disk["plan"]["enabled"] = False
             # Recovery only mutates our snapshot. Commit the affected dates with
             # the next checkpoint, even if the new session has no settled sample.
             self.meters[scope] = _Meter(disk, dirty = disk["history"].pop("_dirty", set()))
@@ -362,8 +370,12 @@ class EnergyService:
         name = self.people.get(scope[0], scope[1:])[0]
         start = run_as(AccountContext(scope[0], name), self.monitor.account_energy_snapshot, name)
         meter.cursor = start["cursor"]
-        if scope[0] == OWNER_ACCOUNT_ID and self.directory:
-            meter.host = energy_shares.HostWindows()
+        if (
+            scope[0] == OWNER_ACCOUNT_ID
+            and self.directory
+            and hasattr(self.monitor, "host_energy_snapshot")
+        ):
+            meter.host = energy_usage.HostUsage()
             meter.host.cursor = self.monitor.host_energy_snapshot()["cursor"]
 
     def _advance(
@@ -390,14 +402,15 @@ class EnergyService:
         name = self.people.get(scope[0], scope[1:])[0]
         reader = getattr(self.monitor, "account_energy_snapshot", self.monitor.energy_snapshot)
         snapshot = run_as(AccountContext(scope[0], name), reader, name, meter.cursor)
+        host_snapshot = None
         if (
             scope[0] == OWNER_ACCOUNT_ID
             and self.directory
             and hasattr(self.monitor, "host_energy_snapshot")
         ):
             if meter.host is None:
-                meter.host = energy_shares.HostWindows()
-            meter.host.observe(self.monitor, sample, previous)
+                meter.host = energy_usage.HostUsage()
+            host_snapshot = self.monitor.host_energy_snapshot(meter.host.cursor)
         if self.loop and not self.loop.is_closed() and snapshot["logging_enabled"]:
             self.loop.call_soon_threadsafe(self.monitor.schedule_energy_expiry, self.loop)
         uncertain = snapshot["partial"] or not snapshot["logging_enabled"] or meter.cursor is None
@@ -429,9 +442,10 @@ class EnergyService:
                     and (row["status"] != "completed" or row["completion_tokens"] is None),
                 )
             )
+        disk = meter.disk
+        book = disk["history"]
+        tz = get_timezone(disk["timezone"])
         if previous:
-            disk = meter.disk
-            book = disk["history"]
             record(
                 book,
                 disk["plan"],
@@ -440,13 +454,13 @@ class EnergyService:
                 self.session,
                 events,
                 uncertain = uncertain,
-                tz = get_timezone(disk["timezone"]),
+                tz = tz,
                 finalize = finalize,
                 edits = edits,
-                host = meter.host,
             )
-            if meter.host:
-                meter.host.prune(book["last"])
+        if host_snapshot is not None:
+            meter.host.observe(host_snapshot, book, sample, previous, tz)
+        if previous:
             meter.dirty.update(book["_dirty"])
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
                 meter.cache.clear()
@@ -682,6 +696,8 @@ class EnergyService:
                         previous = disk.copy()
                         disk["history"] = new_book()
                         disk["history"]["last"] = meter.point["t"] if meter.point else self.now()
+                        if meter.host:
+                            meter.host.reset(disk["history"]["last"])
                         meter.dirty.clear()
                         meter.archives = None
                     elif disk["history"].get("end"):
@@ -722,6 +738,8 @@ class EnergyService:
         if type(archive) is not bool:
             raise ValueError("Invalid archive option")
         plan = validate_plan(plan)
+        if plan["enabled"] and self._owner_only(scope):
+            raise PermissionError("Only the owner can enable host metering")
         timezone = validate_timezone(timezone)
         if self.directory:
             self._refresh_accounts()
@@ -759,6 +777,8 @@ class EnergyService:
                 self.settling.discard(scope)
 
     def migrate(self, scope, disk):
+        if self._owner_only(scope):
+            raise PermissionError("Only the owner can import a desktop archive")
         return self._edit(self._identity(scope), 0, imported = validate_import(disk))
 
     def delete(self, scope, first, last, expected):
@@ -799,19 +819,21 @@ class EnergyService:
             history["days"] = {}
             if today in book["days"]:
                 history["days"][today] = {
-                    k: v for k, v in book["days"][today].items() if k != "split"
+                    k: v for k, v in book["days"][today].items() if k in ("sum", "run", "session")
                 }
             totals = meter.totals(today, self.session)
             host = {}
             if scope[0] == OWNER_ACCOUNT_ID and self.directory:
-                host["host"] = energy_shares.report(
-                    book,
-                    today,
-                    totals["All time"],
-                    meter.cache,
-                    self.people,
-                    disk["plan"]["currency"],
-                )
+                # Polling stops when the meter is disabled. A rename or deletion
+                # must still take effect before displaying any historical labels.
+                try:
+                    people = self.directory() if book["days"] else {}
+                except Exception:
+                    host["host"] = dict(rows = [], incomplete = True)
+                else:
+                    host["host"] = energy_usage.report(book, today, meter.cache, people)
+            elif self._owner_only(scope):
+                host["ownerOnly"] = True
             sample = meter.point
             if sample and 0 <= now - sample["t"] <= 8000:
                 current = dict(t = sample["t"], cpu = None, gpu = None)

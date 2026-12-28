@@ -109,6 +109,7 @@ import { monitorSummary } from "./monitor-summary";
 import { TimeSeriesChart } from "./time-series";
 import {
   type MonitorView,
+  currentMonitorSession,
   historyKey,
   useLiveMonitorPolling,
   useLiveMonitorStore,
@@ -1500,14 +1501,18 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 
 /** Another open monitor keeps the store moving while this view is paused. */
 function useLiveReadings(paused: boolean) {
-  const live = useLiveMonitorStore();
-  const [wasPaused, setWasPaused] = useState(false);
-  const [held, setHeld] = useState<typeof live | null>(null);
-  if (paused !== wasPaused) {
-    setWasPaused(paused);
-    setHeld(paused ? live : null);
+  type Readings = ReturnType<typeof useLiveMonitorStore.getState>;
+  const [held, setHeld] = useState<{ session: number; readings: Readings } | null>(null);
+  const live = useLiveMonitorStore((state) =>
+    paused && held?.session === currentMonitorSession() ? held.readings : state,
+  );
+  const session = currentMonitorSession();
+  if (paused && held?.session !== session) {
+    setHeld({ session, readings: live });
+  } else if (!paused && held) {
+    setHeld(null);
   }
-  return held ?? live;
+  return paused && held?.session === session ? held.readings : live;
 }
 
 export function useMonitorCards(view: MonitorView, paused: boolean) {
@@ -1535,6 +1540,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     counters,
     api,
     failures,
+    systemFailures,
   } = useLiveReadings(paused);
   const now = latest(allSamples)?.t ?? Date.now();
   const { samples, packageRows, cpuWh, energyTotals, estimatedGpus } = useMemo(() => {
@@ -1546,14 +1552,14 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     };
   }, [allSamples, now, windowMs, detailed]);
   const phase = modelPhase(api);
-  const status = headerStatus(phase, failures, paused);
+  const status = headerStatus(phase, Math.max(failures, systemFailures), paused);
   const gpus = monitorGpus(system);
   const unified = gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
   const [npuStatus] = useNpuStatus();
   const dropouts = useGpuDropouts(system);
   const npu = system ? npuCard(npuStatus, [], system.npu_load_percent) : null;
   const fill = contextFill(api);
-  const stale = failures >= 2;
+  const stale = failures >= 2 || systemFailures >= 2;
   const models = detailed ? modelRows(api) : [];
   const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
   const energyValues = Object.values(energyTotals);

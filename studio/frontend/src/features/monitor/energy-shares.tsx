@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { DisclosureSummary } from "@/components/context-summary";
-import { useT } from "@/i18n";
+import { getLocale, useT } from "@/i18n";
 import { useState } from "react";
-import type { HostRow } from "./energy-archive.ts";
+import type { HostUsage } from "./energy-archive.ts";
 
 export const fmt = (x: number) =>
   x.toLocaleString(undefined, {
@@ -20,54 +20,49 @@ export const symbols: Record<string, string> = {
 export const amount = (n: number | null, c: string) =>
   n == null ? "—" : fmt(n) + " " + (symbols[c] ?? c);
 export const energy = (k: number) => (k < 1 ? fmt(k * 1000) + " Wh" : fmt(k) + " kWh");
-function UsageRow({ label, row, currency }: {
-  label: string;
-  row: { kwh: number; cost: number; unpriced: number };
-  currency: string;
-}) {
-  const cost = row.unpriced && !row.cost ? "—" : amount(row.cost, currency);
-  return (
-    <div className="grid grid-cols-3 items-baseline gap-2 tabular-nums [overflow-wrap:anywhere]">
-      <bdi>{label}</bdi>
-      <span className="text-right">{energy(row.kwh)}</span>
-      <span className="text-right">{cost}{row.unpriced > 0 && "*"}</span>
-    </div>
-  );
-}
-function Coverage({ row }: { row: { missing: number; unpriced: number } }) {
-  const t = useT();
-  return (
-    <>
-      {row.unpriced > 0 && <p>* {t("electricity.unpriced")} · {energy(row.unpriced)}</p>}
-      {row.missing > 0 && <p>{t("electricity.missing")} · {fmt(row.missing)} s</p>}
-    </>
-  );
-}
-type Total = {kwh:number; cost:number; unpriced:number; missing:number};
-export function ShareRows({ rows, currency, total }: { rows: HostRow[]; currency: string; total?: Total }) {
+
+export function UserActivity({ rows, incomplete, archived = false }: HostUsage & { archived?: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const locale = getLocale();
+  const tokens = new Intl.NumberFormat(locale);
+  const seconds = new Intl.NumberFormat(locale, { style: "unit", unit: "second" });
   return (
-    <details className={total ? "w-full border-t pt-2" : "mt-1"} onToggle={e => setOpen(e.currentTarget.open)}>
-      <DisclosureSummary>{t("electricity.host")}</DisclosureSummary>
+    <details className={archived ? "mt-1" : "w-full border-t pt-2"} onToggle={e => setOpen(e.currentTarget.open)}>
+      <DisclosureSummary value={archived ? undefined : t("electricity.all")}>
+        {t("electricity.host")}
+      </DisclosureSummary>
       {open && (
-        <div className="mt-2 space-y-2 text-xs">
-          {total && (
+        <div className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
+          {incomplete && <p role="status">{t("electricity.activityGap")}</p>}
+          {!rows.length && !incomplete && <p>{t("electricity.activityEmpty")}</p>}
+          {rows.length > 0 && (
             <>
               <p className="text-muted-foreground">{t("electricity.hostHint")}</p>
-              <div className="font-semibold">
-                <UsageRow label={t("electricity.all") + " · " + currency} row={total} currency={currency} />
+              <div className={archived ? undefined : "max-h-64 overflow-y-auto"} tabIndex={archived ? undefined : 0}>
+                <table className="w-full table-fixed text-end tabular-nums" aria-label={t("electricity.host")}>
+                  <thead className="text-muted-foreground">
+                    <tr>
+                      <th scope="col" className="text-start font-medium">{t("auth.username")}</th>
+                      <th scope="col" className="px-1 text-end font-medium">{t("electricity.tokens")}</th>
+                      <th scope="col" className="text-end font-medium">{t("electricity.activeTime")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {rows.map((row, i) => (
+                      <tr key={i}>
+                        <th scope="row" className="py-1 text-start font-normal">
+                          <bdi>{row.kind === "user" ? row.label : t("electricity.retired")}</bdi>
+                        </th>
+                        <td className="px-1">{tokens.format(row.tokens)}</td>
+                        <td>{seconds.format(row.seconds)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <Coverage row={total} />
             </>
           )}
-          <div className={total ? "max-h-64 space-y-1 overflow-y-auto" : "space-y-1"} tabIndex={total ? 0 : undefined}>
-            {rows.map((row, i) => (
-              <UsageRow key={i} currency={currency} row={row}
-                label={row.kind === "user" ? row.label : row.kind === "idle" ? t("electricity.idle")
-                  : row.kind === "retired" ? t("electricity.retired") : t("electricity.unknown")} />
-            ))}
-          </div>
         </div>
       )}
     </details>

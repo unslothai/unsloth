@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const vi = {
   electricity: {
-    personal: "Ước tính của bạn áp dụng cho toàn bộ máy theo biểu giá của bạn. Báo cáo của chủ sở hữu phân bổ mức tiêu thụ cho từng người dùng.",
-    host: "Chi phí máy chủ",
-    hostHint: "Toàn bộ kỳ hiện tại theo biểu giá của chủ sở hữu. Chi phí được chia đều cho người dùng đang hoạt động. Thời gian chờ và hoạt động không xác định được tính riêng.",
-    idle: "Thời gian chờ",
-    unknown: "Chưa phân bổ",
+    personal: "Ước tính của bạn áp dụng cho toàn bộ máy theo biểu giá của bạn.",
+    ownerOnly: "Chủ sở hữu máy chủ quản lý công tơ điện. Tại đây chỉ hiển thị các chỉ số trước đây của bạn.",
+    host: "Hoạt động theo người dùng",
+    hostHint: "Thời gian trùng nhau giữa các yêu cầu của cùng một người dùng chỉ được tính một lần.",
+    activeTime: "Thời gian yêu cầu hoạt động",
+    activityGap: "Thiếu một số dữ liệu yêu cầu. Tổng số liệu có thể chưa đầy đủ.",
+    activityEmpty: "Chưa ghi nhận yêu cầu nào.",
     retired: "Người dùng đã xóa",
     archives: "Lưu trữ chi phí",
     archiveNotice: "Khi lưu, các tổng cũ sẽ được lưu trữ bằng đơn vị tiền tệ ban đầu. Hãy cập nhật giá theo đơn vị tiền tệ mới.",

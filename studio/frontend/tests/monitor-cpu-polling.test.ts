@@ -14,7 +14,9 @@ test("polling drops late results and never bridges failures or hidden time", asy
   let countersFail = false;
   const doc = Object.assign(new EventTarget(), { hidden: false });
   let requested = false;
+  let reuse: symbol | undefined;
   const fixtures = {
+    useState(init: () => symbol) { return [reuse ?? init()]; },
     useEffect(effect: () => () => void) { cleanup = effect(); },
     async fetchSystemInfo(opts: { powerHistory?: boolean }) {
       const stamp = now + 60000;
@@ -44,9 +46,9 @@ test("polling drops late results and never bridges failures or hidden time", asy
   const stubs = new Set(["@/features/auth", "@/features/chat/api/chat-api",
     "@/hooks/use-system", "./window-store", "react"]);
   const source = `
-    export const { useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
+    export const { useState, useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
     export const AUTH_SESSION_CLEARED_EVENT="cleared", AUTH_SESSION_STORED_EVENT="stored", AUTH_SESSION_MARK_KEY="account";
-    export const useCallback = null, useState = null, retainWindowMs = () => 60000;
+    export const useCallback = null, retainWindowMs = () => 60000;
     export const useMonitorWindowStore = { getState: () => ({}) };
   `;
   const resolver = `
@@ -66,7 +68,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
     cleanup?.();
     for (const key of ["window", "document", "fixtures"]) Reflect.deleteProperty(globalThis, key);
   });
-  const { useLiveMonitorPolling, useLiveMonitorStore } = await import("../src/features/monitor/use-live-monitor.ts");
+  const { useLiveMonitorPolling, useLiveMonitorStore, currentMonitorSession } = await import("../src/features/monitor/use-live-monitor.ts");
   const state = useLiveMonitorStore.getState;
   const flush = () => new Promise(resolve => setImmediate(resolve));
   useLiveMonitorPolling(1000, false);
@@ -83,6 +85,9 @@ test("polling drops late results and never bridges failures or hidden time", asy
   tick!();
   await flush();
   assert.equal(state().failures, 1);
+  assert.equal(state().systemFailures, 1);
+  assert.ok(state().system?.gpu?.available);
+  assert.equal(state().samples.at(-1)?.gpus.length, 0);
   assert.equal(state().counters, null);
   assert.equal(state().samples.at(-1)?.cpuPowerW, null);
   now += 5000;
@@ -144,7 +149,9 @@ test("polling drops late results and never bridges failures or hidden time", asy
     await flush();
     assert.ok(state().api);
     tick!();
+    const heldSession = currentMonitorSession();
     window.dispatchEvent(new Event("cleared"));
+    assert.notEqual(currentMonitorSession(), heldSession);
     await flush();
     assert.equal(state().api,null);
     assert.equal(state().samples.length,0);
@@ -156,6 +163,27 @@ test("polling drops late results and never bridges failures or hidden time", asy
     cleanup!();
     window.dispatchEvent(Object.assign(new Event("storage"),{key:"account"}));
     assert.deepEqual(state(),useLiveMonitorStore.getInitialState());
+  });
+  await t.test("rate changes preserve a sample while a long missed interval breaks energy",async()=>{
+    reuse = Symbol("same subscriber");
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    now += 1000;
+    tick!();
+    useLiveMonitorPolling(5000,false);
+    await flush();
+    assert.equal(state().samples.at(-1)?.t, now);
+    assert.ok(!state().samples.at(-1)?.breakBefore);
+    useLiveMonitorPolling(1000,false);
+    now += 1000;
+    tick!();
+    await flush();
+    now += 16000;
+    tick!();
+    await flush();
+    assert.ok(state().samples.at(-1)?.breakBefore);
+    cleanup!();
+    reuse = undefined;
   });
   await t.test("wall rollback during fetch does not stall the timer",async()=>{
     useLiveMonitorPolling(1000,false);

@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const zhTW = {
   electricity: {
-    personal: "個人估算依你的費率計算整台主機的耗電量。擁有者的明細會將耗電量分攤給各使用者。",
-    host: "伺服器費用",
-    hostHint: "依擁有者的費率統計本期全部費用，由活躍使用者平均分攤。閒置時間與未知活動分開計算。",
-    idle: "閒置",
-    unknown: "未分配",
+    personal: "個人估算依你的費率計算整台主機的耗電量。",
+    ownerOnly: "電表由伺服器擁有者管理。這裡只會顯示你過去的讀數。",
+    host: "使用者活動",
+    hostHint: "同一位使用者多個請求的重疊時間只計算一次。",
+    activeTime: "請求活動時間",
+    activityGap: "部分請求資料遺失，統計結果可能不完整。",
+    activityEmpty: "尚無請求紀錄。",
     retired: "已刪除的使用者",
     archives: "費用封存",
     archiveNotice: "儲存後，先前的總額會以原幣別封存。請依新幣別更新價格。",

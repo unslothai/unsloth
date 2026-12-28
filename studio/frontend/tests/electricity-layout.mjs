@@ -148,7 +148,7 @@ const out = await build({
       load(id) {
         if (id === resolve("test-entry.jsx")) return fixture;
         if (id === "\0@/i18n")
-          return 'export const useT=()=>k=>window.messages[k.split(".")[1]]';
+          return 'export const getLocale=()=>"en",useT=()=>k=>window.messages[k.split(".")[1]]';
         if (id === "\0@/lib/native-files")
           return 'export const downloadBlobStreaming=()=>{throw Error("unexpected export")},isDownloadCancelled=()=>false';
         if (id.endsWith("/settings-dialog-store"))

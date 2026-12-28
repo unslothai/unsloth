@@ -586,27 +586,13 @@ def _supplement(book, field, curve, left, end, weights, tz):
         left = right
 
 
-def _settle(
-    book,
-    plan,
-    left,
-    right,
-    cpu,
-    gpu,
-    events,
-    edits,
-    weights,
-    tz,
-    boundaries,
-    host = None,
-):
+def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, boundaries):
     """Sweep request edges once. Overlapping generations share a single charge."""
     prior = set(book.get("running", ())) if book.get("pending") else set()
     lost = prior.difference(q.get("id") for q in events)
     if lost:
         book["generation"]["incomplete"] = True
     cuts = {left, right}
-    shares = host.sweep(left, right, cuts) if host is not None else None
     cuts.update(range((left // 60000 + 1) * 60000, right, 60000))
     cuts.update(edit["at"] for edit in edits if left < edit["at"] < right)
     cuts.update(at for at, _, _ in weights if left < at < right)
@@ -679,18 +665,10 @@ def _settle(
         if not deleted:
             if targets is None:
                 targets = _dated_rows(book, current_date)
-            if shares:
-                shares.advance(l, book["days"][current_date].setdefault("split", {}))
-                before = targets[0]
-                kwh, cost, unpriced = before["kwh"], before["cost"], before["unpriced"]
             for s in targets:
                 _charge(s, cpu_part, gpu_part, seconds, current, tariff, signature, gpu.estimated)
                 if uncertain or lost:
                     s["partialTokens"] = True
-            if shares:
-                shares.charge(
-                    before["kwh"] - kwh, before["cost"] - cost, before["unpriced"] - unpriced
-                )
             if active:
                 charge = _charge(
                     g, cpu_part, gpu_part, seconds, current, tariff, signature, gpu.estimated
@@ -700,11 +678,8 @@ def _settle(
                     g["incomplete"] = True
                 else:
                     g["genCost"] += charge
-        else:
-            if shares:
-                shares.advance(l, None)
-            if active:
-                g["incomplete"] = True
+        elif active:
+            g["incomplete"] = True
         finishing = ends.get(r, ())
         credited = None
         for q in finishing:
@@ -726,8 +701,6 @@ def _settle(
         if credited and not active and not carry:
             _close(book, r, tz, date, credited)
         l = r
-    if shares:
-        shares.finish()
     for entries in instants.values():
         for q in entries:
             _unpriced(book, q, tz)
@@ -745,7 +718,6 @@ def record(
     edits = (),
     tz = None,
     finalize = False,
-    host = None,
 ):
     """Consume one pair of observations and one delta of request completions.
 
@@ -835,7 +807,6 @@ def record(
             weights,
             tz,
             (cpu_end, gpu_end),
-            host,
         )
     else:
         # Even with no new sensor timestamp, a late completion can fall

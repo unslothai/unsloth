@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const zhCN = {
   electricity: {
-    personal: "个人估算按你的费率计算整台主机的能耗。所有者的明细会将能耗分摊给各用户。",
-    host: "服务器费用",
-    hostHint: "按所有者的费率统计本期全部费用，由活跃用户平均分摊。空闲时间和未知活动单独计算。",
-    idle: "空闲",
-    unknown: "未分配",
+    personal: "个人估算按你的费率计算整台主机的能耗。",
+    ownerOnly: "电表由服务器所有者管理。这里只显示你以前的读数。",
+    host: "用户活动",
+    hostHint: "同一用户多个请求的重叠时段只计算一次。",
+    activeTime: "请求活跃时间",
+    activityGap: "部分请求数据缺失，统计结果可能不完整。",
+    activityEmpty: "暂无请求记录。",
     retired: "已删除用户",
     archives: "费用归档",
     archiveNotice: "保存后，之前的总额将以原货币归档。请按新货币更新价格。",

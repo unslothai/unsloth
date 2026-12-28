@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const pl = {
   electricity: {
-    personal: "Twój szacunek obejmuje cały komputer według Twoich stawek. Raport właściciela dzieli zużycie między użytkowników.",
-    host: "Koszty serwera",
-    hostHint: "Cały bieżący okres według stawek właściciela. Koszt jest dzielony po równo między aktywnych użytkowników. Bezczynność i nieznana aktywność są rozliczane osobno.",
-    idle: "Bezczynność",
-    unknown: "Nieprzypisane",
+    personal: "Twój szacunek obejmuje cały komputer według Twoich stawek.",
+    ownerOnly: "Licznikiem energii zarządza właściciel serwera. Widzisz tu tylko swoje wcześniejsze odczyty.",
+    host: "Aktywność użytkowników",
+    hostHint: "Wspólny czas jednoczesnych żądań tego samego użytkownika jest liczony tylko raz.",
+    activeTime: "Czas aktywnych żądań",
+    activityGap: "Brakuje części danych o żądaniach. Sumy mogą być niepełne.",
+    activityEmpty: "Nie zarejestrowano żądań.",
     retired: "Usunięci użytkownicy",
     archives: "Archiwum kosztów",
     archiveNotice: "Po zapisaniu poprzednie sumy trafią do archiwum w oryginalnej walucie. Zaktualizuj ceny dla nowej waluty.",

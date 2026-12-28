@@ -195,9 +195,10 @@ def test_cross_midnight_deletion_only_excludes_affected_generation_prices(store,
         assert after["cost"] == 5 and after["first"] == DAYS[1]
 
 
-def test_archived_allocation_is_owner_opt_in_and_resolves_current_identity(store):
+def test_archived_usage_is_owner_opt_in_and_resolves_current_identity(store):
     disk = sample()
-    disk["history"]["days"][DAYS[0]]["split"] = {"private-id": [2, 1, 0]}
+    disk["history"]["days"][DAYS[0]]["usage"] = {"private-id": [2, 1]}
+    disk["history"]["days"][DAYS[1]]["split"] = {"private-id": [55, 88, 0]}
     with store.batch() as db:
         archives.archive(db, "id", disk, "currency")
         (meta,) = archives.summaries(db, "id")
@@ -207,11 +208,11 @@ def test_archived_allocation_is_owner_opt_in_and_resolves_current_identity(store
         assert "private-id" not in str(regular)
         people = {"private-id": ("renamed", True)}
         owner = archives.page(*args, people = people)["days"]
-        assert "rows" not in owner[0]
-        assert owner[1]["rows"] == [dict(kind = "user", label = "renamed", kwh = 2, cost = 1, unpriced = 0)]
+        assert "rows" not in owner[0] and owner[0]["incomplete"]
+        assert owner[1]["rows"] == [dict(kind = "user", label = "renamed", tokens = 2, seconds = 1)]
         assert "private-id" not in str(owner[1]["rows"])
         assert archives.page(*args, people = {})["days"][1]["rows"] == [
-            dict(kind = "retired", label = "", kwh = 2, cost = 1, unpriced = 0)
+            dict(kind = "retired", label = "", tokens = 2, seconds = 1)
         ]
         with pytest.raises(LookupError):
             archives.page(db, "foreign", *args[2:], people = people)

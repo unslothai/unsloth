@@ -77,7 +77,8 @@ function finite(value: number | null | undefined): number | null {
 }
 
 function gpuSamples(system: SystemInfoResponse | null): GpuSample[] {
-  return monitorGpus(system).map(({ key, device }) => ({
+  return monitorGpus(system).map(({ key, device, ggufOnly }) => ({
+    ggufOnly,
     key: historyKey(key, device),
     load: finite(device.gpu_utilization_pct),
     vramUsedGb: finite(device.vram_used_gb),
@@ -159,7 +160,9 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const stamp = fresh ? system?.cpu?.sampled_at_ms : undefined;
     const wallJump = previous?.mono != null &&
       (measured <= previous.t || Math.abs(measured - previous.t - (mono - previous.mono)) > 1000);
-    const reset = !previous || measured - previous.t > 15000 || !system || wallJump;
+    // A missing chart point can still be covered by the sensor history.
+    // Always split on an actual pause, a failed read or an unsafe clock gap.
+    const reset = !previous || !system || wallJump || measured - previous.t > 15000;
     const prior = reset ? undefined : previous?.sync;
     const observation = api?.server_time ? syncClock(prior, apiReceived, latency, api.server_time * 1000) : undefined;
     const jump = observation?.jump ?? false;
@@ -196,10 +199,11 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
         state.samples,
         sample,
         retainWindowMs(useMonitorWindowStore.getState().customMinutes) + 15000,
-        !jump && !reset && sample.gpus.length === 1
+        !jump && !reset
           ? translateGpuTrace(system?.gpu_power_history, gpuOffset) : undefined,
       ),
-      system,
+      // Retain inventory for warnings only. The sample above still has no readings.
+      system: system ?? state.system,
       counters,
       api: api ?? state.api,
       failures: system || counters || api ? 0 : state.failures + 1,
@@ -269,34 +273,41 @@ function reschedule(): void {
   }
 }
 
+function detachPoller(id: symbol) {
+  if (!pollers.delete(id) || pollers.size > 0) return;
+  epoch++;
+  continuous = false;
+  document.removeEventListener("visibilitychange", onVisibility);
+  if (timer !== null) {
+    window.clearTimeout(timer);
+    timer = null;
+  }
+}
+
 export function useLiveMonitorPolling(
   intervalMs: number,
   paused: boolean,
 ): void {
+  // An interval change updates an existing subscriber. Only the last real
+  // unsubscribe should discard an in-flight sample and break the energy trace.
+  const [id] = useState(() => Symbol("live-monitor"));
   useEffect(() => {
     if (paused) {
+      detachPoller(id);
       return;
     }
-    const id = Symbol("live-monitor");
     if (pollers.size === 0) {
       document.addEventListener("visibilitychange", onVisibility);
     }
     pollers.set(id, intervalMs);
     reschedule();
-    return () => {
-      pollers.delete(id);
-      if (pollers.size > 0) {
-        return;
-      }
-      epoch++;
-      continuous = false;
-      document.removeEventListener("visibilitychange", onVisibility);
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    };
-  }, [intervalMs, paused]);
+  }, [id, intervalMs, paused]);
+  useEffect(() => () => detachPoller(id), [id]);
+}
+
+// A paused view must retire its private snapshot on sign-out too.
+export function currentMonitorSession(): number {
+  return accountGeneration;
 }
 
 export type MonitorView = "overview" | "detailed";

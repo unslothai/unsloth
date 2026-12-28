@@ -75,7 +75,7 @@ def register_legacy(db, scope):
 
 def archive(db, account, disk, source):
     """Seal the validated aggregates. Never persist cursors, request IDs or sensor buffers."""
-    from utils.energy_store import _pack, validate_import
+    from utils.energy_store import _pack, _private_days, validate_import
 
     if not isinstance(account, str) or not account or source not in ("legacy", "zone", "currency"):
         raise ValueError("Invalid archive")
@@ -83,12 +83,7 @@ def archive(db, account, disk, source):
     days = data["history"].pop("days")
     if not days:
         return
-    for day, row in days.items():
-        # Only the internal ledger supplies allocation data. Browser import
-        # validation strips this field before it reaches the live ledger.
-        split = disk["history"]["days"][day].get("split")
-        if split:
-            row["split"] = split
+    _private_days(disk["history"]["days"], days)
     summary = _summary(data["plan"]["currency"], data["timezone"], days.items(), {})
     key = uuid.uuid4().hex
     db.execute(
@@ -159,7 +154,7 @@ def page(
     *,
     people = None,
 ):
-    from utils.energy_shares import public_rows
+    from utils.energy_usage import public_rows
     from utils.energy_store import _uint
 
     _uint(offset)
@@ -196,8 +191,11 @@ def page(
         values["missing"] += missing
         values["tokens"] += tokens
         item = dict(day = day, **{key: values[key] for key in _FIELDS})
-        if people is not None and row.get("split"):
-            item["rows"] = public_rows(row["split"], people)
+        if people is not None:
+            if row.get("usage"):
+                item["rows"] = public_rows(row["usage"], people)
+            if row.get("usageIncomplete") or row.get("split"):
+                item["incomplete"] = True
         days.append(item)
     return dict(revision = revision, count = count, days = days)
 

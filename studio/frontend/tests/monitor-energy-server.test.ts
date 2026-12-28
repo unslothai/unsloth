@@ -300,8 +300,14 @@ test("the server owns accounting, migration and revisions", async (t) => {
       {totals:{...raw.totals,Today:{}}},
       {totals:{...raw.totals,Today:{...raw.totals.Today,estimated:"yes"}}},
       {waiting:1},
+      {ownerOnly:"yes"},
       {archives:[{currency:"RUB",cost:-1}]},
       {host:{currency:"USD",cost:10,rows:[{}]}},
+      {host:{rows:[],incomplete:1}},
+      {host:{rows:[{kind:"user",label:"Ada",seconds:1,tokens:-1}]}},
+      {host:{rows:[{kind:"user",label:"Ada",seconds:-1,tokens:123}]}},
+      {host:{currency:"USD",cost:2,kwh:0.5,unpriced:0,missing:0,
+        rows:[{kind:"user",label:"Ada",cost:2,kwh:0.5,unpriced:0}]}},
     ]) {
       respond=()=>Response.json({...raw,...bad});
       await advance();
@@ -313,10 +319,10 @@ test("the server owns accounting, migration and revisions", async (t) => {
     respond=()=>Response.json(snapshot(2));
     await advance();
   });
-  await t.test("a new currency keeps old totals distinct and owner allocations clear on session changes",async()=>{
+  await t.test("a new currency keeps old totals distinct and owner activity clears on session changes",async()=>{
     const archives=[{id:"f".repeat(32),revision:1,source:"currency",currency:"RUB",timezone:"UTC",first:"2026-03-01",last:"2026-03-31",kwh:1,cost:8,unpriced:0,missing:0,tokens:100}];
-    const row={label:"old", kind:"retired",cost:2,kwh:0.5,unpriced:0};
-    const host={currency:"USD",cost:2,kwh:0.5,unpriced:0,missing:0,rows:[row]};
+    const row={label:"", kind:"retired",tokens:112,seconds:0.5};
+    const host={rows:[row,{kind:"user",label:"Ada",tokens:12,seconds:3.75}],incomplete:true};
     const next={...plan,currency:"USD",rates:["4"]};
     respond=()=>Response.json({...snapshot(3),plan:next,archives,host});
     await changePlan(next,2);
@@ -326,10 +332,12 @@ test("the server owns accounting, migration and revisions", async (t) => {
     const archive=state().archives![0];
     const dates={first:"2026-03-01",last:"2026-03-31"};
     const signal=new AbortController().signal;
-    const day={day:dates.first,kwh:1,cpu:0.6,gpu:0.4,cost:8,unpriced:0,missing:0,tokens:100};
+    const day={day:dates.first,kwh:1,cpu:0.6,gpu:0.4,cost:8,unpriced:0,missing:0,tokens:100,...host};
     respond=()=>Response.json({revision:1,count:1,days:[day]});
     const page=await readArchive(archive,dates,0,signal);
     assert.equal(page.days[0].cost,8);
+    assert.deepEqual(page.days[0].rows,host.rows);
+    assert.equal(page.days[0].incomplete,true);
     assert.match(calls.at(-1)!.path,/archive\/f{32}\?first=2026-03-01&last=2026-03-31&offset=0&limit=100$/);
     respond=()=>Response.json({revision:2,count:1,days:[day]});
     await assert.rejects(readArchive(archive,dates,0,signal),/revision/);
@@ -346,6 +354,32 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.equal(state().archives,undefined);
     assert.equal(state().host,undefined);
     assert.equal(state().plan.currency,"RUB");
+  });
+  await t.test("members never receive owner activity in the display store or archive view", async()=>{
+    const archive={id:"e".repeat(32),revision:1,source:"zone",currency:"RUB",timezone:"UTC",kwh:1,cost:8,unpriced:0,missing:0,tokens:100};
+    const host={rows:[{kind:"user",label:"other",tokens:112,seconds:2}],incomplete:true};
+    owner=false;
+    try {
+      respond=()=>Response.json({...snapshot(3),ownerOnly:true,host,archives:[archive]});
+      await changeUser();
+      assert.equal(state().host,undefined);
+      assert.equal(state().ownerOnly,true);
+      assert.equal(state().plan.enabled,false);
+      assert.equal(state().tracking,false);
+      assert.equal(state().sample,null);
+      assert.equal(state().totals?.Today.cost,0.125);
+      const sent=calls.length;
+      await assert.rejects(changePlan(plan,3),/owner/);
+      assert.equal(calls.length,sent);
+      const day={day:"2026-03-01",kwh:1,cpu:0.6,gpu:0.4,cost:8,unpriced:0,missing:0,tokens:100};
+      respond=()=>Response.json({revision:1,count:1,days:[{...day,...host}]});
+      const page=await readArchive(state().archives![0],{first:day.day,last:day.day},0,new AbortController().signal);
+      assert.deepEqual(page.days,[day]);
+    } finally {
+      owner=true;
+      respond=()=>Response.json(snapshot(3));
+      await changeUser();
+    }
   });
   await t.test("archive deletion uses its own revision, handles a conflict and leaves the active plan intact",async()=>{
     const archive={id:"e".repeat(32),revision:7,source:"legacy",currency:"RUB",timezone:"UTC",kwh:1,cost:8,unpriced:0,missing:0,tokens:100};
@@ -399,6 +433,12 @@ test("the server owns accounting, migration and revisions", async (t) => {
       assert.equal(state().totals,undefined);
       assert.equal(state().plan.enabled,false);
       assert.deepEqual(state().history,book());
+      if (status===403) {
+        respond=()=>new Response("",{status:404});
+        await advance();
+        assert.equal(state().source,"checking");
+        assert.equal(samples,0);
+      }
       respond=()=>Response.json(snapshot(2));
       await advance();
       assert.equal(state().session,"session-123");

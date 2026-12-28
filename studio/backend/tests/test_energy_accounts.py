@@ -6,11 +6,14 @@ import sqlite3
 
 import pytest
 
-from test_energy_service import OTHER, OWNER, PLAN, EnergyService, EnergyStore, Rig
+from test_energy_service import OTHER, PLAN, EnergyService, EnergyStore, Rig
+
+
+OWNER = ("owner", "alice")
 
 
 def directory():
-    return {"abc": ("alice", True), "xyz": ("bob", True)}
+    return {"owner": ("alice", True), "xyz": ("bob", True)}
 
 
 def test_identity_follows_rename_reuse_and_retirement(tmp_path):
@@ -27,21 +30,21 @@ def test_identity_follows_rename_reuse_and_retirement(tmp_path):
     hw.complete(OWNER, 1, tokens = 7)
     hw.step()
     srv.tick()
-    renamed = ("abc", "carol")
-    people["abc"] = ("carol", True)
+    renamed = ("owner", "carol")
+    people["owner"] = ("carol", True)
     hw.events[renamed] = hw.events[OWNER]
     hw.complete(renamed, 2, tokens = 17)
     hw.step()
     srv.tick()
     assert srv.view(renamed)["totals"]["Today"]["tokens"] == 24
     assert len(srv.active) == 1
-    people["abc"] = ("carol", False)
+    people["owner"] = ("carol", False)
     hw.step()
     srv.tick()
     assert not srv.active
     assert not store.active()
     frozen = srv.view(renamed)["totals"]["All time"]
-    people.pop("abc")
+    people.pop("owner")
     people["new"] = ("carol", True)
     srv = service()
     for _ in range(2):
@@ -51,6 +54,45 @@ def test_identity_follows_rename_reuse_and_retirement(tmp_path):
     assert srv.view(renamed)["totals"]["All time"] == frozen
     assert frozen["tokens"] == 24 and frozen["cost"] > 0
     assert not store.active()
+
+
+def test_managed_account_never_resumes_a_second_host_meter(tmp_path):
+    from test_energy_store import disk
+    from utils.energy_store import LIVE
+
+    people, hw = directory(), Rig()
+    managed = ("xyz", "bob")
+    db = EnergyStore(tmp_path / "existing.sqlite3")
+    old = disk(2)
+    db.save((managed[0], LIVE), old, 0)
+    srv = EnergyService(db, hw, hw.sample, now = lambda: hw.t, directory = lambda: people.copy())
+    assert not srv.active
+    snapshot = srv.view(managed)
+    assert snapshot["ownerOnly"] and "host" not in snapshot
+    assert snapshot["plan"] == dict(old["plan"], enabled = False)
+    with pytest.raises(PermissionError):
+        srv.configure(managed, PLAN, "UTC", 1)
+    with pytest.raises(PermissionError):
+        srv.migrate(managed, old)
+    hw.step()
+    srv.tick()
+    assert not hw.reads
+    srv.configure(OWNER, PLAN, "UTC", 0)
+    hw.step()
+    srv.tick()
+    assert srv.active == {(OWNER[0], LIVE)}
+    assert srv.view(OWNER)["totals"]["Today"]["seconds"] == 3
+    assert srv.view(managed)["totals"] == snapshot["totals"]
+    assert db.load((managed[0], LIVE)) == old
+    reads = hw.reads
+    saved = srv.configure(managed, snapshot["plan"], "UTC", 1)
+    assert saved["totals"] == snapshot["totals"]
+    deleted = srv.delete(managed, "2025-01-01", "2025-01-01", 2)
+    assert (
+        deleted["totals"]["All time"]["missing"]
+        == old["history"]["days"]["2025-01-02"]["sum"]["missing"]
+    )
+    assert hw.reads == reads
 
 
 def test_archive_atomic_failure_and_no_cross_currency_sum(tmp_path):
@@ -143,21 +185,21 @@ def test_retirement_retries_same_revision_even_if_reactivated(tmp_path):
     srv.configure(OWNER, PLAN, "UTC", 0)
     hw.step()
     srv.tick()
-    people["abc"] = ("alice", False)
+    people["owner"] = ("alice", False)
     with closing(sqlite3.connect(db.path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         hw.step()
         srv.tick()
         frozen = srv.view(OWNER)
         assert frozen["error"] and not frozen["plan"]["enabled"]
-    people["abc"] = ("alice", True)
+    people["owner"] = ("alice", True)
     for _ in range(3):
         hw.step()
         srv.tick()
     assert not srv.active
     assert not srv.view(OWNER)["error"]
     assert srv.view(OWNER)["totals"] == frozen["totals"]
-    assert db.load(("abc", LIVE))["revision"] == frozen["revision"]
+    assert db.load(("owner", LIVE))["revision"] == frozen["revision"]
 
 
 def test_existing_names_archived_in_place_once(tmp_path):
@@ -167,21 +209,21 @@ def test_existing_names_archived_in_place_once(tmp_path):
     people = directory()
     db = EnergyStore(tmp_path / "legacy.sqlite3")
     db.save(OWNER, disk(3), 0)
-    db.save(("abc", "older"), disk(1), 0)
+    db.save(("owner", "older"), disk(1), 0)
     before = db.load(OWNER)
     for _ in range(2):
-        assert db.open_ledgers(people) == {("abc", LIVE)}
-        assert db.active() == [("abc", LIVE)]
+        assert db.open_ledgers(people) == {("owner", LIVE)}
+        assert db.active() == [("owner", LIVE)]
         assert db.load(OWNER) == before
-        assert not db.load(("abc", LIVE))["history"]["days"]
-        assert db.load(("abc", LIVE))["plan"] == before["plan"]
-        assert len(db.archives("abc")) == 2
+        assert not db.load(("owner", LIVE))["history"]["days"]
+        assert db.load(("owner", LIVE))["plan"] == before["plan"]
+        assert len(db.archives("owner")) == 2
         assert not db.archives("xyz")
-    for old in db.archives("abc"):
-        db.delete_archive("abc", old["id"], "0001-01-01", "9999-12-31", old["revision"])
+    for old in db.archives("owner"):
+        db.delete_archive("owner", old["id"], "0001-01-01", "9999-12-31", old["revision"])
     db.open_ledgers(people)
-    assert not db.archives("abc")
-    assert db.load(("abc", LIVE))["plan"] == before["plan"]
+    assert not db.archives("owner")
+    assert db.load(("owner", LIVE))["plan"] == before["plan"]
 
 
 def test_short_deactivation_cannot_charge_across_an_invisible_pause(tmp_path):
@@ -196,9 +238,9 @@ def test_short_deactivation_cannot_charge_across_an_invisible_pause(tmp_path):
     )
     srv.configure(OWNER, PLAN, "UTC", 0)
     hw.step(1000)
-    people["abc"] = ("alice", False)
-    srv.retire_account("abc")
-    people["abc"] = ("alice", True)
+    people["owner"] = ("alice", False)
+    srv.retire_account("owner")
+    people["owner"] = ("alice", True)
     hw.step(2000)
     srv.tick()
     assert not srv.active

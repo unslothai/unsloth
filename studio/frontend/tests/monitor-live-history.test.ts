@@ -767,6 +767,20 @@ test("dashboard never assigns a trace across a pause, failed poll or changed GPU
   }
 });
 
+test("a GGUF-only card cannot steal or suppress the primary GPU trace", () => {
+  const a = sample(0, 40), b = sample(1000, 40);
+  const aux = { ...a.gpus[0], key: "gguf-1", ggufOnly: true, powerW: 18 };
+  a.gpus.push(aux);
+  b.gpus.unshift(aux);
+  const trace: [number, number][] = [[0, 200], [500, 200], [1000, 200]];
+  const { energyTotals } = windowEnergy(appendSample([a], b, 60000, trace), 0);
+  assert.equal(energyTotals["0"], 200 / 3600);
+  assert.equal(energyTotals["gguf-1"], 18 / 3600);
+  const isolated = { ...b, gpus: [aux] };
+  assert.equal(windowEnergy(appendSample([{ ...a, gpus: [aux] }], isolated, 60000, trace), 0)
+    .energyTotals["gguf-1"], 18 / 3600);
+});
+
 test("an unavailable driver settles the previous GPU tail with the same fallback as the meter", () => {
   let rows = appendSample([sample(0,40)],sample(1000,40),60000,[[0,100],[500,100],[900,100]]);
   rows = appendSample(rows,sample(2000,40));

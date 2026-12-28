@@ -6,11 +6,13 @@ import type { en } from "./en.ts";
 
 export const de = {
   electricity: {
-    personal: "Ihre Schätzung umfasst den gesamten Rechner zu Ihren Tarifen. In der Übersicht des Eigentümers wird der Verbrauch auf die Nutzer verteilt.",
-    host: "Serverkosten",
-    hostHint: "Gesamter aktueller Zeitraum zum Tarif des Eigentümers. Die Kosten werden gleichmäßig auf die aktiven Nutzer verteilt. Leerlauf und unbekannte Aktivitäten zählen separat.",
-    idle: "Leerlauf",
-    unknown: "Nicht zugeordnet",
+    personal: "Ihre Schätzung umfasst den gesamten Rechner zu Ihren Tarifen.",
+    ownerOnly: "Der Serverinhaber verwaltet den Stromzähler. Hier sehen Sie nur Ihre früheren Messwerte.",
+    host: "Nutzeraktivität",
+    hostHint: "Bei gleichzeitigen Anfragen derselben Person zählt die gemeinsame Zeit nur einmal.",
+    activeTime: "Aktive Anfragezeit",
+    activityGap: "Einige Anfragedaten fehlen. Die Summen können unvollständig sein.",
+    activityEmpty: "Keine Anfragen erfasst.",
     retired: "Gelöschte Nutzer",
     archives: "Kostenarchiv",
     archiveNotice: "Beim Speichern werden die bisherigen Summen in der ursprünglichen Währung archiviert. Passen Sie die Preise an die neue Währung an.",

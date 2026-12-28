@@ -2,15 +2,18 @@
 
 export type HostRow = {
   label: string;
-  kind: "user" | "retired" | "idle" | "unknown";
-  kwh: number;
-  cost: number;
-  unpriced: number;
+  kind: "user" | "retired";
+  tokens: number;
+  seconds: number;
 };
-export function validRows(rows: HostRow[]) {
-  return Array.isArray(rows) && rows.every(r => r && typeof r.label === "string" &&
-    ["user", "retired", "idle", "unknown"].includes(r.kind) &&
-    [r.cost, r.kwh, r.unpriced].every(n => Number.isFinite(n) && n >= 0));
+export type HostUsage = { rows: HostRow[]; incomplete?: boolean };
+export function validUsage(rows: HostRow[], incomplete?: boolean) {
+  // Old cost shares cannot tell us how long a request was active.
+  return (incomplete === undefined || typeof incomplete === "boolean") &&
+    Array.isArray(rows) && rows.every(r => r && typeof r.label === "string" &&
+      (r.kind === "user" || r.kind === "retired") &&
+      Number.isSafeInteger(r.tokens) && r.tokens >= 0 &&
+      Number.isFinite(r.seconds) && r.seconds >= 0);
 }
 export type Archive = {
   id: string;
@@ -27,11 +30,10 @@ export type Archive = {
   missing: number;
   tokens: number;
 };
-export type ArchiveDay = Pick<Archive, "kwh" | "cost" | "unpriced" | "missing" | "tokens"> & {
+export type ArchiveDay = Pick<Archive, "kwh" | "cost" | "unpriced" | "missing" | "tokens"> & Partial<HostUsage> & {
   day: string;
   cpu: number;
   gpu: number;
-  rows?: HostRow[];
 };
 export type ArchivePage = { count: number; revision: number; days: ArchiveDay[] };
 export type ArchiveDates = { first: string; last: string };
@@ -54,7 +56,7 @@ export function checkPage(
   if (!Number.isSafeInteger(page.count) || page.count < 0 ||
       !Array.isArray(page.days) || page.days.length !== Math.max(0, Math.min(pageSize, page.count - offset)) ||
       !page.days.every(d => d && dateOnly(d.day) && d.day >= range.first && d.day <= range.last &&
-        (d.rows === undefined || validRows(d.rows)) &&
+        validUsage(d.rows === undefined ? [] : d.rows, d.incomplete) &&
         Number.isSafeInteger(d.tokens) && d.tokens >= 0 &&
         [d.kwh, d.cpu, d.gpu, d.cost, d.unpriced, d.missing].every(n => Number.isFinite(n) && n >= 0)))
     throw Error("server");

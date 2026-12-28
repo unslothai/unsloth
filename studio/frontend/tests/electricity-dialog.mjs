@@ -17,7 +17,7 @@ const output = process.env.SCREEN_DIR;
 if (output) mkdirSync(output, { recursive: true });
 // Headless Edge exposes a fine pointer. Substitute only the form's coarse
 // pointer media condition. The viewport and all container sizes remain real.
-// Render the owner-visible tab with no session or remote backend.
+// Render the owner-visible tab with a local display identity and no remote backend.
 const entry = `
 import React from "react";
 import {createRoot} from "react-dom/client";
@@ -26,12 +26,17 @@ import {TooltipProvider} from "./src/components/ui/tooltip";
 import {SettingsDialog} from "./src/features/settings/settings-dialog";
 import {useSettingsDialogStore} from "./src/features/settings/stores/settings-dialog-store";
 import {usePower,EnergyCollector,changePlan} from "./src/features/monitor/energy-collector";
-import {EnergyCard} from "./src/features/monitor/electricity-ui";
+import {EnergyCard,ElectricitySettings} from "./src/features/monitor/electricity-ui";
 import {getLocale,setLocale,translate} from "./src/i18n";
 import {initial,preset,addZone,empty,book} from "./src/features/monitor/electricity";
 import "./src/index.css";
+const member=location.search.includes("member");
+localStorage.setItem("unsloth_auth_token","fixture."+btoa(JSON.stringify({
+  role:member?"member":"owner",sub:"fixture"
+}))+".fixture");
 if(location.search.includes("server")) {
   const language=location.search.includes("ru")?"ru":"en";
+  const capture=location.search.includes("capture");
   let sampled=false, waiting=true, stage=0;
   const stats={...empty(),seconds:3600,kwh:1,gpu:1,cost:12.34,estimated:true};
   window.fetch=async input=>{
@@ -41,9 +46,11 @@ if(location.search.includes("server")) {
     return Response.json({
       initialized:true,canImport:false,revision:1,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
-      host:{currency:"USD",kwh:1,cost:8.21,unpriced:0,missing:0,rows:[
-        {label:"example_really_long_account_name",kind:"user",kwh:0.6,cost:4.21,unpriced:0},
-        {label:"",kind:"retired",kwh:0.4,cost:4,unpriced:0}]},
+      ownerOnly:member,
+      host:{rows:[
+        {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735,seconds:18.25},
+        {label:"mira",kind:"user",tokens:1208,seconds:36.5},
+        {label:"",kind:"retired",tokens:64,seconds:0.125}]},
       totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:latest},
       busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
       rate:4,timezone:"Europe/Moscow",today:"2026-03-01",
@@ -51,9 +58,10 @@ if(location.search.includes("server")) {
   };
   const container=document.querySelector("#root");
   container.className="@container/monitor p-3";
-  container.style.width="320px";
+  container.style.width=capture?"100%":"320px";
+  if(capture)document.body.className="@container/page";
   Promise.resolve(setLocale(language)).then(()=>
-    createRoot(container).render(<><EnergyCollector/><EnergyCard/></>)
+    createRoot(container).render(<><EnergyCollector/><EnergyCard/>{member&&<ElectricitySettings/>}</>)
   );
   let tries=0;
   const timer=setInterval(()=>{
@@ -61,6 +69,15 @@ if(location.search.includes("server")) {
     const text=document.querySelector("#root").innerText.replaceAll(",",".");
     const warning=text.includes(translate("electricity.estimated",{},getLocale()));
     const sensing=text.includes(translate("electricity.waiting",{},getLocale()));
+    if(member&&text.includes(translate("electricity.ownerOnly",{},getLocale()))&&text.includes("12.34 $")) {
+      document.title=container.querySelector(".energy-form")&&
+        !container.querySelector("input[type=checkbox],.energy-meter,section details")&&
+        !text.includes("example_really_long_account_name")&&!text.includes("100.0 W")&&!sampled
+        ?"member":"failed";
+      clearInterval(timer);
+      navigator.sendBeacon("/settled");
+      return;
+    }
     if(!stage&&warning&&text.includes("100.0 W")&&text.includes("12.34 $")&&text.includes("0.40 $")) {
       // The session keeps its estimate while a newer reply waits behind a pending group.
       const period=document.querySelector("select");
@@ -80,13 +97,22 @@ if(location.search.includes("server")) {
       stage=3;
       return;
     }
-    if(stage===3&&text.includes("8.21 $")&&text.includes("example_really_long_account_name")&&
+    if(stage===3&&text.includes(capture?"alex":"example_really_long_account_name")&&
        text.includes(translate("electricity.retired",{},getLocale()))&&!sampled) {
+      const table=container.querySelector("details table");
+      const cells=[...table.querySelectorAll("tbody td")].map(x=>x.innerText);
+      const seconds=new Intl.NumberFormat(language,{style:"unit",unit:"second"});
+      const usage=table.querySelectorAll("thead th").length===3&&
+        table.innerText.includes(translate("electricity.tokens",{},getLocale()))&&
+        table.innerText.includes(translate("electricity.activeTime",{},getLocale()))&&
+        cells.length===6&&cells[0]==="735"&&cells[1]===seconds.format(18.25)&&
+        cells[4]==="64"&&cells[5]===seconds.format(0.125)&&
+        !/[$€₽]|Wh/.test(table.innerText)&&table.parentElement.scrollWidth<=table.parentElement.clientWidth+1;
       const price=[...container.querySelectorAll("strong")].find(el=>
         el.innerText.replaceAll(",",".")==="0.20 $");
       const range=document.createRange();
       if(price)range.selectNodeContents(price);
-      document.title=getLocale()===language&&price&&range.getClientRects().length===1&&
+      document.title=getLocale()===language&&usage&&price&&range.getClientRects().length===1&&
         container.scrollWidth<=container.clientWidth+1?"server":"layout";
     } else if(++tries<60)return;
     else document.title="failed";
@@ -122,10 +148,10 @@ const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="
 window.fetch=async input=>{
  const path=new URL(input.url??input,location.href).pathname;
  if(path==="/api/energy")return new Response("",{status:404});
- if(path==="/api/auth/account")return Response.json({account_id:"fixture",role:"member",via_api_key:false});
+ if(path==="/api/auth/account")return Response.json({account_id:"fixture",role:"owner",via_api_key:false});
  if(path==="/api/energy/archive/"+"b".repeat(32))return Response.json({
    revision:1,count:1,days:[{day:"2026-01-03",kwh:0.7,cpu:0.2,gpu:0.5,cost:6.16,tokens:19,missing:4,unpriced:0.03,
-     rows:[{kind:"user",label:"history_test_user",kwh:0.7,cost:6.16,unpriced:0.03}]}]});
+     incomplete:true,rows:[{kind:"user",label:"history_test_user",tokens:161,seconds:5.25}]}]});
  if(location.search.includes("sampler")){
    if(path==="/api/system")return Response.json({gpu:{available:true,devices:[{power_draw_w:75}]}});
    if(path==="/api/inference/monitor/energy")return Response.json({
@@ -184,7 +210,11 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
  // matches the summary of the outer archive disclosure itself.
  archive.querySelector(":scope > div details > summary")?.click();
  for(let i=0;i<60&&!archive.innerText.includes("history_test_user");i++)await frame();
- if(!archive.innerText.includes("history_test_user")||archive.querySelector("time")?.textContent!=="2026-01-03"||archive.scrollWidth>archive.clientWidth+1)
+ const activity=archive.querySelector("details table");
+ if(!activity?.innerText.includes("history_test_user")||!activity.innerText.includes("161")||
+    !activity.innerText.replaceAll(",",".").includes("5.25")||/EUR|Wh/.test(activity.innerText)||
+    !archive.querySelector("details [role=status]")||
+    archive.querySelector("time")?.textContent!=="2026-01-03"||archive.scrollWidth>archive.clientWidth+1)
    throw Error("archive display or overflow");
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));
@@ -372,11 +402,20 @@ try {
           [...args, "--dump-dom", new URL("/test?sampler", url).href], options);
         assert.equal(smoke.stdout.match(/<title>(.*?)<\/title>/)?.[1], "sampling",
           "sampler must acquire a real browser lock");
+        const member = await run(process.env.CHROMIUM,
+          [...args, "--dump-dom", new URL("/test?server&member", url).href], options);
+        assert.equal(member.stdout.match(/<title>(.*?)<\/title>/)?.[1], "member",
+          "members can view past totals without the owner table or a second meter");
         for (const language of ["en", "ru"]) {
           const card = await run(process.env.CHROMIUM,
             [...args, "--dump-dom", new URL("/test?server&" + language, url).href], options);
           assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
-            language + " server totals and tariff, generation awaiting sensors, narrow price layout");
+            language + " server totals, waiting generation, narrow prices and owner usage");
+          if (output) await run(process.env.CHROMIUM, [
+            ...args.filter(x => !x.startsWith("--window-size=")), "--window-size=900,570",
+            "--screenshot=" + join(output, "usage-" + language + ".png"),
+            new URL("/test?server&capture&" + language, url).href,
+          ], options);
         }
       }
       const { stdout } = await run(
