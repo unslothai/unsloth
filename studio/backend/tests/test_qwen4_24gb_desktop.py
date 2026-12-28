@@ -23,6 +23,14 @@ LONG_PROMPTS = (
     "LLAMA_QSA_PROMPT_RANGE",
 )
 CARDS = {"4090": "8.9", "3090": "8.6"}
+BY_HAND = {
+    "target900": {"extra_args": ["--fit-target", "900"]},
+    "target1500": {"extra_args": ["--fit-target", "1500"]},
+    "env900": {"env": {"LLAMA_ARG_FIT_TARGET": "900"}},
+    "reserve_off": {"env": {"UNSLOTH_MEASURED_RESERVE": "0"}},
+    "dflash_target600": {"env": {"UNSLOTH_DFLASH_CACHE_FIT_TARGET_MIB": "600"}},
+    "ubatch1536": {"extra_args": ["--ubatch-size", "1536"]},
+}
 FREE = (20992, 21504, 22200, 22528, 22600)
 
 
@@ -46,6 +54,14 @@ def plans(tmp_path_factory):
     profiles["4090_wsl_free"] = card("4090", 22600, wsl = True)
     profiles["4090_typed"] = card("4090", 22200, extra_args = ["--spec-draft-n-max", "3"])
     profiles["4090_target"] = card("4090", 22200, extra_args = ["--fit-target", "1500"])
+    for n in CARDS:
+        for free in (21504, 22600, 24082):
+            for name, given in BY_HAND.items():
+                profiles[f"{n}_{free}_{name}"] = card(n, free, **given)
+    f16 = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+    for target in ("900", "1500"):
+        given = [*f16, "--fit-target", target]
+        profiles[f"4090_short_{target}"] = card("4090", 21504, extra_args = given)
     cell = "cuda-{}|qwen4_35b_a3b_{}|v24|g4|r64|{}"
     ids = {k: cell.format("linux", "q4kxl", k) for k in profiles}
     ids["win"] = cell.format("win", "q4kxl", "4090_22200")
@@ -104,16 +120,16 @@ def test_wsl2_keeps_the_settings_of_a_free_card(plans):
 
 
 @pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
-def test_other_files_keep_the_short_drafts_beside_a_desktop(plans, quant, monkeypatch):
+def test_other_files_keep_the_short_drafts(plans, quant, monkeypatch):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     row, env = plans["4090_22200"][0], _env(plans["4090_22200"])
     other = [str(a).replace("UD-Q4_K_XL", quant) for a in row["argv"]]
-    for free, drafts in ((22200, False), (22600, True)):
+    for free in (22200, 22600):
         rows = [r for r in lc._PIN_OPT_INS if r.env == "LLAMA_DFLASH2_P_CUM"]
         near = [r for r in rows if 89 in r.cuda_sms and r.free_mib[0] < free <= r.free_mib[1]]
         assert any(r.when(row["argv"], env) for r in near)
-        assert any(r.when(other, env) for r in near) == drafts
+        assert not any(r.when(other, env) for r in near)
 
 
 @pytest.mark.parametrize(
@@ -155,3 +171,56 @@ def test_a_3090_without_the_reserve_keeps_its_old_launch(tmp_path):
     row = rows[cid]
     assert H.flag(row[2], "--fit-target") == "1024"
     assert not {"LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"} & set(_env(row))
+
+
+@pytest.mark.parametrize("quant", ["UD-Q4_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-IQ4_XS", "UD-Q6_K"])
+@pytest.mark.parametrize("card", ["4090", "3090"])
+def test_longer_drafts_never_come_without_the_larger_reserve(plans, card, quant, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.delenv(lc._DFLASH_CACHE_FIT_TARGET_ENV, raising = False)
+    row, env = plans[f"{card}_22600"][0], _env(plans[f"{card}_22600"])
+    argv = [str(a).replace("UD-Q4_K_XL", quant) for a in row["argv"]]
+    argv[argv.index("--fit-target") + 1] = "1024"
+    sm = {"4090": 89, "3090": 86}[card]
+    seen = set()
+    for free in range(20993, 24577, 64):
+        for kv, ubatch in (("q8_0", "2048"), ("q8_0", "1536"), ("f16", "2048"), ("f16", "1024")):
+            cmd = [*argv, "--cache-type-k", kv, "--cache-type-v", kv, "--ubatch-size", ubatch]
+            drafts = any(
+                r.env == "LLAMA_DFLASH2_P_CUM"
+                and sm in r.cuda_sms
+                and r.free_mib[0] < free <= r.free_mib[1]
+                and r.when(cmd, env)
+                for r in lc._PIN_OPT_INS
+            )
+            got = lc._card24_fit_target_argv(cmd, env, "qwen4exp", (free,), sm == 86)
+            assert got or not drafts, (free, kv, ubatch)
+            seen.add(drafts)
+    assert (True in seen) == (quant == "UD-Q4_K_XL")
+
+
+def test_longer_drafts_need_the_reserve_whatever_was_set_by_hand(plans):
+    kept = set()
+    for name, row in plans.items():
+        env, ctx = _env(row), int(H.flag(row[2], "-c"))
+        if "LLAMA_DFLASH2_P_CUM" in env and ctx > 65536:
+            assert int(H.flag(row[2], "--fit-target")) >= 1216, name
+            assert "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB" in env, name
+            kept.add(name)
+    assert {"4090_22600", "3090_22600", "4090_22600_ubatch1536"} <= kept
+    for name in ("4090_21504_target1500", "4090_24082_target1500", "3090_21504_target1500"):
+        # The user's own target leaves enough: it stays, and so do the longer drafts.
+        assert name in kept and H.flag(plans[name][2], "--fit-target") == "1500"
+    short = ("target900", "env900", "reserve_off", "dflash_target600")
+    for name in (f"4090_21504_{given}" for given in short):
+        assert H.flag(plans[name][2], "--spec-draft-n-max") == "3"
+        assert not {*STEP, "LLAMA_MOE_PROMPT_CHAIN"} & set(_env(plans[name])), name
+
+
+def test_a_short_context_needs_only_the_usual_target(plans):
+    for target, drafts in (("900", "3"), ("1500", "7")):
+        row = plans[f"4090_short_{target}"]
+        assert int(H.flag(row[2], "-c")) <= 65536 and H.flag(row[2], "--fit-target") == target
+        assert H.flag(row[2], "--spec-draft-n-max") == drafts
+        assert ("GGML_CUDA_HC_STEP_FUSE" in _env(row)) == (drafts == "7")

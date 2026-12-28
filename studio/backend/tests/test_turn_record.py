@@ -1577,7 +1577,7 @@ def test_a_number_no_page_can_have_does_not_stop_the_notes(said):
     ]
     (exchange,) = turn_record._exchanges(turn[1:])
     assert exchange.text.startswith("The apple costs 3.")
-    turn_record._further(exchange)
+    turn_record._further(exchange.body)
 
 
 def test_a_request_reads_a_passage_once_and_leaves_nothing_behind(monkeypatch):
@@ -1656,3 +1656,78 @@ def test_a_long_line_that_many_results_repeat_is_not_quoted():
     pages = [call(i, body = f"{line}\nEntry {i} is short.", url = f"{URL}/{i}") for i in range(4)]
     units = turn_record._units(exchanged(*pages), [0, 1, 2, 3], turn_record._features("the fee"))
     assert [unit.text for unit in units] == [f"Entry {i} is short." for i in range(4)]
+
+
+def test_the_notes_of_a_run_stay_the_same_text(monkeypatch):
+    log = [f"line {i}: worker {i % 7} ready" for i in range(400)]
+    log[217] = "line 217: server of 水车 on port 8113"
+    code = call(0, name = "python", body = "\n".join(log), code = "print(log)")
+    facts = {3: "Harbour fee: 412 euros", 7: "The harbour fee was 390 euros in 2019."}
+    question = "Which port does the server of 水车 use, and what is the harbour fee?"
+
+    def notes():
+        record, prompts, _ = loop(question, [code, *reads(8, facts)])
+        return left(record, prompts[-1])
+
+    text = """python print(log)
+[Compacted to save room: 1 earlier tool result of this request was removed and this list replaces it. Quotes are exact.]
+1. python print(log): finished
+Quote: line 217: server of 水车 on port 8113
+The newest removed results, cut where marked:
+[1, cut]
+line 0: worker 0 ready
+[215 similar lines]
+line 216: worker 6 ready
+line 217: server of 水车 on port 8113
+line 218: worker 1 ready
+[180 similar lines]
+line 399: worker 0 ready
+web_search https://example.org/page 11845
+[Removed to save room] already read characters 0-7107, 7173-14214 of 90000; not read: 7107-7173, 16583-16849; the next read is below
+Exact quotes from it that match the request:
+[character 7184] ## Part 3
+Harbour fee: 412 euros
+search_conversation finds the rest of the removed text."""
+    assert notes() == text
+    # The same when every compaction works all of it out again.
+    monkeypatch.setattr(turn_record, "lru_cache", lambda maxsize: lambda work: work)
+    assert notes() == text
+
+
+def test_a_result_that_opens_with_two_rows_alike_quotes_its_last_line():
+    log = ["done file 17", "done epoch 1064", *(f"step {n} loss 0.{n}" for n in range(20, 26))]
+    assert turn_record._printed("\n".join(log), False) == ("last line: ", "step 25 loss 0.25")
+
+
+def test_what_a_price_judged_is_not_judged_again_for_the_compaction(monkeypatch):
+    judged = []
+    units = turn_record._units
+    monkeypatch.setattr(
+        turn_record,
+        "_units",
+        lambda dropped, *rest: judged.append(len(dropped)) or units(dropped, *rest),
+    )
+    request = [{"role": "user", "content": "What is the harbour fee?"}]
+    newest = call(9, name = "terminal", body = "The bank opens at nine.", command = "hours")
+    pages = reads(3, {0: "Harbour fee: 412"}, 12000)
+    branch = [*request, *(message for read in pages for message in read), newest[0]]
+    record = TurnRecord(lambda: branch)
+
+    def fit(messages, record, **options):
+        return fit_checkpoint_context(
+            messages,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = True,
+            checkpoint_source = request,
+            turn_record = record,
+            **options,
+        )
+
+    fit([*branch, {**newest[1], "content": ""}], record.preview(), force_reset = True)
+    branch.append(newest[1])
+    priced = len(judged)
+    prompt, _ = fit(branch, record)
+    assert "Harbour fee: 412" in left(record, prompt)
+    assert priced and len(judged) == priced
