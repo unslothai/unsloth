@@ -137,13 +137,14 @@ const DividerRule: FC<{
       )}
     >
       <span aria-hidden={true} className={rule} />
-      <span className="inline-flex shrink-0 items-center gap-1">
+      <span className={cn("inline-flex items-center gap-1", pending ? "min-w-0" : "shrink-0")}>
         {pending ? (
           <span
             data-slot="compaction-divider-label"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap leading-none"
+            // Wraps instead of pushing Cancel out of a narrow pane.
+            className="inline-flex min-w-0 items-center gap-1.5 leading-tight"
           >
-            <HugeiconsIcon icon={Clock01Icon} className="size-3.5" aria-hidden={true} />
+            <HugeiconsIcon icon={Clock01Icon} className="size-3.5 shrink-0" aria-hidden={true} />
             {label}
           </span>
         ) : (

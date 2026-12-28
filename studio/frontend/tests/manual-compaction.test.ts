@@ -618,6 +618,9 @@ test("a queued compaction reads as queued, can be cancelled, and is announced", 
   assert.match(divider, /border-dashed/);
   // Plain text: the finished marker keeps the hover details, the queued one opens nothing.
   assert.match(divider, /\{pending \? \(\s*<span\s+data-slot="compaction-divider-label"/);
+  // The longer queued label wraps in a narrow pane rather than pushing Cancel out of the column.
+  assert.match(divider, /pending \? "min-w-0" : "shrink-0"/);
+  assert.match(divider, /className="inline-flex min-w-0 items-center gap-1\.5 leading-tight"/);
   assert.doesNotMatch(divider, /Your next message (is sent|starts)/);
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /onCancel=\{\(\) => useCompactRequestStore\.getState\(\)\.clear\(threadId\)\}/);
