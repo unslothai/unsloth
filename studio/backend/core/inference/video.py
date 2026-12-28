@@ -31,6 +31,7 @@ family's official base repos, or a local path the user explicitly picked.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import collections
 import functools
@@ -15284,6 +15285,7 @@ class VideoBackend:
             nonlocal ltx25_client, ltx25_encoder_on_card
             from .video_ltx25 import (
                 encoder_resident_for_plan,
+                encoder_weights_mib,
                 ltx25_te_quant_scheme,
                 server_weights_mib,
                 start_text_encoder,
@@ -15321,9 +15323,8 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
-                server_weights_mib = server_weights_mib(
-                    plan, ltx25_te_quant_scheme(text_encoder_quant)
-                ),
+                server_weights_mib = server_weights_mib(plan),
+                encoder_weights_mib = encoder_weights_mib(plan),
                 **({"hosted_only": True} if ltx25_hosted_only else {}),
             )
             # Overwriting a newer worker orphans it from token cleanup.
@@ -15492,6 +15493,13 @@ class VideoBackend:
                     "video.denoiser_prequant: no pre-quantized denoiser was seeded; re-planning "
                     "memory at the dense bf16 DiT size"
                 )
+                if ltx25_client is not None and not ltx25_encoder_moves:
+                    from .video_ltx25 import encoder_counts_on_the_server
+
+                    # It was told the INT8 weights, and the full-size ones come now.
+                    if encoder_counts_on_the_server(ltx25_client, str(device)):
+                        _stop_ltx25_encoder(ltx25_client)
+                        ltx25_encoder_moves = True
                 denoiser_seed_scheme = None
                 denoiser_seed_gb = None
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(settled_te_scale, log = False)
@@ -17595,6 +17603,7 @@ class VideoBackend:
                 logger.warning("video.lora_strength: loading the model instead: %s", exc)
                 return False
             video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
             len(files),
@@ -17602,6 +17611,17 @@ class VideoBackend:
             time.monotonic() - start,
         )
         return True
+
+    def _commit_changed_loras(self, state: Any, token: Optional[int]) -> None:
+        """A change in place is a load of its own: load ids and waiting clips tell models apart by the state object."""
+        changed = copy.copy(state)
+        with self._lock:
+            if self._state is state:
+                self._state = changed
+                if self._float_seeds is not None and self._float_seeds[0] is state:
+                    self._float_seeds = (changed, self._float_seeds[1])
+            if self._load_token == token:
+                self._loading = None
 
     @contextlib.contextmanager
     def _between_clips(self, state: Any, token: Optional[int]) -> Any:
@@ -17690,6 +17710,7 @@ class VideoBackend:
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
             len(baked),

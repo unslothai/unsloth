@@ -9141,8 +9141,6 @@ export const es419 = {
     toast: {
       chatNotFound: "Chat no encontrado",
       chatNotFoundDescription: "Ese chat ya no existe, así que abrimos uno nuevo.",
-      connectionsDisabled: "Proveedores de modelos desactivados",
-      connectionsDisabledDescription: "Se dejó de usar el modelo alojado.",
       alreadyLoading: "Este modelo ya se está cargando",
       alreadyLoadingDescription: "Se está descargando como parte de la carga en curso.",
       downloadingInBackground: "Descargando en segundo plano",

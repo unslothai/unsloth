@@ -1129,6 +1129,43 @@ def test_a_replica_that_never_starts_puts_the_split_back(monkeypatch, why):
     assert pool.describe()["moved_to_primary"] == {}
 
 
+@pytest.mark.parametrize(
+    "free, back",
+    [(8000, False), (9000, False), (12000, True)],
+    ids = ["less room", "this model's own copy is still there", "room again"],
+)
+def test_a_new_load_is_worth_it_only_once_the_card_has_the_missing_room(monkeypatch, free, back):
+    cr = _cr()
+    monkeypatch.setattr(cr, "ReplicaProcess", _NoStartServer([], None))
+    limit = [9000]
+    monkeypatch.setattr(cr, "replica_card_limit_mib", lambda o: limit[0])
+    monkeypatch.setitem(cr.ReplicaPool.lost_a_server.__globals__, "host_room_mib", lambda: 64_000)
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan", need_mib = 11000)
+    pool = cr.ImageReplicaPool(lambda **kw: None, object(), plan, KLEIN, 1)
+    lane = pool.lanes[0]
+    with pytest.raises(RuntimeError, match = "the copy needs 11000 MiB"):
+        pool._owner._start_replica(pool, lane, False)
+    lane.status = "dead"
+    assert pool.lost_a_server() is False
+    limit[0] = free
+    assert pool.lost_a_server() is back
+
+
+@pytest.mark.parametrize(
+    "need, free, back", [(11000, 9000, False), (11000, 12000, True), (None, 0, True)]
+)
+def test_a_server_that_ended_waits_for_room_for_the_next_one(monkeypatch, need, free, back):
+    cr = _cr()
+    monkeypatch.setattr(cr, "replica_card_limit_mib", lambda o: free)
+    monkeypatch.setitem(cr.ReplicaPool.lost_a_server.__globals__, "host_room_mib", lambda: 64_000)
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan", need_mib = need)
+    pool = cr.ImageReplicaPool(lambda **kw: None, object(), plan, KLEIN, 1)
+    pool.note_started(1, 1.0, {})
+    pool.lanes[0].status = "ready"
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: False)
+    assert pool.lost_a_server() is back
+
+
 def test_a_closed_pool_does_not_put_the_split_back(monkeypatch):
     cr = _cr()
     trail: list = []

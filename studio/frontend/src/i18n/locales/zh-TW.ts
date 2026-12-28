@@ -8644,8 +8644,6 @@ export const zhTW = {
     toast: {
       chatNotFound: "找不到聊天",
       chatNotFoundDescription: "該聊天已不存在，因此為您開啟了新聊天。",
-      connectionsDisabled: "模型供應商已停用",
-      connectionsDisabledDescription: "已切換離開代管模型。",
       alreadyLoading: "此模型已在載入中",
       alreadyLoadingDescription: "它正隨著進行中的載入一併下載。",
       downloadingInBackground: "正在背景下載",

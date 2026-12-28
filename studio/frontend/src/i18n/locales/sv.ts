@@ -8885,8 +8885,6 @@ export const sv = {
     toast: {
       chatNotFound: "Chatten hittades inte",
       chatNotFoundDescription: "Den tråden finns inte längre, så vi öppnade en ny chatt.",
-      connectionsDisabled: "Modelleverantörer inaktiverade",
-      connectionsDisabledDescription: "Bytte bort från den värdbaserade modellen.",
       alreadyLoading: "Den här modellen läses redan in",
       alreadyLoadingDescription: "Den hämtas som en del av den pågående inläsningen.",
       downloadingInBackground: "Hämtar i bakgrunden",

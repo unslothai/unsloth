@@ -8535,8 +8535,6 @@ export const ja = {
     toast: {
       chatNotFound: "チャットが見つかりません",
       chatNotFoundDescription: "そのチャットはもう存在しないため、新しいチャットを開きました。",
-      connectionsDisabled: "モデルプロバイダーを無効にしました",
-      connectionsDisabledDescription: "ホスト型モデルから切り替えました。",
       alreadyLoading: "このモデルはすでに読み込み中です",
       alreadyLoadingDescription: "進行中の読み込みの一部としてダウンロードしています。",
       downloadingInBackground: "バックグラウンドでダウンロード中",

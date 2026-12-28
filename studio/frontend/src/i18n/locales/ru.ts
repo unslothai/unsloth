@@ -8672,8 +8672,6 @@ export const ru = {
     toast: {
       chatNotFound: "Чат не найден",
       chatNotFoundDescription: "Этого чата больше нет, поэтому мы открыли новый.",
-      connectionsDisabled: "Поставщики моделей отключены",
-      connectionsDisabledDescription: "Выполнен переход с облачной модели на другую.",
       alreadyLoading: "Эта модель уже загружается",
       alreadyLoadingDescription: "Она скачивается в рамках текущей загрузки.",
       downloadingInBackground: "Скачивание в фоне",

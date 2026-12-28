@@ -204,10 +204,11 @@ def test_a_changed_upstream_loader_is_left_alone(monkeypatch):
     assert mlu.load_gguf_checkpoint is load_gguf_checkpoint
 
 
-def test_off_on_windows(monkeypatch):
+def test_no_mapping_on_windows(monkeypatch):
     monkeypatch.setattr(gm.os, "name", "nt")
     assert gm.gguf_mmap_enabled() is False
-    assert gm.install_gguf_mmap() is False
+    gm.install_gguf_mmap()
+    assert mlu.load_gguf_checkpoint is not gm._mapped_load_gguf_checkpoint
 
 
 def _write_bf16_mix(path):

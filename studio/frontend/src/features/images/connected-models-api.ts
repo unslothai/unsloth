@@ -33,7 +33,6 @@ function settled(next: ImageConnections): ImageConnections {
 }
 
 export function useImageConnections(active = true): ImageConnections {
-  const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const signature = useExternalProvidersStore((s) =>
     s.providers
       .filter((p) => PROVIDER_TYPES.has(p.providerType))
@@ -44,7 +43,7 @@ export function useImageConnections(active = true): ImageConnections {
     s.providers.some((p) => p.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE),
   );
   const [connections, setConnections] = useState(known);
-  const wanted = active && enabled && signature !== "";
+  const wanted = active && signature !== "";
   useEffect(() => {
     if (!wanted) return;
     const request = new AbortController();
@@ -78,7 +77,7 @@ export function useImageConnections(active = true): ImageConnections {
       document.removeEventListener("visibilitychange", readVisible);
     };
   }, [wanted, signature, computers]);
-  return enabled && signature !== "" ? connections : NONE;
+  return signature !== "" ? connections : NONE;
 }
 
 export function useConnectedImageModels(active = true): ConnectedImageModel[] {
