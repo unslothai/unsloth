@@ -12379,6 +12379,39 @@ def patch_peft_token_rows_head_bias():
     TrainableTokensLayer.forward_adapters = forward_adapters
 
 
+def patch_peft_slow_adapter_filter():
+    """PEFT 0.22 compares every key with every LoRA module in each save: gpt-oss has one module per expert."""
+    try:
+        from peft.utils import save_and_load
+        from peft.tuners.tuners_utils import _get_tuner_state_dict_key_prefixes
+
+        original = save_and_load._filter_state_dict_for_adapter_name
+        if "for prefix in prefixes:" not in inspect.getsource(original):
+            return
+    except (ImportError, AttributeError, OSError, TypeError):
+        return
+
+    @functools.wraps(original)
+    def _filter_state_dict_for_adapter_name(state_dict, unwanted_adapter_names, model):
+        unwanted = set(unwanted_adapter_names)
+        if not unwanted:
+            return dict(state_dict)
+        prefixes = _get_tuner_state_dict_key_prefixes(model)
+        endings = tuple(f".{name}" for name in unwanted)
+
+        def is_unwanted(key):
+            if key.endswith(endings):
+                return True
+            parts = key.split(".")
+            return any(
+                part in unwanted and ".".join(parts[:i]) in prefixes for i, part in enumerate(parts)
+            )
+
+        return {key: value for key, value in state_dict.items() if not is_unwanted(key)}
+
+    save_and_load._filter_state_dict_for_adapter_name = _filter_state_dict_for_adapter_name
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
