@@ -861,6 +861,8 @@ def exercise_floating_monitor_geometry(page):
                 );
                 if (!ram || !/\d/.test(ram.innerText)) return false;
                 if (content.querySelector('[data-testid="floating-monitor-swap"]')) return false;
+                // RAM can come from a cached payload; the loaded model's row needs the first poll.
+                if (!content.querySelector('[data-testid="floating-monitor-model"]')) return false;
                 // The rows commit a pass before the panel resizes to them, so the
                 // panel is only done reacting once its scroll region exactly fits
                 // the content it was reconciled against.
