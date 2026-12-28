@@ -2633,6 +2633,10 @@ def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monk
     old, new = ([f"{side} {number}" for number in range(5000)] for side in ("old", "new"))
     swapped = [line for pair in zip(old[1::2], old[::2]) for line in pair]
     assert counts(same, edited) == (831, 831)
+    monkeypatch.setattr(project_files, "_DIFF_RUNS_MAX", 830)
+    assert counts(same, edited) == (831, 831)
+    monkeypatch.setattr(project_files, "_DIFF_RUNS_MAX", 829)
+    assert counts(same, edited) is None
     monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 10_000)
     assert counts(old, new) == (5000, 5000)
     assert counts([], new)[0] == 5000

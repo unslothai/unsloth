@@ -502,7 +502,8 @@ def parse_porcelain(data: bytes) -> list[dict]:
 
 _DIFF_CONTEXT = 3
 _DIFF_STEPS_MAX = 2_000_000
-_DIFF_LINES_MAX = 2_000_000
+_DIFF_LINES_MAX = 1_000_000
+_DIFF_RUNS_MAX = 50_000
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -749,7 +750,7 @@ def _text_lines(data: Optional[bytes]) -> list[str]:
 
 def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     """The equal (old index, new index, length) runs of a shortest diff, by Myers' algorithm; None
-    when finding it takes too long."""
+    when finding it takes too long or there are too many."""
     # A line only one side has is never in a run, so leaving it out changes nothing but the time.
     shared = set(old).intersection(new)
     left = array("q", (index for index, line in enumerate(old) if line in shared))
@@ -782,6 +783,8 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
             i, j = left[at], right[at - k]
             if runs and runs[-1][:2] == (i + 1, j + 1):
                 runs[-1] = (i, j, runs[-1][2] + 1)
+            elif len(runs) == _DIFF_RUNS_MAX:
+                return None
             else:
                 runs.append((i, j, 1))
         x, y = (start, start - k - 1) if down else (start - 1, start - k)
