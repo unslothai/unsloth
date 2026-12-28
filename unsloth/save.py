@@ -11224,6 +11224,12 @@ def _unsloth_save_compressed_tensors(
         env = os.environ.copy()
         _apply_token_to_child_env(env, token, explicit = token_is_explicit)
 
+        # Transformers 5.25+ loads Hub kernels by default; disable unless the model uses them (older versions warn).
+        if not getattr(model, "use_kernels", False) and (
+            _shadow_pythonpath is not None or Version(_tf_ver) >= Version("5.25.0")
+        ):
+            env.setdefault("USE_HUB_KERNELS", "0")
+
         # Set PYTHONPATH to the shadow dir only: dropping the inherited one removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:
             env["PYTHONPATH"] = _shadow_pythonpath
