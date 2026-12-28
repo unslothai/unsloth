@@ -8351,6 +8351,7 @@ export const ptBR = {
         "Enquanto uma resposta está em andamento ou a fila de mensagens está ativa, só é possível enfileirar mensagens de texto e anexos já prontos.",
       modelLoading: "Um modelo está sendo carregado",
       modelLoadingDescription: "Aguarde o carregamento terminar ou cancele-o primeiro.",
+      changesKept: "Suas alterações para {model} foram mantidas e voltam quando você o carregar.",
       finishDictatingBeforeList: "Termine de ditar antes de executar uma lista",
       waitForTranscriptionBeforeList: "Aguarde a transcrição terminar antes de executar uma lista",
       removeAttachmentBeforeList: "Remova o anexo preparado antes de executar uma lista",
@@ -9994,6 +9995,7 @@ export const ptBR = {
         saved: "Salvo para este modelo",
         unsaved: "Alterações não salvas",
         willForget: "As configurações salvas serão esquecidas",
+        afterLoad: "Será salvo quando o modelo estiver carregado",
       },
     },
     browserUse: {

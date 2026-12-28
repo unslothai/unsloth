@@ -13,6 +13,7 @@ import {
   readSavedSampling,
   writeSavedSampling,
 } from "../api/model-sampling-defaults-api";
+import { readUnloadedRecommendedSampling } from "../api/recommended-sampling";
 import {
   type SavedSampling,
   recommendedSampling,
@@ -20,6 +21,7 @@ import {
   samplingPayload,
   samplingSaveStatus,
 } from "../lib/sampling-memory";
+import type { modelOnPage, threadCapturesSampling } from "../stores/chat-runtime-store";
 import type { useRunSettingsStore } from "../stores/compare-settings-store";
 import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
@@ -32,6 +34,9 @@ type Deps = {
   Checkbox: typeof Checkbox;
   defaults: InferenceParams;
   qwenThinking: typeof resolveQwenThinkingParams;
+  modelOf: typeof modelOnPage;
+  chatHoldsSampling: typeof threadCapturesSampling;
+  readsThinking: (modelId: string) => Promise<boolean | null>;
 };
 
 const STATUS_KEYS: Record<string, TranslationKey> = {
@@ -46,14 +51,20 @@ export default function SamplingFooter({
   Checkbox,
   defaults,
   qwenThinking,
+  modelOf,
+  chatHoldsSampling,
+  readsThinking,
 }: Deps) {
   const t = useT();
   const params = store((state) => state.params);
-  const modelId = params.checkpoint;
-  const current = samplingPayload(params);
+  const modelId = store(modelOf);
+  const remembered = store((state) => (state.rememberParamsPerModel ? state.paramsByModel[modelId] : undefined));
+  const loading = modelId !== params.checkpoint;
+  const current = samplingPayload(loading ? { ...params, ...remembered } : params);
   const [saved, setSaved] = useState<SavedSampling | null>(null);
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saveAfterLoad, setSaveAfterLoad] = useState(false);
   // Until the first read lands, its older result would overwrite an edit or save.
   const [loaded, setLoaded] = useState(false);
   const rememberId = useId();
@@ -63,6 +74,7 @@ export default function SamplingFooter({
     const controller = new AbortController();
     setSaved(null);
     setRemember(false);
+    setSaveAfterLoad(false);
     setLoaded(false);
     readSavedSampling(modelId, controller.signal)
       .then((value) => {
@@ -78,16 +90,21 @@ export default function SamplingFooter({
     return () => controller.abort();
   }, [modelId]);
 
-  const run = (action: () => Promise<void>) => {
+  const run = <T,>(action: () => Promise<T>) => {
     setBusy(true);
-    action()
+    return action()
       .catch((error: unknown) => {
         notify.error(error instanceof Error ? error.message : String(error));
       })
       .finally(() => setBusy(false));
   };
 
-  const stillOn = () => store.getState().params.checkpoint === modelId;
+  const stillOn = () => modelOf(store.getState()) === modelId;
+
+  const whenLoaded = async () => {
+    while (store.getState().modelLoading) await new Promise((resolve) => setTimeout(resolve, 300));
+    return store.getState().params.checkpoint === modelId;
+  };
 
   const save = () =>
     run(async () => {
@@ -189,8 +206,37 @@ export default function SamplingFooter({
       state.releasePresetEditedKeys(Object.keys(recommended));
     });
 
-  const status = samplingSaveStatus(remember, saved, current);
-  const unchanged = saved !== null && sameSampling(saved, current);
+  // What the untouched sliders will show is known only once the model is loaded.
+  const saveOnceLoaded = async () => {
+    setSaveAfterLoad(true);
+    if (await whenLoaded()) await save();
+    setSaveAfterLoad(false);
+  };
+
+  const resetLoadingModel = async () => {
+    const set = await run(async () => {
+      const { loadingModelPick, reasoningEnabled } = store.getState();
+      const recommended = await readUnloadedRecommendedSampling(modelId, defaults, qwenThinking, {
+        reasoningEnabled,
+        supportsReasoning: await readsThinking(modelId).catch(() => null),
+        variant: loadingModelPick?.ggufVariant,
+      });
+      if (!stillOn()) return null;
+      const state = store.getState();
+      state.setParams({ ...state.params, ...recommended });
+      // A slider that already stood there is no edit, but the model may remember another value.
+      if (!chatHoldsSampling()) state.setRememberedParamsForModel(modelId, recommended);
+      state.releasePresetEditedKeys(Object.keys(recommended));
+      return recommended;
+    });
+    if (!(set && (await whenLoaded()))) return;
+    // Some depend on its thinking mode, known only now. A slider moved since then stays.
+    const { params: now } = store.getState();
+    if (Object.entries(set).every(([key, value]) => now[key as keyof InferenceParams] === value)) await reset();
+  };
+
+  const status = saveAfterLoad ? null : samplingSaveStatus(remember, saved, current);
+  const unchanged = saveAfterLoad || (saved !== null && sameSampling(saved, current));
 
   return (
     <div className="flex flex-col gap-3.5 border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] pt-4.75 dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]">
@@ -216,6 +262,7 @@ export default function SamplingFooter({
           data-state={status === "Unsaved changes" ? "dirty" : undefined}
           className="pt-1 pl-6 text-ui-11 leading-snug text-muted-foreground empty:pt-0 data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
         >
+          {saveAfterLoad ? t("chatExtras.samplingFooter.status.afterLoad") : null}
           {status ? t(STATUS_KEYS[status]) : null}
         </p>
       </div>
@@ -226,7 +273,7 @@ export default function SamplingFooter({
             variant={remember ? "dark" : "outline"}
             size="sm"
             disabled={!loaded || busy}
-            onClick={remember ? save : forget}
+            onClick={remember ? (loading ? saveOnceLoaded : save) : forget}
           >
             {t(
               remember
@@ -241,7 +288,7 @@ export default function SamplingFooter({
           size="sm"
           className="text-muted-foreground"
           disabled={busy}
-          onClick={reset}
+          onClick={loading ? resetLoadingModel : reset}
         >
           {t("chatExtras.samplingFooter.reset")}
         </Button>
