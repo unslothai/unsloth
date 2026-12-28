@@ -3,6 +3,7 @@
 
 """DDP defaults for Unsloth trainers; under reentrant checkpointing find_unused_parameters=True crashes."""
 
+import functools
 import os
 
 import torch
@@ -829,6 +830,62 @@ def _prepare_ddp_handler(
         _note("lazy_bad", f"Unsloth: DDP lazy_bucket_allocation = False ({lazy}).")
     if changed:
         accelerator.ddp_handler = handler
+
+
+def _undo_evaluation_prepare(trainer):
+    """evaluate() before the first train() leaves the bare model marked as prepared (compiled, with torch_compile).
+    accelerate then never puts it in DDP, and each rank trains on its own gradients."""
+    from torch.nn.parallel import DistributedDataParallel
+
+    accelerator, model = trainer.accelerator, trainer.model
+    wrapped = trainer.model_wrapped
+    if (
+        not _plain_ddp(accelerator)
+        or isinstance(getattr(wrapped, "_orig_mod", wrapped), DistributedDataParallel)
+        or (wrapped is model and not getattr(model, "_is_accelerate_prepared", False))
+        # Layouts that do not use DDP.
+        or getattr(trainer, "is_distributed_loading_by_transformers", False)
+        or getattr(trainer, "is_tp_enabled", False)
+        or len(set((getattr(model, "hf_device_map", None) or {}).values())) > 1
+        or any(
+            vars(m).get(mark)
+            for m in model.modules()
+            for mark in ("_unsloth_tp", "_unsloth_pp", "_unsloth_fsdp2_native")
+        )
+    ):
+        return
+    from .._accelerate_amp_scope import _STASH, strip_accelerate_amp_forward
+
+    # The prepare for training puts autocast on again.
+    if strip_accelerate_amp_forward(model):
+        del vars(model)[_STASH]
+    model._is_accelerate_prepared = False
+    models = accelerator._models
+    models[:] = [m for m in models if m is not model and m is not wrapped]
+    trainer.model_wrapped = model
+
+
+def patch_trainer_evaluation_before_train(Trainer):
+    """`_wrap_model` runs once at the start of train() with `model_wrapped`."""
+    original = getattr(Trainer, "_wrap_model", None)
+    if original is None or getattr(original, "_unsloth_evaluation_before_train", False):
+        return
+
+    @functools.wraps(original)
+    def _wrap_model(
+        self,
+        model,
+        training = True,
+        *args,
+        **kwargs,
+    ):
+        if training and model is getattr(self, "model_wrapped", None):
+            _undo_evaluation_prepare(self)
+            model = self.model_wrapped
+        return original(self, model, training, *args, **kwargs)
+
+    _wrap_model._unsloth_evaluation_before_train = True
+    Trainer._wrap_model = _wrap_model
 
 
 def install_unsloth_ddp_comm_defaults(trainer):

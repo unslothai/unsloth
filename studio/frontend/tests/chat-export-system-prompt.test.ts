@@ -38,6 +38,8 @@ import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.
 import {
   EMPTY_AGENTS_MD,
   composeChatInstructions,
+  trackProjectInstructions,
+  waitForProjectInstructions,
 } from "../src/features/chat/utils/agents-md.ts";
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
 import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
@@ -190,6 +192,7 @@ function loadExporters(
     },
     composeChatInstructions,
     systemPromptClock,
+    waitForProjectInstructions,
     agentsMdEditCount: () => 0,
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
     EMPTY_AGENTS_MD,
@@ -276,6 +279,29 @@ test("model-bound instructions keep project instructions and AGENTS.md when the 
       "Keep this system prompt.",
   );
   assert.deepEqual(requests, ["/api/chat/projects/billing"]);
+});
+
+test("a pending instruction change finishes before either model-bound read", async () => {
+  const calls: string[] = [];
+  const { resolveChatInstructions } = loadExporters(["support"], [], [], {
+    authFetch: async () => { calls.push("typed"); return Response.json(PROJECTS.billing); },
+    getChatAgentsMd: async () => { calls.push("file"); return EMPTY_AGENTS_MD; },
+  });
+  trackProjectInstructions("billing", new Promise((resolve) => setTimeout(resolve, 20)).then(() => calls.push("saved")));
+  await resolveChatInstructions("support", "", "", undefined, { agentsMd: true });
+  assert.deepEqual(calls, ["saved", "typed", "file"]);
+});
+
+test("each send sees file edits immediately, while exports keep the saved text", async () => {
+  let reads = 0;
+  const { resolveChatInstructions } = loadExporters(["support"], [], [], {
+    getChatAgentsMd: async () => ({ text: "", projectInstructions: `Revision ${++reads} {{$date}}` }),
+  });
+  const send = () => resolveChatInstructions("support", "", "", undefined, { agentsMd: true });
+  assert.match(await send(), /Revision 1 \d{4}-\d{2}-\d{2}/);
+  assert.match(await send(), /Revision 2 \d{4}-\d{2}-\d{2}/);
+  assert.equal(await resolveChatInstructions("support", "", ""), "<project_instructions>\nCite the refund policy.\n</project_instructions>");
+  assert.equal(reads, 2);
 });
 
 test("a side chat sends the instructions of the project it sits in, and an ordinary temporary chat sends none", async () => {
