@@ -824,6 +824,12 @@ def test_deepseek_v41_with_the_names_of_its_release_is_exported_and_loads(
     got, _ = _run(monkeypatch, tmp_path / "m", tmp_path / "o", scheme)
     assert sum(".experts." in x and x.endswith("weight_scale") for x in got) == 2 * 3 * 3
     _loads_right(model, tmp_path / "o")
+    assert shards.lost_experts(model, tmp_path / "o") == []
+    (path,) = (tmp_path / "o").glob("*.safetensors")
+    save_file({x: y for x, y in got.items() if not x.startswith("layers.1.ffn.experts.")}, path)
+    assert shards.lost_experts(model, tmp_path / "o") == [
+        f"model.layers.1.mlp.experts.{x}" for x in ("gate_up_proj", "down_proj")
+    ]
 
 
 def test_deepseek_v41_leaves_packed_layers_alone_when_it_sets_up_missing_weights():

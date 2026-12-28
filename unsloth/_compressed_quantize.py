@@ -842,17 +842,17 @@ def main():
                 flush = True,
             )
             sys.exit(NO_ROOM_ON_THE_CARD)
-        print(
+        advice = (
             "Unsloth: the card ran out of memory during the export. Close other programs that use the card and export "
             "again"
             + (
                 ', or use save_method = "nvfp4a16" or "fp8": they need no calibration samples and can run on the CPU.'
                 if args.needs_calibration
                 else ". The CPU was not used because there is too little free RAM for this model."
-            ),
-            flush = True,
+            )
         )
-        _tell_the_caller(e)
+        print(advice, flush = True)
+        _tell_the_caller(RuntimeError(advice))
         raise
 
 
