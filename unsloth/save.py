@@ -3240,10 +3240,7 @@ def save_to_gguf(
     gemma_linear_rope = None,
     already_made = None,
 ):
-    """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short.
-
-    `already_made`: method -> its finished file, which is listed but not made again.
-    """
+    """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short."""
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
         print_output = True
     else:
@@ -6150,7 +6147,6 @@ def unsloth_save_pretrained_gguf(
             _methods = ["mxfp4"] if is_gpt_oss else _normalized_methods(quantization_method)
             _methods = [m for m in _methods if m not in already_made]
             _step = None if is_gpt_oss or already_made else _gguf_requant_step(self, _methods)
-            # Before the merge, so nobody waits for a file they would not want.
             _note = (
                 _gguf_requant_kept_note(_methods)
                 if _step
@@ -6640,7 +6636,6 @@ _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
 
 
 def _gguf_requant_step(model, quantization_methods):
-    """`lora_survives_requant`'s step limit for a GGUF-trained LoRA, None if no format needs it."""
     if not getattr(model, "peft_config", None):
         return None
     from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
@@ -6651,13 +6646,12 @@ def _gguf_requant_step(model, quantization_methods):
     if any(_COARSE_GGUF_QUANT.match(m) for m in quantization_methods):
         return math.inf
     if any(m in _GGUF_16BIT for m in quantization_methods):
-        return None  # a 16-bit file stays exact
-    # Mean step as a share of the weights: Q8_0 0.03, Q6_K 0.07, Q5 0.15, Q4 0.28. Finer formats keep coarser grids.
+        return None
+    # Mean step as a share of the RMS: Q8_0 0.03, Q6_K 0.07, Q5 0.15, Q4 0.28. Finer formats keep coarser grids.
     return max((0.2 if m == "q6_k" else 0.04 for m in quantization_methods), default = None)
 
 
 def _split_requant_methods(model, quantization_method):
-    """(methods made from weights rounded by chance, methods made from the exact merge) of one export."""
     from unsloth.models.gguf_stream_merge import _normalized_methods
 
     methods = _normalized_methods(quantization_method)

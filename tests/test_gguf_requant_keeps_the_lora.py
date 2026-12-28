@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A LoRA trained on GGUF weights survives when its 16-bit merge is quantized to a GGUF again."""
-
 import os
 import shutil
 import subprocess
@@ -79,18 +77,15 @@ def test_only_grids_that_need_it_move():
     keep = lora_rounding.keep_lora_for_requant
     weight = _on_grid(256, 1024, Q4_K, torch.bfloat16)
     delta = _delta(weight)
-    # Q8_0 and Q6_K are finer than this grid and keep the LoRA by themselves.
     assert keep(weight, delta_rows, "w", 0.04) is weight
     assert keep(weight, delta_rows, "w", 0.2) is weight
     weight = _on_grid(256, 1024, Q8_0, torch.bfloat16)
     delta = _delta(weight)
     assert keep(weight, delta_rows, "w", 0.04) is not weight
-    # A large LoRA, and a shape no GGUF block has.
     delta = _delta(weight, size = 2.0)
     assert keep(weight, delta_rows, "w") is weight
     short = weight[:, :1000]
     assert keep(short, None, "w") is short
-    # A 16-bit GGUF has no grid: its weights barely move.
     weight = torch.randn(256, 1024)
     delta = _delta(weight)
     assert (keep(weight, delta_rows, "w") - weight).norm() < 0.02 * weight.norm()
@@ -211,7 +206,7 @@ def test_which_formats_need_it_and_what_the_user_reads(monkeypatch):
     assert '"q8_0"' in save._packed_gguf_requant_note(model, ["q4_k_m"])
     monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING")
     model.get_base_model()._unsloth_gguf_load_args = None
-    assert step(model, ["q4_k_m"]) is None  # a 16-bit checkpoint was never on a grid
+    assert step(model, ["q4_k_m"]) is None
 
 
 def test_a_16_bit_or_q8_0_file_of_the_same_call_comes_from_the_exact_merge(

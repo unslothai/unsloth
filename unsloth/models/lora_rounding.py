@@ -556,7 +556,6 @@ def _gguf_steps(blocks, ggml_type, shape):
 
 
 def _grid_steps(values):
-    """Step of each run of 16 decoded weights, which share one scale in every GGUF type: the smallest gap in it."""
     runs = values.reshape(-1, 16).sort(dim = 1).values
     gaps = runs.diff(dim = 1)
     step = gaps.masked_fill_(gaps <= 0, math.inf).amin(dim = 1, keepdim = True)
@@ -570,17 +569,13 @@ def keep_lora_for_requant(
     key,
     largest_step = math.inf,
 ):
-    """Decoded GGUF weights, moved so that they and the LoRA land on their own grid again, rounded by chance.
-
-    A second nearest quantization finds the old grid and would drop the LoRA. `delta_rows` None: the grid is only
-    blurred. `largest_step`: a grid with larger steps, as a share of the weights' RMS, stays.
-    """
+    """Chance-round decoded GGUF weights so a second quantization keeps the LoRA, which nearest rounding would drop."""
     cols = weight.shape[-1]
     rows = weight.numel() // max(1, cols)
     if cols % 16 or not rows:
         return weight
     flat = weight.reshape(rows, cols)
-    # The first rows decide for the tensor.
+    # The first 64 rows decide for the whole tensor.
     part = flat[:64].float()
     step = _grid_steps(part)
     if step.mean() > largest_step * part.square().mean().sqrt():

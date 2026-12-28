@@ -460,7 +460,6 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
 
 @contextlib.contextmanager
 def _lora_survives_requant(model, quantization_method):
-    """A LoRA trained on GGUF weights gets lost when its merge is quantized again: see `lora_survives_requant`."""
     if not getattr(model, "peft_config", None):
         yield
         return
@@ -508,7 +507,6 @@ def _is_gguf_of(path, method):
 
 @contextlib.contextmanager
 def _already_quantized(made):
-    """The zoo's export lists the files of `made` (method -> path) without making them again."""
     from unsloth_zoo import llama_cpp
 
     quantize = llama_cpp.quantize_gguf
@@ -586,7 +584,7 @@ def _attach_cpu_lora_gguf(model):
         rounded, exact = split._split_requant_methods(self, quantization_method)
         if rounded and exact:
             print(split._gguf_requant_split_note(rounded, exact))
-            split._preflight_gguf_disk(  # raises if the files of both merges cannot fit
+            split._preflight_gguf_disk(
                 model = self,
                 save_directory = os.fspath(save_directory),
                 quantization_method = quantization_method,

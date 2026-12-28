@@ -7630,13 +7630,12 @@ def _refuse_densify_offloaded(model):
         )
 
 
-# None: the written base is exact. Else the largest grid step `keep_lora_for_requant` moves weights by.
+# None: the written base is exact. Else the largest grid step, a share of the RMS, that `keep_lora_for_requant` moves.
 _REQUANT_STEP = contextvars.ContextVar("unsloth_gguf_requant_step", default = None)
 
 
 @contextlib.contextmanager
 def lora_survives_requant(largest_step):
-    """Merge bases written in here keep their LoRA when the merge is quantized again; None changes nothing."""
     token = _REQUANT_STEP.set(largest_step)
     try:
         yield
@@ -7645,7 +7644,6 @@ def lora_survives_requant(largest_step):
 
 
 def _adapted_weights(base):
-    """(id of the wrapped module, parameter name) -> its LoRA layer."""
     found = {}
     for module in base.modules():
         if "base_layer" in module._modules and getattr(module, "scaling", None):
@@ -7655,7 +7653,6 @@ def _adapted_weights(base):
 
 
 def _lora_delta_rows(layer, value, stack):
-    """rows(start, stop) of a plain LoRA's change of `value`; None for DoRA and other variants."""
     active = [a for a in layer.active_adapters if a in getattr(layer, "lora_A", ())]
     if len(active) != 1 or getattr(layer, "fan_in_fan_out", False):
         return None
@@ -7700,7 +7697,6 @@ def _moved_for_requant(value, layer, tensor, name):
 
 
 def _checkpoint_tensors(folder):
-    """tensor name -> (path, offset, bytes, dtype, shape) in the folder's safetensors files."""
     import glob
     import json
 
@@ -7720,10 +7716,7 @@ def _checkpoint_tensors(folder):
 
 @torch.no_grad()
 def keep_lora_in_merged_files(model, folder):
-    """`lora_survives_requant` for the CPU export, which merges from the live weights: moves the merged ones.
-
-    Returns the adapted weights it could not find in the files.
-    """
+    """`lora_survives_requant` for the CPU export, which merges from the live weights: moves the merged ones."""
     import numpy as np
 
     from .lora_rounding import _checkpoint_key
@@ -8133,7 +8126,6 @@ def _write_gguf_dense_base(
     import json
 
     if _REQUANT_STEP.get() is not None and not is_gguf_packed_model(model):
-        # Moved weights of a dense load are copies beside the live ones.
         max_shard_bytes = min(max_shard_bytes, 512 << 20)
 
     from safetensors.torch import save_file
