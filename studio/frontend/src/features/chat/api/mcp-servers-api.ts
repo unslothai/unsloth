@@ -536,7 +536,7 @@ export function readMcpUiResource(
   return mcpRequest(`/${serverId}/ui-resource?${query}`);
 }
 
-/** serverId must never come from the widget. A 409 rejects with Error("approval_required"). */
+/** serverId must never come from the widget. A 409 rejects with Error("approval_required"), or "approval_required_by_rule" when an Ask rule asks. */
 export function callMcpUiTool(
   serverId: string,
   body: {

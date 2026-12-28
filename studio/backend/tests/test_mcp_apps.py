@@ -482,6 +482,31 @@ def test_a_widget_call_is_matched_by_the_name_chat_uses(routes, monkeypatch):
         tool_hooks.invalidate()
 
 
+def test_an_ask_rule_says_so_and_a_remembered_allow_does_not_answer_it(routes, monkeypatch):
+    from state import tool_hooks
+
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes, "call_tool_structured_sync", lambda **kw: {"content": [], "is_error": False}
+    )
+    fields = {"tool_name": "get_stats", "permission_mode": "full"}
+    granted = _call(routes, **fields, approved = True).connection
+    stored = [{"tool": "*get_stats*", "action": "ask"}]
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: tool_hooks.normalize_rules(stored))
+    tool_hooks.invalidate()
+    try:
+        # The app hides "Always allow" on this detail, so it stops resending a grant that cannot work.
+        with pytest.raises(HTTPException) as exc:
+            _call(routes, **fields, approved = True, connection = granted)
+        assert (exc.value.status_code, exc.value.detail) == (
+            409,
+            routes.UI_TOOL_RULE_APPROVAL_REQUIRED,
+        )
+        assert _call(routes, **fields, approved = True).is_error is False
+    finally:
+        tool_hooks.invalidate()
+
+
 def test_a_widget_call_respects_the_tools_off_switch(routes, monkeypatch):
     from state import tool_policy
 

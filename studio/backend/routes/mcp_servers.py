@@ -1964,6 +1964,8 @@ async def complete_pending_oauth_signin(payload: McpOauthComplete):
 
 _UI_TIMEOUT = 60.0
 UI_TOOL_APPROVAL_REQUIRED = "approval_required"
+# An Ask rule is answered on every call, so the app must not offer "Always allow" for it.
+UI_TOOL_RULE_APPROVAL_REQUIRED = "approval_required_by_rule"
 
 
 def _ui_server_or_404(server_id: str, via_api_key: bool) -> dict:
@@ -2167,7 +2169,10 @@ async def call_mcp_ui_tool(
         # A remembered approval names its connection, and an ask rule is answered by hand each time.
         approved = payload.approved and payload.connection is None
     if needs_approval and not approved:
-        raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)
+        raise HTTPException(
+            status_code = 409,
+            detail = UI_TOOL_RULE_APPROVAL_REQUIRED if hook is not None else UI_TOOL_APPROVAL_REQUIRED,
+        )
     try:
         result = await asyncio.to_thread(
             call_tool_structured_sync,

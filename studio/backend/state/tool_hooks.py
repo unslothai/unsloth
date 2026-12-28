@@ -328,6 +328,27 @@ _SHELL_WORD = re.compile(r"[^\s;&|()<>'\"`]+")
 _MAX_BRACE_WORDS = 256
 
 
+_BRACE_RANGE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?")
+
+
+def _brace_range(body: str) -> Optional[list[str]]:
+    """`{1..3}`, `{a..e..2}`: the items bash writes, or None when it is not a range."""
+    found = _BRACE_RANGE.fullmatch(body)
+    if found is None:
+        return None
+    first, last, step = found[1], found[2], abs(int(found[3] or 1)) or 1
+    numeric = first.lstrip("-").isdigit()
+    if numeric != last.lstrip("-").isdigit():
+        return None
+    low, high = (int(first), int(last)) if numeric else (ord(first), ord(last))
+    count = abs(high - low) // step + 1
+    if count > _MAX_BRACE_WORDS:
+        return None
+    sign = 1 if high >= low else -1
+    values = [low + sign * step * n for n in range(count)]
+    return [str(v) for v in values] if numeric else [chr(v) for v in values]
+
+
 def _brace_words(word: str) -> list[str]:
     depth, start, commas = 0, -1, []
     for i, char in enumerate(word):
@@ -337,6 +358,10 @@ def _brace_words(word: str) -> list[str]:
             depth += 1
         elif char == "}" and depth:
             depth -= 1
+            if depth == 0 and not commas and (items := _brace_range(word[start + 1 : i])):
+                pre, post = word[:start], word[i + 1 :]
+                words = [w for item in items for w in _brace_words(pre + item + post)]
+                return [w for w in words if w][:_MAX_BRACE_WORDS]
             if depth == 0 and commas:
                 pre, post = word[:start], word[i + 1 :]
                 cuts = [start, *commas, i]
