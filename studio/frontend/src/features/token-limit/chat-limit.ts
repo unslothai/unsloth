@@ -13,28 +13,36 @@ import {
 } from "./limit";
 import { useSavedTokenLimit, useTokenLimit } from "./store";
 
-function useScopes(checkpoints?: readonly string[]): TokenLimitScope[] {
-  const current = useChatRuntimeStore((s) => s.params.checkpoint);
-  const providers = useExternalProvidersStore((s) => s.providers);
-  return useMemo(
-    () =>
-      (checkpoints?.length ? checkpoints : [current]).map((id) => {
-        const connection = parseExternalModelId(id);
-        return connection
-          ? scopeOfConnection(
-              providers.find(({ id }) => id === connection.providerId)?.baseUrl,
-            )
-          : "local";
-      }),
-    [checkpoints, current, providers],
+function useScopes(
+  enabled: boolean,
+  checkpoints?: readonly string[],
+): TokenLimitScope[] {
+  const current = useChatRuntimeStore((s) =>
+    enabled ? s.params.checkpoint : "",
   );
+  const providers = useExternalProvidersStore((s) =>
+    enabled ? s.providers : null,
+  );
+  return useMemo(() => {
+    if (!providers) return [];
+    return (checkpoints?.length ? checkpoints : [current]).map((id) => {
+      const connection = parseExternalModelId(id);
+      return connection
+        ? scopeOfConnection(
+            providers.find(({ id }) => id === connection.providerId)?.baseUrl,
+          )
+        : "local";
+    });
+  }, [checkpoints, current, providers]);
 }
 
 export function useChatTokenLimit(checkpoints?: readonly string[]) {
   const limit = useTokenLimit();
-  return { limit, meter: meterToShow(limit, useScopes(checkpoints)) };
+  const scopes = useScopes(limit?.enabled === true, checkpoints);
+  return { limit, meter: meterToShow(limit, scopes) };
 }
 
 export function useChatIsRefused(): boolean {
-  return isRefusing(useSavedTokenLimit(), useScopes());
+  const limit = useSavedTokenLimit();
+  return isRefusing(limit, useScopes(limit?.enabled === true));
 }

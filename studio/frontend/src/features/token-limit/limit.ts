@@ -76,24 +76,20 @@ export function scopeOfConnection(
   }
 }
 
-function metersOf(
-  limit: TokenLimit | null,
-  scopes: readonly TokenLimitScope[],
-): TokenLimitMeter[] {
-  if (!limit?.enabled) return [];
-  return limit.meters.filter(
-    ({ scope }) => scope === "all" || scopes.includes(scope),
-  );
-}
+const applies = (scope: TokenLimitScope, scopes?: readonly TokenLimitScope[]) =>
+  !scopes || scope === "all" || scopes.includes(scope);
 
 export function fullestMeter(
   limit: TokenLimit | null,
-  scopes: readonly TokenLimitScope[] = ["local", "cloud"],
+  scopes?: readonly TokenLimitScope[],
 ): TokenLimitMeter | null {
-  const [fullest] = metersOf(limit, scopes).sort(
-    (a, b) => usedShare(b) - usedShare(a),
-  );
-  return fullest ?? null;
+  if (!limit?.enabled) return null;
+  let fullest: TokenLimitMeter | null = null;
+  for (const meter of limit.meters) {
+    if (!applies(meter.scope, scopes)) continue;
+    if (!fullest || usedShare(meter) > usedShare(fullest)) fullest = meter;
+  }
+  return fullest;
 }
 
 export function meterToShow(
@@ -123,8 +119,9 @@ export function isRefusing(
   scopes: readonly TokenLimitScope[],
 ): boolean {
   return (
-    limit?.extra_reply !== "ready" &&
-    metersOf(limit, scopes).some(({ reached }) => reached)
+    limit?.enabled === true &&
+    limit.extra_reply !== "ready" &&
+    limit.meters.some(({ scope, reached }) => reached && applies(scope, scopes))
   );
 }
 

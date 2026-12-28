@@ -963,7 +963,7 @@ class OpenAICodexClient:
         self._token = ""
         await self._client.aclose()
 
-    @usage_cap.meters_chat_lines(lambda self: usage_cap.CLOUD)
+    @usage_cap.meters_chat_lines(usage_cap.CLOUD)
     async def stream(
         self,
         *,

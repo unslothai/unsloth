@@ -78,18 +78,15 @@ class ManagedToolTransport:
 
     def stream(self, *, messages, tools, tool_choice, cancel_event):
         return with_studio_timings(
-            usage_cap.metered_lines(
-                usage_cap.LOCAL,
-                {"messages": messages, "tools": tools},
-                self._stream(
-                    messages = messages,
-                    tools = tools,
-                    tool_choice = tool_choice,
-                    cancel_event = cancel_event,
-                ),
+            self._stream(
+                messages = messages,
+                tools = tools,
+                tool_choice = tool_choice,
+                cancel_event = cancel_event,
             )
         )
 
+    @usage_cap.meters_chat_lines(usage_cap.LOCAL)
     async def _stream(self, *, messages, tools, tool_choice, cancel_event):
         from routes import inference as api
 

@@ -63,7 +63,7 @@ export function LimitBanner({
   const refusing = reached && limit?.extra_reply !== "ready";
   const visible = limit && meter && (reached || !dismissed);
 
-  const text = (): string => {
+  const text = (() => {
     if (!visible) return "";
     if (reached && !refusing) return t("tokenLimit.ready");
     const scope = SCOPE_LABELS[meter.scope];
@@ -72,11 +72,11 @@ export function LimitBanner({
       time: formatReset(limit, locale),
     });
     return scope ? `${t(scope)}: ${notice}` : notice;
-  };
+  })();
 
   return (
     <>
-      <output className="sr-only">{text()}</output>
+      <output className="sr-only">{text}</output>
       {visible ? (
         <div
           className={cn(
@@ -90,7 +90,7 @@ export function LimitBanner({
             aria-hidden={true}
             className="min-w-0 grow basis-60 text-pretty"
           >
-            {text()}
+            {text}
           </span>
           {refusing ? (
             <Action onClick={() => setOpen("settings")}>

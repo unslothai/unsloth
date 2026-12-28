@@ -36,7 +36,7 @@ test("profile, sidebar and chat share a poller only while enabled", async (t) =>
   const closeChat = watchTokenLimit();
   t.after(() => setAuthFetchHandler(null));
   await setImmediate();
-  fireWindowEvent("focus", {});
+  assert.equal(fireWindowEvent("focus", {}), 0);
   assert.equal(calls, 1);
   assert.equal(timers.size, 0);
 
@@ -61,6 +61,7 @@ test("profile, sidebar and chat share a poller only while enabled", async (t) =>
   finish(Response.json({ enabled: true }));
   await read;
   assert.equal(timers.size, 0, "an older read must not undo a save");
+  assert.equal(fireWindowEvent("focus", {}), 0);
   closeChat();
   assert.equal(
     fireWindowEvent("storage", { key: "unsloth_token_limit_changed" }),

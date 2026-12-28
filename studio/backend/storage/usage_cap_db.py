@@ -11,20 +11,9 @@ TABLES = ("usage_cap", "usage_cap_use", "usage_cap_totals")
 SLOT_SECONDS = 15 * 60
 _KEPT_SLOTS = 62 * 24 * 4
 
-_COLUMNS = (
-    "active",
-    "period",
-    "zone",
-    "counting",
-    "separate",
-    "total_cap",
-    "local_cap",
-    "cloud_cap",
-    "lock_salt",
-    "lock_hash",
-    "extra_at",
-    "extra_reply",
-    "extra_spent",
+_COLUMNS = frozenset(
+    "active period zone counting separate total_cap local_cap cloud_cap "
+    "lock_salt lock_hash extra_at extra_reply extra_spent".split()
 )
 
 
@@ -74,7 +63,7 @@ def read(conn: sqlite3.Connection) -> Optional[sqlite3.Row]:
 
 
 def write(conn: sqlite3.Connection, **values: Any) -> None:
-    if unknown := set(values) - set(_COLUMNS):
+    if unknown := values.keys() - _COLUMNS:
         raise ValueError(f"Unknown columns: {sorted(unknown)}")
     conn.execute("INSERT OR IGNORE INTO usage_cap (id) VALUES (1)")
     conn.execute(

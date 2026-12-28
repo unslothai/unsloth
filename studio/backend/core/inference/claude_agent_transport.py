@@ -216,7 +216,7 @@ class ClaudeAgentTransport:
         self._completed = False
         self._emitted = False
 
-    @usage_cap.meters_chat_lines(lambda self: usage_cap.CLOUD)
+    @usage_cap.meters_chat_lines(usage_cap.CLOUD)
     def stream(
         self,
         *,
@@ -611,7 +611,7 @@ class ClaudeAgentTransport:
                     event = message.event
                     kind = event.get("type")
                     if kind == "message_start":
-                        if usage:
+                        if usage and usage_cap.enabled():
                             usage_cap.charge_finished(
                                 usage_cap.CLOUD,
                                 _build_usage_chunk(self._completion_id, "anthropic", usage),

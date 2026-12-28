@@ -6,7 +6,6 @@ import base64
 import contextlib
 import functools
 import hashlib
-import inspect
 import io
 import json as _json
 import math
@@ -2132,23 +2131,13 @@ def _kimi_search(enabled_tools, tool_choice):
     return not disabled and not forced and "web_search" in (enabled_tools or ())
 
 
-def _meter_provider_chat(method):
-    signature = inspect.signature(method)
-
-    @functools.wraps(method)
-    def stream(self, *args, **kwargs):
-        lines = method(self, *args, **kwargs)
-        if self.provider_type == "claude_agent" or not usage_cap.enabled():
-            return lines
-        params = signature.bind(self, *args, **kwargs).arguments if args else kwargs
-        if self.provider_type == "kimi" and _kimi_search(
-            params.get("enabled_tools"), params.get("tool_choice")
-        ):
-            return lines
-        payload = {"messages": params["messages"], "tools": params.get("tools")}
-        return usage_cap.metered_lines(self.token_source(), payload, lines)
-
-    return stream
+def _chat_source(client, params):
+    if client.provider_type == "claude_agent" or (
+        client.provider_type == "kimi"
+        and _kimi_search(params.get("enabled_tools"), params.get("tool_choice"))
+    ):
+        return None
+    return client.token_source()
 
 
 def _b64_images(payload: dict[str, Any]) -> list[str]:
@@ -2337,7 +2326,7 @@ class ExternalProviderClient:
         managed = getattr(self, "_managed_loopback", False)
         return usage_cap.source_of(self.base_url, managed = managed)
 
-    @_meter_provider_chat
+    @usage_cap.meters_chat_lines(_chat_source)
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],

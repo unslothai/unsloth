@@ -37123,16 +37123,12 @@ def _relay_to_remote_unsloth(
         remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
 
     async def _stream():
-        gen = _stop_on_cancel(
-            usage_cap.metered_lines(
-                client.token_source(),
-                body,
-                remote_unsloth.stream_remote_chat(
-                    _external_http_client(), base_url, headers, body, client._stream_timeout
-                ),
-            ),
-            cancel_event,
+        lines = remote_unsloth.stream_remote_chat(
+            _external_http_client(), base_url, headers, body, client._stream_timeout
         )
+        if usage_cap.enabled():
+            lines = usage_cap.metered_lines(client.token_source(), body, lines)
+        gen = _stop_on_cancel(lines, cancel_event)
         cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
         sent_done = False
         try:
@@ -54252,7 +54248,8 @@ async def anthropic_messages(
                 ).strip()
 
         def _run_tool_gen():
-            events = llama_backend.generate_chat_completion_with_tools(
+            return llama_backend.generate_chat_completion_with_tools(
+                token_limit_as_text = True,
                 reasoning_provenance = _think_prov,
                 messages = openai_messages,
                 replayed_image_parts = tuple(_anthropic_replayed_image_parts),
@@ -54292,7 +54289,6 @@ async def anthropic_messages(
                 record_cut_thought = False,
                 **_reasoning_args,
             )
-            return usage_cap.limit_as_text(events)
 
         if payload.stream:
             return await _admitted_anthropic(

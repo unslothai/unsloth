@@ -4499,8 +4499,8 @@ class InferenceOrchestrator:
             if callable(close):
                 close()
 
-    @holds_inference
     @meters_worker_reply
+    @holds_inference
     def _generate_inner(
         self,
         messages: list = None,
@@ -5072,8 +5072,8 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
         )
 
-    @holds_inference
     @functools.partial(meters_worker_reply, in_pieces = True)
+    @holds_inference
     def generate_audio_input_response(
         self,
         messages,

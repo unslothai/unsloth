@@ -528,12 +528,15 @@ def test_nothing_is_written_or_wrapped_without_a_limit():
         assert conn.execute("SELECT COUNT(*) FROM usage_cap_use").fetchone()[0] == 0
 
     class Client:
-        @usage_cap.meters_chat_lines(lambda self: CLOUD)
+        @usage_cap.meters_chat_lines(CLOUD)
         def stream(self, messages):
             return messages
 
     lines = object()
     assert Client().stream(lines) is lines
+    assert usage_cap.meters_worker_reply(lambda self: lines)(None) is lines
+    with replying():
+        assert usage_cap._reply.get() is None
 
 
 def test_an_unreadable_limit_stops_nothing_unless_one_was_seen(monkeypatch):
@@ -541,9 +544,9 @@ def test_an_unreadable_limit_stops_nothing_unless_one_was_seen(monkeypatch):
         raise sqlite3.OperationalError("disk I/O error")
 
     limit(100)
-    assert not usage_cap._is_off()
+    assert usage_cap.enabled()
     monkeypatch.setattr(usage_cap.db, "read", unreadable)
-    assert not usage_cap._is_off()
+    assert usage_cap.enabled()
     usage_cap._limited.clear()
     use(5, 5)
 
@@ -874,7 +877,12 @@ def server(monkeypatch):
     return SimpleNamespace(requests = requests, transport = httpx.MockTransport(handle))
 
 
-def gguf_loop(monkeypatch, server):
+def gguf_loop(
+    monkeypatch,
+    server,
+    *,
+    as_text = False,
+):
     backend = gguf._make_backend(monkeypatch, [], [])
 
     @contextmanager
@@ -892,7 +900,10 @@ def gguf_loop(monkeypatch, server):
         [{"role": "user", "content": "go"}],
         [gguf._web_search_tool()],
         max_tool_iterations = 99,
+        token_limit_as_text = as_text,
     )
+    if as_text:
+        return events
     finish = [e["finish_reason"] for e in events if e["type"] == "metadata"]
     return ran, [e["text"] for e in events if e["type"] == "token_limit"], finish
 
@@ -976,16 +987,12 @@ def test_a_tool_loop_refused_at_its_first_step_is_an_error(monkeypatch, server, 
     assert server.requests == []
 
 
-def test_text_only_readers_get_the_reason_as_text():
-    events = [
-        {"type": "content", "text": "Working."},
-        {"type": "token_limit", "text": "\n\nStopped."},
-    ]
-    assert list(usage_cap.limit_as_text(event for event in events)) == [
-        events[0],
-        {"type": "status", "text": ""},
-        {"type": "content", "text": "\n\nStopped."},
-    ]
+def test_text_only_readers_get_the_reason_as_text(monkeypatch, server):
+    limit(100)
+    reset, notice, finish = gguf_loop(monkeypatch, server, as_text = True)[-3:]
+    assert reset == {"type": "status", "text": ""}
+    assert notice["type"] == "content" and "token limit was reached" in notice["text"]
+    assert finish["finish_reason"] == "length"
 
 
 def test_a_scheduled_task_stopped_partway_keeps_its_steps_and_the_reason():

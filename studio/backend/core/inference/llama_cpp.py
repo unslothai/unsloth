@@ -71013,6 +71013,7 @@ class LlamaCppBackend:
         record_cut_thought: bool = True,
         client_tool_names: Optional[frozenset] = None,
         recovering_thought: Union[bool, str] = False,
+        token_limit_as_text: bool = False,
     ) -> Generator[dict, None, None]:
         _model_key = getattr(self, "_model_identifier", None)
         _incoming_digests = (
@@ -75727,7 +75728,7 @@ class LlamaCppBackend:
             except usage_cap.TokenLimitReached as reached:
                 if not _accumulated_completion_tokens:
                     raise
-                yield reached.event()
+                yield from reached.events(token_limit_as_text)
                 yield _build_metadata_event(None, None, "length")
                 return
             except _LlamaStreamCancelled:
@@ -76702,7 +76703,7 @@ class LlamaCppBackend:
             except usage_cap.TokenLimitReached as reached:
                 if not _accumulated_completion_tokens:
                     raise
-                yield reached.event()
+                yield from reached.events(token_limit_as_text)
                 yield _build_metadata_event(None, None, "length")
                 return
             except _LlamaStreamCancelled:

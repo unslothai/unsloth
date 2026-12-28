@@ -94,8 +94,7 @@ async function request(
     revision++;
     try {
       localStorage.setItem(CHANGE_KEY, String(Date.now()));
-    } catch {
-    }
+    } catch {}
   } else if (started !== revision) {
     return limit;
   }
@@ -126,33 +125,34 @@ let views = 0;
 let stopWatching = () => {};
 
 function watch(): () => void {
-  let poll: number | undefined;
+  let stopPolling: (() => void) | undefined;
   const refresh = () => void refreshTokenLimit();
   const schedule = () => {
-    window.clearInterval(poll);
-    const { limit } = useStore.getState();
-    if (limit && !limit.enabled) return;
-    poll = window.setInterval(() => {
+    stopPolling?.();
+    if (useStore.getState().limit?.enabled === false) return;
+    const unsubscribe = subscribeResidentStatusRefresh(refresh);
+    const poll = window.setInterval(() => {
       if (!document.hidden) refresh();
     }, POLL_MS);
+    stopPolling = () => {
+      window.clearInterval(poll);
+      unsubscribe();
+      stopPolling = undefined;
+    };
   };
   const changed = (event: StorageEvent) => {
     if (event.key === CHANGE_KEY) refresh();
   };
   window.addEventListener("storage", changed);
-  const unsubscribe = subscribeResidentStatusRefresh(() => {
-    if (useStore.getState().limit?.enabled !== false) refresh();
-  });
   const stop = useStore.subscribe((state, previous) => {
     if (state.limit?.enabled !== previous.limit?.enabled) schedule();
   });
   schedule();
   refresh();
   return () => {
-    window.clearInterval(poll);
+    stopPolling?.();
     window.removeEventListener("storage", changed);
     stop();
-    unsubscribe();
   };
 }
 

@@ -23,9 +23,13 @@ def _signed_in(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
         raise HTTPException(403, "Only a signed-in person can change the token limit.")
 
 
-class PlanChange(BaseModel):
+class LimitAction(BaseModel):
     model_config = ConfigDict(extra = "forbid", hide_input_in_errors = True)
 
+    password: Password = None
+
+
+class PlanChange(LimitAction):
     enabled: Optional[bool] = None
     period: Optional[Literal["daily", "weekly", "monthly"]] = None
     time_zone: Optional[str] = None
@@ -34,22 +38,12 @@ class PlanChange(BaseModel):
     tokens: Cap = None
     local_tokens: Cap = None
     cloud_tokens: Cap = None
-    password: Password = None
 
 
-class PasswordChange(BaseModel):
-    model_config = ConfigDict(extra = "forbid", hide_input_in_errors = True)
-
+class PasswordChange(LimitAction):
     new_password: Optional[
         Annotated[str, Field(min_length = usage_cap.MIN_PASSWORD_CHARS, max_length = 256)]
     ] = None
-    password: Password = None
-
-
-class ExtraReply(BaseModel):
-    model_config = ConfigDict(extra = "forbid", hide_input_in_errors = True)
-
-    password: Password = None
 
 
 _FIELDS = {
@@ -90,7 +84,7 @@ async def _change(
             )
         auth._record_login_failure(tries)
     try:
-        standing = await usage_cap.on_ledger(action, *args)
+        standing = await usage_cap.on_ledger(action, *args, password)
     except usage_cap.WrongPassword:
         raise HTTPException(403, "The token limit password is missing or wrong.") from None
     except usage_cap.ExtraReplyUnavailable:
@@ -114,19 +108,14 @@ async def change_token_limit(payload: PlanChange) -> dict[str, Any]:
         for name, value in payload.model_dump(exclude_unset = True, exclude = {"password"}).items()
         if value is not None or name in _CAPS
     }
-    return await _change(payload.password, usage_cap.change_plan, changes, payload.password)
+    return await _change(payload.password, usage_cap.change_plan, changes)
 
 
 @router.put("/password", dependencies = [Depends(_signed_in)])
 async def change_token_limit_password(payload: PasswordChange) -> dict[str, Any]:
-    return await _change(
-        payload.password,
-        usage_cap.set_password,
-        payload.new_password,
-        payload.password,
-    )
+    return await _change(payload.password, usage_cap.set_password, payload.new_password)
 
 
 @router.post("/extra-reply", dependencies = [Depends(_signed_in)])
-async def allow_extra_reply(payload: ExtraReply) -> dict[str, Any]:
-    return await _change(payload.password, usage_cap.allow_extra_reply, payload.password)
+async def allow_extra_reply(payload: LimitAction) -> dict[str, Any]:
+    return await _change(payload.password, usage_cap.allow_extra_reply)

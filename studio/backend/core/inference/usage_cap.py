@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import json
 import math
 import re
@@ -180,23 +181,32 @@ class TokenLimitReached(HTTPException, RuntimeError):
             "text": f"\n\nStopped because the token limit was reached. {self.resets}",
         }
 
+    def events(self, as_text: bool) -> Iterator[dict[str, str]]:
+        event = self.event()
+        if as_text:
+            yield {"type": "status", "text": ""}
+            event["type"] = "content"
+        yield event
+
+
+def _plan(row: Optional[sqlite3.Row]) -> Plan:
+    if row is None:
+        return Plan()
+    return Plan(
+        active = bool(row["active"]),
+        period = row["period"],
+        zone = row["zone"],
+        counting = row["counting"],
+        separate = bool(row["separate"]),
+        total_cap = row["total_cap"],
+        local_cap = row["local_cap"],
+        cloud_cap = row["cloud_cap"],
+    )
+
 
 def _standing(conn: sqlite3.Connection, now: float) -> Standing:
     row = db.read(conn)
-    plan = (
-        Plan()
-        if row is None
-        else Plan(
-            active = bool(row["active"]),
-            period = row["period"],
-            zone = row["zone"],
-            counting = row["counting"],
-            separate = bool(row["separate"]),
-            total_cap = row["total_cap"],
-            local_cap = row["local_cap"],
-            cloud_cap = row["cloud_cap"],
-        )
-    )
+    plan = _plan(row)
     starts_at, resets_at = plan.window(now)
     input_column = "new_input" if plan.counting == "new" else "input"
     used = {
@@ -263,7 +273,7 @@ def standing() -> Standing:
 
 def change_plan(changes: dict[str, Any], password: Optional[str] = None) -> Standing:
     with connection("BEGIN IMMEDIATE") as conn:
-        current = _standing(conn, time.time()).plan
+        current = _plan(db.read(conn))
         plan = replace(current, **changes)
         resolve_timezone(plan.zone)
         if plan.active and not any(plan.caps().values()):
@@ -327,7 +337,7 @@ def _open_charge(
     with connection("BEGIN IMMEDIATE") as conn:
         standing, extra = _refuse_if_reached(conn, source, reply, now)
         if not standing.plan.active:
-            _limited.discard(_account_key())
+            _limited.discard(key)
             return None
         slot = int(now // db.SLOT_SECONDS)
         db.add_use(conn, slot, source, input, new_input, 0)
@@ -372,6 +382,8 @@ def _log_failure(future) -> None:
 
 
 def _text_tokens(text: str) -> int:
+    if text.isascii():
+        return len(text) // 4
     ascii_chars = len(text.encode("ascii", "ignore"))
     return len(text) - ascii_chars + ascii_chars // 4
 
@@ -398,13 +410,12 @@ def _estimate_input(payload: dict[str, Any]) -> tuple[int, float]:
     if _input_is_old.get():
         return whole, 0.0
     turns = payload.get("messages") or []
-    answered = [
-        index
-        for index, turn in enumerate(turns)
-        if isinstance(turn, dict) and turn.get("role") == "assistant"
-    ]
-    share = _rough_tokens(turns[answered[-1] + 1 :]) / whole if answered else 1.0
-    return whole, min(1.0, share)
+    if isinstance(turns, (list, tuple)):
+        for index in range(len(turns) - 1, -1, -1):
+            turn = turns[index]
+            if isinstance(turn, dict) and turn.get("role") == "assistant":
+                return whole, min(1.0, _rough_tokens(turns[index + 1 :]) / whole)
+    return whole, 1.0
 
 
 def _count(value: Any) -> int:
@@ -423,7 +434,7 @@ class ModelCall:
         self._line = b""
 
     def _submit(self):
-        if _is_off():
+        if not enabled():
             return None
         input, self._share = _estimate_input(self._payload)
         self._payload = {}
@@ -475,23 +486,22 @@ class ModelCall:
             return
         if event.get("error"):
             self._failed = True
-        usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
-        timings = event.get("timings") if isinstance(event.get("timings"), dict) else {}
-        input = _count(usage.get("prompt_tokens")) or (
-            _count(usage.get("input_tokens"))
-            + _count(usage.get("cache_read_input_tokens"))
-            + _count(usage.get("cache_creation_input_tokens"))
-        )
-        output = _count(usage.get("completion_tokens")) or _count(usage.get("output_tokens"))
-        self._total = max(self._total, _count(usage.get("total_tokens")))
-        progress = event.get("prompt_progress")
-        self._input = (
-            input
-            or _count(timings.get("prompt_n")) + _count(timings.get("cache_n"))
-            or (_count(progress.get("total")) if isinstance(progress, dict) else 0)
-            or self._input
-        )
-        self._output = max(self._output, output, _count(timings.get("predicted_n")))
+        if isinstance(progress := event.get("prompt_progress"), dict):
+            self._input = _count(progress.get("total")) or self._input
+        if isinstance(timings := event.get("timings"), dict):
+            prompt = _count(timings.get("prompt_n")) + _count(timings.get("cache_n"))
+            self._input = prompt or self._input
+            self._output = max(self._output, _count(timings.get("predicted_n")))
+        if isinstance(usage := event.get("usage"), dict):
+            prompt = _count(usage.get("prompt_tokens")) or (
+                _count(usage.get("input_tokens"))
+                + _count(usage.get("cache_read_input_tokens"))
+                + _count(usage.get("cache_creation_input_tokens"))
+            )
+            output = _count(usage.get("completion_tokens")) or _count(usage.get("output_tokens"))
+            self._input = prompt or self._input
+            self._output = max(self._output, output)
+            self._total = max(self._total, _count(usage.get("total_tokens")))
         choices = event.get("choices")
         for choice in choices if isinstance(choices, list) else ():
             if not isinstance(choice, dict):
@@ -530,11 +540,14 @@ class ModelCall:
             self.hear(reply)
 
     def read_line(self, line: str | bytes) -> None:
-        if self._charge is None:
+        if not line or self._charge is None:
             return
         text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+        data = text.removeprefix("data:").lstrip()
+        if not data.startswith("{"):
+            return
         try:
-            self.read(json.loads(text.removeprefix("data:")))
+            self.read(json.loads(data))
         except ValueError:
             pass
 
@@ -625,30 +638,26 @@ def _account_key():
 
 
 def enabled() -> bool:
-    return not _is_off()
-
-
-def _is_off() -> bool:
     path = _account_key()
     if path in _limited:
-        return False
-    if monotonic() < _off_until.get(path, 0.0):
         return True
+    if monotonic() < _off_until.get(path, 0.0):
+        return False
     try:
         with connection() as conn:
             row = db.read(conn)
     except sqlite3.Error as exc:
         logger.warning("usage_cap.unreadable", error = str(exc))
-        return True
+        return False
     if row is not None and row["active"]:
         _limited.add(path)
-        return False
+        return True
     _off_until[path] = monotonic() + _OFF_FOR_SECONDS
-    return True
+    return False
 
 
 def check(source: Optional[str] = None) -> None:
-    if not _is_off():
+    if enabled():
         _ledger.submit(run_as, current_account(), _check, source, _reply.get()).result()
 
 
@@ -661,7 +670,7 @@ def refusal(source: Optional[str] = None) -> Optional[str]:
 
 
 def charge_finished(source: str, usage_line: Optional[str]) -> None:
-    if usage_line and not _is_off():
+    if usage_line and enabled():
         call = ModelCall(source, {})
         slot = int(time.time() // db.SLOT_SECONDS)
         call._charge, call._share = _Charge(current_account(), slot, source, 0, 0, None), 0.0
@@ -670,7 +679,7 @@ def charge_finished(source: str, usage_line: Optional[str]) -> None:
 
 
 async def require(source: Optional[str] = None) -> None:
-    if not _is_off():
+    if enabled():
         # Dispatch always rechecks inside BEGIN IMMEDIATE.
         if source == LOCAL and (last := _last_local.pop(_account_key(), None)):
             if last.preflight_until > monotonic():
@@ -680,8 +689,10 @@ async def require(source: Optional[str] = None) -> None:
 
 def begin_reply(in_chat: bool) -> None:
     account = current_account()
-    signed_in = account.credential_gen is not None and not account.via_api_key
-    _reply.set(_Reply(uuid.uuid4().hex, time.time()) if in_chat and signed_in else None)
+    if in_chat and account.credential_gen is not None and not account.via_api_key and enabled():
+        _reply.set(_Reply(uuid.uuid4().hex, time.time()))
+    elif _reply.get() is not None:
+        _reply.set(None)
 
 
 async def rereading_the_chat(work: Awaitable[Any]) -> Any:
@@ -697,15 +708,6 @@ def source_of(base_url: Optional[str], *, managed: bool = False) -> str:
     return LOCAL if managed or is_loopback_host(host) else CLOUD
 
 
-def limit_as_text(events: Iterator[dict]) -> Iterator[dict]:
-    with closing(events):
-        for event in events:
-            if event.get("type") == "token_limit":
-                yield {"type": "status", "text": ""}
-                event = {**event, "type": "content"}
-            yield event
-
-
 async def metered_lines(
     source: str, payload: dict[str, Any], lines: AsyncIterator[str]
 ) -> AsyncIterator[str]:
@@ -715,15 +717,18 @@ async def metered_lines(
             yield line
 
 
-def meters_chat_lines(source: Callable[[Any], Optional[str]]):
+def meters_chat_lines(source: str | Callable[[Any, dict], Optional[str]]):
     def decorate(method):
+        signature = inspect.signature(method)
+
         @functools.wraps(method)
         def stream(self, *args, **kwargs):
             lines = method(self, *args, **kwargs)
-            if _is_off() or (where := source(self)) is None:
+            if not enabled():
                 return lines
-            payload = {"messages": args[0] if args else kwargs.get("messages")}
-            return metered_lines(where, {**payload, "tools": kwargs.get("tools")}, lines)
+            params = signature.bind(self, *args, **kwargs).arguments if args else kwargs
+            where = source(self, params) if callable(source) else source
+            return lines if where is None else metered_lines(where, params, lines)
 
         return stream
 
@@ -733,9 +738,9 @@ def meters_chat_lines(source: Callable[[Any], Optional[str]]):
 def meters_worker_reply(method, *, in_pieces: bool = False):
     @functools.wraps(method)
     def generate(self, *args, **kwargs):
-        if _is_off():
-            yield from method(self, *args, **kwargs)
-            return
+        return (tracked if enabled() else method)(self, *args, **kwargs)
+
+    def tracked(self, *args, **kwargs):
         if kwargs.get("stats_holder") is None:
             kwargs["stats_holder"] = {}
         payload = {
