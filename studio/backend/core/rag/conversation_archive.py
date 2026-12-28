@@ -802,16 +802,22 @@ def _prewarm_thread(
         return
     model = config.effective_embedding_model()
     try:
-        if early:
+        if early or not _loaded(model):
             _early_loading.set()
             try:
-                if not embeddings.warm_if_cheap(model, lambda: _gap_closed() or stopped()):
-                    return
+                warm = embeddings.warm_if_cheap(model, lambda: _gap_closed() or stopped())
             finally:
                 _early_loading.clear()
+            if early and not warm:
+                return
         _prewarm_turns(thread_id, messages, stopped, model, early, evicted)
     except embeddings.EmbedderTimeoutError as exc:
         _rest_embedder(exc, model)
+    except Exception:
+        if not _loaded(model):
+            global _UNREACHABLE
+            _UNREACHABLE = True
+        raise
 
 
 def _prewarm_turns(
@@ -946,8 +952,10 @@ def archive_turns(
     branch: Optional[list[dict]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     rest_later: bool = False,
+    load: bool = False,
 ) -> int:
-    """rest_later: many missing vectors are left to the gap worker of `note_branch`.
+    """rest_later: many missing vectors are left to the gap worker of `note_branch`, and all
+    while the embedder is not loaded, unless ``load``.
     Returns how many evicted turns were newly written; idempotent by content hash."""
     if not thread_id or not evicted or not enabled():
         return 0
@@ -956,7 +964,7 @@ def archive_turns(
         return 0
     # Stays marked busy: another slot's stream ending must not restart the gap worker under it.
     with _busy(restart = False):
-        return _archive_turns(thread_id, evicted, live, branch, cancel_check, rest_later)
+        return _archive_turns(thread_id, evicted, live, branch, cancel_check, rest_later, load = load)
 
 
 def _message_key(message: dict) -> str:
@@ -1026,6 +1034,7 @@ def _archive_turns(
     cancel_check: Optional[Callable[[], bool]],
     rest_later: bool = False,
     vectors_only: bool = False,
+    load: bool = False,
 ) -> int:
     # The branch check needs the span from before _archivable drops messages.
     superseded = []
@@ -1038,7 +1047,7 @@ def _archive_turns(
         return 0
     try:
         return _archive_groups(
-            thread_id, groups, live, branch, cancel_check, rest_later, vectors_only
+            thread_id, groups, live, branch, cancel_check, rest_later, vectors_only, load
         )
     finally:
         if superseded:
@@ -1085,6 +1094,7 @@ def _archive_groups(
     cancel_check: Optional[Callable[[], bool]],
     rest_later: bool = False,
     vectors_only: bool = False,
+    load: bool = False,
 ) -> int:
     """vectors_only: gives stored turns the ready vectors and stores nothing new."""
     model = config.effective_embedding_model()
@@ -1101,7 +1111,9 @@ def _archive_groups(
     try:
         if cancel_check is not None and cancel_check():
             return 0
-        count = embeddings.token_counter(model)
+        # A question does not wait for the embedder to load.
+        cold = rest_later and not load and not _loaded(model)
+        count = None if cold else embeddings.token_counter(model)
         if vectors_only:
             count = _yielding(count)
         chunk_limit = None
@@ -1173,7 +1185,7 @@ def _archive_groups(
             elif not split(*entry) and vectors_only:
                 # The worker goes through the turns in this order.
                 break
-        if rest_later and skipped:
+        if rest_later and (skipped or (cold and waiting)):
             raise _LeftToTheGap
         for entry in waiting:
             if cancel_check is not None and cancel_check():
@@ -1549,6 +1561,18 @@ _INGEST_FAILED = False
 _UNREACHABLE = False
 
 
+def _loaded(model: str) -> bool:
+    return config.is_connection_model(model) or embeddings.backend_is_loaded(model)
+
+
+def _download_pending(model: str) -> bool:
+    try:
+        from utils.embedding_model_settings import get_stored_download_pending
+        return bool(get_stored_download_pending(model))
+    except Exception:  # old/unavailable settings store
+        return False
+
+
 def degraded() -> bool:
     return _INGEST_FAILED
 
@@ -1559,7 +1583,7 @@ def known_degraded() -> bool:
 
 
 def reachable() -> bool:
-    """Encodes a non-empty string, as empty input upsets llama; callers memoise per fit."""
+    """Loads no embedder; a loaded one encodes a non-empty string, as empty input upsets llama."""
     global _UNREACHABLE
     _UNREACHABLE = not _can_encode_and_store()
     return not _UNREACHABLE
@@ -1578,9 +1602,11 @@ def _can_encode_and_store() -> bool:
             conn.execute("CREATE TABLE IF NOT EXISTS _archive_write_probe(x)")
         finally:
             conn.rollback()
-        embeddings.embedding_identity(model)
-        embeddings.token_counter(model)("")
-        embeddings.encode(["x"], model_name = model, normalize = True)
+        # Not loaded yet and no sign of a fault: turns are kept by words until the gap worker loads it.
+        if _loaded(model) or _UNREACHABLE or _download_pending(model):
+            embeddings.embedding_identity(model)
+            embeddings.token_counter(model)("")
+            embeddings.encode(["x"], model_name = model, normalize = True)
         return True
     except Exception as exc:
         _rest_if_hung(exc, model)
@@ -2934,6 +2960,31 @@ def _asks_by_words(conn, scope: str, query: str, on_branch) -> bool:
         left_behind |= good
 
 
+def _has_vectors(conn, scope: str, model: str) -> bool:
+    identity = embeddings.embedding_identity(model)
+    return any(
+        name is None or config.embedding_identity_matches(name, identity)
+        for name in store.embedding_models(conn, scope)
+    )
+
+
+def _give_vectors(thread_id: str) -> bool:
+    """For a search by meaning in a request that kept its removed turns by words alone: loads the
+    embedder and gives them the vectors it can make while a question waits."""
+    from utils.account_context import current_account
+
+    with _gap:
+        job = _noted_branches.get((current_account().account_id, thread_id))
+    evicted = job and job[5]
+    # More turns than that go to the gap worker, loaded or not.
+    if not evicted or (
+        sum(message.get("role") == "user" for message in evicted[0]) > _QUESTION_MAX_TURNS
+    ):
+        return False
+    archive_turns(thread_id, *evicted, job[3], rest_later = True, load = True)
+    return True
+
+
 def _candidates(
     conn,
     scope: str,
@@ -2947,8 +2998,12 @@ def _candidates(
     lexical = _focused_lexical(conn, scope, query, model, fetch)[:fetch]
     dense: list = []
     more: list = []
-    # A question must not wait for the embedder to load when words found enough.
-    if len(lexical) < fetch or (not by_words and embeddings.backend_is_loaded(model)):
+    # A question waits for the embedder to load only when its words do not find its turn, too few
+    # turns share a word with it, and there are vectors to search.
+    few = len(lexical) < fetch
+    if (_loaded(model) and (few or not by_words)) or (
+        few and not by_words and _has_vectors(conn, scope, model)
+    ):
         try:
             if not (_rest_hung and _resting()):
                 dense = retrieval.retrieve_hybrid(
@@ -3581,10 +3636,18 @@ def _recall(
         by_words = known.get(asked)
         if by_words is None:
             by_words = known[asked] = _asks_by_words(conn, scope, query, on_branch)
+        most = limit * _BRANCH_FILTER_OVERFETCH
+        if (
+            not by_words
+            and not _loaded(model)
+            and len(_focused_lexical(conn, scope, query, model, most)[:most]) < most
+            and _give_vectors(thread_id)
+        ):
+            session = _active_session()
         rows: dict = {}
 
         def search(by_words: bool) -> list:
-            fetch = limit * _BRANCH_FILTER_OVERFETCH
+            fetch = most
             while True:
                 fetched = _candidates(conn, scope, query, model, fetch, thread_id, by_words)
                 if not fetched:

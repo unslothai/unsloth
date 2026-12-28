@@ -599,3 +599,130 @@ def test_the_early_import_ends_at_the_next_step(monkeypatch, stop_at):
     assert done is (stop_at is None)
     assert len(imported) == (2 if stop_at is None else 1)
     assert not torch_warmup._media_import_lock.locked()
+
+
+@pytest.fixture
+def cold(conn, monkeypatch):
+    """The embedder is not loaded: the first use loads it. Tells which thread did."""
+    loads: list[str] = []
+
+    def loading(name):
+        real = getattr(embeddings, name)
+
+        def use(*args, **kwargs):
+            if not loads:
+                loads.append(threading.current_thread().name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(embeddings, name, use)
+
+    for name in ("encode_with_identity", "encode", "token_counter", "max_tokens"):
+        loading(name)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: bool(loads))
+    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_args: False)
+    return loads
+
+
+def _vectors(conn, thread_id):
+    return [
+        name
+        for name in store.embedding_models(conn, store.conversation_archive_scope(thread_id))
+        if name != archive.LEXICAL_ONLY_IDENTITY
+    ]
+
+
+def test_a_question_its_words_answer_leaves_the_load_to_the_pause(conn, cold, monkeypatch):
+    turns = _chat(LINE + 800)
+    _save_thread("cold", turns)
+    asked_at = []
+    cut = _ask(
+        monkeypatch,
+        "cold",
+        _next_question(turns, "What was fact2x7 about?"),
+        posted = lambda: asked_at.append((list(cold), _vectors(conn, "cold"))),
+    )
+
+    assert cut and cut[-1]["recalled_chunks"]
+    assert asked_at[0] == ([], [])
+    _end_gap()
+    assert cold == ["archive-prewarm"]
+    assert _vectors(conn, "cold")
+
+
+def test_a_question_in_other_words_waits_for_the_embedder_while_few_turns_went(
+    conn, cold, monkeypatch
+):
+    turns = _chat(LINE + 800)
+    _save_thread("cold", turns)
+    asked_at = []
+    _ask(
+        monkeypatch,
+        "cold",
+        _next_question(turns, "Please repeat zebra xylophone."),
+        posted = lambda: asked_at.append((list(cold), _vectors(conn, "cold"))),
+    )
+
+    (loads, vectors), *_ = asked_at
+    assert loads == [threading.current_thread().name] and vectors
+
+
+def test_a_question_does_not_wait_for_vectors_that_are_not_there(conn, cold, monkeypatch):
+    turns = [m for n in range(400) for m in _turn(f"point {n}", f"item{n} " * 12)]
+    _save_thread("cold", turns)
+    asked_at = []
+    cut = _ask(
+        monkeypatch,
+        "cold",
+        _next_question(turns, "Please repeat zebra xylophone."),
+        posted = lambda: asked_at.append(list(cold)),
+    )
+
+    assert cut and asked_at[0] == []
+    _end_gap()
+    assert cold == ["archive-prewarm"] and _vectors(conn, "cold")
+
+
+def test_an_archive_with_vectors_is_searched_by_meaning_after_a_restart(conn, cold):
+    _save_thread("cold", _chat(800))
+    archive.archive_turns("cold", _chat(800))
+    assert _vectors(conn, "cold")
+
+    cold.clear()
+    archive.recall("cold", "What was fact2x7 about?", top_k = 4)
+    assert cold == []
+    archive.recall("cold", "Please repeat zebra xylophone.", top_k = 4)
+    assert cold
+
+
+def test_the_archive_check_loads_nothing_until_a_load_has_failed(conn, cold, monkeypatch):
+    monkeypatch.setattr(archive, "_UNREACHABLE", False)
+    assert archive.reachable() and cold == []
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("unknown model architecture")
+
+    monkeypatch.setattr(embeddings, "token_counter", broken)
+    turns = _chat(800)
+    _save_thread("cold", turns)
+    archive.note_branch("cold", turns, evicted = (turns, None, None))
+    archive._start_prewarm()
+    _end_gap()
+    assert archive.known_degraded() and not archive.reachable()
+
+
+def test_an_archive_that_cannot_be_written_is_refused_without_a_load(conn, cold, monkeypatch):
+    from storage import rag_db
+
+    class ReadOnly:
+        def execute(self, statement, *_args):
+            raise RuntimeError("attempt to write a readonly database")
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(archive, "_UNREACHABLE", False)
+    monkeypatch.setattr(rag_db, "get_connection", ReadOnly)
+    assert not archive.reachable() and cold == []
