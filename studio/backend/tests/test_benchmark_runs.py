@@ -466,7 +466,7 @@ def test_a_runner_can_cancel_its_own_running_load(monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {"tab-aaaaaaaa": 1})
     asyncio.run(
-        await benchmarks_routes.take_lease(
+        benchmarks_routes.take_lease(
             benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"),
             current_subject = "unsloth",
         )
@@ -507,7 +507,7 @@ def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     monkeypatch.setattr(benchmarks_routes, "_generations_in_flight", {})
     asyncio.run(
-        await benchmarks_routes.take_lease(
+        benchmarks_routes.take_lease(
             benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"),
             current_subject = "unsloth",
         )
