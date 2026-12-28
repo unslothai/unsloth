@@ -11,6 +11,7 @@ import sys
 import torch
 
 from ._windows_commit import _charged_to_windows
+from .rocm_build import is_rocm_torch
 
 __all__ = ["before_load", "plan_margin", "warn_if_too_large"]
 
@@ -28,7 +29,7 @@ def _watched(device):
     return (
         _spills()
         and os.environ.get("UNSLOTH_WINDOWS_CARD_LIMIT", "1").strip() != "0"
-        and not getattr(torch.version, "hip", None)
+        and not is_rocm_torch(torch)
         and not _charged_to_windows(device)
     )
 
@@ -50,7 +51,8 @@ def before_load():
         if _spills() and torch.cuda.is_available() and _watched(None):
             card = torch.cuda.current_device()
             free, total = torch.cuda.mem_get_info(card)
-            _OTHERS[card] = total - free - torch.cuda.memory_reserved(card)
+            # Below 0 when an earlier model of this process is already past the card.
+            _OTHERS[card] = max(0, total - free - torch.cuda.memory_reserved(card))
     except Exception as error:
         logger.debug("Unsloth: free GPU memory was not read: %r", error)
 
@@ -63,18 +65,28 @@ def warn_if_too_large(trainer):
     card = torch.cuda.current_device()
     if len(peaks) > 7 or card not in _OTHERS:
         return
-    # PyTorch's cache counts half: a step reuses part of it, and with a little of it outside no step got slower.
-    peaks.append(
-        (torch.cuda.max_memory_allocated(card) + torch.cuda.max_memory_reserved(card)) // 2
-    )
-    need = peaks[-1]
-    room = torch.cuda.get_device_properties(card).total_memory - _OTHERS[card]
-    # A peak that no step raised is the one of loading the model.
-    if len(peaks) < 3 or need <= max(room, peaks[0]):
+    allocated = torch.cuda.max_memory_allocated(card)
+    reserved = torch.cuda.max_memory_reserved(card)
+    peaks.append((allocated, reserved))
+    # A peak that no step raised is the one of loading the model, or of an earlier training.
+    if len(peaks) < 3 or allocated <= peaks[0][0]:
         return
-    peaks.extend([0] * 8)
+    if reserved <= peaks[0][1]:
+        reserved = torch.cuda.memory_reserved(card)
+    # PyTorch's cache counts half: a step reuses part of it, and with a little of it outside no step got slower.
+    need = (allocated + reserved) // 2
+    room = torch.cuda.get_device_properties(card).total_memory - _OTHERS[card]
+    if need <= room:
+        return
+    free = torch.cuda.mem_get_info(card)[0]
+    if free > _PLAN_MARGIN:
+        # Not full now: another program closed since the load, or a sleeping vLLM engine gave its memory back.
+        room = max(room, free + torch.cuda.memory_reserved(card))
+        if need <= room:
+            return
+    peaks.extend([None] * 8)
     logger.warning(
         f"Unsloth: training needs {need / 2**30:.2f} GiB of GPU memory, but only {room / 2**30:.2f} GiB of this "
         "card are free for it. Windows moves the rest to system RAM, so each step can take many times longer. Lower "
-        'max_seq_length or the batch size, or load the model with offload_layers = "auto".'
+        'max_seq_length or the batch size, or keep more layers in RAM with offload_layers ("auto" or a number).'
     )

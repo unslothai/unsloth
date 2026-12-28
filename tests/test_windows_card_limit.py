@@ -15,11 +15,13 @@ from unsloth.models import loader_utils as lu
 GIB = 1 << 30
 
 
-@pytest.mark.parametrize("case", ["windows", "linux", "shared", "rocm", "off"])
+@pytest.mark.parametrize("case", ["windows", "linux", "shared", "rocm", "rocm wheel", "off"])
 def test_where_a_margin_applies(monkeypatch, case):
     monkeypatch.setattr(wcl, "_spills", lambda: case != "linux")
     monkeypatch.setattr(wcl, "_charged_to_windows", lambda device: case == "shared")
     monkeypatch.setattr(torch.version, "hip", "7.2" if case == "rocm" else None, raising = False)
+    if case == "rocm wheel":
+        monkeypatch.setattr(torch.version, "__version__", "2.9.0+rocm7.1")
     if case == "off":
         monkeypatch.setenv("UNSLOTH_WINDOWS_CARD_LIMIT", "0")
     assert (wcl.plan_margin() > 0) is (case == "windows")
@@ -149,33 +151,79 @@ _RUNS = {
 }
 
 
-@pytest.mark.parametrize("run", [*_RUNS, "too large on linux", "loading only"])
-def test_one_message_when_training_needs_more_than_the_card(monkeypatch, caplog, run):
-    windows = "linux" not in run
-    peaks = [(32.1, 32.4)] * 4 if run == "loading only" else _RUNS[run.removesuffix(" on linux")]
-    now = iter([*peaks, *peaks[-1:] * 4, (99, 99), (99, 99)])
-    step = {}
+def _messages(
+    monkeypatch,
+    caplog,
+    run,
+    *,
+    windows = True,
+    now = None,
+):
+    """now: free and reserved GiB while training; by default the card is full and the cache as large as its peak."""
+    state = dict(free = 20.26, reserved = 10, peaks = (0, 0), card = 0)
     monkeypatch.setattr(wcl, "_OTHERS", {})
     monkeypatch.setattr(wcl, "_spills", lambda: windows)
     monkeypatch.setattr(wcl, "_charged_to_windows", lambda device: False)
     for name, value in dict(
         is_available = lambda: True,
-        current_device = lambda: 0,
-        mem_get_info = lambda card: (int(20.26 * GIB), int(31.82 * GIB)),
-        memory_reserved = lambda card: 10 * GIB,
-        max_memory_allocated = lambda card: int(step["peaks"][0] * GIB),
-        max_memory_reserved = lambda card: int(step["peaks"][1] * GIB),
+        current_device = lambda: state["card"],
+        mem_get_info = lambda card: (int(state["free"] * GIB), int(31.82 * GIB)),
+        memory_reserved = lambda card: int(state["reserved"] * GIB),
+        max_memory_allocated = lambda card: int(state["peaks"][0] * GIB),
+        max_memory_reserved = lambda card: int(state["peaks"][1] * GIB),
         get_device_properties = lambda card: types.SimpleNamespace(total_memory = int(31.82 * GIB)),
     ).items():
         monkeypatch.setattr(torch.cuda, name, value)
     _utils._unsloth_load_begins()
-    trainer = types.SimpleNamespace()
     with caplog.at_level("WARNING", logger = "unsloth"):
-        for step["peaks"] in now:
+        trainer = types.SimpleNamespace()
+        for state["peaks"] in [*run, *run[-1:] * (8 - len(run)), (99, 99), (99, 99)]:
+            state["free"], state["reserved"] = now or (0, state["peaks"][1])
             wcl.warn_if_too_large(trainer)
-    said = [r.getMessage() for r in caplog.records if "of GPU memory" in r.getMessage()]
+    return [r.getMessage() for r in caplog.records if "of GPU memory" in r.getMessage()]
+
+
+@pytest.mark.parametrize("run", [*_RUNS, "too large on linux", "loading only"])
+def test_one_message_when_training_needs_more_than_the_card(monkeypatch, caplog, run):
+    peaks = [(32.1, 32.4)] * 4 if run == "loading only" else _RUNS[run.removesuffix(" on linux")]
+    said = _messages(monkeypatch, caplog, peaks, windows = "linux" not in run)
     assert len(said) == (run in ("too large", "too large later"))
     assert not said or "30.26 GiB of this card" in said[0]
+
+
+@pytest.mark.parametrize(
+    "case, run, now, count",
+    [
+        ("another program closed", _RUNS["too large"], (3, 30.76), 0),
+        ("vLLM sleeps", _RUNS["too large"], (12, 30.76), 0),
+        ("the cache was emptied after a step", _RUNS["too large"], (5, 25.26), 1),
+        ("an earlier training reserved more", [(28, 33), (28.5, 33), (29, 33)], (0, 30), 0),
+        (
+            "an earlier training allocated more",
+            [(30.1, 30.3), (30.1, 31), (30.1, 31.2)],
+            (0, 31.2),
+            0,
+        ),
+    ],
+)
+def test_only_a_training_that_does_not_fit_is_named(monkeypatch, caplog, case, run, now, count):
+    assert len(_messages(monkeypatch, caplog, run, now = now)) == count
+
+
+def test_a_load_past_the_card_leaves_no_negative_reading(monkeypatch):
+    monkeypatch.setattr(wcl, "_OTHERS", {})
+    monkeypatch.setattr(wcl, "_watched", lambda device: True)
+    monkeypatch.setattr(wcl, "_spills", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card: (0, 32 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda card: 33 * GIB)
+    wcl.before_load()
+    assert wcl._OTHERS == {1: 0}
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    trainer = types.SimpleNamespace()
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda card: pytest.fail("other card"))
+    wcl.warn_if_too_large(trainer)
 
 
 def test_the_training_step_asks(monkeypatch):
