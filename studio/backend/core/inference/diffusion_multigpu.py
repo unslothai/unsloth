@@ -4973,7 +4973,7 @@ class CfgParallelRouter:
             if self.replica is not None:
                 media_load_ids.forget_key(self.modality)
         self.drop_replica()
-        if self.stats["replica_failures"] and self.secondary.type == "cuda":
+        if (self.dropped or self.stats["replica_failures"]) and self.secondary.type == "cuda":
             # a replica that ran out of memory leaves its blocks cached on the borrowed card
             with contextlib.suppress(Exception):
                 self.free_dropped()
@@ -5006,7 +5006,9 @@ class CfgParallelRouter:
         with outside_capture(), _device_context(self.secondary):
             if self.dropped:
                 gc.collect()  # swapped kernels refer back to their modules
-                self.dropped = False
+                self.dropped = (
+                    sys.exc_info()[1] is not None
+                )  # a failed call's frames still hold the copy
             _empty_cache_synced()
 
     def end_render(self) -> None:
@@ -5903,6 +5905,7 @@ class CfgParallelRouter:
                 _empty_cache_synced()
                 before = _card_mib(self.secondary)
                 self.probe = weights_probe(module, self.probe_index)
+                self.dropped = True  # half built, it holds memory as well
                 self.replica = self.replica_factory()
                 self.stats["replica_card_mib"] = {
                     "before": before,
@@ -5914,7 +5917,7 @@ class CfgParallelRouter:
             self.shared_states = _shared_states(self.pairs)
             self.worker = _ReplicaWorker(self.secondary)
             weakref.finalize(self, self.worker.close)
-            self.lent = False
+            self.lent = self.dropped = False
             self.stats["replica_build_s"] = round(time.perf_counter() - t0, 3)
             if self.logger is not None:
                 self.logger.info(
@@ -7165,6 +7168,11 @@ def end_cfg_render(pipe: Any) -> None:
         return
     if router is not None:
         router.end_render()
+        if (
+            getattr(router, "dropped", False) and router.disabled_reason
+        ):  # else the next build asks first, then frees
+            with contextlib.suppress(Exception):
+                router.free_dropped()
         if getattr(router, "fallback_pending", False):
             # Hand the denoiser to the fallback between renders, never inside one.
             fallback, router.fallback, router.fallback_pending = router.fallback, None, False

@@ -252,7 +252,50 @@ def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkey
     assert router.replica is not None and router.stats["replica_rebuilds"] == 1
 
 
-@pytest.mark.parametrize("how", ["compiled", "another model", "failed"])
+def _out_of_memory(*_args, **_kwargs):
+    raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+
+@pytest.mark.parametrize("how", ["split call", "built at load"])
+def test_after_a_failure_the_next_build_finds_the_card_free(monkeypatch, how):
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    build, copies = router.replica_factory, []
+
+    def half_built():
+        router.replica = build()
+        copies.append(_hold_like_a_real_copy(router))
+        router.replica = None
+        _out_of_memory()
+
+    gc.collect()
+    gc.disable()
+    try:
+        if how == "split call":
+            sp.note_min_tokens(pipe.transformer, 1)
+            _sweep(engine, GRID[:1])
+            copies.append(_hold_like_a_real_copy(router))
+            _lora_layers(router.replica)[0].forward = _out_of_memory
+            _sweep(engine, GRID[:1])
+            assert router.sequence_split_off and router.replica is None
+        else:
+            router.replica_factory = half_built
+            assert "out of memory" in router._build_replica(None, at_load = True)
+            router.replica_factory = build
+        router.automatic_idle_only, router.secondary = True, torch.device("cpu", 0)
+        monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: 0.0)
+        monkeypatch.setattr(
+            router,
+            "_secondary_free_total_mib",
+            lambda: (14_911 - (105 if copies[0]() is None else 4_129), 14_911),
+        )
+        _sweep(engine, GRID[:1], batch_size = 2)
+    finally:
+        gc.enable()
+    assert router.disabled_reason is None, router.disabled_reason
+    assert router.replica is not None
+
+
+@pytest.mark.parametrize("how", ["compiled", "another model", "failed", "hooks"])
 def test_a_copy_that_is_given_up_leaves_the_card(monkeypatch, how):
     engine, pipe, router = _engine(monkeypatch, two_cards = True)
     _sweep(engine, GRID[:1], batch_size = 2)
@@ -269,8 +312,14 @@ def test_a_copy_that_is_given_up_leaves_the_card(monkeypatch, how):
             assert mg.release_sequence_split_replica(pipe, "compiled")
         elif how == "another model":
             assert mg.release_idle_copy(pipe, "a chat model", lambda _card: True)
+        elif how == "hooks":
+            router.disable("denoiser gained hooks after the replica was built (test)")
         else:
-            router.disable("replica call failed: test")
+            try:
+                router.replica.apply(_out_of_memory)
+            except torch.cuda.OutOfMemoryError as exc:
+                router.disable(f"replica call failed: {exc}")
+            mg.end_cfg_render(pipe)
         assert first() is None
     finally:
         gc.enable()
