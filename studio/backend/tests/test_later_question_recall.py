@@ -955,6 +955,19 @@ def test_two_passages_are_tried_whatever_the_most_is(chat, monkeypatch):
     assert _step(recall_budget_tokens = two)["counts"].get("recalled_chunks") == 2
 
 
+def test_at_its_line_a_large_window_still_has_room_for_the_look_up(chat):
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    for room, lent, recalled in (
+        (0, 4 * two, True),
+        (30, 4 * two, True),
+        # What is left is not filled up: in a small window the next message would push the chat over.
+        (two - 20, 4 * 40, False),
+        (0, two, False),
+        (0, -5, False),
+    ):
+        assert _step(recall_budget_tokens = room, lent = lent)["recalled"] == recalled
+
+
 def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
     from core.inference.checkpoint import render_checkpoint, without_notes
 
