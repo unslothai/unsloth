@@ -548,6 +548,9 @@ class JobRunner:
                     f"{(error or error_code or '').rstrip('.')} (tried {run['attempt'] + 1} times)."
                 )
             failures = int(fresh.get("consecutiveFailures") or 0) + 1
+            if error_code == "token_limit":
+                # Over once the limit resets: told once, never a reason to pause the job.
+                failures = min(failures, 4)
             await asyncio.to_thread(store.update_job, job["id"], consecutiveFailures = failures)
             if failures == 1 and job["deliver"] != "never":
                 await alert(

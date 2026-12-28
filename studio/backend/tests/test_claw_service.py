@@ -417,6 +417,30 @@ async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
     assert not store.get_job("digest")["enabled"]
 
 
+async def test_a_reached_token_limit_never_pauses_a_job(claw):
+    from fastapi import HTTPException
+
+    from core.claw.engine import _classify_http_error
+
+    service, script, fake = claw
+    job = _add_job("digest", "daily 09:00")
+    detail = {
+        "message": "Token limit reached: 9 of 5 tokens used today.",
+        "code": "token_limit_reached",
+    }
+    failure = _classify_http_error(HTTPException(429, detail).detail)
+    assert (failure.code, failure.transient) == ("token_limit", False)
+    script.reply = _answers(failure)
+    for count in range(1, 7):
+        await _run(service, "digest", count)
+    (notice,) = _texts(await _sent(fake, 0))
+    assert notice.startswith("[Agent] Job digest failed (token_limit): Token limit reached")
+    assert store.get_job("digest")["enabled"] and len(store.recent_runs(job["id"], 9)) == 6
+    script.reply = _reports("Here is the news.")
+    await _run(service, "digest", 7)
+    assert store.get_job("digest")["consecutiveFailures"] == 0
+
+
 async def test_heartbeat_needs_a_task_and_keeps_its_state(claw):
     service, script, fake = claw
     await _say(fake, "/heartbeat on")

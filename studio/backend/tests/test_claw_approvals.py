@@ -133,6 +133,18 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
         assert rule(name, dict(arguments)) is want, mode
 
 
+@pytest.mark.parametrize("mode", ["open", "ask", "allowlist"])
+def test_a_website_the_security_settings_refuse_is_not_asked_about(tmp_path, monkeypatch, mode):
+    from utils import network_firewall
+
+    policy = (mode, ("allowed.org",), ("blocked.com",))
+    monkeypatch.setattr(network_firewall, "_policy", lambda: policy)
+    rule = approvals.claw_confirmation_rule("risky", False, str(tmp_path))
+    asks = lambda host: rule("web_search", {"url": f"https://{host}/page?q=1"})  # noqa: E731
+    assert (asks("allowed.org"), asks("blocked.com")) == (True, False)
+    assert asks("other.net") is (mode == "open")
+
+
 @pytest.mark.parametrize(
     "name, arguments, asks",
     [

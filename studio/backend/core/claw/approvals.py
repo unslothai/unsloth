@@ -53,6 +53,19 @@ def _uploads(name: str, args: dict) -> bool:
     return _command_is_network_exec_or_exfil(str(args.get("command") or args.get("cmd") or ""))
 
 
+def _site_allowed(url: str) -> bool:
+    """False: Settings > Security refuses the site in an agent's turn, whatever the owner would answer."""
+    from urllib.parse import urlsplit
+
+    from utils import network_firewall
+
+    try:
+        host = urlsplit(url if "://" in url else f"https://{url}").hostname or ""
+    except ValueError:
+        return True
+    return network_firewall.decide(host) == "allow"
+
+
 def _known(url: str, known_url: Optional[Callable[[str], bool]]) -> bool:
     from urllib.parse import urlsplit
 
@@ -169,7 +182,9 @@ def claw_confirmation_rule(
             return True
         if name == "web_search":
             url = str(args.get("url") or "").strip()
-            return bool(url) and (mode == "all" or not _known(url, known_url))
+            return (
+                bool(url) and _site_allowed(url) and (mode == "all" or not _known(url, known_url))
+            )
         if _saves_for_later(name, args):
             return mode == "all"
         if is_always_safe_tool(name):

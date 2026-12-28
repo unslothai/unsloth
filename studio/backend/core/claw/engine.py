@@ -53,9 +53,12 @@ class TurnResult(Answer):
 
 
 def _classify_http_error(detail: Any) -> TurnFailed:
+    from core.inference.usage_cap import REACHED
     from core.scheduled_tasks.scheduler import _error_text
 
     text = _error_text(detail)
+    if REACHED in str(detail):
+        return TurnFailed("token_limit", text)
     lowered = text.lower()
     if "selected mcp servers" in lowered:
         return TurnFailed("mcp_unavailable", text)

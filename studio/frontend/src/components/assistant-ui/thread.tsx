@@ -3609,7 +3609,8 @@ const ComposerAnimated: FC<{
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
-      <LimitBanner threadId={threadKey} />
+      {/* An agent's turn cannot use the one reply past the limit, so it is not offered there. */}
+      <LimitBanner threadId={inClawThread ? undefined : threadKey} />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
