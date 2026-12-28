@@ -265,7 +265,9 @@ def _pattern_matches(rule: _Rule, text: str) -> bool:
 
 SHELL_TOOLS = frozenset({"terminal"})
 _COMMAND_BREAK = re.compile(r"&&|\|\||\$\(|[;&|\n()`{}]")
-_LEADING_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+")
+_LEADING_ASSIGNMENT = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+"
+)
 _LEADING_WRAPPER = re.compile(r"(?:sudo|env|command|exec|nohup|time|builtin|nice)\s+")
 
 
@@ -286,12 +288,16 @@ def _shell_forms(text: str) -> Iterator[str]:
             lead = _LEADING_ASSIGNMENT.match(part) or _LEADING_WRAPPER.match(part)
             if lead is None:
                 break
-            part = part[lead.end():]
+            part = part[lead.end() :]
         if part:
             yield _plain_shell(part)
 
 
-def _arguments_match(rule: _Rule, arguments: Any, shell: bool = False) -> bool:
+def _arguments_match(
+    rule: _Rule,
+    arguments: Any,
+    shell: bool = False,
+) -> bool:
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
