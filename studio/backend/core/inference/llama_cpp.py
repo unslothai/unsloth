@@ -18248,13 +18248,8 @@ def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
-def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return (
-        (_extra_args_n_parallel(cmd, env) or 1) > 1
-        and _planned_without_fit(cmd, env)
-        and not _moe_cache_on(cmd, env)
-        and not _argv_puts_moe_experts_on_cpu(cmd, env)
-    )
+def _several_chats_without_the_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (_extra_args_n_parallel(cmd, env) or 1) > 1 and not _moe_cache_on(cmd, env)
 
 
 def _several_chats_beside_the_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21462,12 +21457,13 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
     ),
     # The mask over the whole chat memory took up to 1.8 GB a step; 64 covers four chats with 7 drafts.
+    # With part of the model in RAM (PC with 16 GB) a step asked for 4.7 GB, more than was free: the reply failed.
     _PinOptIn(
         "LLAMA_QSA_ALLFIT_MAX_TOKENS",
         "UNSLOTH_QSA_ALLFIT_LIMIT",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        when = _several_chats_whole_on_the_card,
+        when = _several_chats_without_the_moe_cache,
         value = "64",
         single_gpu = False,
         gpu_only = True,
