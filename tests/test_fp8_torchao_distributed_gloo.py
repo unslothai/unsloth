@@ -47,11 +47,12 @@ def _ddp_helpers():
     """Avoids importing unsloth, which needs a GPU."""
     lu = types.ModuleType(f"{_FAKE_PKG}.loader_utils")
     lu.__dict__.update(torch = torch, is_distributed = lambda: True)
+    rope_buffers = os.path.join(os.path.dirname(MODELS), "_rope_buffers.py")
+    exec(_extract(rope_buffers, {"keep_rope_out_of_ddp"}), lu.__dict__)
     exec(
         _extract(
             os.path.join(MODELS, "loader_utils.py"),
             {
-                "_ROTARY_INV_FREQ_BUFFER_NAMES",
                 "_is_tensor_subclass_weight",
                 "_holds_float8",
                 "_ddp_can_flatten",
