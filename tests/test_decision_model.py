@@ -1610,6 +1610,38 @@ def test_only_the_saving_process_writes_a_clef_checkpoint(monkeypatch, tmp_path,
     assert (tmp_path / "training_args.bin").is_file() == should_save
 
 
+def test_every_process_that_saves_a_full_finetuned_clef_writes_its_weights(monkeypatch, tmp_path):
+    transformers = pytest.importorskip("transformers")
+    config = transformers.LlamaConfig(
+        vocab_size = 8,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+        num_key_value_heads = 1,
+    )
+    encoder = transformers.LlamaForCausalLM(config)
+    if hasattr(encoder, "should_save_on_this_rank"):
+        # What transformers 5 answers on rank 1.
+        monkeypatch.setattr(type(encoder), "should_save_on_this_rank", lambda self, main: False)
+    model = types.SimpleNamespace(encoder = encoder, _backbone = lambda: encoder)
+
+    class Tokenizer(list):
+        def save_pretrained(self, folder):
+            pass
+
+    monkeypatch.setattr(decision, "_clef_head_weights", lambda *a: ({}, {}))
+    monkeypatch.setattr(decision, "_write_clef_head", lambda *a: None)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda *a: 1)
+    # Rank 0 was here first.
+    (tmp_path / "model.safetensors").write_bytes(b"rank 0")
+    decision._save_clef(model, tmp_path, Tokenizer(), exact = True)
+    assert (tmp_path / "config.json").is_file()
+    assert (tmp_path / "model.safetensors").stat().st_size > 6
+    assert "should_save_on_this_rank" not in encoder.__dict__
+
+
 def test_decision_loss_recipe_terms():
     torch.manual_seed(0)
     logits = torch.randn(5, 4)
