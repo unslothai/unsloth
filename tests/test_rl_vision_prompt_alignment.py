@@ -47,7 +47,8 @@ def _call(source, target):
     for node in ast.walk(ast.parse(textwrap.dedent(source))):
         if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target:
             code = ast.unparse(node.value)
-            if code.startswith("self.processing_class("):
+            # TRL 0.24's generate call goes through the helper, which hands pictures to the processor.
+            if code.startswith(("self.processing_class(", "_unsloth_tokenize_prompts(")):
                 return code
     return None
 

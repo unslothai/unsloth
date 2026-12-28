@@ -21,7 +21,7 @@ def tokenize_prompts(
     **kwargs,
 ):
     """Per-row BOS dedup, as SFT does; add_special_tokens is only forwarded when UNSLOTH_RL_SINGLE_BOS = 0."""
-    if os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") == "0":
+    if kwargs.get("images") is not None or os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") == "0":
         if add_special_tokens is not None:
             kwargs["add_special_tokens"] = add_special_tokens
         return processing_class(text = prompts, **kwargs)

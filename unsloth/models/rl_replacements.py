@@ -3704,6 +3704,12 @@ def grpo_trainer__generate_single_turn(function_name, function):
 
     function = _guard_vllm_sync_reload_for_shared_weights(function)
 
+    # Without add_special_tokens = False, taken out below, a rendered prompt would get a second BOS.
+    function = re.sub(
+        r"self\.processing_class\((\s*)text=(prompts_text(?=,\s*return_tensors=)|prompts(?=, \*\*processor_kwargs\)))",
+        r"_unsloth_tokenize_prompts(\1self.processing_class, \2",
+        function,
+    )
     # TRL 0.24.0-0.25.1 passes these to the tokenizer, whose truncation does not protect vision tokens.
     for pattern in [
         r'["\']?max_length["\']?\s*[:=]\s*self\.max_prompt_length\s*,\s*\n?',

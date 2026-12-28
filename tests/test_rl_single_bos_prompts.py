@@ -89,7 +89,7 @@ def test_generated_trainer_has_no_plain_text_call(name):
     assert cls.__name__.startswith("Unsloth"), f"{cls} was not patched"
     source = inspect.getsource(cls.__mro__[1])
     if "_unsloth_tokenize_prompts(" not in source:
-        # TRL 0.22 to 0.25 passes add_special_tokens = False for every text prompt.
+        # TRL 0.22, 0.23 and older RLOO pass add_special_tokens = False for every text prompt.
         assert "self.processing_class(text=prompts)" not in source
         pytest.skip("this TRL adds no BOS to text prompts")
     assert callable(vars(sys.modules[cls.__mro__[1].__module__])["_unsloth_tokenize_prompts"])
@@ -146,6 +146,89 @@ def test_every_trl_spelling_is_per_row(arguments):
         }
         exec(source, scope)
         assert scope["ids"] == expected
+
+
+# The generate call of TRL 0.24 (pictures travel in kwargs) and of 0.25, which reads plain strings only there.
+_OLDER_CALLS = {
+    "0.24": """
+generate_inputs = self.processing_class(
+    text=prompts_text,
+    return_tensors="pt",
+    padding=True,
+    padding_side="left",
+    max_length=self.max_prompt_length,
+    truncation=True,
+    add_special_tokens=False,
+    **kwargs,
+)
+""",
+    "0.25": """
+processor_kwargs = {
+    "return_tensors": "pt",
+    "padding": True,
+    "padding_side": "left",
+    "max_length": self.max_prompt_length,
+    "truncation": True,
+    "add_special_tokens": False,
+}
+generate_inputs = self.processing_class(text=prompts, **processor_kwargs)
+""",
+}
+
+
+def _run_older_call(version, processing_class, prompts, **kwargs):
+    from unsloth.models import rl_replacements as R
+    from unsloth.utils.single_bos import tokenize_prompts
+
+    source = _OLDER_CALLS[version]
+    for edit in R.RL_FUNCTIONS["grpo_trainer"]:
+        source = edit("_generate_single_turn", source)
+    scope = {
+        "self": types.SimpleNamespace(processing_class = processing_class, max_prompt_length = 2),
+        "prompts": prompts,
+        "prompts_text": prompts,
+        "kwargs": kwargs,
+        "_unsloth_tokenize_prompts": tokenize_prompts,
+    }
+    exec(source, scope)
+    return scope["generate_inputs"]
+
+
+@pytest.mark.parametrize("version", sorted(_OLDER_CALLS))
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_grpo_generate_call_of_trl_024_and_025(version, case, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RL_SINGLE_BOS", raising = False)
+    prompts, expected = CASES[case]
+    out = _run_older_call(version, _tokenizer(), prompts)
+    mask = out["attention_mask"].bool()
+    assert [x[m].tolist() for x, m in zip(out["input_ids"], mask)] == expected
+
+
+@pytest.mark.parametrize("version", sorted(_OLDER_CALLS))
+def test_grpo_generate_call_kill_switch(version, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", "0")
+    out = _run_older_call(version, _tokenizer(), ["<s> hi"])
+    assert out["input_ids"].tolist() == [[0, 0, 4]]
+
+
+def test_grpo_generate_call_leaves_pictures_to_the_processor():
+    calls = []
+
+    def processor(**kwargs):
+        calls.append(kwargs)
+        return "processed"
+
+    processor.bos_token = "<s>"
+    assert _run_older_call("0.24", processor, ["<s> hi"], images = [["picture"]]) == "processed"
+    assert calls == [
+        {
+            "text": ["<s> hi"],
+            "return_tensors": "pt",
+            "padding": True,
+            "padding_side": "left",
+            "images": [["picture"]],
+        }
+    ]
 
 
 _CPU_PROBE = """
