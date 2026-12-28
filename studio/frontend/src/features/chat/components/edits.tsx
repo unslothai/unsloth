@@ -35,6 +35,9 @@ import {
   withCutOffNote,
 } from "./chat-files-menu";
 
+// The server finishes a comparison even if nobody waits for it, so only one is asked for at a time.
+let comparing: Promise<void> | undefined;
+
 export function EditsBridge() {
   const aui = useAui();
   const projectId = useFilesProjectId();
@@ -74,24 +77,28 @@ export function EditsBridge() {
     if (!files.length || useEditsStore.getState().threadId !== threadId)
       useEditsStore.setState(listed);
     if (!last) return;
-    const controller = new AbortController();
+    let current = true;
     const { messages } = aui.thread().getState();
     const reply = messages[messages.findIndex(({ id }) => id === last.turnId) + 1];
     const latestReply = { turn_id: last.turnId, id: reply?.id ?? "" };
-    getNetChanges(threadId, files, latestReply, controller.signal).then(
-      (net) => {
-        if (controller.signal.aborted) return;
-        useEditsStore.setState({
-          ...listed,
-          files: withNetChanges(files, net.files.map(withCutOffNote)),
-          latest: withNetChanges(listed.latest, net.latest.map(withCutOffNote)),
-        });
-      },
-      () => {
-        if (!controller.signal.aborted) useEditsStore.setState(listed);
-      },
-    );
-    return () => controller.abort();
+    const compare = async () => {
+      if (!current) return;
+      const net = await getNetChanges(threadId, files, latestReply).catch(() => null);
+      if (!current) return;
+      useEditsStore.setState(
+        net
+          ? {
+              ...listed,
+              files: withNetChanges(files, net.files.map(withCutOffNote)),
+              latest: withNetChanges(listed.latest, net.latest.map(withCutOffNote)),
+            }
+          : listed,
+      );
+    };
+    comparing = comparing ? comparing.then(compare, compare) : compare();
+    return () => {
+      current = false;
+    };
   }, [aui, found, session, threadId, shown, folder, unmarkedFolder, finished, turns]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;

@@ -28,7 +28,8 @@ const change = (path: string, status: string) => ({
   path, status, added: 0, removed: 0, diff: status === "unchanged" ? "" : null, truncated: false,
 });
 
-async function bridge(messages: Message[], answer: () => Promise<unknown>) {
+async function bridge(messages: Message[], answer: () => Promise<unknown>, renders = 1) {
+  let cleanups: ((() => void) | void)[] = [];
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
   const asked: { reply: Reply; paths: string[] }[] = [];
   const thread = { messages, isRunning: false };
@@ -36,7 +37,7 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>) {
   const { EditsBridge } = loadWithStubs<{ EditsBridge: () => null }>(
     new URL("../src/features/chat/components/edits.tsx", import.meta.url),
     {
-      react: { useEffect: (run: () => void) => void run(), useState: (init: () => unknown) => [init()] },
+      react: { useEffect: (run: () => (() => void) | void) => void cleanups.push(run()), useState: (init: () => unknown) => [init()] },
       "react/jsx-runtime": stubJsxRuntime(),
       "radix-ui": {},
       "@assistant-ui/react": { useAui: () => ({ thread: () => ({ getState: () => thread }) }), useAuiState: pick },
@@ -74,8 +75,13 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>) {
       },
     },
   );
-  EditsBridge();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let render = 0; render < renders; render++) {
+    const last = cleanups;
+    cleanups = [];
+    for (const cleanup of last) cleanup?.();
+    EditsBridge();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
   const shown = (list: unknown) =>
     (list as chatEdits.EditedFile[]).map((file) => [file.path, file.net?.status ?? "listed", file.edits.length]);
   return { asked, files: shown(state.files), latest: shown(state.latest) };
@@ -104,4 +110,22 @@ test("without an answer both views list the edits", async () => {
   const messages = [prompt("u1"), reply("a1", "a.py")];
   const { files, latest } = await bridge(messages, () => Promise.reject(new Error("offline")));
   assert.deepEqual([files, latest], [[["a.py", "listed", 1]], [["a.py", "listed", 1]]]);
+});
+
+test("while one comparison runs, only the newest of the later ones is asked for after it", async () => {
+  let running = 0;
+  let most = 0;
+  const answers = ["unchanged", "modified"];
+  const { asked, files } = await bridge(
+    [prompt("u1"), reply("a1", "a.py")],
+    async () => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      running--;
+      return { files: [change("a.py", answers.shift() ?? "too many")], latest: [] };
+    },
+    5,
+  );
+  assert.deepEqual([asked.length, most], [2, 1]);
+  assert.deepEqual(files, [["a.py", "modified", 1]]);
 });
