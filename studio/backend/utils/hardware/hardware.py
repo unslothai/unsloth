@@ -7072,7 +7072,7 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     quant = _quant_dict(config)
     if quant is None:
         return None
-    # ModelOpt up to 0.33 wrote no quant_method, only its own quant_algo.
+    # ModelOpt up to 0.33 wrote no quant_method.
     method = str(
         quant.get("quant_method") or ("modelopt" if quant.get("quant_algo") else "")
     ).lower()

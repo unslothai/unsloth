@@ -4014,7 +4014,8 @@ def _first_fp8_notice_of_this_load(model_name):
 
 def _quant_config_dict(quant):
     if isinstance(quant, dict):
-        return quant
+        from .modelopt_fp8 import _as_dict
+        return _as_dict(quant)
     to_dict = getattr(quant, "to_dict", None)
     if callable(to_dict):
         try:

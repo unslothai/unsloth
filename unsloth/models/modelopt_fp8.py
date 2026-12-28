@@ -104,7 +104,7 @@ def _as_dict(quant) -> Optional[dict]:
     if quant is None:
         return None
     if isinstance(quant, dict):
-        # ModelOpt up to 0.33 wrote no "quant_method". "quant_algo" is its own field.
+        # ModelOpt up to 0.33 wrote no "quant_method".
         if not quant.get("quant_method") and isinstance(quant.get("quant_algo"), str):
             return {**quant, "quant_method": "modelopt"}
         return quant

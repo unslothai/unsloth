@@ -41,7 +41,6 @@ FP8_QUANT = {
     "modules_to_convert": ["ple.ple_embedding.ngram_embedding"],
 }
 MODELOPT_QUANT = {"quant_method": "modelopt", "quant_algo": "NVFP4", "group_size": 16}
-# ModelOpt up to 0.33 wrote no quant_method.
 MODELOPT_OLD_QUANT = {"quant_algo": "NVFP4", "producer": {"name": "modelopt", "version": "0.33.0"}}
 MODELOPT_FP8_QUANT = {"quant_method": "modelopt", "quant_algo": "FP8"}
 # Core keeps only ModelOpt NVFP4 or FP8 builds packed, not MIXED_PRECISION.
