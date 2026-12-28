@@ -1815,6 +1815,7 @@ export function AppSidebar() {
   // `allChatItems` is only what the paged lists have loaded, not the whole history.
   const sectionFiledChatIds = useMemo(() => Object.keys(sectionByChatId), [sectionByChatId]);
   const [openFolderIds, setOpenFolderIds] = useState<readonly string[]>([]);
+  const savedDraftId = useChatSplitStore((s) => s.draftId);
   const splitThreadIdInStore = useChatSplitStore((s) => s.split?.threadId ?? null);
   const slotStoreThreadId = useMainThreadId();
   const runningThreadKey = useChatRuntimeStore((s) =>
@@ -5695,7 +5696,8 @@ export function AppSidebar() {
 
   function canSplit(item: SidebarItem) {
     return splitAvailable && !splitBusy && item.type === "single" &&
-      item.id !== activeThreadId && item.id !== storeThreadId && item.id !== splitThreadIdInStore;
+      item.id !== activeThreadId && item.id !== storeThreadId &&
+      item.id !== savedDraftId && item.id !== splitThreadIdInStore;
   }
 
   function openChatItemInSplit(item: SidebarItem) {

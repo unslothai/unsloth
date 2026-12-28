@@ -24,6 +24,7 @@ type Runtime = {
 
 type ChatSplitState = {
   split: ChatSplit | null;
+  draftId: string | null;
   returnTo: string | null | undefined;
   dragging: boolean;
   runtimeRunning: boolean;
@@ -33,6 +34,7 @@ type ChatSplitState = {
 
 export const useChatSplitStore = create<ChatSplitState>(() => ({
   split: null,
+  draftId: null,
   returnTo: undefined,
   dragging: false,
   runtimeRunning: false,
@@ -90,7 +92,7 @@ export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
     return false;
   if (
     next &&
-    (next.threadId === id ||
+    (next.threadId === id || next.threadId === state.draftId ||
       next.threadId === mainThreadId(runtime.activeThreadId, state))
   )
     return false;

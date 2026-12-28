@@ -10,7 +10,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const UNUSED = `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @/lib/navigation-nonce @/lib/toast @hugeicons/react
   @tanstack/react-router ../utils/chat-uploads
-  ../stores/active-chat-menu-store ../stores/chat-runtime-store ./chat-summary ./working-folder-picker
+  ../stores/active-chat-menu-store ../stores/chat-split-store ../stores/chat-runtime-store ./chat-summary ./working-folder-picker
   ../utils/draft-project-pick ../runtime-provider react/jsx-runtime`.split(/\s+/);
 
 async function pick(selection: object, workingFolder?: string, refuse = false, workingFolderStatus = "ok") {

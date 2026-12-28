@@ -67,6 +67,16 @@ test("a split cannot close or switch chats between group replies", () => {
   assert.equal(changeSplit(store, chat("C")), true);
 });
 
+test("a thread saved by adding documents cannot open beside its own draft", () => {
+  const store = runtime(null);
+  useChatSplitStore.setState({ draftId: "A" });
+  assert.equal(changeSplit(store, chat("A")), false);
+  assert.equal(changeSplit(store, chat("B")), true);
+  focusPane(store, true);
+  assert.equal(changeSplit(store, chat("A")), false);
+  assert.equal(store.activeThreadId, "B");
+});
+
 test("a parked send keeps the split open until cancelled or dispatched", () => {
   const store = runtime("A");
   changeSplit(store, chat("B"));

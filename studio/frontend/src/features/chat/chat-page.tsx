@@ -4231,9 +4231,10 @@ export function ChatPage({
   }
   const { isMobile, pinned } = useSidebar();
   const chatSplit = useChatSplitStore((state) => state.split);
+  const savedDraftId = useChatSplitStore((state) => state.draftId);
   const mainId = baseView?.mode === "single"
-    ? baseView.threadId ?? newChatShownId ?? activeThreadId
-    : projectChatShownId;
+    ? baseView.threadId ?? savedDraftId ?? newChatShownId ?? activeThreadId
+    : savedDraftId ?? projectChatShownId;
   const sameChat = active && !baseBackgrounded && chatSplit !== null && chatSplit.threadId === mainId;
   const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
     !baseBackgrounded && !sameChat;

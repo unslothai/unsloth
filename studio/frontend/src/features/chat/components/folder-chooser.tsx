@@ -23,6 +23,7 @@ import { sameFolder } from "../lib/folder-path";
 import { useInDetachedChat } from "../runtime-provider";
 import { useActiveChatMenuStore } from "../stores/active-chat-menu-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useChatSplitStore } from "../stores/chat-split-store";
 import type { ProjectRecord } from "../types";
 import { chatUploadsSettled } from "../utils/chat-uploads";
 import { isQueryDraftId } from "../utils/composer-draft";
@@ -174,10 +175,11 @@ function useMoveUnsentChat(): (
       const draft = here.get("new");
       return { draft, onProjectPage: here.has("project") && !draft && !here.has("thread") };
     };
+    const inSplit = useChatSplitStore.getState().split?.threadId === threadId;
     const earlier = unsentMoves.get(threadId);
     const latest = () => unsentMoves.get(threadId) === move;
     const move = (async () => {
-      await chatUploadsSettled(threadId, route().onProjectPage);
+      await chatUploadsSettled(threadId, !inSplit && route().onProjectPage);
       const movedTo = (await earlier) ?? null;
       if (!latest() || shownChatId() !== threadId) return movedTo;
       try {
@@ -197,7 +199,7 @@ function useMoveUnsentChat(): (
     const movedTo = await move;
     if (!latest()) return true;
     unsentMoves.delete(threadId);
-    if (!movedTo || shownChatId() !== threadId) return true;
+    if (!movedTo || inSplit || shownChatId() !== threadId) return true;
     runtime.setActiveProjectId(movedTo);
     const { draft, onProjectPage } = route();
     // Elsewhere the page follows the chat's project, and the message box stays mounted.

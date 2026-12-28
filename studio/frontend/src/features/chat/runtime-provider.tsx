@@ -3966,15 +3966,21 @@ function ActiveThreadSync({
   return null;
 }
 
-function PassiveDraft({ browserKey }: { browserKey?: string | null }): null {
+function DraftIdentity({ browserKey, passive }: { browserKey?: string | null; passive: boolean }): null {
+  const active = useChatActive();
   const saved = useAuiState(({ threadListItem, threads }) =>
     threadListItem.id === threads.mainThreadId ? threadListItem.remoteId : undefined,
   );
   useLayoutEffect(() => {
-    if (!saved || !retainSavedDraft(useChatRuntimeStore.getState().activeThreadId, saved)) return;
+    if (!active || !saved) return;
+    useChatSplitStore.setState({ draftId: saved });
+    return () => useChatSplitStore.setState({ draftId: null });
+  }, [active, saved]);
+  useLayoutEffect(() => {
+    if (!passive || !saved || !retainSavedDraft(useChatRuntimeStore.getState().activeThreadId, saved)) return;
     promoteParkedDraft(saved);
     if (browserKey) useBrowserStore.getState().adoptChat(browserKey, chatKeyOfThread(saved));
-  }, [saved, browserKey]);
+  }, [passive, saved, browserKey]);
   return null;
 }
 
@@ -5107,7 +5113,7 @@ export function ChatRuntimeProvider({
           <>
             {detached ? null : <NewThreadIdRegistrar />}
             <ActiveThreadSync enabled={ownsActiveChat && syncActiveThreadId && !newThreadNonce && !initialThreadId} />
-            {ownsActiveChat && !syncActiveThreadId && !!newThreadNonce && !initialThreadId && <PassiveDraft browserKey={draftBrowserKey} />}
+            {ownsActiveChat && !!newThreadNonce && !initialThreadId && <DraftIdentity browserKey={draftBrowserKey} passive={!syncActiveThreadId} />}
             <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
             {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
             {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
