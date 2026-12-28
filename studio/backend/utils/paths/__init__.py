@@ -6,6 +6,8 @@
 from .path_utils import (
     normalize_path,
     is_local_path,
+    local_path_is_missing,
+    is_unfinished_hf_local_dir,
     is_model_cached,
     get_cache_path,
     resolve_cached_repo_id_case,
@@ -18,6 +20,7 @@ from .storage_roots import (
     account_path,
     workspace_root,
     assets_root,
+    EVAL_SPLITS,
     dataset_files_in_dir,
     datasets_root,
     dataset_uploads_root,
@@ -63,6 +66,8 @@ _REEXPORTED = (documents_root, project_workspaces_root, resolve_export_write_dir
 __all__ = [
     "normalize_path",
     "is_local_path",
+    "local_path_is_missing",
+    "is_unfinished_hf_local_dir",
     "is_model_cached",
     "get_cache_path",
     "resolve_cached_repo_id_case",
@@ -73,6 +78,7 @@ __all__ = [
     "account_path",
     "workspace_root",
     "assets_root",
+    "EVAL_SPLITS",
     "dataset_files_in_dir",
     "datasets_root",
     "dataset_uploads_root",

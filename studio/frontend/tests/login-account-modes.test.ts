@@ -10,6 +10,7 @@ import {
 } from "./helpers/module-stubs.ts";
 import * as transition from "../src/lib/account-transition.ts";
 import * as deadline from "../src/features/auth/bootstrap-deadline.ts";
+import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import type * as LoginClient from "../src/features/auth/login-client.ts";
 import type * as AccountSession from "../src/features/auth/account-session.ts";
 import { en } from "../src/i18n/locales/en.ts";
@@ -105,6 +106,7 @@ function mountForm(
     },
     "@/components/app-readiness": { useAppShellReadySignal: () => () => {} },
     "@/lib/api-base": desktop ? { ...base, isTauri: true } : base,
+    "@/lib/format-fastapi-error": formatFastApiError,
     "../tauri-auto-auth": {
       clearDesktopSignedOut: async () => {
         desktop?.calls.push("clear");
@@ -145,6 +147,10 @@ function mountForm(
     "../login-client": client,
     "@/components/ui/button": { Button: "Button" },
     "@/components/mascot-img": { MascotImg: "MascotImg" },
+    "@/features/holiday": {
+      useHolidayGreetings: () => null,
+      pickHolidaySloth: () => null,
+    },
     "@/components/ui/input": { Input: "Input" },
     "@/i18n": { useT: () => translate },
     "@/components/ui/label": { Label: "Label" },
@@ -209,6 +215,7 @@ function client() {
   return loadWithStubs<typeof LoginClient>(clientUrl, {
     "@/lib/api-base": base,
     "@/lib/account-transition": transition,
+    "@/lib/format-fastapi-error": formatFastApiError,
   });
 }
 function environment(t: TestContext) {
@@ -787,4 +794,47 @@ test("a desktop password sign-in clears the explicit sign-out", async (t) => {
   await tick();
   await tick();
   assert.deepEqual(desktop.calls, ["clear"]);
+});
+
+test("proxy login confirms the displayed account through the normal transition", async (t) => {
+  environment(t);
+  const posts: unknown[] = [];
+  globalThis.fetch = async (path, init) => {
+    if (String(path).endsWith("/status")) {
+      return Response.json({ initialized: true, login_mode: "multi", proxy_username: "alice" });
+    }
+    posts.push([init?.method, path, JSON.parse(String(init?.body))]);
+    return Response.json(token);
+  };
+  const session = { access: null as string | null, change: false };
+  const form = mountForm(client(), session, false, false, null, "hello");
+  const tree = await form.initialize();
+  const proxy = elements(tree).find(
+    (element) => element.type === "Button" && textContent(element).trim() === "Continue as alice",
+  );
+  assert.ok(proxy);
+  assert.deepEqual(posts, []);
+  (proxy.props.onClick as (e: unknown) => void)({ preventDefault() {} });
+  await tick();
+  assert.deepEqual(posts, [["POST", "/api/auth/proxy-login", { username: "alice" }]]);
+  assert.deepEqual(form.transitions, ["alice@a1:/chat?q=hello"]);
+  assert.equal(session.access, "access");
+  assert.deepEqual(form.routes, ["/chat"]);
+});
+
+test("normal and desktop login need only the existing status request", async (t) => {
+  environment(t);
+  for (const desktop of [null, { continued: false, calls: [] }]) {
+    const requests: string[] = [];
+    globalThis.fetch = async (path) => {
+      requests.push(String(path));
+      return Response.json({
+        initialized: true, login_mode: "single", requires_password_change: false,
+        proxy_username: desktop ? "alice" : undefined,
+      });
+    };
+    const form = mountForm(client(), { access: null, change: false }, false, false, desktop);
+    assert.doesNotMatch(textContent(await form.initialize()), /Continue as alice/);
+    assert.deepEqual(requests, ["/api/auth/status"]);
+  }
 });

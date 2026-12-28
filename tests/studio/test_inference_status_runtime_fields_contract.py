@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A runtime field passed again as a keyword raises TypeError; the key must be absent from the dict."""
 
 from __future__ import annotations
 
@@ -17,11 +16,10 @@ RUNTIME_MODEL = "_InferenceRuntimeFields"
 
 
 def _runtime_field_names() -> set[str]:
-    """Field names declared on `_InferenceRuntimeFields`, read without importing it."""
     tree = ast.parse(MODELS_PATH.read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name == RUNTIME_MODEL:
-            # Direct BaseModel subclass, so its own AnnAssign nodes are the whole field set.
+            # Inherited fields would be missed, so require a direct BaseModel subclass.
             bases = {ast.unparse(b) for b in node.bases}
             assert bases == {"BaseModel"}, (
                 f"{RUNTIME_MODEL} now inherits from {sorted(bases)}; this test reads only its "
@@ -36,7 +34,6 @@ def _runtime_field_names() -> set[str]:
 
 
 def _splat_call_sites() -> list[tuple[int, set[str]]]:
-    """(line, explicit keyword names) for every call that splats the runtime-fields helper."""
     tree = ast.parse(ROUTE_PATH.read_text(encoding = "utf-8"))
     sites = []
     for node in ast.walk(tree):
@@ -55,7 +52,6 @@ def _splat_call_sites() -> list[tuple[int, set[str]]]:
 
 
 def test_runtime_fields_are_not_also_passed_explicitly():
-    """No call may splat the runtime fields and name one of them as a keyword too."""
     runtime_fields = _runtime_field_names()
     sites = _splat_call_sites()
     assert sites, f"no `**{SPLAT_HELPER}(...)` call sites found; did the helper get renamed?"
@@ -74,5 +70,4 @@ def test_runtime_fields_are_not_also_passed_explicitly():
 
 
 def test_chat_template_override_is_a_runtime_field():
-    """Guards the premise: if this moves off the model, the regression above changes shape."""
     assert "chat_template_override" in _runtime_field_names()

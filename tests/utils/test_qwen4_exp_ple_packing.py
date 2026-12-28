@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed Qwen4Exp (Qwen3.8-Flash-Next) PLE keeps documents apart, on a tiny random model built
-from the real transformers classes. GDN gets exact per-document reference kernels so PLE is the
-only mixer that could leak."""
+"""GDN gets exact per-document reference kernels, so PLE is the only mixer that could leak."""
 
 import importlib.util
 import inspect
@@ -50,7 +48,7 @@ def _hub(torch_function, implementation):
 
 
 def _torch_fallback(name):
-    # unsloth_zoo may have replaced the global on GPU: read a pristine copy of the modeling file.
+    # unsloth_zoo may have replaced the global on GPU, so read a pristine modeling file.
     closure = packing_module._hub_closure(getattr(qm, name))
     if "torch_function" not in closure:
         spec = importlib.util.spec_from_file_location(
@@ -63,7 +61,7 @@ def _torch_fallback(name):
         finally:
             sys.modules.pop(spec.name, None)
         fn = getattr(pristine, name)
-        # With the `kernels` package installed the hub decorator nests one more wrapper.
+        # The `kernels` package makes the hub decorator nest one more wrapper.
         return packing_module._hub_closure(fn).get("torch_function") or inspect.unwrap(fn)
     return closure["torch_function"]
 
@@ -118,7 +116,7 @@ def reference_gdn_kernels(monkeypatch):
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
 
 
-def _tiny_model():
+def _tiny_model(indexer_budget = 2048):
     torch.manual_seed(0)
     config = Qwen4ExpTextConfig(
         vocab_size = 512,
@@ -149,7 +147,7 @@ def _tiny_model():
         indexer_n_heads = 2,
         indexer_kv_heads = 1,
         indexer_head_dim = 16,
-        indexer_budget = 2048,
+        indexer_budget = indexer_budget,
         indexer_compress_ratio = 4,
         output_gate_type = "sigmoid",
         eos_token_id = EOS,
@@ -216,3 +214,50 @@ def test_packed_ple_matches_separate_documents(reference_gdn_kernels, eos):
     kinds = {kind for _, kind in packing_module._iter_stateful_mixers(model)}
     assert kinds == {"gated_delta", "ple"}
     assert ple._unsloth_varlen_conv_hit and ple._unsloth_varlen_embedding_hit
+
+
+def test_packed_forward_keeps_documents_apart_with_a_config_cache(reference_gdn_kernels):
+    model, _ = _tiny_model(indexer_budget = 8)
+    assert model.config.use_cache
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    g = torch.Generator().manual_seed(2)
+    docs = [torch.randint(8, 512, (n,), generator = g) for n in LENGTHS]
+    embed = model.get_input_embeddings()
+
+    def run(input_ids, **kwargs):
+        x = embed(input_ids).detach().requires_grad_(True)
+        out = model(inputs_embeds = x, ple_input_ids = input_ids, **kwargs)
+        return x, out.logits
+
+    x, packed = run(
+        torch.cat(docs)[None],
+        position_ids = torch.cat([torch.arange(n) for n in LENGTHS])[None],
+        packed_seq_lengths = torch.tensor(LENGTHS, dtype = torch.int32),
+    )
+    alone = torch.cat([run(d[None], use_cache = False)[1] for d in docs], dim = 1)
+    torch.testing.assert_close(packed, alone, rtol = 1e-5, atol = 1e-5)
+    start = sum(LENGTHS[:3])
+    packed[0, start:].sum().backward()
+    assert x.grad[0, :start].abs().sum() == 0 and x.grad[0, start:].abs().sum() > 0
+
+
+def test_packed_ple_gaps_run_outside_compiled_graphs(reference_gdn_kernels):
+    model, ple = _tiny_model()
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    lengths = torch.tensor(LENGTHS)
+    cu = torch.cat([torch.zeros(1, dtype = torch.int32), lengths.cumsum(0).to(torch.int32)])
+    seq = torch.repeat_interleave(torch.arange(len(LENGTHS), dtype = torch.int32), lengths)[None]
+    x = torch.randn(1, int(lengths.sum()), ple.hidden_size * ple.hc_count)
+    ple._unsloth_varlen = (cu, seq)
+    try:
+        eager = ple._short_conv(x, None)
+        torch._dynamo.reset()
+        with pytest.raises(Exception):
+            torch.compile(ple._short_conv, backend = "eager", fullgraph = True)(x, None)
+        torch._dynamo.reset()
+        torch.testing.assert_close(torch.compile(ple._short_conv, backend = "eager")(x, None), eager)
+        ple._unsloth_varlen = None
+        torch.compile(ple._short_conv, backend = "eager", fullgraph = True)(x, None)
+    finally:
+        ple._unsloth_varlen = None
+        torch._dynamo.reset()

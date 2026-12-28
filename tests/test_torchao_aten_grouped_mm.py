@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""import unsloth must survive torchao using an aten op missing from older torch (before 2.8)."""
 
 import sys
 from pathlib import Path
@@ -36,14 +23,10 @@ def test_an_absent_op_is_reported_as_missing():
 
 
 def test_an_op_in_an_unknown_namespace_is_missing():
-    """An op in a namespace that does not exist reads as missing; the one caller only ever passes aten."""
     assert IF._torch_op_is_missing("unsloth_no_such_namespace", "_grouped_mm") is True
 
 
 def test_a_non_attribute_error_means_do_not_touch_it(monkeypatch):
-    """Only a plain AttributeError proves absence; anything else means we
-    could not tell, so leave torch alone."""
-
     class Exploding:
         def __getattr__(self, item):
             raise RuntimeError("something else entirely")
@@ -57,8 +40,6 @@ def test_a_non_attribute_error_means_do_not_touch_it(monkeypatch):
     reason = "this torch is missing the op; see the live test",
 )
 def test_it_does_nothing_when_torch_already_has_the_op():
-    """Registering a placeholder over the real aten operator would replace a
-    working grouped matmul with one that raises."""
     before = torch.ops.aten._grouped_mm
     assert IF._ensure_aten_grouped_mm("detail") is False
     assert torch.ops.aten._grouped_mm is before
@@ -75,14 +56,11 @@ def test_the_real_operator_still_works_afterwards():
 
 
 def test_it_never_registers_twice(monkeypatch):
-    """A second call must be a no-op even if the op still looks missing:
-    re-defining a schema raises, and the fix must not depend on that."""
     monkeypatch.setattr(IF, "_aten_grouped_mm_library", object())
     assert IF._ensure_aten_grouped_mm("detail") is False
 
 
 def test_the_placeholder_schema_matches_upstream():
-    """Placeholder schema must match torch 2.9's upstream _grouped_mm schema, or introspection lies."""
     s = IF._ATEN_GROUPED_MM_SCHEMA
     assert s.startswith("_grouped_mm(Tensor self, Tensor mat2")
     for kwarg in ("Tensor? offs=None", "Tensor? bias=None", "ScalarType? out_dtype=None"):
@@ -91,8 +69,7 @@ def test_the_placeholder_schema_matches_upstream():
 
 
 def test_the_schema_parses_as_a_real_torch_schema():
-    """A private namespace proves torch accepts the string without touching
-    `aten` on a machine that does not need help."""
+    """A private namespace leaves aten alone on a healthy machine."""
     lib = torch.library.Library("unsloth_schema_probe", "FRAGMENT")
     try:
         lib.define(IF._ATEN_GROUPED_MM_SCHEMA)
@@ -102,8 +79,6 @@ def test_the_schema_parses_as_a_real_torch_schema():
 
 
 def test_the_placeholder_refuses_to_compute_rather_than_guessing():
-    """A placeholder returning a plausible tensor would be the worst outcome:
-    a silently wrong grouped matmul is not debuggable."""
     lib = torch.library.Library("unsloth_refuse_probe", "FRAGMENT")
     try:
         lib.define(IF._ATEN_GROUPED_MM_SCHEMA)
@@ -127,8 +102,7 @@ def test_the_placeholder_refuses_to_compute_rather_than_guessing():
 
 
 def test_the_subprocess_fix_covers_the_op_too():
-    """vLLM's inspector child never sees an in-process patch, so the generated
-    sitecustomize must carry this fix as well as the functional-symbol one."""
+    """vLLM's inspector child skips in-process patches."""
     src = IF._subprocess_sitecustomize_source()
     assert "torch.ops.aten._grouped_mm" in src
     assert "_grouped_mm(Tensor self, Tensor mat2" in src
@@ -136,8 +110,7 @@ def test_the_subprocess_fix_covers_the_op_too():
 
 
 def test_the_subprocess_fix_keeps_the_library_alive():
-    """A torch.library.Library deregisters its schema once collected, so a
-    local would silently undo the fix."""
+    """A torch.library.Library deregisters its schema once collected."""
     src = IF._subprocess_sitecustomize_source()
     assert "global _ATEN_LIBRARY" in src
     assert "_ATEN_LIBRARY = None" in src
@@ -149,16 +122,12 @@ def test_the_generated_sitecustomize_is_valid_python():
 
 
 def test_the_subprocess_fix_never_aborts_interpreter_startup():
-    """It runs in every child process on the machine, so raising there would
-    be far worse than the import error it fixes."""
     src = IF._subprocess_sitecustomize_source()
     tail = src[src.index("_chain_to_the_real_sitecustomize()") :]
     assert "try:" in tail and "except Exception:" in tail
 
 
 def test_the_symbol_fix_reports_the_op_as_one_of_its_patches():
-    """The op half must count towards the return value, or a torch needing
-    only that fix reports False."""
     import inspect
 
     src = inspect.getsource(IF.fix_torchao_torch_symbol_skew)

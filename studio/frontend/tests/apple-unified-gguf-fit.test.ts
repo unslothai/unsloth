@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The picker's GGUF badge on an Apple host pool: total RAM is not what llama.cpp admits, the
-// loader's `min(working set, free) * 0.85` is. Past it a quant warns instead of reading `fits`.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
@@ -33,7 +30,7 @@ const hooks = loadWithStubs<typeof GpuHooks>(
   { relativePassthrough: true },
 );
 
-/** Bytes whose `requiredGgufMemoryGb` (size * 1.15 + 1) is exactly `requiredGb`. */
+/** Bytes whose requiredGgufMemoryGb (size * 1.15 + 1) is exactly requiredGb. */
 const bytesRequiring = (requiredGb: number) => ((requiredGb - 1) / 1.15) * GiB;
 
 function macInfo(device: Record<string, unknown>, availableGb = 25) {
@@ -78,14 +75,12 @@ test("an Apple host pool publishes min(working set, free) * 0.85, floored to 0.2
     Math.abs((gpu.unifiedLoadBudgetGb ?? 0) - Math.floor(22 * 0.85 * 4) / 4) <
       1e-9,
   );
-  // Idle Mac: the working set binds.
   const idle = macInfo({ metal_working_set_gb: 51.84, vram_free_gb: 60 });
   assert.ok(
     Math.abs(
       (idle.unifiedLoadBudgetGb ?? 0) - Math.floor(51.84 * 0.85 * 4) / 4,
     ) < 1e-9,
   );
-  // No device free figure: the host's available RAM stands in.
   const noFree = macInfo({ metal_working_set_gb: 51.84 }, 30);
   assert.ok(
     Math.abs(
@@ -95,7 +90,7 @@ test("an Apple host pool publishes min(working set, free) * 0.85, floored to 0.2
 });
 
 test("the ceiling ignores free memory, which a resident model the loader frees still holds", () => {
-  // 20 GiB model resident: 22 GiB reads free, but the loader sees ~42 once it has freed it.
+  // With 20 GiB resident, 22 GiB reads free, but the loader sees ~42 after freeing it.
   const gpu = macInfo({ metal_working_set_gb: 51.84, vram_free_gb: 22 });
   assert.ok(
     Math.abs(
@@ -127,7 +122,7 @@ test("64 GiB Mac, 51.84 GiB working set, 22 GiB free", () => {
       systemRamGb: gpu.systemRamAvailableGb,
       gpuCount: gpu.deviceCount,
     });
-  // Inside today's total-RAM budget but past the loader's: a warning, never a refusal.
+  // Past the loader's budget is a warning, never a refusal.
   assert.equal(today(22.2), "fits");
   assert.equal(fitOn(gpu, 22.2), "marginal");
   assert.equal(fitOn(gpu, 15), "fits");
@@ -149,7 +144,7 @@ test("discrete NVIDIA 24 GiB is untouched", () => {
           index_kind: "physical",
           memory_total_gb: 24,
           vram_free_gb: 4,
-          // Never honoured off Apple, even if a future backend sent it.
+          // metal_working_set_gb is never honoured off Apple.
           metal_working_set_gb: 10,
         },
       ],
@@ -198,10 +193,9 @@ test("keep-loaded mode keeps the live budget: the resident may stay beside the n
 });
 
 test("after unload the budget gains the resident's AGX memory, not every app's", () => {
-  // 20 GiB resident in AGX: the loader sees 22 + 20 = 42 GiB once it frees it.
   const resident = macInfo({ metal_working_set_gb: 51.84, vram_free_gb: 22, vram_used_gb: 20 });
   assert.equal(resident.unifiedLoadCeilingGb, Math.floor(42 * 0.85 * 4) / 4);
-  // 5 GiB resident, 25 GiB held by other apps: only 10 + 5 GiB returns, so 22.2 GiB stays tight.
+  // Only 10 + 5 GiB returns since other apps hold 25 GiB.
   const pressured = macInfo({ metal_working_set_gb: 51.84, vram_free_gb: 10, vram_used_gb: 5 });
   assert.equal(pressured.unifiedLoadCeilingGb, Math.floor(15 * 0.85 * 4) / 4);
   const fit = classifyGgufFit(bytesRequiring(22.2), {
@@ -230,4 +224,102 @@ test("only audio.cpp GGUFs skip the llama.cpp budget; Mac TTS GGUFs load through
   assert.match(src, /unifiedLoadBudgetGb: loadsOnAudioCpp\(repoId\)\s*\?\s*null/);
   assert.match(src, /diffusionLoad \|\| loadsOnAudioCpp\(repoId\) \? null : chatLoadBudgetGb/);
   assert.doesNotMatch(src, /unifiedLoadBudgetGb: audioTaskPicker/);
+});
+
+function ggufOnlyMac(
+  inferenceGpu: Record<string, unknown> | undefined,
+  availableGb = 6,
+) {
+  snapshot = {
+    status: "ready",
+    device_backend: "cpu",
+    gpu: { available: false, backend: "cpu", devices: [] },
+    inference_gpu: inferenceGpu,
+    memory: { total_gb: 16, available_gb: availableGb },
+  };
+  return {
+    training: hooks.useGpuInfo(),
+    inference: hooks.useInferenceGpuInfo(),
+  };
+}
+
+const METAL_INVENTORY = {
+  available: true,
+  backend: "metal",
+  gguf_gpu_ids_supported: false,
+  devices: [
+    {
+      index: 0,
+      index_kind: "relative",
+      name: "Apple Silicon (Metal)",
+      memory_total_gb: 16,
+      shared_memory: true,
+      shared_memory_host_backed_gb: 16,
+      metal_working_set_gb: 10.67,
+    },
+  ],
+};
+
+test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal budget, not as a CPU load", () => {
+  const hubFit = (
+    gpu: ReturnType<typeof hooks.useInferenceGpuInfo>,
+    bytes = 2_200_000_000,
+  ) =>
+    classifyGgufFit(bytes, {
+      gpuGb: gpu.available ? gpu.memoryTotalGb : undefined,
+      systemRamGb:
+        gpu.systemRamAvailableGb > 0 ? gpu.systemRamAvailableGb : undefined,
+      gpuCount: gpu.deviceCount,
+      unifiedLoadBudgetGb: gpu.unifiedLoadBudgetGb,
+    });
+
+  const before = ggufOnlyMac(undefined);
+  assert.equal(before.inference.available, false);
+  assert.equal(hubFit(before.inference), "ram");
+
+  const after = ggufOnlyMac(METAL_INVENTORY);
+  assert.equal(after.training.available, false);
+  assert.equal(after.inference.available, true);
+  assert.equal(after.inference.memorySharedGb, 16);
+  // min(10.67 working set, 6 free) * 0.85 = 5.1, floored to 0.25 GiB.
+  assert.equal(after.inference.unifiedLoadBudgetGb, 5);
+  assert.equal(hubFit(after.inference), "fits");
+  assert.equal(hubFit(after.inference, 4_200_000_000), "marginal");
+});
+
+test("with more free than the Metal working set, the working set caps a GGUF-only Mac's budget", () => {
+  // min(10.67, 12) * 0.85 = 9.07, floored to 0.25 GiB; not 12 * 0.85 = 10.2.
+  assert.equal(ggufOnlyMac(METAL_INVENTORY, 12).inference.unifiedLoadBudgetGb, 9);
+});
+
+test("the Metal budget needs an Apple inventory: a Vulkan iGPU on a CPU host gets the OS reserve instead", () => {
+  const { inference } = ggufOnlyMac({ ...METAL_INVENTORY, backend: "vulkan" });
+  assert.equal(inference.unifiedLoadBudgetGb, 2.75);
+});
+
+test("a model switch on the Metal inventory credits nothing it cannot attribute to the resident", () => {
+  const device = {
+    ...METAL_INVENTORY.devices[0],
+    metal_working_set_gb: 16,
+  };
+  snapshot = {
+    status: "ready",
+    device_backend: "cpu",
+    gpu: { available: false, backend: "cpu", devices: [] },
+    inference_gpu: { ...METAL_INVENTORY, devices: [device] },
+    memory: { total_gb: 16, available_gb: 4 },
+  };
+  const inference = hooks.useInferenceGpuInfo();
+  // 4 * 0.85 = 3.4, floored to 0.25 GiB; not the working set's 16 * 0.85 = 13.6.
+  assert.equal(inference.unifiedLoadBudgetGb, 3.25);
+  assert.equal(inference.unifiedLoadCeilingGb, 3.25);
+  const switchFit = classifyGgufFit(bytesRequiring(5), {
+    gpuGb: inference.memoryTotalGb,
+    gpuCount: inference.deviceCount,
+    unifiedLoadBudgetGb: inference.unifiedLoadCeilingGb,
+  });
+  assert.equal(switchFit, "marginal");
+
+  const mlx = macInfo({ metal_working_set_gb: 16, vram_free_gb: 4, vram_used_gb: 6 }, 4);
+  assert.equal(mlx.unifiedLoadCeilingGb, 8.5);
 });

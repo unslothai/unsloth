@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 base conditioning blocks once per render (diffusion_cond_blocks). The parity tests run a tiny random
-``Flux3Transformer2DModel`` on CPU (skipped without a FLUX.3 diffusers build); the rest use fakes."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +16,10 @@ def _flux3():
     if cls is None:
         pytest.skip("diffusers has no Flux3Transformer2DModel")
     if cb._forward_sha(cls) not in cb._FLUX3_FORWARD_SHA and cls not in cb._PATCHED:
-        pytest.skip("diffusers Flux3 forward differs from the one the cache mirrors")
+        # Fail, never skip: a drift turns the cache off for every FLUX.3 render.
+        pytest.fail(
+            f"diffusers Flux3 forward differs from the one the cache mirrors ({cb._forward_sha(cls)})"
+        )
     return cls
 
 
@@ -80,7 +80,7 @@ def test_cached_steps_match_stock_bitwise(refs, monkeypatch):
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
     model = _tiny(cls)
-    # text-only renders keep the stock forward by default; the flag exercises the cached text path anyway
+    # The flag turns on the cached text path, which text-only renders skip by default.
     model.__dict__["_unsloth_cond_text_only"] = not refs
     cond = _inputs(refs, seed = 1)
     uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
@@ -104,7 +104,7 @@ def test_cached_steps_match_stock_bitwise(refs, monkeypatch):
 @pytest.mark.parametrize("armed", [False, True])
 @pytest.mark.parametrize("fullgraph", [False, True])
 def test_whole_transformer_compile_traces_once(refs, armed, fullgraph, monkeypatch):
-    """Studio compiles blocks, but a caller may compile the whole denoiser: no counter may become a guard."""
+    """A caller may compile the whole denoiser, so no render counter may become a guard."""
     from torch._dynamo.testing import CompileCounter
 
     cls = _flux3()
@@ -118,9 +118,7 @@ def test_whole_transformer_compile_traces_once(refs, armed, fullgraph, monkeypat
         assert cb.prepare(model)
         if armed:
             assert cb.begin_render(model)
-        model(
-            **kw
-        )  # an eager render first, as before Studio's deferred compile: the counters are already set
+        model(**kw)  # Eager render first: the counters must already be set when Dynamo traces.
         torch._dynamo.reset()
         cc = CompileCounter()
         fn = torch.compile(model, backend = cc, fullgraph = fullgraph)
@@ -143,7 +141,6 @@ def test_new_conditioning_tensor_recomputes(monkeypatch):
     with torch.no_grad():
         assert cb.prepare(model) and cb.begin_render(model)
         first = model(**kw)[0]
-        # an equal-shaped but different prompt in a new tensor must not hit the old entry
         other = dict(kw, encoder_hidden_states = kw["encoder_hidden_states"] + 1)
         got = model(**other)[0]
         cb.end_render(model)
@@ -153,7 +150,7 @@ def test_new_conditioning_tensor_recomputes(monkeypatch):
 
 
 def test_in_place_edit_of_cached_source_is_not_a_hit(monkeypatch):
-    """Same object and data_ptr still hits within a render; a fresh render after end_render recomputes."""
+    """Within a render the same object and data_ptr hit; a new render recomputes."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     model = _tiny(cls)
@@ -171,15 +168,46 @@ def test_in_place_edit_of_cached_source_is_not_a_hit(monkeypatch):
     assert torch.equal(got, want)
 
 
-def test_text_only_render_keeps_stock(monkeypatch):
+def test_text_only_render_caches_text_stream_by_default(monkeypatch):
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FLUX3_TEXT_COND_CACHE", raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    model = _tiny(cls)
+    cond = _inputs(False, seed = 1)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    with torch.no_grad():
+        stock = _steps(model, [cond, uncond])
+        assert cb.prepare(model) and cb.begin_render(model)
+        try:
+            cached = _steps(model, [cond, uncond])
+        finally:
+            cb.end_render(model)
+    for a, b in zip(stock, cached):
+        assert torch.equal(a, b)
+    stats = cb.status(model)
+    assert (stats["misses"], stats["hits"]) == (2, 4)
+    assert not model.__dict__["_unsloth_cond_cache"]
+
+
+@pytest.mark.parametrize("why", ["switch", "offloaded"])
+def test_text_only_render_keeps_stock_when_off(why, monkeypatch):
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
+    if why == "switch":
+        monkeypatch.setenv(cb.TEXT_COND_ENV, "0")
+    else:
+        monkeypatch.delenv(cb.TEXT_COND_ENV, raising = False)
+        monkeypatch.setenv(cb.OFFLOAD_COND_ENV, "0")
     model = _tiny(cls)
     kw = _inputs(False)
     with torch.no_grad():
         want = model(**kw)[0]
         assert cb.prepare(model) and cb.begin_render(model)
+        if why == "offloaded":
+            model.__dict__[cb._OFFLOADED_ATTR] = True
         got = model(**kw)[0]
         cb.end_render(model)
     assert torch.equal(got, want)
@@ -253,7 +281,6 @@ def _count_calls(blocks):
 
 
 def test_offloaded_conditioning_runs_once_inside_the_forward(monkeypatch):
-    """Group offloaded: computed once per branch inside the forward, bitwise equal to the uncached forward."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
@@ -281,6 +308,179 @@ def test_offloaded_conditioning_runs_once_inside_the_forward(monkeypatch):
     stats = cb.status(model)
     assert (stats["misses"], stats["hits"], stats["in_forward"]) == (2, 4, 2)
     assert not model.__dict__["_unsloth_cond_cache"]
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_offloaded_text_only_render_caches_the_text_stream(compact, monkeypatch):
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
+    monkeypatch.delenv(cb.TEXT_COND_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "1" if compact else "0")
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
+    model = _group_offloaded(cls)
+    txt_calls = _count_calls(model.txt_mode_blocks)
+    cond = _inputs(False, seed = 1)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    with torch.no_grad():
+        assert cb.prepare(model)
+        want = _steps(model, [cond, uncond])
+        assert txt_calls[0] == 3 * 2
+        txt_calls[0] = 0
+        assert cb.begin_render(model)
+        assert model.__dict__[cb._OFFLOADED_ATTR]
+        try:
+            got = _steps(model, [cond, uncond])
+        finally:
+            cb.end_render(model)
+    assert all(torch.equal(a, b) for a, b in zip(want, got))
+    assert txt_calls[0] == 2
+    stats = cb.status(model)
+    assert (stats["misses"], stats["hits"], stats["in_forward"]) == (2, 4, 2)
+    assert not model.__dict__["_unsloth_cond_cache"]
+
+
+def _packed_offloaded(cls, flow_map = False):
+    from diffusers.hooks import apply_group_offloading
+
+    from core.inference import diffusion_memory as dm
+
+    model = _tiny(cls, flow_map = flow_map)
+    cb.prepare(model)
+    cpu = torch.device("cpu")
+    dm._apply_group_offloading_packed(
+        apply_group_offloading,
+        model,
+        dict(
+            onload_device = cpu,
+            offload_device = cpu,
+            offload_type = "block_level",
+            num_blocks_per_group = 1,
+        ),
+    )
+    return model, dm._offload_groups(model)
+
+
+def _owner(model, group):
+    names = {id(m): n for n, m in model.named_modules()}
+    return names.get(id(group.modules[0]), "") if getattr(group, "modules", None) else "<top>"
+
+
+def test_streamed_placement_keeps_the_conditioning_blocks_resident_last(monkeypatch):
+    """Conditioning blocks run once per render, so they are the first to stream when budget is short."""
+    from core.inference import diffusion_memory as dm
+
+    cls = _flux3()
+    for env in (
+        cb.COND_BLOCKS_ENV,
+        cb.TEXT_COND_ENV,
+        cb.OFFLOAD_COND_ENV,
+        cb.COND_RESIDENT_LAST_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setattr(cb, "is_rocm_torch", lambda torch: False)
+    model, groups = _packed_offloaded(cls)
+    owners = [_owner(model, g) for g in groups]
+    if not any(o.startswith("mode_blocks.image_cond") for o in owners):
+        pytest.skip("diffusers folds the per-mode blocks into the top-level group")
+    # one MiB per tensor, so each group's size is its tensor count
+    monkeypatch.setattr(dm, "_storage_nbytes", lambda t: [1 << 20])
+    test = dm._cond_blocks_last(model, torch.device("cuda"))
+    assert test is not None
+    cond_owners = sorted(o for g, o in zip(groups, owners) if test(g))
+    assert cond_owners and all(
+        o.startswith(("txt_mode_blocks", "mode_blocks.image_cond")) for o in cond_owners
+    )
+    assert {o.split(".")[0] for o in cond_owners} == {"txt_mode_blocks", "mode_blocks"}
+    per_step = [g for g in groups if not test(g)]
+    room = sum(len(dm._resident_tensors(g)) for g in per_step)
+    kept = dm._keep_groups_resident(model, room, "cpu", last = test)
+    assert kept == room
+    assert all(getattr(g, "_unsloth_resident", False) for g in per_step)
+    assert not any(getattr(g, "_unsloth_resident", False) for g in groups if test(g))
+    # a restore (no ``last`` passed) re-pins in the order the placement chose
+    assert model._unsloth_resident_last is test
+
+
+@pytest.mark.parametrize(
+    "why", ["switch", "text_switch", "offload_switch", "flow_map", "cpu", "rocm"]
+)
+def test_conditioning_blocks_keep_block_order_when_not_cached(why, monkeypatch):
+    cls = _flux3()
+    for env in (
+        cb.COND_BLOCKS_ENV,
+        cb.TEXT_COND_ENV,
+        cb.OFFLOAD_COND_ENV,
+        cb.COND_RESIDENT_LAST_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setattr(cb, "is_rocm_torch", lambda torch: why == "rocm")
+    env = {
+        "switch": cb.COND_RESIDENT_LAST_ENV,
+        "text_switch": cb.TEXT_COND_ENV,
+        "offload_switch": cb.OFFLOAD_COND_ENV,
+    }.get(why)
+    if env:
+        monkeypatch.setenv(env, "0")
+    model = _tiny(cls, flow_map = why == "flow_map")
+    device = torch.device("cpu" if why == "cpu" else "cuda")
+    assert cb.resident_last_test(model, device) is None
+    if why == "flow_map":
+        return
+    for env in (cb.COND_RESIDENT_LAST_ENV, cb.TEXT_COND_ENV, cb.OFFLOAD_COND_ENV):
+        monkeypatch.delenv(env, raising = False)
+    if why not in ("cpu", "rocm"):
+        assert cb.resident_last_test(model, device) is not None
+
+
+@pytest.mark.parametrize("stream_joint", [False, True])
+def test_klein_edit_groups_last_and_prefetch_follows_each_request(monkeypatch, stream_joint):
+    from core.inference import diffusion_memory as dm, diffusion_offload_prefetch as op
+
+    monkeypatch.delenv(cb.COND_RESIDENT_LAST_ENV, raising = False)
+    monkeypatch.delenv(op.SEED_GROUP_ORDER_ENV, raising = False)
+    monkeypatch.setattr(cb, "is_rocm_torch", lambda torch: False)
+    model, groups = _packed_offloaded(_flux3(), flow_map = True)
+    owners = {_owner(model, g): g for g in groups}
+    if "mode_blocks.image_cond.0" not in owners:
+        pytest.skip(
+            reason = "this diffusers version folds per-mode blocks into the top group, so there is no image_cond group to place"
+        )
+    ref = owners["mode_blocks.image_cond.0"]
+    joint = owners["single_transformer_blocks.1"]
+    assert dm._cond_blocks_last(model, "cuda") is None
+    pf = SimpleNamespace(
+        groups = [g for g in groups if g.offload_leader is not model],
+        owns = lambda g: not getattr(g, "_unsloth_resident", False),
+        active = False,
+        ready = {},
+        order = [],
+    )
+    setattr(model, op.PREFETCHER_ATTR, pf)
+    assert dm._cond_blocks_last(model, "cpu") is None
+    last = dm._cond_blocks_last(model, "cuda")
+    assert last is not None
+    assert [g for g in groups if last(g)] == [ref]
+    monkeypatch.setattr(dm, "_storage_nbytes", lambda t: [1 << 20])
+    streamed = [joint] if stream_joint else []
+    room = sum(len(dm._resident_tensors(g)) for g in groups if g is not ref and g not in streamed)
+    assert dm._keep_groups_resident(model, room, "cpu", last = last) == room
+    assert model._unsloth_resident_last is last
+    assert [g for g in groups if pf.owns(g)] == [ref, *streamed]
+    for edit in (True, False, True):
+        cb.seed_klein_prefetch(model, edit)
+        assert pf.order == ([id(ref)] if edit else []) + [id(g) for g in streamed]
+    assert not cb.begin_render(model)
+    monkeypatch.setenv(op.SEED_GROUP_ORDER_ENV, "0")
+    assert dm._cond_blocks_last(model, "cuda") is None
+    monkeypatch.delenv(op.SEED_GROUP_ORDER_ENV)
+    monkeypatch.setenv(cb.COND_RESIDENT_LAST_ENV, "0")
+    assert dm._cond_blocks_last(model, "cuda") is None
+
+
+def test_other_denoisers_keep_block_order():
+    from core.inference import diffusion_memory as dm
+    assert dm._cond_blocks_last(torch.nn.Linear(2, 2), torch.device("cuda")) is None
 
 
 def test_offloaded_cache_is_cuda_only(monkeypatch):
@@ -318,7 +518,7 @@ def test_offloaded_cache_declines_a_fixed_diffusers_prefetch_chain(monkeypatch):
 
 
 def test_offloaded_miss_is_claimed_only_by_its_own_call(monkeypatch):
-    """The miss travels as ``Pending``: a call with other sources (a merged CFG batch) computes stock, caches nothing."""
+    """The miss travels as Pending; a merged CFG batch computes stock and caches nothing."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
@@ -384,7 +584,6 @@ def _mod_rows(model):
     "flow_map,refs", [(False, False), (False, True), (True, False), (True, True)]
 )
 def test_compact_modulation_matches_stock_in_float64(flow_map, refs, monkeypatch):
-    """One modulation row per sample equals the stock per-token rows up to float64 rounding."""
     cls = _flux3()
     monkeypatch.delenv(cb.COMPACT_MOD_ENV, raising = False)
     model = _tiny(cls, flow_map = flow_map).double()
@@ -442,7 +641,7 @@ def test_compact_kill_switch_grad_and_lora_scale_keep_stock(monkeypatch):
 
 
 def test_pre_hook_stays_last(monkeypatch):
-    """A hook added after the cache must run first, so conditioning blocks run inside its scope."""
+    """A hook added after the cache must run first, so conditioning blocks run in its scope."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     model = _tiny(cls)
@@ -527,7 +726,7 @@ def _joint_mod_shapes(model):
         span = kwargs.get(cb.SPAN_KWARG)
         if span is not None:
             assert tuple(span.shape[1:2]) == (1,) and kwargs[cb.SPAN_LEN_KWARG].numel() == 0
-            # a block graph copies every input into a static buffer of the same strides: none may overlap itself
+            # A block graph copies inputs into same-stride static buffers: none may overlap itself.
             from core.inference.diffusion_block_graph import _static_like
             for t in (kwargs["temb_mod"], span, kwargs[cb.SPAN_LEN_KWARG]):
                 _static_like(t).copy_(t)
@@ -543,8 +742,6 @@ def _joint_mod_shapes(model):
 @pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize("refs", [0, 1, 8])
 def test_span_modulation_matches_per_token_rows_bitwise(dtype, batch, refs, monkeypatch):
-    """One modulation row per span (image, references) is bitwise the per-token rows, and no per-token copy reaches
-    the joint blocks."""
     cls = _flux3()
     monkeypatch.delenv(cb.COMPACT_MOD_ENV, raising = False)
     monkeypatch.delenv(cb.SPAN_MOD_ENV, raising = False)
@@ -605,8 +802,6 @@ def test_span_block_without_the_kwarg_is_stock():
 
 @pytest.mark.parametrize("refs", [1, 3])
 def test_span_blocks_compile_without_breaks_and_match_compiled_per_token_rows(refs, monkeypatch):
-    """Studio compiles each block: the span forward traces whole (no graph break), once across two reference counts
-    under dynamic shapes, and matches the per-token rows compiled the same way."""
     from torch._dynamo.testing import CompileCounterWithBackend
 
     cls = _flux3()
@@ -638,3 +833,323 @@ def test_span_blocks_compile_without_breaks_and_match_compiled_per_token_rows(re
     torch._dynamo.reset()
     assert counters[True] == len(blocks)
     assert all(torch.equal(a, b) for a, b in zip(outs[True], outs[False]))
+
+
+def _guided_steps(
+    model,
+    cond,
+    uncond,
+    steps = 3,
+):
+    outs = []
+    for i in range(steps):
+        latents = cond["hidden_states"] * (1.0 - 0.1 * i)
+        t = torch.tensor([0.9 - 0.2 * i])
+        for kw in (cond, uncond):
+            outs.append(model(**dict(kw, hidden_states = latents, timestep = t))[0])
+    return outs
+
+
+@pytest.mark.parametrize("refs", [False, True])
+@pytest.mark.parametrize("compact", ["0", "1"])
+def test_guided_steps_share_the_image_prefix_bitwise(refs, compact, monkeypatch):
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, compact)
+    model = _tiny(cls)
+    model.__dict__["_unsloth_cond_text_only"] = not refs
+    cond = _inputs(refs, seed = 1)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    with torch.no_grad():
+        stock = _guided_steps(model, cond, uncond)
+        assert cb.prepare(model)
+        monkeypatch.setenv(cb.IMAGE_PREFIX_ENV, "0")
+        assert cb.begin_render(model, guided = lambda: True)
+        try:
+            per_call = _guided_steps(model, cond, uncond)
+        finally:
+            cb.end_render(model)
+        assert "prefix_misses" not in cb.status(model)
+        monkeypatch.delenv(cb.IMAGE_PREFIX_ENV)
+        assert cb.begin_render(model, guided = lambda: True)
+        calls = []
+        original = model.mode_blocks["image"][0].forward
+        model.mode_blocks["image"][0].forward = lambda *a, **k: calls.append(1) or original(*a, **k)
+        try:
+            cached = _guided_steps(model, cond, uncond)
+        finally:
+            del model.mode_blocks["image"][0].forward
+            cb.end_render(model)
+    for a, b, c in zip(stock, per_call, cached):
+        assert torch.equal(b, c)
+        if compact == "0":
+            assert torch.equal(a, c)
+    stats = cb.status(model)
+    assert (stats["prefix_misses"], stats["prefix_hits"]) == (3, 3)
+    assert len(calls) == 3
+    assert cb._PREFIX_ATTR not in model.__dict__ and cb._GUIDED_ATTR not in model.__dict__
+
+
+@pytest.mark.parametrize("why", ["unguided", "env", "no_probe", "latents_changed"])
+def test_image_prefix_stays_per_call_when_not_shared(why, monkeypatch):
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    if why == "env":
+        monkeypatch.setenv(cb.IMAGE_PREFIX_ENV, "0")
+    model = _tiny(cls)
+    model.__dict__["_unsloth_cond_text_only"] = True
+    cond = _inputs(False, seed = 2)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    probe = {
+        "unguided": lambda: False,
+        "env": lambda: True,
+        "no_probe": None,
+        "latents_changed": lambda: True,
+    }[why]
+    with torch.no_grad():
+        stock = _guided_steps(model, cond, uncond, steps = 2)
+        assert cb.prepare(model)
+        assert cb.begin_render(model, guided = probe)
+        try:
+            if why == "latents_changed":
+                outs = []
+                for i in range(2):
+                    latents = cond["hidden_states"] * (1.0 - 0.1 * i)
+                    t = torch.tensor([0.9 - 0.2 * i])
+                    outs.append(model(**dict(cond, hidden_states = latents, timestep = t))[0])
+                    latents.mul_(1.0)
+                    outs.append(model(**dict(uncond, hidden_states = latents, timestep = t))[0])
+                cached = outs
+            else:
+                cached = _guided_steps(model, cond, uncond, steps = 2)
+        finally:
+            cb.end_render(model)
+    for a, b in zip(stock, cached):
+        assert torch.equal(a, b)
+    assert cb.status(model).get("prefix_hits", 0) == 0
+
+
+def test_a_prefix_for_another_batch_runs_the_stock_prefix():
+    """A CFG-batched call doubles the latents: a batch-1 prefix must not be used for it."""
+    cls = _flux3()
+    model = _tiny(cls)
+    kw = _inputs(False, seed = 3)
+    with torch.no_grad():
+        assert cb.prepare(model)
+        cond = cb.flux3_conditioning(
+            model,
+            encoder_hidden_states = kw["encoder_hidden_states"].repeat(2, 1, 1),
+            txt_ids = kw["txt_ids"],
+            image_cond_hidden_states = None,
+            image_cond_ids = None,
+            batch_size = 2,
+            dtype = torch.float32,
+            device = torch.device("cpu"),
+            compact = bool(model.__dict__.get(cb._COMPACT_ATTR)),
+        )
+        one = cb.flux3_image_prefix(
+            model,
+            hidden_states = kw["hidden_states"],
+            timestep = kw["timestep"],
+            img_ids = kw["img_ids"],
+            compact = bool(model.__dict__.get(cb._COMPACT_ATTR)),
+        )
+        two = dict(
+            kw,
+            hidden_states = kw["hidden_states"].repeat(2, 1, 1),
+            timestep = kw["timestep"].repeat(2),
+            encoder_hidden_states = kw["encoder_hidden_states"].repeat(2, 1, 1),
+        )
+        want = model(**two, unsloth_cond = cond)[0]
+        got = model(**two, unsloth_cond = cond, unsloth_prefix = one)[0]
+    assert got.shape[0] == 2 and torch.equal(got, want)
+
+
+def test_facade_probe_reads_the_guider_conditions():
+    from types import SimpleNamespace as NS
+
+    from core.inference import diffusion_flux3 as f3
+
+    assert f3._guider_runs_both(NS(guider = NS(num_conditions = 2)))
+    assert f3._guider_runs_both(NS(guider = NS(num_conditions = 2, config = NS(start = 0.0, stop = 1.0))))
+    assert not f3._guider_runs_both(NS(guider = NS(num_conditions = 1)))
+    assert not f3._guider_runs_both(NS(guider = None))
+
+
+@pytest.mark.parametrize("start, stop", [(0.0, 0.5), (0.25, 1.0)])
+def test_facade_probe_is_off_for_a_guidance_interval(start, stop):
+    """Under Fast CFG, guided steps would carry the prefix and single-branch steps not: two graph keys."""
+    from types import SimpleNamespace as NS
+
+    from core.inference import diffusion_flux3 as f3
+
+    guider = NS(num_conditions = 2, config = NS(start = start, stop = stop))
+    assert not f3._guider_runs_both(NS(guider = guider))
+
+
+@pytest.mark.parametrize("stop", [1.0, 0.5])
+def test_fast_cfg_keeps_whole_forward_graph_replay(stop):
+    from types import SimpleNamespace as NS
+
+    diffusers = pytest.importorskip("diffusers")
+    from core.inference import diffusion_cuda_graph as cg
+    from core.inference import diffusion_flux3 as f3
+
+    model = _tiny(_flux3())
+    model.__dict__["_unsloth_cond_text_only"] = True
+    assert cb.prepare(model)
+    guider = diffusers.ClassifierFreeGuidance(guidance_scale = 3.5, stop = stop)
+    mp = NS(guider = guider)
+    assert cb.begin_render(model, guided = lambda: f3._guider_runs_both(mp))
+
+    def capture_stub(a, kw, call, key):
+        value = call(*a, **kw)[0]
+        return NS(
+            last = None,
+            static = (),
+            graph = NS(replay = lambda: None),
+            out_tensors = (value,),
+            out_spec = ("l", True, [("t", 0)]),
+        )
+
+    graph = cg.GraphedForward(model, warmup = 0, call = model.forward)
+    graph.enabled = True
+    graph._capture = capture_stub
+    real_stream = cg._current_stream
+    cg._current_stream = lambda: None
+    model.forward = graph
+    cond = _inputs(False)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    calls = 0
+    try:
+        with torch.no_grad():
+            for step in range(8):
+                t = torch.tensor([0.9 - 0.1 * step])
+                guider.set_state(step = step, num_inference_steps = 8, timestep = t)
+                for kw in (cond, uncond) if guider.num_conditions > 1 else (cond,):
+                    model(**dict(kw, timestep = t))
+                    calls += 1
+    finally:
+        cg._current_stream = real_stream
+        del model.forward
+        cb.end_render(model)
+    assert graph.stats["length_eager"] == 0
+    assert graph.stats["replays"] == calls  # a capture replays too
+
+
+def test_image_prefix_under_inference_mode(monkeypatch):
+    """Studio renders under inference_mode, whose tensors have no version counter to lean on."""
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    model = _tiny(cls)
+    model.__dict__["_unsloth_cond_text_only"] = True
+    with torch.inference_mode():
+        cond = _inputs(False, seed = 4)
+        uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+        stock = _guided_steps(model, cond, uncond)
+        assert cb.prepare(model)
+        assert cb.begin_render(model, guided = lambda: True)
+        try:
+            cached = _guided_steps(model, cond, uncond)
+        finally:
+            cb.end_render(model)
+    for a, b in zip(stock, cached):
+        assert torch.equal(a, b)
+    stats = cb.status(model)
+    assert (stats["prefix_misses"], stats["prefix_hits"]) == (3, 3)
+
+
+def _block_offloaded_resident(cls, keep_all = True):
+    """Prepare before offload, as in production: Diffusers' hooks capture the forward they wrap."""
+    from diffusers.hooks import apply_group_offloading
+
+    from core.inference import diffusion_memory as dm
+
+    model = _tiny(cls)
+    assert cb.prepare(model)
+    cpu = torch.device("cpu")
+    apply_group_offloading(
+        model,
+        onload_device = cpu,
+        offload_device = cpu,
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    groups = dm._offload_groups(model)
+    assert len(groups) > 1
+    dm._keep_groups_resident(model, 1 << 20, "cpu")
+    assert all(getattr(g, "_unsloth_resident", False) for g in groups)
+    if not keep_all:
+        dm._release_group(
+            groups[-1]
+        )  # the last block streams again (a tighter budget, or an encode's release)
+    return model, groups
+
+
+@pytest.mark.parametrize("keep_all", [True, False])
+def test_block_offloaded_but_fully_resident_shares_the_image_prefix(keep_all, monkeypatch):
+    """One group still streaming keeps the image prefix inside each call."""
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
+    monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
+    model, _ = _block_offloaded_resident(cls, keep_all = keep_all)
+    cond = _inputs(False, seed = 5)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    with torch.no_grad():
+        stock = _guided_steps(model, cond, uncond)
+        assert cb.prepare(model)
+        assert cb.begin_render(model, guided = lambda: True)
+        try:
+            cached = _guided_steps(model, cond, uncond)
+        finally:
+            cb.end_render(model)
+    for a, b in zip(stock, cached):
+        assert torch.equal(a, b)
+    stats = cb.status(model)
+    if keep_all:
+        assert (stats.get("prefix_misses"), stats.get("prefix_hits")) == (3, 3)
+    else:
+        assert stats.get("prefix_hits", 0) == 0 and stats.get("prefix_misses", 0) == 0
+
+
+def test_residency_is_read_per_call_not_per_render(monkeypatch):
+    """Residency is read at each call: a group released mid-render turns the prefix off next call."""
+    from core.inference import diffusion_memory as dm
+
+    cls = _flux3()
+    monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
+    monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
+    monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
+    monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
+    model, groups = _block_offloaded_resident(cls, keep_all = False)
+    cond = _inputs(False, seed = 6)
+    uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
+    with torch.no_grad():
+        stock = _guided_steps(model, cond, uncond, steps = 2)
+        assert cb.prepare(model)
+        assert cb.begin_render(model, guided = lambda: True)
+        try:
+            dm._keep_groups_resident(model, 1 << 20, "cpu")
+            first = _guided_steps(model, cond, uncond, steps = 1)
+            hits = cb.status(model).get("prefix_hits", 0)
+            dm._release_group(groups[-1])
+            rest = _guided_steps(model, cond, uncond, steps = 1)
+        finally:
+            cb.end_render(model)
+    assert hits == 1 and cb.status(model).get("prefix_hits", 0) == 1
+    for a, b in zip(stock[:2], first):
+        assert torch.equal(a, b)
+    rest_stock = []
+    with torch.no_grad():
+        rest_stock = _guided_steps(model, cond, uncond, steps = 1)
+    for a, b in zip(rest_stock, rest):
+        assert torch.equal(a, b)

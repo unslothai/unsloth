@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A partial no writer can reopen is litter, but only once nothing is writing it."""
-
 import json
 import os
 import threading
@@ -57,14 +55,12 @@ def blobs(monkeypatch, tmp_path):
 
 
 def _join_background_sweep():
-    """The all-caches pass is threaded so it cannot delay startup; wait for it here."""
     for thread in threading.enumerate():
         if thread.name == "hf-abandoned-partial-sweep":
             thread.join(10)
 
 
 def _abandon(path):
-    """Backdate a partial past the grace, as an abandoned one would be."""
     old = time.time() - download_registry.ABANDONED_PARTIAL_SECONDS - 60
     os.utime(path, (old, old))
     return path
@@ -94,7 +90,7 @@ def _prepare(**kwargs):
     ],
 )
 def test_writer_resumability_tracks_the_installed_version(monkeypatch, hf_version, resumable):
-    """huggingface_hub 1.18 stopped appending to partials, so resumability tracks the installed version."""
+    """huggingface_hub 1.18 stopped appending to partials."""
     monkeypatch.setattr(resumable_partials, "can_restore_partials", lambda _c = None: False)
     monkeypatch.setattr("huggingface_hub.__version__", hf_version, raising = False)
     hf_cache_state.invalidate_partial_resumability()
@@ -106,7 +102,6 @@ def test_writer_resumability_tracks_the_installed_version(monkeypatch, hf_versio
 
 @pytest.mark.parametrize("hf_version", ["1.18.0", "1.23.0", "1.27.0"])
 def test_restoring_the_1_17_writer_makes_partials_resumable_again(monkeypatch, hf_version):
-    """Where the worker puts the append-mode writer back, a partial is worth keeping again."""
     monkeypatch.setattr(resumable_partials, "can_restore_partials", lambda _c = None: True)
     monkeypatch.setattr("huggingface_hub.__version__", hf_version, raising = False)
     hf_cache_state.invalidate_partial_resumability()
@@ -117,8 +112,7 @@ def test_restoring_the_1_17_writer_makes_partials_resumable_again(monkeypatch, h
 
 
 def test_a_nonce_partial_stays_unresumable_after_the_writer_is_restored(monkeypatch):
-    """Bytes already on disk under a nonce name are still litter: the restored writer opens the
-    stable name, so it never finds them. Only what it writes from here is reusable."""
+    """The restored writer never opens a nonce-named partial."""
     monkeypatch.setattr(resumable_partials, "can_restore_partials", lambda _c = None: True)
     monkeypatch.setattr("huggingface_hub.__version__", "1.28.0", raising = False)
     hf_cache_state.invalidate_partial_resumability()
@@ -130,7 +124,6 @@ def test_a_nonce_partial_stays_unresumable_after_the_writer_is_restored(monkeypa
 
 
 def test_a_nonce_partial_is_unresumable_even_under_a_legacy_writer(monkeypatch):
-    """The nonce path is private to the process that made it; nothing reopens it by name."""
     monkeypatch.setattr(hf_cache_state, "hf_partials_are_resumable", lambda _root = None: True)
 
     assert hf_cache_state.partial_is_resumable(_LEGACY_PARTIAL) is True
@@ -138,7 +131,6 @@ def test_a_nonce_partial_is_unresumable_even_under_a_legacy_writer(monkeypatch):
 
 
 def test_unresumable_partial_is_purged_despite_a_matching_marker(monkeypatch, blobs):
-    """The marker vouches for provenance, which is worth nothing with no resumer left."""
     partial = _shared_setup_3(blobs, monkeypatch)
     _abandon(partial)
 
@@ -147,7 +139,6 @@ def test_unresumable_partial_is_purged_despite_a_matching_marker(monkeypatch, bl
 
 
 def test_resumable_partial_survives_a_matching_marker(monkeypatch, blobs):
-    """Older hubs still append to it, so deleting it would throw away real bytes."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: True)
     _prepare()
     partial = blobs / _LEGACY_PARTIAL
@@ -167,7 +158,7 @@ def test_a_partial_still_being_written_is_left_alone(monkeypatch, blobs):
 
 
 def test_a_mismatched_marker_still_purges_without_waiting(monkeypatch, blobs):
-    """That purge stops a corrupt append, so it cannot defer to a grace period."""
+    """Purging now stops a corrupt append, so it cannot wait out the grace."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: True)
     download_registry.prepare_cache_for_transport(
         "model",
@@ -184,7 +175,6 @@ def test_a_mismatched_marker_still_purges_without_waiting(monkeypatch, blobs):
 
 
 def test_a_peer_being_written_is_still_protected(monkeypatch, blobs):
-    """Unresumable is not a licence to delete a blob another download is writing now."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     _prepare()
     mine = blobs / _NONCE_PARTIAL
@@ -209,7 +199,6 @@ def test_a_peer_being_written_is_still_protected(monkeypatch, blobs):
 
 
 def test_transport_status_does_not_promise_a_resume_it_cannot_keep(monkeypatch, blobs):
-    """Only the transport marker beside a partial vouches for resuming it, as one repo can own several."""
     download_registry._write_marker(blobs.parent, download_registry.TRANSPORT_HTTP)
     (blobs / _NONCE_PARTIAL).write_bytes(b"x" * 25)
 
@@ -221,7 +210,6 @@ def test_transport_status_does_not_promise_a_resume_it_cannot_keep(monkeypatch, 
 
 
 def test_a_skipped_partial_is_swept_once_it_ages_out(monkeypatch, blobs):
-    """The start-of-download skip is not the last word on an orphan."""
     partial = _shared_setup_3(blobs, monkeypatch)
 
     assert _prepare() == 0
@@ -233,7 +221,6 @@ def test_a_skipped_partial_is_swept_once_it_ages_out(monkeypatch, blobs):
 
 
 def test_the_sweep_still_spares_a_live_writer_and_a_peer(monkeypatch, blobs):
-    """A terminal state for one job says nothing about what another is writing."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     live = blobs / _NONCE_PARTIAL
     live.write_bytes(b"x" * 25)
@@ -253,7 +240,6 @@ def test_the_sweep_still_spares_a_live_writer_and_a_peer(monkeypatch, blobs):
 
 
 def test_a_locked_blob_is_spared_however_stale_it_looks(monkeypatch, blobs):
-    """A writer stalled past the grace still holds the lock, and still owns the file."""
     partial = _shared_setup_3(blobs, monkeypatch)
     _abandon(partial)
 
@@ -267,7 +253,7 @@ def test_a_locked_blob_is_spared_however_stale_it_looks(monkeypatch, blobs):
 
 
 def test_the_lock_probe_reads_the_layout_hf_writes(tmp_path):
-    """<hub cache>/.locks/<repo dir>/<etag>.lock, and no lock file means nobody is writing."""
+    """HF's lock path is <cache>/.locks/<repo dir>/<etag>.lock."""
     from filelock import FileLock
 
     entry = tmp_path / "models--Org--Model"
@@ -284,7 +270,7 @@ def test_the_lock_probe_reads_the_layout_hf_writes(tmp_path):
 
 
 def test_unresumable_bytes_are_not_credited_against_the_disk_check(monkeypatch, blobs):
-    """_preflight_disk_space subtracts this, so crediting a refetch can approve a full disk."""
+    """Preflight disk check subtracts this, so crediting a refetch can approve a full disk."""
     (blobs / _NONCE_PARTIAL).write_bytes(b"x" * 25)
     _shared_setup_1(blobs, monkeypatch)
 
@@ -296,7 +282,6 @@ def test_unresumable_bytes_are_not_credited_against_the_disk_check(monkeypatch, 
 
 
 def test_a_finalized_blob_still_counts_against_the_disk_check(monkeypatch, blobs):
-    """Only partials are in question; a finished blob is bytes nobody refetches."""
     (blobs / _MAIN).write_bytes(b"x" * 25)
     _shared_setup_1(blobs, monkeypatch)
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
@@ -305,7 +290,7 @@ def test_a_finalized_blob_still_counts_against_the_disk_check(monkeypatch, blobs
 
 
 def test_startup_sweep_does_not_depend_on_a_breadcrumb(monkeypatch, tmp_path, blobs):
-    """finalize_worker_exit drops the breadcrumb, so the boot sweep cannot be driven off one."""
+    """Finalize drops the breadcrumb."""
     workers = tmp_path / "workers"
     workers.mkdir()
     partial = blobs / _NONCE_PARTIAL
@@ -320,7 +305,6 @@ def test_startup_sweep_does_not_depend_on_a_breadcrumb(monkeypatch, tmp_path, bl
 
 
 def test_startup_sweep_leaves_a_resumable_partial_alone(monkeypatch, tmp_path, blobs):
-    """Walking every cache at boot is not a licence to widen what gets deleted."""
     workers = tmp_path / "workers"
     workers.mkdir()
     partial = blobs / _LEGACY_PARTIAL
@@ -335,7 +319,6 @@ def test_startup_sweep_leaves_a_resumable_partial_alone(monkeypatch, tmp_path, b
 
 
 def test_a_reaped_job_does_not_wait_out_the_grace_on_its_own_blobs(monkeypatch, blobs):
-    """Cancelling writes the partial seconds before the sweep, so waiting strands it."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     partial = blobs / _NONCE_PARTIAL
     partial.write_bytes(b"x" * 25)
@@ -375,7 +358,6 @@ def test_ownership_never_overrides_the_lock(monkeypatch, blobs):
 
 
 def test_ownership_never_overrides_peer_protection(monkeypatch, blobs):
-    """A shared companion a sibling variant is writing stays out of reach."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     partial = blobs / _NONCE_PARTIAL
     partial.write_bytes(b"x" * 25)
@@ -393,7 +375,6 @@ def test_ownership_never_overrides_peer_protection(monkeypatch, blobs):
 
 
 def test_the_sweep_accepts_the_string_root_the_metadata_holds(monkeypatch, tmp_path):
-    """DownloadMetadata.hub_cache is a str, so the sweep must accept a str root, not only a Path."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     blobs = tmp_path / "hub" / "models--Org--Model" / "blobs"
     blobs.mkdir(parents = True)
@@ -413,7 +394,7 @@ def test_the_sweep_accepts_the_string_root_the_metadata_holds(monkeypatch, tmp_p
 
 
 def test_a_job_owning_its_whole_repo_needs_no_hash_list(monkeypatch, blobs):
-    """A download with no variant resolves no blob hashes, and claim() gives it the repo."""
+    """No variant means no hashes resolved; claim() then gives the job the repo."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     partial = blobs / _NONCE_PARTIAL
     partial.write_bytes(b"x" * 25)
@@ -427,7 +408,7 @@ def test_a_job_owning_its_whole_repo_needs_no_hash_list(monkeypatch, blobs):
 
 
 def test_the_boot_sweep_runs_after_the_orphan_is_killed(monkeypatch, tmp_path, blobs):
-    """Sweeping first reads the doomed worker's still-held lock and spares its partial."""
+    """Sweeping first would see the doomed worker's lock and spare its partial."""
     workers = tmp_path / "workers"
     workers.mkdir()
     (workers / "job.json").write_text(
@@ -480,7 +461,7 @@ def test_the_boot_sweep_runs_after_the_orphan_is_killed(monkeypatch, tmp_path, b
 
 
 def test_a_companion_the_dead_worker_was_writing_is_owned_too(monkeypatch, blobs):
-    """A shared mmproj lives in progress_blob_hashes, never in the main blob_hashes set."""
+    """A shared mmproj lives in progress_blob_hashes, not blob_hashes."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     companion = blobs / f"{_PEER}.feedface{hf_cache_state.INCOMPLETE_SUFFIX}"
     companion.write_bytes(b"x" * 25)
@@ -508,7 +489,7 @@ def test_a_companion_the_dead_worker_was_writing_is_owned_too(monkeypatch, blobs
 
 
 def test_the_reaper_waits_for_the_worker_to_actually_die(monkeypatch):
-    """SIGKILL only schedules the death; the lock outlives the signal by a moment."""
+    """SIGKILL only schedules the death; the lock outlives it by a moment."""
     alive = {"n": 3}
 
     def _still_alive(_pid):
@@ -526,7 +507,6 @@ def test_the_reaper_waits_for_the_worker_to_actually_die(monkeypatch):
 def test_a_worker_that_will_not_die_keeps_its_breadcrumb_and_its_partial(
     monkeypatch, tmp_path, blobs
 ):
-    """An unreapable worker is still running, so nothing about it is ours to claim."""
     workers = tmp_path / "workers"
     workers.mkdir()
     crumb = workers / "job.json"
@@ -561,7 +541,6 @@ def test_a_worker_that_will_not_die_keeps_its_breadcrumb_and_its_partial(
 
 
 def test_a_locked_peer_partial_still_counts_against_the_disk_check(monkeypatch, blobs):
-    """A sibling variant is finishing the shared companion, so we need no room for it."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     (blobs / _NONCE_PARTIAL).write_bytes(b"x" * 25)
     monkeypatch.setattr(
@@ -578,7 +557,6 @@ def test_a_locked_peer_partial_still_counts_against_the_disk_check(monkeypatch, 
 
 
 def test_the_sweep_will_not_cross_a_case_variant_directory(monkeypatch, tmp_path):
-    """owns_all_blobs plus a case-insensitive collision could otherwise reach a neighbour."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     root = tmp_path / "hub"
     mine = root / "models--Org--Model" / "blobs"
@@ -602,7 +580,7 @@ def test_the_sweep_will_not_cross_a_case_variant_directory(monkeypatch, tmp_path
 
 
 def test_ownership_is_recovered_from_the_manifest_when_hashes_never_resolved(monkeypatch):
-    """A variant job whose API-side pre-resolution failed carries an EMPTY hash set."""
+    """A variant whose hash pre-resolution failed carries an empty hash set."""
     from types import SimpleNamespace
 
     from hub.services import download_lifecycle
@@ -631,7 +609,6 @@ def test_ownership_is_recovered_from_the_manifest_when_hashes_never_resolved(mon
 
 
 def test_a_filesystem_without_flock_does_not_escape_the_probe(monkeypatch, tmp_path):
-    """NotImplementedError used to travel out and fail the download on every retry."""
     import filelock
 
     entry = tmp_path / "models--Org--Model"
@@ -659,7 +636,7 @@ def test_a_filesystem_without_flock_does_not_escape_the_probe(monkeypatch, tmp_p
 
 
 def test_an_unprobeable_lock_reads_as_held(monkeypatch, tmp_path):
-    """Ownership can skip the staleness gate, so a wrong 'free' deletes a live writer's file."""
+    """An unprobeable lock must read as held, or a live writer's file is deleted."""
     import filelock
 
     entry = tmp_path / "models--Org--Model"
@@ -683,7 +660,6 @@ def test_an_unprobeable_lock_reads_as_held(monkeypatch, tmp_path):
 
 
 def test_unreadable_breadcrumbs_do_not_cancel_the_cache_sweep(monkeypatch, tmp_path, blobs):
-    """The workers dir and the HF caches are separate trees; one failing is not the other."""
     workers = tmp_path / "workers"
     workers.mkdir()
     partial = blobs / _NONCE_PARTIAL
@@ -702,7 +678,7 @@ def test_unreadable_breadcrumbs_do_not_cancel_the_cache_sweep(monkeypatch, tmp_p
 
 
 def test_an_owned_partial_that_is_still_growing_is_spared(monkeypatch, blobs):
-    """Ownership proves OUR writer died, never that no other process shares the cache."""
+    """Ownership proves our writer died, not that no other process shares the cache."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     monkeypatch.setattr(download_registry, "blob_download_lock_held", lambda *_a: False)
     monkeypatch.setattr(download_registry, "_STILLNESS_PROBE_SECONDS", 0.05)
@@ -730,7 +706,6 @@ def test_an_owned_partial_that_is_still_growing_is_spared(monkeypatch, blobs):
 
 
 def test_an_owned_partial_that_never_moves_is_swept_without_the_full_grace(monkeypatch, blobs):
-    """The corpse of a cancelled download must not outlive the retry that follows it."""
     monkeypatch.setattr(download_registry, "partial_is_resumable", lambda _name, _root = None: False)
     monkeypatch.setattr(download_registry, "_STILLNESS_PROBE_SECONDS", 0.05)
     _shared_setup_1(blobs, monkeypatch)
@@ -748,7 +723,6 @@ def test_an_owned_partial_that_never_moves_is_swept_without_the_full_grace(monke
 
 
 def test_a_breadcrumb_whose_worker_already_exited_is_claimed(monkeypatch, tmp_path, blobs):
-    """A container restart leaves the crumb behind and the pid long gone."""
     workers = tmp_path / "workers"
     workers.mkdir()
     (workers / "job.json").write_text(

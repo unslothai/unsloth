@@ -8,8 +8,6 @@ export class SttModelNotDownloadedError extends Error {
   }
 }
 
-/** Shared by load and transcribe: a segment may be first to learn the model is missing. 409 also
- *  covers cancelled loads and mid-request switches, so the detail separates them. */
 export function sttRequestError(status: number, detail: string): Error {
   return status === 409 && /not downloaded/i.test(detail)
     ? new SttModelNotDownloadedError(detail)

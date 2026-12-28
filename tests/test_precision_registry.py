@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth.precision: recipe table, refusals before model mutation, structural high-precision layers,
-engagement, and the existing float8_training / qat_scheme paths wired through it (CPU only)."""
-
 from __future__ import annotations
 
 import ast
@@ -77,7 +74,7 @@ class _Expert(torch.nn.Module):
 
 
 class _RemoteMoE(torch.nn.Module):
-    """Remote-code style MoE block: the router is called `wg`, which no name rule matches."""
+    """The router is called `wg`, which no name rule matches."""
 
     def __init__(
         self,
@@ -100,17 +97,14 @@ class _RemoteModel(torch.nn.Module):
         return self.lm_head
 
 
-# ---- the table ----------------------------------------------------------------------------------------
-
-
 def test_float8_names_and_gates_unchanged():
-    # The literals main had before the registry; byte-identical behaviour for the shipped recipe.
+    # Literals from before the registry: the shipped recipe must stay byte-identical.
     assert f8t.FLOAT8_TRAINING_RECIPES == ("tensorwise",)
-    assert f8t._MEASURED_FASTER == {"tensorwise": ((12, 0), (12, 1))}
+    assert f8t._MEASURED_FASTER == {"tensorwise": ((8, 9), (12, 0), (12, 1))}
 
 
 def test_every_recipe_is_well_formed():
-    gpu_classes = {"sm75", "sm80", "sm89", "sm90", "sm100", "sm120", "rocm"}
+    gpu_classes = {"sm75", "sm80", "sm89", "sm90", "sm100", "sm120", "rocm", "rocm_gfx12"}
     for name, r in P.RECIPES.items():
         assert r.kind in ("dtype", "float8_training", "qat", "frozen_base"), name
         assert r.status in ("shipped", "planned", "refused"), name
@@ -153,7 +147,6 @@ def test_paper_recipes_encoded():
 
 
 def test_qat_schemes_match_prepare_model_for_qat():
-    # Every string scheme _prepare_model_for_qat branches on has a registry row, and no row is stale.
     from unsloth.models import _utils
 
     tree = ast.parse(inspect.getsource(_utils._prepare_model_for_qat))
@@ -170,9 +163,6 @@ def test_qat_schemes_match_prepare_model_for_qat():
     assert names, "no scheme comparisons found"
     rows = {n[len("qat:") :] for n in P.recipes_of_kind("qat")}
     assert names == rows
-
-
-# ---- refusals -----------------------------------------------------------------------------------------
 
 
 def test_resolve_shipped_values_unchanged():
@@ -198,16 +188,49 @@ def test_refuse_fp16_for_formats_whose_quantizer_rejects_it(name):
         f8t.resolve_float8_training(name, dtype = torch.float16)
 
 
-def test_refuse_blockwise_off_sm90(monkeypatch):
-    monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None: "sm120")
-    with pytest.raises(P.PrecisionRefused, match = "SM90 only"):
+@pytest.mark.parametrize("gpu", ["sm89", "sm100", "sm120"])
+def test_blockwise_runs_off_sm90_through_triton_but_is_not_offered(monkeypatch, gpu):
+    gate = P.get_recipe("fp8_blockwise").gate(gpu)
+    assert gate.status == "explicit", gate
+    assert "Triton" in gate.evidence and "SM90 only" in gate.evidence
+    monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None: gpu)
+    with pytest.raises(P.PrecisionRefused, match = "not available in Unsloth yet"):
         f8t.resolve_float8_training("blockwise")
 
 
-@pytest.mark.parametrize("name", ["mxfp8", "nvfp4"])
-def test_planned_formats_refuse_with_their_gates(name):
+def test_blockwise_still_refused_without_fp8_tensor_cores(monkeypatch):
+    for gpu in ("sm75", "sm80"):
+        monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None, g = gpu: g)
+        with pytest.raises(P.PrecisionRefused, match = "fp8 tensor cores"):
+            f8t.resolve_float8_training("blockwise")
+
+
+def test_mxfp8_grouped_gates_measured():
+    r = P.get_recipe("mxfp8_grouped")
+    assert r.status == "planned"
+    assert r.gate("sm100").status == "explicit"
+    assert "torch._scaled_grouped_mm" in r.gate("sm100").evidence
+    for gpu in ("sm89", "sm120"):
+        with pytest.raises(P.PrecisionRefused, match = "compute capability 9.0 / 10.0"):
+            P.check_recipe("mxfp8_grouped", gpu = gpu, allow_planned = True)
+    assert P.check_recipe("mxfp8_grouped", gpu = "sm100", allow_planned = True).status == "explicit"
     with pytest.raises(P.PrecisionRefused, match = "not available in Unsloth yet"):
-        f8t.resolve_float8_training(name, dtype = torch.bfloat16)
+        P.check_recipe("mxfp8_grouped", gpu = "sm100")
+
+
+@pytest.mark.parametrize("name", ["mxfp8", "nvfp4"])
+def test_planned_formats_refuse_with_their_gates(name, monkeypatch):
+    # check_recipe raises a refusing GPU gate before "not available yet", so pin each class.
+    recipe = P.get_recipe(name)
+    for gpu in (None, "rocm", "sm75", "sm80", "sm89", "sm90", "sm100", "sm120"):
+        monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None, g = gpu: g)
+        gate = recipe.gate(gpu) if gpu is not None else None
+        if gate is not None and gate.status == "refused":
+            match = f"{name} is refused on {gpu}"
+        else:
+            match = "not available in Unsloth yet"
+        with pytest.raises(P.PrecisionRefused, match = match):
+            f8t.resolve_float8_training(name, dtype = torch.bfloat16)
 
 
 def test_gw_hp_refused_by_name_with_the_config_hint():
@@ -216,7 +239,6 @@ def test_gw_hp_refused_by_name_with_the_config_hint():
 
 
 def test_refusal_happens_before_any_load():
-    # The loader resolves float8_training before it looks the (nonexistent) repo up or builds anything.
     from unsloth.models import loader
     with pytest.raises(P.PrecisionRefused, match = "MXFP6"):
         loader.FastModel.from_pretrained(
@@ -232,7 +254,6 @@ def test_refusal_happens_before_any_load():
 
 
 def test_gate_evidence_names_no_local_paths():
-    # Evidence is printed in refusals; a scratch path (outputs/, plans/) means nothing to a user.
     for name, r in P.RECIPES.items():
         for gpu, gate in r.gates.items():
             assert not any(p in gate.evidence for p in ("outputs/", "plans/", ".md")), (
@@ -245,8 +266,7 @@ def test_gate_evidence_names_no_local_paths():
 def test_check_recipe_gate_table():
     with pytest.raises(P.PrecisionRefused, match = "fp8 tensor cores"):
         P.check_recipe("fp8_tensorwise", gpu = "sm75")
-    with pytest.raises(P.PrecisionRefused, match = "NaN"):
-        P.check_recipe("fp8_tensorwise", gpu = "sm89")
+    assert P.check_recipe("fp8_tensorwise", gpu = "sm89").status == "named"
     assert P.check_recipe("fp8_tensorwise", gpu = "sm120").status == "named"
     assert P.check_recipe("fp8_rowwise", gpu = "sm89").status == "explicit"
     with pytest.raises(P.PrecisionRefused, match = "block-scaled"):
@@ -259,9 +279,9 @@ def test_check_recipe_gate_table():
 
 
 def test_gate_table_agrees_with_float8_hardware_check():
-    # float8_training._check_hardware refuses tensorwise below sm90 and everything below 8.9.
-    for gpu in ("sm75", "sm80", "sm89"):
+    for gpu in ("sm75", "sm80"):
         assert P.get_recipe("fp8_tensorwise").gate(gpu).status == "refused"
+    assert P.get_recipe("fp8_tensorwise").gate("sm89").status == "named"
     for gpu in ("sm75", "sm80"):
         assert P.get_recipe("fp8_rowwise").gate(gpu).status == "refused"
 
@@ -286,9 +306,6 @@ def test_gpu_class_and_scaler_kind():
     assert P.grad_scaler_kind("mxfp8", "bfloat16") == "none"
 
 
-# ---- structural high-precision layers ------------------------------------------------------------------
-
-
 def test_routers_found_by_structure():
     moe = _tiny_qwen3_moe()
     assert set(P.find_routers(moe)) == {"model.layers.0.mlp.gate", "model.layers.1.mlp.gate"}
@@ -298,8 +315,7 @@ def test_routers_found_by_structure():
 
 
 def _tiny_moe_expert_width_collision():
-    # Qwen3-Next-80B-A3B has num_experts == moe_intermediate_size == shared_expert_intermediate_size == 512:
-    # an expert / shared expert / dense MLP gate_proj is as wide as the router but is not one.
+    # Qwen3-Next: expert and dense MLP gate_proj layers can be router-wide but are not routers.
     from transformers import Qwen2MoeConfig, Qwen2MoeForCausalLM
 
     torch.manual_seed(0)
@@ -348,7 +364,6 @@ def test_num_experts_nested_config():
 
 @needs_torchao
 def test_float8_filter_skips_structural_router():
-    # Failing on main: the name rules (gate / router / score / classifier) convert a router called `wg`.
     remote = _RemoteModel()
     fn = f8t.float8_training_filter(remote, "tensorwise", size_filter = False)
     assert not fn(remote.layers[0].wg, "layers.0.wg")
@@ -368,9 +383,6 @@ def test_float8_filter_unchanged_on_standard_models(build, monkeypatch):
             old = f8t.float8_training_filter(m, "tensorwise", size_filter = size_filter)
             old_set = {n for n, mod in m.named_modules() if old(mod, n)}
         assert new_set == old_set
-
-
-# ---- engagement ------------------------------------------------------------------------------------------
 
 
 def _emulated_config(recipe = "tensorwise"):
@@ -431,8 +443,7 @@ def test_require_and_counter(monkeypatch):
 
 
 def test_counter_runs_fullgraph_compiled_calls():
-    # Failing before: a plain TorchDispatchMode makes Dynamo refuse fullgraph frames ("non-infra torch dispatch
-    # mode present"), so the engagement check crashed around compiled models.
+    # A plain TorchDispatchMode makes Dynamo refuse fullgraph frames.
     a = torch.ones(16, 16).to(torch.float8_e4m3fn)
     b = torch.ones(16, 16).to(torch.float8_e4m3fn).t()
     one = torch.ones((), dtype = torch.float32)
@@ -454,8 +465,7 @@ def test_counter_runs_fullgraph_compiled_calls():
 
 
 def test_counter_warns_when_torch_cannot_keep_compiled_calls(monkeypatch):
-    # Failing before: torch < 2.9 has no ignore_compile_internals hook, so Dynamo ran compiled callables
-    # eagerly inside the counter without saying so.
+    # torch < 2.9 lacks ignore_compile_internals, so compiled callables run eagerly in the counter.
     from torch.utils._python_dispatch import TorchDispatchMode
     from unsloth.precision import engage
 
@@ -468,8 +478,6 @@ def test_counter_warns_when_torch_cannot_keep_compiled_calls(monkeypatch):
 
 
 def test_decoder_layers_is_the_block_stack_not_an_experts_list():
-    # Failing before: the longest ModuleList won, so a model with more experts than layers returned
-    # model.layers.0.mlp.experts and first_n / last_n kept experts in high precision instead of blocks.
     from transformers import Qwen2MoeConfig, Qwen2MoeForCausalLM
 
     config = Qwen2MoeConfig(
@@ -495,8 +503,6 @@ def test_decoder_layers_is_the_block_stack_not_an_experts_list():
 
 
 def test_decoder_layers_is_the_language_decoder_not_a_longer_encoder():
-    # Failing before: the longest outer list won anywhere, so a vision tower or speech encoder deeper than
-    # the language decoder got the first / last block protection.
     from transformers import (
         CLIPVisionConfig,
         LlamaConfig,
@@ -549,8 +555,6 @@ def test_decoder_layers_is_the_language_decoder_not_a_longer_encoder():
 
 
 def test_decoder_layers_accepts_a_hybrid_stack_of_mixed_block_classes():
-    # Failing before: a stack had to be one block class, so Jamba (Mamba + attention blocks) returned
-    # (None, 0) and first_n / last_n protected nothing.
     from transformers import JambaConfig, JambaForCausalLM
 
     config = JambaConfig(
@@ -580,8 +584,6 @@ def test_decoder_layers_accepts_a_hybrid_stack_of_mixed_block_classes():
 
 
 def test_counter_counts_opaque_custom_ops_once_at_their_boundary(monkeypatch):
-    # Failing before: only torch.ops.aten targets were resolved, so a low-precision GEMM inside an opaque
-    # custom op (unsloth::nvfp4_qat_linear, fbgemm::f8f8bf16_rowwise) counted zero.
     from unsloth.precision import engage
 
     a = torch.ones(16, 16).to(torch.float8_e4m3fn)
@@ -619,12 +621,15 @@ def test_counter_counts_the_real_nvfp4_qat_linear_op():
     w = torch.empty(32, 64, device = "meta", dtype = torch.bfloat16)
     with P.count_lowp_gemms() as c:
         op(x, w, None, False, False, False, False, None)
+    assert c["unsloth::nvfp4_qat_linear"] == 1 and "unsloth::nvfp4_qat_linear_v2" not in c
+    assert sum(c[name] for name in P.engage.LOWP_GEMM_CUSTOM_OPS) == 1
+    with P.count_lowp_gemms() as c:  # the v1 name, kept for old archives, counts under the same key
+        torch.ops.unsloth.nvfp4_qat_linear(x, w, None, False, False, False, False, None)
     assert c["unsloth::nvfp4_qat_linear"] == 1
 
 
 def test_counter_hears_eager_fp8_triton_launchers_and_not_the_fp16_gemv():
-    # Failing before: eager fp8 block launchers run Triton without dispatching their op (counted 0), and
-    # fp8_block_gemv, which upcasts the weight before its dot, was counted as a low-precision GEMM.
+    # fp8_block_gemv upcasts the weight before its dot, so it is not a low-precision GEMM.
     from unsloth.precision import engage
 
     assert "unsloth::fp8_block_gemv" not in engage.LOWP_GEMM_CUSTOM_OPS
@@ -642,15 +647,13 @@ def test_counter_hears_eager_fp8_triton_launchers_and_not_the_fp16_gemv():
 
 
 def test_mxfp8_qat_registry_admits_only_bfloat16_like_its_backend():
-    # Failing before: the qat:mxfp8 row allowed fp32 while _prepare_model_for_qat quantizes bf16 layers only.
     assert P.check_recipe("qat:mxfp8", gpu = "sm100", input_dtype = torch.bfloat16, mode = "full")
     with pytest.raises(ValueError):
         P.check_recipe("qat:mxfp8", gpu = "sm100", input_dtype = torch.float32, mode = "full")
 
 
 def test_nested_counters_close_by_identity_and_delegated_gemms_count_once():
-    # Failing before: list.remove matched the outer (equal, all-zero) dict when the inner scope closed, so
-    # the outer cleanup raised; and a launcher that delegates to another counted launcher counted twice.
+    # list.remove would match the equal, all-zero outer dict when the inner scope closes.
     from unsloth.precision import engage
 
     with P.count_lowp_gemms() as outer:
@@ -671,8 +674,6 @@ def test_nested_counters_close_by_identity_and_delegated_gemms_count_once():
 
 
 def test_float8_filter_keeps_a_wrapped_router_and_its_inner_linear_in_high_precision():
-    # Failing before: find_routers returns the gating wrapper `wg`, and only that exact fqn was excluded, so
-    # its inner `wg.proj` Linear was converted to fp8 and could flip expert choices.
     class Gate(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -709,8 +710,6 @@ def test_float8_filter_keeps_a_wrapped_router_and_its_inner_linear_in_high_preci
 
 
 def test_float8_filter_keeps_a_router_beside_moduledict_experts_in_high_precision():
-    # Failing before: only a ModuleList counted as an experts collection, so with 16 experts in a ModuleDict
-    # (SwitchTransformers' layout) the wrapped router `wg` was not found and `wg.proj` was converted to fp8.
     class Gate(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -741,8 +740,6 @@ def test_float8_filter_keeps_a_router_beside_moduledict_experts_in_high_precisio
 
 
 def test_gemm_counters_are_per_thread():
-    # Failing before: the active-counter list was process-global, so an eager launch on one thread was
-    # counted by a counter open on another.
     import threading
 
     from unsloth.precision import engage

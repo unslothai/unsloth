@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Process tool policy: None defers to the request, True forces tools on, False forces them off."""
-
 import os
 import sys
 

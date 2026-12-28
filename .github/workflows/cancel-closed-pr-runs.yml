@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Cancels queued or running pull_request runs of a closed PR, never push, schedule, dispatch or runs
-# of this workflow; not the banned pull_request_target; untrusted branch names reach the shell only
-# via env; fork tokens read-only so forks only report; /cancel, never /force-cancel (skips always())
+# Untrusted branch names reach the shell only via env; /cancel, never /force-cancel, which skips always() cleanup.
 
 name: Cancel closed PR runs
 
@@ -11,8 +9,6 @@ on:
   pull_request:
     types: [closed]
 
-# One per PR, latest wins: a second close (after a reopen) lists and cancels the
-# same runs again, so the earlier pass has nothing left that only it would do.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -22,12 +18,10 @@ permissions: {}
 jobs:
   cancel:
     name: Cancel this PR's leftover runs
-    # A rarely requested hosted label: the ubuntu-latest queue can be hours deep,
-    # which is exactly when this job matters. It needs only gh and jq.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
-      actions: write          # list and cancel workflow runs, this repository only
+      actions: write
       pull-requests: read     # is another open PR using the same head?
     steps:
       - name: Cancel queued and running pull_request runs of this PR
@@ -41,13 +35,11 @@ jobs:
           SELF_WORKFLOW: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
-          # A head repository that was deleted has no full_name; branch matching
-          # alone could then reach another fork's runs, so match by number only.
+          # A deleted head repo has no full_name.
           [ -n "${HEAD_REPO:-}" ] || HEAD_REPO="-"
           self_path="${SELF_WORKFLOW#*/*/}"; self_path="${self_path%@*}"
 
-          # Another open PR with the same head (repo and branch) shares those runs' head_branch;
-          # runs with empty pull_requests cannot be told apart, so they are left alone.
+          # Another open PR with the same head repo and branch may own these runs.
           shared=0
           if [ "$HEAD_REPO" != "-" ]; then
             owner="${HEAD_REPO%%/*}"
@@ -56,9 +48,7 @@ jobs:
             [ "$n_open" = 0 ] || shared=1
           fi
 
-          # Take every list before cancelling anything: a cancelled run leaves the
-          # status filter that defines the result set, so cancelling while
-          # paginating would shift the pages and skip runs.
+          # List all pages before cancelling; cancelling shifts the paginated result set.
           list="$RUNNER_TEMP/runs.tsv"; : > "$list"
           for st in queued waiting pending requested in_progress; do
             if ! gh api --paginate -X GET "repos/$REPO/actions/runs" \

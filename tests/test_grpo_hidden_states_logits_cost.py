@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Wrapper must not project every position or keep unused layers: accelerate dispatch copies them all."""
+"""Accelerate dispatch copies every projected position and kept layer, so the wrapper avoids them."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ _drop_spare_hidden_states = WRAPPER["_drop_spare_hidden_states"]
 _install = WRAPPER["_install_grpo_hidden_states_forward_wrapper"]
 
 
-# A stand-in for transformers' ModelOutput, including the trap.
 class FakeModelOutput(collections.OrderedDict):
     """Mirrors ModelOutput: assigning None sets only the attribute; del, pop, update, setdefault raise."""
 
@@ -57,7 +56,6 @@ class FakeModelOutput(collections.OrderedDict):
 
 
 def test_the_fake_output_really_does_reproduce_the_trap():
-    """If this stops holding, the test below proves nothing."""
     out = FakeModelOutput(logits = "L", hidden_states = ("a", "b", "c"))
     out.hidden_states = None
     assert out.hidden_states is None, "the attribute should have taken the None"
@@ -106,8 +104,6 @@ def test_an_output_without_hidden_states_is_left_alone():
 
 
 def test_an_unassignable_output_does_not_take_the_step_down():
-    """The caller already has the layer it needs; this is not worth raising."""
-
     class Frozen:
         __slots__ = ()
 
@@ -115,7 +111,7 @@ def test_an_unassignable_output_does_not_take_the_step_down():
         def hidden_states(self):
             return ("a",)
 
-    _drop_spare_hidden_states(Frozen())  # must not raise
+    _drop_spare_hidden_states(Frozen())
 
 
 def _sig(fn):
@@ -139,7 +135,7 @@ def test_the_modern_kwarg_is_pinned_to_one():
 
 
 def test_the_legacy_kwarg_is_used_when_that_is_what_the_model_takes():
-    """Only Unsloth's patched forwards and models/vision.py VLM stacks take legacy num_logits_to_keep."""
+    """Only Unsloth's patched forwards and models/vision.py VLM stacks take num_logits_to_keep."""
 
     def forward(input_ids = None, num_logits_to_keep = 0): ...
 
@@ -186,8 +182,6 @@ def test_a_caller_supplied_value_is_overridden_because_we_discard_the_logits():
 
 
 def test_a_positional_value_is_left_alone():
-    """Passing it positionally and again by keyword is a TypeError."""
-
     def forward(input_ids = None, logits_to_keep = 0): ...
 
     kwargs = {}
@@ -212,8 +206,6 @@ def test_var_keyword_counts_as_accepting_it():
 
 
 def test_a_forward_given_labels_keeps_its_logits():
-    """A model that computes its own loss needs the real thing."""
-
     def forward(
         input_ids = None,
         labels = None,
@@ -237,8 +229,6 @@ def test_labels_of_none_does_not_count_as_labels():
 
 
 class _Recorder:
-    """A model whose lm_head cost is proportional to the positions it is asked for."""
-
     def __init__(
         self,
         n_layers = 4,
@@ -297,7 +287,7 @@ def hidden_states_on(monkeypatch):
 @pytest.mark.parametrize("accepts", ["logits_to_keep", "num_logits_to_keep"])
 def test_the_wrapper_asks_for_one_position_not_the_whole_sequence(hidden_states_on, accepts):
     model = _Recorder(accepts = accepts)
-    assert _install(model) is not False or True  # install, whatever it returns
+    assert _install(model) is not False or True
     model.forward(input_ids = "x")
     assert model.projected_positions == 1, (
         f"projected {model.projected_positions} of {model.seq} positions over the "
@@ -341,8 +331,6 @@ def test_nothing_changes_when_hidden_states_were_not_asked_for(monkeypatch):
 
 
 def test_a_forward_that_rejects_the_value_is_retried_without_it(hidden_states_on):
-    """Signature says yes, forward says no. Losing hidden states over an
-    optimisation would be a worse outcome than not optimising."""
     seen = []
 
     class Fussy:
@@ -386,7 +374,6 @@ def test_an_unrelated_type_error_still_propagates(hidden_states_on):
 
 
 def test_a_retry_that_is_then_refused_hidden_states_still_falls_back(hidden_states_on):
-    """A second refusal must reach the raw-logits fallback rather than crash the GRPO step."""
     seen = []
 
     class Splatter:
@@ -413,9 +400,7 @@ def test_a_retry_that_is_then_refused_hidden_states_still_falls_back(hidden_stat
 
 
 def test_a_forward_that_ignores_output_hidden_states_gets_its_logits_back(hidden_states_on):
-    """`logits_to_keep = 1` is only safe because the logits get overwritten. If
-    no hidden states come back they ARE the return value, and one position is
-    not the completion window GRPO asked for."""
+    """logits_to_keep = 1 is safe only if hidden states come back to overwrite the logits."""
     seen = []
 
     class Deaf:
@@ -438,9 +423,6 @@ def test_a_forward_that_ignores_output_hidden_states_gets_its_logits_back(hidden
 
 
 def test_labels_passed_positionally_still_keep_their_logits():
-    """The keyword lookup misses a positional `labels`, but the model's own loss
-    needs every position just the same."""
-
     def forward(
         input_ids = None,
         attention_mask = None,

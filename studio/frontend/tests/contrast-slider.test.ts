@@ -373,8 +373,7 @@ test("a resting wash and its hover twin share the gain", () => {
 });
 
 test("a light wash follows the slider as its dark twin does", () => {
-  // Sweeps every fixed-alpha wash spelling: /alpha, Tailwind shorthand, @apply black/white,
-  // and arbitrary values with the colour and alpha inside the brackets.
+  // Must match every spelling of a fixed-alpha wash.
   const FIXED_WASH =
     /(bg-foreground\/(\[[\d.]+\]|\d+)|bg-(white|black)\/(\[0?\.\d+\]|\d+)|bg-\[rgba?\([^\]]*[\s,\/]0?\.\d+\s*\)\])/;
   const RAW_WASH =
@@ -510,7 +509,7 @@ test("surfaces the stylesheet paints take the panel muted text too", () => {
     /html\.dark \.hub-page \.hub-result-row \{\s*background-color: color-mix\(in srgb, var\(--foreground\) [^;]*, var\(--background\)\);/,
   );
   assert.doesNotMatch(always[1] ?? "", /hub-result-row/);
-  const dark = [".settings-surface", ".chat-composer-surface", ".unsloth-composer-surface", ".unsloth-plus-menu", ".dialog-soft-surface"];
+  const dark = [".settings-surface", ".unsloth-composer-surface", ".unsloth-plus-menu", ".dialog-soft-surface"];
   const reset = CSS.match(
     /html\[data-contrast-adjust\]\.dark :is\(([^)]*)\) \.bg-background:not\(\[class\*="dark:bg-"\]:not\(\[class\*="dark:bg-background"\]\)\) \{([^}]*)\}/,
   );

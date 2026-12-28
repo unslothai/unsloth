@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-account flow on a disposable Studio; skips (exit 0) unless STUDIO_E2E_OWNER_PASSWORD is set."""
+"""Skips (exit 0) unless STUDIO_E2E_OWNER_PASSWORD is set."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ OWNER_PASSWORD = os.environ.get("STUDIO_E2E_OWNER_PASSWORD")
 ENGINE = os.environ.get("PW_ENGINE", "chromium")
 STEP_TIMEOUT_MS = 30_000
 ART_DIR = os.environ.get("PW_ART_DIR")
+# Playwright words an aborted navigation either way, depending on when the other one starts.
+ABORTED = ("ERR_ABORTED", "interrupted by another navigation")
 
 
 def api(
@@ -50,13 +52,7 @@ def api(
 
 
 def open_login(page: Page) -> None:
-    """After a log-out the open chat page's requests start failing with 401 and the app sends itself to
-    /login (redirectToAuth), which can abort this navigation with ERR_ABORTED. When that redirect has
-    already loaded /login, use it instead of navigating again; otherwise retry the abort once.
-
-    On CI this navigation has also timed out once in a while after the server answered /login: one of
-    the page's requests never finished, so "load" never fired. Record which requests were still open,
-    then retry once. Aborts and timeouts each get one retry, so an abort cannot use up the timeout's."""
+    """The post-logout redirect can abort this navigation; aborts and timeouts each get one retry."""
     url = f"{BASE_URL}/login"
     aborts = timeouts = 0
     while True:
@@ -76,7 +72,7 @@ def open_login(page: Page) -> None:
             record_stalled_login(page, sorted(pending.values()))
         except PlaywrightError as error:
             aborts += 1
-            if "ERR_ABORTED" not in str(error) or aborts == 2:
+            if not any(text in str(error) for text in ABORTED) or aborts == 2:
                 raise
             page.wait_for_load_state()
             if urlsplit(page.url).path == "/login":
@@ -190,7 +186,7 @@ def run(page: Page, context) -> None:
         assert local(page, "chat-draft:e2e") is None
         assert local(page, "theme") is not None, "the account switch cleared the theme"
         assert local(page, "unsloth_chat_permission_mode") != "full"
-        # evaluate() raises when the reload destroys the context; wait_for_function re-runs in the new one.
+        # evaluate() raises if a reload destroys the context; wait_for_function re-runs.
         try:
             second_tab.wait_for_function(
                 "() => window.oldAccountDocument === undefined", timeout = STEP_TIMEOUT_MS

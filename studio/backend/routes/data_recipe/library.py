@@ -36,12 +36,14 @@ class RecipeRecord(BaseModel):
 
 
 class SaveRecipeRequest(RecipeRecord):
-    # The updatedAt the client last read; omitted for a brand-new recipe.
+    # The updatedAt the client last read; omitted for a new recipe.
     baseUpdatedAt: int | None = _TIME_OPTIONAL
+    # Any match admits the write; capped under SQLite's 999 bound parameters before 3.32.
+    alsoBaseUpdatedAt: list[Annotated[int, _TIME]] = Field(default_factory = list, max_length = 500)
 
 
 class ExecutionRecord(BaseModel):
-    # The run record is UI state with many optional fields; only the keys used for storage are typed.
+    # UI state with many optional fields; only storage keys are typed.
     model_config = ConfigDict(extra = "allow")
     id: str = _ID
     recipeId: str = _ID
@@ -54,7 +56,7 @@ class LegacyImportRequest(BaseModel):
 
 
 def _payload_has_stdio_mcp(payload: Any) -> bool:
-    """True when the recipe holds a stdio MCP provider anywhere; running it later starts that command."""
+    """A stored stdio MCP provider starts its command when the recipe is later run."""
     stack = [payload]
     while stack:
         node = stack.pop()
@@ -102,8 +104,9 @@ def put_recipe(
         require_ui_session_for_local_commands(via_api_key)
     try:
         return db.upsert_recipe(
-            recipe.model_dump(exclude_none = True, exclude = {"baseUpdatedAt"}),
+            recipe.model_dump(exclude_none = True, exclude = {"baseUpdatedAt", "alsoBaseUpdatedAt"}),
             recipe.baseUpdatedAt,
+            recipe.alsoBaseUpdatedAt,
         )
     except db.RecipeDeleted:
         raise HTTPException(status_code = 410, detail = "Recipe was deleted")

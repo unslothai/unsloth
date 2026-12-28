@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ExternalProviderConfig } from "./external-providers";
 import type { ModelCatalogResponse, ProviderModelCapabilityInfo } from "./api/providers-api";
 import {
   MODEL_CATALOG_SNAPSHOT,
@@ -16,7 +17,7 @@ export type ReasoningEffortLevel =
   | "xhigh"
   | "max";
 
-/** Weakest -> strongest. Keep in sync with _REASONING_EFFORT_SCALE in llama_cpp.py. */
+/** Sync with _REASONING_EFFORT_SCALE in llama_cpp.py. */
 export const REASONING_EFFORT_SCALE = [
   "none",
   "minimal",
@@ -32,6 +33,8 @@ export interface ModelCatalogEntry {
   efforts: readonly ReasoningEffortLevel[];
   mandatory: boolean;
   defaultEffort: ReasoningEffortLevel | null;
+  /** Served template keeps old thoughts unless told otherwise. */
+  preserveThinking?: boolean;
   inputModalities: readonly string[] | null;
   maxOutputTokens: number | null;
   contextLength: number | null;
@@ -110,7 +113,7 @@ function hydrateLiveCatalog(): void {
       }
     }
   } catch {
-    // Invalid browser state; the next refresh rewrites it.
+    // Bad browser state; next refresh fixes it.
   }
 }
 
@@ -122,7 +125,7 @@ function persistLiveCatalog(): void {
       JSON.stringify(Object.fromEntries(LIVE_CATALOG)),
     );
   } catch {
-    // Storage failures leave the in-memory copy valid for this session.
+    // Storage failed: memory copy stays valid this session.
   }
 }
 
@@ -142,7 +145,7 @@ function hydrateModelsDev(): void {
       modelsDev = parsed;
     }
   } catch {
-    // Invalid browser state; the next refresh rewrites it.
+    // Bad browser state; next refresh fixes it.
   }
 }
 
@@ -157,7 +160,7 @@ export function setModelsDevCatalog(catalog: ModelCatalogResponse): void {
   try {
     localStorage.setItem(MODELS_DEV_KEY, JSON.stringify(catalog));
   } catch {
-    // Storage failures leave the in-memory copy valid for this session.
+    // Storage failed: memory copy stays valid this session.
   }
 }
 
@@ -168,7 +171,6 @@ export function modelsDevCatalogFetchedAt(): number | null {
 
 let mergedNamespaces: Map<string, Readonly<Record<string, ModelCatalogSnapshotEntry>>> | null = null;
 
-/** Codex serves OpenAI models under OpenAI ids, so it reuses that namespace. */
 const CATALOG_NAMESPACE_ALIASES: Record<string, string> = {
   openai_codex: "openai",
   qwencloud: "qwen",
@@ -187,13 +189,13 @@ function snapshotNamespace(
   const bundled = MODEL_CATALOG_SNAPSHOT[providerType];
   if (!served) return bundled;
   if (!bundled) return served;
-  // Merge per model so a stale cache cannot hide models the bundled snapshot knows.
+  // Merge per model: stale cache can't hide bundled ones.
   if (!mergedNamespaces) mergedNamespaces = new Map();
   const cached = mergedNamespaces.get(providerType);
   if (cached) return cached;
   const merged: Record<string, ModelCatalogSnapshotEntry> = { ...bundled };
   for (const [id, entry] of Object.entries(served)) {
-    // Older backends lack the context field, so fall back to the bundled value.
+    // Old backends lack context field.
     const context = entry.context ?? bundled[id]?.context;
     merged[id] = context == null ? entry : { ...entry, context };
   }
@@ -209,6 +211,7 @@ function fromLiveModel(model: ProviderModelCapabilityInfo): ModelCatalogEntry {
     efforts: sortReasoningEfforts(reasoning?.supported_efforts ?? []),
     mandatory: reasoning?.mandatory === true,
     defaultEffort: isEffortLevel(defaultEffort) ? defaultEffort : null,
+    preserveThinking: reasoning?.preserve_thinking_default === true,
     inputModalities: Array.isArray(model.input_modalities)
       ? model.input_modalities
       : null,
@@ -235,18 +238,35 @@ function fromSnapshotEntry(entry: ModelCatalogSnapshotEntry): ModelCatalogEntry 
   };
 }
 
+type CatalogConnection = { id?: ExternalProviderConfig["id"]; baseUrl?: string | null };
+
+export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
+  const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
+  if (["llama_cpp", "custom", "vllm", "unsloth_studio"].includes(providerType) && connection?.id) {
+    return JSON.stringify([providerType, connection.id, baseUrl]);
+  }
+  if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
+    return providerType;
+  }
+  // Per connection and URL: one gateway's credentials can see different models.
+  return JSON.stringify([providerType, connection.id, baseUrl]);
+}
+
 export function setProviderModelCatalog(
-  providerType: string,
+  catalogKey: string,
   models: readonly ProviderModelCapabilityInfo[],
   fetchedAt: number = Date.now(),
+  keepUnlisted = false,
 ): void {
   hydrateLiveCatalog();
-  const entries: Record<string, ModelCatalogEntry> = {};
+  const entries: Record<string, ModelCatalogEntry> = keepUnlisted
+    ? { ...LIVE_CATALOG.get(catalogKey)?.models }
+    : {};
   for (const model of models) {
     const id = model.id?.trim().toLowerCase();
     if (id) entries[id] = fromLiveModel(model);
   }
-  LIVE_CATALOG.set(providerType, { fetchedAt, models: entries });
+  LIVE_CATALOG.set(catalogKey, { fetchedAt, models: entries });
   persistLiveCatalog();
   notifyCatalogChange();
 }
@@ -269,8 +289,11 @@ function lookupCandidates(providerType: string, modelId: string): string[] {
   const candidates = [normalized];
   if (providerType === "openrouter") {
     const bare = normalized.startsWith("~") ? normalized.slice(1) : normalized;
-    if (bare !== normalized) candidates.push(bare);
     const variant = bare.indexOf(":");
+    if (bare !== normalized) {
+      if (variant > 0) candidates.push(normalized.slice(0, variant + 1));
+      candidates.push(bare);
+    }
     if (variant > 0) candidates.push(bare.slice(0, variant));
   }
   if (providerType === "ollama") {
@@ -282,7 +305,7 @@ function lookupCandidates(providerType: string, modelId: string): string[] {
 
 const OLDER_MODEL_AGE_MS = 365 * 24 * 3600 * 1000;
 
-/** Released over a year ago. Unknown dates (bundled snapshot, self-hosted servers) are never older. */
+/** Unknown release date: never older. */
 export function isOlderModel(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -316,6 +339,7 @@ function findByBaseName(
 export function resolveModelCatalogEntry(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: CatalogConnection,
 ): ModelCatalogEntry | null {
   if (!providerType || !modelId) return null;
   const normalizedProvider = providerType.trim().toLowerCase();
@@ -323,16 +347,29 @@ export function resolveModelCatalogEntry(
   if (candidates.length === 0) return null;
   hydrateLiveCatalog();
   const snapshot = snapshotNamespace(normalizedProvider);
-  const live = LIVE_CATALOG.get(normalizedProvider)?.models;
+  const live = LIVE_CATALOG.get(providerLiveCatalogKey(normalizedProvider, connection))?.models;
   if (live) {
     for (const candidate of candidates) {
       const entry = live[candidate];
       if (!entry) continue;
-      if (entry.contextLength != null || !snapshot) return entry;
-      const fallback = candidates
-        .map((id) => snapshot[id]?.context)
-        .find((context) => typeof context === "number" && context > 0);
-      return fallback == null ? entry : { ...entry, contextLength: fallback };
+      if (!snapshot) return entry;
+      // Fill only gaps so explicit ["text"] wins, as in _external_takes_mcp_images.
+      const contextLength =
+        entry.contextLength ??
+        candidates
+          .map((id) => snapshot[id]?.context)
+          .find((context) => typeof context === "number" && context > 0) ??
+        null;
+      const inputModalities =
+        entry.inputModalities ??
+        candidates
+          .map((id) => snapshot[id]?.input)
+          .find((input) => Array.isArray(input) && input.length > 0) ??
+        null;
+      if (contextLength === entry.contextLength && inputModalities === entry.inputModalities) {
+        return entry;
+      }
+      return { ...entry, contextLength, inputModalities };
     }
   }
   if (!snapshot) return null;
@@ -341,7 +378,7 @@ export function resolveModelCatalogEntry(
     if (entry) return fromSnapshotEntry(entry);
   }
   if (normalizedProvider === "ollama") {
-    // Ollama 400s a thinking request on an instruct-only tag.
+    // Ollama 400s thinking requests on instruct-only tags.
     if (modelId.toLowerCase().includes("instruct")) return null;
     const match = findByBaseName(snapshot, candidates[candidates.length - 1]);
     if (match) return fromSnapshotEntry(snapshot[match]);
@@ -407,11 +444,29 @@ export function resolveModelCatalogEntryByName(
   return entry ? fromSnapshotEntry(entry) : null;
 }
 
+/** Dated checkpoints (-1017) fall back to family; Ollama keeps plain lookup. */
+export function resolveLocalServerCatalogEntry(
+  modelId: string | null | undefined,
+): ModelCatalogEntry | null {
+  if (!modelId) return null;
+  const repo = modelId
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/-gguf(?=$|:)/i, "")
+    .replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, "");
+  const entry = resolveModelCatalogEntryByName(repo);
+  if (entry) return entry;
+  const bare = bareModelName(repo);
+  const undated = bare.replace(/-\d{4}$/, "");
+  return undated !== bare ? resolveModelCatalogEntryByName(undated) : null;
+}
+
 export function modelCatalogSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: CatalogConnection,
 ): boolean | null {
-  const modalities = resolveModelCatalogEntry(providerType, modelId)?.inputModalities;
+  const modalities = resolveModelCatalogEntry(providerType, modelId, connection)?.inputModalities;
   if (!modalities) return null;
   return modalities.includes("image");
 }

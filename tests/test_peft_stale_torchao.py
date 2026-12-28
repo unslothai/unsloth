@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""A too-old torchao should read as not installed; other ImportErrors still propagate."""
 
 import sys
 import types
@@ -26,7 +13,6 @@ sys.path.insert(0, str(REPO_ROOT))
 
 @pytest.fixture
 def peft_env(monkeypatch):
-    """A fake peft: import_utils plus a consumer that imported the name."""
     saved = {k: v for k, v in sys.modules.items() if k.startswith("peft")}
 
     def build(raiser):
@@ -56,7 +42,7 @@ _WANTED = ("fix_peft_stale_torchao_import_error", "_TORCHAO_STALE_VERSION_ERROR"
 
 
 def _fix(warning = None):
-    """Extract the module-level regex too, or the wrapper NameErrors on the first suppressed ImportError."""
+    """Extract the regex too, or the wrapper raises NameError on a suppressed ImportError."""
     import ast
     import re
 
@@ -106,7 +92,6 @@ def test_stale_torchao_becomes_false(peft_env):
 
 
 def test_the_module_that_actually_calls_it_is_patched(peft_env):
-    # dispatch_torchao holds its own reference, so patching import_utils alone is not enough.
     _, consumer = peft_env(_raiser(STALE))
     FIX()
     assert consumer.is_torchao_available() is False
@@ -219,9 +204,7 @@ def test_called_from_gpu_init():
 
 
 def test_the_patched_probe_keeps_the_lru_cache_api(peft_env):
-    """peft's is_torchao_available is an lru_cache, and callers reset it with cache_clear()
-    after torchao changes. functools.wraps does not carry the cache methods across, so without
-    forwarding them the first cache_clear() after unsloth patched peft raised AttributeError."""
+    """functools.wraps drops lru_cache's cache_clear(), which callers of peft's probe use."""
     import functools
 
     calls = []

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Guards the ways a dispatched result silently never arrives; all tests run on CPU against stubs."""
-
 from __future__ import annotations
 
 import json
@@ -70,8 +68,6 @@ def _steps(workflow: dict) -> list[tuple[str, str, dict]]:
 
 
 def test_the_slug_carries_the_commit_and_the_workflow():
-    """The slug is the ONLY thing surviving the dispatching runner: without the
-    commit and the workflow in it, a finished kernel has nowhere to report."""
     name = launch.slug_name("notebook", "1a2b3c4d5e6f7890")
     parsed = launch.parse_slug(name)
     assert parsed is not None, f"{name} does not parse as one of ours"
@@ -80,20 +76,16 @@ def test_the_slug_carries_the_commit_and_the_workflow():
 
 
 def test_the_slug_carries_twelve_hex_characters_and_still_reads_eight():
-    """Two commits can share eight characters and the commits API 422s the ambiguous prefix every
-    pass, leaving status pending forever; twelve is written, eight is still read for old kernels."""
+    """Twelve is written because eight can collide; eight is still read for old kernels."""
     assert launch.SLUG_SHA_LEN == 12
     name = launch.slug_name("studio", "a" * 40)
     assert launch.parse_slug(name)["sha"] == "a" * 12
     old = launch.parse_slug("me/unsloth-t4-ci-nabcdef01-1111")
     assert old is not None and old["sha"] == "abcdef01" and old["kind"] == "notebook"
-    # A too-short commit falls back to the legacy slug form.
     assert launch.parse_slug(launch.slug_name("notebook", "abcdef01"))["legacy"] is True
 
 
 def test_in_flight_matches_the_old_and_the_new_slug_forms(tmp_path, monkeypatch):
-    """A kernel pushed with the eight-character form must still count as in
-    flight for its full commit, and a twelve-character one for the same."""
     full = "abcdef0123456789" + "0" * 24
     for slug_sha in ("abcdef01", "abcdef012345"):
         slug = f"danielhanchen/unsloth-t4-ci-n{slug_sha}-1111"
@@ -110,9 +102,6 @@ def test_in_flight_matches_the_old_and_the_new_slug_forms(tmp_path, monkeypatch)
 
 
 def test_the_slug_carries_the_slot_and_reads_slot_one_when_absent():
-    """Slot 2 is a deliberate second session beside slot 1, so the duplicate
-    check needs "this commit, this kind, THIS slot" and the slug has to carry
-    the slot. Absent means slot 1, so every earlier slug still reads."""
     two = launch.slug_name("notebook", "1a2b3c4d5e6f7890", slot = "2")
     parsed = launch.parse_slug(two)
     assert parsed and parsed["slot"] == "2" and parsed["sha"] == "1a2b3c4d5e6f", (two, parsed)
@@ -156,23 +145,19 @@ def test_the_collector_in_flight_answer_is_per_slot(tmp_path, monkeypatch):
 
 
 def test_two_dispatches_of_one_commit_do_not_collide():
-    """A re-run, or slots 1 and 2, must not push to one slug: pushing to an
-    existing id starts a second session the status calls never answer for."""
+    """Re-runs and slots need distinct slugs: reusing one starts an unanswered session."""
     names = {launch.slug_name("notebook", "deadbeefcafe") for _ in range(200)}
     assert len(names) > 190, f"only {len(names)} distinct slugs in 200 draws"
 
 
 def test_the_slug_still_round_trips_through_slugify():
-    """Kaggle files the kernel under the slugified TITLE, not the metadata id,
-    so a name that does not round-trip 403s every later status call."""
+    """Kaggle files kernels under its slugified TITLE; a name that does not round-trip 403s."""
     for kind in ("notebook", "studio"):
         name = launch.slug_name(kind, "0123456789ab")
         assert launch._slugify(name.replace("-", " ")) == name, name
 
 
 def test_the_gate_still_recognises_a_dispatched_kernel_as_ours():
-    """Dispatched slugs need OWN_KERNEL_PREFIX, or the gate thinks the account is idle and Kaggle
-    refuses."""
     import gate
     for kind in ("notebook", "studio"):
         name = launch.slug_name(kind, "abcdef01")
@@ -193,14 +178,12 @@ def test_the_gate_still_recognises_a_dispatched_kernel_as_ours():
     ),
 )
 def test_a_kernel_that_is_not_ours_is_invisible(foreign):
-    """The collector enumerates an account shared with a human and deletes what it collects, so
-    there is deliberately no heuristic; a false positive deletes someone's work."""
+    """Shared with a human, so no heuristic: a false positive deletes someone's work."""
     assert launch.parse_slug(foreign) is None, f"{foreign!r} was accepted as one of ours"
 
 
 def test_a_legacy_slug_is_still_reapable_but_reports_nothing():
-    """Kernels pushed before this change outlive it: still ours and reapable, or
-    they bill forever, but with no commit to attribute a verdict to."""
+    """Legacy kernels must stay reapable, or they bill forever."""
     parsed = launch.parse_slug("danielhanchen/unsloth-t4-ci-d7faf2b8")
     assert parsed is not None and parsed["legacy"] is True
     assert parsed["sha"] is None and parsed["kind"] is None
@@ -208,8 +191,6 @@ def test_a_legacy_slug_is_still_reapable_but_reports_nothing():
 
 
 def test_dispatch_without_a_commit_is_a_usage_error(monkeypatch, capsys):
-    """A dispatch whose slug carries no commit runs, costs quota, and reports to
-    nobody. Refused at the only moment it is still free."""
     monkeypatch.setattr(
         sys,
         "argv",
@@ -222,8 +203,7 @@ def test_dispatch_without_a_commit_is_a_usage_error(monkeypatch, capsys):
 
 
 def test_dispatch_does_not_delete_the_kernel_it_pushed():
-    """Dispatch leaves the kernel running via the existing --keep-kernel flag, not a second guard in
-    release(), since two guards on one deletion can go wrong and the kernel bills GPU quota."""
+    """Dispatch uses --keep-kernel, not a second release() guard: two guards can go wrong."""
     src = (CI_DIR / "launch.py").read_text(encoding = "utf-8")
     assert re.search(r"if args\.dispatch:\s*\n\s*args\.keep_kernel = True", src), (
         "dispatch mode must set keep_kernel, or release() deletes the kernel it "
@@ -232,7 +212,6 @@ def test_dispatch_does_not_delete_the_kernel_it_pushed():
 
 
 def test_dispatch_does_not_report_pass():
-    """A dispatch reports dispatched, not pass: nothing has run yet, and pass would read as a result."""
     src = (CI_DIR / "launch.py").read_text(encoding = "utf-8")
     block = src[src.index("if args.dispatch:", src.index('result["slug"] = live[0]')) :]
     block = block[: block.index("return finish()")]
@@ -241,8 +220,6 @@ def test_dispatch_does_not_report_pass():
 
 
 def test_the_dispatch_worst_case_excludes_the_phases_it_never_runs():
-    """Otherwise the pre-push guard demands two hours of job deadline for a job that exits in five
-    minutes and stands runs down for a window they do not need."""
     full = launch.worst_case_seconds(5400, 1)
     quick = launch.worst_case_seconds(5400, 1, dispatch = True)
     assert quick < full, (quick, full)
@@ -285,8 +262,6 @@ class _StubApi:
 
 
 def test_a_running_kernel_within_its_ceiling_is_left_completely_alone(tmp_path):
-    """No delete, no status, not even a warning: reporting a kernel doing its
-    job puts a red on a commit whose result is still coming."""
     api = _StubApi([], {"me/unsloth-t4-ci-nabcdef01-1111": "RUNNING"})
     deleted: list[str] = []
     entry = {
@@ -304,7 +279,6 @@ def test_a_running_kernel_within_its_ceiling_is_left_completely_alone(tmp_path):
 
 
 def test_a_kernel_past_its_ceiling_is_reaped_and_reported(tmp_path, monkeypatch):
-    """The collector reaps a kernel past its ceiling and reports it, since nothing else deletes it now."""
     deleted = _shared_setup_1(monkeypatch)
     api = _StubApi([], {"me/unsloth-t4-ci-nabcdef01-1111": "RUNNING"})
     entry = {
@@ -322,8 +296,7 @@ def test_a_kernel_past_its_ceiling_is_reaped_and_reported(tmp_path, monkeypatch)
 
 
 def test_a_kernel_with_no_timestamp_is_never_reaped(tmp_path, monkeypatch):
-    """A missing timestamp is not evidence that a kernel is old, and guessing in
-    that direction DELETES A RUNNING SESSION."""
+    """A missing timestamp is no evidence of age; guessing wrong DELETES A RUNNING SESSION."""
     deleted = _shared_setup_1(monkeypatch)
     api = _StubApi([], {"me/unsloth-t4-ci-nabcdef01-1111": "RUNNING"})
     entry = {
@@ -339,8 +312,6 @@ def test_a_kernel_with_no_timestamp_is_never_reaped(tmp_path, monkeypatch):
 
 
 def test_evidence_is_downloaded_before_the_kernel_is_deleted(tmp_path, monkeypatch):
-    """A delete that lands first turns a finished run into a result nobody can
-    read. Asserted by ORDER of the real calls, not by reading the source."""
     order: list[str] = []
     monkeypatch.setattr(
         launch, "fetch_evidence", lambda slug, dest, deadline = None: order.append("fetch") or {}
@@ -356,9 +327,6 @@ def test_evidence_is_downloaded_before_the_kernel_is_deleted(tmp_path, monkeypat
 
 
 def test_a_kernel_whose_evidence_will_not_download_is_NOT_deleted(tmp_path, monkeypatch):
-    """Deleting here destroys the only copy of a finished run's result to
-    reclaim a slot the kernel is not using. The next pass retries."""
-
     def _boom(
         slug,
         dest,
@@ -371,7 +339,7 @@ def test_a_kernel_whose_evidence_will_not_download_is_NOT_deleted(tmp_path, monk
     api = _shared_setup_3(deleted, monkeypatch)
     entry = _shared_setup_2()
     record = collect.collect_one(api, entry, tmp_path, expect = 1, max_age_hours = 3.0)
-    # `pending`, not `infra`: infra posts green and is released, so it would never be retried.
+    # `pending`, not `infra`: infra is released, so it would never be retried.
     assert record["verdict"] == "pending"
     assert record["verdict"] not in collect.DELETABLE
     assert collect.statuses_from([record]) == []
@@ -379,8 +347,7 @@ def test_a_kernel_whose_evidence_will_not_download_is_NOT_deleted(tmp_path, monk
 
 
 def test_an_unreadable_status_does_nothing_at_all(tmp_path, monkeypatch):
-    """Both available actions are destructive: delete and we may kill a running
-    session, report and we may fail a run that was fine. Ask again next pass."""
+    """Both delete and report are destructive on an unknown status, so ask again next pass."""
     deleted = _shared_setup_1(monkeypatch)
     api = _StubApi([], {"me/unsloth-t4-ci-nabcdef01-1111": RuntimeError("503 upstream")})
     entry = _shared_setup_2()
@@ -391,8 +358,6 @@ def test_an_unreadable_status_does_nothing_at_all(tmp_path, monkeypatch):
 
 
 def test_find_ours_skips_everything_it_does_not_recognise():
-    """Driven against a listing mixing a human's kernels with ours: a rule fed a
-    hand-written list of slugs proves nothing about the filter."""
     listing = [
         _StubKernel("danielhanchen/unsloth-probe-vision-train-r3-6dd742"),
         _StubKernel("danielhanchen/unsloth-t4-ci-nabcdef01-1111"),
@@ -408,8 +373,7 @@ def test_find_ours_skips_everything_it_does_not_recognise():
 
 
 def test_infra_and_partial_do_not_go_red():
-    """`infra` and `partial` learned nothing about the code, and a red the
-    author cannot act on is how a required check gets REMOVED."""
+    """Infra and partial stay green: an unactionable red gets required checks removed."""
     assert collect.VERDICT_STATE["infra"] == "success"
     assert collect.VERDICT_STATE["partial"] == "success"
     assert collect.VERDICT_STATE["fail"] == "failure"
@@ -417,8 +381,6 @@ def test_infra_and_partial_do_not_go_red():
 
 
 def test_a_failed_payload_reaches_github_as_a_failure():
-    """Driven through the real verdict and status functions, since every rule
-    above this one is fed a dict written by hand."""
     record = {
         "slug": "me/unsloth-t4-ci-nabcdef01-1111",
         "sha": "abcdef01",
@@ -426,7 +388,7 @@ def test_a_failed_payload_reaches_github_as_a_failure():
         "verdict": None,
         "reason": "",
     }
-    verdict, reason = collect.verdict_of([{"passed": False, "payload": "gptoss"}], 1)
+    verdict, reason = collect.verdict_of([{"passed": False, "label": "gptoss"}], 1)
     record["verdict"], record["reason"] = verdict, reason
     status = collect.statuses_from([record])[0]
     assert status["state"] == "failure"
@@ -435,8 +397,7 @@ def test_a_failed_payload_reaches_github_as_a_failure():
 
 
 def test_the_collector_never_sees_a_github_token():
-    """A script holding both a Kaggle and a GitHub credential is one bug away from sending one to
-    the other, so the collector emits statuses as data for the workflow to post."""
+    """The collector only emits data, keeping Kaggle credentials away from GitHub."""
     src = (CI_DIR / "collect.py").read_text(encoding = "utf-8")
     for forbidden in ("GH_TOKEN", "GITHUB_TOKEN", "api.github.com"):
         assert forbidden not in src, f"collect.py references {forbidden}"
@@ -448,7 +409,6 @@ def test_the_collector_never_sees_a_github_token():
     ids = ("notebook", "studio"),
 )
 def test_the_gpu_job_dispatches_rather_than_waits(path, kind, context):
-    """The measured win, asserted from the workflow rather than from a comment."""
     body = path.read_text(encoding = "utf-8")
     launch_calls = re.findall(r"kaggle_t4_ci/launch\.py \\\n(?:.*\n)*?(?=\n)", body)
     assert launch_calls, f"{path.name} does not invoke launch.py"
@@ -464,8 +424,6 @@ def test_the_gpu_job_dispatches_rather_than_waits(path, kind, context):
     ids = ("notebook", "studio"),
 )
 def test_the_dispatching_job_can_post_the_status_that_replaces_it(path, context):
-    """The job succeeds by dispatching, so the verdict has to travel some other
-    way. Without `statuses: write` the collection runs and reaches nobody."""
     wf = _wf(path)
     gpu_jobs = [j for name, j in wf["jobs"].items() if name != "gate"]
     assert gpu_jobs, path.name
@@ -479,8 +437,7 @@ def test_the_dispatching_job_can_post_the_status_that_replaces_it(path, context)
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_the_gpu_job_collects_before_it_dispatches(path):
-    """Order matters twice: collecting frees the session slot this job wants,
-    and it answers whether this commit is already running."""
+    """Collecting first frees the slot and shows whether this commit already runs."""
     body = path.read_text(encoding = "utf-8")
     assert "kaggle_t4_ci/collect.py" in body, f"{path.name} never collects"
     assert body.index("kaggle_t4_ci/collect.py") < body.index(
@@ -490,8 +447,6 @@ def test_the_gpu_job_collects_before_it_dispatches(path):
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_a_commit_already_in_flight_is_not_dispatched_again(path):
-    """Two sessions for one result is quota spent twice, and under Kaggle's
-    2-session cap the second may take the slot the first needs."""
     for _job, name, step in _steps(_wf(path)):
         if "--dispatch" in (step.get("run") or ""):
             assert "in_flight != 'true'" in (step.get("if") or ""), (
@@ -503,8 +458,7 @@ def test_a_commit_already_in_flight_is_not_dispatched_again(path):
 
 
 def test_a_scheduled_collector_exists_and_reaps():
-    """The other route only fires when somebody pushes, so a quiet weekend with
-    a wedged kernel is a weekend of unwatched billing."""
+    """Without a schedule a quiet repo never reaps a wedged kernel, which keeps billing."""
     wf = _wf(COLLECT_WF)
     on = wf.get(True) or wf.get("on")
     assert "schedule" in on, "the collector does not run on a schedule, so a quiet repo never reaps"
@@ -512,8 +466,6 @@ def test_a_scheduled_collector_exists_and_reaps():
 
 
 def test_the_collector_covers_both_accounts():
-    """The gate's weighted draw decides where a session is SPENT; it must not
-    decide where results are read from."""
     wf = _wf(COLLECT_WF)
     job = wf["jobs"]["collect"]
     names = {e["secret_name"] for e in job["strategy"]["matrix"]["include"]}
@@ -523,8 +475,7 @@ def test_the_collector_covers_both_accounts():
 
 
 def test_the_collector_holds_one_token_per_job():
-    """As in the GPU workflows: a step holding both could authenticate as
-    either, and delete kernels for an account it is not reporting for."""
+    """A step holding both accounts' tokens could authenticate as either and delete."""
     for _job, name, step in _steps(_wf(COLLECT_WF)):
         env = step.get("env") or {}
         tokens = sorted(k for k in env if k.startswith("KAGGLE_API_TOKEN"))
@@ -533,8 +484,6 @@ def test_the_collector_holds_one_token_per_job():
 
 
 def test_the_collector_serialises_per_account():
-    """Two collectors on one account race: the loser deletes what the winner
-    already deleted and reports the 404 as a failure."""
     wf = _wf(COLLECT_WF)
     conc = wf.get("concurrency")
     assert conc, "the collector has no concurrency group"
@@ -545,8 +494,6 @@ def test_the_collector_serialises_per_account():
 
 
 def test_the_status_contexts_are_stable_strings():
-    """Branch protection is configured against these names, and renaming one
-    silently stops requiring it: a context that never reports is not failing."""
     assert collect.STATUS_CONTEXTS == {
         "notebook": "kaggle-t4-notebook",
         "studio": "kaggle-studio-gpu",
@@ -559,8 +506,6 @@ def test_the_status_contexts_are_stable_strings():
 
 
 def test_a_dispatch_posts_a_pending_status():
-    """Without it a required context that has never reported blocks the pull
-    request with no explanation, indistinguishable from an unconfigured check."""
     for path, context in ((NOTEBOOK_WF, "kaggle-t4-notebook"), (STUDIO_WF, "kaggle-studio-gpu")):
         body = path.read_text(encoding = "utf-8")
         assert re.search(
@@ -569,8 +514,7 @@ def test_a_dispatch_posts_a_pending_status():
 
 
 def test_the_reporters_wait_for_an_EXECUTED_NOTEBOOK_not_just_a_directory():
-    """Wait on an executed notebook, not hashFiles of a directory, which passes once
-    launch_result.json exists."""
+    """Wait on an executed notebook; hashFiles passes once launch_result.json exists."""
     for path in (NOTEBOOK_WF, STUDIO_WF):
         for _job, name, step in _steps(_wf(path)):
             body = step.get("run") or ""
@@ -590,9 +534,6 @@ def _fake_gh(
     post_ok = True,
     lookup_error = "",
 ):
-    """Stand in for `gh`, recording every call. `resolve_to` is what
-    `repos/../commits/<sha>` answers, None means gone in GitHub's own words, and
-    `lookup_error` is what a failed lookup says."""
     calls: list[list[str]] = []
 
     def _gh(args):
@@ -621,7 +562,7 @@ _STATUS = {
 
 
 def test_an_abbreviated_sha_is_EXPANDED_before_a_status_is_posted(monkeypatch):
-    """The statuses API rejects an abbreviated SHA with 422, so the poster must expand it first."""
+    """The statuses API rejects an abbreviated SHA with 422."""
     full = "2ecb19df" + "a" * 32
     calls = _fake_gh(monkeypatch, resolve_to = full)
     outcome = post_statuses.post_all([dict(_STATUS)], "unslothai/unsloth")
@@ -629,13 +570,10 @@ def test_an_abbreviated_sha_is_EXPANDED_before_a_status_is_posted(monkeypatch):
     posts = [c for c in calls if "/statuses/" in c[1]]
     assert posts == [posts[0]] and posts[0][1] == f"repos/unslothai/unsloth/statuses/{full}"
     assert not any(c[1].endswith("/statuses/2ecb19df") for c in calls)
-    # Every field is its own argument: nothing is assembled into a shell line.
     assert "-f" in posts[0] and f"description={_STATUS['description']}" in posts[0]
 
 
 def test_a_commit_that_no_longer_exists_is_reported_not_silently_dropped(monkeypatch, capsys):
-    """A force-push can remove the commit a running kernel was dispatched for; posting is then
-    impossible, so it must say so and release the kernel rather than retry forever."""
     calls = _fake_gh(monkeypatch, resolve_to = None)
     outcome = post_statuses.post_all([dict(_STATUS)], "unslothai/unsloth")
     assert outcome["unresolved"] == [_STATUS["slug"]] and outcome["failed"] == []
@@ -654,9 +592,6 @@ def test_every_workflow_posts_through_the_shared_poster_and_none_keeps_a_shell_l
     "path", (NOTEBOOK_WF, STUDIO_WF, COLLECT_WF), ids = ("notebook", "studio", "collect")
 )
 def test_collection_never_deletes_and_the_release_step_comes_after_posting(path):
-    """A verdict that does not reach GitHub must leave its kernel up for the
-    next pass: collect --no-delete, post, then --delete-collected releases only
-    what was delivered."""
     body = path.read_text(encoding = "utf-8")
     steps = [(name, step) for _job, name, step in _steps(_wf(path))]
     collect_steps = [
@@ -708,7 +643,6 @@ def test_a_kernel_whose_status_did_not_post_is_KEPT_for_the_next_pass(tmp_path, 
 def test_no_delivery_record_at_all_keeps_every_kernel_that_had_something_to_post(
     tmp_path, monkeypatch
 ):
-    """The poster never ran, so deleting would lose every verdict of the pass."""
     deleted = _shared_setup_1(monkeypatch)
     result = tmp_path / "collect_result.json"
     result.write_text(
@@ -759,8 +693,7 @@ def test_the_poster_signs_only_records_it_recognises(monkeypatch, capsys):
 
 
 def test_two_kernels_for_one_commit_and_context_post_ONE_status_and_a_failure_wins():
-    """Slots 1 and 2 on one sha are two kernels under one context, and two
-    statuses would race, the last posted becoming the visible verdict."""
+    """Slots 1 and 2 on one sha post ONE status, since two would race; a failure wins."""
     records = [
         {
             "slug": "me/one",
@@ -814,9 +747,7 @@ def _terminal_entry():
 
 
 def test_an_incomplete_download_judges_nothing_and_keeps_the_kernel(tmp_path, monkeypatch):
-    """fetch_evidence flags a spent budget instead of raising. Judging the short
-    set reads a run that lost half its notebooks as whatever survived, and
-    deleting makes that permanent."""
+    """A truncated download must not be judged, and deleting would make that permanent."""
     deleted: list[str] = []
     monkeypatch.setattr(
         launch,
@@ -832,8 +763,7 @@ def test_an_incomplete_download_judges_nothing_and_keeps_the_kernel(tmp_path, mo
 
 
 def test_a_kernel_another_collector_finished_first_posts_nothing(tmp_path, monkeypatch):
-    """Three unserialised workflows collect on one account, and the loser of
-    that race must not post an `infra` over the winner's real verdict."""
+    """Racing collectors: the loser must not overwrite a verdict."""
 
     def _gone(
         slug,
@@ -853,8 +783,7 @@ def test_a_kernel_another_collector_finished_first_posts_nothing(tmp_path, monke
 
 
 def test_an_unreadable_report_is_infra_not_a_crash(tmp_path, monkeypatch):
-    """Raising here writes no result and wedges every later pass. Nothing was
-    learned, so `infra`, and the kernel is released."""
+    """Raising here writes no result and wedges every later pass."""
 
     def _boom(dest):
         raise AttributeError("'list' object has no attribute 'get'")
@@ -881,9 +810,6 @@ def test_a_malformed_report_line_is_skipped_by_the_extractor(tmp_path):
 
 
 def test_the_expected_report_count_travels_inside_the_kernel(tmp_path, monkeypatch):
-    """The scheduled collector has no workflow output to read the payload count from, so the count
-    travels in the driver's sentinel record; a default of one would pass a run that lost four."""
-
     def _fetch(
         slug,
         dest,
@@ -933,8 +859,6 @@ def test_the_scheduled_collector_no_longer_guesses_the_payload_count():
 
 
 def test_a_kernel_far_past_the_ceiling_is_still_seen(monkeypatch):
-    """A pass delayed six hours by an outage must still find a wedged kernel, since ageing it out of
-    the listing would leave it billing with its commit pending forever."""
     from datetime import datetime, timedelta
 
     now = datetime(2026, 9, 6, 12, 0, 0)
@@ -946,8 +870,6 @@ def test_a_kernel_far_past_the_ceiling_is_still_seen(monkeypatch):
 
 
 class _PagedApi(_StubApi):
-    """kernels_list answering from a list of pages."""
-
     def __init__(self, pages, statuses):
         super().__init__([], statuses)
         self._pages = pages
@@ -965,9 +887,7 @@ class _PagedApi(_StubApi):
 
 
 def test_a_kernel_of_ours_below_five_hundred_newer_records_is_still_reached():
-    """The account is shared and human kernels are never deleted, so a fixed
-    page cap would leave a kernel of ours below it unreachable forever. The walk
-    stops only at a page entirely past the horizon with none of ours on it."""
+    """Human kernels are never deleted, so a fixed page cap would strand our kernels."""
     from datetime import datetime, timedelta
 
     now = datetime(2026, 9, 6, 12, 0, 0)
@@ -1036,8 +956,7 @@ def test_the_listing_walk_stops_at_the_pass_deadline(monkeypatch):
 
 
 def test_a_reaped_kernel_is_not_reported_deleted_before_it_is(tmp_path, monkeypatch):
-    """The delete happens in a later step that can be refused, and this reason
-    is posted as a durable status before it runs, so it must not claim it."""
+    """The delete can be refused, so the status posted before it must not claim deletion."""
     from datetime import datetime, timedelta
 
     slug = "me/unsloth-t4-ci-nabcdef012345-1111"
@@ -1061,8 +980,6 @@ def test_a_reaped_kernel_is_not_reported_deleted_before_it_is(tmp_path, monkeypa
 
 
 def test_a_malformed_neighbour_notebook_does_not_hide_a_failing_report(tmp_path, monkeypatch):
-    """A malformed neighbour notebook must not make the reader raise, since that judged the kernel
-    infra and posted success; the failing report must survive."""
     slug = _ENTRY["slug"]
     dest = tmp_path / slug.rsplit("/", 1)[-1]
     dest.mkdir()
@@ -1094,9 +1011,6 @@ def test_a_malformed_neighbour_notebook_does_not_hide_a_failing_report(tmp_path,
 def test_the_scheduled_collector_fails_loudly_when_it_cannot_authenticate(
     tmp_path, monkeypatch, capsys
 ):
-    """Its token is the repository's own, so a green pass collecting nothing
-    hides an expired credential while kernels bill and commits stay pending."""
-
     def _no(*a, **k):
         raise OSError("Could not find kaggle.json")
 
@@ -1110,8 +1024,6 @@ def test_the_scheduled_collector_fails_loudly_when_it_cannot_authenticate(
 
 
 def test_an_unconfigured_collector_account_warns_and_passes(tmp_path, monkeypatch, capsys):
-    """An empty Kaggle token is an absent account: warn and pass, but a token that is refused stays red."""
-
     def _no(*a, **k):
         raise OSError("Could not find kaggle.json")
 
@@ -1136,8 +1048,7 @@ def test_the_scheduled_workflow_asks_for_that():
 
 
 def test_the_collector_installs_the_client_the_gpu_workflows_install():
-    """1.7.4.5 cannot read KAGGLE_API_TOKEN at all (#9535), so a scheduled pass
-    on it authenticated nothing and, before --require-auth, said so to nobody."""
+    """kaggle 1.7.4.5 cannot read KAGGLE_API_TOKEN at all (#9535)."""
     pins = {}
     for path in (NOTEBOOK_WF, STUDIO_WF, COLLECT_WF):
         found = re.findall(
@@ -1151,9 +1062,7 @@ def test_the_collector_installs_the_client_the_gpu_workflows_install():
 
 
 def test_every_kaggle_client_install_also_installs_six():
-    """kaggle 2.2.x imports six in kaggle/models/upload_file.py without declaring
-    it. python-dateutil < 4 brought it in; 4.0 dropped it, and every collector
-    pass then died on ModuleNotFoundError before it reached the token."""
+    """kaggle 2.2.x imports six undeclared, and python-dateutil 4.0 dropped it."""
     for path in (NOTEBOOK_WF, STUDIO_WF, COLLECT_WF):
         lines = re.findall(r"pip install [^\n]*'kaggle==[^\n]*", path.read_text(encoding = "utf-8"))
         assert lines, f"{path.name} pins no kaggle client"
@@ -1162,9 +1071,6 @@ def test_every_kaggle_client_install_also_installs_six():
 
 
 def test_a_client_that_cannot_import_is_not_reported_as_a_bad_token(tmp_path, monkeypatch, capsys):
-    """An ImportError means the token was never tried; blaming it sends the
-    reader to rotate a secret that is fine while the install stays broken."""
-
     def _no(*a, **k):
         raise ModuleNotFoundError("No module named 'six'", name = "six")
 
@@ -1180,8 +1086,6 @@ def test_a_client_that_cannot_import_is_not_reported_as_a_bad_token(tmp_path, mo
 
 
 def test_dispatch_refuses_a_ref_that_is_not_a_commit(monkeypatch, capsys):
-    """slug_name falls back to the legacy unattributable form for anything not hex, so dispatching a
-    branch would push a kernel that runs, bills and reports to nobody."""
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1205,8 +1109,6 @@ def test_dispatch_refuses_a_ref_that_is_not_a_commit(monkeypatch, capsys):
 
 
 def test_the_studio_workflow_resolves_its_ref_to_a_commit_before_dispatching():
-    """workflow_dispatch accepts any `unsloth_ref`; the notebook workflow
-    already resolved it, the Studio one passed it straight through."""
     for path in (NOTEBOOK_WF, STUDIO_WF):
         wf = _wf(path)
         gate_ref = next(s for s in wf["jobs"]["gate"]["steps"] if s.get("id") == "ref")
@@ -1215,7 +1117,7 @@ def test_the_studio_workflow_resolves_its_ref_to_a_commit_before_dispatching():
         ), f"{path.name}: the gate does not resolve refs"
         step = next(s for _j, n, s in _steps(wf) if n == "Resolve the ref under test")
         run = step["run"]
-        # Resolved once by the gate: re-resolving a branch later can name a different commit.
+        # The gate resolves once: re-resolving a branch later can name a different commit.
         assert step["env"]["GATE_SHA"] == "${{ needs.gate.outputs.head_sha }}"
         assert (
             'RESOLVED="$GATE_SHA"' in run and "$(git ls-remote" not in run
@@ -1232,8 +1134,7 @@ def test_the_studio_workflow_resolves_its_ref_to_a_commit_before_dispatching():
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_pending_is_posted_only_for_a_kernel_that_was_actually_dispatched(path):
-    """launch.py exits 0 on every stand-down, and a pending status for a kernel
-    that does not exist is one no collector can ever replace."""
+    """launch.py exits 0 on every stand-down, so pending must wait for a real dispatch."""
     step = next(
         s for _j, n, s in _steps(_wf(path)) if n == "Mark the dispatch pending on this commit"
     )
@@ -1241,8 +1142,7 @@ def test_pending_is_posted_only_for_a_kernel_that_was_actually_dispatched(path):
 
 
 def test_a_lookup_that_could_not_be_made_keeps_the_kernel(monkeypatch, capsys):
-    """Only GitHub saying the commit is missing releases a kernel; a 5xx or dropped connection says
-    nothing, and reading it as gone would delete the only copy of the result."""
+    """Only a missing commit may release a kernel; a 5xx or dropped connection says nothing."""
     calls = _fake_gh(monkeypatch, lookup_error = "gh: HTTP 503 Service Unavailable")
     outcome = post_statuses.post_all([dict(_STATUS)], "unslothai/unsloth")
     assert outcome["failed"] == [_STATUS["slug"]]
@@ -1252,8 +1152,7 @@ def test_a_lookup_that_could_not_be_made_keeps_the_kernel(monkeypatch, capsys):
 
 
 def test_resolve_sha_separates_missing_from_unknown(monkeypatch):
-    """Measured: a commit that is not there answers HTTP 422 "No commit found
-    for SHA", not a 404. Anything else is an unknown, never a missing."""
+    """GitHub answers HTTP 422 "No commit found for SHA" for a missing commit, not 404."""
     answers = {}
 
     def _gh(args):
@@ -1283,8 +1182,7 @@ _ENTRY = {
 
 
 def test_an_unrecognised_kernel_state_is_kept_and_not_judged(tmp_path, monkeypatch):
-    """Kaggle's enum can grow, and a non-terminal state has no evidence: judging
-    one posts a green `infra` for a run still to come, then deletes it."""
+    """Judging an unrecognised kernel state posts green infra, then deletes the kernel."""
     touched: list[str] = []
     monkeypatch.setattr(
         launch, "fetch_evidence", lambda slug, dest, deadline = None: touched.append(slug) or {}
@@ -1303,8 +1201,7 @@ def test_an_unrecognised_kernel_state_is_kept_and_not_judged(tmp_path, monkeypat
 def test_a_downloaded_file_that_is_not_a_notebook_does_not_wedge_the_collector(
     tmp_path, monkeypatch
 ):
-    """An empty JSON list is valid JSON but not a notebook; the expected-count reader must not raise
-    on it, since a raising collector writes no result and stalls every pass."""
+    """A raising count reader wedges every pass."""
     slug = _ENTRY["slug"]
     dest = tmp_path / slug.rsplit("/", 1)[-1]
     dest.mkdir()
@@ -1323,8 +1220,6 @@ def test_a_downloaded_file_that_is_not_a_notebook_does_not_wedge_the_collector(
 
 
 def test_the_evidence_download_is_clamped_to_the_pass_deadline(tmp_path, monkeypatch):
-    """A kernel started just inside the pass budget must not get a fresh five-minute download
-    budget, or the collector overruns the job before the release step."""
     seen: list[float] = []
 
     def _fetch(
@@ -1351,9 +1246,7 @@ def test_the_evidence_download_is_clamped_to_the_pass_deadline(tmp_path, monkeyp
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_collection_runs_before_the_recheck_so_the_recheck_is_last_before_the_push(path):
-    """Collection can spend up to BUDGET_SEC downloading, and between the
-    recheck and the push that gap is the stale window the recheck exists to
-    close: the other GPU workflow can take the last session in it."""
+    """The recheck must run last before the push, or another GPU workflow can take the session."""
     steps = [(n, s) for _j, n, s in _steps(_wf(path))]
     names = [n for n, _s in steps]
     collect_i = names.index("Collect finished Kaggle runs")
@@ -1368,8 +1261,6 @@ def test_collection_runs_before_the_recheck_so_the_recheck_is_last_before_the_pu
 
 @pytest.mark.parametrize("path", (NOTEBOOK_WF, STUDIO_WF), ids = ("notebook", "studio"))
 def test_the_unpack_step_reads_the_tree_a_collected_kernel_lands_in(path):
-    """A collected kernel lands in kaggle_collected/<slug>, so the unpack step must read that tree
-    as well as kaggle_evidence or it never fires for collected screenshots."""
     step = next(s for _j, n, s in _steps(_wf(path)) if n == "Unpack the Playwright evidence")
     assert "kaggle_collected/**/*_output.ipynb" in step["if"]
     assert "kaggle_evidence/**/*_output.ipynb" in step["if"]
@@ -1380,8 +1271,6 @@ def test_the_unpack_step_reads_the_tree_a_collected_kernel_lands_in(path):
 
 
 def test_the_scheduled_collector_unpacks_and_uploads_what_it_collected():
-    """It collects most Studio kernels, so it is the pass that has to put the
-    screenshots back and keep them somewhere."""
     steps = [(n, s) for _j, n, s in _steps(_wf(COLLECT_WF))]
     names = [n for n, _s in steps]
     unpack = steps[names.index("Unpack the Playwright evidence")][1]
@@ -1397,8 +1286,6 @@ def test_the_scheduled_collector_unpacks_and_uploads_what_it_collected():
 def test_a_listed_notebook_without_a_download_url_marks_the_evidence_incomplete(
     tmp_path, monkeypatch
 ):
-    """Skipping it silently left `truncated` false, so the short set was judged,
-    posted and its kernel deleted: a failing payload lost for good."""
     listing = {
         "files": [{"fileName": f"a{launch.OUTPUT_SUFFIX}"}],
         "log": "",
@@ -1411,9 +1298,7 @@ def test_a_listed_notebook_without_a_download_url_marks_the_evidence_incomplete(
 
 
 def test_old_and_new_slug_forms_for_one_commit_post_one_status(monkeypatch):
-    """An 8 and a 12 character slug can name one commit in one pass, and only
-    the commits API can say so: the collector keeps them apart and the POSTER
-    merges what resolves alike, failure winning, both slugs named."""
+    """Old and new slug forms can name one commit; only the commits API can tell."""
     full = "abcdef012345" + "0" * 28
     calls: list[list[str]] = []
 
@@ -1452,8 +1337,6 @@ def test_old_and_new_slug_forms_for_one_commit_post_one_status(monkeypatch):
 
 
 def test_two_commits_that_merely_share_eight_characters_post_two_statuses():
-    """The reason the slug grew to twelve characters: merged, one commit loses
-    its verdict and has its kernel deleted as delivered."""
     records = [
         {
             "slug": "me/unsloth-t4-ci-nabcdef012345-1111",
@@ -1480,13 +1363,12 @@ def test_two_commits_that_merely_share_eight_characters_post_two_statuses():
 
 
 def test_the_release_phase_stops_at_its_budget_and_keeps_the_rest(tmp_path, monkeypatch):
-    """delete_kernel allows three 180-second attempts per kernel, so an unbounded release could
-    outlive the job; what is left over is released by the next pass."""
+    """delete_kernel allows three 180-second attempts per kernel, so release needs a budget."""
     clock = [1000.0]
     monkeypatch.setattr(collect.time, "time", lambda: clock[0])
 
     def _slow_delete(slug, deadline = None):
-        clock[0] += collect.RELEASE_BUDGET_SEC  # one delete eats the whole budget
+        clock[0] += collect.RELEASE_BUDGET_SEC
         return True
 
     monkeypatch.setattr(launch, "delete_kernel", _slow_delete)
@@ -1509,15 +1391,12 @@ def test_the_scheduled_collector_timeout_covers_collection_and_release():
 
 
 def test_nothing_tells_the_reader_to_require_a_sampled_context():
-    """The gate samples and the workflows path-filter, so a skipped commit never gets a status and a
-    required context that never arrives blocks the merge."""
+    """Sampled and path-filtered commits get no status, so a required context blocks merges."""
     for path in (NOTEBOOK_WF, STUDIO_WF, COLLECT_WF, CI_DIR / "launch.py", CI_DIR / "collect.py"):
         assert "branch protection must require" not in path.read_text(encoding = "utf-8"), path
 
 
 def test_a_delete_is_clamped_to_the_deadline_it_is_handed(monkeypatch):
-    """The deadline must bound each attempt, not just the call: two deletes of three 180-second
-    attempts outlive a 600-second budget, so every attempt is clamped to what is left."""
     clock = [1000.0]
     timeouts: list[float] = []
 
@@ -1533,7 +1412,7 @@ def test_a_delete_is_clamped_to_the_deadline_it_is_handed(monkeypatch):
         timeout = None,
     ):
         timeouts.append(timeout)
-        clock[0] += timeout  # the call uses its whole allowance
+        clock[0] += timeout
         return _Proc()
 
     monkeypatch.setattr(launch.subprocess, "run", _run)
@@ -1581,8 +1460,6 @@ def test_the_scheduled_collector_uploads_once_and_reports_real_deletions():
 
 
 def test_a_kernel_whose_status_record_was_rejected_is_kept(tmp_path, monkeypatch):
-    """The poster refuses a malformed record and posts nothing for it. Keeping
-    only the refused posts released that kernel with no status delivered."""
     deleted = _shared_setup_1(monkeypatch)
     slug = "me/unsloth-t4-ci-nabcdef012345-1111"
     result = tmp_path / "collect_result.json"
@@ -1599,16 +1476,12 @@ def test_a_kernel_whose_status_record_was_rejected_is_kept(tmp_path, monkeypatch
 
 
 def test_the_pass_budget_starts_before_the_kernel_listing():
-    """Five slow listing pages under the socket timeout are minutes. A budget
-    started after them is that much later than the job timeout was sized for."""
     source = (CI_DIR / "collect.py").read_text(encoding = "utf-8")
     body = source[source.index("def main(") :]
     assert body.index("deadline = time.time() + BUDGET_SEC") < body.index("ours = find_ours(")
 
 
 def test_two_commits_that_share_eight_characters_resolve_apart_and_post_twice(monkeypatch):
-    """The transition case: an old 8 character slug for commit A and a 12
-    character one for a commit B starting with the same eight. Two commits."""
     a_full = "abcdef01" + "a" * 32
     b_full = "abcdef01ffff" + "b" * 28
     calls: list[list[str]] = []
@@ -1647,8 +1520,7 @@ def test_two_commits_that_share_eight_characters_resolve_apart_and_post_twice(mo
 
 
 def test_a_notebook_kernel_without_its_expected_count_is_never_a_pass(tmp_path, monkeypatch):
-    """A notebook kernel without its expected-count record could have lost four legs yet reported
-    one, which a default of one reads as a pass; a clean set must be infra, failures still fail."""
+    """A missing expected count must not default to one, which can read as a pass."""
     monkeypatch.setattr(launch, "fetch_evidence", lambda slug, dest, deadline = None: {})
     monkeypatch.setattr(launch, "delete_kernel", lambda slug, deadline = None: True)
     api = _StubApi([], {_ENTRY["slug"]: "COMPLETE"})
@@ -1666,6 +1538,21 @@ def test_a_notebook_kernel_without_its_expected_count_is_never_a_pass(tmp_path, 
     )
 
 
+def _collector_default_max_age(source):
+    inline = re.search(r"--max-age-hours '\$\{\{ inputs\.max_age_hours \|\| '(\d+)' \}\}'", source)
+    if inline:
+        return inline.group(1)
+    via_env = re.search(
+        r"^\s*(\w+): \$\{\{ inputs\.max_age_hours \|\| '(\d+)' \}\}\s*$", source, re.M
+    )
+    assert via_env, "the collector's default age ceiling is not readable from the workflow"
+    name, default = via_env.groups()
+    assert re.search(
+        rf'--max-age-hours "?\$\{{?{name}\b', source
+    ), f"{name} never reaches --max-age-hours"
+    return default
+
+
 def test_every_gate_budget_covers_the_reaper_window():
     """A gate budget shorter than the reaper window lets a wedged kernel bill into the reserve."""
     collect_wf = _wf(COLLECT_WF)
@@ -1676,9 +1563,7 @@ def test_every_gate_budget_covers_the_reaper_window():
     minutes = sorted(int(m) for m in crons[0].split()[0].split(","))
     interval_min = max(b - a for a, b in zip(minutes, minutes[1:])) if len(minutes) > 1 else 60
     source = COLLECT_WF.read_text(encoding = "utf-8")
-    m = re.search(r"--max-age-hours '\$\{\{ inputs\.max_age_hours \|\| '(\d+)' \}\}'", source)
-    assert m, "the collector's default age ceiling is not readable from the workflow"
-    max_age = float(m.group(1))
+    max_age = float(_collector_default_max_age(source))
     assert max_age == collect.DEFAULT_MAX_AGE_HOURS
     window = max_age + (interval_min + job["timeout-minutes"]) / 60
     for path in (NOTEBOOK_WF, STUDIO_WF):
@@ -1689,3 +1574,28 @@ def test_every_gate_budget_covers_the_reaper_window():
         assert (
             budgets.pop() >= window
         ), f"{path.name}: a wedged kernel can bill {window:.2f}h before it is reaped"
+
+
+def _report_literals():
+    import ast
+    for path in sorted((REPO_ROOT / "tests" / "kaggle" / "t4_smoke").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
+            if isinstance(node, ast.Dict):
+                keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+                if "passed" in keys:
+                    yield f"{path.name}:{node.lineno}", keys
+
+
+def test_failing_payloads_are_named_by_the_key_every_report_carries():
+    reports = list(_report_literals())
+    assert reports, "no payload report literal found"
+    assert [where for where, keys in reports if "label" not in keys] == []
+    failing = [
+        {"label": "control", "model": "m", "passed": False},
+        {"label": "gptoss", "passed": False},
+    ]
+    _, collected = collect.verdict_of(failing + [{"label": "ok", "passed": True}], 3)
+    assert collected.endswith(
+        "2 of 3 payload(s) failed their assertions: control, gptoss"
+    ), collected
+    assert launch.failed_payload_names(failing) == "control, gptoss"

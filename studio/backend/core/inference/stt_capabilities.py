@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""STT model capabilities, answered offline (cache, else name); never raises."""
-
 from __future__ import annotations
 
+import re
 from typing import Optional
+from urllib.parse import unquote
 
 from core.inference.stt_details import ALWAYS_TIMESTAMPED, ON_REQUEST_TIMESTAMPS
 from loggers import get_logger
@@ -33,7 +33,6 @@ _ENGINE_ALIASES = {
 
 
 def label_speakers(ids) -> list[dict]:
-    """``[{id, label}]`` with labels "Speaker 1", "Speaker 2"… in the order the ids first speak."""
     unique = list(dict.fromkeys(str(i) for i in ids or () if str(i).strip()))
     return [{"id": sid, "label": f"Speaker {n}"} for n, sid in enumerate(unique, start = 1)]
 
@@ -45,7 +44,6 @@ def _is_mtmd(model: str) -> bool:
 
 
 def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
-    """The engine that would serve ``model``: the one asked for, else the one its id requires."""
     # The llama.cpp Qwen3-ASR repos are not audio.cpp models, whatever engine was named.
     if model and _is_mtmd(model):
         return "mtmd"
@@ -65,7 +63,6 @@ def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
 
 
 def _audio_cpp_family(model: str) -> Optional[str]:
-    """The family of a downloaded audio.cpp ASR model, else the one its name suggests."""
     from core.inference.audio_cpp_models import (
         family_from_names,
         family_policy,
@@ -88,8 +85,8 @@ def _audio_cpp_family(model: str) -> Optional[str]:
 
 
 def max_seconds_for(engine: Optional[str]) -> int:
-    """The longest audio Transcribe takes on ``engine``; audio.cpp reads it whole."""
-    if engine == "audiocpp":
+    """None is a connection, which gets one upload."""
+    if engine is not None:
         from core.inference import audio_inputs
         return audio_inputs.transcribe_max_seconds()
     from core.inference import stt_sidecar
@@ -102,19 +99,52 @@ def accent_prompt(accent: Optional[str]) -> Optional[str]:
     return f"Speaker accent: {accent}." if accent else None
 
 
+# Special tokens would close the system turn the words are placed in.
+_VOCABULARY_STRIP = re.compile(r"<\|.*?\|>|<\||\|>|[\x00-\x1f]")
+
+
+def vocabulary_words_prompt(words: Optional[str]) -> Optional[str]:
+    words = " ".join(_VOCABULARY_STRIP.sub(" ", words or "").split()).rstrip(".")
+    return f"Vocabulary: {words}." if words else None
+
+
+def vocabulary_prompt(header: Optional[str]) -> Optional[str]:
+    return vocabulary_words_prompt(unquote(header or ""))
+
+
 def takes_accent_hint(engine: Optional[str]) -> bool:
     # Qwen3-ASR's context only: Whisper's prompt conditions style, and an accent there raised EdAcc WER.
     return engine == "mtmd"
 
 
 def connection_takes_accent_hint(model: Optional[str]) -> bool:
-    # whisper-1 has Whisper's prompt; OpenAI: "prompt ... is not supported when using gpt-4o-transcribe-diarize".
+    # OpenAI: prompt "is not supported" with gpt-4o-transcribe-diarize; whisper-1 has Whisper's prompt.
     model = str(model or "").lower()
     return "diarize" not in model and "whisper" not in model
 
 
+def hint_prompt(accent: Optional[str], vocabulary: Optional[str]) -> Optional[str]:
+    return (
+        " ".join(filter(None, (accent_prompt(accent), vocabulary_words_prompt(vocabulary)))) or None
+    )
+
+
+def connection_takes_vocabulary(model: Optional[str]) -> bool:
+    return "diarize" not in str(model or "").lower()
+
+
+def _translates(engine: Optional[str], model: str) -> bool:
+    if engine not in ("transformers", "gguf") or not model:
+        return False
+    from core.inference.stt_sidecar import STT_MODELS, can_translate
+
+    name = model.lower()
+    if model not in STT_MODELS and ("whisper" not in name or "distil" in name):
+        return False
+    return not name.endswith(".en") and can_translate(model)
+
+
 def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
-    """``timestamps``: "on_request" | "always" | "unsupported"; ``aligner`` only for "on_request"."""
     model = str(model or "").strip()
     result = {
         "engine": None,
@@ -122,6 +152,8 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
         "timestamps": "unsupported",
         "speakers": False,
         "accent_hint": False,
+        "vocabulary": False,
+        "translate": False,
         "aligner": None,
         "cpu_only": False,
         "max_seconds": None,
@@ -131,6 +163,8 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
         result["engine"] = resolved_engine
         result["max_seconds"] = max_seconds_for(resolved_engine)
         result["accent_hint"] = takes_accent_hint(resolved_engine)
+        result["vocabulary"] = resolved_engine == "mtmd"
+        result["translate"] = _translates(resolved_engine, model)
         if resolved_engine != "audiocpp" or not model:
             return result
         family = _audio_cpp_family(model)
@@ -141,13 +175,19 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
         result["family"] = family
         result["cpu_only"] = family in CPU_ONLY_FAMILIES
         result["speakers"] = family in _SPEAKER_FAMILIES
+        from core.inference.stt_audiocpp_sidecar import PROMPT_HINT_FAMILIES
+
+        result["vocabulary"] = family in PROMPT_HINT_FAMILIES
         if family in ALWAYS_TIMESTAMPED:
             result["timestamps"] = "always"
         elif family in ON_REQUEST_TIMESTAMPS:
             result["timestamps"] = "on_request"
             from core.inference import audio_cpp_files
             from core.inference.audio_cpp_models import resolve
-            from core.inference.stt_audiocpp_sidecar import QWEN3_ALIGNER
+            from core.inference.stt_audiocpp_sidecar import _ALIGNED_FAMILIES, QWEN3_ALIGNER
+
+            if family not in _ALIGNED_FAMILIES:
+                return result
 
             try:
                 aligner = resolve(QWEN3_ALIGNER.id, QWEN3_ALIGNER.variant, network = False)
@@ -161,5 +201,12 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
             }
     except Exception as exc:  # noqa: BLE001 - a capability probe never fails the page
         logger.info("STT capabilities for %r unavailable (%s)", model, type(exc).__name__)
-        result.update(timestamps = "unsupported", speakers = False, accent_hint = False, aligner = None)
+        result.update(
+            timestamps = "unsupported",
+            speakers = False,
+            accent_hint = False,
+            vocabulary = False,
+            translate = False,
+            aligner = None,
+        )
     return result

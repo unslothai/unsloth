@@ -1,15 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .loader_utils import DEFAULT_DEVICE_MAP
+from ._cache_kwarg import pop_cache_kwarg
 from .llama import *
 import os
 from ._utils import __version__, config_return_dict
@@ -40,11 +33,23 @@ from .llama import (
     resolve_logit_scaling,
     resolve_logit_transforms,
     fake_quantize_lm_head_inputs,
+    output_head_ce_not_fusable,
+    one_token_logits,
+    output_head_weight,
+    output_head_device,
     lm_head_needs_forward,
+    output_head_not_fusable,
     _cache_as_legacy_tuple,
+    _cached_decode_position_ids,
     _cached_prefill_defaults,
     _run_backbone,
+    _scoring_output_hidden_states,
+    logits_to_keep_tensor,
+    slice_hidden_to_keep,
     unsloth_fsdp_unshard,
+    _decode_graphs,
+    _decode_logits,
+    _decode_step_mask,
 )
 from transformers.models.mistral.modeling_mistral import (
     MistralAttention,
@@ -66,7 +71,7 @@ from unsloth_zoo.utils import Version
 
 
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def MistralAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -138,7 +143,9 @@ def MistralAttention_fast_forward(
 
     # Packed rows always take varlen: dense flash would let a document attend into the one before it.
     use_varlen = seq_info is not None and not had_cache
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -164,8 +171,7 @@ def MistralAttention_fast_forward(
         training = self.training,
         attention_mask = attention_mask,
         causal_mask = causal_mask,
-        # SDPA needs the window too: training builds no 4D mask, so without it every sequence past
-        # sliding_window attended its whole causal history.
+        # Training builds no 4D mask, so SDPA needs the window to limit attention to sliding_window.
         sliding_window = None if window_size == (-1, -1) else sw,
         prefix_seg_info = _pg_seg,
     )
@@ -195,9 +201,41 @@ def MistralForCausalLM_fast_forward(
     *args,
     **kwargs,
 ) -> Union[Tuple, CausalLMOutputWithPast]:
+    shift_labels = kwargs.pop("shift_labels", None)
+    # transformers 5.24 callers pass the cache as `cache`, which would otherwise ride along in kwargs.
+    if "cache" in kwargs:
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
+    # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
+    if _decode_graphs.HELD in self.__dict__ and self.training and torch.is_grad_enabled():
+        _decode_graphs.release_if_training(self)
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
+        position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
+    if (
+        past_key_values is not None
+        and input_ids is not None
+        and input_ids.shape[1] == 1
+        and labels is None
+        and shift_labels is None
+        # A tensor row selector is applied by the eager path below; the graph returns every row.
+        and not isinstance(logits_to_keep, torch.Tensor)
+        and not isinstance(num_logits_to_keep, torch.Tensor)
+        and _decode_graphs.enabled()
+    ):
+        # The Llama decode step (window-sliced eager attention core), replayed as in CausalLM_fast_forward.
+        graphed = _decode_graphs.decode_step(
+            self, LlamaModel_fast_forward_inference, _decode_logits, _decode_step_mask, input_ids,
+            past_key_values, position_ids, attention_mask,
+        )  # fmt: skip
+        if graphed is not None:
+            if not (return_dict if return_dict is not None else config_return_dict(self.config)):
+                return (graphed[0], graphed[1], [], [])
+            return CausalLMOutputWithPast(
+                loss = None, logits = graphed[0], past_key_values = graphed[1],
+                hidden_states = [], attentions = [],
+            )  # fmt: skip
     # PrefixGrouper brings its own mask; a synthesized one would force a fallback.
     if (
         causal_mask is None
@@ -208,7 +246,6 @@ def MistralForCausalLM_fast_forward(
         sliding_window = getattr(self.config, "sliding_window", None)
 
         if HAS_XFORMERS:
-            # Always create a causal mask for xformers.
             if sliding_window is None or sliding_window == "null" or sliding_window <= 0:
                 causal_mask = xformers.attn_bias.LowerTriangularMask()
             elif q_len <= sliding_window:
@@ -221,9 +258,7 @@ def MistralForCausalLM_fast_forward(
             # If attention_mask exists, it is handled in the attention forward.
 
         elif self.training or kwargs.get("packed_seq_lengths", None) is not None:
-            # LlamaModel_fast_forward's DPO embed-masking block needs the 2D attention_mask; it nulls the mask
-            # before attention anyway, so leaving it 2D avoids a 4D conversion that crashes DPO.
-            # Packed rows need no mask: a row-wide causal mask would let documents attend across.
+            # DPO embed-masking needs the 2D mask; packed rows need none, a row-wide causal mask would join documents.
             pass
 
         else:
@@ -233,13 +268,11 @@ def MistralForCausalLM_fast_forward(
                 or sliding_window <= 0
                 or q_len <= sliding_window
             ):
-                # Fully causal mask.
                 causal_mask_values = torch.triu(
                     torch.full((q_len, q_len), -torch.inf, device = input_ids.device),
                     diagonal = 1,
                 )
             else:
-                # Sliding window attention.
                 q_indices = torch.arange(q_len, device = input_ids.device).view(-1, 1)
                 k_indices = torch.arange(q_len, device = input_ids.device).view(1, -1)
 
@@ -255,7 +288,6 @@ def MistralForCausalLM_fast_forward(
                 attention_mask = causal_mask_values[None, None, :, :].expand(bsz, 1, q_len, q_len)
             else:
                 if attention_mask.dim() == 2:
-                    # Convert the 0/1 padding mask to additive form: 1 -> 0 (keep), 0 -> -inf (mask).
                     padding_mask = torch.where(
                         attention_mask[:, None, None, :].bool(),
                         0.0,
@@ -273,11 +305,11 @@ def MistralForCausalLM_fast_forward(
     output_hidden_states = (
         output_hidden_states
         if output_hidden_states is not None
-        else self.config.output_hidden_states
+        else _scoring_output_hidden_states(self.config)
     )
     return_dict = return_dict if return_dict is not None else config_return_dict(self.config)
 
-    self.model._has_no_labels = labels is None
+    self.model._has_no_labels = labels is None and shift_labels is None
 
     if past_key_values is not None and not (input_ids is not None and input_ids.shape[1] == 1):
         position_ids, attention_mask = _cached_prefill_defaults(
@@ -312,37 +344,56 @@ def MistralForCausalLM_fast_forward(
 
     bsz, q_len, hd = hidden_states.shape
     unsloth_fsdp_unshard(self.lm_head)
-    lm_head = self.lm_head.weight
-    lm_head_device = lm_head.device
+    lm_head, lm_head_meta = output_head_weight(self.lm_head)
+    lm_head_device = output_head_device(lm_head_meta, hidden_states)
 
-    # Move items to same device as lm_head
     hidden_states = hidden_states.to(lm_head_device)
     if labels is not None:
         labels = labels.to(lm_head_device)
+    if shift_labels is not None:
+        shift_labels = shift_labels.to(lm_head_device)
 
-    # Merge spellings first so the decode last-token slice hits the normal path; no int max() on tensors
-    if isinstance(num_logits_to_keep, torch.Tensor) or isinstance(logits_to_keep, torch.Tensor):
+    keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
+    if keep is not None and (labels is not None or shift_labels is not None):
+        keep = None
+    # Labels span the whole sequence, so a suffix slice would misalign the loss.
+    if (
+        isinstance(num_logits_to_keep, torch.Tensor)
+        or isinstance(logits_to_keep, torch.Tensor)
+        or labels is not None
+        or shift_labels is not None
+    ):
         num_logits_to_keep = 0
     else:
-        num_logits_to_keep = max(num_logits_to_keep, logits_to_keep)
+        num_logits_to_keep = max(num_logits_to_keep or 0, logits_to_keep or 0)
 
     # In GRPO mode, return raw hidden states.
     if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
-        if num_logits_to_keep != 0:
+        if keep is not None:
+            hidden_states = slice_hidden_to_keep(hidden_states, keep)
+        elif num_logits_to_keep != 0:
             hidden_states = hidden_states[:, -num_logits_to_keep:, :]
         return CausalLMOutputWithPast(
             loss = None,
             logits = hidden_states,
-            past_key_values = outputs.past_key_values,
-            hidden_states = outputs.hidden_states,
-            attentions = outputs.attentions,
+            # return_dict = False hands back a tuple: the logits slot is all this branch promises.
+            past_key_values = getattr(outputs, "past_key_values", None),
+            hidden_states = getattr(outputs, "hidden_states", None),
+            attentions = getattr(outputs, "attentions", None),
         )
 
-    if bsz == 1 and q_len == 1:
-        logits = torch.mv(lm_head, hidden_states.ravel().to(lm_head.dtype))
-        logits = logits.unsqueeze(0).unsqueeze(0)
+    if keep is not None:
+        logits = self.lm_head(slice_hidden_to_keep(hidden_states, keep).to(lm_head_meta.dtype))
+    elif (
+        bsz == 1
+        and q_len == 1
+        and lm_head is not None
+        and type(self.lm_head) is torch.nn.Linear
+        and self.lm_head.bias is None
+    ):
+        logits = one_token_logits(lm_head, hidden_states.to(lm_head_meta.dtype))
     elif num_logits_to_keep != 0:
-        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(lm_head.dtype))
+        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(lm_head_meta.dtype))
     else:
         RETURN_LOGITS = os.environ.get("UNSLOTH_RETURN_LOGITS", "0") == "1" or (
             lm_head_needs_forward(self.lm_head)
@@ -352,7 +403,11 @@ def MistralForCausalLM_fast_forward(
             # unsloth_fused_ce_loss calculates the best chunk size to reduce VRAM usage.
             RETURN_LOGITS = False
 
-        if not RETURN_LOGITS and labels is not None:
+        if (
+            not RETURN_LOGITS
+            and (labels is not None or shift_labels is not None)
+            and not output_head_ce_not_fusable(self.lm_head)
+        ):
             n_items = kwargs.get("num_items_in_batch", None)
             if n_items is None:
                 n_items = kwargs.get("n_items", None)
@@ -362,10 +417,11 @@ def MistralForCausalLM_fast_forward(
             )
 
             # This branch returns early, so mask_packed_sequence_boundaries() below is never reached
-            labels = mask_packed_boundary_labels(
-                labels,
-                kwargs.get("packed_seq_lengths"),
-            )
+            if shift_labels is None:
+                labels = mask_packed_boundary_labels(
+                    labels,
+                    kwargs.get("packed_seq_lengths"),
+                )
 
             hidden_states, lm_head = fake_quantize_lm_head_inputs(
                 self.lm_head, hidden_states, lm_head
@@ -376,7 +432,8 @@ def MistralForCausalLM_fast_forward(
                 hidden_states = hidden_states,
                 lm_head_weight = lm_head,
                 lm_head_bias = None,
-                labels = labels,
+                labels = labels if shift_labels is None else shift_labels,
+                shift_labels = shift_labels is None,
                 mask = None,
                 n_items = n_items,
                 scaling = getattr(self, "accelerator_scaler", None),
@@ -385,6 +442,7 @@ def MistralForCausalLM_fast_forward(
                 logit_softcapping = logit_softcapping,
                 logit_scale_multiply = logit_scale_multiply,
                 logit_scale_divide = logit_scale_divide,
+                **({"lm_head_module": self.lm_head} if lm_head is None else {}),
             )
             if not return_dict:
                 # Fused CE never materializes logits; use EMPTY_LOGITS like the return_dict branch below (#2068).
@@ -400,22 +458,23 @@ def MistralForCausalLM_fast_forward(
             )
             return output
         pass
-        logits = self.lm_head(hidden_states.to(lm_head.dtype))
+        logits = self.lm_head(hidden_states.to(lm_head_meta.dtype))
     logits = logits.to(_get_dtype(dtype_from_config(self.config)))
 
     loss = None
     # Same answer the fused branch above reads, so the two branches cannot drift apart.
     logit_softcapping, logit_scaling = resolve_logit_scaling(self.config)
 
-    if labels is not None:
+    if labels is not None or shift_labels is not None:
         shift_logits = logits
-        shift_labels = torch.empty_like(labels)
-        shift_labels[..., :-1] = labels[..., 1:]
-        shift_labels[..., -1] = -100
-        mask_packed_sequence_boundaries(
-            shift_labels,
-            kwargs.get("packed_seq_lengths"),
-        )
+        if shift_labels is None:
+            shift_labels = torch.empty_like(labels)
+            shift_labels[..., :-1] = labels[..., 1:]
+            shift_labels[..., -1] = -100
+            mask_packed_sequence_boundaries(
+                shift_labels,
+                kwargs.get("packed_seq_lengths"),
+            )
         n_items = kwargs.get("num_items_in_batch", None)
         if n_items is None:
             n_items = kwargs.get("n_items", None)
@@ -440,6 +499,14 @@ def MistralForCausalLM_fast_forward(
         hidden_states = outputs.hidden_states,
         attentions = outputs.attentions,
     )
+
+
+MistralForCausalLM_fast_forward._unsloth_decode_step = LlamaModel_fast_forward_inference
+
+
+MistralForCausalLM_fast_forward.__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = (
+    MistralForCausalLM_fast_forward
+)
 
 
 # Transformers had to update for Mistral Nemo 12b since Attention is (5120, 4096) now.
@@ -468,7 +535,6 @@ class FastMistralModel(FastLlamaModel):
             scaled_rope_module = LlamaLinearScalingRotaryEmbedding,
             attention_module = MistralAttention,
         )
-        # Just for Mistral Nemo models.
         if function is not None and init_name is not None:
             function = patch_mistral_nemo_attention(function)
             exec(function, globals())

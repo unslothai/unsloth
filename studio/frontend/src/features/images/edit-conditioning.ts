@@ -30,7 +30,6 @@ export const TRANSPARENCY_CHECKER: CSSProperties = {
   backgroundSize: "16px 16px",
 };
 
-/** Total inputs when the backend does not say: the FLUX.2 reference limit it has always had. */
 export const DEFAULT_MAX_CONDITION_IMAGES = 4;
 
 export function maxAdditionalImages(
@@ -65,6 +64,43 @@ export function seedReferenceResolution(
   return allowed[0];
 }
 
+export function seedMatchResolution(
+  tier: number,
+  editOutputResolution: number | null | undefined,
+  maxSide: number,
+): number {
+  if (editOutputResolution == null || editOutputResolution <= 0) return tier;
+  return Math.max(tier, Math.min(editOutputResolution, maxSide));
+}
+
+export function raiseToEditResolution(
+  width: number,
+  height: number,
+  editOutputResolution: number | null | undefined,
+  limits: SizeLimits,
+): { width: number; height: number } | null {
+  if (editOutputResolution == null || editOutputResolution <= 0) return null;
+  if (width * height >= editOutputResolution * editOutputResolution) return null;
+  const raised = matchSourceSize(width, height, editOutputResolution, limits);
+  return raised.width * raised.height > width * height ? raised : null;
+}
+
+export interface ReferenceRaise {
+  key: string;
+  raised?: { width: number; height: number };
+  from?: { width: number; height: number; aspect: string; portrait: boolean };
+}
+
+export function sizeAfterReference(
+  width: number,
+  height: number,
+  raise: ReferenceRaise | null | undefined,
+): { width: number; height: number; aspect: string; portrait: boolean } | null {
+  if (!raise?.from || !raise.raised) return null;
+  if (width !== raise.raised.width || height !== raise.raised.height) return null;
+  return raise.from;
+}
+
 export const OFFICIAL_2K_PRESETS: ReadonlyArray<{
   label: string;
   width: number;
@@ -91,9 +127,7 @@ export function presetsWithin(limits: SizeLimits) {
 
 export const MINIMAX_H3_IMAGE_FAMILY = "minimax-h3-image";
 
-/** MiniMax-H3-Image's own sizes (its model card): the 4 MP canvas per aspect, then the 16 MP table. It renders
- *  on at least 4 MP and resizes back, so a smaller request costs the 4 MP time. Mirrors the backend's
- *  H3_IMAGE_PRESETS. */
+/** Mirrors the backend's H3_IMAGE_PRESETS. */
 export const MINIMAX_H3_IMAGE_PRESETS: ReadonlyArray<{
   label: string;
   width: number;
@@ -120,6 +154,20 @@ function isMinimaxH3Image(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === MINIMAX_H3_IMAGE_FAMILY;
 }
 
+function isIdeogram46(family: string | null | undefined): boolean {
+  return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
+}
+
+/** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
+export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
+  const m = 32;
+  const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
+  return {
+    width: Math.max(m, Math.floor(Math.floor(width * scale) / m) * m),
+    height: Math.max(m, Math.floor(Math.floor(height * scale) / m) * m),
+  };
+}
+
 export function familyPresetsWithin(
   family: string | null | undefined,
   limits: SizeLimits,
@@ -141,7 +189,7 @@ export function familyPresetsCopy(family: string | null | undefined): {
   if (isMinimaxH3Image(family)) {
     return {
       label: "Model sizes",
-      hint: "MiniMax-H3-Image's native sizes. It always renders at least 4 MP and resizes back to the size you ask for; the 16 MP sizes take about four times the memory and time.",
+      hint: "MiniMax-H3-Image's native sizes. Its model card gives 4 to 20 MP as the working range, best around 16 MP; the 16 MP sizes take about four times the memory and time.",
     };
   }
   return {
@@ -150,7 +198,6 @@ export function familyPresetsCopy(family: string | null | undefined): {
   };
 }
 
-/** What the inputs are called: MiniMax-H3-Image prompts refer to them as <Picture N>. */
 export function inputImageWord(
   family: string | null | undefined,
 ): "Picture" | "Image" {
@@ -179,8 +226,6 @@ export function withTransparencyPrompt(prompt: string): string {
   return body;
 }
 
-/** Region wording from the official demo cases: a leading phrase naming the marked area, or for
- *  annotations a closing sentence asking for the marks to be left out. */
 export function withLocalizedHint(
   prompt: string,
   mode: LocalizedEditMode,
@@ -206,12 +251,11 @@ function joinWords(words: readonly string[]): string {
 
 export type EditSizing = "source" | "custom";
 
-/** MiniMax-H3-Image's edit size: Image 1 at the size its reference latent is encoded at (short edge clamped to
- *  1024..2048, aspect kept, both sides on the 32 grid). Mirrors the backend's size_short_edge. */
+/** Mirrors the backend's reference_edit_size. */
 export function h3ImageSourceSize(width: number, height: number): { width: number; height: number } {
   const m = 32;
-  const short = Math.min(width, height);
-  const scale = Math.min(Math.max(short, 1024), 2048) / short;
+  const total = 4 * 1024 * 1024;
+  const scale = Math.sqrt(total / (width * height));
   // Python's round(): halves go to the even neighbour
   const round = (x: number) => {
     const f = Math.floor(x);
@@ -220,14 +264,14 @@ export function h3ImageSourceSize(width: number, height: number): { width: numbe
     if (d < 0.5) return f;
     return f % 2 === 0 ? f : f + 1;
   };
-  return {
-    width: Math.max(m, round((width * scale) / m) * m),
-    height: Math.max(m, round((height * scale) / m) * m),
-  };
+  const w = round(width * scale);
+  const h = round(height * scale);
+  const tw = Math.floor(w / m) * m;
+  const th = Math.floor(h / m) * m;
+  if (tw === 0 || th === 0) return { width: w, height: h };
+  return { width: tw, height: th };
 }
 
-/** ``width`` x ``height`` scaled down as one pair (aspect kept, sides floored to the grid) until both the side and
- *  pixel limits hold; sizes already inside them only snap to the grid. */
 export function boundedSize(
   width: number,
   height: number,
@@ -240,7 +284,7 @@ export function boundedSize(
   );
   if (scale >= 1) return fitSize(width, height, limits);
   const m = limits.multiple;
-  // the short side never drops below the backend minimum; for extreme ratios the long side gives way instead
+  // The short side keeps the backend minimum; the long side gives way at extreme ratios.
   const shortMin = snapDim(MIN_DIM, limits);
   let w = Math.max(shortMin, Math.floor((width * scale) / m) * m);
   let h = Math.max(shortMin, Math.floor((height * scale) / m) * m);
@@ -249,6 +293,15 @@ export function boundedSize(
     else h -= m;
   }
   return { width: w, height: h };
+}
+
+export function matchSizeChoosable(family: string | null | undefined): boolean {
+  return !isMinimaxH3Image(family) && !isIdeogram46(family);
+}
+
+/** Ideogram 4.6 without width/height returns Image 1's exact size. */
+export function matchSizeOmitted(family: string | null | undefined): boolean {
+  return isIdeogram46(family);
 }
 
 export function resolveEditSize(
@@ -264,6 +317,10 @@ export function resolveEditSize(
       const native = h3ImageSourceSize(source.width, source.height);
       return boundedSize(native.width, native.height, limits);
     }
+    if (isIdeogram46(family)) {
+      const native = ideogram46SourceSize(source.width, source.height);
+      return boundedSize(native.width, native.height, limits);
+    }
     return matchSourceSize(
       source.width,
       source.height,
@@ -274,7 +331,6 @@ export function resolveEditSize(
   return fitSize(custom.width, custom.height, limits);
 }
 
-/** The conditioned half of a Reference / unified or multi-image Edit request. Empty slots are dropped in order. */
 export function conditionedRequestFields(opts: {
   workflow: "edit" | "reference";
   initImage: string;

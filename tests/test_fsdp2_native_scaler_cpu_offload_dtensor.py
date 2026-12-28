@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPUOffloadPolicy fp16: DTensor grads live on the CPU, and DTensor's found_inf reduce is a CPU collective a
-NCCL-only group cannot run (2 x T4 failed with "No backend type associated with device type cpu"). The scaler must
-unscale local shards and leave found_inf agreement to ShardedGradScaler."""
+"""DTensor's found_inf reduce is a CPU collective that an NCCL-only group cannot run."""
 
 import os
 import sys
@@ -64,7 +62,7 @@ def test_cpu_dtensor_grads_unscale_as_local_shards(cpu_mesh, monkeypatch, overfl
         return parent(self, optimizer, *a, **k)
 
     monkeypatch.setattr(ShardedGradScaler, "_unscale_grads_", recording)
-    scaler.scale(torch.ones(()))  # initializes the scale; the grads above stand for scaled ones
+    scaler.scale(torch.ones(()))
     scaler.unscale_(opt)
     assert seen and not any(issubclass(t, DTensor) for t in seen), seen
     assert isinstance(p.grad, DTensor)

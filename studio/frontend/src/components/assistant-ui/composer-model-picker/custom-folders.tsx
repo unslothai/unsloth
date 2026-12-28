@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   Tooltip,
   TooltipContent,
@@ -14,10 +15,12 @@ import {
   folderDisplayName,
   removeScanFolderFromStore,
   scanFolderStatusCopy,
-  useScanFolders,
+  revalidateScanFolders,
+  useScanFolderList,
 } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
 import { pickNativeModelFolder } from "@/features/native-intents";
+import { useT } from "@/i18n";
 import { Folder02Icon } from "@/lib/folder-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -25,13 +28,12 @@ import {
   Cancel01Icon,
   InformationCircleIcon,
   PlusSignIcon,
-  Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 const ICON_BUTTON =
-  "grid size-[calc(20px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground";
+  "grid size-[calc(20px*var(--ui-space-scale,1))] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground max-md:size-8";
 
 function Hint({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -46,22 +48,28 @@ function Hint({ label, children }: { label: string; children: ReactNode }) {
 
 export function useCustomFolders({
   enabled,
+  prefetch = false,
   onFoldersChange,
 }: {
   enabled: boolean;
+  /** Read once ahead of the first open; each open still reads again. */
+  prefetch?: boolean;
   onFoldersChange?: () => void;
 }): { actions: ReactNode; body: ReactNode } {
-  const { folders } = useScanFolders(enabled);
+  const folders = useScanFolderList(enabled);
   const [recommended, setRecommended] = useState<string[]>([]);
-  const [typing, setTyping] = useState(false);
-  const [path, setPath] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const isOwner = useIsAccountOwner();
+  const t = useT();
 
   useEffect(() => {
-    if (!enabled) {
+    if (prefetch) {
+      revalidateScanFolders();
+    }
+  }, [prefetch]);
+  useEffect(() => {
+    if (!(enabled || prefetch)) {
       return;
     }
     let live = true;
@@ -75,37 +83,32 @@ export function useCustomFolders({
     return () => {
       live = false;
     };
-  }, [enabled]);
+  }, [enabled, prefetch]);
 
   const add = useCallback(
-    async (raw: string, fromBrowser: boolean) => {
+    async (raw: string) => {
       const trimmed = raw.trim();
       if (!trimmed || busy) {
         return;
       }
-      setError(null);
       setBusy(true);
       try {
         const { folder, alreadyAdded } = await addScanFolderToStore(trimmed);
-        setPath("");
-        setTyping(false);
         if (alreadyAdded) {
-          toast.info("Already in your folders", {
+          toast.info(t("composerModelPicker.folders.alreadyAdded"), {
             description: folderDisplayName(folder.path),
           });
         }
         onFoldersChange?.();
       } catch (e) {
-        const message = e instanceof Error ? e.message : "Failed to add folder";
-        setError(message);
-        if (fromBrowser) {
-          toast.error("Couldn't add folder", { description: message });
-        }
+        toast.error(t("composerModelPicker.folders.addFailed"), {
+          description: e instanceof Error ? e.message : t("composerModelPicker.folders.addFailedFallback"),
+        });
       } finally {
         setBusy(false);
       }
     },
-    [busy, onFoldersChange],
+    [busy, onFoldersChange, t],
   );
 
   const browse = useCallback(async () => {
@@ -113,7 +116,7 @@ export function useCustomFolders({
     if (picked === undefined) {
       setBrowsing(true);
     } else if (picked) {
-      void add(picked, true);
+      void add(picked);
     }
   }, [add, isOwner]);
 
@@ -122,15 +125,15 @@ export function useCustomFolders({
       try {
         await removeScanFolderFromStore(folder.id);
         onFoldersChange?.();
-        toast.success("Folder removed", {
+        toast.success(t("composerModelPicker.folders.removed"), {
           description: folderDisplayName(folder.path),
           action: {
-            label: "Undo",
+            label: t("composerModelPicker.folders.undo"),
             onClick: () => {
               addScanFolderToStore(folder.path, Boolean(folder.recursive))
                 .then(() => onFoldersChange?.())
                 .catch((e) =>
-                  toast.error("Couldn't restore folder", {
+                  toast.error(t("composerModelPicker.folders.restoreFailed"), {
                     description: e instanceof Error ? e.message : undefined,
                   }),
                 );
@@ -138,50 +141,30 @@ export function useCustomFolders({
           },
         });
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Failed to remove folder");
+        toast.error(e instanceof Error ? e.message : t("composerModelPicker.folders.removeFailed"));
       }
     },
-    [onFoldersChange],
+    [onFoldersChange, t],
   );
 
-  const actions = (
-    <>
-      <Hint label={typing ? "Cancel" : "Add by typing a path"}>
+  const actions =
+    folders.length === 0 ? null : (
+      <Hint label={t("composerModelPicker.folders.addHint")}>
         <button
           type="button"
-          aria-label={
-            typing ? "Cancel adding folder" : "Add scan folder by path"
-          }
-          onClick={() => {
-            setTyping((open) => !open);
-            setPath("");
-            setError(null);
-          }}
-          className={ICON_BUTTON}
-        >
-          <HugeiconsIcon
-            icon={typing ? Cancel01Icon : PlusSignIcon}
-            strokeWidth={1.75}
-            className="size-3"
-          />
-        </button>
-      </Hint>
-      <Hint label="Browse folders on the server">
-        <button
-          type="button"
-          aria-label="Browse for a folder on the server"
+          aria-label={t("composerModelPicker.folders.addAriaLabel")}
           onClick={() => void browse()}
-          className={ICON_BUTTON}
+          disabled={busy}
+          className={cn(ICON_BUTTON, "disabled:opacity-40")}
         >
           <HugeiconsIcon
-            icon={Search01Icon}
+            icon={PlusSignIcon}
             strokeWidth={1.75}
             className="size-3"
           />
         </button>
       </Hint>
-    </>
-  );
+    );
 
   const registered = new Set(folders.map((f) => f.path));
   const suggestions = recommended.filter((p) => !registered.has(p));
@@ -192,7 +175,7 @@ export function useCustomFolders({
         return (
           <div
             key={folder.id}
-            className="group/folder flex h-[calc(28px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 rounded-full pr-[calc(6px*var(--ui-space-scale,1))] pl-3 hover:bg-sidebar-accent"
+            className="group/folder flex h-[calc(28px*var(--ui-space-scale,1))] shrink-0 max-md:h-9 items-center gap-2 rounded-full pr-[calc(6px*var(--ui-space-scale,1))] pl-3 hover:bg-sidebar-accent"
           >
             <HugeiconsIcon
               icon={Folder02Icon}
@@ -206,7 +189,10 @@ export function useCustomFolders({
               <Hint
                 label={
                   problem.hint
-                    ? `${problem.title}. ${problem.hint}`
+                    ? t("composerModelPicker.folders.statusWithHint", {
+                        title: problem.title,
+                        hint: problem.hint,
+                      })
                     : problem.title
                 }
               >
@@ -218,14 +204,14 @@ export function useCustomFolders({
                 />
               </Hint>
             ) : null}
-            <Hint label="Remove folder">
+            <Hint label={t("composerModelPicker.folders.remove")}>
               <button
                 type="button"
                 onClick={() => void remove(folder)}
-                aria-label={`Remove folder ${folder.path}`}
+                aria-label={t("composerModelPicker.folders.removeNamed", { path: folder.path })}
                 className={cn(
                   ICON_BUTTON,
-                  "opacity-0 group-hover/folder:opacity-100 focus-visible:opacity-100",
+                  "opacity-0 group-hover/folder:opacity-100 focus-visible:opacity-100 max-md:opacity-100",
                 )}
               >
                 <HugeiconsIcon
@@ -241,10 +227,10 @@ export function useCustomFolders({
       {suggestions.length > 0 ? (
         <div className="flex flex-wrap gap-1 px-3 py-1">
           {suggestions.map((p) => (
-            <Hint key={p} label={`Add ${p}`}>
+            <Hint key={p} label={t("composerModelPicker.folders.addNamed", { path: p })}>
               <button
                 type="button"
-                onClick={() => void add(p, true)}
+                onClick={() => void add(p)}
                 disabled={busy}
                 className="flex h-[calc(24px*var(--ui-space-scale,1))] max-w-full items-center gap-1 rounded-full border border-dashed border-border px-2.5 font-mono text-ui-11 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
               >
@@ -259,60 +245,27 @@ export function useCustomFolders({
           ))}
         </div>
       ) : null}
-      {typing ? (
-        <div className="flex flex-col gap-1 px-1 py-1">
-          <div className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center gap-2 rounded-full bg-sidebar-accent pr-1 pl-3">
-            <HugeiconsIcon
-              icon={Folder02Icon}
-              strokeWidth={1.75}
-              className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
-            />
-            <input
-              value={path}
-              onChange={(event) => {
-                setPath(event.target.value);
-                setError(null);
-              }}
-              onKeyDown={(event) => {
-                // The list's arrow and Enter handling must not take the typed path.
-                event.stopPropagation();
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void add(path, false);
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  setTyping(false);
-                  setPath("");
-                  setError(null);
-                }
-              }}
-              placeholder="/path/to/models"
-              aria-label="Folder path"
-              disabled={busy}
-              // biome-ignore lint/a11y/noAutofocus: opened by the user to type a path.
-              autoFocus={true}
-              className="h-full min-w-0 flex-1 bg-transparent font-mono text-ui-12 text-foreground outline-none placeholder:text-muted-foreground"
-            />
-            <button
-              type="button"
-              onClick={() => void add(path, false)}
-              disabled={busy || !path.trim()}
-              className="h-[calc(24px*var(--ui-space-scale,1))] shrink-0 rounded-full px-2.5 text-ui-12 font-medium text-foreground transition-colors hover:bg-background disabled:opacity-40"
-            >
-              Add
-            </button>
-          </div>
-          {error ? (
-            <p className="px-3 text-ui-12 text-destructive">{error}</p>
-          ) : null}
-        </div>
+      {folders.length === 0 ? (
+        <button
+          type="button"
+          onClick={() => void browse()}
+          disabled={busy}
+          className="mx-1 flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 rounded-full border border-dashed border-border pl-3 text-left text-ui-12 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+        >
+          <HugeiconsIcon
+            icon={PlusSignIcon}
+            strokeWidth={1.75}
+            className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0"
+          />
+          {t("composerModelPicker.folders.addHint")}
+        </button>
       ) : null}
       <FolderBrowser
         open={browsing}
         onOpenChange={setBrowsing}
-        initialPath={path.trim() || undefined}
+        acceptUnbrowsable={true}
         onSelect={(picked) => {
-          void add(picked, true);
+          void add(picked);
         }}
       />
     </div>

@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The fp32 patch projection and output head run per row, so on CUDA batched images match their solo renders."""
+
+from __future__ import annotations
+
+import contextvars
+import os
+import types
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional, Sequence
+
+BATCHED_ENV = "UNSLOTH_H3_IMAGE_BATCHED"
+BATCH_TOKENS_ENV = "UNSLOTH_H3_IMAGE_BATCH_TOKENS"
+BATCH_TOKENS = 4608
+_SHARED_FIELDS = ("position_ids", "token_tags", "image_indices", "text_indices")
+
+
+MODE_ON, MODE_OFF, MODE_AUTO = "on", "off", "auto"
+# A context variable, so the race's arm follows the render thread only.
+_ARM: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "h3_image_batch_arm", default = None
+)
+
+
+def batched_mode() -> str:
+    arm = _ARM.get()
+    if arm is not None:
+        return arm
+    raw = (os.environ.get(BATCHED_ENV) or "").strip().lower()
+    if raw in ("1", "on", "true", "yes"):
+        return MODE_ON
+    if raw in ("0", "off", "false", "no"):
+        return MODE_OFF
+    return MODE_AUTO
+
+
+def race_arm_active() -> bool:
+    return _ARM.get() is not None
+
+
+@contextmanager
+def forced_arm(mode: str) -> Iterator[None]:
+    if mode not in (MODE_ON, MODE_OFF):
+        raise ValueError(f"arm must be {MODE_ON!r} or {MODE_OFF!r}")
+    token = _ARM.set(mode)
+    try:
+        yield
+    finally:
+        _ARM.reset(token)
+
+
+def layout_key(job: dict) -> tuple:
+    """Values two set-up images must share to run one block call; tensors are compared by ``same_layout``."""
+    return (
+        int(job["lh"]),
+        int(job["lw"]),
+        tuple(job["patch"]),
+        int(job["seq"]),
+        int(job["text_rows"]),
+        int(job["n_ref"]),
+        int(job["steps"]),
+        int(job["rows"].shape[-1]),
+    )
+
+
+def same_layout(a: dict, b: dict) -> bool:
+    import torch
+
+    if layout_key(a) != layout_key(b):
+        return False
+    if a.get("dtype") != b.get("dtype") or sorted(a.get("extra") or {}) != sorted(
+        b.get("extra") or {}
+    ):
+        return False
+    if (a.get("bank") is None) != (b.get("bank") is None) or a.get("spans") != b.get("spans"):
+        return False
+    for name in _SHARED_FIELDS:
+        x, y = a["fields"][name], b["fields"][name]
+        if x.shape != y.shape or x.dtype != y.dtype or not torch.equal(x, y):
+            return False
+    if len(a["plan"]) != len(b["plan"]):
+        return False
+    for (ua, ia), (ub, ib) in zip(a["plan"], b["plan"]):
+        if not (torch.equal(ua, ub) and torch.equal(ia, ib)):
+            return False
+    ta, tb = a["timesteps"], b["timesteps"]
+    return ta.shape == tb.shape and torch.equal(ta.cpu(), tb.cpu())
+
+
+def batch_groups(jobs: Sequence[dict], cap: int) -> list:
+    cap = max(1, int(cap))
+    groups: list = []
+    for index, job in enumerate(jobs):
+        for group in groups:
+            if same_layout(jobs[group[0]], job):
+                group.append(index)
+                break
+        else:
+            groups.append([index])
+    out = []
+    for group in groups:
+        out.extend(group[i : i + cap] for i in range(0, len(group), cap))
+    return out
+
+
+def merged_static(calls: Sequence[dict]) -> dict:
+    import torch
+
+    out = {}
+    for name in ("encoder_hidden_states", "text_embeds"):
+        parts = [c.get(name) for c in calls]
+        if all(p is not None for p in parts):
+            out[name] = parts[0] if len(parts) == 1 else torch.cat(parts)
+    return out
+
+
+def merge_step_calls(calls: Sequence[dict], static: Optional[dict] = None) -> dict:
+    import torch
+
+    merged = dict(calls[0])
+    if len(calls) == 1:
+        return merged
+    merged["hidden_states"] = torch.cat([c["hidden_states"] for c in calls])
+    merged.update(static if static is not None else merged_static(calls))
+    return merged
+
+
+def split_rows(output: Any, count: int) -> list:
+    if int(output.shape[0]) != count:
+        raise ValueError(f"batched forward returned {int(output.shape[0])} rows for {count} images")
+    return [output[b : b + 1] for b in range(count)]
+
+
+def batched_row_gb(
+    seq: int,
+    hidden: int,
+    ffn: int,
+    heads_dim: Optional[int] = None,
+    itemsize: int = 2,
+) -> float:
+    """Generous GB estimate of what one more batched row holds beyond its lockstep state."""
+    inner = int(heads_dim or hidden)
+    per = seq * itemsize * (hidden * 4 + inner * 4 + ffn * 3)
+    return per / 1e9
+
+
+def batch_tokens(default: Optional[int] = BATCH_TOKENS) -> Optional[int]:
+    try:
+        raw = os.environ.get(BATCH_TOKENS_ENV)
+        return max(1, int(raw)) if raw else default
+    except ValueError:
+        return default
+
+
+def batch_cap(
+    images: int,
+    room: Optional[float],
+    state_gb: float,
+    row_gb: float,
+    seq: int = 0,
+    measured: Optional[int] = None,
+) -> int:
+    """Rows per block call; 1 means one call per image. Auto needs the raced size to fit ``room`` whole."""
+    mode = batched_mode()
+    if images < 2 or room is None or mode == MODE_OFF:
+        return 1
+    if mode == MODE_AUTO and (measured is None or int(measured) != images):
+        return 1
+    env_forced = mode == MODE_ON and not race_arm_active()
+    budget = batch_tokens(BATCH_TOKENS if env_forced else None)
+    tokens = images if seq <= 0 or budget is None else max(1, budget // int(seq))
+    left = float(room) - (images - 1) * float(state_gb)
+    if left <= 0:
+        return 1
+    fit = images if row_gb <= 0 else 1 + int(left // float(row_gb))
+    cap = max(1, min(images, tokens, fit))
+    if mode == MODE_AUTO and cap != images:
+        return 1  # the raced batch does not fit now, and a smaller batch was not measured
+    return cap
+
+
+def _flat(x: Any) -> Any:
+    b, s = int(x.shape[0]), int(x.shape[1])
+    return x.reshape(1, b * s, x.shape[-1])
+
+
+def batched_modulate(
+    rowmod: Any,
+    x: Any,
+    scale: Any,
+    shift: Any,
+    idx: Any,
+    repeated: Any = None,
+) -> Any:
+    """Flattens ``(B, S, D)`` to ``(1, B*S, D)`` for the batch-1 kernel; ``repeated`` is ``idx.repeat(B)``."""
+    b = int(x.shape[0])
+    if b == 1 or x.dim() != 3:
+        return rowmod.modulate(x, scale, shift, idx)
+    rows = repeated if repeated is not None else idx.repeat(b)
+    return rowmod.modulate(_flat(x), scale, shift, rows).view(x.shape)
+
+
+def batched_gated_residual(
+    rowmod: Any,
+    residual: Any,
+    gate: Any,
+    out: Any,
+    idx: Any,
+    repeated: Any = None,
+) -> Any:
+    b = int(residual.shape[0])
+    if b == 1 or residual.dim() != 3 or out.shape != residual.shape:
+        return rowmod.gated_residual(residual, gate, out, idx)
+    rows = repeated if repeated is not None else idx.repeat(b)
+    return rowmod.gated_residual(_flat(residual), gate, _flat(out), rows).view(residual.shape)
+
+
+def _batched_row_mod_block_forward(
+    self: Any,
+    hidden_states: Any,
+    temb: Any,
+    adaln_indices: Any,
+    rotary_emb: Any,
+    attention_mask: Any = None,
+) -> Any:
+    from . import video_minimax_h3_rowmod as rowmod
+
+    if int(hidden_states.shape[0]) == 1 or hidden_states.dim() != 3:
+        return rowmod._row_mod_block_forward(
+            self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask
+        )
+    shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(temb)
+    # Built per call on purpose: do not cache it across graphs or inference mode.
+    rows = adaln_indices.repeat(int(hidden_states.shape[0]))
+
+    residual = hidden_states
+    norm_hidden_states = batched_modulate(
+        rowmod, self.norm1(hidden_states), scale_msa, shift_msa, adaln_indices, rows
+    )
+    attn_output = self.attn(norm_hidden_states, rotary_emb, attention_mask)
+    del norm_hidden_states
+    hidden_states = batched_gated_residual(
+        rowmod, residual, gate_msa, attn_output, adaln_indices, rows
+    )
+    del attn_output
+
+    residual = hidden_states
+    norm_hidden_states = batched_modulate(
+        rowmod, self.norm2(hidden_states), scale_mlp, shift_mlp, adaln_indices, rows
+    )
+    ff_output = self.ff(norm_hidden_states)
+    del norm_hidden_states
+    hidden_states = batched_gated_residual(
+        rowmod, residual, gate_mlp, ff_output, adaln_indices, rows
+    )
+
+    return hidden_states
+
+
+def install_batched_row_mod(transformer: Any) -> int:
+    from . import video_minimax_h3_rowmod as rowmod
+
+    n = 0
+    for block in getattr(transformer, "transformer_blocks", ()) or ():
+        forward = getattr(block.__dict__.get("forward"), "__func__", None)
+        if (
+            not block.__dict__.get(rowmod._FORWARD_MARK)
+            or forward is not rowmod._row_mod_block_forward
+        ):
+            continue
+        block.forward = types.MethodType(_batched_row_mod_block_forward, block)
+        n += 1
+    return n

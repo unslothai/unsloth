@@ -7,7 +7,6 @@ import type { VideoGenerationDefaults } from "./api";
 const MAX_VIDEO_SIDE = 2048;
 const MAX_ASPECT = 4;
 
-/** What validate_video_request_shape accepts for the loaded family. */
 export interface VideoSizeLimits {
   multiple: number;
   minPixels: number;
@@ -16,9 +15,10 @@ export interface VideoSizeLimits {
   presets: Array<[number, number]>;
   // An older backend refuses anything off the presets.
   presetsOnly: boolean;
+  known: boolean;
 }
 
-/** Mirrors the backend's video_custom_size_bounds for the pre-load fallback presets. */
+/** Mirrors the backend's video_custom_size_bounds, for the pre-load fallback presets. */
 function boundsFromPresets(presets: Array<[number, number]>) {
   const areas = presets.map(([w, h]) => w * h);
   const smallest = Math.min(...areas);
@@ -46,6 +46,7 @@ export function videoSizeLimits(
       maxAspect: defaults.custom_size_max_aspect || MAX_ASPECT,
       presets,
       presetsOnly: false,
+      known: true,
     };
   }
   return {
@@ -53,6 +54,7 @@ export function videoSizeLimits(
     ...boundsFromPresets(presets),
     presets,
     presetsOnly: defaults != null,
+    known: defaults != null,
   };
 }
 
@@ -62,6 +64,39 @@ export function isPresetSize(
   limits: VideoSizeLimits,
 ): boolean {
   return limits.presets.some(([w, h]) => w === width && h === height);
+}
+
+// Trained sizes cut to the grid sit up to about 2.5% off their ratio.
+const PRESET_ASPECT_TOLERANCE = 0.03;
+
+export function videoSizeAspect(
+  width: number,
+  height: number,
+  limits: VideoSizeLimits,
+  ratios: Readonly<Record<string, readonly [number, number]>>,
+): { key: string; portrait: boolean } {
+  const portrait = height > width;
+  const target = Math.max(width, height) / Math.min(width, height);
+  const preset = isPresetSize(width, height, limits);
+  let best: string | null = null;
+  let bestOff = Number.POSITIVE_INFINITY;
+  for (const [key, [a, b]] of Object.entries(ratios)) {
+    const ratio = a / b;
+    const off = preset ? Math.abs(target / ratio - 1) : Math.abs(target - ratio);
+    if (off < (preset ? PRESET_ASPECT_TOLERANCE : 0.01) && off < bestOff) {
+      best = key;
+      bestOff = off;
+    }
+  }
+  return { key: best ?? "custom", portrait };
+}
+
+export function trainedSizeValue(
+  size: readonly [number, number],
+  limits: VideoSizeLimits,
+  sourceSized = false,
+): string {
+  return !sourceSized && isPresetSize(size[0], size[1], limits) ? `${size[0]}x${size[1]}` : "";
 }
 
 export function isValidVideoSize(
@@ -92,7 +127,6 @@ function closestPreset(
   );
 }
 
-/** One side on the family grid and inside the request bounds. */
 export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   const m = limits.multiple;
   if (!Number.isFinite(value) || value <= 0) return m;
@@ -102,8 +136,6 @@ export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   );
 }
 
-/** The nearest size the backend accepts: kept when valid, else rescaled into the area band at the
- *  nearest ratio (clamped to the aspect cap), else the closest trained preset. */
 export function fitVideoSize(
   width: number,
   height: number,
@@ -121,7 +153,6 @@ export function fitVideoSize(
     limits.maxPixels,
     Math.max(limits.minPixels, width * height),
   );
-  // Grid search, ratio weighted over area.
   let best: [number, number] | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
   for (let h = m; h <= MAX_VIDEO_SIDE; h += m) {
@@ -143,12 +174,20 @@ export function fitVideoSize(
   return closestPreset(width, height, limits);
 }
 
+/** The page holds a size as it is until a model is known: fitted to the fallback presets it would be stored changed. */
+export function heldVideoSize(
+  width: number,
+  height: number,
+  limits: VideoSizeLimits,
+): [number, number] {
+  return limits.known ? fitVideoSize(width, height, limits) : [width, height];
+}
+
 const DIM_CANDIDATES = [
   384, 448, 480, 512, 544, 576, 640, 704, 720, 768, 832, 864, 896, 960, 1024,
   1088, 1152, 1216, 1280, 1344, 1408, 1536, 1664, 1792, 1920, 2048,
 ];
 
-/** Sides offered in the width/height menus: common sizes on the grid that some valid frame can use. */
 export function videoDimOptions(limits: VideoSizeLimits): number[] {
   const sides = new Set(limits.presets.flat());
   if (!limits.presetsOnly) {

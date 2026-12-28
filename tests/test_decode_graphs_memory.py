@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Graph decode memory planning and OOM fallback; CPU only, CUDA memory queries mocked."""
-
 import importlib.util
 import types
 import warnings
@@ -40,8 +38,6 @@ class _Attn(torch.nn.Module):
 
 
 class _Model(torch.nn.Module):
-    """Qwen3-4B-like dims; layer attention modules carry the graph-mode buffer store."""
-
     def __init__(self, layers = 2):
         super().__init__()
         self.config = types.SimpleNamespace(
@@ -139,9 +135,17 @@ def test_plan_runs_a_call_that_cannot_fit_eagerly_from_the_start(G):
     G._free_bytes = lambda device: int(0.95 * _need(G, 16, 2048, 2081))
     plan, token = _plan(G, model, 16, 2048, 2081)
     assert (plan, token) == ("eager", None)
-    # Kept state was freed first (the eager call needs the memory too), then the call was counted.
     assert model.held() == 0 and G.EAGER_UNFIT == 1
     assert _plan(G, model, 16, 2048, 2081)[0] == "eager" and G.EAGER_UNFIT == 2 and G.emptied == 1
+
+
+def test_plan_of_a_call_with_lifted_layers_needs_only_its_first_cache(G):
+    # Offloaded layers free memory as the cache grows, so 1024 new tokens need no more than 256.
+    model = _Model()
+    G._free_bytes = lambda device: int(1.05 * _need(G, 4, 98, 98 + 256))
+    assert _plan(G, model, 4, 98, 98 + 1024) == ("eager", None)
+    plan = G.plan_call(model, _ids(4, 98), torch.float16, 512, 98 + 1024, lifted = True)
+    assert plan[0] == "graph"
 
 
 def test_plan_keeps_buffers_when_there_is_room(G):
@@ -204,7 +208,6 @@ def test_measured_peak_can_only_raise_the_estimate(G):
 
 
 def test_prompt_length_is_part_of_the_shape(G):
-    # Same total-length bucket, different prompts: the key includes the prompt bucket.
     assert G._shape_key(4, 128, 4096) != G._shape_key(4, 2048, 4096)
     model = _Model()
     stats = {"alloc": 3 * GB, "peak": 3 * GB}
@@ -306,6 +309,35 @@ def test_oom_is_raised_when_a_redo_is_not_safe(G, graphs, kwargs):
     assert model.held() == 1
 
 
+def test_oom_redo_runs_with_a_restartable_stopping_criterion(G):
+    class _Restartable:
+        _unsloth_restartable = True
+
+    model = _Model()
+    model.keep(1, 2816)
+    seen = []
+    with G.generate_scope():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = G.generate_with_fallback(
+                model,
+                _oom_while_graphed(G, seen),
+                True,
+                (),
+                {"stopping_criteria": [_Restartable()]},
+            )
+    assert out == "eager-output" and seen == [True, False]
+    model.keep(1, 2816)
+    with G.generate_scope(), pytest.raises(torch.cuda.OutOfMemoryError):
+        G.generate_with_fallback(
+            model,
+            _oom_while_graphed(G, []),
+            True,
+            (),
+            {"stopping_criteria": [_Restartable(), object()]},
+        )
+
+
 def test_oom_in_the_eager_redo_propagates(G):
     model = _Model()
     calls = []
@@ -343,7 +375,7 @@ def test_keep_only_drops_other_batch_sizes_and_keeps_this_ones_graphs(G):
     assert G.keep_only(model, 4) is True
     assert {k for a in model.attns for k in a._unsloth_graph_buffers} == {(4, torch.float16, CUDA0)}
     assert [k[0] for k in state.graphs] == [4] and state.pool is not None
-    # The kept graphs still read valid buffers: no epoch bump, so the next call of this shape replays.
+    # No epoch bump: the kept graphs still read valid buffers.
     assert G.BUFFER_EPOCH == epoch
     assert all(
         a.paged_attention is a._unsloth_graph_buffers[(4, torch.float16, CUDA0)][0]
@@ -393,8 +425,7 @@ def test_eager_redo_is_counted(G):
 
 
 def test_causal_lm_forward_calls_the_training_release():
-    """The hook lives in llama.py's _CausalLM_fast_forward (importing unsloth needs an accelerator,
-    so this reads the source): a training forward with grad on releases what generate() kept."""
+    """Reads the source because importing unsloth needs an accelerator."""
     import ast
 
     source = (_SOURCE.parent / "llama.py").read_text(encoding = "utf-8")
@@ -417,9 +448,7 @@ def test_causal_lm_forward_calls_the_training_release():
     )
     text = ast.unparse(gen)
     assert "keep_only" in text and "HELD" in text
-    # A call the plan says cannot fit graphed runs eagerly from the start; graphed calls record their peak.
     assert "plan_call" in text and "eager_scope" in text and "record_need" in text
-    # Plan and keep_only use the expanded decode batch.
     assert text.count("decode_batch(") >= 2
 
 
@@ -474,14 +503,14 @@ def test_plan_sizes_the_expanded_batch(G):
 
 def test_keep_only_keeps_the_batch_size_decode_used(G):
     model = _Model()
-    state = _with_graphs(G, model, 1, 4)  # decoded at bs 4
+    state = _with_graphs(G, model, 1, 4)
     assert G.decode_batch_used(model) == 4
     G.keep_only(model, None)
     assert {k for a in model.attns for k in a._unsloth_graph_buffers} == {(4, torch.float16, CUDA0)}
     assert [k[0] for k in state.graphs] == [4]
 
 
-@pytest.mark.parametrize("model_type", ["mistral", "gemma", "gemma2"])
+@pytest.mark.parametrize("model_type", ["cohere", "gemma", "gemma2"])
 def test_a_model_type_that_never_graphs_keeps_eager_oom_and_planning(G, model_type):
     model = _Model()
     model.config.model_type = model_type
@@ -658,7 +687,6 @@ def test_planning_honours_an_explicit_max_length_in_the_caller_generation_config
     config = transformers.GenerationConfig(max_length = 4096)
     assert ns["_generation_max_len"](model, (ids,), {"generation_config": config}) == 0
     assert ns["_generation_plan_len"](model, (ids,), {"generation_config": config}) == 4096
-    # The model's default config is not a request, and max_new_tokens still wins.
     assert ns["_generation_plan_len"](model, (ids,), {}) == 0
     assert (
         ns["_generation_plan_len"](
@@ -669,7 +697,7 @@ def test_planning_honours_an_explicit_max_length_in_the_caller_generation_config
 
 
 def test_cache_growth_cap_uses_the_planned_length():
-    # The planner budgets plan_len rows; start_generation's hint caps the cache growth, so both must get it.
+    # The planner and start_generation's cache growth cap must both get plan_len.
     import ast
 
     path = Path(_SOURCE).with_name("llama.py")
@@ -685,3 +713,143 @@ def test_cache_growth_cap_uses_the_planned_length():
     assert args["start_generation"][0].id == "plan_len"
     assert args["short_call"][1].id == "plan_len"
     assert args["plan_call"][4].id == "plan_len"
+
+
+def _graphed(
+    G,
+    model,
+    bsz = 4,
+):
+    model.keep(bsz, 512)
+    G._state(model).graphs[(bsz,)] = object()
+    model.__dict__[G.HELD] = True
+
+
+def _keep_env(
+    G,
+    monkeypatch,
+    steps,
+    peak = 5 * GB,
+    allocated = 2 * GB,
+    free = 10 * GB,
+):
+    monkeypatch.setattr(G, "_held", lambda model, modules = None: (GB, CUDA0))
+    monkeypatch.setattr(G, "_optimizer_steps", lambda: steps[0])
+    monkeypatch.setattr(G, "_allocator", lambda device: (allocated, 0, peak))
+    monkeypatch.setattr(G, "_free_bytes", lambda device: free)
+
+
+def test_auto_keeps_graphs_through_training_only_after_a_measured_step(G, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", raising = False)
+    steps = [0]
+    _keep_env(G, monkeypatch, steps)
+    model = _Model()
+    _graphed(G, model)
+    assert G.release_for_training(model) is True
+    assert model.held() == 0 and not G._state(model).graphs
+    steps[0] += 1
+    _graphed(G, model)
+    # peak - allocated + held = 4 GB <= half of the 10 GB free, so graphs are kept.
+    assert G.release_for_training(model) is False
+    assert model.held() == 1 and G._state(model).graphs
+    # The store holds the buffers; the training forward must see no decode attributes.
+    assert not any("paged_attention" in a.__dict__ for a in model.attns)
+    assert model.__dict__[G.KEEP_CASTS] is True
+    assert G.release_if_training(model) is False and G._state(model).graphs
+    monkeypatch.setattr(G, "_free_bytes", lambda device: 7 * GB)
+    assert G.release_for_training(model) is True
+    assert model.held() == 0 and not model.__dict__.get(G.KEEP_CASTS)
+
+
+@pytest.mark.parametrize("mode, kept", [("0", False), ("1", True)])
+def test_keep_for_training_modes(G, monkeypatch, mode, kept):
+    monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", mode)
+    _keep_env(G, monkeypatch, [0], free = 0)
+    model = _Model()
+    _graphed(G, model)
+    assert G.release_for_training(model) is (not kept)
+    assert bool(G._state(model).graphs) is kept
+    # force (the OOM redo) always frees.
+    _graphed(G, model)
+    assert G.release_for_training(model, force = True) is True
+    assert model.held() == 0 and not G._state(model).graphs
+
+
+def test_nothing_to_keep_releases(G, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", "1")
+    _keep_env(G, monkeypatch, [0])
+    model = _Model()
+    model.keep(4, 512)  # buffers, no graph
+    assert G.keep_for_training(model) is False
+
+
+def test_freed_cublas_workspaces_invalidate_every_graph(G, monkeypatch):
+    # Inductor's CUDA graph trees free the cuBLAS workspaces captured decode steps wrote into.
+    calls = []
+    monkeypatch.setattr(
+        torch._C, "_cuda_clearCublasWorkspaces", lambda: calls.append(1), raising = False
+    )
+    G._watch_cublas_workspaces()
+    buffers, weights = G.BUFFER_EPOCH, G.WEIGHTS_EPOCH
+    torch._C._cuda_clearCublasWorkspaces()
+    assert calls == [1] and G.BUFFER_EPOCH == buffers + 1 and G.WEIGHTS_EPOCH == weights + 1
+    G._watch_cublas_workspaces()
+    torch._C._cuda_clearCublasWorkspaces()
+    assert calls == [1, 1] and G.BUFFER_EPOCH == buffers + 2
+
+
+class _FakeVMM:
+    def __init__(self, busy = False):
+        self.busy, self.asleep, self.woken = busy, set(), 0
+
+    def buffer_of(self, tensor):
+        return self if isinstance(tensor, torch.Tensor) and tensor.dim() == 5 else None
+
+    def in_use(self, tensor):
+        return self.busy
+
+    def sleep(self, tensor):
+        self.asleep.add(id(tensor))
+        return tensor.numel()
+
+    def wake(self, tensor):
+        if id(tensor) in self.asleep:
+            self.asleep.discard(id(tensor))
+            self.woken += 1
+            return True
+        return False
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_vmm_caches_sleep_through_training_from_the_first_round(G, monkeypatch, busy):
+    monkeypatch.delenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", raising = False)
+    vmm = _FakeVMM(busy)
+    monkeypatch.setattr(G, "_vmm_module", lambda: vmm)
+    monkeypatch.setattr(G, "_total_bytes", lambda device: 80 * GB)
+    _keep_env(G, monkeypatch, [0], free = 0)  # no measured step, no headroom: only sleeping can keep
+    monkeypatch.setattr(G, "_held", lambda model, modules = None: (0, CUDA0))
+    model = _Model()
+    _graphed(G, model)
+    caches = [bufs[0] for a in model.attns for bufs in a._unsloth_graph_buffers.values()]
+    released = G.release_for_training(model)
+    if busy:
+        # A caller still viewing a cache means release as usual, with nothing slept.
+        assert released is True and model.held() == 0 and not vmm.asleep
+        return
+    assert released is False and G._state(model).graphs and model.held() == 1
+    assert vmm.asleep == {id(t) for t in caches}
+    assert not any("paged_attention" in a.__dict__ for a in model.attns)
+
+
+@pytest.mark.parametrize("awake", [True, False])
+def test_a_sleeping_cache_gets_no_reuse_credit(G, monkeypatch, awake):
+    # A slept VMM cache gave its pages to training; the next generate must map them again.
+    model = torch.nn.Module()
+    model.attn = _Attn()
+    buf = torch.zeros(8, 4)
+    model.attn.__dict__["_unsloth_graph_buffers"] = {"k": (buf,)}
+    monkeypatch.setattr(G, "_vmm_buffer", lambda t: types.SimpleNamespace(awake = awake))
+    assert G._kept_buffers(model, "k", 4) == (
+        True,
+        buf.numel() * buf.element_size() if awake else 0,
+    )

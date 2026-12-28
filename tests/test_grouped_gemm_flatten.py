@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The dX expert loop used the builtin range(..., flatten = FLATTEN): Triton drops keywords there."""
+"""Triton drops keywords on builtin range, so flatten=FLATTEN is lost there."""
 
 import ast
 import sys
@@ -26,7 +26,7 @@ def bw():
         from unsloth.kernels.moe.grouped_gemm.kernels import backward
     except Exception as exc:
         if torch.cuda.is_available():
-            raise  # a real import regression, not an unsupported host
+            raise
         pytest.skip(f"grouped_gemm needs a GPU build: {exc}")
     return backward
 
@@ -48,7 +48,6 @@ def test_dw_kernel_has_no_dead_flatten_constexpr(bw):
     assert "FLATTEN" not in bw._grouped_gemm_dW_kernel.arg_names
 
 
-# Triton < 3.4 resolves the constexpr-off tl.make_tensor_descriptor branches while hashing.
 @pytest.mark.skipif(not hasattr(tl, "make_tensor_descriptor"), reason = "needs Triton >= 3.4")
 @pytest.mark.parametrize("flatten", [True, False])
 def test_dx_expert_loop_ir_carries_flatten(bw, flatten):

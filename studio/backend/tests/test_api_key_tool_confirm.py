@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Approving a call that names host paths runs it without the OS sandbox: the Unsloth UI's choice, not an API key's."""
+"""A UI approval of a host-path call runs unsandboxed; an API key's own call does not."""
 
 import asyncio
 import json
@@ -69,8 +69,6 @@ def _client_for(account):
 
 
 class _Launcher:
-    """Stands in for the python tool: the real launch decision, with the OS sandbox stubbed out."""
-
     def __init__(self, monkeypatch, workdir):
         self.workdir = str(workdir)
         self.launches: list[tuple[str, str]] = []
@@ -102,7 +100,7 @@ class _Launcher:
         prepared = tools._prepare_tool_launch(
             plan,
             host_access_approved = approved and tools._reaches_host_paths("python", code),
-            host_script = code,
+            host_paths = ("python", code),
         )
         for path in getattr(prepared, "cleanup_paths", None) or []:
             shutil.rmtree(path, ignore_errors = True)
@@ -112,8 +110,6 @@ class _Launcher:
 
 
 class _Approver:
-    """Answers each parked call through POST /api/inference/tool-confirm, as a client would."""
-
     def __init__(self, client, decision):
         self.client = client
         self.decision = decision
@@ -282,7 +278,7 @@ def test_operator_opt_in_restores_api_key_host_approval(monkeypatch, tmp_path, l
         mode = "auto",
     )
     assert statuses == [200]
-    assert launches == [("software-safeguards", "auto")]
+    assert launches == [("os-sandbox", "auto")]
 
 
 @pytest.mark.parametrize("loop", _LOOPS)
@@ -298,7 +294,7 @@ def test_ui_session_host_approval_is_unchanged(monkeypatch, tmp_path, loop):
         mode = "auto",
     )
     assert statuses == [200]
-    assert launches == [("software-safeguards", "auto")]
+    assert launches == [("os-sandbox", "auto")]
 
 
 @pytest.mark.parametrize("loop", _LOOPS)
@@ -335,7 +331,6 @@ def test_api_key_can_still_approve_a_sandboxed_call(monkeypatch, tmp_path, loop)
 
 @pytest.mark.parametrize("loop", _LOOPS)
 def test_a_ui_approval_does_not_unsandbox_an_api_key_request(monkeypatch, tmp_path, loop):
-    """The launch side holds on its own: an API-key request keeps the OS sandbox whoever approves."""
     statuses, launches = _drive(
         loop,
         monkeypatch,
@@ -387,7 +382,6 @@ def test_approval_grants_host_access_matches_the_executor(name, arguments, grant
 def test_an_approved_api_key_terminal_call_refuses_when_the_sandbox_is_gone(
     monkeypatch, tmp_path, api_key
 ):
-    """The terminal holds like python: an approved host-path command from an API key never falls back to the host."""
     plans, fallbacks = [], []
     monkeypatch.setattr(tools, "_get_workdir", lambda _sid: str(tmp_path))
     monkeypatch.setattr(tools, "_account_confinement", lambda: None)
@@ -419,6 +413,6 @@ def test_an_approved_api_key_terminal_call_refuses_when_the_sandbox_is_gone(
         assert [p.requested_mode for p in plans] == ["required"]
         assert fallbacks == []
     else:
-        # A UI request keeps its approval: software safeguards off the workdir, as before.
-        assert plans == []
-        assert fallbacks == [("auto", "user_approved_host_access")]
+        # A UI request uses auto mode: only a vanished sandbox falls back.
+        assert [p.requested_mode for p in plans] == ["auto"]
+        assert fallbacks == [("auto", "sandbox_became_unavailable")]

@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioApiError, runAudio } from "../api";
-import { reportAudioFailure } from "../audio-failure-actions";
+import {
+  type AudioOptionValues,
+  audioOptionSpecsFor,
+  audioOptionsForRequest,
+} from "../audio-options";
 import { selectionExpired, sourceRefOf } from "../audio-run-request";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { AudioSourceInputHandle } from "../simple/source-context";
+import type { GenerateBlocker } from "../generate-blocker";
 import {
   type OverlapValue,
+  SEPARATE_EXPIRED_MESSAGE,
   type SeparateBlockerKind,
-  estimateSeparateSeconds,
   overlapReloads,
   separateBlocker,
   separateCpuWarning,
+  separateRunOptions,
 } from "../separate-policy";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioSeparateStore } from "../stores/audio-separate-store";
@@ -27,49 +31,19 @@ import {
 } from "../tools/select";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
-import type { AudioGallery } from "./use-audio-gallery";
-import type { AudioModelSlot } from "./use-audio-model-slot";
-import { showRunResult } from "./use-clone-generation";
+import type { RunGeneration } from "./use-generation-run";
 
-export const SEPARATE_TRACK_EXPIRED_MESSAGE =
-  "This track expired. Add it again.";
+export const SEPARATE_TRACK_EXPIRED_MESSAGE = SEPARATE_EXPIRED_MESSAGE;
 
-/** Mirrors useCloneGeneration so Stop, phases and errors behave the same. */
 export function useSeparateGeneration({
   status,
-  busyRef,
-  setBusy,
-  updateGenerationPhase,
-  generateAbort,
-  setMode,
-  refreshStatus,
-  activeRef,
-  modeRef,
+  runGeneration,
   audioDevice,
-  refreshGallery,
-  selectClip,
-  setFallbackClip,
-  setSelectedId,
-  pendingTranscribeRelease,
-  replayQueuedTtsPick,
-}: Pick<
-  AudioHostState,
-  | "status"
-  | "busyRef"
-  | "setBusy"
-  | "updateGenerationPhase"
-  | "generateAbort"
-  | "setMode"
-  | "refreshStatus"
-  | "activeRef"
-  | "modeRef"
-  | "audioDevice"
-> &
-  Pick<
-    AudioGallery,
-    "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
-  > &
-  Pick<AudioModelSlot, "pendingTranscribeRelease" | "replayQueuedTtsPick">) {
+  audioOptionValues,
+}: Pick<AudioHostState, "status" | "audioDevice"> & {
+  runGeneration: RunGeneration;
+  audioOptionValues: AudioOptionValues;
+}) {
   const source = useAudioSeparateStore((state) => state.source);
   const lastOverlapByModel = useAudioSeparateStore(
     (state) => state.lastOverlapByModel,
@@ -77,21 +51,25 @@ export function useSeparateGeneration({
   const storedToolValues = useAudioCloneStore((state) => state.toolValues);
   const model = status?.active_model ?? null;
   const family = status?.audio_family ?? null;
+  const separation = status?.audio_separation ?? null;
+  const audioOptionSpecs = useMemo(
+    () =>
+      status?.audio_server_task === "s2s"
+        ? audioOptionSpecsFor(status, "separate")
+        : [],
+    [status],
+  );
+  const specOptions = useMemo(
+    () => audioOptionsForRequest(audioOptionSpecs, audioOptionValues),
+    [audioOptionSpecs, audioOptionValues],
+  );
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [sourceStatus, setSourceStatus] = useState<AudioSourceStatus>({
     phase: "idle",
   });
   const sourceHandle = useRef<AudioSourceInputHandle | null>(null);
   const [expiredSourceId, setExpiredSourceId] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<{
-    groupId: string | null;
-    stems: number;
-  } | null>(null);
   const [reloading, setReloading] = useState(false);
-  const [pendingRun, setPendingRun] = useState<{
-    title: string;
-    model: string | null;
-  } | null>(null);
 
   const toolContext = useMemo(
     () =>
@@ -155,7 +133,7 @@ export function useSeparateGeneration({
     sourceError: sourceStatus.phase === "error" ? sourceStatus.message : null,
   });
   const addTrack = {
-    label: "Add a track",
+    label: "Add a recording",
     onClick: () => sourceHandle.current?.focus(),
   };
   const blockerActions: Partial<
@@ -174,7 +152,7 @@ export function useSeparateGeneration({
     ],
     "too-long": [
       {
-        label: "Pick a shorter track",
+        label: "Pick a shorter recording",
         onClick: () => sourceHandle.current?.browse(),
       },
     ],
@@ -186,113 +164,55 @@ export function useSeparateGeneration({
       }
     : null;
 
-  const estimateSeconds = estimateSeparateSeconds(
-    family,
-    source?.durationS,
-    overlap,
-  );
   const cpuWarning = separateCpuWarning(family, audioDevice);
 
   const handleGenerate = useCallback(async () => {
-    const state = useAudioSeparateStore.getState();
-    if (!state.source || inputBlocker) return;
-    if (busyRef.current) return;
-    busyRef.current = "generating";
-    setBusy("generating");
-    setLastResult(null);
-    updateGenerationPhase("preparing");
-    const releaseInFlight = pendingTranscribeRelease.current;
-    if (releaseInFlight && !(await releaseInFlight)) {
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      setMode("transcribe");
-      return;
-    }
+    const track = useAudioSeparateStore.getState().source;
+    if (!track || inputBlocker) return;
     const runModel = model;
-    const controller = new AbortController();
-    generateAbort.current = controller;
-    setReloading(willReload);
-    setPendingRun({ title: state.source.name, model: runModel });
-    updateGenerationPhase("generating");
-    try {
-      const response = await runAudio(
-        {
-          workflow: "separate",
-          inputs: { source: sourceRefOf(state.source) },
-          options: toolRequest.patch.options,
-        },
-        controller.signal,
-      );
-      if (runModel && overlapPanel) {
-        useAudioSeparateStore.getState().setLastOverlap(runModel, overlap);
-      }
-      updateGenerationPhase("finishing");
-      await showRunResult({
-        response,
-        text: state.source.name,
-        refreshGallery,
-        selectClip,
-        setFallbackClip,
-        setSelectedId,
-        workflow: "separate",
-      });
-      setLastResult({
-        groupId: response.group_id,
-        stems: response.clips.length,
-      });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        updateGenerationPhase("finishing");
-        reportAudioFailure(error);
-        const expired =
+    await runGeneration({
+      title: track.name,
+      workflow: "separate",
+      model,
+      run: async ({ signal, finishing, show }) => {
+        setReloading(willReload);
+        const response = await runAudio(
+          {
+            workflow: "separate",
+            inputs: { source: sourceRefOf(track) },
+            options: separateRunOptions(toolRequest.patch.options, specOptions),
+          },
+          signal,
+        );
+        if (runModel && overlapPanel) {
+          useAudioSeparateStore.getState().setLastOverlap(runModel, overlap);
+        }
+        finishing();
+        await show({ response, text: track.name, workflow: "separate" });
+      },
+      failed: "Separation failed.",
+      expired: (error) => {
+        const gone =
           error instanceof AudioApiError &&
           error.status === 404 &&
-          state.source.kind === "input";
-        if (expired) {
-          setExpiredSourceId(state.source.id);
-          sourceHandle.current?.markExpired();
-        }
-        const message = expired
-          ? SEPARATE_TRACK_EXPIRED_MESSAGE
-          : error instanceof Error
-            ? error.message
-            : "Separation failed.";
-        setGenerationError(message);
-        if (!expired) toast.error(message);
-        await refreshStatus();
-      }
-    } finally {
-      generateAbort.current = null;
-      setReloading(false);
-      setPendingRun(null);
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      if (activeRef.current && modeRef.current === "speak")
-        replayQueuedTtsPick();
-    }
+          track.kind === "input";
+        if (!gone) return null;
+        setExpiredSourceId(track.id);
+        sourceHandle.current?.markExpired();
+        return SEPARATE_TRACK_EXPIRED_MESSAGE;
+      },
+      setError: setGenerationError,
+      onEnd: () => setReloading(false),
+    });
   }, [
     inputBlocker,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    pendingTranscribeRelease,
-    setMode,
+    runGeneration,
     model,
-    generateAbort,
     willReload,
     toolRequest,
+    specOptions,
     overlapPanel,
     overlap,
-    refreshGallery,
-    selectClip,
-    setFallbackClip,
-    setSelectedId,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    replayQueuedTtsPick,
   ]);
 
   useEffect(() => {
@@ -309,19 +229,14 @@ export function useSeparateGeneration({
     toolPanels,
     toolValues,
     handleToolValueChange,
-    family,
-    overlap,
-    willReload,
+    goal: separation?.goal ?? null,
+    audioOptionSpecs,
     reloading,
-    pendingRun,
-    estimateSeconds,
     cpuWarning,
     blocker,
     handleGenerate,
     generationError,
     setGenerationError,
-    lastResult,
-    clearLastResult: () => setLastResult(null),
   };
 }
 

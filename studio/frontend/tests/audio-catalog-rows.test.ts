@@ -43,7 +43,7 @@ function row(over: Partial<Row>): Row {
 test("More rows skip the seed, UNOFFERED and unsupported rows, and keep Community rows in status order", () => {
   const rows = [
     row({ folder: "Kokoro-82M-GGUF" }),
-    row({ folder: "Sidon-GGUF" }),
+    row({ folder: "Smart-Turn-v3-GGUF" }),
     row({
       folder: "Broken-GGUF",
       workflows: [],
@@ -70,7 +70,7 @@ test("More rows skip the seed, UNOFFERED and unsupported rows, and keep Communit
   // Judged against the installed runtime's specs, a supported UNOFFERED folder is listed.
   assert.deepEqual(
     catalogMoreRows(rows, true).map((r) => r.display_name),
-    ["Alpha", "Sidon-GGUF", "Drama 3", "Beta", "Zeta"],
+    ["Alpha", "Smart-Turn-v3-GGUF", "Drama 3", "Beta", "Zeta"],
   );
 });
 
@@ -86,7 +86,7 @@ test("catalogById keys by lower-case id; an option carries name, description and
   );
   assert.deepEqual(
     [option.name, option.isGguf, option.sizeBytes, option.description],
-    ["New-TTS-GGUF", true, 2048, "New TTS · Text to Speech"],
+    ["New-TTS-GGUF", true, 2048, "New TTS · Speech"],
   );
   const community = catalogModelOption(
     row({
@@ -97,7 +97,7 @@ test("catalogById keys by lower-case id; an option carries name, description and
   );
   assert.deepEqual(
     [community.name, community.description],
-    ["Jmica/Drama-3-GGUF", "Text to Speech"],
+    ["Jmica/Drama-3-GGUF", "Speech"],
   );
 });
 
@@ -110,17 +110,17 @@ test("audioRowDescription names pages, up to three languages and the status", ()
         status: "experimental",
       }),
     ),
-    "Text to Speech, Clone · English, Chinese, Japanese +2 · Experimental",
+    "Speech, Copied voice · English, Chinese, Japanese +2 · Experimental",
   );
   for (const languages of [["auto"], null]) {
     assert.equal(
       audioRowDescription(row({ languages, status: null })),
-      "Text to Speech",
+      "Speech",
     );
   }
   assert.equal(
     audioRowDescription(row({ languages: ["zz-not-a-tag-%"] })),
-    "Text to Speech · ZZ-NOT-A-TAG-%",
+    "Speech · ZZ-NOT-A-TAG-%",
   );
 });
 
@@ -252,6 +252,12 @@ test("a catalog ASR pick carries the speech-recognition tag so it loads on Trans
     "automatic-speech-recognition",
   );
   assert.equal(withCatalogPipelineTag(byId, tts.id, meta), meta);
+  const chat = { ...meta, pipelineTag: "text-generation" };
+  assert.equal(
+    withCatalogPipelineTag(byId, asr.id, chat).pipelineTag,
+    "automatic-speech-recognition",
+  );
+  assert.equal(withCatalogPipelineTag(byId, tts.id, chat), chat);
   const tagged = { ...meta, pipelineTag: "text-to-speech" };
   assert.equal(withCatalogPipelineTag(byId, asr.id, tagged), tagged);
   assert.match(

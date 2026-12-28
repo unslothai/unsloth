@@ -79,7 +79,7 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setattr(diffusion_compat, "assert_pick_is_not_speech", lambda *a, **k: None)
     monkeypatch.setattr(inference, "_guard_diffusion_load_against_training", lambda: None)
 
-    async def no_ordinal(gpu_ids):
+    async def no_ordinal(gpu_ids, **_kwargs):
         return None
 
     monkeypatch.setattr(inference, "_selected_gpu_ordinal", no_ordinal)

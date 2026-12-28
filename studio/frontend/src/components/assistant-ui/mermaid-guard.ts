@@ -11,22 +11,20 @@ const FETCHING_TAG =
 const STYLE_START = /(^|[;\s])[^\S\n]*(?:classDef|style|linkStyle)\b/gi;
 const STYLE_FETCH = /\\|url\s*\(|image(?:-set)?\s*\(|cross-fade\s*\(|element\s*\(|@import/i;
 const STYLE_FETCHES = new RegExp(STYLE_FETCH.source, "gi");
-// These lexers allow mid-line styles and brackets in ids, so every keyword counts.
+// These lexers allow mid-line styles and brackets in ids: all keywords count.
 const MIDLINE_STYLE = /^[^\S\n]*(?:stateDiagram|erDiagram|block(?:-beta)?|requirementDiagram)\b/im;
 const STATE_DIAGRAM = /^\s*stateDiagram/;
 const STATE_LABEL = /^[^\S\n]*state[^\S\n]+"[^"\n{}]*"/;
-// These markers take lexer priority over a quoted state description.
 const STATE_EXIT = /<<(?:fork|join|choice)>>|\[\[(?:fork|join|choice)\]\]/i;
 const STATE_CONTEXT = /"|accDescr\s*\{|\b(?:style|classDef)(?:[^\S\n]+[\w,]+)?[^\S\n]*$/i;
 
 const STYLED_TAG = /<([a-z][^<>]*\bstyle\s*=[^<>]*)/gi;
 const CHAR_REF = /(?:&#|#)(x[0-9a-f]+|\d+);?/gi;
-// Named references can hide CSS escapes after numeric decoding.
+// Named references can hide CSS escapes after numeric decode.
 const CSS_FETCH = /url|image|cross-fade|element\s*\(|@import|\\|&/i;
 
 const COMMENT_LINE = /^[^\S\n]*%%(?!\{).*$/gm;
 
-// Sequence details can import unseen page-element JSON.
 const DETAILS_LINE = /^[^\S\n]*details\b[^:\n[({]*:.*$/gim;
 const SEQUENCE = /^[^\S\n]*sequenceDiagram\b/m;
 
@@ -40,7 +38,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Lexer ambiguity requires scanning every overlapping opener.
 function shapeDataBlocks(source: string): { start: number; end: number; body: string }[] {
   const blocks: { start: number; end: number; body: string }[] = [];
   if (!source.includes("@{")) return blocks;
@@ -58,8 +55,9 @@ function shapeDataBlocks(source: string): { start: number; end: number; body: st
   }
   const hintEnd = new Int32Array(source.length + 1).fill(-1);
   for (let index = source.length - 1; index >= 0; index--) {
-    if (source[index] === "\\") hintEnd[index] = index + 1;
-    else if (source.slice(index, index + 3).toLowerCase() === "img") hintEnd[index] = index + 3;
+    if (source[index] === "\\" || source[index] === "#") hintEnd[index] = index + 1;
+    // Mermaid strips %%{...}%% anywhere, even inside the img key.
+    else if (/^img|^%%\{/i.test(source.slice(index, index + 3))) hintEnd[index] = index + 3;
     else hintEnd[index] = hintEnd[index + 1];
   }
   for (let open = source.indexOf("@{"); open >= 0; open = source.indexOf("@{", open + 2)) {
@@ -72,17 +70,18 @@ function shapeDataBlocks(source: string): { start: number; end: number; body: st
   return blocks;
 }
 
-// Mermaid displays this as @ without opening shape data.
 const INERT_OPENER = "#64;{";
 
-// Overlapping blocks can require quadratic parsing; cap total body bytes.
+// Overlapping blocks can parse quadratically; cap total body bytes.
 const PARSE_BUDGET = 1 << 20;
 
+// One lazy body per row: repeated groups double time per directive.
+const DIRECTIVE_OPENER = /@[^\S\n]*%%\{[\s\S]*?\}%%[^\S\n]*(?=\{)/g;
+
 function withoutRemoteShapeImages(source: string): string {
-  let current = source;
+  let current = source.replace(DIRECTIVE_OPENER, "@");
   let budget = PARSE_BUDGET;
   for (let pass = 0; pass < 8; pass++) {
-    // Preserve offsets and prevent comment quotes/openers from hiding later blocks.
     const scanned = current.replace(COMMENT_LINE, (line) => " ".repeat(line.length));
     const fetching: { start: number; end: number; replaced: string }[] = [];
     for (const block of shapeDataBlocks(scanned)) {
@@ -117,17 +116,35 @@ function withoutRemoteShapeImages(source: string): string {
   return current.replaceAll("@{", INERT_OPENER);
 }
 
-function withoutRemoteImage(body: string): string | null {
-  let doc: unknown;
+function parsedShapeData(text: string): unknown {
   try {
-    // Use Mermaid's YAML semantics so escaped keys are decoded.
-    doc = load(body.includes("\n") ? `${body}\n` : `{\n${body}\n}`, { schema: JSON_SCHEMA });
+    return load(text, { schema: JSON_SCHEMA });
   } catch {
-    return /img|\\/i.test(body) ? "" : null;
+    return undefined;
   }
-  if (!isRecord(doc) || !("img" in doc)) return null;
-  if (typeof doc.img === "string" && INLINE_IMAGE.test(doc.img)) return null;
-  const rest = Object.fromEntries(Object.entries(doc).filter(([key]) => key !== "img"));
+}
+
+function withoutRemoteImage(rawBody: string): string | null {
+  const body = rawBody.replace(DIRECTIVE, "").replace(CHAR_REF, (_ref, code: string) => {
+    const point = code[0].toLowerCase() === "x" ? parseInt(code.slice(1), 16) : Number(code);
+    return point <= 0x10ffff ? String.fromCodePoint(point) : "";
+  });
+  const readings = [
+    body.includes("\n") ? parsedShapeData(`${body}\n`) : undefined,
+    parsedShapeData(`{\n${body}\n}`),
+  ].filter((doc) => doc !== undefined);
+  if (readings.length === 0) return /img|\\/i.test(body) ? "" : null;
+  const fetching = readings.find(
+    (doc) => isRecord(doc) && "img" in doc && !(typeof doc.img === "string" && INLINE_IMAGE.test(doc.img)),
+  );
+  if (fetching === undefined) {
+    // A quoted img key or value may hide a fetch: fail closed.
+    const keyed = readings.some((doc) => isRecord(doc) && "img" in doc);
+    return !keyed && /["']\s*img\s*["']?\s*:|img\s*:\s*["']?\s*(?!data:)[a-z/\\]/i.test(body) ? "" : null;
+  }
+  const rest = Object.fromEntries(
+    Object.entries(fetching as Record<string, unknown>).filter(([key]) => key !== "img"),
+  );
   return Object.keys(rest).length > 0 ? `@{ ${JSON.stringify(rest).slice(1, -1)} }` : "";
 }
 
@@ -140,7 +157,6 @@ function withoutRemoteIcon(json: string): string | null {
   }
   if (!isRecord(properties) || typeof properties.icon !== "string") return null;
   const icon = properties.icon.trim();
-  // @id refers to an element already on the page.
   if (icon.startsWith("@") || INLINE_IMAGE.test(icon)) return null;
   const rest = Object.fromEntries(Object.entries(properties).filter(([key]) => key !== "icon"));
   return ` ${JSON.stringify(rest)}`;
@@ -175,7 +191,6 @@ export function stripRemoteDiagramImages(source: string): string {
   if (SEQUENCE.test(scanned)) out = out.replace(DETAILS_LINE, "");
   const midLine = MIDLINE_STYLE.test(scanned.replace(DIRECTIVE, ""));
   const stateLabels = STATE_DIAGRAM.test(scanned.replace(FRONT_MATTER, "").replace(DIRECTIVE, ""));
-  // Quotes, descriptions and unfinished CSS can carry lexer state across lines.
   let quoteFree = true;
   return out
     .replace(DIRECTIVE, (block) => (STYLE_FETCH.test(block) ? "" : block))
