@@ -722,6 +722,34 @@ def test_the_complete_copy_of_a_base_loads(
         assert set(opened) == {loads}
 
 
+def test_a_base_without_the_second_experts_config_is_not_complete(
+    two_roots, video_backend, tmp_path
+):
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    from core.inference.video_families import detect_video_family
+
+    family = "wan2.2-t2v-a14b"
+    repo = prefer_ungated_mirror(detect_video_family(family, family).base_repo, None)
+    source = _tiny_wan(2)
+    _base_copy(source, two_roots[0], repo, "a" * 40, 1.0)
+    active = _base_copy(source, two_roots[1], repo, "b" * 40, 2.0)
+    (active / "transformer_2" / "config.json").unlink()
+    names = ["wan_high_noise.safetensors", "wan_low_noise.safetensors"]
+    for part, name in zip(("transformer", "transformer_2"), names):
+        _write_model(getattr(source, part), tmp_path / name)
+    progress, _ = _load_offline(
+        str(tmp_path),
+        "single_file",
+        backend = video_backend,
+        gguf_filename = names[0],
+        family_override = family,
+        speed_mode = "off",
+        transformer_quant = "off",
+        text_encoder_quant = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+
+
 def test_a_pinned_base_is_never_swapped_for_another_commit(two_roots):
     from core.inference.diffusion_offline_source import offline_base_snapshot, offline_config_source
 

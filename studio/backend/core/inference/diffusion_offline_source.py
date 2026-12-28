@@ -77,18 +77,24 @@ def offline_base_snapshot(
     from .diffusion_families import (
         _cached_revisions,
         _is_local_path,
+        _json_dict,
         local_pipeline_components_are_complete,
     )
 
     indexes = ("model_index.json", "modular_model_index.json")
 
     def complete(folder: Path) -> bool:
-        return all((folder / name / "config.json").is_file() for name in denoisers) and any(
-            local_pipeline_components_are_complete(
-                folder, name, excluded_components = (*denoisers, *skip)
-            )
-            for name in indexes
-        )
+        for index in indexes:
+            listed = _json_dict(folder / index) or {}
+            # A single-expert index lists transformer_2 as [null, null].
+            own = [name for name in denoisers if any(listed.get(name) or ())]
+            if all(
+                (folder / name / "config.json").is_file() for name in own
+            ) and local_pipeline_components_are_complete(
+                folder, index, excluded_components = (*denoisers, *skip)
+            ):
+                return True
+        return False
 
     try:
         from huggingface_hub import constants

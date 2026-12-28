@@ -13992,11 +13992,10 @@ class VideoBackend:
                 (fetch_repo,)
                 if revision and fetch_repo
                 else (base, None if _video_no_mirror() else mirror_repo(base)),
-                denoisers = ("transformer",) if own_denoiser else (),
+                denoisers = ("transformer", "transformer_2") if own_denoiser else (),
                 skip = (
                     *skip_te_components,
                     *skip_transformer_components,
-                    *(("transformer_2",) if own_denoiser else ()),
                     *(("vae", "audio_vae", "vocoder", "connectors") if ltx23 else ()),
                 ),
                 revision = revision,
