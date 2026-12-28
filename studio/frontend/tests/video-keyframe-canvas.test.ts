@@ -206,9 +206,9 @@ test("the page applies the first-render size when the family loads, behind the m
   const apply = effect.slice(gate);
   assert.match(
     apply,
-    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,\s*\)/,
+    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,?\s*\)/,
   );
-  assert.match(apply, /setResolutionIntent\(firstSize\)/);
+  assert.match(apply, /showResolution\(firstSize\)/);
   // before the clip-length branch, which returns early
   assert.ok(gate < effect.indexOf("familyDefaultFrames && applyFamilyDefault"));
   const applySize = page.slice(page.indexOf("const applySize = ("), page.indexOf("const applySize = (") + 400);

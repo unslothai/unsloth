@@ -1119,15 +1119,6 @@ def ensure_recompile_limit(limit: int = LTX2_RECOMPILE_LIMIT) -> None:
             pass
 
 
-def _recompile_limit_hit(exc: BaseException) -> bool:
-    try:
-        import torch
-        kind = getattr(torch._dynamo.exc, "FailOnRecompileLimitHit", None)
-    except Exception:  # noqa: BLE001
-        return False
-    return isinstance(kind, type) and isinstance(exc, kind)
-
-
 LTX2_KEEP_GRAPHS_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
 
 
@@ -1152,6 +1143,8 @@ def _run_only(inner: Any, torch: Any) -> Any:
 
 
 def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
+    from .diffusion_speed import recompile_limit_hit
+
     run_only: list = [None]
 
     def adapted(*args: Any, **kwargs: Any) -> Any:
@@ -1164,7 +1157,7 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
         try:
             return inner(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 -- reraised unless the recompile limit was hit
-            if guard is None or guard.error is not None or not _recompile_limit_hit(exc):
+            if guard is None or guard.error is not None or not recompile_limit_hit(exc):
                 raise
             exc.__traceback__ = None
             keep = _run_only(inner, torch) if _keep_graphs_past_limit() else None
@@ -1186,6 +1179,8 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
     adapted._unsloth_stg_adapter = True
     if guard is not None:
         adapted._unsloth_compile_guard = guard
+        if hasattr(guard, "passes_limit"):
+            guard.passes_limit = True
     # A compile moved below an offload hook rebuilds the callable, so re-apply the adapter around it.
     adapted._unsloth_rewrap = lambda new_inner: _stg_adapted(new_inner, guard, transformer, torch)
     return adapted

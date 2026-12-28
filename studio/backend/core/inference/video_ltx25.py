@@ -100,6 +100,7 @@ LTX25_TE_HOSTED_BASE = "Lightricks/LTX-2.5-Diffusers"
 LTX25_LATENT_UPSAMPLER_GB = 1.0
 
 LTX25_SINGLE_FILE_REPO = "Lightricks/LTX-2.5"
+LTX25_SINGLE_DIT = "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
 LTX25_SINGLE_TEXT_ENCODER = "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
 LTX25_SINGLE_VIDEO_VAE = "vae/ltx-2.5-video-vae-conv-bf16.safetensors"
 LTX25_SINGLE_AUDIO_VAE = "vae/ltx-2.5-audio-vae-bf16.safetensors"
@@ -2357,6 +2358,35 @@ def stop_early_pins(client: Any) -> None:
         stop_background_pins(pipe)
 
 
+# Measured on a Radeon 8060S: a load promises this much beside its weights (HIP, kernels, compile processes).
+_SERVER_LOAD_EXTRA_MIB = 10 * 1024
+
+
+def server_weights_mib(plan: Any, te_quant: Optional[str]) -> Optional[int]:
+    """The plan's weights without the text encoder, which its own process loads."""
+    try:
+        encoder_gb = LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB
+        rest = int(plan.estimates["model_dense_mib"]) - int(encoder_gb * 1e9 / (1 << 20))
+        return rest if rest > 0 else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _windows_memory_beside_worker(weights_mib: Optional[int]) -> dict:
+    """What Windows can promise now, and what the server takes of it from now on: each weight as file and as copy."""
+    if sys.platform != "win32" or not weights_mib:
+        return {}
+    try:
+        from .windows_free_pages import _memory_status_mib
+        free_mib = _memory_status_mib()[1]
+    except Exception:  # noqa: BLE001 - no reading: the encoder process keeps the plain copy
+        return {}
+    return {
+        "windows_free_mib": free_mib,
+        "server_takes_mib": 2 * int(weights_mib) + _SERVER_LOAD_EXTRA_MIB,
+    }
+
+
 def start_text_encoder(
     *,
     repo: str,
@@ -2372,6 +2402,7 @@ def start_text_encoder(
     base_repo: Optional[str] = None,
     bind_device: bool = False,
     hosted_only: bool = False,
+    server_weights_mib: Optional[int] = None,
 ) -> Ltx25TextEncoderClient:
     venv_dir = ensure_text_encoder_sidecar()
     te_prequant = None
@@ -2414,6 +2445,8 @@ def start_text_encoder(
     share = user_budget_reserve_share()
     if share > 0:
         client.config["vram_reserve_share"] = share
+    if resident:
+        client.config.update(_windows_memory_beside_worker(server_weights_mib))
     if bind_device:
         # by UUID: a spawned child may enumerate cards in another order
         client.config.update(bind_device = True, device_uuid = _cuda_device_uuid(device))

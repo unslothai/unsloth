@@ -235,6 +235,20 @@ def _packed_matmul(
 ):
     ops = ops or gguf_ops()
     if inverse is None:
+        if not torch.compiler.is_compiling():
+            window = _dequant_cache._WINDOW_GGUF
+            if (
+                window is not None
+                and x.dtype == _compute_dtype(x)
+                and (bias is None or x.dim() == 2)
+            ):
+                weight = window.weight(x, packed, ggml_type, shape, ops)
+                if weight is not None:
+                    if transposed:
+                        return x @ weight
+                    return torch.nn.functional.linear(
+                        x, weight, None if bias is None else bias.to(x.dtype)
+                    )
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
@@ -249,6 +263,44 @@ IN_RECORDED_STEP = [False]
 
 
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+# Radeon chips where prompts and evaluation of GGUF models were timed.
+_TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
+
+
+@functools.cache
+def _timed_radeon(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
+
+
+@functools.cache
+def _nvidia_kernels_launch(device):
+    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
+    if _ON_ROCM or device.type != "cuda":
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return gguf_kernels_available(device)
+
+
+def _inference_ops(device):
+    """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
+    ops = gguf_ops()
+    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+        return gguf_eager_ops()
+    return ops
+
+
+@functools.cache
+def _eval_joins_lora(device):
+    """Whether outside training the LoRA joins the base product before it is rounded."""
+    switch = os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower()
+    return switch not in ("0", "false", "no", "off") and _timed_radeon(device)
 
 
 def _token_in_one_launch(module, x, bias):
@@ -301,7 +353,16 @@ def _cached_matmul(
     compiling = torch.compiler.is_compiling()
     # Eager inference (generate) skips the cached op.
     if not compiling and torch.is_inference_mode_enabled():
-        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+        return _packed_matmul(
+            x,
+            packed,
+            ggml_type,
+            shape,
+            inverse,
+            bias,
+            transposed,
+            _inference_ops(packed.device),
+        )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     x2 = x.reshape(-1, x.shape[-1])
@@ -315,8 +376,12 @@ def _cached_matmul(
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     compiling = torch.compiler.is_compiling()
-    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
+    if not _gguf_route(packed):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    if not compiling and torch.is_inference_mode_enabled():
+        return _effective_weight(
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+        )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
         return torch.ops.unsloth.gguf_cached_dense(*args)
@@ -842,9 +907,12 @@ class UnslothGGUFLinear(nn.Linear):
         if (
             not self.training
             and x.is_cuda
-            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+            and (
+                (_ON_ROCM and (_compiling() or not _eval_joins_lora(x.device)))
+                or not getattr(gguf_ops(), "fused_bias_per_value", True)
+            )
         ):
-            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1155,12 +1223,28 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`."""
-        if not self.module.training:
+        joins = (
+            not self.module.training
+            and not (torch.is_grad_enabled() or _compiling())
+            and W is not None
+            and not _is_transposed(W)
+            and _eval_joins_lora(X.device)
+        )
+        if not self.module.training and not joins:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
-        if W is not None and _is_transposed(W):
+        if joins:
+            weight = _cached_weight(
+                self.packed,
+                self.ggml_type,
+                self.shape,
+                X.dtype,
+                self.module._inverse_permutation(),
+                _rows(X),
+            )
+            result = delta.addmm_(X, weight.t())
+        elif W is not None and _is_transposed(W):
             result = self.dgrad_accum(X, W.t(), delta)
         else:
             result = GgufPackedState.matmul(self, X, W, delta = delta)
@@ -7346,7 +7430,8 @@ def patch_peft_for_gguf_packed_linears():
                 return original_merge(self, *args, **kwargs)
             _densify_in_place(base)
             try:
-                return original_merge(self, *args, **kwargs)
+                # From the outermost patch again: lora_merge's rounding, which keeps a small LoRA, needs a dense base.
+                return LoraLinear.merge(self, *args, **kwargs)
             finally:
                 if not self.merged_adapters:
                     _restore_packed_in_place(base)
@@ -7660,10 +7745,11 @@ def _base_state_items_of(
             elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
-        if name in seen:
-            continue
-        seen.add(name)
-        yield name, value
+        if name not in seen:
+            seen.add(name)
+            yield name, value
+        # Freed before the next weight is decoded: the card never holds two.
+        del value
     # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
     # save_pretrained: without their decoded rows the saved model reloads a random table.
     for name, module, out_dtype, nbytes in tables:

@@ -83,7 +83,9 @@ class Chat:
         monkeypatch.setattr(llama_cpp, "_backend_supports_tools", lambda *_a: True)
         monkeypatch.setattr(
             "core.inference.tools.execute_tool",
-            lambda _name, arguments, **_kw: self.output(arguments["command"]),
+            lambda name, arguments, **_kw: tools._ask_user_result(arguments)
+            if name == "ask_user"
+            else self.output(arguments["command"]),
         )
         self.streams, self.payloads = [], []
         self.backend = loop._make_backend(monkeypatch, self.streams, self.payloads)
@@ -143,6 +145,8 @@ class Chat:
         calls = 0,
         notice_at = None,
         stop_after = None,
+        tools = None,
+        ends_with = None,
         **asked,
     ):
         """One message; returns the prompts sent for it and the merged report the page saves."""
@@ -164,11 +168,16 @@ class Chat:
             self.streams.insert(
                 notice_at, [loop._sse({"content": plan}), loop._finish("stop"), loop._done()]
             )
-        self.streams.append([loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()])
+        if ends_with:
+            self.streams.append(loop._structured_tool_call("ask_user", ends_with, f"ask-{first}"))
+        else:
+            self.streams.append(
+                [loop._sse({"content": "Done."}), loop._finish("stop"), loop._done()]
+            )
         report, started, cards = {}, {}, []
         for event in self.backend.generate_chat_completion_with_tools(
             messages = [dict(message) for message in self.history],
-            tools = TOOLS,
+            tools = TOOLS if tools is None else tools,
             max_tool_iterations = 999,
             context_overflow = "truncate_oldest",
             max_tokens = WINDOW,
@@ -209,7 +218,7 @@ class Chat:
                     "result": result,
                 }
             )
-        if not stop_after:
+        if not stop_after and not ends_with:
             self.history.append({"role": "assistant", "content": "Done."})
             parts += _text("Done.")
         self._save("assistant", parts, report or None)
@@ -931,3 +940,42 @@ def test_two_temporary_chats_that_open_the_same_way(chat, monkeypatch, differs):
     sent, report = chat.say("Make a commit.")
     assert sent[0] == [*map(_plain, other), ("user", "Make a commit.", [])] and not report
     assert turn_record._SENT == record
+
+
+@pytest.mark.parametrize("why", ["queued", "skipped", "asked"])
+def test_a_message_that_cannot_ask_goes_on_from_the_run(chat, monkeypatch, why):
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _select_request_tools
+
+    async def offered(text, **fields):
+        request = ChatCompletionRequest(
+            model = "m",
+            messages = [*chat.history, {"role": "user", "content": text}],
+            enabled_tools = ["terminal", "ask_user"],
+            thread_id = CHAT,
+            context_overflow = "truncate_oldest",
+            **fields,
+        )
+        listed = await _select_request_tools(request, tools_on = True, mcp_allowed = False)
+        return listed, tools._ask_user_result(question).startswith("Asked the user:")
+
+    # The page saves a message before it sends it.
+    monkeypatch.setattr("routes.inference._thread_may_archive", lambda _payload: True)
+    question = {"question": "Which colour?", "options": ["Red", "Blue"]}
+    chat = chat(template = "{% if tools %}{{ tools | tojson }}{% endif %}" + KEEPS)
+    listed, asks = asyncio.run(offered("Read all files."))
+    sent, report = chat.say(
+        "Read all files.",
+        calls = CALLS,
+        tools = listed,
+        ends_with = None if why == "queued" else question,
+    )
+    assert asks and report["checkpoint_started"] and len(_results(sent[-1])) < CALLS
+    if why == "asked":
+        sent, _ = chat.say("Red.", tools = listed, ends_with = question)
+    fields = {} if why == "asked" else {"no_questions": why}
+    listed, asks = asyncio.run(offered("Go on.", **fields))
+    after, report = chat.say("Go on.", tools = listed)
+    assert not asks and not report["checkpoint_started"]
+    before = _own(sent[-1])
+    assert _own(after[0])[: len(before)] == before

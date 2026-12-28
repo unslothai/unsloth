@@ -93,6 +93,7 @@ def test_a_qwen4_pair_past_its_attention_budget_is_read_alone():
 
 def test_a_batch_with_a_picture_is_read_alone_and_the_next_text_batch_is_shared():
     model = vision._model("qwen3_vl")
+    assert dps._model_eligible(model, CUDA)  # also puts the shared prefix attention in place
     image = 120
     model.config.image_token_id = image
     ids, mask = _pairs()

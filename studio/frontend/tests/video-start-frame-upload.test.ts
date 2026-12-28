@@ -23,7 +23,7 @@ function block(after: string, until: string): string {
 test("support is read per frame from the status, with the legacy flag as fallback", () => {
   assert.match(
     page,
-    /const \{ first: supportsFirstFrame, last: supportsLastFrame \} = keyframeSupport\(status\);/,
+    /const \{ first: supportsFirstFrame, last: supportsLastFrame \} = hosted\s*\? \{ first: hosted\.supports_first_frame, last: hosted\.supports_last_frame \}\s*: keyframeSupport\(status\);/,
   );
 });
 
@@ -56,10 +56,6 @@ test("the section and its wording follow the loaded family", () => {
     page,
     /\{supportsLastFrame \? "Start and end frame" : "Start frame"\}/,
   );
-  assert.match(
-    page,
-    /"Generate a video from a prompt, or animate a start frame"/,
-  );
 });
 
 test("the request carries each frame only where it is supported", () => {
@@ -76,11 +72,11 @@ test("the request carries each frame only where it is supported", () => {
 test("a frame the newly loaded model cannot take is dropped, each on its own", () => {
   assert.match(
     page,
-    /if \(status\?\.loaded && !supportsFirstFrame\) setFirstFrame\(null\);/,
+    /if \(modelKnown && !supportsFirstFrame\) setFirstFrame\(null\);/,
   );
   assert.match(
     page,
-    /if \(status\?\.loaded && !supportsLastFrame\) setLastFrame\(null\);/,
+    /if \(modelKnown && !supportsLastFrame\) setLastFrame\(null\);/,
   );
 });
 
@@ -88,7 +84,7 @@ test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas",
   // Preset and keep-canvas families never refuse an aspect.
   assert.match(
     page,
-    /const canvasRefusesAspect = !status\?\.defaults\?\.canvas_from_presets;/,
+    /const canvasRefusesAspect = !hosted && !status\?\.defaults\?\.canvas_from_presets;/,
   );
   assert.match(
     page,

@@ -8619,7 +8619,6 @@ main()
     # setup.ps1 Resolve-ShadowingGfxPick, so both scripts install for the same card.
     function Resolve-MixedHostShadowingArch {
         param([AllowNull()][string]$Picked, [AllowNull()][string[]]$Arches)
-        $shadowing = @("gfx90c", "gfx1013", "gfx1033", "gfx1035", "gfx1036", "gfx1103", "gfx1153")
         if ($Picked -and $shadowing -notcontains $Picked) { return $Picked }
         foreach ($mask in @($env:HIP_VISIBLE_DEVICES, $env:ROCR_VISIBLE_DEVICES, $env:CUDA_VISIBLE_DEVICES)) {
             if ($null -ne $mask) { return $Picked }
@@ -9041,6 +9040,7 @@ main()
     $MixedHostRoute = $null
     $MixedHostAmdArch = $null
     if ($ProbeAmdBesideNvidia) {
+        $shadowing = @("gfx90c", "gfx1013", "gfx1033", "gfx1035", "gfx1036", "gfx1103", "gfx1153")
         $_mixedArches = @(@($_hipAllArches) | Where-Object { $_ })
         if ($_mixedArches.Count -eq 0 -and $wmiAmdNames -and $nameArchTable -and -not $env:UNSLOTH_ROCM_GFX_ARCH) {
             # "" marks an unmapped adapter, so indexes line up with the WMI adapters.
@@ -9070,6 +9070,12 @@ main()
         $MixedHostRoute = Get-MixedHostTorchRoute -AmdHasGpuWheels ($AmdHasGpuWheels -and $_amdSeen) `
             -ForceRocm (Test-RocmTorchExplicitlyRequested) -CudaMaskHidesNvidia $nvMaskHidesAll `
             -NoticeArch $(if ($_amdSeen) { Get-MixedHostNoticeArch -Arches (@($ROCmGfxArch) + @($_mixedArches)) })
+        if ($MixedHostRoute -eq "rocm" -and -not $nvMaskHidesAll -and $shadowing -contains $ROCmGfxArch -and
+            -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+            $script:PrevTorchVer -notmatch '\+(rocm|gfx)') {
+            $MixedHostRoute = "cuda"
+            Write-StudioLine "[INFO] Keeping CUDA rather than switching to the integrated GPU $ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$ROCmGfxArch to select it." -ForegroundColor Cyan
+        }
         if ($MixedHostRoute -eq "rocm") {
             $RocmTorchOverNvidia = $true
             $HasNvidiaSmi = $false

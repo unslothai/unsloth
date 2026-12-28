@@ -1767,6 +1767,35 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
     assert path.stat().st_size < before // 3
 
 
+def test_project_instructions_follow_file_edits_and_fall_back_to_typed_text(tmp_path, monkeypatch):
+    from pathlib import Path
+    from core.scheduled_tasks import scheduler
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    project = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "weather",
+            name = "Weather",
+            instructions = "Typed {{project_name}}",
+            instructionsFile = "rules.md",
+            createdAt = 1,
+            updatedAt = 1,
+        ),
+        "owner",
+    )
+    path = Path(project.sandboxPath) / "rules.md"
+    task = {"projectId": project.id, "timezone": "UTC"}
+    for content, expected in (
+        (None, "Typed Weather"),
+        ("Forecast for {{$project_name}} on {{$date}}", "Forecast for Weather on 2026-12-06"),
+        ("New rules", "New rules"),
+    ):
+        if content:
+            path.write_text(content, encoding = "utf-8")
+        prompt = scheduler._run_instructions(task, 1_796_558_400_000)
+        assert f"<project_instructions>\n{expected}\n</project_instructions>" in prompt
+
+
 def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
     from storage import studio_db
 

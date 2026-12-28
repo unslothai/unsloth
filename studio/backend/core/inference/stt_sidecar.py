@@ -25,6 +25,7 @@ from typing import Iterable, Optional
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
 from utils.code_integrity import refused_library_message
+from utils.media_tracks import UnreadableTrack
 
 logger = get_logger(__name__)
 
@@ -1346,6 +1347,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                 drain()
     except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
         raise
+    except UnreadableTrack as exc:
+        raise SttAudioDecodeError(str(exc)) from exc
     except (FFmpegError, ValueError, RuntimeError) as exc:
         raise SttAudioDecodeError("Could not decode the audio.") from exc
     finally:
