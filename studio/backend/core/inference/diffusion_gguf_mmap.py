@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF reads are copy-on-write mmap views. Windows reads into RAM: a mapped file cannot be deleted or replaced there."""
+"""Windows reads GGUF into RAM: a mapped file cannot be deleted or replaced there."""
 
 from __future__ import annotations
 
@@ -71,7 +71,6 @@ def _check_quant_type(name: Any, quant_type: Any) -> None:
 
 
 def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
-    """The stock loader's result, BF16 as raw bytes included."""
     from .diffusion_load_stop import raise_if_load_stopped
     from .gguf_threaded_read import read_arrays, read_threads
 
@@ -209,6 +208,6 @@ def uninstall_gguf_mmap() -> None:
         if "outer" in _STATE:
             from diffusers.loaders import single_file_utils
             outer, ours = _STATE["outer"]
-            if single_file_utils.load_state_dict is ours:  # else another patch wraps it
+            if single_file_utils.load_state_dict is ours:
                 single_file_utils.load_state_dict = outer
                 del _STATE["outer"]

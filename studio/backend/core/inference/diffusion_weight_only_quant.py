@@ -9,8 +9,7 @@ from typing import Any, Optional
 
 
 def gguf_tensor(reader_tensor: Any, owned: Any = None) -> tuple[Any, Optional[int]]:
-    """(tensor, quant_type or None): quantized as a raw [rows, bytes] uint8 copy, floats as [rows, cols].
-    ``owned``: an array with the tensor's bytes that nobody else uses, instead of a copy."""
+    """(tensor, quant_type or None): quantized as raw [rows, bytes]. ``owned``: an array nobody else uses, not copied."""
     import gguf
     import numpy as np
     import torch

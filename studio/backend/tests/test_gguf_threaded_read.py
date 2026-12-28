@@ -62,7 +62,6 @@ def path(tmp_path):
 
 @pytest.fixture
 def reads(monkeypatch):
-    """(thread, offset, size) of every read of the threaded reader."""
     seen = []
     real = fl.read_exactly
 
@@ -91,7 +90,7 @@ def test_same_weights_as_the_stock_reader_on_several_threads(path, reads):
         assert getattr(have, "quant_type", None) == getattr(want, "quant_type", None), name
         plain = have.as_subclass(torch.Tensor)
         assert torch.equal(plain, want.as_subclass(torch.Tensor)), name
-        plain.zero_()  # owned and writable
+        plain.zero_()
     assert len({thread for thread, _at, _size in reads}) > 1
     assert sum(size for *_rest, size in reads) == sum(
         t.as_subclass(torch.Tensor).numel() * t.element_size() for t in stock.values()

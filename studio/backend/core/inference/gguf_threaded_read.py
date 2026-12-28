@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF weights on Windows: read by several threads, as copying them out of a mapping takes one thread 0.5 s per GB."""
-
 from __future__ import annotations
 
 import os
@@ -23,7 +21,6 @@ logger = get_logger(__name__)
 
 
 def read_threads(path: Any) -> int:
-    """0: the reader's own copies. Hard disks, USB and network drives get one thread: several would seek."""
     if sys.platform != "win32":
         return 0
     raw = (os.environ.get(GGUF_READ_THREADS_ENV) or "").strip().lower()
@@ -74,7 +71,7 @@ def _read_on(threads: int, path: str, jobs: list) -> None:
     if threads == 1:
         return _read(path, jobs, raise_if_load_stopped)
     ended = threading.Event()
-    todo = iter(jobs)  # shared: each thread takes the next chunk
+    todo = iter(jobs)
     with ThreadPoolExecutor(threads, thread_name_prefix = "unsloth-gguf-read") as pool:
         try:
             running = {pool.submit(_read, path, todo, ended.is_set) for _ in range(threads)}
@@ -92,7 +89,6 @@ def read_arrays(
     reader: Any,
     tensors: Optional[list] = None,
 ) -> Optional[list]:
-    """An owned array per tensor of the reader, equal to ``tensor.data.copy()``; None: copy them yourself."""
     import numpy as np
 
     threads = read_threads(path)
