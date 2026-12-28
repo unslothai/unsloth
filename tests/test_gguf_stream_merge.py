@@ -1799,6 +1799,38 @@ def test_a_light_lora_on_a_16bit_layer_is_not_rounded_away(monkeypatch, ggml_typ
     assert merged() == whole
 
 
+def test_sampling_the_expert_rows_is_batched(monkeypatch):
+    experts, rows, cols, rank = 8, 64, 256, 16
+    gen = torch.Generator().manual_seed(0)
+    codes = rq.quantize_rows(torch.randn(experts * rows, cols, generator = gen), 8)
+    codes = codes.view(experts, rows, -1)
+    factors = [
+        (
+            torch.randn(experts, rank, cols, generator = gen),
+            torch.randn(experts, rows, rank, generator = gen),
+            s,
+        )
+        for s in (0.5, 2.0)
+    ]
+    info = {"name": "blk.0.ffn_down_exps.weight", "type": 8}
+    deltas, sizes, bmm = [], [], torch.bmm
+    monkeypatch.setattr(
+        lora_rounding,
+        "nearest_keeps_gguf",
+        lambda _codes, _type, delta: deltas.append(delta) or True,
+    )
+    monkeypatch.setattr(torch, "bmm", lambda b, a: sizes.append(a.numel()) or bmm(b, a))
+    for limit in (sm._MERGE_CHUNK_ELEMENTS, 10 * rank * cols):
+        monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", limit)
+        sizes.clear()
+        sm._expert_rounds_by_chance(
+            codes, 0, rows, codes.shape[-1], info, factors, torch.device("cpu")
+        )
+        assert max(sizes) <= limit
+    assert len(sizes) > len(factors)
+    torch.testing.assert_close(deltas[0], deltas[1], rtol = 0, atol = 1e-5)
+
+
 def _assert_keeps_the_lora(got, want, plain):
     # Median over the tokens: requantizing can tip a top-k choice and send one token to another expert.
     error, effect = ((a - want).abs().amax(-1).median() for a in (got, plain))

@@ -1608,13 +1608,17 @@ def _expert_rounds_by_chance(codes, row_lo, rows_per_exp, row_bytes, info, facto
     with _float32_math(device):
         delta = None
         for A, B, scale in factors:
-            idx_dev = exp_idx.to(B.device)
-            row_dev = local_row.to(B.device)
-            b_s = B[idx_dev, row_dev, :].to(device = device, dtype = dtype).unsqueeze(1)
-            a_s = A[idx_dev, :, :].to(device = device, dtype = dtype)
-            term = torch.bmm(b_s, a_s).squeeze(1).mul_(scale).to(torch.float32)
+            # Each sampled row needs its expert's whole A.
+            batch = max(1, _MERGE_CHUNK_ELEMENTS // A[0].numel())
+            term = []
+            for e, r in zip(exp_idx.to(B.device).split(batch), local_row.to(B.device).split(batch)):
+                b_s = B[e, r, :].to(device = device, dtype = dtype).unsqueeze(1)
+                a_s = A[e, :, :].to(device = device, dtype = dtype)
+                term.append(torch.bmm(b_s, a_s).squeeze(1).mul_(scale).to(torch.float32))
+                del b_s, a_s
+            term = torch.cat(term)
             delta = term if delta is None else delta.add_(term)
-            del term, b_s, a_s
+            del term
         return not lora_rounding.nearest_keeps_gguf(sample_packed, ggml_type, delta)
 
 
