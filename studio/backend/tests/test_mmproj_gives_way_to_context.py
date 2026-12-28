@@ -96,6 +96,27 @@ def test_lighter_cache_never_gets_less_context(tmp_path, cell, profile, frees):
         assert not any(p["cpu"] for p in plans), (f, plans)
 
 
+@pytest.mark.parametrize(
+    "profile, frees", [({}, (18200, 18300)), ({"spec": "dflash"}, (20560, 20680, 20800))]
+)
+def test_lighter_cache_follows_f16_to_the_cpu_projector(tmp_path, profile, frees):
+    """Here only a lighter cache fits beside the small projector, at a fraction of Auto's context."""
+    profiles = {
+        f"{kv}{f}": {**CARD, **profile, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
+        for f in frees
+        for kv in KV_TYPES
+    }
+    profiles["typed_ctx"] = {**CARD, **profile, "free_mib": frees[-1], "kv": "q4_0", "ctx": 32768}
+    (got,) = H.plan_variants(tmp_path, [([MUSE + p for p in profiles], {})], profiles = profiles)
+    for f in frees:
+        plans = [_plan(got[f"{MUSE}{kv}{f}"]) for kv in KV_TYPES]
+        auto, f16, q8, q4 = (p["ctx"] for p in plans)
+        assert 65536 < max(auto, f16) <= q8 <= q4, (f, auto, f16, q8, q4)
+        assert all(p["cpu"] for p in plans), (f, plans)
+    typed = _plan(got[MUSE + "typed_ctx"])
+    assert not typed["cpu"] and typed["ctx"] == 32768, typed
+
+
 def test_log_says_what_the_smaller_projector_costs_a_picture(tmp_path):
     profiles = {"small": {**CARD, "free_mib": 21701, "image_cap_lib": True}}
     log = {**os.environ, "LAUNCH_PLAN_LOG_LEVEL": "INFO"}
