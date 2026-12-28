@@ -6536,6 +6536,10 @@ class _LaunchFacts(NamedTuple):
             and (ours != theirs or self.fit_target_mib < own.fit_target_mib)
         )
 
+    def keeps_switches(self, own: "_LaunchFacts") -> bool:
+        ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
+        return self.resident >= own.resident and theirs.keys() <= ours.keys()
+
     def same_server(self, own: "_LaunchFacts") -> bool:
         ours, theirs = (
             (last_arguments(f.launch[0]), f.launch[1:], f.kv_types, f.prompt_cache_mib)
@@ -6733,9 +6737,11 @@ class _AsAutoPlan(Exception):
             if same_kv or self.now.keep_kv:
                 raise self.again(tries = rest)
             raise self.again(tries = (self.now._replace(keep_kv = True), *rest))
+        repeats = self._repeats_auto(auto, same and same_kv)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
             self._only_repeats(auto)
-            or auto.gives_back(own, self._repeats_auto(auto, same and same_kv))
+            or (repeats and auto.costs_nothing(own, True) and auto.keeps_switches(own))
+            or auto.gives_back(own, repeats)
         )
         if same and same_kv and not kept:
             return
@@ -14203,6 +14209,8 @@ _ROCM_REGISTERED_FREE_MIB = 2048
 _ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
 # On ROCm, a pinned load without room for the expert cache takes the memory-mapped cache; "0" disables this.
 _ROCM_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_ROCM_CACHE_PIN_FALLBACK"
+_ROCM_PIN_KEEPS_CHATS_ENV = "UNSLOTH_ROCM_PIN_KEEPS_CHATS"
+_ROCM_PIN_MIN_PROMPT_CACHE_MIB = 2048
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -17181,6 +17189,7 @@ class _PromptFreeFloor(NamedTuple):
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
+    mapped_cache_reserve_mib: Optional[int] = None
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
@@ -17216,6 +17225,13 @@ def _prompt_free_floor_launch(
     if row.linux_only and not _x86_64_linux():
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    if row.mapped_cache_reserve_mib and (
+        _argv_loads_pinned(cmd, env)
+        or not load_mode_left_auto(cmd, env)
+        or _LM_RESERVE_ENV in env
+        or not _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_RESERVE_ENV)
+    ):
         return False
     if row.beside and (
         env.get(row.beside, "1") != "1"
@@ -18080,7 +18096,7 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
         and (
             _effective_main_cache_types(cmd, env) == ("f16", "f16")
-            or _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+            or _effective_main_cache_types(cmd, env) in (("q8_0", "q8_0"), ("q5_1", "q5_1"))
             and _prompts_from_ram_with_room(cmd, env)
         )
         and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
@@ -18614,6 +18630,23 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
+    # 8 GB kept 128 MiB. RTX 3070 Ti: 416 MiB, 16K prompts 1.46x, a whole turn at 31K 0.965x (2026-12-27).
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            quant,
+            free,
+            416,
+            416,
+            launch = (32768, 1024, "q8_0", None),
+            pinned = pinned,
+            fit_target = 864,
+        )
+        for quant, free, pinned in (
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, False),
+            (_QWEN4_LONG_CTX_QUANTS[1], (_KV_LEND_FREE_MIB_8[0], 7168), True),
+        )
+    ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -18625,17 +18658,21 @@ _PROMPT_FREE_FLOORS = (
         pinned = True,
         fit_target = 608,
     ),
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[0],
-        _KV_LEND_FREE_MIB_16,
-        288,
-        224,
-        launch = (65536, 1024, "q8_0", "draft-mtp"),
-        pinned = True,
-        fit_target = 608,
-        cuda_sms = frozenset({120}),
-        switch = _QWEN4_16GB_LEND_SWITCH,
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[0],
+            _KV_LEND_FREE_MIB_16,
+            288,
+            224,
+            launch = (65536, 1024, kv, "draft-mtp"),
+            pinned = True,
+            fit_target = 608,
+            cuda_sms = sms,
+            switch = _QWEN4_16GB_LEND_SWITCH,
+        )
+        # q4_0 read a 16K prompt at 0.94x on an RTX 5060 Ti (2026-12-27).
+        for kv, sms in (("q8_0", frozenset({89, 120})), ("q5_1", frozenset({120})))
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -18649,7 +18686,6 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
-    # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -18661,6 +18697,17 @@ _PROMPT_FREE_FLOORS = (
             cuda_sms = frozenset({75}),
         )
         for kv in ("f16", "q8_0")
+    ),
+    # Not with 16-bit K/V: two chats took 1.12x the time and second turns 1.17x.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_T4,
+        288,
+        launch = (65536, 1024, "q8_0", None),
+        no_drafter = True,
+        mapped_cache_reserve_mib = 160,
+        cuda_sms = frozenset({75}),
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -18745,15 +18792,19 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 832,
         hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
     ),
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[1],
-        (11 * 1024, _KV_LEND_FREE_MIB[1]),
-        544,
-        416,
-        launch = ((96000, 145000), 1024, "q8_0", "draft-mtp"),
-        fit_target = 864,
-        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[1],
+            (11 * 1024, _KV_LEND_FREE_MIB[1]),
+            floor,
+            416,
+            launch = ((96000, 145000), 1024, "q8_0", "draft-mtp"),
+            pinned = pinned,
+            fit_target = 864,
+            hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        )
+        for pinned, floor in ((True, 544), (False, 512))
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -19252,9 +19303,14 @@ _PIN_OPT_INS = (
             when = functools.partial(_prompt_free_floor_launch, row = row),
             value = str(row.floor_mib),
             free_mib = row.free_mib,
-            sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
-            if row.graph_reserve_mib
-            else (),
+            sets = tuple(
+                (name, str(mib))
+                for name, mib in (
+                    (_CUDA_GRAPH_RESERVE_ENV, row.graph_reserve_mib),
+                    (_LM_RESERVE_ENV, row.mapped_cache_reserve_mib),
+                )
+                if mib
+            ),
             cuda_sms = row.cuda_sms,
             min_link_gbps = row.min_link_gbps,
             markers = (row.beside.encode(),) if row.beside else (),
@@ -23343,6 +23399,7 @@ class LlamaCppBackend:
         self._mtp_watchdog_stop = threading.Event()
         self._idle_clock_monitor = None
         self._idle_clock_warning: Optional[str] = None
+        self._memory_squeeze_monitor = None
         self._mtp_runtime_fallback_active = False
         # (load key, count) of Metal OOM retirements.
         self._metal_oom_strikes = None
@@ -45396,10 +45453,16 @@ class LlamaCppBackend:
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         if margin is not None:
             rows = tuple(
+                r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
+            )
+        # Typed-target clause is CUDA-only: on ROCm the drafter would stay without its room.
+        if margin is not None or (
+            _pin_backend() == "cuda" and self._typed_fit_target_stays(cmd, _env)
+        ):
+            rows = tuple(
                 r
                 for r in rows
-                if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
-                and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
+                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
             rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
@@ -45587,6 +45650,10 @@ class LlamaCppBackend:
         )
         return {**env, _CUDA_MMQ_PREC_ENV: value}
 
+    def _typed_fit_target_stays(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+        typed = getattr(self, "_as_auto_fit_target", None)
+        return typed is not None and typed == _single_device_fit_margin(cmd, env)
+
     def _cache_fit_target_spawn_argv(
         self,
         cmd: list[str],
@@ -45609,8 +45676,9 @@ class LlamaCppBackend:
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
-                or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
+            if raised is None and not self._typed_fit_target_stays(cmd, env):
+                raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0)
             raised = (
@@ -45907,6 +45975,9 @@ class LlamaCppBackend:
             _as_auto_no_projector = extra_args_disable_mmproj(extra_args)
             disable_vision = disable_vision or _as_auto_no_projector
             extra_args, _as_auto_switches = args_beside_auto(extra_args)
+        self._as_auto_fit_target = (
+            fit_target_margin_in(_as_auto_try.extra_args, None) if _as_auto_trial else None
+        )
         if n_threads is None:
             n_threads = _restricted_cpu_default_threads(extra_args)
         # The commit strips the LoRA flag from the extras, so reloads never inherit it.
@@ -47560,6 +47631,7 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap = _moe_cache_uncopied = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
+                _rocm_pin_spare_bytes = 0
                 _moe_cache_copy_cuda = False
                 _moe_copied_bytes = 0
                 _moe_cache_fixed_mib: Optional[int] = None
@@ -57290,14 +57362,13 @@ class LlamaCppBackend:
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
+                        _prompt_cache_is_named = bool(
+                            cache_ram is not None
+                            or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
+                            or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
+                        )
                         _named_prompt_cache = (
-                            _moe_prompt_cache_bytes
-                            if (
-                                cache_ram is not None
-                                or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
-                                or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
-                            )
-                            else 0
+                            _moe_prompt_cache_bytes if _prompt_cache_is_named else 0
                         )
 
                         def _price_moe_cache_ram():
@@ -57441,7 +57512,31 @@ class LlamaCppBackend:
                             + _ckpt_host_bytes,
                         )
 
-                        def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
+                        _rocm_pin_spare_bytes = (
+                            _ROCM_PIN_MIN_PROMPT_CACHE_MIB * 1024**2
+                            if _moe_on_rocm
+                            and getattr(self, "_architecture", None) in _QWEN4_ARCHS
+                            and os.path.basename(model_path or "")
+                            .lower()
+                            .startswith(_QWEN4_LONG_CTX_QUANTS[1])
+                            and not _prompt_cache_is_named
+                            and _moe_prompt_cache_bytes is not None
+                            and _moe_map_for_cache
+                            and _moe_expert_bytes > 0
+                            and _moe_switch(_ROCM_PIN_KEEPS_CHATS_ENV, env = _fit_env) != "off"
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and self._moe_cache_pageable_admits(
+                                binary,
+                                rocm = True,
+                                is_vulkan_backend = is_vulkan_backend,
+                                host_expert_bytes = _moe_host_expert_bytes,
+                                growth_bytes = _cache_growth_floor,
+                                env = _fit_env,
+                            )
+                            else 0
+                        )
+
+                        def _rocm_cached_pin_keeps(lazy_table: bool, spare_bytes: int = 0) -> bool:
                             _table = _moe_table_bytes if lazy_table else 0
                             return self._pinned_load_mode_keeps(
                                 {
@@ -57457,7 +57552,7 @@ class LlamaCppBackend:
                                     # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
                                 },
-                                _cache_growth_floor,
+                                _cache_growth_floor + spare_bytes,
                                 announce = False,
                             )
 
@@ -57476,6 +57571,12 @@ class LlamaCppBackend:
                                     not _rocm_pin_for_cache_only
                                     or _rocm_cached_pin_keeps(_moe_cache_lazy_table)
                                     or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
+                                )
+                                and (
+                                    not _rocm_pin_spare_bytes
+                                    or _rocm_cached_pin_keeps(
+                                        _moe_table_bytes > 0, _rocm_pin_spare_bytes
+                                    )
                                 )
                             )
                         )
@@ -57542,7 +57643,8 @@ class LlamaCppBackend:
                                     if _pin_sized_cache
                                     else 0,
                                 )
-                                * 1024**2,
+                                * 1024**2
+                                + _rocm_pin_spare_bytes,
                                 announce = False,
                             )
                         ):
@@ -61222,7 +61324,7 @@ class LlamaCppBackend:
                                     table_bytes = _copy_table - _copy_surplus + extra,
                                     min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
                                     if _moe_cache_copy_cuda
-                                    else 0,
+                                    else _rocm_pin_spare_bytes // 1024**2,
                                 )
 
                             _cache_mib = _cache_cap_with(_copy_extra)
@@ -66287,6 +66389,12 @@ class LlamaCppBackend:
                     cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
                     child_env = env,
                 )
+                self._start_memory_squeeze_watch(
+                    binary,
+                    _detected_gpus,
+                    cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
+                    child_env = env,
+                )
                 self._commit_effective_parallel_slots(n_parallel)
                 self._swa_full = swa_full
                 self._kv_cache_unified = kv_cache_unified
@@ -67840,6 +67948,76 @@ class LlamaCppBackend:
             )
         return survivors
 
+    def _watched_gpu_ids(self, detected_gpus, child_env: Optional[Mapping[str, str]]) -> list[int]:
+        from core.inference import gpu_idle_clocks
+
+        child_ids = getattr(self, "_child_gpu_physical_ids", None)
+        if child_ids is not None:
+            return list(dict.fromkeys(int(i) for i in child_ids))
+        return gpu_idle_clocks.child_gpu_ids(
+            (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
+            self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
+        )
+
+    def _watch_probes(self) -> "tuple[Callable[[], Any], Callable[[], bool]]":
+        proc = self._process
+        base_url = self.base_url
+        headers = self._auth_headers
+
+        def _read_slots():
+            resp = httpx.get(
+                f"{base_url}/slots",
+                headers = headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            return resp.json() if resp.status_code == 200 else None
+
+        def _alive() -> bool:
+            return self._process is proc and bool(self._healthy)
+
+        return _read_slots, _alive
+
+    @property
+    def gpu_memory_squeezed(self) -> Optional[bool]:
+        monitor = getattr(self, "_memory_squeeze_monitor", None)
+        return monitor.squeezed if monitor is not None and self.is_loaded else None
+
+    def _start_memory_squeeze_watch(
+        self,
+        binary,
+        detected_gpus,
+        *,
+        cpu_only: bool = False,
+        child_env: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        previous = getattr(self, "_memory_squeeze_monitor", None)
+        if previous is not None:
+            previous.stop()
+        self._memory_squeeze_monitor = None
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            from core.inference import gpu_memory_squeeze
+
+            if not gpu_memory_squeeze.should_watch(
+                platform = sys.platform,
+                backends = self._installed_ggml_backends(binary),
+                cpu_only = cpu_only,
+            ):
+                return
+            _read_slots, _alive = self._watch_probes()
+            pid = self._process.pid
+            self._memory_squeeze_monitor = gpu_memory_squeeze.MemorySqueezeMonitor(
+                gpu_ids = self._watched_gpu_ids(detected_gpus, child_env),
+                read_use = lambda: gpu_memory_squeeze.read_card_use(pid),
+                read_slots = _read_slots,
+                alive = _alive,
+            ).start()
+        except Exception as exc:
+            logger.debug("GPU memory check not started: %s", exc)
+
     def _start_idle_clock_watch(
         self,
         binary,
@@ -67858,15 +68036,7 @@ class LlamaCppBackend:
         try:
             from core.inference import gpu_idle_clocks
 
-            # Only the cards the child sees: Auto pins its pick, a CPU child gets none.
-            child_ids = getattr(self, "_child_gpu_physical_ids", None)
-            if child_ids is not None:
-                gpu_ids = list(dict.fromkeys(int(i) for i in child_ids))
-            else:
-                gpu_ids = gpu_idle_clocks.child_gpu_ids(
-                    (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
-                    self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
-                )
+            gpu_ids = self._watched_gpu_ids(detected_gpus, child_env)
             argv = getattr(self, "_launched_argv", None)
             if argv:
                 if not gpu_idle_clocks.argv_splits_layers_on_gpus(argv):
@@ -67880,22 +68050,7 @@ class LlamaCppBackend:
                 cpu_only = cpu_only,
             ):
                 return
-            proc = self._process
-            base_url = self.base_url
-            headers = self._auth_headers
-
-            def _read_slots():
-                resp = httpx.get(
-                    f"{base_url}/slots",
-                    headers = headers,
-                    timeout = 2.0,
-                    trust_env = False,
-                    verify = _local_ssl_context(),
-                )
-                return resp.json() if resp.status_code == 200 else None
-
-            def _alive() -> bool:
-                return self._process is proc and bool(self._healthy)
+            _read_slots, _alive = self._watch_probes()
 
             def _warn(message: str) -> None:
                 if not _alive():
