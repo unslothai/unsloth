@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as chatEdits from "../src/features/chat/lib/chat-edits.ts";
+import * as stableList from "../src/features/chat/lib/stable-list.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 type Message = { id: string; role: string; content: unknown[] };
@@ -28,8 +29,38 @@ const change = (path: string, status: string) => ({
   path, status, added: 0, removed: 0, diff: status === "unchanged" ? "" : null, truncated: false,
 });
 
-async function bridge(messages: Message[], answer: () => Promise<unknown>, renders = 1) {
-  let cleanups: ((() => void) | void)[] = [];
+/** Enough of React's hooks to render one component again and again. */
+function hooks() {
+  const slots: { deps?: unknown[]; value?: unknown }[] = [];
+  let at = 0;
+  const changed = (deps: unknown[]) => {
+    const slot = (slots[at++] ??= {});
+    const same = slot.deps && deps.every((dep, index) => Object.is(dep, slot.deps?.[index]));
+    slot.deps = deps;
+    return { slot, stale: !same };
+  };
+  return {
+    start: () => {
+      at = 0;
+    },
+    useState: (init: () => unknown) => [(slots[at++] ??= { value: init() }).value],
+    useMemo: (make: () => unknown, deps: unknown[]) => {
+      const { slot, stale } = changed(deps);
+      if (stale) slot.value = make();
+      return slot.value;
+    },
+    useEffect: (run: () => unknown, deps: unknown[]) => {
+      const { slot, stale } = changed(deps);
+      if (!stale) return;
+      (slot.value as (() => void) | undefined)?.();
+      slot.value = run();
+    },
+  };
+}
+
+async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number }[] = [{}]) {
+  const { start, ...react } = hooks();
+  let turns = 0;
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
   const asked: { reply: Reply; paths: string[] }[] = [];
   const thread = { messages, isRunning: false };
@@ -37,10 +68,10 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
   const { EditsBridge } = loadWithStubs<{ EditsBridge: () => null }>(
     new URL("../src/features/chat/components/edits.tsx", import.meta.url),
     {
-      react: { useEffect: (run: () => (() => void) | void) => void cleanups.push(run()), useState: (init: () => unknown) => [init()] },
+      react,
       "react/jsx-runtime": stubJsxRuntime(),
       "radix-ui": {},
-      "@assistant-ui/react": { useAui: () => ({ thread: () => ({ getState: () => thread }) }), useAuiState: pick },
+      "@assistant-ui/react": { useAuiState: pick },
       "@hugeicons/core-free-icons": {},
       "@hugeicons/react": {},
       "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor: () => "s" },
@@ -56,7 +87,7 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
       },
       "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
       "../lib/chat-edits": chatEdits,
-      "../lib/stable-list": { stableList: () => (list: unknown) => list },
+      "../lib/stable-list": stableList,
       "../runtime-provider": { useChatActive: () => true },
       "../stores/chat-edits-store": {
         useEditsStore: {
@@ -70,15 +101,15 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
       "./chat-file-icon": {},
       "./chat-files-menu": {
         useFilesProjectId: () => null,
-        useFilesProjectTurns: () => 0,
+        useFilesProjectTurns: () => turns,
         withCutOffNote: (read: unknown) => read,
       },
     },
   );
-  for (let render = 0; render < renders; render++) {
-    const last = cleanups;
-    cleanups = [];
-    for (const cleanup of last) cleanup?.();
+  for (const next of renders) {
+    thread.messages = next.messages ?? messages;
+    turns = next.turns ?? 0;
+    start();
     EditsBridge();
   }
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -124,8 +155,23 @@ test("while one comparison runs, only the newest of the later ones is asked for 
       running--;
       return { files: [change("a.py", answers.shift() ?? "too many")], latest: [] };
     },
-    5,
+    [1, 2, 3, 4, 5].map((turns) => ({ turns })),
   );
   assert.deepEqual([asked.length, most], [2, 1]);
   assert.deepEqual(files, [["a.py", "modified", 1]]);
+});
+
+test("a later message of the reply made again is compared again, and nothing else is", async () => {
+  const more = (id: string): Message => ({ id, role: "assistant", content: [] });
+  const before = [prompt("u1"), reply("a1", "a.py")];
+  const { asked } = await bridge([], async () => ({ files: [], latest: [] }), [
+    { messages: [...before, more("a2")] },
+    { messages: [...before, more("a2")] },
+  ]);
+  assert.deepEqual(asked.map(({ reply }) => reply.ids), [["a1", "a2"]]);
+  const again = await bridge([], async () => ({ files: [], latest: [] }), [
+    { messages: [...before, more("a2")] },
+    { messages: [...before, more("a3")] },
+  ]);
+  assert.deepEqual(again.asked.map(({ reply }) => reply.ids).at(-1), ["a1", "a3"]);
 });

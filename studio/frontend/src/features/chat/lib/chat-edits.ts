@@ -368,6 +368,13 @@ export function editsOfTurn(
   });
 }
 
+/** The messages shown between a prompt and the next one. */
+export function replyIds(messages: readonly MessageLike[], turnId: string): string[] {
+  const after = messages.slice(messages.findIndex(({ id }) => id === turnId) + 1);
+  const next = after.findIndex(({ role }) => role === "user");
+  return (next < 0 ? after : after.slice(0, next)).map(({ id }) => id);
+}
+
 export function foundEdits(
   messages: readonly MessageLike[],
   live?: MessageLike,

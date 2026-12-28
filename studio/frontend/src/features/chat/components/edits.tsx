@@ -10,11 +10,11 @@ import {
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { useAui, useAuiState } from "@assistant-ui/react";
+import { useAuiState } from "@assistant-ui/react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { getNetChanges } from "../api/chat-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -22,6 +22,7 @@ import {
   editsByFile,
   editsOfTurn,
   foundEdits,
+  replyIds,
   withNetChanges,
 } from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
@@ -39,7 +40,6 @@ import {
 let comparing: Promise<void> | undefined;
 
 export function EditsBridge() {
-  const aui = useAui();
   const projectId = useFilesProjectId();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -62,13 +62,19 @@ export function EditsBridge() {
       : 0,
   );
   const turns = useFilesProjectTurns();
+  const files = useMemo(
+    () => (shown ? editsByFile(found, session, folder, unmarkedFolder) : []),
+    [found, session, shown, folder, unmarkedFolder],
+  );
+  const turnId = files[0]?.edits.at(-1)?.turnId;
+  const reply = useAuiState(({ thread }) =>
+    turnId === undefined ? "" : replyIds(thread.messages, turnId).join("\n"),
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
   useEffect(() => {
-    const files = shown ? editsByFile(found, session, folder, unmarkedFolder) : [];
-    const last = files[0]?.edits.at(-1);
     const listed = {
       files,
-      latest: last ? editsOfTurn(files, last.turnId) : [],
+      latest: turnId === undefined ? [] : editsOfTurn(files, turnId),
       session,
       folder,
       threadId,
@@ -76,13 +82,9 @@ export function EditsBridge() {
     // This chat keeps its last answer until the next one, so an undone edit does not flash up.
     if (!files.length || useEditsStore.getState().threadId !== threadId)
       useEditsStore.setState(listed);
-    if (!last) return;
+    if (turnId === undefined) return;
     let current = true;
-    const { messages } = aui.thread().getState();
-    const after = messages.slice(messages.findIndex(({ id }) => id === last.turnId) + 1);
-    const next = after.findIndex(({ role }) => role === "user");
-    const reply = next < 0 ? after : after.slice(0, next);
-    const latestReply = { turn_id: last.turnId, ids: reply.map(({ id }) => id) };
+    const latestReply = { turn_id: turnId, ids: reply.split("\n") };
     const compare = async () => {
       if (!current) return;
       const net = await getNetChanges(threadId, files, latestReply).catch(() => null);
@@ -101,7 +103,7 @@ export function EditsBridge() {
     return () => {
       current = false;
     };
-  }, [aui, found, session, threadId, shown, folder, unmarkedFolder, finished, turns]);
+  }, [files, turnId, reply, session, threadId, folder, finished, turns]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }
