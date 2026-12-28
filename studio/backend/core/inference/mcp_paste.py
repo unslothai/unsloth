@@ -192,6 +192,11 @@ def program(url: str, local: bool) -> str:
     except (ValueError, IndexError):
         return ""
     name = package(url)[0] or _name_from_command(argv)
+    # Shown in lists: a link can hold a key, and a folder is private.
+    if "://" in name:
+        name = urlsplit(name).hostname or ""
+    elif re.match(r"[./~\\]|[A-Za-z]:[\\/]|file:", name):
+        name = re.split(r"[\\/]", name.rstrip("\\/"))[-1]
     return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, name)))
 
 
@@ -255,13 +260,13 @@ _REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
 
 
 # "KEY": "${KEY}" sets nothing.
-_SELF_REFERENCE = re.compile(r'("([A-Z][A-Z0-9_]*)"\s*:\s*"[^"]*?)\$\{(?:env:)?\2\}')
+_SELF_REFERENCE = re.compile(r"""(\b([A-Z][A-Z0-9_]*)"?\s*[:=]\s*["'][^"']*?)\$\{(?:env:)?\2\}""")
 
 
 def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
     def blank(match: re.Match) -> str:
         name = match[1]
-        known = name in env or f'"{name}"' in text
+        known = name in env or re.search(rf'"{name}"|(?m:^|[{{,])\s*{name}\s*=', text)
         return match[0] if known else f"<{name}>"
 
     text = _SELF_REFERENCE.sub(

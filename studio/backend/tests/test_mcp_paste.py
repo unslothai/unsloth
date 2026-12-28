@@ -165,7 +165,6 @@ def test_a_client_secret_is_kept_or_asked_for(written, kept):
 )
 def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
     assert package(command) == (name, registry)
-    assert program(command, True) == f"{command.split()[0]} {name}"
     assert package("docker run --unknown looks-real/image a/b") == (None, "Docker")
 
 
@@ -218,6 +217,29 @@ def test_a_variable_that_is_not_set_is_asked_for():
     assert entry.missing == ["MY_KEY"] and errors == [] and mcp_paste.blanks(entry) == []
     [entry], _ = mcp_paste.parse_paste(config, {"MY_KEY": "k"})
     assert entry.missing is None and entry.headers == {"A_KEY": "k"}
+
+
+@pytest.mark.parametrize(
+    "command,shown",
+    [
+        ("npx -y @a/b@1.2", "npx @a/b@1.2"),
+        ("uvx --from https://p.example/key/x.whl?token=private x", "uvx p.example"),
+        ("uvx --from git+https://me:private@g.example/a x", "uvx g.example"),
+        ("npx -y /Users/me/private/server", "npx server"),
+        ("npx ../private/server/", "npx server"),
+    ],
+)
+def test_a_list_never_shows_a_key_or_a_folder(command, shown):
+    assert program(command, True) == shown
+
+
+@pytest.mark.parametrize("env", ['[mcp_servers.r.env]\nAUTH = "%s"', 'env = { AUTH = "%s" }'])
+def test_toml_that_sets_its_own_variable_is_left_alone(env):
+    config = '[mcp_servers.r]\ncommand = "npx"\nargs = ["r", "A:${AUTH}"]\n' + env
+    [entry], _ = mcp_paste.parse_paste(config % "Bearer t", {})
+    assert "${AUTH}" in entry.url and mcp_paste.blanks(entry) == [] and entry.missing is None
+    [entry], _ = mcp_paste.parse_paste(config % "${AUTH}", {})
+    assert entry.missing == ["AUTH"]
 
 
 def test_a_variable_the_config_sets_itself_is_not_asked_for():
