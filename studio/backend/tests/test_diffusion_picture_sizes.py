@@ -261,10 +261,8 @@ def test_controlnet_residuals_keep_the_compiled_size():
     assert plain != bg.size_key((sample[:1], 1, text[:1]), {})
 
 
-@pytest.mark.parametrize(
-    "job", [None, SimpleNamespace(state = "failed", sizes = frozenset(), pending = lambda: False)]
-)
-def test_without_a_background_compile_the_first_size_compiles_in_its_picture(unet, job):
+def test_after_a_failed_background_compile_the_first_size_compiles_in_its_picture(unet):
+    job = SimpleNamespace(state = "failed", sizes = frozenset(), pending = lambda: False)
     rule = bg.picture_sizes(unet, job, "cuda", LOG)
     assert [_draw(rule, unet, s)[1] for s in (B, A, B)] == [False, True, False]
 
@@ -276,12 +274,14 @@ def test_an_idle_render_may_compile_a_size_and_users_then_get_it(unet):
 
 
 def test_which_loads_follow_the_rule(unet, monkeypatch):
-    assert bg.picture_sizes(unet, None, "cuda") is not None
-    assert bg.picture_sizes(unet, None, "rocm") is None
-    assert bg.picture_sizes(torch.nn.Linear(2, 2), None, "cuda") is None
-    assert bg.picture_sizes(None, None, "cuda") is None
-    monkeypatch.setenv(bg.NEW_SIZES_ENV, "1")
+    first = object()
+    assert bg.picture_sizes(unet, first, "cuda") is not None
     assert bg.picture_sizes(unet, None, "cuda") is None
+    assert bg.picture_sizes(unet, first, "rocm") is None
+    assert bg.picture_sizes(torch.nn.Linear(2, 2), first, "cuda") is None  # a DiT, or no U-Net
+    assert bg.picture_sizes(None, first, "cuda") is None
+    monkeypatch.setenv(bg.NEW_SIZES_ENV, "1")
+    assert bg.picture_sizes(unet, first, "cuda") is None
 
 
 class _Denoiser(torch.nn.Module):

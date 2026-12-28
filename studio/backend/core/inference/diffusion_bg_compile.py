@@ -1260,7 +1260,8 @@ def picture_sizes(
     resident: bool = True,
 ) -> Any:
     raw = (os.environ.get(NEW_SIZES_ENV) or "").strip().lower()
-    if raw in ("1", "true", "yes", "on") or backend != "cuda":
+    # No first job: background compiles are off, or this load (quantised, step cache) compiles inline.
+    if raw in ("1", "true", "yes", "on") or backend != "cuda" or first is None:
         return None
     if not getattr(module, "_unsloth_bg_yield", False):
         return None
