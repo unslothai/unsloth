@@ -48,7 +48,6 @@ export interface Run {
   onRun: () => void;
   making: {
     status: string;
-    /** Not in the status: a screen reader would read every change. */
     percent?: number | null;
     onStop: (() => void) | null;
   } | null;
@@ -263,7 +262,6 @@ function Ask({
   );
 }
 
-/** Downloads show in the Downloads box. */
 export function Getting({ getting, waits }: { getting: GettingReady; waits: boolean }) {
   if (getting.opening || getting.since === 0) return <Opening getting={getting} waits={waits} />;
   if (!waits && getting.downloading) return null;

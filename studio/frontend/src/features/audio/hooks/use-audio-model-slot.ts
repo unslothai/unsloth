@@ -252,7 +252,6 @@ export function useAudioModelSlot({
   } | null>(null);
 
   const ttsPickGeneration = useRef(0);
-  /** Unlike the pick counter, it survives a look at another tool. */
   const lookup = useRef(0);
   const ttsInspectionGeneration = useRef<number | null>(null);
   const stagedTtsGeneration = useRef(0);

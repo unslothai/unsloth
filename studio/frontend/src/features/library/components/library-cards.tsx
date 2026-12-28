@@ -344,7 +344,6 @@ const FolderCard = memo(function FolderCard({
       <CardBody
         tile={
           <CardTile>
-            {/* 4.4's folder draws smaller: 24px matches the others at 22px. */}
             <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-6" />
           </CardTile>
         }
@@ -356,7 +355,6 @@ const FolderCard = memo(function FolderCard({
 });
 
 const CARD_ROW_GAP = "gap-y-6";
-// gap-5 (Masonry), gap-x-5 (CardGrid) and gap-2 (pictures) at 100%.
 const CARD_COLUMN_GAP_PX = 20;
 const PICTURE_GAP_PX = 8;
 

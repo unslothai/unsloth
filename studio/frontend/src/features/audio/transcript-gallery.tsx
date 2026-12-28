@@ -308,7 +308,6 @@ export function TranscriptGallery({
     });
   };
   const recordMenu = (record: TranscriptRecord, open: boolean) => (
-    // Modal, it would leave the app unclickable.
     <DropdownMenu modal={!open} onOpenChange={(shown) => {
         setMenuOf(shown ? record.id : null);
         if (shown) setCopyLoad(preloadCopy(record));

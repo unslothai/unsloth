@@ -179,7 +179,6 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   }, [items, query]);
 
 
-  // Only grid cards have a pause control, so what they started must stop when its card is gone.
   const [before] = useState(() => getPlayback().track?.id);
   const startedHere = useCallback(() => getPlayback().track?.id !== before, [before]);
   useEffect(() => () => void (startedHere() && stopLibraryAudio()), [startedHere]);

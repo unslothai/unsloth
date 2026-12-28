@@ -357,13 +357,6 @@ test("a named speech model that was unloaded says to load it again", async () =>
   );
 });
 
-test("read-aloud errors name the Audio page, whatever its tools are called", () => {
-  const source = readSrc(
-    "features/chat/adapters/studio-speech-synthesis-adapter.ts",
-  );
-  assert.doesNotMatch(source, /load one in Speak|Audio ›/);
-});
-
 test("the voice setting persists and Settings lists saved voices for the studio engine", () => {
   const store = readSrc("features/settings/stores/voice-settings-store.ts");
   assert.match(

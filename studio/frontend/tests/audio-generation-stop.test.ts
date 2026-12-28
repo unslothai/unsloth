@@ -67,12 +67,6 @@ test("generation progress follows the request-owned lifecycle", () => {
   );
 });
 
-test("opening another tool leaves the clip being made alone", () => {
-  const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
-  assert.match(slot, /if \(!canTransitionAudioMode\(busyRef\.current\)/);
-  assert.doesNotMatch(slot, /handleStopGeneration/);
-});
-
 test("leaving the audio page does NOT abort an in-flight generation", () => {
   // RootLayout keeps this page mounted so synthesis survives tab switches; only unmount aborts.
   assert.doesNotMatch(

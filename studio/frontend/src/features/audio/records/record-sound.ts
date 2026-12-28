@@ -18,7 +18,6 @@ import {
 export type { RecordSound } from "./sound-shape";
 
 const MAX_BYTES = 60 * 1024 * 1024;
-/** A small upload can hold hours and does not say so. */
 const MAX_UNKNOWN_BYTES = 12 * 1024 * 1024;
 const MAX_SECONDS = 10 * 60;
 const AT_ONCE = 3;

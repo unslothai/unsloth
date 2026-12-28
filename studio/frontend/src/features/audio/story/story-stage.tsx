@@ -339,7 +339,6 @@ export function StoryStage({
   const tight = size.width < 1100;
   const writing = !running && (editing || empty);
   useEffect(() => {
-    // The deferred cast may still be of the text before.
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
     if (!writing) keepVoices(cast.voices);
   }, [cast, kept, writing, host.model, voicesKnown, read, page]);

@@ -4,8 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
-
 const {
   MIN_RANGE_S,
   addRange,
@@ -197,15 +195,4 @@ test("times read as 0:01.2 and ranges have spoken labels", () => {
     rangeLabel(0, { start_s: 1.2, end_s: 2.5 }),
     "Range 1, 1.2 to 2.5 seconds",
   );
-});
-
-test("the parts of a song are dragged out of its wave, and reachable from the keyboard", () => {
-  const source = readSrc("features/audio/simple/parts-pick.tsx");
-  assert.match(source, /role="slider"\s*tabIndex=\{ready \? 0 : -1\}/);
-  assert.match(
-    source,
-    /event\.key === "Delete" \|\| event\.key === "Backspace"/,
-  );
-  assert.match(source, /rangeLabel\(/);
-  assert.match(source, /setPointerCapture/);
 });

@@ -24,7 +24,6 @@ _UNSPACED = re.compile(
     "\uf900-\ufaff\U00020000-\U0003ffff]"
 )
 _HANGUL = re.compile("[\uac00-\ud7a3]")
-# Korean particles, attached to a name.
 _PARTICLES = re.compile(
     "(?:께서|에게서|에서|에게|에는|한테|으로서|으로써|으로|로서|로써|이랑|하고|부터|까지|보다|처럼|마다|"
     "조차|이라는|라는|이라고|라고|이라|이란|란|이나|이며|이고|이다|입니다|은|는|이|가|을|를|에|의|와|과|"

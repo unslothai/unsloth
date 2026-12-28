@@ -58,7 +58,6 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
       const live = () => generation === refreshGeneration.current;
       const page = await listAudioGallery(0, PAGE_SIZE, null);
       const { audio } = page;
-      // Return the caller's fetch: a persisted generation must not be told otherwise.
       if (!live()) return audio;
       const show = (older: readonly AudioGalleryClip[]) => {
         const newest = new Set(audio.map(({ id }) => id));
@@ -106,7 +105,6 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
     galleryCache.selectedId = id;
     setSelectedId(id);
     const clip = galleryCache.clips.find((candidate) => candidate.id === id);
-    // May be the only copy.
     const otherPage =
       clip !== undefined &&
       fallbackClipRef.current !== null &&

@@ -138,7 +138,6 @@ def _translates(engine: Optional[str], model: str) -> bool:
         return False
     from core.inference.stt_sidecar import STT_MODELS, can_translate
 
-    # Not Whisper's .en sizes, nor Distil-Whisper.
     name = model.lower()
     if model not in STT_MODELS and ("whisper" not in name or "distil" in name):
         return False

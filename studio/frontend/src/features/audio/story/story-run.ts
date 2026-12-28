@@ -58,7 +58,6 @@ export const useStoryRun = create<StoryRun>()(
       made: {},
       desk: null,
     }),
-    // Ids only: the text is not kept on this computer.
     { name: "unsloth_audio_story_parts", version: 1, partialize: ({ made }) => ({ made }) },
   ),
 );
@@ -112,7 +111,6 @@ async function speak(voice: VoiceCard, text: string, voiceOption: string | null)
 
 const keyOf = (line: StoryLine, job: StoryJob) => lineKey(line, job.model, job.sayings);
 
-/** Kept though stopped, so it is not made twice. */
 function make(line: StoryLine, job: StoryJob): Promise<string> {
   const key = keyOf(line, job);
   const busy = inFlight.get(key);

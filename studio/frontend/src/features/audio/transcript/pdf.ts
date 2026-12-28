@@ -271,7 +271,6 @@ export function textPdf(page: TranscriptPage): Uint8Array<ArrayBuffer> {
   );
 }
 
-/** Built-in PDF fonts are Latin only. */
 async function picturePdf(
   page: TranscriptPage,
 ): Promise<Uint8Array<ArrayBuffer>> {

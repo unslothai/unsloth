@@ -21,7 +21,6 @@ export interface TakeFields {
   group_id?: string;
 }
 
-/** A fixed seed repeats the recording. */
 export function seedForTake<T>(
   options: Record<string, T>,
   index: number,

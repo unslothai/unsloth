@@ -334,7 +334,6 @@ export function useSttSidecar({
           }
           fetching = false;
           if (!isCurrent()) {
-            // Until the list has it, one that is here would take its place.
             await refreshSttStatus();
             return;
           }

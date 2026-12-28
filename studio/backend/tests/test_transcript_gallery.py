@@ -250,7 +250,6 @@ def test_unknown_and_unsafe_ids_have_no_speakers_to_name():
 
 
 def test_other_orders_page_through_the_whole_list(monkeypatch):
-    # Windows' clock gives quick saves the same time.
     ticks = count(1)
     clock = SimpleNamespace(now = lambda tz: datetime.fromtimestamp(next(ticks), tz))
     monkeypatch.setattr(gallery, "datetime", clock)

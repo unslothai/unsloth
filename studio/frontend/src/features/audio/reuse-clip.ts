@@ -16,7 +16,6 @@ export interface ClipRecipe {
   instructions: string;
   language: string;
   temperature: number | null;
-  /** Without the seed, which would repeat the clip. */
   options: Record<string, Scalar>;
 }
 

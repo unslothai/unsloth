@@ -28066,7 +28066,6 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
             raise RequestValidationError(exc.errors()) from None
 
     tts_stats: dict = {}
-    # Before the generation fills in recommended values.
     sampling = {
         name: value for name, value in _client_sampling(payload).items() if value is not None
     }

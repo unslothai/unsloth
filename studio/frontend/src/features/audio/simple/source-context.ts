@@ -11,7 +11,6 @@ const Clips = createContext<readonly AudioGalleryClip[]>([]);
 export const AudioClipsProvider = Clips.Provider;
 export const useAudioClips = () => useContext(Clips);
 
-// False while the mounted page is hidden, so the mic is released.
 const Shown = createContext(true);
 export const AudioPageShownProvider = Shown.Provider;
 export const useAudioPageShown = () => useContext(Shown);

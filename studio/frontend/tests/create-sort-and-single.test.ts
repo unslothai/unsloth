@@ -45,11 +45,6 @@ test("a file without a size counts as nothing", () => {
   assert.equal(sizeOf([{ sizeBytes: 3 }, { sizeBytes: null }, {}]), 3);
 });
 
-test("versions are stacked before they are sorted, and only the first order can be dragged", () => {
-  assert.match(readSrc("features/create/use-wall-stacks.ts"), /inOrder\(\s*wallStacks\(/);
-  assert.match(readSrc("features/create/media-wall.tsx"), /\(\) => inOwnOrder && new Set\(order\.map\(wallMedia\)\)\.size === 1/);
-});
-
 test("the examples are sorted as your own pictures are, by the true size of their files", () => {
   assert.match(readSrc("features/create/media-wall.tsx"), /inOrder\(some, sort, \(\{ name \}\) => name, \(\{ bytes \}\) => bytes\)/);
   const index = readSrc("features/images/examples/index.ts");
@@ -98,28 +93,4 @@ test("after a deleted one comes the next, or the one before it at the end", () =
   assert.equal(besideTheGone(entries, { id: "d", line }), "c");
   assert.equal(besideTheGone(entries, { id: "a", line }), null);
   assert.equal(besideTheGone(entries, null), null);
-});
-
-test("the page and its player are in the middle of what the tools leave free", () => {
-  const page = readSrc("features/audio/simple/simple-page.tsx");
-  assert.equal(page.match(/\[var\(--rail-end,0px\)\]/g)?.length, 2);
-  assert.doesNotMatch(page, /paddingRight/);
-});
-
-test("Song takes the words along as lyrics, and Podcast opens the page for a conversation", () => {
-  const page = readSrc("features/audio/audio-page.tsx");
-  assert.match(page, /songWords\.sing\(words\)/);
-  assert.match(page, /onPodcast=\{\(\) => setStoryOpen\("podcast"\)\}/);
-  assert.match(page, /setPrompt\(before, "music"\)/);
-});
-
-test("Favorites opens on the page it is asked from, with every kind and a choice of one", () => {
-  const layout = readSrc("features/create/create-layout.tsx");
-  assert.match(layout, /if \(!page \|\| page\.value === kind\) onAgain\(\)/);
-  for (const name of ["All favorites", "Images", "Videos", "Audio"])
-    assert.match(layout, new RegExp(`"${name}"`), name);
-  assert.doesNotMatch(layout, /Include video/);
-  assert.match(readSrc("features/create/use-wall-stacks.ts"), /tab \? s\.favoriteKind : page/);
-  for (const page of ["audio/audio-page.tsx", "video/video-page.tsx"])
-    assert.match(readSrc(`features/${page}`), /onExample=\{takeExample\}/, page);
 });

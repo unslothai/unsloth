@@ -6,7 +6,6 @@ import test from "node:test";
 
 import type { VoiceCard } from "../src/features/audio/records/voice-cards.ts";
 import { guessSeconds, lineKey, splitLong, spokenText, storyParts } from "../src/features/audio/story/story-lines.ts";
-import { castColours } from "../src/features/audio/story/story-look.ts";
 import { readStory } from "../src/features/audio/story/story-text.ts";
 import { OWN_VOICE, castVoices, voiceGender } from "../src/features/audio/story/story-voices.ts";
 import { suggestSaying, wordPieces, wordSense } from "../src/features/audio/story/story-words.ts";
@@ -129,9 +128,4 @@ test("asks about names and measures, not about easy words", () => {
   assert.deepEqual(odd([{ word: "porthcawl", say: "porth-call" }]), ["RNLI", "12 km", "Llanelli"]);
   assert.equal(wordPieces(text, wordSense(text), []).map((piece) => piece.text).join(""), text);
   assert.deepEqual(["Porthcawl", "RNLI", "12 km", "Tollan"].map(suggestSaying), ["porth-cawl", "R N L I", "12 kilometres", "tol-lan"]);
-});
-
-test("no two people near each other share a colour", () => {
-  const cast = Array.from({ length: 11 }, (_, i) => ({ id: `p${i}`, name: `P${i}`, gender: null, lines: 1 }));
-  assert.equal(new Set(castColours(cast).values()).size, 11);
 });

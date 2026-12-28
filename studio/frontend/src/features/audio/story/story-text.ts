@@ -201,7 +201,6 @@ function subjectBefore(tokens: readonly Token[], verb: number): Hint | null {
   return found && found.end > at ? found.hint : from(0);
 }
 
-/** Polish drops the pronoun: "powiedziała" is "she said". */
 const unnamed = (verb: string): Hint | null => (/ła$/.test(verb) ? { pronoun: "f" } : /ł$/.test(verb) ? { pronoun: "m" } : null);
 
 function hintAfter(text: string, open = false): Hint | null {
@@ -235,7 +234,6 @@ function hintAfter(text: string, open = false): Hint | null {
   return null;
 }
 
-/** "called it Rex" names, it does not call. */
 function isNaming(tokens: readonly Token[], verb: number, text: string): boolean {
   if (!/^call(?:s|ed)$/.test(tokens[verb].lower) || /[,:]$/.test(text)) return false;
   const before = tokens.slice(0, verb).filter(({ lower }) => !isAdverb(lower)).at(-1)?.lower ?? "";
@@ -744,7 +742,6 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
       if (!piece.said) continue;
       if (piece.hint && "name" in piece.hint) people.find(piece.hint.name);
     }
-  // After the names, or "Walter" would hide "Walter Finch".
   for (const { pieces } of paras)
     for (const piece of pieces) {
       const chosen = piece.key && chosenFor(piece.key);

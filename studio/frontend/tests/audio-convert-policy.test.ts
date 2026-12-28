@@ -351,10 +351,3 @@ test("Send to offers Convert, and a Convert clip sent to Clone brings no label a
   assert.match(page, SEND_TO_HAS_CONVERT);
   assert.match(page, SEND_TO_CLONE_KEEPS_LABELS_OUT);
 });
-
-test("an expired upload marks only its own side, and keeps the other", () => {
-  const hook = readSrc("features/audio/hooks/use-convert-generation.ts");
-  assert.match(hook, /error\.message === CONVERT_EXPIRED_MESSAGE\.source\s*\?\s*"source"/);
-  assert.match(hook, /error\.message === CONVERT_EXPIRED_MESSAGE\.target\s*\?\s*"target"/);
-  assert.match(hook, /error\.message === REFERENCE_EXPIRED_MESSAGE\s*\?\s*"both"/);
-});

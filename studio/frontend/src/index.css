@@ -19,7 +19,6 @@
 		@slot;
 	}
 }
-/* A sideways phone is too low for "under". */
 @custom-variant beside {
 	@container (width >= 44rem) {
 		@slot;

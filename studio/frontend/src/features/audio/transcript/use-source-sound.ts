@@ -47,7 +47,6 @@ async function readSound(
   seconds: number | null,
   signal: AbortSignal,
 ): Promise<RecordSound> {
-  // Decoding a long one takes gigabytes.
   if (seconds !== null && seconds <= DECODE_MAX_SECONDS) {
     const blob = await fetchAudioBlobWithin(fileUrl, DECODE_MAX_BYTES, signal);
     const sound = blob && (await soundOfBlob(blob).catch(() => null));

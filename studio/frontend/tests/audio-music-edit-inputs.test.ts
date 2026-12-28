@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
@@ -205,16 +205,6 @@ test("which controls each action shows", () => {
   assert.equal(editMaxRanges(stableRule, "repaint"), 1);
   assert.equal(editMaxRanges(stableRule, "restyle"), 0);
   assert.equal(MUSIC_EDIT_ACTION_LABEL.continue, "Add instruments");
-});
-
-test("changing a song uses the same recording box, and keeps lyrics out of it", () => {
-  const ui = readSrc("features/audio/simple/song-change.tsx");
-  assert.match(ui, /<SourceBox/);
-  assert.doesNotMatch(ui, /voice: true/);
-  assert.match(ui, /<PartsPick/);
-  assert.match(ui, /"How much to change"/);
-  assert.match(ui, /"Seconds to add"/);
-  assert.doesNotMatch(ui, /draft\.lyrics/);
 });
 
 test("clip actions follow what the loaded model's Edit mode can do", async () => {

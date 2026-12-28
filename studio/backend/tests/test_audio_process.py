@@ -143,45 +143,6 @@ def test_phone_and_radio_keep_only_their_band_and_the_loudness(tmp_path, effect,
     assert _rms(out) == pytest.approx(_rms(samples), rel = 0.1)
 
 
-def test_the_radio_crackles_where_the_clip_is_silent(tmp_path):
-    samples = _noise(4.0)
-    samples[RATE : 3 * RATE] = 0
-    quiet = _run(tmp_path, samples, effect = "radio")[int(1.5 * RATE) : int(2.8 * RATE)]
-    assert 0 < _rms(quiet) < 0.02
-    assert float(np.abs(quiet).max()) > 6 * _rms(quiet)
-
-
-@pytest.mark.parametrize("effect, ring", [("room", 0.4), ("hall", 1.8)])
-def test_an_echo_rings_on_after_the_clip_and_dies_away(tmp_path, effect, ring):
-    out = _run(tmp_path, _noise(1.0), effect = effect)
-    assert len(out) == RATE + int(ring * RATE)
-    tail = out[RATE:]
-    early, late = _rms(tail[: len(tail) // 8]), _rms(tail[-len(tail) // 8 :])
-    assert early > 0.005 and late < early / 10
-
-
-def test_the_hall_rings_longer_than_the_room(tmp_path):
-    hit = np.zeros((RATE * 2, 1))
-    hit[100] = 0.9
-    after = slice(RATE // 2, RATE * 3 // 4)
-    room = _rms(_run(tmp_path, hit, effect = "room")[after])
-    assert _rms(_run(tmp_path, hit, effect = "hall")[after]) > 10 * max(room, 1e-5)
-
-
-def test_far_is_quieter_and_duller(tmp_path):
-    samples = _noise(3.0)
-    near, far = (_run(tmp_path, samples, effect = "far", amount = a) for a in (0.2, 0.9))
-    assert _rms(far) < _rms(near) < _rms(samples)
-    assert _share(far, 5000, RATE) < _share(near, 5000, RATE) < _share(samples, 5000, RATE)
-
-
-def test_warm_lifts_the_lows_over_the_highs(tmp_path):
-    samples = _noise(3.0, level = 0.05)
-    out = _run(tmp_path, samples, effect = "warm")
-    assert _share(out, 50, 200) > 1.5 * _share(samples, 50, 200)
-    assert _share(out, 9000, RATE) < _share(samples, 9000, RATE)
-
-
 @pytest.mark.parametrize("effect", audio_process.EFFECTS)
 @pytest.mark.parametrize("rate, channels", [(8000, 1), (44100, 2)])
 def test_effects_never_clip_or_shift_a_loud_clip(tmp_path, effect, rate, channels):

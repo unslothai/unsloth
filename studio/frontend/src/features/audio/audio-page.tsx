@@ -1061,7 +1061,6 @@ export function AudioPage({
         clone: () => {
           if (!(selection && transitionWorkflow("clone"))) return;
           useAudioCloneStore.getState().adoptReference(selection);
-          // Replaces what was typed for the same recording; blank past 30 s (Clone sends only the start).
           useAudioCloneStore
             .getState()
             .applyTranscript(selection, referenceTranscript(selection).trim());
@@ -3155,7 +3154,6 @@ export function AudioPage({
           ref={pageRootRef}
           className="diffusion-surface @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
         >
-          {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
           {active && <GuidedTour {...tour.tourProps} />}
           <CreateNews kind="audio" active={active} />
           <SaveVoiceDialog

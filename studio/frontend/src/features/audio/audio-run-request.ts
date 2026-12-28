@@ -36,7 +36,6 @@ export function clipReference(clip: {
   reference_name?: string | null;
   settings?: Record<string, unknown> | null;
 }): AudioSourceSelection {
-  // Only speech is a transcript, not a Music description, Convert label, or file name, and only while all of it is heard.
   const spoken =
     clip.settings?.cut !== true &&
     clip.workflow !== "music" &&

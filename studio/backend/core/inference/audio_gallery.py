@@ -35,7 +35,6 @@ PART_ROLE = "part"
 _PART_ID_RE = re.compile(r"part-[0-9a-f]{32}")
 _PART_KEEP_SECONDS = 7 * 24 * 3600
 _PART_MAX_BYTES = 2 * 1024 * 1024 * 1024
-# Not parts this new: their story may still be in the making.
 _PART_SPARE_SECONDS = 3600
 
 

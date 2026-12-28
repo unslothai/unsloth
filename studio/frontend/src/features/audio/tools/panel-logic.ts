@@ -36,7 +36,6 @@ export interface CloneDescriptionValue {
   instructions: string;
 }
 
-// A request field, not a spec option.
 export const cloneDescriptionLogic: AudioToolPanelLogic<CloneDescriptionValue> =
   {
     id: "clone-description",

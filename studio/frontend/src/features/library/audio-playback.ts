@@ -249,7 +249,6 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
     set({ playing: false, ended: true });
   };
   audio.onerror = () => {
-    // Links expire: renew once.
     const reached = audio.currentTime;
     if (mine === generation && reached > 0 && !again) void load(track, reached, true);
     else failed(track, audio.error?.message ?? "", mine);

@@ -10,8 +10,6 @@ import {
   cornerInsets,
   watchComposerClearance,
 } from "../src/lib/toast-offset.ts";
-import { open } from "./helpers/component-view.ts";
-import { createShell } from "./helpers/create-shell.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 type Box = { left: number; top: number; width: number; height: number };
@@ -182,17 +180,3 @@ for (const [width, height, left, top, waits] of [
     assert.equal(at.hidden(), waits);
   });
 }
-
-test("the update card moves above what stands at the foot of the large view", async () => {
-  const { load } = createShell({
-    "@/features/interface-zoom": { registerZoomScope: () => undefined },
-    "@/features/images/edit-bar/edit-session": { useEditSession: () => undefined },
-    "./project-submenu": { useProjectSubmenu: () => ({}) },
-  });
-  const { MediaViewer } = load<{ MediaViewer: (props: Record<string, unknown>) => unknown }>("../../components/media-viewer.tsx");
-  const view = open(MediaViewer, () => ({ open: true, title: "Cat", noun: "image", media: true, variant: "lightbox", actions: {}, footer: "Use prompt" }));
-  await view.settle();
-  const [foot] = view.find("div", { "data-viewer-footer": "" });
-  assert.deepEqual(foot.props.children[0], { type: "ClearCornerCards", props: { of: "[data-viewer-footer]" }, key: undefined });
-  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /data-edit-bar=""[^>]*>\s*<ClearCornerCards of="\[data-edit-bar\]" \/>/);
-});

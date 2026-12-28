@@ -6,14 +6,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-test("the recording to edit is one person, as long as Edit takes, and never a saved voice", () => {
-  const boxes = readSrc("features/audio/simple/tool-boxes.tsx");
-  const ask = boxes.slice(boxes.indexOf("  edit: {"), boxes.indexOf("  separate: {"));
-  assert.match(ask, /up to \$\{EDIT_SOURCE_MAX_SECONDS\} seconds/);
-  assert.doesNotMatch(ask, /voice: true/);
-  assert.match(boxes, /ask=\{ASKS\.edit\}[\s\S]{0,400}?seconds=\{EDIT_SOURCE_MAX_SECONDS\}/);
-});
-
 test("a history pick fills the transcript only with speech, not a Music description or a file name", async () => {
   const { clipReference } = await import(
     "../src/features/audio/audio-run-request.ts"

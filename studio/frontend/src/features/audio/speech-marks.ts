@@ -28,7 +28,6 @@ const square = (tag: string) => `[${tag}]`;
 const angle = (tag: string) => `<${tag}>`;
 const higgs = (kind: string) => (tag: string) => `<|${kind}:${tag}|>`;
 
-/** A family left out reads marks aloud. */
 const MARKS: Record<string, readonly SpeechMark[]> = {
   // huggingface.co/ResembleAI/chatterbox-turbo
   chatterbox_turbo: marks("Sounds", square, "laugh, chuckle, cough"),

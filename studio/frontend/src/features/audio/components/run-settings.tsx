@@ -171,7 +171,6 @@ export function RunSettings({
             onValueChange={(value) => {
               const next = value === "cpu" ? "cpu" : "auto";
               if (next === audioDevice) return;
-              // MiniMax needs CUDA; the backend refusal cannot save an already-ejected model.
               if (next === "cpu" && status?.audio_type === "minimax_music3") {
                 toast.info(
                   "MiniMax Music 3 needs a GPU, so it cannot be held in CPU RAM.",

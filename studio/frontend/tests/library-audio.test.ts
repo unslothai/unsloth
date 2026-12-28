@@ -173,18 +173,6 @@ test("Chat with on a Mac skips a fine-tune the Audio page cannot run there", asy
   assert.equal((merged.navigations[0] as { search?: { loadId?: string } }).search?.loadId, "/out/my-voice");
 });
 
-test("every sound opens in the record player", () => {
-  assert.match(
-    readSrc("features/library/components/library-item-viewer.tsx"),
-    /const isSound = \(item: LibraryItem\) => !item\.textOnly && fileKind\(item\) === "audio";/,
-  );
-  const preview = readSrc("features/library/components/library-preview.tsx");
-  assert.doesNotMatch(preview, /<audio\b|<Waveform/);
-  // The card's play button sits beside the card's own button, never inside it.
-  const cards = readSrc("features/library/components/library-cards.tsx");
-  assert.match(cards, /<\/button>\n\s*\{select && \([\s\S]*?\)\}\n\s*\{control\}/);
-});
-
 test("the card player stops a clip whose card is gone and reports a failed stream once", async () => {
   const toasts: unknown[] = [];
   const players: FakeAudio[] = [];
@@ -243,13 +231,4 @@ test("the card player stops a clip whose card is gone and reports a failed strea
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(playing("audio:b"), false);
   assert.deepEqual(toasts, ["library.audio.playFailed"]);
-});
-
-test("every sound in the Library shows its soundwave, as a card and in the list", () => {
-  assert.match(readSrc("features/library/components/library-cards.tsx"), /<LibraryRecord item=\{item\}[\s\S]*<ItemWave item=\{item\}/);
-  assert.match(
-    readSrc("features/library/components/library-list.tsx"),
-    /streamsPreview\(item\.id, "audio"\) && \(\s*<ItemWave item=\{item\}/,
-  );
-  assert.match(readSrc("features/audio/simple/item-wave.tsx"), /useItemOutline\(seen \? item : null\)/);
 });

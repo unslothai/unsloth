@@ -21,5 +21,4 @@ export function offeredFamilies<T extends Named>(
   return families.filter((family) => family.is_video || family.name === selected);
 }
 
-/** Other families refuse sets with clips. */
 export const trainsOnClips = (name: string): boolean => name === "minimax-h3";

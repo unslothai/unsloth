@@ -9,7 +9,6 @@ export type NewsKind = "images" | "video" | "audio";
 
 const KINDS: readonly NewsKind[] = ["images", "audio", "video"];
 const SEEN_PREFIX = "unsloth_create_news_seen:";
-/** Raise it with the cards to show them once more. */
 const EDITION = "@3";
 
 export const newsOrder = (first: NewsKind): NewsKind[] => [
