@@ -237,6 +237,11 @@ from utils.current_date_prompt_settings import (
     get_current_date_prompt_enabled,
     set_current_date_prompt_enabled,
 )
+from utils.network_firewall import (
+    add_site as add_network_firewall_site_to,
+    get_network_firewall,
+    set_network_firewall,
+)
 from state.tool_hooks import (
     MAX_RULES as MAX_TOOL_HOOK_RULES,
     get_tool_hooks,
@@ -276,6 +281,7 @@ from utils.embedding_model_settings import (
     set_rag_embedding_model,
     validate_embedding_model,
 )
+from utils.reranker_settings import get_reranker_enabled, set_reranker_enabled
 from utils.stt_device_settings import set_stt_device
 from utils.hf_cache_settings import cache_status, get_hf_cache_paths, set_hf_cache_home
 from utils.project_workspace_settings import get_projects_home_status, set_projects_home
@@ -287,7 +293,11 @@ from utils.llama_cpp_path_settings import (
 from utils.media_generation_preset_settings import (
     delete_media_generation_preset,
     get_media_generation_preset_settings,
+    get_image_examples,
+    get_media_model_settings,
     set_media_generation_preset_settings,
+    set_image_examples,
+    set_media_model_settings,
     upsert_media_generation_preset,
 )
 
@@ -343,7 +353,6 @@ class VideoGenerationPresetParams(BaseModel):
     guidance: float = Field(default = 1, ge = 0, le = 20)
     flowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     audioFlowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
-    # None = the family's default rate; only families with a frame-rate picker store one.
     fps: Optional[int] = Field(default = None, ge = 1, le = 120)
 
 
@@ -441,7 +450,7 @@ class TrainingPresetState(MediaGenerationPresetState):
 
 
 class ImageGenerationPresetSettings(ImageGenerationPresetState):
-    # No cap on read: upsert_media_generation_preset owns the limit; a cap here would 500 the GET.
+    # No cap on read: the upsert owns the limit, and a cap here would 500 the GET.
     customPresets: list[ImageGenerationPreset] = Field(default_factory = list)
     saved: bool = False
 
@@ -464,7 +473,7 @@ def _nested_model(annotation: Any) -> Optional[type[BaseModel]]:
 
 
 def _readable(model: type[BaseModel], value: Any) -> Any:
-    """extra=forbid suits submitted payloads, not storage: a newer build's field must not fail the read."""
+    """extra=forbid is for payloads; a newer build's stored field must not fail the read."""
     if isinstance(value, list):
         return [_readable(model, item) for item in value]
     if not isinstance(value, dict):
@@ -479,7 +488,6 @@ def _readable(model: type[BaseModel], value: Any) -> Any:
 
 
 def _without_field_at_location(value: Any, location: tuple[Any, ...]) -> tuple[Any, bool]:
-    """Return a copy with one invalid leaf removed from a nested model payload."""
     if not location:
         return value, False
     key, *rest = location
@@ -498,8 +506,7 @@ def _without_field_at_location(value: Any, location: tuple[Any, ...]) -> tuple[A
 def _validated_without_invalid_fields(
     schema: type[BaseModel], payload: dict
 ) -> tuple[BaseModel, list[tuple[Any, ...]]]:
-    """Validate, dropping only the fields that fail. Resetting the whole recipe over one unreadable field would
-    hand the client schema defaults, which it then autosaves over the rest of a good stored recipe."""
+    """Drop only failing fields: resetting all to defaults would let the client autosave over good stored values."""
     remaining = payload
     removed_locations = []
     while True:
@@ -573,12 +580,11 @@ def _get_generation_preset_settings(kind, schema):
     try:
         response = schema.model_validate(_readable(schema, stored))
     except ValidationError:
-        # Drop only unreadable entries; one bad entry must not cost the rest of the list or the state.
         logger.warning("Dropping unreadable %s generation preset entries", kind)
         presets = schema.model_fields["customPresets"].annotation
         item = _nested_model(get_args(presets)[0] if get_args(presets) else presets)
         readable = []
-        # Only a list counts as a preset collection; a scalar would 500 here. _custom_presets matches on write.
+        # A scalar here would 500; _custom_presets applies the same list check on write.
         raw_presets = stored.get("customPresets")
         for raw in raw_presets if isinstance(raw_presets, list) else []:
             validated = _validated_readable_model(item, raw)
@@ -717,8 +723,64 @@ def delete_custom_generation_preset(
     return {"deleted": True}
 
 
+class MediaModelSettings(BaseModel):
+    """The steps, guidance and size a user keeps for one model."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    steps: int = Field(ge = 1, le = 100)
+    guidance: float = Field(ge = 0, le = 20)
+    width: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+    height: Optional[int] = Field(default = None, ge = 32, le = MAX_REQUEST_SIDE)
+
+
+class MediaModelSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["image", "video"]
+    model: str = Field(min_length = 1, max_length = 4096)
+    settings: Optional[MediaModelSettings] = None
+
+
+@_account_settings_router.get("/media-model-settings")
+def read_media_model_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, list]:
+    return get_media_model_settings()
+
+
+@_account_settings_router.put("/media-model-settings")
+def update_media_model_settings(
+    payload: MediaModelSettingsUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list]:
+    settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None
+    return set_media_model_settings(payload.kind, payload.model, settings)
+
+
+class ImageExamplesUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    examples: dict[
+        Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")],
+        Optional[Literal["starred", "removed"]],
+    ] = Field(max_length = 100)
+
+
+@_account_settings_router.get("/image-examples")
+def read_image_examples(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, dict[str, str]]:
+    return {"examples": get_image_examples()}
+
+
+@_account_settings_router.put("/image-examples")
+def update_image_examples(
+    payload: ImageExamplesUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, dict[str, str]]:
+    return {"examples": set_image_examples(payload.examples)}
+
+
 class MultiModelPayload(BaseModel):
-    # ``mode`` is the current shape; a bare ``enabled`` comes from an older client.
     enabled: Optional[StrictBool] = None
     mode: Optional[Literal["off", "fit", "always"]] = None
 
@@ -874,16 +936,13 @@ class SystemOneSettingsResponse(BaseModel):
     installing: bool = False
     error: Optional[str] = None
     mcp_url: str
-    # Runtime setting, what a text request to the configured model uses now, and why Auto chose PyTorch.
     backend: str = "auto"
-    # Whether "mlx" can be chosen as the runtime on this machine.
     mlx_available: bool = False
     native_ctx: int = 16384
     effective_backend: Optional[str] = None
     loaded_backend: Optional[str] = None
     fallback_reason: Optional[str] = None
     input_modalities: list[str] = ["text"]
-    # "laya", "clef" or "gguf" for the configured model, so env-configured local checkpoints get runtime controls.
     layout: Optional[str] = None
     has_gguf_form: bool = False
 
@@ -984,7 +1043,6 @@ class HubSettingsResponse(BaseModel):
     datasets_server_follows_endpoint: bool
     source: Literal["huggingface", "modelscope"]
     active_source: Literal["huggingface", "modelscope"]
-    # GET only: the Hub's web origin for links this client opens, None where only the relay reaches it.
     page_base: Optional[str] = None
     # The relay path (as /api/health's hub_proxy) page_base belongs to, so a stale request can tell.
     page_base_relay: Optional[str] = None
@@ -1006,7 +1064,6 @@ class XetNoticeResponse(BaseModel):
 
 
 class IgpuCarveoutNoticeDismissPayload(BaseModel):
-    # A raise past the dismissed allocation can notify again; absent keeps the record, never lowers it.
     current_gb: Optional[float] = None
 
 
@@ -1032,7 +1089,6 @@ class ChatPreferencesResponse(BaseModel):
 
 
 class ModelMemoryPayload(BaseModel):
-    # None leaves the stored value untouched, so the switches save independently.
     keep_resident: Optional[bool] = None
     no_ram_reserve: Optional[bool] = None
 
@@ -1042,7 +1098,6 @@ class ModelMemoryResponse(BaseModel):
     no_ram_reserve: bool
     default_keep_resident: bool = DEFAULT_KEEP_RESIDENT
     default_no_ram_reserve: bool = DEFAULT_NO_RAM_RESERVE
-    # Whether --mlock is passed on next load; False when no_ram_reserve vetoes it, shown in the UI.
     mlock_active: bool
     # False when llama.cpp has no host copy to lock (full discrete-GPU offload); True if nothing loaded.
     mlock_applicable: bool = True
@@ -1052,7 +1107,7 @@ class ModelMemoryResponse(BaseModel):
 
 
 class VramBudgetPayload(BaseModel):
-    # Required, not defaulted: None clears the budget, so omission must not mean clear.
+    # Required: None clears the budget, so omission must not mean clear.
     fraction: Optional[float] = Field(ge = VRAM_FRACTION_MIN, le = VRAM_FRACTION_MAX)
 
     @field_validator("fraction", mode = "before")
@@ -1065,12 +1120,10 @@ class VramBudgetPayload(BaseModel):
 
 class VramBudgetResponse(BaseModel):
     fraction: float
-    # False when inherited from UNSLOTH_VRAM_FRACTION or the default; the UI shows if clearing matters.
     is_stored: bool
     default_fraction: float = VRAM_FRACTION_DEFAULT
     min_fraction: float = VRAM_FRACTION_MIN
     max_fraction: float = VRAM_FRACTION_MAX
-    # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
     moe_reserve_mib: Optional[int] = None
 
@@ -1107,7 +1160,7 @@ class HuggingFaceCacheResponse(BaseModel):
 class CacheEntryResponse(BaseModel):
     key: str
     group: str
-    # Clearing costs a re-download, so it is never folded into a clear-everything action.
+    # Clearing costs a re-download, so never fold it into a clear-everything action.
     opt_in: bool
     paths: list[str]
     measured_paths: list[str] = Field(default_factory = list)
@@ -1131,7 +1184,7 @@ class CacheInventoryResponse(BaseModel):
 
 
 class CachePurgePayload(BaseModel):
-    # Cache identifiers, never paths, so a caller cannot name an arbitrary directory.
+    # Identifiers, never paths, so a caller cannot name an arbitrary directory.
     keys: list[str] = Field(min_length = 1, max_length = len(CACHE_KEYS))
 
 
@@ -1165,12 +1218,10 @@ class LlamaCppPathResponse(BaseModel):
 class OpenAIAutoSwitchPayload(BaseModel):
     # Optional too, so a row saved outside API keys (Model memory) can't resend a stale value.
     enabled: Optional[bool] = None
-    # None leaves the stored value untouched (partial updates can't clobber it).
     auto_unload_idle_seconds: Optional[int] = Field(default = None, ge = 0)
     auto_unload_keep_kv: Optional[bool] = None
     auto_download_model: Optional[bool] = None
     auto_unload_api_only: Optional[bool] = None
-    # The image/video TTL is its own setting, not a share of the chat one.
     media_auto_unload_idle_seconds: Optional[int] = Field(default = None, ge = 0)
     media_auto_switch_model: Optional[bool] = None
 
@@ -1179,27 +1230,23 @@ class OpenAIAutoSwitchResponse(BaseModel):
     enabled: bool
     auto_unload_idle_seconds: int
     default_enabled: bool = DEFAULT_OPENAI_AUTO_SWITCH_ENABLED
-    # True when effective TTL > 0; with UNSLOTH_MODEL_IDLE_TTL set and nothing stored, even if disabled.
     idle_unload_active: bool = False
     auto_unload_keep_kv: bool = DEFAULT_AUTO_UNLOAD_KEEP_KV
-    # Stored, not effective: the UI must round-trip the saved value across an auto-switch toggle.
+    # Stored, not effective: the UI must round-trip it across an auto-switch toggle.
     auto_download_model: bool = DEFAULT_OPENAI_AUTO_DOWNLOAD_ENABLED
-    # When true, the idle unload spares models loaded from the UI, not just via the API.
     auto_unload_api_only: bool = DEFAULT_AUTO_UNLOAD_API_ONLY
-    # Stored, then effective: shows saved seconds while a residency or API-only veto holds unload off.
     media_auto_unload_idle_seconds: int = DEFAULT_MEDIA_AUTO_UNLOAD_IDLE_SECONDS
     media_idle_unload_active: bool = False
-    # When true, a media request may load the image or video model it names.
+    # A media request may load the image or video model it names.
     media_auto_switch_model: bool = DEFAULT_MEDIA_AUTO_SWITCH_ENABLED
 
 
-# Check the loader's quant pattern, not a length: a POSIX path can contain a colon and inherit flags.
+# Check the quant pattern, not length: POSIX paths may contain colons and would inherit flags.
 _MAX_VARIANT_SUFFIX_LEN = 64
 
 # Above PATH_MAX since LoadRequest.model_path is unbounded.
 MAX_MODEL_OVERRIDE_KEY_LEN = 4096 + 1 + _MAX_VARIANT_SUFFIX_LEN
 
-# GgufVariantDetail.quant may be a path-qualified variant key, not just a quant suffix.
 MAX_GGUF_VARIANT_KEY_LEN = 4096
 
 # Reject oversized lists here: a list longer than MAX_GPU_ID names no device the normalizer stores.
@@ -1225,20 +1272,17 @@ class ModelOverridePayload(BaseModel):
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
     engine_mtp: Optional[Literal["auto", "on", "off"]] = None
     engine_parallel_requests: Optional[int] = Field(default = None, ge = 1, le = 64)
-    # None leaves the stored value alone (the UI has no control for flags); [] clears them.
+    # None leaves the stored flags alone; [] clears them.
     llama_extra_args: Optional[list[str]] = None
-    # ge=1: the setter drops a falsy value, so reject 0 here instead of discarding it silently.
+    # The setter drops falsy values, so reject 0 rather than silently discard it.
     max_seq_length: Optional[int] = Field(default = None, ge = 1, le = 1048576)
     custom_context_length: Optional[int] = Field(default = None, ge = 1, le = 1048576)
     kv_cache_dtype: Optional[str] = Field(default = None, max_length = 32)
-    # A discrete set, enforced by the normalizer; these bounds only block absurd values.
     mlx_kv_quant: Optional[str] = Field(default = None, max_length = 16)
     mlx_kv_bits: Optional[float] = Field(default = None, ge = 2, le = 8)
 
     @model_validator(mode = "after")
     def derive_mlx_kv_quant(self):
-        """Fold the pair into the field storage keeps; null is how a client spells Auto."""
-
         if "mlx_kv_quant" not in self.model_fields_set and self.mlx_kv_bits is not None:
             from core.inference.mlx_inference import encode_mlx_kv_quant
             self.mlx_kv_quant = encode_mlx_kv_quant(self.mlx_kv_bits)
@@ -1248,14 +1292,13 @@ class ModelOverridePayload(BaseModel):
     speculative_type: Optional[str] = Field(default = None, max_length = 32)
     spec_draft_n_max: Optional[int] = Field(default = None, ge = 1, le = 16)
     spec_draft_model: Optional[str] = Field(default = None, max_length = 1024)
-    # Parallel decode slots (llama-server --parallel), GGUF-only; None follows the server default.
+    # Parallel decode slots (llama-server --parallel), GGUF-only.
     n_parallel: Optional[int] = Field(default = None, ge = PARALLEL_SLOTS_MIN, le = PARALLEL_SLOTS_MAX)
     reasoning_budget: Optional[int] = Field(default = None, ge = -1, le = 2_147_483_647)
     reasoning_budget_message: Optional[str] = None
     # prompt batch sizes (--batch-size / --ubatch-size), gguf-only; none = llama.cpp defaults
     n_batch: Optional[int] = Field(default = None, ge = BATCH_SIZE_MIN, le = BATCH_SIZE_MAX)
     n_ubatch: Optional[int] = Field(default = None, ge = BATCH_SIZE_MIN, le = BATCH_SIZE_MAX)
-    # model_override_load_kwargs applies all four from a stored row; dropping them strands the setting.
     load_mode: Optional[str] = Field(default = None, max_length = 32)
     spec_draft_cache_type: Optional[str] = Field(default = None, max_length = 32)
     # Stored on "is not None": 0 and -1 are meaningful. Bounds mirror LoadRequest.
@@ -1263,11 +1306,9 @@ class ModelOverridePayload(BaseModel):
     cache_ram: Optional[int] = Field(default = None, ge = CACHE_RAM_MIN_MIB, le = CACHE_RAM_MAX_MIB)
     # A save replaces the entry; only clients setting this may clear the four fields by omission.
     mirrors_server_tuning: bool = False
-    # Reasoning pair came after the four, so a build mirroring the four may predate it; own flag.
     mirrors_reasoning_budget: bool = False
     mirrors_spec_draft_model: bool = False
-    # A standalone Engram table by precision (LoadRequest.engram_precision); carried like the
-    # tuning group for a client that does not mirror it.
+    # A standalone Engram table by precision; kept for clients that do not mirror it.
     engram_precision: Optional[str] = Field(default = None, max_length = 32, pattern = r"^[A-Za-z0-9_]*$")
     mirrors_engram_precision: bool = False
     tensor_parallel: bool = False
@@ -1291,20 +1332,17 @@ class ModelOverridePayload(BaseModel):
         from models.inference import _mlx_offload_amount
         return _mlx_offload_amount(value)
 
-    # Default-engine 16-bit load; only False is stored.
     load_in_4bit: bool = True
-    # Validated in bytes below: pydantic counts characters, so a multi-byte template would pass.
+    # Validated in bytes below: pydantic counts characters.
     chat_template_override: Optional[str] = None
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = None
-    # -1 is Auto (llama.cpp --fit sizes the offload); the normalizer treats it as unset.
+    # -1 is Auto (llama.cpp --fit); the normalizer treats it as unset.
     gpu_layers: Optional[int] = Field(default = None, ge = -1, le = 2**31 - 1)
     n_cpu_moe: Optional[int] = Field(default = None, ge = 0, le = 1024)
     tensor_split: Optional[list[float]] = Field(default = None, min_length = 2, max_length = MAX_GPU_IDS)
     gpu_ids: Optional[list[int]] = Field(default = None, max_length = MAX_GPU_IDS)
-    # Which index space gpu_ids is in. Absent means physical, the only thing a client
-    # written before this field could have meant.
+    # Index space of gpu_ids; absent means physical, as older clients meant.
     gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = None
-    # An all-default save carries no fields, like a forget; None keeps the legacy contract.
     remove: Optional[bool] = None
     # Fill in, don't replace: the backfill reads the map once then writes each model.
     fill_absent_fields: bool = False
@@ -1378,7 +1416,6 @@ class ModelOverridesResponse(BaseModel):
     # Resolved server-side: Python casefold differs from JS toLowerCase.
     resolved: Optional[dict] = None
     resolved_key: Optional[str] = None
-    # What an explicit remove cleared; empty for a save.
     removed_keys: list[str] = []
 
 
@@ -1431,7 +1468,7 @@ def _developer_mode_response() -> DeveloperModeResponse:
 
 
 def _download_transport_response(mode: str | None = None) -> DownloadTransportResponse:
-    # Renders a row, not a download start: no Xet probe, but the free-RAM gate is still asked for.
+    # No Xet probe for rendering, but the free-RAM gate is still wanted.
     from hub.utils.download_registry import get_download_transport_capabilities
     caps = get_download_transport_capabilities(ram_gate = True)
     return DownloadTransportResponse(
@@ -1449,12 +1486,10 @@ def _chat_preferences_response(enabled: bool | None = None) -> ChatPreferencesRe
     )
 
 
-# Distinct from None, which is a real launch this policy does not govern.
 _NO_LAUNCH = object()
 
 
 def _active_launch_placement():
-    """_NO_LAUNCH means nothing is running or starting, distinct from a process with no load-mode."""
     try:
         from routes.inference import get_llama_cpp_backend
 
@@ -1484,21 +1519,20 @@ def _launch_effect_of(settings):
 
 
 def _model_memory_reload_required() -> bool:
-    """Keyed on is_active, not is_loaded, so a save landing mid-health-check still triggers a reload."""
+    """Uses is_active, not is_loaded, so a save during the health check still triggers reload."""
     state, policy_active, mlock_applicable, direct_io, dio_applicable, dio_managed, pending = (
         _active_launch_placement()
     )
     if state is _NO_LAUNCH:
         return False
 
-    # Answer from the pending snapshot whenever one exists; old _memory_state can linger.
+    # Prefer the pending snapshot; old _memory_state can linger.
     if pending is not None:
         from utils.model_memory_settings import get_model_memory_settings
 
         # Compare by effect: no-reserve overrides keep-resident for every loader flag.
         return _launch_effect_of(get_model_memory_settings()) != _launch_effect_of(pending)
 
-    # Same predicate the duplicate-load comparator uses.
     from core.inference.llama_server_args import memory_state_satisfies_settings
 
     return not memory_state_satisfies_settings(
@@ -1507,7 +1541,6 @@ def _model_memory_reload_required() -> bool:
 
 
 def _model_memory_mlock_active(want_mlock: bool) -> bool:
-    """Reports what the running child got, not what was asked: a full offload skips the lock."""
     if not want_mlock:
         return False
     state, _policy_active, _applicable, _direct_io, _dio_applicable, _dio_managed, _pending = (
@@ -1539,9 +1572,7 @@ def _model_memory_response() -> ModelMemoryResponse:
 
 
 def _vram_budget_reload_required(fraction: float) -> bool:
-    """True when a child is running that was sized against a different budget. Compares against the fraction the
-    child actually launched with, so re-saving the same value does not nag for a reload. Exact equality is
-    fine: both sides come from the same clamp."""
+    """Compares with the launched fraction; exact equality is safe as both come from the same clamp."""
     try:
         from routes.inference import get_llama_cpp_backend
 
@@ -1553,7 +1584,6 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         if not backend.is_active:
             return False
         launched = getattr(backend, "_vram_fraction_launched", None)
-        # A child predating this field cannot be compared, so say no rather than nagging on every save.
         if launched is None:
             return False
         return float(launched) != float(fraction)
@@ -1590,7 +1620,6 @@ def _hugging_face_cache_response() -> HuggingFaceCacheResponse:
 
 
 def _llama_cpp_path_reload_required() -> bool:
-    """Whether a running or pending GGUF server predates the path selection."""
     try:
         from routes.inference import get_llama_cpp_backend
 
@@ -1653,6 +1682,7 @@ def update_hugging_face_cache(
 @_owner_settings_router.get("/caches", response_model = CacheInventoryResponse)
 async def get_caches(
     refresh: bool = False,
+    group: Optional[Literal["packages", "compile", "models"]] = None,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> CacheInventoryResponse:
@@ -1663,11 +1693,13 @@ async def get_caches(
     It is the interactive button, and a walk of a large hub or triton cache is
     seconds of stat calls in the shared executor with no memo in front of it, so
     only a UI session may ask for one. A plain read stays open to an API key.
+
+    ``group`` narrows ``refresh`` to one group of caches: after a model or
+    dataset changed, only ``models`` can have a new size.
     """
     if refresh:
         require_ui_session(via_api_key)
-    # Cold walks of a large hub or triton cache take seconds, so this runs off the event loop.
-    inventory = await asyncio.to_thread(cache_inventory, refresh = refresh)
+    inventory = await asyncio.to_thread(cache_inventory, refresh = refresh, group = group)
     return CacheInventoryResponse(**inventory)
 
 
@@ -1762,8 +1794,7 @@ def update_multi_model(
         ) from exc
     logger.info("settings.multi_model_updated subject=%s mode=%s", current_subject, mode)
     if mode == "off":
-        # Back to one model: the idle kept ones go after the reply (a teardown can take minutes),
-        # a busy one once it is ejected. One that fails to unload stays tracked as stuck.
+        # Unload idle extra models after the reply (teardown can take minutes); busy ones go once ejected.
         background_tasks.add_task(_unload_idle_models)
     return _multi_model_response(mode)
 
@@ -2000,7 +2031,7 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
     if runtime["error_model"] not in (None, model):
         error = None
     port = getattr(request.app.state, "server_port", None) or request.scope["server"][1]
-    # First: it waits for device detection, which the MLX answers below read without waiting.
+    # Call first: it waits for device detection, which the MLX answers read without waiting.
     gpu_available = systemone_settings.gpu_available()
     effective, fallback = laya_runtime.effective_backend(configured)
     mlx_available = laya_runtime.mlx_available()
@@ -2011,7 +2042,6 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
         enabled_locked = systemone_settings.enabled_locked(),
         model = model,
         model_locked = systemone_settings.model_locked(),
-        # llama.cpp and MLX default to the GPU when no device is stored; report where they actually run.
         device = systemone_settings.clef_device()
         if effective in ("llama.cpp", "mlx")
         else systemone_settings.get_device(),
@@ -2097,7 +2127,7 @@ def _check_systemone_expectations(payload: SystemOneSettingsPayload) -> None:
         raise HTTPException(status_code = 409, detail = "Decision API settings changed. Try again.")
 
 
-# Not the shared router, which reads as the owner for everyone: this answer depends on who asks.
+# Not the shared router, which reads as owner for everyone: this answer depends on the caller.
 @_account_settings_router.get("/systemone", response_model = SystemOneSettingsResponse)
 def get_systemone_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
@@ -2130,7 +2160,6 @@ def _save_systemone_settings(
         _check_systemone_expectations(payload)
         values = _systemone_values(payload)
         if values:
-            # The resident model was built from the old settings; drop it so the next request uses the new ones.
             try:
                 laya_runtime.unload()
             except laya_runtime.Unavailable as exc:
@@ -2269,7 +2298,7 @@ def _hub_settings_response(settings: HubSettings) -> HubSettingsResponse:
     )
 
 
-# Owner only: the endpoint can name a private address that other accounts' clients must not learn.
+# Owner only: the endpoint can name a private address other accounts must not learn.
 @_owner_settings_router.get("/hub", response_model = HubSettingsResponse)
 def get_hub(
     request: Request, current_subject: str = Depends(get_current_subject)
@@ -2298,7 +2327,7 @@ def update_hub(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> HubSettingsResponse:
-    # The endpoint receives the installation's Hugging Face token, like the token routes above.
+    # The endpoint receives the installation's Hugging Face token.
     require_ui_session(via_api_key)
     try:
         settings = set_hub_settings(payload.hf_endpoint, payload.datasets_server_follows_endpoint)
@@ -2388,7 +2417,6 @@ def get_igpu_carveout_notice(
         from routes.inference import resident_carveout_advice
         advice = resident_carveout_advice()
     except Exception:
-        # Advisory; a failed read must not block clearing the dismissal.
         logger.debug("Could not read the resident carve-out advice", exc_info = True)
         advice = None
     return IgpuCarveoutNoticeStateResponse(dismissed_at_gb = get_dismissed_at_gb(), advice = advice)
@@ -2491,13 +2519,12 @@ def _last_local_model_key(subject: str) -> str:
     subject = (subject or "").strip()
     if not subject:
         return LAST_LOCAL_MODEL_SETTING_KEY
-    # Hashed so an arbitrary subject cannot collide with another key.
     digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()[:32]
     return f"{LAST_LOCAL_MODEL_SETTING_KEY}:{digest}"
 
 
 def _read_last_local_model(subject: str) -> "dict | None":
-    """Subject's record, else the pre-scoping shared row so upgrades keep the remembered model."""
+    """Falls back to the pre-scoping shared row so upgrades keep the remembered model."""
     from storage.studio_db import get_app_setting
 
     stored = get_app_setting(_last_local_model_key(subject), None)
@@ -2506,7 +2533,6 @@ def _read_last_local_model(subject: str) -> "dict | None":
     return stored if isinstance(stored, dict) else None
 
 
-# Clients stamp loads, so cap how far ahead of server time a client clock may claim.
 _LAST_LOCAL_MODEL_CLOCK_SLACK_MS = 5 * 60 * 1000
 
 
@@ -2514,9 +2540,8 @@ class LastLocalModelPayload(BaseModel):
     id: str = Field(..., min_length = 1, max_length = MAX_MODEL_OVERRIDE_KEY_LEN)
     kind: Literal["gguf", "model"]
     gguf_variant: Optional[str] = Field(default = None, max_length = MAX_GGUF_VARIANT_KEY_LEN)
-    # Epoch ms of the load; orders writes from surfaces that keep their own local shadow.
     loaded_at: Optional[int] = Field(default = None, ge = 0)
-    # Client clock at send; skew (server_now - client_now) maps loaded_at to server time. Not persisted.
+    # Client clock at send, used to map loaded_at to server time; not persisted.
     client_now: Optional[int] = Field(default = None, ge = 0)
 
 
@@ -2525,7 +2550,6 @@ class LastLocalModelResponse(BaseModel):
     kind: Optional[Literal["gguf", "model"]] = None
     gguf_variant: Optional[str] = None
     loaded_at: Optional[int] = None
-    # Lets the client translate loaded_at back into its own clock frame.
     server_now: Optional[int] = None
 
 
@@ -2556,7 +2580,6 @@ def update_last_local_model(
     with _LAST_LOCAL_MODEL_LOCK:
         if payload.loaded_at is not None:
             if payload.client_now is not None:
-                # Into the server frame: fresh loads land near now, re-issued shadows stay old.
                 _shifted = payload.loaded_at + (_server_now - payload.client_now)
                 payload = payload.model_copy(update = {"loaded_at": max(0, _shifted)})
             _cap = _server_now + _LAST_LOCAL_MODEL_CLOCK_SLACK_MS
@@ -2585,17 +2608,14 @@ def update_last_local_model(
 class DiffusionAcceleratorFallbackRecord(BaseModel):
     accelerator: str
     fallback: Optional[str] = None
-    # Qualifying failures under the current fingerprint; `proven` means one named the BUILD.
     strikes: int = 0
     proven: bool = False
     diverting: bool = False
-    # Taken under a different driver, bundle or set of cards, so it is already inert.
     stale: bool = False
 
 
 class DiffusionAcceleratorFallbackResponse(BaseModel):
     records: list[DiffusionAcceleratorFallbackRecord] = []
-    # False when UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK is off, where no record can divert.
     enabled: bool = True
     diverting: bool = False
 
@@ -2605,7 +2625,6 @@ PINNED_CONNECTED_MODELS_SETTING_KEY = "model_picker_pinned_connected"
 # Embedding models pinned to the RAG menu.
 PINNED_EMBEDDING_MODELS_SETTING_KEY = "rag_embedding_pinned"
 MAX_PINNED_MODELS = 512
-# Room for a "::quant" suffix or an "external::<connection>::" prefix on top of a model id.
 _MAX_PIN_KEY_LEN = MAX_MODEL_OVERRIDE_KEY_LEN + 512
 _PinKey = Annotated[str, StringConstraints(min_length = 1, max_length = _MAX_PIN_KEY_LEN)]
 
@@ -2731,9 +2750,8 @@ def update_vram_budget(
 
 
 class CodingAgentsResponse(BaseModel):
-    # All agents `unsloth start` supports, in the CLI's declared order.
+    # All agents `unsloth start` supports, in the CLI's order.
     agents: tuple[str, ...] = CODING_AGENTS
-    # Subset of `agents` whose CLI is on PATH, used to default the API-keys panel's command.
     detected: list[str]
 
 
@@ -2916,7 +2934,7 @@ async def update_model_aliases_setting(
     from routes.inference import _openai_catalog_objects
     from utils.model_aliases import AliasConflict, model_aliases_revision, set_model_aliases
 
-    # Decision ids (clef, laya-multilingual) are reserved even while that API is off.
+    # Decision ids are reserved even while that API is off.
     objects = await _openai_catalog_objects()
     model_ids = [o["id"] for o in objects if isinstance(o.get("id"), str)]
     model_ids += list(decision_catalog.CHECKPOINTS)
@@ -2970,14 +2988,12 @@ def _bare_model_id(model_id: str) -> Optional[str]:
     """``repo`` for a ``repo:QUANT`` key, or None when there is no quant suffix."""
     from utils.openai_auto_switch_settings import split_quant_suffix
 
-    # Must look like a quant, not a short path segment; a bpw modifier and stem label both count.
     split = split_quant_suffix(model_id)
     return split[0] if split is not None else None
 
 
 def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> Optional[str]:
-    """The picked file's key when this folder quant's load reads that file's row (with the row stored
-    under ``ignoring`` set aside), else None: any row of the folder's own is read first."""
+    """The picked file's key if this folder quant's load reads its row, disregarding any row under `ignoring`."""
     from utils.openai_auto_switch_settings import (
         folder_quant_fallback_key,
         get_model_override,
@@ -2988,9 +3004,12 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
     import os
 
     from core.inference.model_ids import hf_cache_repo_id
+    from utils.paths.storage_roots import share_outside_account
 
+    if share_outside_account(model_id):
+        return None
     split = split_quant_suffix(model_id)
-    # ``sub/model-Q4_K_M`` has no quant suffix; a real ``M:Q6_K.gguf`` file is not a folder selector.
+    # A real file such as ``M:Q6_K.gguf`` is not a folder selector.
     if split is None and not os.path.lexists(model_id):
         split = model_id.rpartition(":")[::2]
     if not split or not all(split):
@@ -3009,7 +3028,7 @@ def _folder_fallback_file_key(model_id: str, ignoring: Optional[str] = None) -> 
 
 
 def _fallback_supplies_extra_args(model_id: str, target_id: str) -> bool:
-    """A quant's cleared flags only stick if it has its own row, or a fallback row's flags apply."""
+    """A quant's cleared flags only stick if it has its own row, else fallback flags apply."""
     from utils.openai_auto_switch_settings import get_model_override
 
     for candidate in (
@@ -3054,13 +3073,12 @@ def _fallback_supplies_reasoning_flag(model_id: str, target_id: str) -> bool:
             ):
                 return True
         except ValueError:
-            # A malformed stored flag is the loader's problem, not this save's.
             continue
     return False
 
 
 def _owner_fallback_answers(model_id: str, target_id: str) -> bool:
-    """A defaults save keeps its own row, or the account inherits the owner's flags, context and layers."""
+    """A defaults save keeps its own row, else the account inherits the owner's settings."""
     from utils.openai_auto_switch_settings import cached_repo_alias_keys, get_model_override
 
     if is_owner_context():
@@ -3070,7 +3088,7 @@ def _owner_fallback_answers(model_id: str, target_id: str) -> bool:
         for key in (_bare_model_id(model_id), _legacy_standalone_gguf_key(model_id))
         if key and key != target_id
     ]
-    # The account's own broader row answers first; the same-account rules above cover it.
+    # The account's own broader row answers before the owner's.
     if any(get_model_override(key) for key in candidates):
         return False
 
@@ -3103,7 +3121,6 @@ def _legacy_standalone_gguf_key(model_id: str) -> Optional[str]:
 
     if not model_id.lower().endswith(".gguf"):
         return None
-    # Already qualified, so the caller named the entry it meant, as the loader does.
     if _bare_model_id(model_id) is not None:
         return None
     from hub.utils.gguf import extract_quant_label
@@ -3111,20 +3128,18 @@ def _legacy_standalone_gguf_key(model_id: str) -> Optional[str]:
     label = extract_quant_label(os.path.basename(model_id))
     if not label:
         return None
-    # Through the resolver: the browser lowercases the variant, and an ambiguous fold misses.
+    # Use the resolver: the browser lowercases the variant.
     return resolve_model_override_key(f"{model_id}:{label}")
 
 
 def _fill_target_id(target_id: str) -> str:
-    """A fill only adds, so it must not create a snapshot-path key beside a server repo-id entry."""
+    """A fill must not create a snapshot-path key beside a server repo-id entry."""
     from core.inference.model_ids import hf_cache_repo_id
     from utils.openai_auto_switch_settings import split_quant_suffix
 
-    # Already stored, so this write creates no second key to outrank anything.
     if isinstance(get_model_overrides().get(target_id), dict):
         return target_id
     split = split_quant_suffix(target_id)
-    # A bare id backs every quant and is read last, and only a cache path outranks.
     if split is None or hf_cache_repo_id(split[0]) is None:
         return target_id
     for alias_id in cached_repo_alias_keys(target_id):
@@ -3139,9 +3154,6 @@ _override_write_lock = threading.Lock()
 
 
 def _serialized_override_write(func):
-    """Run ``func`` under _override_write_lock. functools.wraps carries __wrapped__, which
-    inspect.signature follows, so FastAPI still sees the endpoint's own parameters and dependencies."""
-
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         with _override_write_lock:
@@ -3167,9 +3179,7 @@ def update_openai_auto_switch_override(
 
     try:
         if payload.fill_absent_fields and payload.remove is True:
-            # A fill that is also a delete has no meaning; picking one loses or resurrects.
             raise ValueError("fill_absent_fields cannot be combined with remove.")
-        # Only model_id is the documented "remove"; otherwise omitted flags carry over.
         requested_extra_args = payload.llama_extra_args
         # Exclude write-mode bools, or every payload looks non-empty and breaks legacy remove.
         saved_fields = payload.model_dump(
@@ -3230,7 +3240,6 @@ def update_openai_auto_switch_override(
                     if bare_id:
                         requested_extra_args = get_model_override(bare_id).get("llama_extra_args")
                 if requested_extra_args is None:
-                    # Carry flags from the legacy filename-label key of a standalone .gguf.
                     legacy_id = _legacy_standalone_gguf_key(payload.model_id)
                     if legacy_id:
                         requested_extra_args = get_model_override(legacy_id).get("llama_extra_args")
@@ -3239,7 +3248,7 @@ def update_openai_auto_switch_override(
                     if file_id:
                         requested_extra_args = get_model_override(file_id).get("llama_extra_args")
                 if requested_extra_args is None:
-                    # Cached repo's other spelling is retired by this save; its flags have nowhere else to live.
+                    # This save retires a cached repo's other spelling, so carry its flags over.
                     for alias_id in cached_repo_alias_keys(payload.model_id):
                         requested_extra_args = get_model_override(alias_id).get("llama_extra_args")
                         if requested_extra_args is not None:
@@ -3260,7 +3269,7 @@ def update_openai_auto_switch_override(
                 strip_reasoning_budget = reset_reasoning_budget,
                 strip_reasoning_budget_message = reset_reasoning_budget_message,
             )
-        # Not validated on an explicit remove: a 400 would only leave the override in place.
+        # Not validated on explicit remove: a 400 would only leave the override in place.
         if payload.remove is True:
             extra_args = []
         elif payload.llama_extra_args is None:
@@ -3274,7 +3283,7 @@ def update_openai_auto_switch_override(
                 )
         else:
             extra_args = validate_extra_args(requested_extra_args)
-        # Gated on is_removal: legacy remove is a payload with only model_id (remove is None).
+        # Legacy remove is a payload with only model_id (remove is None), hence is_removal.
         _tuning_fields = ("load_mode", "spec_draft_cache_type", "ctx_checkpoints", "cache_ram")
         _reasoning_fields = ("reasoning_budget", "reasoning_budget_message")
         _drafter_fields = ("spec_draft_model",)
@@ -3283,7 +3292,6 @@ def update_openai_auto_switch_override(
             name: getattr(payload, name)
             for name in _tuning_fields + _reasoning_fields + _drafter_fields + _engram_fields
         }
-        # Each group is carried only for a client that does not mirror it.
         _carried_fields = (
             (() if payload.mirrors_server_tuning else _tuning_fields)
             + (() if payload.mirrors_reasoning_budget else _reasoning_fields)
@@ -3292,8 +3300,7 @@ def update_openai_auto_switch_override(
         )
         _alias_row: dict = {}
         if not is_removal:
-            # The same spellings the extra-args carry-over walks: a cached repo is not an ordinary folded match,
-            # so a save under the repo id would find nothing and retire the alias with its tuning.
+            # Walk cached-repo aliases too, or a save under the repo id retires the alias with its tuning.
             _alias_ids = [payload.model_id]
             for _candidate in (
                 _bare_model_id(payload.model_id),
@@ -3321,11 +3328,9 @@ def update_openai_auto_switch_override(
                 payload.model_id,
             ]
             removed_keys.extend(target_ids)
-            # Standalone .gguf is keyed by bare path now; the old <path>:LABEL entry is also removed here.
             legacy_id = _legacy_standalone_gguf_key(payload.model_id)
             if legacy_id and legacy_id not in target_ids:
                 removed_keys.append(legacy_id)
-            # Also clear the legacy bare `repo` entry, but only when no other quant falls back to it.
             bare_id = _bare_model_id(payload.model_id)
             if (
                 bare_id
@@ -3336,14 +3341,13 @@ def update_openai_auto_switch_override(
                 )
             ):
                 removed_keys.append(bare_id)
-            # Cached repo's other spelling: the loader reads the load path before the id, so clear it too.
+            # The loader reads a cached repo's load path before its id, so clear it too.
             for alias_id in cached_repo_alias_keys(payload.model_id):
                 if alias_id not in removed_keys:
                     removed_keys.append(alias_id)
             for removed_id in removed_keys:
                 set_model_override(removed_id, llama_extra_args = [], max_seq_length = None)
         else:
-            # Save under the resolved key so one model never has two keys.
             target_id = resolve_model_override_key(payload.model_id) or payload.model_id
             if payload.fill_absent_fields:
                 # A fill retires nothing, so it must not create a higher-priority spelling of an existing row.
@@ -3359,7 +3363,7 @@ def update_openai_auto_switch_override(
                 and not payload.fill_absent_fields
                 and _owner_fallback_answers(payload.model_id, target_id)
             )
-            # Unsent defaults are still written when a broader entry would answer with the flag this row shadows.
+            # Write unsent defaults when a broader entry would answer with the flag this row shadows.
             _kept_reasoning_budget = _kept_tuning["reasoning_budget"]
             _kept_reasoning_budget_message = _kept_tuning["reasoning_budget_message"]
             if (
@@ -3470,7 +3474,6 @@ def update_openai_auto_switch_override(
                 gpu_index_kind = payload.gpu_index_kind,
                 fill_absent_fields = payload.fill_absent_fields,
             )
-            # A repo cached outside the active HF cache is keyed here by its repo id
             if not payload.fill_absent_fields:
                 for alias_id in cached_repo_alias_keys(target_id):
                     set_model_override(alias_id, llama_extra_args = [], max_seq_length = None)
@@ -3495,7 +3498,6 @@ class ModelSamplingDefaultsPayload(BaseModel):
 
 class ModelSamplingDefaultsResponse(BaseModel):
     defaults: dict[str, dict]
-    # What a request naming the given model gets, resolved here so the browser need not mirror the key rules.
     resolved: Optional[dict] = None
 
 
@@ -3537,11 +3539,9 @@ class EmbeddingModelPayload(BaseModel):
     embedding_model: str = Field(..., min_length = 1, max_length = MAX_EMBEDDING_MODEL_LENGTH)
     # The repo /resolve named, stored so the loader opens what was downloaded.
     gguf_repo: Optional[str] = Field(default = None, max_length = MAX_EMBEDDING_MODEL_LENGTH)
-    # And the backend it needs, so a model with no GGUF is not sent to llama-server.
     backend: Optional[Literal["llama", "sentence-transformers", "connection"]] = None
-    # Token for gated/private repos during verification (not stored).
+    # Used for verification only, not stored.
     hf_token: Optional[str] = Field(default = None, max_length = 512)
-    # Skip HF verification (offline installs, local paths HF can't see).
     force: bool = False
 
 
@@ -3551,9 +3551,7 @@ class EmbeddingModelResponse(BaseModel):
     default_embedding_model: str
     default_embedding_gguf_repo: str
     is_custom: bool
-    # Whether THIS model is held in memory right now, for the status line.
     loaded: bool = False
-    # Whether ANY embedder is resident.
     backend_loaded: bool = False
     embedding_device: Literal["auto", "cpu", "gpu"] = "auto"
     # RAG_EMBED_DEVICE names a device, so Settings shows it read-only.
@@ -3564,6 +3562,18 @@ class EmbeddingDevicePayload(BaseModel):
     device: Literal["auto", "cpu", "gpu"]
 
 
+class RerankerPayload(BaseModel):
+    enabled: StrictBool
+
+
+class RerankerResponse(BaseModel):
+    enabled: bool
+    downloaded: bool
+    repo: str
+    file: str
+    size_bytes: Optional[int] = None
+
+
 class SttDevicePayload(BaseModel):
     device: Literal["auto", "cpu", "gpu"]
     only_if_unset: bool = False
@@ -3572,7 +3582,6 @@ class SttDevicePayload(BaseModel):
 class SttDeviceResponse(BaseModel):
     device: Literal["auto", "cpu", "gpu"] = "auto"
     locked: bool = False
-    # Distinguishes an unset preference from a saved Auto choice.
     saved: bool = False
 
 
@@ -3622,7 +3631,6 @@ def _embedder_is_loaded(model: str) -> bool:
 
 
 def _any_embedder_is_loaded() -> bool:
-    """Whether any embedder is resident, whichever model it belongs to."""
     from core.rag import embeddings
     try:
         return embeddings.backend_is_loaded()
@@ -3631,8 +3639,7 @@ def _any_embedder_is_loaded() -> bool:
 
 
 def _ambient_hf_token() -> Optional[str]:
-    """The HF token the loader would use (HF_TOKEN env or the cached login), so a gated
-    repo is scanned rather than failing open. None if unavailable."""
+    """The token the loader would use, so a gated repo is scanned rather than failing open."""
     try:
         from huggingface_hub import get_token
         return get_token()
@@ -3641,7 +3648,6 @@ def _ambient_hf_token() -> Optional[str]:
 
 
 def _model_names_gguf_repo(model: str) -> bool:
-    """Whether ``model`` is a repo id naming GGUF weights, per the embedder's rule."""
     from core.rag import embeddings
     try:
         return embeddings._model_names_gguf_repo(model)
@@ -3650,8 +3656,6 @@ def _model_names_gguf_repo(model: str) -> bool:
 
 
 def _llama_runtime_available() -> bool:
-    """Whether a llama-server binary this install can launch is present. Shares the embedder's own probe
-    so the resolver and the loader cannot disagree about whether the backend exists."""
     from core.rag import embeddings
     try:
         return embeddings._llama_server_runtime_available()
@@ -3660,7 +3664,6 @@ def _llama_runtime_available() -> bool:
 
 
 def _llama_backend_active(model: str | None = None, token: HfTokenArg = None) -> bool:
-    """Follows the embeddings resolver, so a sentence-transformers fallback to llama-server counts."""
     from core.rag import embeddings
     try:
         if model is not None:
@@ -3671,8 +3674,6 @@ def _llama_backend_active(model: str | None = None, token: HfTokenArg = None) ->
 
 
 def _resolves_as_local_gguf(model: str) -> bool:
-    """True when ``model`` is a local .gguf file or a directory holding one, so a save on the
-    llama-server backend needs no HF verification: the artifact itself is the proof."""
     from core.rag.embed_llama_server import LlamaServerBackend
     try:
         return LlamaServerBackend._resolve_local_gguf(model) is not None
@@ -3681,9 +3682,6 @@ def _resolves_as_local_gguf(model: str) -> bool:
 
 
 def _local_gguf_backend_error(model: str) -> str | None:
-    """409 detail when ``model`` is a local dir without a .gguf but this install embeds via llama-server
-    (macOS/CPU default), which needs one: a sentence-transformers-only folder would verify fine yet fail at
-    first index. ``force`` skips this check like HF verification."""
     from pathlib import Path
 
     from utils.paths import normalize_path
@@ -3709,9 +3707,7 @@ def _local_gguf_backend_error(model: str) -> str | None:
 
 
 def _hf_gguf_backend_error(model: str, hf_token: Optional[str]) -> str | None:
-    """409 detail when the llama-server backend would find no .gguf for an HF repo: neither the derived
-    companion repo nor the repo itself has one, so saves that verify as embedding models would fail at
-    first index. ``force`` skips this like HF verification."""
+    """409 detail when llama-server finds no .gguf for a repo that may verify among embedding models."""
     from pathlib import Path
 
     if Path(model).expanduser().exists():
@@ -3723,7 +3719,6 @@ def _hf_gguf_backend_error(model: str, hf_token: Optional[str]) -> str | None:
         return None
     if _search_hub_for_gguf(model, hf_token) is not None:
         return None
-    # Safetensors on sentence-transformers is a working answer, not a failure.
     if (
         _sentence_transformers_fallback_allowed(model)
         and _safetensors_plan(model, hf_token) is not None
@@ -3767,7 +3762,6 @@ class EmbeddingModelResolveResponse(BaseModel):
 
 
 def _embedding_gguf_candidates(model: str) -> list[str]:
-    """Repos the loader would try for ``model``'s GGUF, in its order."""
     from core.rag import config as rag_config
 
     # An env override is the loader's only source.
@@ -3792,7 +3786,6 @@ _EMBEDDING_RESOLVE_DEADLINE: ContextVar[float | None] = ContextVar(
 
 
 def _call_with_embedding_resolve_budget(fn, *, name: str):
-    """run one remote probe within the shared resolution deadline."""
     deadline = _EMBEDDING_RESOLVE_DEADLINE.get()
     timeout = (
         _GGUF_LIST_DEADLINE_S
@@ -3826,7 +3819,7 @@ def _with_embedding_resolve_budget(fn):
 
 
 def _list_repo_files_bounded(repo: str, hf_token: Optional[str]) -> list[str]:
-    """bound Hub listing time so a blackholed route cannot pin Settings."""
+    """Bounded so a blackholed route cannot pin Settings."""
     from huggingface_hub import list_repo_files
     return _call_with_embedding_resolve_budget(
         lambda: list_repo_files(repo, token = hf_token),
@@ -3835,8 +3828,7 @@ def _list_repo_files_bounded(repo: str, hf_token: Optional[str]) -> list[str]:
 
 
 def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
-    """Exact name or a common -gguf/_gguf/.gguf conversion suffix; prefix matching is unsafe (foo
-    must never match foo-bar-GGUF)."""
+    """No prefix matching: foo must never match foo-bar-GGUF."""
     name = hit_name.casefold()
     base = base.casefold()
     return name == base or name in {f"{base}-gguf", f"{base}_gguf", f"{base}.gguf"}
@@ -3845,18 +3837,16 @@ def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
 def _pick_downloadable_gguf(
     names: list[str], *, repo_id: Optional[str] = None
 ) -> Optional[list[str]]:
-    """Pick the loader's preferred GGUF, skipping torn split families."""
     from core.rag.embed_llama_server import LlamaServerBackend
-
     _picked, files = LlamaServerBackend._pick_complete_gguf(names, repo_id = repo_id)
     return files or None
 
 
 def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[str, list[str]]]:
-    """Same owner only: a third-party re-upload is unverified; unsloth/X must download its weights."""
+    """Same owner only: a third-party re-upload is unverified."""
     from core.rag import config as rag_config
 
-    # Under an explicit repo override the loader cannot open a discovered mirror, so none is returned.
+    # Under an explicit repo override the loader cannot open a discovered mirror.
     if rag_config.gguf_repo_is_explicit():
         return None
     owner, _, name = model.rpartition("/")
@@ -3903,9 +3893,7 @@ def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[
 
 
 def _cached_embedding_gguf(candidates: list[str], *, require_variant: bool) -> Optional[str]:
-    """First candidate already holding a usable GGUF on disk. No network."""
     from core.rag.embed_llama_server import LlamaServerBackend
-
     for candidate in candidates:
         try:
             if LlamaServerBackend._resolve_cached_gguf(candidate, require_variant = require_variant):
@@ -3915,11 +3903,21 @@ def _cached_embedding_gguf(candidates: list[str], *, require_variant: bool) -> O
     return None
 
 
+def _cached_embedding_gguf_size(repo: str) -> Optional[int]:
+    from pathlib import Path
+    from core.rag.embed_llama_server import LlamaServerBackend
+    from utils.models.model_config import colocated_split_shards
+
+    try:
+        path = LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False)
+        return sum(shard.stat().st_size for shard in colocated_split_shards(Path(path))[0])
+    except Exception:  # noqa: BLE001 - size is advisory, never a blocker
+        return None
+
+
 def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
-    """Whether the exact resolved GGUF family is complete in ``repo``'s snapshot."""
     from pathlib import Path, PurePosixPath
     from core.rag.embed_llama_server import LlamaServerBackend
-
     try:
         snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
         if snapshot is None or not files:
@@ -3940,7 +3938,6 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
 def _remote_embedding_gguf_plan(
     candidates: list[str], hf_token: Optional[str]
 ) -> Optional[tuple[str, list[str]]]:
-    """``(repo, files)`` for the first candidate publishing a usable GGUF family."""
     for candidate in candidates:
         try:
             names = _list_repo_files_bounded(candidate, hf_token)
@@ -3960,8 +3957,6 @@ _ST_WEIGHT_SUFFIXES = (".safetensors", ".bin")
 
 
 def _st_backend_available() -> bool:
-    """Whether sentence-transformers could actually run here. A GGUF-only install
-    has no torch, so the safetensors fallback is not on offer there."""
     try:
         from core.rag import embeddings
         return embeddings.sentence_transformers_runtime_available()
@@ -3970,13 +3965,12 @@ def _st_backend_available() -> bool:
 
 
 def _is_st_weight_name(basename: str) -> bool:
-    """Whether a filename is a checkpoint, not just a suffix match; shared with the loader so both agree."""
     from utils.utils import is_st_weight_name
     return is_st_weight_name(basename)
 
 
 def _st_weight_source(model: str, hf_token: Optional[str]) -> Optional[tuple[str, list[str]]]:
-    """Probes every st_repo_id_candidates entry; the literal id alone refused slashless aliases."""
+    """Try every st_repo_id_candidates entry; the literal id alone refused slashless aliases."""
     from utils.utils import st_repo_id_candidates
 
     for candidate in st_repo_id_candidates(model) or [model]:
@@ -3987,7 +3981,6 @@ def _st_weight_source(model: str, hf_token: Optional[str]) -> Optional[tuple[str
 
 
 def _st_weight_files(model: str, hf_token: Optional[str]) -> Optional[list[str]]:
-    """The repo's own weight files, or None when it publishes none we can load."""
     try:
         files = _list_repo_files_bounded(model, hf_token)
     except Exception:  # noqa: BLE001 - missing/gated repo or offline
@@ -4005,9 +3998,7 @@ def _st_weight_files(model: str, hf_token: Optional[str]) -> Optional[list[str]]
 
 
 def _cached_snapshot_has_st_weights(model: str) -> bool:
-    """Whether the cached snapshot holds a checkpoint ST itself can open. ``hf_cache_snapshot_is_loadable``
-    counts ``.gguf``, which is right for the llama backend and wrong here: a cached GGUF-only repo would
-    come back ready with no checkpoint ST can load. No network."""
+    """Not hf_cache_snapshot_is_loadable: it counts .gguf, which ST cannot load."""
     try:
         from utils.utils import snapshot_has_st_weights
         return snapshot_has_st_weights(model)
@@ -4016,7 +4007,7 @@ def _cached_snapshot_has_st_weights(model: str) -> bool:
 
 
 def _cached_st_source(model: str):
-    """Returns the repo that matched, not a yes/no, since the PUT verifies and scans that repo."""
+    """Returns the matched repo, not a bool, since the PUT verifies and scans that repo."""
     try:
         from utils.utils import cached_st_source
         return cached_st_source(model)
@@ -4025,7 +4016,6 @@ def _cached_st_source(model: str):
 
 
 def _cached_st_weight_names(model: str) -> list[str]:
-    """Snapshot-relative names of the ST weights already on disk for ``model``."""
     try:
         from utils.utils import hf_cache_snapshot_dir
 
@@ -4042,12 +4032,8 @@ def _cached_st_weight_names(model: str) -> list[str]:
 
 
 def _safetensors_plan(model: str, hf_token: Optional[str]) -> Optional[tuple[str, list[str]]]:
-    """``(repo, files)`` for running ``model`` on sentence-transformers instead. An embedder with no GGUF still
-    works from its own safetensors, for about 1 GB more memory, which beats refusing the model or pulling a
-    stranger's conversion."""
     if not _st_backend_available():
         return None
-    # A complete local snapshot is enough and works offline.
     from utils.utils import cached_st_repo
 
     # Slashless names cache under sentence-transformers/.
@@ -4083,7 +4069,6 @@ def _sentence_transformers_can_load(model: str, token: HfTokenArg = None) -> boo
 
 
 def _hf_files_size(repo: str, files: list[str], hf_token: Optional[str]) -> Optional[int]:
-    """return total file bytes for confirmation, or None when Hub omits the sizes."""
     try:
         from huggingface_hub import model_info
 
@@ -4101,7 +4086,6 @@ def _hf_files_size(repo: str, files: list[str], hf_token: Optional[str]) -> Opti
 
 
 def _hf_snapshot_size(repo: str, hf_token: Optional[str]) -> Optional[int]:
-    """Bytes the model download worker will fetch for a full snapshot."""
     try:
         from huggingface_hub import model_info
         from hub.utils.snapshot_filters import snapshot_download_size
@@ -4117,7 +4101,6 @@ def _hf_snapshot_size(repo: str, hf_token: Optional[str]) -> Optional[int]:
 
 
 def _local_sentence_transformer_is_present(model: str) -> bool:
-    """Whether ``model`` is an existing local path ST can open directly."""
     try:
         from pathlib import Path
         from utils.paths import is_local_path, normalize_path
@@ -4125,18 +4108,17 @@ def _local_sentence_transformer_is_present(model: str) -> bool:
         if not is_local_path(model):
             return False
         p = Path(normalize_path(model)).expanduser()
-        # ST cannot open a .gguf: returning False reaches the no-loadable-weights error, not a false ready.
+        # ST cannot open a .gguf; False reaches the no-loadable-weights error, not a false ready.
         if p.is_file() and p.suffix.lower() == ".gguf":
             return False
         if not p.exists():
             return False
-        # A directory must hold a checkpoint: modules.json alone passes the local-path check.
         if not p.is_dir():
             # SentenceTransformer takes a directory or a repo id, never a bare checkpoint file.
             return False
         if not any(_is_st_weight_name(child.name) and child.is_file() for child in p.rglob("*")):
             return False
-        # A partial shard family, or a module modules.json declares but the directory lacks, reads as ready.
+        # A partial shard family or a missing modules.json module would otherwise read as ready.
         from utils.utils import checkpoint_directory_is_complete
 
         return checkpoint_directory_is_complete(p)
@@ -4148,22 +4130,10 @@ def _local_sentence_transformer_is_present(model: str) -> bool:
 def _resolve_embedding_model_plan(
     resolved: str, token: HfTokenArg
 ) -> EmbeddingModelResolveResponse:
-    """Server-owned artifact/backend plan shared by GET and PUT.
-
-    The PUT must not persist a client assertion that the GET never validated,
-    so both routes use this exact resolver.
-
-    The cache lookups below read the operator's disk without consulting the credential,
-    so a caller who cannot reach the repo must not learn its cached state from them. A
-    local path the caller named itself is not the Hub cache and stays available.
-
-    Per REPO, not per request: a lookup often answers with a stored override, a
-    ``sentence-transformers/`` alias or a derived ``-GGUF`` conversion rather than
-    ``resolved``, and /auth-check answers 200 for any string on a public base.
-    """
+    """Shared by GET and PUT; disk cache state is revealed only per matched repo the caller may read."""
 
     def _authorized(repo: Optional[str]) -> bool:
-        """Goes through the shared gate, so the forced-anonymous sentinel keeps a cached public repo."""
+        """The shared gate lets the forced-anonymous sentinel keep a cached public repo."""
         if not repo:
             return False
         return not cached_read_refused(token, repo_id = repo, is_cached = lambda: True)
@@ -4173,30 +4143,24 @@ def _resolve_embedding_model_plan(
     if rag_config.is_connection_model(resolved):
         return _connection_embedding_plan(resolved)
 
-    # Cache lookups are authorized per matched repo; a pre-gate would probe the Hub on every
-    # resolve.
-
-    # Resolve for the model being selected.
     on_llama = _llama_backend_active(resolved, token)
     backend: Literal["llama", "sentence-transformers"] = (
         "llama" if on_llama else "sentence-transformers"
     )
 
     if not on_llama:
-        # A valid local SentenceTransformer path is the artifact itself, never a Hub repo to download.
         if _local_sentence_transformer_is_present(resolved):
             return EmbeddingModelResolveResponse(
                 embedding_model = resolved, backend = backend, cached = True
             )
-        # Looked up before authorization: slashless aliases are filed under sentence-transformers/.
-        # Learning which repo answered is not the leak; returning its state is, so it is authorized.
+        # Looked up before authorizing, as slashless aliases live under sentence-transformers/.
         cached_source = _cached_st_source(resolved)
         if cached_source is not None and not _authorized(cached_source[0]):
             cached_source = None
         cached = cached_source is not None
         source = None if cached else _st_weight_source(resolved, token)
         if not cached and source is None:
-            # is_embedding_model gates on tags only, so a repo with no loadable checkpoint would still be offered.
+            # is_embedding_model gates on tags only, so a repo with no loadable checkpoint would be offered.
             return EmbeddingModelResolveResponse(
                 embedding_model = resolved,
                 backend = backend,
@@ -4205,7 +4169,6 @@ def _resolve_embedding_model_plan(
                     "The repository publishes no checkpoint this backend can load."
                 ),
             )
-        # The weight-publishing repo: a slashless alias maps to sentence-transformers/, not its literal name.
         if cached:
             download_repo = cached_source[0]
         elif source is None:
@@ -4221,11 +4184,10 @@ def _resolve_embedding_model_plan(
         )
 
     local_gguf = _resolves_as_local_gguf(resolved)
-    # Without a binary the plan is advertised as valid and the first warm fails in _resolve_binary.
     llama_only = (
         local_gguf
         or _model_names_gguf_repo(resolved)
-        # A llama policy or runtime pin refuses the safetensors fallback for all models, not just GGUF names.
+        # A llama policy or runtime pin refuses the safetensors fallback for all models.
         or not _sentence_transformers_fallback_allowed(resolved)
     )
     if llama_only and not _llama_runtime_available():
@@ -4239,7 +4201,6 @@ def _resolve_embedding_model_plan(
             ),
         )
 
-    # A local .gguf (file or folder) is already the artifact; nothing to fetch.
     if local_gguf:
         return EmbeddingModelResolveResponse(embedding_model = resolved, backend = backend, cached = True)
     local_error = _local_gguf_backend_error(resolved)
@@ -4259,10 +4220,11 @@ def _resolve_embedding_model_plan(
             backend = backend,
             download_repo = cached_repo,
             cached = True,
+            size_bytes = _cached_embedding_gguf_size(cached_repo),
         )
     plan = _remote_embedding_gguf_plan(candidates, token) or _search_hub_for_gguf(resolved, token)
     if plan is None:
-        # the offline fallback accepts any complete cached quant after bounded online listing fails
+        # Offline fallback: any complete cached quant, after bounded online listing fails.
         cached_repo = _cached_embedding_gguf(candidates, require_variant = False)
         if cached_repo and not _authorized(cached_repo):
             cached_repo = None
@@ -4272,8 +4234,8 @@ def _resolve_embedding_model_plan(
                 backend = backend,
                 download_repo = cached_repo,
                 cached = True,
+                size_bytes = _cached_embedding_gguf_size(cached_repo),
             )
-        # use publisher safetensors only when this process can select ST
         st_allowed = _sentence_transformers_fallback_allowed(resolved)
         st_unloadable = st_allowed and not _sentence_transformers_can_load(resolved, token)
         st_plan = _safetensors_plan(resolved, token) if st_allowed and not st_unloadable else None
@@ -4295,12 +4257,10 @@ def _resolve_embedding_model_plan(
             embedding_model = resolved,
             backend = "sentence-transformers",
             download_repo = st_repo,
-            # check the authorized plan repo because slashless aliases are cached under sentence-transformers/
             cached = _cached_snapshot_has_st_weights(st_repo),
             size_bytes = _hf_snapshot_size(st_repo, token),
         )
     repo, files = plan
-    # authorize the resolved repo before reporting whether the operator has its exact files cached
     if _authorized(repo) and _cached_embedding_gguf_files(repo, files):
         return EmbeddingModelResolveResponse(
             embedding_model = resolved,
@@ -4308,6 +4268,7 @@ def _resolve_embedding_model_plan(
             download_repo = repo,
             files = files,
             cached = True,
+            size_bytes = _cached_embedding_gguf_size(repo),
         )
     return EmbeddingModelResolveResponse(
         embedding_model = resolved,
@@ -4319,9 +4280,7 @@ def _resolve_embedding_model_plan(
 
 
 def _connection_embedding_plan(model: str) -> EmbeddingModelResolveResponse:
-    """Nothing to download; only whether the named connection exists, without a network call."""
     from core.rag.embed_connection import ConnectionEmbedderError, resolve_connection_model
-
     try:
         resolve_connection_model(model)
         error = None
@@ -4331,9 +4290,7 @@ def _connection_embedding_plan(model: str) -> EmbeddingModelResolveResponse:
 
 
 def _probe_connection_embedder(model: str) -> None:
-    """One live embed, so a chat-only endpoint or a wrong model id is caught at save time (409)."""
     from core.rag.embed_connection import ConnectionEmbeddingBackend
-
     probe = ConnectionEmbeddingBackend(attempts = 1)
     try:
         probe.warm(model_name = model)
@@ -4368,7 +4325,7 @@ def resolve_embedding_model(
             event = "settings.resolve_embedding_model_failed",
             log = logger,
         ) from exc
-    # Classified, not just stripped; the GET must refuse exactly what the PUT refuses.
+    # The GET must refuse exactly what the PUT refuses.
     token = hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
     return _resolve_embedding_model_plan(resolved, token)
 
@@ -4400,7 +4357,7 @@ def update_embedding_model(
     hf_token = hf_token_arg(payload.hf_token, allow_ambient_token = allow_ambient_token)
     from utils.utils import hf_env_offline
 
-    # Offline, the Hub malware scan and embedding check fall back to cache; capture this state once.
+    # Offline, the Hub scan and embedding check fall back to cache; capture this state once.
     local_only_load = hf_env_offline()
     # Re-resolve server-side; client fields are only an optimistic echo.
     plan = _resolve_embedding_model_plan(model, hf_token)
@@ -4433,7 +4390,6 @@ def update_embedding_model(
     verify_target = model
     if not destination_is_llama and plan.download_repo and plan.download_repo != model:
         verify_target = plan.download_repo
-    # A local GGUF on llama-server is accepted as-is: HF metadata cannot verify a local path.
     is_local_gguf = destination_is_llama and _resolves_as_local_gguf(model)
     # Pickle scan only for the ST backend; llama-server loads inert GGUFs.
     scan_st_pickle = (
@@ -4446,11 +4402,11 @@ def update_embedding_model(
 
         # Use the loader's token: a token-less scan fails open on gated repos that would still load.
         scan_token = hf_token or _ambient_hf_token()
-        # Offline, subdir probes would hang on the network; the gate walks the whole snapshot instead.
+        # Offline, subdir probes would hang; the gate walks the whole snapshot instead.
         if local_only_load:
             load_subdirs = ()
         else:
-            # Include ST module dirs (0_Transformer/) or a flagged pickle under one passes as unreferenced.
+            # Include ST module dirs, or a flagged pickle under one passes as unreferenced.
             load_subdirs = tuple(
                 dict.fromkeys(
                     (
@@ -4481,10 +4437,9 @@ def update_embedding_model(
     if model != default_embedding_model() and not payload.force and not is_local_gguf:
         from core.rag import config as rag_config
 
-        # GGUF-named llama-server repos rarely carry ST metadata, so verify GGUF availability, not that gate.
+        # GGUF-named llama-server repos rarely carry ST metadata, so skip that gate for them.
         gguf_named = destination_is_llama and rag_config._names_gguf(model)
         if not gguf_named and not is_embedding_model(verify_target, hf_token = hf_token):
-            # Offline, only the ST layout is checkable, so a cached loadable embedder passes; uncached 409s.
             from utils.utils import hf_cache_snapshot_is_loadable
 
             # Require config + weights so a metadata-only cache still gets the forceable 409.
@@ -4502,7 +4457,7 @@ def update_embedding_model(
                         "you may be offline)."
                     ),
                 )
-        # Any plan error refuses the save, not only llama ones: tag-gated checks pass checkpoint-less repos.
+        # Any plan error refuses the save: tag-gated checks pass checkpoint-less repos.
         if plan.error:
             raise HTTPException(status_code = 409, detail = plan.error)
     trusted_backend = None
@@ -4518,7 +4473,7 @@ def update_embedding_model(
         # Loader stays cache-only until the transfer completes, or cancel becomes an implicit download.
         trusted_download_pending = bool(plan.download_repo and not plan.cached)
     else:
-        # Save over a failed plan: the pending marker must still be written, or loaders fetch invisibly.
+        # Even over a failed plan, mark download pending, or loaders fetch invisibly.
         trusted_download_pending = True
     set_rag_embedding_model(
         model,
@@ -4565,12 +4520,49 @@ def update_embedding_device(
     if set_embedding_device(payload.device):
         from core.rag import embeddings
 
-        # The resident embedder stays on its old device until rebuilt; the next index or search rebuilds it.
         embeddings.release_backend()
+        from core.rag import reranker
+
+        reranker.release()
     logger.info(
         "settings.embedding_device_updated subject=%s device=%s", current_subject, payload.device
     )
     return _embedding_model_response()
+
+
+def _reranker_response() -> RerankerResponse:
+    from core.rag import reranker
+    return RerankerResponse(
+        enabled = get_reranker_enabled(),
+        downloaded = reranker.downloaded(),
+        repo = reranker.RERANK_REPO,
+        file = reranker.model_file(),
+        size_bytes = reranker.model_size_bytes(),
+    )
+
+
+@_owner_settings_router.get("/reranker", response_model = RerankerResponse)
+def get_reranker(current_subject: str = Depends(get_current_subject)) -> RerankerResponse:
+    return _reranker_response()
+
+
+@_owner_settings_router.put("/reranker", response_model = RerankerResponse)
+def update_reranker(
+    payload: RerankerPayload, current_subject: str = Depends(get_current_subject)
+) -> RerankerResponse:
+    """Never downloads: the UI fetches the file through the download manager."""
+    from core.rag import reranker
+
+    if payload.enabled and not _llama_runtime_available():
+        raise HTTPException(
+            status_code = 409,
+            detail = "Reranking needs llama.cpp, which is not installed. Install it in Settings first.",
+        )
+    set_reranker_enabled(payload.enabled)
+    if not payload.enabled:
+        reranker.release()
+    logger.info("settings.reranker_updated subject=%s enabled=%s", current_subject, payload.enabled)
+    return _reranker_response()
 
 
 @_owner_settings_router.get("/stt-device", response_model = SttDeviceResponse)
@@ -4638,10 +4630,9 @@ class KeylessApiAccessResponse(BaseModel):
 
 
 class McpAccessPayload(BaseModel):
-    # Either or both; a bare ``enabled`` comes from an older client.
     enabled: Optional[StrictBool] = None
     disabled_tools: Optional[list[StrictStr]] = None
-    # One tool's switch, merged into the stored list on the server so concurrent toggles both land.
+    # Merged server-side so concurrent toggles both land.
     tool_states: Optional[dict[StrictStr, StrictBool]] = None
 
     @model_validator(mode = "after")
@@ -4666,9 +4657,8 @@ class McpToolSetting(BaseModel):
 class McpAccessResponse(BaseModel):
     enabled: bool
     forced_by_env: bool
-    # Display only: where an agent should point. Agents connect to whatever address reaches this server.
     url: str
-    # Null when unreadable, so a client never saves a full list from a fake "every tool off" view.
+    # Null when unreadable, so a client never saves a list built from a fake "all off" view.
     tools: Optional[list[McpToolSetting]]
 
 
@@ -4688,7 +4678,6 @@ class ManagedProviderUrlsPayload(BaseModel):
 class ManagedProviderUrlsResponse(BaseModel):
     allowed: bool
     default_allowed: bool = DEFAULT_MANAGED_PRIVATE_PROVIDER_URLS_ALLOWED
-    # Env UNSLOTH_STUDIO_BLOCK_PRIVATE_PROVIDER_URLS=1 locks it, so the UI says why, not a silent revert.
     locked_by_environment: bool = False
 
 
@@ -4709,6 +4698,43 @@ class TrustedToolFoldersPayload(BaseModel):
 
 class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
+
+
+class NetworkFirewallPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    mode: Optional[Literal["open", "ask", "allowlist"]] = None
+    allowed_sites: Optional[list[StrictStr]] = None
+    blocked_sites: Optional[list[StrictStr]] = None
+
+
+class NetworkFirewallSitePayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    kind: Literal["allowed", "blocked"]
+    host: StrictStr = Field(min_length = 1, max_length = 253)
+
+
+class NetworkFirewallResponse(BaseModel):
+    mode: str
+    allowed_sites: list[str]
+    blocked_sites: list[str]
+    level: Literal["locked", "watched"]
+
+
+class NetworkConnection(BaseModel):
+    at: float
+    tool: str
+    host: str
+    port: int
+    verdict: str
+    sent: int
+    received: int
+    count: int
+
+
+class NetworkConnectionsResponse(BaseModel):
+    connections: list[NetworkConnection]
 
 
 class ToolHookRule(BaseModel):
@@ -4737,6 +4763,7 @@ class ToolHooksResponse(BaseModel):
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
+    base_text: Optional[StrictStr] = None
 
 
 class ChatMemoryResponse(BaseModel):
@@ -4744,7 +4771,7 @@ class ChatMemoryResponse(BaseModel):
     text: str
     path: str
     max_bytes: int
-    # UNSLOTH_STUDIO_AGENTS_MD=0 keeps every AGENTS.md out of chats, whatever the switch says.
+    # UNSLOTH_STUDIO_AGENTS_MD=0 overrides the switch.
     locked_by_environment: bool
 
 
@@ -4889,7 +4916,7 @@ class LanAccessPortPayload(BaseModel):
 
 
 class LanAccessAddressesPayload(BaseModel):
-    # required, so a body that forgets the field cannot silently reset the choice to Automatic
+    # Required, so omitting it cannot silently reset the choice to Automatic.
     addresses: Optional[list[StrictStr]]
 
     @field_validator("addresses")
@@ -4909,6 +4936,8 @@ class LanAccessResponse(BaseModel):
     state: Literal["off", "online", "error"]
     urls: list[str] = []
     public_urls: list[str] = []
+    silent_urls: list[str] = []
+    firewall_program: Optional[str] = None
     error: Optional[str] = None
     auto_start: bool
 
@@ -5067,7 +5096,7 @@ def update_preview_sharing(
 
 
 def _managed_provider_urls_response() -> ManagedProviderUrlsResponse:
-    # Report EFFECTIVE, not stored: a switch on while every save is refused misleads.
+    # Report the effective value, not the stored one.
     return ManagedProviderUrlsResponse(
         allowed = get_managed_private_provider_urls_allowed(),
         locked_by_environment = private_urls_locked_by_environment(),
@@ -5087,7 +5116,7 @@ def get_managed_provider_urls(
 def update_managed_provider_urls(
     payload: ManagedProviderUrlsPayload,
     current_subject: str = Depends(get_current_subject),
-    # Installation policy: set at the console, not from a remote key that happens to be owned.
+    # Installation policy: a remote API key must not set it.
     _ui_session: None = Depends(_require_ui_session),
 ) -> ManagedProviderUrlsResponse:
     """Allow or refuse private and LAN provider base URLs for the installation's managed accounts.
@@ -5143,7 +5172,6 @@ def update_current_date_prompt(
 @_owner_settings_router.get("/trusted-tool-folders", response_model = TrustedToolFoldersResponse)
 def get_trusted_tool_folders_setting(
     current_subject: str = Depends(get_current_subject),
-    # Host paths: the settings page reads them, an API-key integration has no need to.
     _ui_session: None = Depends(_require_ui_session),
 ) -> TrustedToolFoldersResponse:
     try:
@@ -5163,7 +5191,7 @@ def get_trusted_tool_folders_setting(
 def update_trusted_tool_folders_setting(
     payload: TrustedToolFoldersPayload,
     current_subject: str = Depends(get_current_subject),
-    # Widens what tool calls run without asking: set at the console, never by an API key.
+    # Widens what tool calls run unprompted: never settable by an API key.
     _ui_session: None = Depends(_require_ui_session),
 ) -> TrustedToolFoldersResponse:
     """Folders whose files the owner's Python and Terminal calls may read and run without a prompt."""
@@ -5181,6 +5209,96 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
+    from auth.policy import installation_has_managed_accounts
+    from core.inference import os_sandbox
+
+    # Managed accounts use environment-based routing, so report watched install-wide.
+    locked = not installation_has_managed_accounts() and os_sandbox.network_confinement_available()
+    return NetworkFirewallResponse(**stored, level = "locked" if locked else "watched")
+
+
+@_owner_settings_router.get("/network-firewall", response_model = NetworkFirewallResponse)
+def get_network_firewall_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = get_network_firewall()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            "Could not read the network settings.",
+            event = "settings.network_firewall_read_failed",
+            log = logger,
+        ) from exc
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.put("/network-firewall", response_model = NetworkFirewallResponse)
+def update_network_firewall_setting(
+    payload: NetworkFirewallPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = set_network_firewall(
+            mode = payload.mode,
+            allowed_sites = payload.allowed_sites,
+            blocked_sites = payload.blocked_sites,
+        )
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid network settings."),
+            event = "settings.update_network_firewall_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.network_firewall_updated subject=%s mode=%s allowed=%s blocked=%s",
+        current_subject,
+        stored["mode"],
+        len(stored["allowed_sites"]),
+        len(stored["blocked_sites"]),
+    )
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.post("/network-firewall/site", response_model = NetworkFirewallResponse)
+def add_network_firewall_site(
+    payload: NetworkFirewallSitePayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkFirewallResponse:
+    try:
+        stored = add_network_firewall_site_to(f"{payload.kind}_sites", payload.host)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid website."),
+            event = "settings.add_network_firewall_site_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.network_firewall_site_added subject=%s list=%s", current_subject, payload.kind
+    )
+    return _network_firewall_response(stored)
+
+
+@_owner_settings_router.get(
+    "/network-firewall/connections", response_model = NetworkConnectionsResponse
+)
+def get_network_firewall_connections(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> NetworkConnectionsResponse:
+    from state.network_requests import recent_connections
+    return NetworkConnectionsResponse(connections = recent_connections())
 
 
 @_owner_settings_router.get("/tool-hooks", response_model = ToolHooksResponse)
@@ -5241,7 +5359,7 @@ def get_chat_memory(current_subject: str = Depends(get_current_subject)) -> Chat
 def update_chat_memory(
     payload: ChatMemoryPayload,
     current_subject: str = Depends(get_current_subject),
-    # Text here reaches every chat's system prompt: a remote key must not be able to plant it.
+    # Reaches every chat's system prompt, so an API key must not plant it.
     _ui_session: None = Depends(_require_ui_session),
 ) -> ChatMemoryResponse:
     """Edit the notes every chat reads (the account's global AGENTS.md) and whether chats read them."""
@@ -5250,9 +5368,11 @@ def update_chat_memory(
 
     try:
         if payload.text is not None:
-            agents_md.write_memory(payload.text)
+            agents_md.write_memory(payload.text, base = payload.base_text)
         if payload.enabled is not None:
             agents_md.set_memory_enabled(payload.enabled)
+    except agents_md.MemoryChanged as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
     except (ValueError, OSError, RetiredAccountError) as exc:
         raise log_and_http_error(
             exc,
@@ -5272,9 +5392,7 @@ def update_chat_memory(
 
 
 def _require_ui_session_for_keyless(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
-    """Only a signed-in UI session may change who needs a key. An sk-unsloth key must not be able to switch
-    authentication off for the whole install, and a keyless caller must not be able to widen its own scope;
-    both are ``authenticated_via_api_key``, so one check covers them."""
+    """An API key or keyless caller must not change who needs a key."""
     if via_api_key:
         raise HTTPException(
             status_code = 403,
@@ -5395,7 +5513,7 @@ def update_cors_origins(
 
 
 def _require_ui_session_for_mcp(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
-    """MCP admits API keys, so a key (or a keyless caller) must not be the thing that opens it."""
+    """MCP admits API keys, so a key or keyless caller must not be able to open it."""
     if via_api_key:
         raise HTTPException(
             status_code = 403, detail = "Agent access (MCP) can only be changed from the Unsloth UI."
@@ -5444,7 +5562,7 @@ def update_mcp_access(
     _ui_session: None = Depends(_require_ui_session_for_mcp),
 ) -> McpAccessResponse:
     """Turn agent access over MCP on or off for the whole installation, and choose which tools agents get."""
-    # The env var forces only the switch; the owner still picks tools.
+    # The env var forces only the on/off switch; tools stay editable.
     if payload.enabled is not None and forced_by_env():
         raise HTTPException(status_code = 409, detail = "Set by UNSLOTH_STUDIO_ENABLE_MCP.")
     try:
@@ -5537,12 +5655,12 @@ class PersonalizationCustomColorModes(BaseModel):
 
 
 MAX_IMPORTED_FONTS = 3
-# ~1.5 MB font file as base64; matches MAX_IMPORTED_FONT_DATA_URL_LENGTH in the frontend.
+# Matches MAX_IMPORTED_FONT_DATA_URL_LENGTH in the frontend.
 MAX_FONT_DATA_URL_LENGTH = 2_200_000
-# Matches MAX_TOTAL_IMPORTED_FONT_DATA_URL_LENGTH in the frontend (localStorage quota).
+# Matches MAX_TOTAL_IMPORTED_FONT_DATA_URL_LENGTH in the frontend.
 MAX_TOTAL_FONT_DATA_URL_LENGTH = 4_400_000
 
-# Server is the authoritative gate against CSS injection; the frontend strips the same set.
+# Authoritative CSS injection gate; the frontend strips the same set.
 _FONT_NAME_FORBIDDEN = set(";{}()<>\"'\\/,`")
 
 
@@ -5573,13 +5691,12 @@ class PersonalizationImportedFont(BaseModel):
     @field_validator("dataUrl")
     @classmethod
     def _validate_font_data_url(cls, value: str) -> str:
-        # fullmatch: re's $ also matches before a trailing newline, unlike JS.
+        # fullmatch: re's $ also matches before a trailing newline.
         if not _FONT_DATA_URL_PATTERN.fullmatch(value):
             raise ValueError("dataUrl must be a base64 font data URL.")
         return value
 
 
-# Boolean is each optional user-menu item's default visibility; Settings-tab shortcuts except Appearance ship hidden.
 SIDEBAR_MENU_ITEM_DEFAULTS = {
     "api": True,
     "darkMode": True,
@@ -5591,8 +5708,7 @@ SIDEBAR_MENU_ITEM_DEFAULTS = {
     "connections": False,
 }
 
-# Must match SIDEBAR_NAV_ITEM_IDS / SIDEBAR_NAV_DEFAULT_PINNED in appearance-custom-store.ts.
-# The client sends every id, so a missing one 422s the PUT.
+# Must match SIDEBAR_NAV_ITEM_IDS/DEFAULT_PINNED in appearance-custom-store.ts; a missing id 422s.
 SIDEBAR_NAV_ITEM_DEFAULTS = {
     "hub": True,
     "projects": True,
@@ -5613,7 +5729,6 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
 
-# The sidebarMenu validator below dedupes ids and re-fills any missing ones
 MAX_SIDEBAR_MENU_INPUT_ITEMS = 4 * len(SIDEBAR_MENU_ITEM_DEFAULTS)
 
 
@@ -5697,7 +5812,7 @@ class PersonalizationCustomization(BaseModel):
     @field_validator("uiFont", "headingFont", "chatFont", "codeFont")
     @classmethod
     def _validate_selected_fonts(cls, value: Optional[str]) -> Optional[str]:
-        # Selected font names reach CSS the same way imported names do.
+        # Selected font names reach CSS just as imported ones do, so check them too.
         return value if value is None else _check_font_name(value)
 
     uiFontSize: Optional[int] = Field(None, ge = 12, le = 20)
@@ -5717,12 +5832,11 @@ class PersonalizationCustomization(BaseModel):
         default_factory = _default_sidebar_menu,
         max_length = MAX_SIDEBAR_MENU_INPUT_ITEMS,
     )
-    # Order is the sidebar's render order, so the validator keeps the client's.
     sidebarNav: list[PersonalizationSidebarNavItem] = Field(
         default_factory = _default_sidebar_nav,
         max_length = MAX_SIDEBAR_NAV_INPUT_ITEMS,
     )
-    # None means the record predates the field; do not server-fill a default here.
+    # None means the record predates the field; do not server-fill a default.
     sidebarNavAuto: Optional[list[SidebarNavItemId]] = Field(
         None, max_length = MAX_SIDEBAR_NAV_INPUT_ITEMS
     )
@@ -5740,7 +5854,6 @@ class PersonalizationCustomization(BaseModel):
     def _validate_sidebar_menu(
         cls, value: list[PersonalizationSidebarMenuItem]
     ) -> list[PersonalizationSidebarMenuItem]:
-        # Dedupe ids (keep the first) and re-append missing ones, so each optional menu item appears once.
         seen: set[str] = set()
         items = [item for item in value if not (item.id in seen or seen.add(item.id))]
         for item_id, visible in SIDEBAR_MENU_ITEM_DEFAULTS.items():
@@ -5753,7 +5866,6 @@ class PersonalizationCustomization(BaseModel):
     def _validate_sidebar_nav(
         cls, value: list[PersonalizationSidebarNavItem]
     ) -> list[PersonalizationSidebarNavItem]:
-        # Like sidebarMenu, but order is preserved: dedupe, then append missing.
         seen: set[str] = set()
         items = [item for item in value if not (item.id in seen or seen.add(item.id))]
         for item_id, pinned in SIDEBAR_NAV_ITEM_DEFAULTS.items():
@@ -5817,7 +5929,7 @@ class PersonalizationPayload(BaseModel):
 
 class PersonalizationResponse(PersonalizationPayload):
     saved: bool = False
-    # False when the stored record predates the field; clients keep local overrides, not server defaults.
+    # False if the record predates the field, so clients keep local overrides.
     customizationSaved: bool = False
     chatWidthSaved: bool = False
     sentAttachmentsSaved: bool = False
@@ -5864,7 +5976,7 @@ def update_personalization_settings(
     payload: PersonalizationPayload, current_subject: str = Depends(get_current_subject)
 ) -> PersonalizationPayload:
     try:
-        # exclude_unset so absent fields aren't stored as defaults; merge keeps fields the request omits.
+        # exclude_unset keeps absent fields from being stored as defaults.
         incoming = payload.model_dump(exclude_unset = True)
         merged = _merge_personalization(get_personalization(), incoming)
         set_personalization(merged)
@@ -5876,7 +5988,6 @@ def update_personalization_settings(
             event = "settings.update_personalization_failed",
             log = logger,
         ) from exc
-    # Return the stored record, not the defaults-filled request, so it matches the next GET.
     return PersonalizationPayload.model_validate(drop_unknown_palette(merged, _PALETTE_IDS))
 
 
@@ -5918,6 +6029,7 @@ class ChatPrefsPayload(BaseModel):
     sendShortcut: Optional[Literal["enter", "mod-enter-multiline", "mod-enter"]] = None
     followUpBehavior: Optional[Literal["queue", "steer"]] = None
     confirmDeleteChats: Optional[bool] = None
+    confirmDeleteMessages: Optional[bool] = None
     alwaysDeleteChatFiles: Optional[bool] = None
     showResponseModel: Optional[bool] = None
     showLinkPreviews: Optional[bool] = None
@@ -5953,9 +6065,9 @@ class PlusMenuPrefsPayload(BaseModel):
     recentConnectorIds: Optional[list[_PinnedId]] = Field(None, max_length = 30)
     usedMcpExamples: Optional[list[_PinnedId]] = Field(None, max_length = 30)
     showDescriptions: Optional[bool] = None
-    # Share of the composer's width; the client clamps to the same range.
+    # Percent of composer width; the client clamps to the same range.
     widthPercent: Optional[int] = Field(None, ge = 40, le = 100)
-    # Default-layout generation; a client upgrades a record saved on an older one.
+    # Default-layout generation; clients upgrade records saved on an older one.
     layout: Optional[int] = Field(None, ge = 1, le = 1000)
 
 
@@ -6004,6 +6116,12 @@ class GlobalSystemPromptPayload(BaseModel):
     systemVariables: Optional[str] = None
 
 
+class CharacterPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    exampleDialogue: Optional[Literal["always", "never"]] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -6014,6 +6132,7 @@ class ClientPreferencesPayload(BaseModel):
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
     globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+    characters: Optional[CharacterPrefsPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):
@@ -6042,7 +6161,7 @@ def update_client_preferences_settings(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> ClientPreferencesResponse:
-    # Chats and scheduled runs read this prompt: a remote key must not be able to plant it.
+    # Chats and scheduled runs read this prompt: an API key must not plant it.
     if payload.globalSystemPrompt is not None:
         require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
@@ -6255,7 +6374,6 @@ def clear_translate_history_settings(
     return _translate_history_response(clear_translate_history())
 
 
-# Backs Settings > Logs: the session log existed, but its path went only to an unseen console.
 class DebugLogSourceModel(BaseModel):
     id: str
     family: str
@@ -6271,7 +6389,6 @@ class DebugLogSourcesResponse(BaseModel):
     default_source_id: Optional[str] = None
     matched_source_id: Optional[str] = None
     file_logging_disabled: bool = False
-    # Honors UNSLOTH_STUDIO_HOME / STUDIO_HOME instead of a hard-coded path.
     log_root: Optional[str] = None
 
 
@@ -6286,9 +6403,9 @@ class DebugLogResponse(BaseModel):
     reset_reason: Optional[str] = None
     dropped_bytes: int = 0
     truncated_head: bool = False
-    # Reader stops at the response cap; without a flag a partial answer looks complete in manual mode.
+    # The reader stops at the response cap; flags that the answer is partial.
     more_pending: bool = False
-    # File logging is off, so readable logs are a previous session that will never grow; status stays ok.
+    # File logging is off, so these logs are from an old session; status stays ok.
     file_logging_disabled: bool = False
     size_bytes: int = 0
 
@@ -6307,7 +6424,6 @@ def get_debug_log_sources(
     from utils import debug_log_sources
 
     sources = debug_log_sources.list_sources()
-    # File logging may be off before logs/ exists, so reveal the home.
     roots = debug_log_sources.candidate_roots()
     log_root = None
     if roots:
@@ -6352,7 +6468,6 @@ def get_debug_log(
 
     path = debug_log_sources.resolve_source_id(source_id)
     if path is None:
-        # 404 so a stale picker refetches its sources.
         raise HTTPException(status_code = 404, detail = "Unknown log source.")
 
     try:
@@ -6364,7 +6479,7 @@ def get_debug_log(
             source_id = source_id,
         )
     except (OSError, PermissionError) as exc:
-        # The message embeds the path, so it goes through redaction too.
+        # The message embeds the path, so redact it.
         from utils.log_redaction import redact_log_text
         return DebugLogResponse(
             status = "unreadable",
@@ -6438,7 +6553,6 @@ def export_debug_logs(
         headers = {
             # Shipping callers name the file themselves (browser, Rust desktop); this name serves curl users.
             "Content-Disposition": f'attachment; filename="unsloth-logs-{stamp}.zip"',
-            # no-store: the archive must never be written to the on-disk cache.
             "Cache-Control": "no-store, no-cache, must-revalidate, private",
             "Pragma": "no-cache",
         },
@@ -6458,7 +6572,7 @@ class SandboxToolStatus(BaseModel):
 
 class SandboxWindowsStatus(BaseModel):
     runtime_installed: bool
-    # None: this Windows can run MXC; "arch" (not x64 or ARM64) or "build" (older than 26100) otherwise.
+    # None: MXC can run here; "arch": not x64 or ARM64; "build": Windows older than build 26100.
     runtime_unsupported: Optional[Literal["arch", "build"]] = None
     allow_dacl_fallback: bool
     allow_dacl_fallback_saved: bool
@@ -6466,19 +6580,17 @@ class SandboxWindowsStatus(BaseModel):
     persistent_read_grants: bool
     persistent_read_grants_saved: bool
     grants_locked_by_environment: bool
-    # None: MXC could not tell; [] prepared; otherwise the wxc-host-prep verbs still missing.
+    # None: MXC could not tell; []: prepared; else the missing wxc-host-prep verbs.
     host_prep_missing: Optional[list[str]] = None
     prepare_repeats_after_restart: bool = True
-    # True: MXC runs in Windows' built-in container (BaseContainer); False: this Windows has none; None: unknown.
+    # Whether MXC runs in Windows' built-in BaseContainer; None means unknown.
     builtin_container: Optional[bool] = None
-    # Set only when a Windows update adds the built-in container: this PC's build and the first one with it.
     windows_build: Optional[str] = None
     builtin_container_build: Optional[str] = None
 
 
 class SandboxSetupStatus(BaseModel):
     action: Optional[str] = None
-    # sudo | pkexec | uac, or None.
     elevation: Optional[str] = None
     manual_command: str = ""
     reason: str = ""
@@ -6487,11 +6599,10 @@ class SandboxSetupStatus(BaseModel):
 
 
 class SandboxMemoryStatus(BaseModel):
-    # GiB the next sandboxed run is capped at; None = no cap.
+    # GiB cap for the next sandboxed run; None means no cap.
     limit_gb: Optional[int] = None
     saved_gb: int
     default_gb: int
-    # True: no saved value, so the limit follows half of this machine's RAM.
     auto: bool = True
     min_gb: int
     max_gb: int
@@ -6516,7 +6627,6 @@ class SandboxStatusResponse(BaseModel):
     windows: Optional[SandboxWindowsStatus] = None
     # None only if the status could not be built.
     memory: Optional[SandboxMemoryStatus] = None
-    # None on Windows, which has no per-file size limit.
     file_size: Optional[SandboxFileSizeStatus] = None
     setup: Optional[SandboxSetupStatus] = None
     checked_at: float
@@ -6574,7 +6684,7 @@ class SandboxPrepareJob(BaseModel):
 _SANDBOX_STATUS_TTL_SECONDS = 30.0
 _sandbox_status_lock = threading.Lock()
 _sandbox_status_cache: Optional[tuple[float, SandboxStatusResponse]] = None
-# Bumped by every change: a status built before a save must not be cached after it.
+# Bumped on each change, so a status built before a save is not cached.
 _sandbox_status_generation = 0
 
 
@@ -6648,12 +6758,12 @@ def _sandbox_windows_status() -> SandboxWindowsStatus:
 
 
 def _sandbox_windows_block(python, dacl_at_probe: bool) -> SandboxWindowsStatus:
-    """wxc-exec does not name its tier, but with the fallback off it runs only in BaseContainer."""
+    """With DACL fallback off, wxc-exec runs only in BaseContainer."""
     from core.inference import mxc_probe
 
     windows = _sandbox_windows_status()
     builtin = None
-    # A save between the probe and this read would pair one setting's verdict with the other.
+    # Check both reads so a save mid-probe cannot mix two settings.
     if windows.runtime_installed and not (windows.allow_dacl_fallback or dacl_at_probe):
         if python.available and python.backend == "mxc-processcontainer":
             builtin = True
@@ -6663,7 +6773,7 @@ def _sandbox_windows_block(python, dacl_at_probe: bool) -> SandboxWindowsStatus:
 
 
 def _build_sandbox_status(force: bool) -> SandboxStatusResponse:
-    """Blocking (live probes); run off the event loop. Never elevates: probes only."""
+    """Blocking live probes, so run off the event loop; never elevates."""
     import sys
 
     from core.inference import os_sandbox
@@ -6676,7 +6786,7 @@ def _build_sandbox_status(force: bool) -> SandboxStatusResponse:
         sandbox_probe.reset_probe_cache()
         mxc_probe.invalidate_cache()
         tools.reset_terminal_profile_cache()
-    # After the resets above: they raise the floor an earlier generation is dropped under.
+    # Read after the resets above, which raise the floor for stale generations.
     generation = os_sandbox.tool_isolation_generation()
     dacl_at_probe = False
     if sys.platform == "win32":
@@ -6686,7 +6796,6 @@ def _build_sandbox_status(force: bool) -> SandboxStatusResponse:
         force = force, execution_kind = "python", selected_executable = sys.executable
     )
     terminal_exe, shell = _sandbox_terminal_target()
-    # On Windows the choice above just probed this executable.
     terminal_force = force and not windows_refresh
     if sys.platform in ("linux", "darwin") and python.available:
         # Reuse a successful POSIX probe; an undecided check can leave an older cached pass.
@@ -6758,11 +6867,10 @@ def _sandbox_file_size_status() -> Optional[SandboxFileSizeStatus]:
 
 
 def _for_request(status: SandboxStatusResponse, request: Request) -> SandboxStatusResponse:
-    """Blocking. The setup button: a direct local request, or a Linux install that prompts nobody here."""
     from core.inference import sandbox_setup_plan
     from utils.client_ip import is_direct_local_request
 
-    # Read per request, not from the probe cache: a save must show at once.
+    # Read per request, not cached: a save must show at once.
     status = status.model_copy(
         update = {"memory": _sandbox_memory_status(), "file_size": _sandbox_file_size_status()}
     )
@@ -6801,7 +6909,6 @@ def _sandbox_invalidate() -> None:
 
 
 def _sandbox_apply(payload: SandboxSettingsPayload) -> Optional[int]:
-    """Blocking: save, reset every cached verdict, and take the read grants back once they are off."""
     from core.inference import mxc_policy, mxc_read_grants
     from utils import mxc_isolation_settings as saved
 
@@ -6810,7 +6917,6 @@ def _sandbox_apply(payload: SandboxSettingsPayload) -> Optional[int]:
         return None
     if payload.memory_limit_gb is not None:
         sandbox_memory_limit.set_memory_limit_gb(payload.memory_limit_gb)
-        # The route refuses it beside the Windows switches, so the MXC state below is untouched.
         return None
     if payload.file_size_limit_mb is not None:
         sandbox_file_size_limit.set_file_size_limit_mb(payload.file_size_limit_mb)
@@ -6857,7 +6963,7 @@ async def update_sandbox_settings(
     payload: SandboxSettingsPayload,
     request: Request,
     current_subject: str = Depends(get_current_subject),
-    # Host policy: changed at the console, never by an API key the owner happens to hold.
+    # Host policy: never changeable by an API key.
     _ui_session: None = Depends(_require_ui_session),
 ) -> SandboxStatusResponse:
     """Save the Windows MXC opt-in, the persistent read grant choice, the memory limit or the file size limit.
@@ -6945,7 +7051,7 @@ async def start_sandbox_prepare(
     from core.inference import mxc_host_prep_job, mxc_runtime, sandbox_setup_job
     from utils.client_ip import is_direct_local_request
 
-    # Stricter than client_ip(): a loopback peer carrying proxy headers is a remote browser relayed here.
+    # Stricter than client_ip(): loopback with proxy headers is a relayed remote browser.
     if not is_direct_local_request(request):
         raise HTTPException(
             status_code = 403,
@@ -6967,7 +7073,7 @@ async def start_sandbox_prepare(
         from core.inference import mxc_probe
         import subprocess
 
-        # Unsloth never opens the administrator (UAC) prompt itself; the owner runs the step.
+        # Unsloth never opens the administrator (UAC) prompt itself.
         raise HTTPException(
             status_code = 409,
             detail = (
@@ -6999,7 +7105,6 @@ def get_sandbox_setup(current_subject: str = Depends(get_current_subject)) -> Sa
 
 
 def _newest_host_job(prepares_host: bool = False):
-    """``prepares_host``: the prepare row reads this, so a runtime-only install is not its result."""
     from core.inference import mxc_host_prep_job, sandbox_setup_job, sandbox_setup_plan
 
     job = sandbox_setup_job.current()
@@ -7029,7 +7134,7 @@ async def start_sandbox_setup(
     from utils import mxc_isolation_settings as saved
     from utils.client_ip import is_direct_local_request
 
-    # Stricter than client_ip(): a loopback peer carrying proxy headers is a remote browser relayed here.
+    # Stricter than client_ip(): loopback with proxy headers is a relayed remote browser.
     local = is_direct_local_request(request)
     if not local and not await asyncio.to_thread(
         sandbox_setup_plan.remote_start_allowed, payload.operation
@@ -7105,7 +7210,7 @@ def get_learned_memory(
     from storage import studio_db
 
     thread = studio_db.get_chat_thread(thread_id) if thread_id else None
-    # The chat's own project when a chat is named: Settings may be showing another project's memories.
+    # Use the named chat's project; Settings may be showing another one.
     project_mode = chat_memory.project_mode(
         (thread or {}).get("projectId") if thread_id else project_id
     )

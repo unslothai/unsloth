@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An upload into a sandbox never hard-links a host file in, even if a tool swaps the in-flight temp name for a
-symlink while the bytes are being written."""
-
 import os
 from pathlib import Path
 
@@ -18,7 +15,7 @@ pytestmark = pytest.mark.skipif(
 
 def _swapping_chunks(workdir: Path, secret: Path):
     yield b"first "
-    # What a tool running in the sandbox can do mid-upload: replace the temp name with a link to a host file.
+    # Simulates a sandboxed tool swapping the temp name mid-upload.
     (tmp,) = [p for p in workdir.iterdir() if p.name.startswith(".tmp-")]
     tmp.unlink()
     tmp.symlink_to(secret)
@@ -34,7 +31,7 @@ def test_a_swapped_temp_symlink_is_not_followed_into_the_sandbox(tmp_path):
     try:
         tools._install_upload(str(workdir), "up.txt", _swapping_chunks(workdir, secret), False)
     except Exception:
-        pass  # refusing the upload is fine too; what must not happen is the link below
+        pass  # refusing the upload is fine too
 
     dest = workdir / "up.txt"
     if os.path.lexists(dest):
@@ -57,7 +54,6 @@ def test_a_normal_upload_is_a_regular_file(tmp_path):
 
 
 def test_an_upload_does_not_need_folder_handles_or_a_plain_folder(tmp_path, monkeypatch):
-    """Windows has no folder handles, and a folder OneDrive syncs is a reparse point there."""
     from core.inference import file_history
 
     def reparse_point(*_args):

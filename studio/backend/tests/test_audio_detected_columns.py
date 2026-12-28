@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The trainer trains on the audio and text columns the dataset check accepted."""
-
 from __future__ import annotations
 
 import sys
@@ -59,6 +57,27 @@ def test_exact_names_and_explicit_mapping_are_unchanged():
         "text_col": "prompt",
         "speaker_col": None,
     }
+
+
+@pytest.mark.parametrize(
+    "columns, expected",
+    [
+        (["audio", "text"], ("audio", "text", None)),
+        (["audio", "normalized_text"], ("audio", "normalized_text", None)),
+        (["Speech", "prompt", "label", "Speaker"], ("Speech", "label", "Speaker")),
+        (["audio", "label", "text", "speaker", "speaker_id"], ("audio", "text", "speaker_id")),
+    ],
+)
+def test_named_columns_resolve_without_reading_a_clip(columns, expected):
+    class Unreadable:
+        column_names = columns
+
+        def __iter__(self):
+            raise RuntimeError("could not decode clip")
+
+    resolved = resolve_audio_columns(Unreadable(), None)
+
+    assert (resolved["audio_col"], resolved["text_col"], resolved["speaker_col"]) == expected
 
 
 def test_text_only_dataset_still_resolves_nothing():

@@ -1,32 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Turn a red parity verdict into something a reviewer can judge in ten seconds.
+"""Pair the two arms' screenshots for the actions that a red parity verdict called out.
 
-A red verdict currently hands a reader `msg22(assistant):17334->17334c` and nothing else. Two hex
-digests and a character count cannot answer the only question anybody has, which is whether the
-change is real; so the cost of a false alarm is that somebody re-runs the job, and the cost of a
-true one is that somebody has to reproduce it by hand. This pairs the two arms' screenshots for
-exactly the actions the verdict called out.
+A pair names its arm, action and cell in the picture. The halves are padded onto one canvas, never
+scaled. Each prints its scroll offset; different offsets are labelled MISMATCHED. An action with
+one image is reported as a missing half.
 
-WHAT MAKES A PAIR HONEST, and every one of these is a way a clean-looking pair proves nothing:
-
-  IT MUST NAME ITS SIDE.        Both arms share one fixture, one film and one seeded thread. The
-                                image carries nothing that says which build it is, so the arm, the
-                                action and the cell are burned into the picture rather than left
-                                in the filename, where a copy or a reorder loses them.
-  IT MUST NOT BE SCALED.        Equalising two heights by scaling makes the shorter half larger
-                                and the pair looks retouched; a genuine one-line difference then
-                                reads as a layout change. Both halves are padded onto one canvas.
-  SCROLL MUST BE COMPARABLE.    Two shots at different offsets look exactly like a UI change. The
-                                offsets are recorded at capture time and printed on each half, and
-                                a pair whose offsets disagree is labelled MISMATCHED rather than
-                                presented as a comparison.
-  A MISSING HALF IS NOT A PAIR. An action that ran on one arm and not the other has one image.
-                                That is reported as a missing half, never silently rendered as a
-                                single picture the reader will take for both.
-
-Pillow is optional. Without it the shots are still collected and copied out under their labelled
-names, and the absence of the composite is stated rather than skipped over.
+Without Pillow the labelled shots are copied out and the missing composite is stated.
 """
 
 from __future__ import annotations
@@ -74,24 +54,6 @@ def _pil():
 
 
 def shot_index(paths: list[Path]) -> dict:
-    """{(shard, cell_id, action, arm): {"file": name, "scroll": int}} from the payload's own rows.
-
-    KEYED BY SHARD, because a cell id is deterministic and every shard restarts at
-    `r100K.base.rep0`. Without it the last shard read wins and `build` can pair a mismatch found
-    in one film with a picture taken during another -- the same class as reading a superseded
-    attempt's shot, one level up. `differing_actions` already carries the shard, so the lookup
-    has it; it was only the index that threw it away.
-
-    Read from the payload rather than by globbing the directory, so a file whose name happens to
-    look right but was written by another run cannot be picked up.
-
-    THROUGH `latest_attempt_rows`, because the verdict this index is captioning is. `compare_all`
-    scores only the surviving attempt at a `cell_id`; a raw scan here keeps a superseded attempt's
-    `shot` whenever the newer row carries none, which is exactly what a retry whose capture failed
-    writes. The artifact would then pair the retry's verdict with the dead attempt's pictures and
-    say nothing about the mismatch. A missing half is a caption `build` already knows how to
-    print; a stale half is evidence of a page that is not the one that turned the gate red.
-    """
     out: dict = {}
     for path in paths:
         shard = path.parent.name
@@ -120,28 +82,8 @@ def differing_actions(
     null_paths: list[Path],
     min_reps: int = 1,
 ) -> list[dict]:
-    """The STABLE differences, i.e. exactly what turned the verdict red. Not every mismatch.
-
-    An excused difference is noise the null control already accounted for, and shooting it would
-    bury the one picture that matters under a dozen that do not.
-
-    THE SAME THRESHOLD THE VERDICT USED, for the same reason. When the verdict runs at
-    `--min-reps 2`, a stable difference seen in one repetition of two is explicitly UNCORROBORATED
-    and does not turn the gate red. Illustrating it anyway would put pictures of one-off flakes in
-    the same artifact as the change that actually failed the job, and the reader has no way to
-    tell which is which -- so the artifact would bury the finding it exists to show, which is the
-    same failure as not producing it.
-
-    EVERY WAY THE VERDICT CAN GO RED, not only the one that leaves a digest. `ui_parity.report`
-    exits 1 on `stable_bad or one_sided`, and a corroborated one-arm-only action is the regression
-    shape that produces NO digest to differ: a control that stops opening records `ran: false`
-    rather than a different hash. Selecting on `DIFFER` alone made the evidence step print "no
-    STABLE differences" under a red verdict caused by exactly that, while the arm-side prune had
-    deliberately kept those shots for it. The two selections are held to the same bar as the
-    report's -- excused by the null control, then corroborated at the verdict's own `--min-reps`.
-    """
+    """--min-reps 2"""
     unstable, derived, _checks = unstable_set(null_paths or None)
-    # Use the same effective exemption set the verdict scored with.
     if derived:
         unstable, _dropped = confine_to_runner(unstable, *in_arm_repeatability(result_paths))
     out = []
@@ -152,7 +94,6 @@ def differing_actions(
         for i, (action, shard, cell, r) in enumerate(results)
         if r["verdict"] == P.DIFFER and not is_unstable(unstable, action, cell) and i not in swapped
     ]
-    # Carry the direction as `report` does so the artifact matches the verdict's set.
     one_sided = [
         (action, shard, cell, [r.get("reason", "")], r.get("one_sided") or None)
         for action, shard, cell, r in results
@@ -160,7 +101,6 @@ def differing_actions(
         and r.get("one_sided")
         and not P.racy_execution(action, r.get("idle_reason") or "")
     ]
-    # Not filtered by the unstable set: that set measures digest stability, not assertions.
     expect_bad = [
         (action, shard, cell, [r.get("expect_reason", "")], r["expect_regressed"])
         for action, shard, cell, r in results
@@ -171,7 +111,6 @@ def differing_actions(
     firm_expect, _weak_expect = corroborated(expect_bad, min_reps)
     for action, shard, cell, moved, *_dir in firm + firm_one_sided + firm_expect:
         out.append({"action": action, "shard": shard, "cell": cell, "moved": moved})
-    # The verdict's own visible-mode pairs and floor, so a declared change found only there gets a picture.
     windowed = {key for key, (mode, _why) in decide_modes(result_paths).items() if mode == WINDOWED}
     if windowed:
         floor = visible_unstable_set(null_paths or None)
@@ -273,7 +212,6 @@ def build(
             missing += 1
             print(f"  {d['action']:<26} {d['cell']}: shot file absent on disk; not a pair")
             continue
-        # Shard in the filename too, or two shards overwrite each other's composite.
         stem = f"{d['shard']}__{d['action']}__{rung}_{rep}"
         ok = composite(
             bp,
@@ -302,19 +240,6 @@ def build(
 
 
 def prune(payload_dir: Path, shots_dir: Path) -> int:
-    """Delete every shot for an action whose two arms AGREED. Run on the arm, before upload.
-
-    The images are the only large thing this job produces, and on a clean run every one of them
-    is a picture of two pages that matched. Deciding this here needs only the arm's own payload,
-    because it is the question "did the two arms differ", not "was the difference excused" -- the
-    second needs the null control and belongs to the verdict job. So a few excused pairs survive
-    this and are dropped there, which is the right way round: erasing an image on the arm cannot
-    be undone, and the verdict job can always ignore one.
-
-    An action with no digest on one side is KEPT. A missing capture is exactly the case a reader
-    needs the picture for, and deleting it here would leave the verdict job reporting a missing
-    half it could have shown.
-    """
     paths = shards_of(str(payload_dir))
     if not paths or not shots_dir.exists():
         print(
@@ -378,7 +303,6 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.null) if args.null else None,
         Path(args.shots),
         Path(args.out),
-        # Must forward --min-reps to match the verdict.
         min_reps = args.min_reps,
     )
 

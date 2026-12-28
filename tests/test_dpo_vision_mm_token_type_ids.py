@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""VLM DPO on TRL < 0.29: mm_token_type_ids and token_type_ids must label the ids the forward sees.
-
-Transformers 5 processors (Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma3) return mm_token_type_ids by default. The legacy
-row format keeps it at prompt width, the collator pads it to [B, P] and concatenated_inputs stacks it to [2B, P],
-while the model gets prompt + completion ids. Qwen's rope index then masks a [P] row with a [P + C] attention mask
-and raises IndexError. The forward rewrite relabels the final ids from the prompt's (token id, type) pairs.
-
-Gemma 3 and PaliGemma build their attention mask from token_type_ids: TRL < 0.24 drops them, and TRL 0.24 - 0.28 marks
-PaliGemma's completion as prefix, which lets it see its own later tokens. CPU only.
-"""
+"""TRL < 0.29 leaves mm_token_type_ids and token_type_ids out of step with the forwarded ids."""
 
 from __future__ import annotations
 
@@ -59,7 +50,6 @@ def test_relabels_flushed_truncated_and_packed_ids():
         got = align(prompt, prompt_mm, ids)
         assert got.shape == ids.shape and got.dtype == prompt_mm.dtype
         assert torch.equal(got, _labels(ids))
-    # Already the right width, or a text-only batch: unchanged / all text.
     same = torch.randint(0, 10, (3, 6))
     assert align(prompt, prompt_mm, same) is prompt_mm
     text = torch.tensor([[1, 2, 3], [4, 5, 6]])
@@ -107,7 +97,6 @@ def test_forward_gets_full_width_mm_token_type_ids(max_length, tmp_path):
         max_length = max_length,
         truncation_mode = "keep_end",
         max_prompt_length = None,
-        remove_unused_columns = False,
         dataset_num_proc = None,
     )
     cfg.dataset_num_proc = None
@@ -164,7 +153,6 @@ def test_token_types_are_set_for_gemma3_and_paligemma_images_only():
     assert types("paligemma", pixel_values = 0).tolist() == completion.tolist()
     for name in ("qwen2_5_vl", "llava", "mllama", None):
         assert types(name, pixel_values = 0) is None, name
-    # A text-only batch keeps whatever TRL made of it.
     assert types("gemma3") is None and types("paligemma") is None
 
 

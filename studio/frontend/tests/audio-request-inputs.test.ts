@@ -54,10 +54,10 @@ test("the voice description and Clone's language follow the gate", () => {
   );
   assert.match(
     clone,
-    /language: languageShown \? state\.language \|\| null : null/,
+    /language:\s*languageShown \? state\.language \|\| null : null/,
   );
   assert.match(
-    readSrc("features/audio/pages/clone-page.tsx"),
-    /\{clone\.languageShown \? \(\s*<LanguageSelect/,
+    readSrc("features/audio/simple/options.tsx"),
+    /if \(!clone\.languageShown\) return null;/,
   );
 });

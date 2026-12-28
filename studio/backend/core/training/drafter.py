@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drafter after fine-tune: retrain native MTP, else EAGLE-3, never a fresh MTP head; DSpark only by name."""
-
 from __future__ import annotations
 
 import gc
@@ -23,8 +21,7 @@ DRAFTER_MANIFEST = "drafter.json"
 EAGLE3_DIRNAME = "eagle3"
 DSPARK_DIRNAME = "dspark"
 MTP_HEAD_FILE = "mtp_head.safetensors"
-# The MTP head is pretrained: at 1e-4, 600 answers made a fine-tuned Qwen3.5-2B's head draft worse than
-# stock in llama.cpp (acceptance 0.740 -> 0.655), at 2e-5 better (0.755). EAGLE-3 starts from scratch.
+# Pretrained MTP head: on a Qwen3.5-2B test, lr 1e-4 drafted worse than stock, 2e-5 better. EAGLE-3 is new.
 DEFAULT_LR = {"mtp": 2e-5, "eagle3": 3e-4, "dspark": 3e-4}
 # Qwen3DSparkDrafter copies the target's Qwen3 layers, so other architectures don't fit.
 _DSPARK_TARGETS = {"qwen3"}
@@ -43,8 +40,7 @@ _VLLM_MTP_FAMILIES = {
     "step3p5",
     "exaone_moe",
 }
-# EAGLE-3 targets: vLLM `SupportsEagle3` models, and llama.cpp archs that expose layer inputs
-# (`t_layer_inp`; gemma3 / mistral3 do not). Used only when unsloth_zoo has no eagle3_supported().
+# EAGLE-3 targets (vLLM, or llama.cpp with `t_layer_inp`); used only if unsloth_zoo lacks eagle3_supported().
 _EAGLE3_VLLM = {
     "llama",
     "mistral",
@@ -201,8 +197,7 @@ _PROBE_LOCKS_GUARD = threading.Lock()
 
 
 def drafter_capability(model_name: str, hf_token = None) -> dict:
-    """Probed in a child (importing unsloth_zoo in the server races torch warm-up); one probe per
-    key at a time, at most two at once; later callers wait for the cached answer."""
+    """Probed in a child process: importing unsloth_zoo in the server races torch warm-up."""
     # Keyed on the token itself: one caller's private-model answer is never served to another.
     token_key = hashlib.sha256(hf_token.encode()).hexdigest() if hf_token else hf_token
     key = (model_name, token_key)
@@ -269,7 +264,6 @@ def capability_in_process(
     hf_token: Optional[str] = None,
     repo_id: Optional[str] = None,
 ) -> dict:
-    """What the Train tab can offer for this model. Head presence comes from the checkpoint's tensor index."""
     result = {
         "model_name": model_name,
         "has_native_mtp": False,
@@ -322,7 +316,6 @@ def capability_in_process(
 
 
 def resolve_strategy(requested: str, capability: dict) -> tuple[Optional[str], Optional[str]]:
-    """(strategy, refusal reason)."""
     if not capability.get("supported"):
         return None, capability.get("reason") or "No drafter is available for this model."
     if requested in (None, "auto"):
@@ -336,12 +329,8 @@ def resolve_strategy(requested: str, capability: dict) -> tuple[Optional[str], O
     if requested == "mtp" and not capability.get("has_native_mtp"):
         return None, "This model has no native MTP head; use EAGLE-3."
     if requested == "eagle3" and capability.get("strategy") != "eagle3":
-        # A native-MTP model can still take an EAGLE-3 drafter when the target supports it.
         return None, "This model trains its native MTP head; EAGLE-3 is for models without one."
     return requested, None
-
-
-# ---------------------------------------------------------------- examples
 
 
 def _row_examples(
@@ -353,8 +342,7 @@ def _row_examples(
 
     ids = list(row["input_ids"])
     labels = effective_labels(row, completion_only_loss)
-    # Split packed rows so no draft crosses an example: TRL's packed dataset records `seq_lengths`
-    # (its collator builds position_ids later); older layouts restart `position_ids` at 0.
+    # Split packed rows at `seq_lengths`, or where older layouts restart `position_ids`, so no draft crosses them.
     cuts = [0]
     lengths = row.get("seq_lengths")
     positions = row.get("position_ids")
@@ -389,7 +377,7 @@ def collect_examples(
 
 
 def _assistant_header(tokenizer) -> list[int]:
-    """Token ids the chat template puts between a user turn and the answer ("<|im_start|>assistant\n", ...)."""
+    """Token ids the chat template puts between a user turn and the answer."""
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     turn = [{"role": "user", "content": "x"}]
     try:
@@ -405,9 +393,7 @@ def _assistant_header(tokenizer) -> list[int]:
 
 
 def _response_markers(tokenizer) -> list[list[int]]:
-    """Token ids that can open an answer: the chat template's assistant header, then every response
-    marker Studio's completion masking knows (rows rendered with a dataset template such as Alpaca's
-    "### Response:" carry no chat header)."""
+    """Token ids that can open an answer; rows from a dataset template such as Alpaca's carry no chat header."""
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     markers = []
     header = _assistant_header(tokenizer)
@@ -431,8 +417,7 @@ def _response_markers(tokenizer) -> list[list[int]]:
 
 
 def _marker_end(ids: list[int], marker: list[int]) -> Optional[int]:
-    """End of the marker's last occurrence; shorter prefixes cover a marker whose tail tokenizes into
-    the answer, or a template that adds a thinking block after the header."""
+    """Shorter prefixes cover a marker whose tail tokenizes into the answer, or an added thinking block."""
     for width in range(len(marker), 0, -1):
         part = marker[:width]
         for start in range(len(ids) - width, 0, -1):
@@ -477,8 +462,7 @@ def regenerate_examples(
     max_seq_length: Optional[int] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> list[dict]:
-    """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
-    each stays within its prompt's own budget."""
+    """The fine-tuned model's own greedy answers to each prompt, since the drafter imitates the model."""
     import torch
 
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -490,9 +474,7 @@ def regenerate_examples(
     prompts = []
     for ex in examples:
         end = _prompt_end(ex["input_ids"], ex["labels"], markers)
-        if end and (
-            max_seq_length is None or end < max_seq_length
-        ):  # needs a prompt and room to answer
+        if end and (max_seq_length is None or end < max_seq_length):
             prompts.append(ex["input_ids"][:end])
     if not prompts and examples:
         logger.warning(
@@ -585,9 +567,6 @@ def dspark_mask_token_id(text_config, tokenizer) -> int:
     return vocab - 1
 
 
-# ---------------------------------------------------------------- phase
-
-
 def drafter_step_message(strategy: str, step: int, total: int) -> str:
     return f"Training drafter ({_LABEL.get(strategy, strategy)}): step {step}/{total}"
 
@@ -651,7 +630,6 @@ _LABEL = {"mtp": "MTP head", "eagle3": "EAGLE-3", "dspark": "DSpark"}
 
 
 def drafter_saved_note(strategy: str) -> str:
-    """The line the run's completion message adds once a drafter is saved."""
     label = "MTP head" if strategy == "mtp" else f"{_LABEL.get(strategy, strategy)} drafter"
     return f"\nTrained {label} saved with the model."
 
@@ -688,7 +666,6 @@ def _sft_completion_only_loss(trainer) -> Optional[bool]:
 
 
 def _free_sft_trainer(trainer) -> Any:
-    """Drop the SFT optimizer / scheduler / dataloaders; return the train dataset."""
     sft = getattr(trainer, "trainer", None)
     dataset = getattr(sft, "train_dataset", None)
     if sft is not None:
@@ -736,8 +713,7 @@ def read_manifest(directory: Optional[str]) -> Optional[dict]:
 def run_drafter_phase(
     trainer, config: dict, output_dir: str, event_queue, send_status: Callable[[Any, str], None]
 ) -> Optional[dict]:
-    """Train the drafter after a successful fine-tune. Never raises: a failure is a warning and the
-    fine-tune stays saved. Returns the manifest written, or None."""
+    """Never raises: a failure is a warning and the fine-tune stays saved. Returns the manifest written, or None."""
     cfg = config.get("drafter") or {}
     if not cfg.get("enabled"):
         return None
@@ -817,7 +793,7 @@ def run_drafter_phase(
         from datasets import Dataset
 
         train_dataset = Dataset.from_list(examples)
-        # 0 is a valid seed; only a missing or None one takes the default (as the fine-tune does).
+        # 0 is a valid seed; only a missing or None one takes the default.
         _raw_seed = config.get("random_seed")
         seed = 3407 if _raw_seed is None else int(_raw_seed)
         steps = int(cfg.get("draft_steps") or 3)
@@ -980,8 +956,7 @@ def run_drafter_phase(
                 llama_cpp = {"spec_type": "draft-eagle3", "spec_draft_n_max": steps},
             )
         if should_stop() and manifest["files"]:
-            # Stop pressed while saving: still drop the drafter, before any manifest names it. A head
-            # already stitched into a full fine-tune's shards cannot be dropped, so it stays recorded.
+            # Stop pressed while saving drops the drafter, but a head already stitched into full shards stays recorded.
             _discard(output_dir, strategy, head = head, model = model)
             return None
         write_manifest(output_dir, manifest)

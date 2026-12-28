@@ -11,7 +11,7 @@ import { CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useState } from "react";
 import { openAppsPage } from ".";
-import { DraftCard } from "./add-box";
+import { DraftCard } from "./draft-card";
 import { ConnectorLogo } from "./connector-layout";
 
 function Connected({ name }: { name: string }) {
@@ -80,9 +80,12 @@ export default function ConnectAppCard({ name, reason, config, entryId }: {
           <DraftCard
             key={`${draft.name}:${draft.url}`}
             draft={draft}
-            only={drafts.length === 1}
             suggested={true}
-            onAdded={(server) => {
+            onFill={async (values) => {
+              const { servers } = await parseMcpPaste(config, true, values);
+              return servers.find((server) => server.name === draft.name) ?? draft;
+            }}
+            onAdded={({ server }) => {
               setAdded((current) => [...current, server.display_name]);
               setDrafts((current) => (current ?? []).filter((other) => other !== draft));
               if (server.is_enabled) useChatRuntimeStore.getState().includeMcpServer(server.id);

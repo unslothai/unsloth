@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Import core.inference.inference in the backend job, which installs neither unsloth nor trl."""
-
 import contextlib
 import importlib
 import sys
@@ -18,7 +16,6 @@ _ATTRS = {
 
 @contextlib.contextmanager
 def stubbed_unsloth():
-    """Stub what does not import, for the block only: a stub left behind leaks into other test files."""
     stubbed = []
     try:
         for name, attrs in _ATTRS.items():

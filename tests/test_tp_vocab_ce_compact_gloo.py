@@ -316,8 +316,7 @@ def test_compacted_vocab_ce_matches_the_uncompacted_path(world, head):
 
 @pytest.mark.parametrize("head", ["lora", "full"])
 def test_vocab_ce_backward_replays_no_row_reductions(head):
-    """Backward replays each checkpointed chunk's projection, but no MAX or SUM per chunk: the row maxima
-    are cached from forward and the SUM partials are reduced outside the checkpoint."""
+    """Backward replays projections but no per-chunk MAX or SUM."""
     for rank, res in enumerate(_spawn(2, case = _case_replay, head = head, overrides = {})):
         for compact in (True, False):
             many, one = res[(compact, _CHUNK)], res[(compact, 1024)]

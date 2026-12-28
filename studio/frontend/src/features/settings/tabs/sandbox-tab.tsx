@@ -53,6 +53,7 @@ import {
   parseTrustedFolders,
   updateTrustedToolFolders,
 } from "../api/trusted-tool-folders";
+import { NetworkFirewallSection } from "../components/network-firewall-section";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { ToolRulesSection } from "../components/tool-rules-section";
@@ -512,6 +513,7 @@ export function SandboxTab() {
       <SandboxLevelSection />
       {isOwner ? <TrustedFoldersSection /> : null}
       {isOwner ? <ToolRulesSection /> : null}
+      {isOwner ? <NetworkFirewallSection /> : null}
       {/* Not mounted for managed accounts, so none of the owner-only sandbox routes are called. */}
       {isOwner ? (
         <OsSandboxSections />

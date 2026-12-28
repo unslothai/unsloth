@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pin budget credits clean mapped page cache inside a capped cgroup, so it does not flip with LRU aging."""
-
 import sys
 import types
 from pathlib import Path
@@ -13,8 +11,8 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from utils import host_memory  # noqa: E402
-from core.inference import diffusion_memory as dm  # noqa: E402
+from utils import host_memory
+from core.inference import diffusion_memory as dm
 
 GIB = 1024**3
 MIB = 1024**2
@@ -41,6 +39,8 @@ def cg(tmp_path, monkeypatch):
     monkeypatch.setattr(llama_cpp, "_CGROUP_ROOT", str(root))
     monkeypatch.setattr(llama_cpp, "_PROC_SELF_CGROUP", str(proc))
     monkeypatch.delenv(dm.PIN_CREDIT_MAPPED_ENV, raising = False)
+    # no Windows commit limit below
+    monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1 << 30)
 
     import psutil
 
@@ -69,14 +69,12 @@ def _reserve(limit_gib: int) -> int:
 
 
 def test_same_live_set_reads_the_same_budget_on_either_lru_list(cg):
-    """70G scope, 40 GiB anon + 20 GiB mmap'd checkpoint: the tester saw 7.7 GB and 0 for this one state."""
     common = dict(anon = 40 * GIB, file_mapped = 20 * GIB, file_dirty = 0, file_writeback = 0)
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 20 * GIB, active_file = 0, **common)
     on_inactive = dm._pin_budget_mib()
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 0, active_file = 20 * GIB, **common)
     on_active = dm._pin_budget_mib()
     assert on_inactive == on_active == 30 * 1024 - _reserve(70)
-    # The general reader keeps its stricter active-list rule (GGUF admission, /api/system).
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
 
@@ -91,13 +89,12 @@ def test_kill_switch_restores_the_uncredited_budget(cg, monkeypatch):
         file_mapped = 20 * GIB,
     )
     monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
-    assert dm._pin_budget_mib() == 0  # 10 GiB headroom is under the 10.5 GiB reserve
+    assert dm._pin_budget_mib() == 0  # 10 GiB is under the 10.5 GiB reserve
     monkeypatch.delenv(dm.PIN_CREDIT_MAPPED_ENV)
     assert dm._pin_budget_mib() == 30 * 1024 - _reserve(70)
 
 
 def test_an_earlier_reading_is_not_added_to_the_credited_one(cg, monkeypatch):
-    """The pages moved to the active list after the first reading credited them from the inactive list."""
     _scope(
         cg,
         limit = 70 * GIB,
@@ -128,7 +125,7 @@ def test_dirty_and_writeback_pages_stay_uncredited(cg):
 
 
 def test_shmem_is_never_credited(cg):
-    """tmpfs pages count in file_mapped when mapped but live on the anon LRU, so they are in neither *_file list."""
+    """Mapped tmpfs pages count in file_mapped but are on the anon LRU."""
     _scope(
         cg,
         limit = 32 * GIB,
@@ -153,14 +150,11 @@ def test_host_memavailable_still_bounds_the_credit(cg):
     )
     cg.host["available"] = 15 * GIB
     assert dm._pin_budget_mib() == 15 * 1024 - _reserve(70)
-    cg.host["available"] = (
-        6 * GIB
-    )  # tighter than the cgroup reading: no credit, low-RAM reserve applies
+    cg.host["available"] = 6 * GIB  # Below the cgroup: no credit.
     assert dm._pin_budget_mib() == 0
 
 
 def test_tightest_level_binds_with_the_credit(cg):
-    """An ancestor limit with sibling usage still binds after the leaf's mapped pages are credited."""
     leaf = _scope(
         cg,
         limit = 70 * GIB,
@@ -223,7 +217,6 @@ def test_unreadable_stat_never_raises(cg):
 
 
 def test_integrated_gpu_still_never_pins(cg, monkeypatch):
-    """The credit only sizes the budget; the integrated-GPU refusal ahead of it is untouched."""
     _scope(
         cg,
         limit = 70 * GIB,
@@ -235,3 +228,315 @@ def test_integrated_gpu_still_never_pins(cg, monkeypatch):
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: False)
     monkeypatch.delenv(dm.GROUP_OFFLOAD_PIN_ENV, raising = False)
     assert dm._streamed_pin_plan(1024, 1024) == (False, False)
+
+
+def _a_loaded_model(cg):
+    """Refused in 42.5 GB: 8.2 GB free beside 16 GB of mapped weights."""
+    return _scope(
+        cg,
+        limit = 45_656_047_616,
+        current = 45_656_047_616 - 8_396 * MIB,
+        anon = 17_500 * MIB,
+        inactive_file = 0,
+        active_file = 16_000 * MIB,
+        file_mapped = 16_000 * MIB,
+    )
+
+
+def test_new_buffers_may_take_the_place_of_mapped_model_files(cg, monkeypatch):
+    _a_loaded_model(cg)
+    assert dm._available_system_memory_mib() == 8_396
+    assert dm._allocatable_host_memory_mib() == 8_396 + 16_000
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+    assert dm._allocatable_host_memory_mib() == 8_396
+
+
+def test_the_host_still_limits_the_credit_and_no_limit_changes_nothing(cg):
+    _a_loaded_model(cg)
+    cg.host["available"] = 9 * GIB
+    assert dm._allocatable_host_memory_mib() == 9 * 1024
+    cg.proc.write_text("0::/\n", encoding = "utf-8")
+    assert dm._allocatable_host_memory_mib() == dm._available_system_memory_mib() == 9 * 1024
+
+
+def test_an_edit_stores_its_pictures_in_that_memory(cg, monkeypatch):
+    from core.inference import diffusion_q21_host_prefix as host_prefix
+
+    _a_loaded_model(cg)
+    released = []
+    monkeypatch.setattr(dm, "release_pinned_host_memory", lambda: released.append(1))
+    needed = 10 * 1024 - host_prefix._HOST_RESERVE_MIB  # "would also run with 10.0 GB"
+    pipe = types.SimpleNamespace()
+    assert host_prefix._free_host_mib(pipe, needed) >= 10 * 1024 and not released
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+    assert host_prefix._free_host_mib(pipe, needed) == 8_396 and released
+
+
+def _mapped_linear(tmp_path, monkeypatch, name, mib):
+    """A Linear on a file, listed as mapped on every OS."""
+    import torch
+
+    from ._sparse_file import extend_sparse
+    from core.inference import video_load_host_ram as host_ram
+
+    count = mib * MIB // 4
+    path = tmp_path / name
+    with open(path, "wb") as f:
+        extend_sparse(f, count * 4)
+    module = torch.nn.Linear(1, 1, bias = False)
+    module.weight = torch.nn.Parameter(
+        torch.from_file(str(path), shared = False, size = count).view(1, -1), requires_grad = False
+    )
+    start = module.weight.data_ptr()
+    ranges = [*host_ram._file_mapped_ranges(), (start, start + count * 4)]
+    monkeypatch.setattr(host_ram, "_file_mapped_ranges", lambda: sorted(set(ranges)))
+    return module
+
+
+def test_weights_read_in_every_step_are_not_free(cg, tmp_path, monkeypatch):
+    from core.inference import diffusion, diffusion_vae_oom, video_ltx25_te_worker as worker
+
+    _a_loaded_model(cg)
+    pipe = types.SimpleNamespace(
+        transformer = _mapped_linear(tmp_path, monkeypatch, "denoiser", 64),
+        text_encoder = _mapped_linear(tmp_path, monkeypatch, "encoder", 32),
+    )
+    keep = dm._mapped_denoiser_mib(pipe)
+    assert keep == 64
+    assert dm._allocatable_host_memory_mib(keep) == 8_396 + 16_000 - 64
+    assert diffusion_vae_oom._host_free_mib(keep) == 8_396 + 16_000 - 64
+    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # the floor
+    monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [keep])
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert worker._host_headroom(True)[0] >> 20 == 8_396 + 16_000 - 64
+
+    from core.inference import diffusion_q21_host_prefix as host_prefix
+
+    monkeypatch.setattr(dm, "release_pinned_host_memory", lambda: None)
+    assert host_prefix._free_host_mib(pipe, 1024) == 8_396 + 16_000 - 64
+    monkeypatch.setattr(dm, "_mapped_denoiser_mib", lambda pipe: 16_000)
+    monkeypatch.setattr(diffusion, "_release_failed_load_memory", lambda: None)
+    assert host_prefix._free_host_mib(pipe, 1024) == 8_396
+    assert diffusion._controlnet_ram_short(9_000, pipe) == 8_396
+
+
+def test_whole_module_offload_reads_the_file_before_the_steps(tmp_path, monkeypatch):
+    class CpuOffload:
+        pass
+
+    denoiser = _mapped_linear(tmp_path, monkeypatch, "denoiser", 8)
+    denoiser._hf_hook = CpuOffload()
+    assert dm._mapped_denoiser_mib(types.SimpleNamespace(transformer = denoiser)) == 0
+    assert dm._mapped_denoiser_mib(None) == 0
+
+
+@pytest.mark.parametrize("reserve_mib, room", [(24_300, True), (24_301, False)])
+def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
+    cg, tmp_path, monkeypatch, reserve_mib, room
+):
+    """The backup and the written mapped pages are new memory: 48 MiB each."""
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    _a_loaded_model(cg)
+    module = _mapped_linear(tmp_path, monkeypatch, "denoiser", 48)
+    monkeypatch.setattr(merge, "_HOST_RESERVE", reserve_mib * MIB)
+    assert merge._host_room([types.SimpleNamespace(module = module)]) is room
+
+
+@pytest.fixture
+def unread_model(cg, tmp_path, monkeypatch):
+    """A 64 MiB file cached in a 256 MiB container, mapped but not yet read."""
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    cached = dict(active_file = 0, file_mapped = 0, file_dirty = 0, file_writeback = 0)
+    _scope(cg, limit = 256 * MIB, current = 128 * MIB, anon = 64 * MIB, inactive_file = 64 * MIB, **cached)
+    assert dm._available_system_memory_mib() == 192
+    return _mapped_linear(tmp_path, monkeypatch, "denoiser", 64)
+
+
+@pytest.mark.parametrize("reserve_mib, room", [(64, True), (65, False)])
+def test_cached_weights_that_a_lora_merge_writes_are_not_free(
+    unread_model, monkeypatch, reserve_mib, room
+):
+    """192 MiB look free; backup and written pages take 64 each."""
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    monkeypatch.setattr(merge, "_HOST_RESERVE", reserve_mib * MIB)
+    assert merge._host_room([types.SimpleNamespace(module = unread_model)]) is room
+
+
+@pytest.mark.parametrize("reserve_mib, room", [(64, True), (65, False)])
+def test_cached_weights_that_a_lora_fold_writes_are_not_free(
+    unread_model, monkeypatch, reserve_mib, room
+):
+    import torch
+
+    from core.inference import diffusion_lora_fuse as fuse
+    from core.inference import diffusion_small_host
+
+    monkeypatch.setattr(diffusion_small_host, "host_reserve_mib", lambda _total: reserve_mib)
+    plan = [(unread_model, ["k"], unread_model.weight)]
+    written = fuse._mapped_mib(torch.device("cpu"), plan)
+    assert written == 64
+    assert fuse._host_backup_fits(64 * MIB, written) is room
+    # Folding on a card writes no file page.
+    assert fuse._mapped_mib(torch.device("cuda"), plan) == 0
+
+
+def test_other_systems_do_not_count_a_mapped_file_as_free(unread_model, monkeypatch):
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    assert dm._host_memory_after_writing_mib(64) == dm._available_system_memory_mib()
+
+
+@pytest.mark.parametrize("size_mib, short", [(9_000, False), (24_000, True)])
+def test_a_controlnet_is_refused_only_for_memory_that_is_not_there(
+    cg, monkeypatch, size_mib, short
+):
+    from core.inference import diffusion
+
+    _a_loaded_model(cg)
+    monkeypatch.setattr(diffusion, "_release_failed_load_memory", lambda: None)
+    assert (diffusion._controlnet_ram_short(size_mib) is not None) == short
+
+
+def test_a_load_counts_mapped_model_files_as_free(cg, tmp_path, monkeypatch):
+    from core.inference import diffusion_single_file_converters as sfc
+    from core.inference import diffusion_small_host as small_host
+
+    _a_loaded_model(cg)
+    path = tmp_path / "flux1-dev-fp8.safetensors"
+    path.write_bytes(b"0")
+
+    def budget():
+        return sfc.HostRamBudget(str(path), "widening its weights", fp8_widen_chosen = True)
+
+    assert small_host.host_ram_mib() == (43_541, 8_396 + 16_000)
+    assert small_host.host_ram_mib(12_000) == (43_541, 8_396 + 4_000)
+    budget().check(14 * GIB)
+    budget().charge(14 * GIB)
+    with pytest.raises(sfc.HostRamShortfallError):
+        budget().check(22 * GIB)
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+    assert small_host.host_ram_mib() == (43_541, 8_396)
+    with pytest.raises(sfc.HostRamShortfallError):
+        budget().check(14 * GIB)
+
+
+@pytest.mark.parametrize("credit", [True, False])
+def test_the_plan_widens_an_fp8_file_that_the_load_would_accept(cg, tmp_path, monkeypatch, credit):
+    from core.inference import diffusion as d
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+
+    _a_loaded_model(cg)
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "1" if credit else "0")
+    path = str(tmp_path / "flux1-dev-fp8.safetensors")
+    backend = d.DiffusionBackend()
+    for name, value in (
+        ("_companion_cache_bytes", lambda *a, **k: 0),
+        ("_text_encoder_cache_bytes", lambda *a, **k: 0),
+        ("_supplied_component_mib", lambda *a, **k: None),
+        (
+            "_comfy_single_file_resident_mib",
+            lambda *a, fp8_storage = False, **k: 7_000 if fp8_storage else 14_000,
+        ),
+    ):
+        monkeypatch.setattr(d.DiffusionBackend, name, staticmethod(value))
+    monkeypatch.setattr(d, "file_size_mib", lambda _path: 7_000)
+    monkeypatch.setattr(d, "plan_diffusion_memory", lambda **_k: types.SimpleNamespace())
+    monkeypatch.setattr(d, "plan_keeps_transformer_resident", lambda _plan: True)
+    monkeypatch.setattr(d, "mps_plan_tight", lambda _plan: False)
+    monkeypatch.setattr(d, "comfy_fp8_storage", lambda *a, **k: True)
+    family = types.SimpleNamespace(name = "flux.1", single_file_is_pipeline = False)
+    backend._plan_memory(
+        resolve_diffusion_device_target(),
+        path,
+        "base/repo",
+        family,
+        None,
+        False,
+        kind = "single_file",
+    )
+    assert (backend._fp8_widen_picks[path], backend._fp8_storage_picks[path]) == (
+        credit,
+        not credit,
+    )
+
+
+@pytest.mark.parametrize("denoiser_mib, copied", [(96, True), (16_000, False)])
+def test_an_encoder_is_not_copied_over_the_mapped_denoiser(
+    cg, tmp_path, monkeypatch, denoiser_mib, copied
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_small_host as small_host
+
+    _a_loaded_model(cg)
+    seen = []
+    monkeypatch.setattr(small_host, "streamed_encoder_mib", lambda _module: 12_000)
+    monkeypatch.setattr(
+        small_host,
+        "materialize_streamed_encoder_",
+        lambda module, _cancel: seen.append(module) or 1,
+    )
+    pipe = types.SimpleNamespace(
+        transformer = _mapped_linear(tmp_path, monkeypatch, "denoiser", denoiser_mib),
+        text_encoder = object(),
+    )
+    decision = types.SimpleNamespace(storage_dtypes = {"text_encoder": "bfloat16"})
+    d.DiffusionBackend()._small_host_encoders_resident(pipe, decision, {"components": {}}, d.logger)
+    assert bool(seen) == copied
+
+
+def test_video_compile_workers_subtract_mapped_weights_once(cg, monkeypatch):
+    from core.inference import diffusion_compile_config, video_load_host_ram as host_ram
+
+    _a_loaded_model(cg)
+    knob = {"compile_threads": 16}
+    monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising = False)
+    monkeypatch.setattr(diffusion_compile_config, "get_knob", lambda _module, name: knob[name])
+    monkeypatch.setattr(
+        diffusion_compile_config,
+        "set_knob",
+        lambda _module, name, value: knob.update({name: value}),
+    )
+    monkeypatch.setattr(host_ram, "_inductor_default_threads", lambda: 16)
+    monkeypatch.setattr(host_ram, "_pin_gate_reserve_mib", lambda _device = None: 6_531)
+    monkeypatch.setattr(host_ram, "mapped_host_mib", lambda modules: 12_000 if modules else 0)
+    monkeypatch.setattr(host_ram, "_capped_to", None)
+    monkeypatch.setattr(host_ram, "_original_threads", None)
+    pipe = types.SimpleNamespace(components = {"text_encoder": object()})
+    assert host_ram._cap_compile_workers(pipe) == (24_396 - 12_000 - 6_531) // 400
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+    assert host_ram._cap_compile_workers(pipe) == 1
+
+
+@pytest.mark.parametrize("denoiser_mib, room_mib", [(0, 24_396), (12_000, 12_396)])
+def test_an_h3_conditioner_is_not_copied_over_a_mapped_denoiser(
+    cg, tmp_path, monkeypatch, denoiser_mib, room_mib
+):
+    from core.inference import diffusion_small_host as small_host
+    from core.inference import video_minimax_h3_te as te
+
+    _a_loaded_model(cg)
+    seen = []
+    monkeypatch.setattr(te, "_streamed_host_tensors", lambda *_a: [])
+    monkeypatch.setattr(te, "_stays_mapped_on_windows", lambda *_a: False)
+    monkeypatch.setattr(
+        small_host,
+        "encoder_resident_share_mib",
+        lambda _need, *, host_available_mib, **_k: seen.append(host_available_mib) or (0, ""),
+    )
+    monkeypatch.setattr(te, "_host_mib", lambda _hosts: 20_000)
+    encoder = types.SimpleNamespace(model = types.SimpleNamespace())
+    denoiser = _mapped_linear(tmp_path, monkeypatch, "h3", denoiser_mib) if denoiser_mib else None
+    te.keep_h3_te_resident(encoder, denoiser = denoiser)
+    te.top_up_h3_te_resident(encoder, denoiser = denoiser)
+    assert seen == [room_mib] * 2
+
+
+def test_the_engine_denoiser_is_not_pushed_out_by_the_torch_decoder(cg):
+    from core.inference import sd_cpp_torch_vae as torch_vae
+
+    _a_loaded_model(cg)
+    side = 2048  # 12.8 GB to decode, 1 GB kept: between the plain reading and the credited one
+    assert torch_vae.fits_host_ram(side, side)
+    assert not torch_vae.fits_host_ram(side, side, 12_000)
+    assert torch_vae.fits_host_ram(512, 512, 40_000)

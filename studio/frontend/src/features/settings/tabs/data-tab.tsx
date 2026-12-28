@@ -76,6 +76,7 @@ import {
   type ArchivedMediaKind,
   ArchivedMediaView,
 } from "../components/archived-media-dialog";
+import { BackupSection } from "../components/backup-section";
 import { DocumentsRagSection } from "../components/documents-rag-section";
 import { ReembedDocumentsRow } from "../components/reembed-documents-row";
 import { SettingsRow } from "../components/settings-row";
@@ -223,6 +224,12 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     };
   }, [ragAvailabilityUnknown]);
 
+  const confirmDeleteMessages = useChatPreferencesStore(
+    (state) => state.confirmDeleteMessages,
+  );
+  const setConfirmDeleteMessages = useChatPreferencesStore(
+    (state) => state.setConfirmDeleteMessages,
+  );
   const confirmDeleteChats = useChatPreferencesStore(
     (state) => state.confirmDeleteChats,
   );
@@ -444,9 +451,7 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
           <h2 className="settings-heading text-sm font-semibold">{heading}</h2>
           <p className="text-xs text-muted-foreground">{description}</p>
         </div>
-        {/* Keyed by kind: switching shelves on an already-mounted tab otherwise keeps the
-            instance, and a showMore still awaiting the old shelf appends its rows to the new one,
-            which then drives restore and delete through the wrong media API. */}
+        {/* Keyed by kind, or a pending showMore appends old-shelf rows that drive the wrong API. */}
         <ArchivedMediaView key={subpage} kind={kind} />
       </div>
     );
@@ -596,6 +601,16 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
           />
         </SettingsRow>
         <SettingsRow
+          label={t("settings.data.confirmDeletingMessages")}
+          description={t("settings.data.confirmDeletingMessagesDescription")}
+        >
+          <Switch
+            aria-label={t("settings.data.confirmDeletingMessages")}
+            checked={confirmDeleteMessages}
+            onCheckedChange={setConfirmDeleteMessages}
+          />
+        </SettingsRow>
+        <SettingsRow
           label={t("settings.data.sandboxFiles")}
           description={t("settings.data.sandboxFilesDescription")}
         >
@@ -690,6 +705,8 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
         {/* The owner sees it beside the embedding model below. */}
         {!isOwner ? <ReembedDocumentsRow /> : null}
       </SettingsSection>
+
+      {isOwner ? <BackupSection /> : null}
 
       {isOwner ? <DocumentsRagSection /> : null}
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``export_model``: a trained checkpoint, by name, to GGUF, merged weights, a LoRA adapter or the base model."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,7 @@ RUNNING = (
 
 
 def checked_save_directory(value: str) -> str:
-    """A folder under Unsloth Studio's exports folder; the route alone would also take any path on the host."""
+    """Only a folder under the exports folder; the route alone takes any host path."""
     text = value.strip()
     if not text:
         raise ToolError("save_directory must name a folder.")
@@ -64,10 +62,9 @@ async def export_model(
     load_in_4bit: Optional[bool] = None,
     imatrix: bool = False,
 ) -> ExportJobRef:
-    """Export a trained checkpoint and return a job id at once; follow it with get_job(kind="export"). ``checkpoint`` is a name from list_training_runs(include_checkpoints=true): "<run folder>" or "<run folder>/checkpoint-N". ``format``: "gguf" (``quantization_method`` one or a list, e.g. Q4_K_M, Q8_0; ``imatrix`` true uses Unsloth's importance matrix, which the IQ quants such as IQ2_XXS need), "merged" (LoRA merged into 16-bit weights), "lora" (the adapter only) or "base". ``save_directory`` is a folder name under Unsloth Studio's exports folder. ``push_to_hub`` uploads to ``repo_id``, as a private repo unless ``private`` is false, and needs ``hf_token``. Leave ``load_in_4bit`` unset to let Unsloth Studio choose. Unsloth Studio exports one at a time, so this is refused while another export runs."""
+    """Export a checkpoint named by list_training_runs(include_checkpoints=true); follow it with get_job(kind="export"). ``format``: "gguf" (``quantization_method``: one or a list; IQ quants need ``imatrix`` true), "merged" (16-bit), "lora" (adapter) or "base". ``save_directory``: a folder name. ``push_to_hub`` needs ``repo_id`` and ``hf_token``. One export at a time."""
     caller = current_caller()
     save_directory = checked_save_directory(save_directory)
-    # One export worker, one job at a time.
     running = await route_json("GET", EXPORT_STATUS, caller = caller)
     if (isinstance(running, dict) and running.get("is_export_active")) or export_jobs.any_running():
         raise ToolError(RUNNING)
@@ -78,7 +75,6 @@ async def export_model(
         "max_seq_length": max_seq_length,
         **present(load_in_4bit = load_in_4bit, hf_token = token),
     }
-    # In the body, as the export routes read it; an API key never falls back to the server's token.
     body = {
         "save_directory": save_directory,
         "push_to_hub": push_to_hub,
@@ -92,31 +88,26 @@ async def export_model(
         job.phase, job.op_id = "loading", f"mcp-{job.job_id}-load"
         await _op(caller, "/api/export/load-checkpoint", {**load, "op_id": job.op_id})
         before = await route_json("GET", EXPORT_STATUS, caller = caller)
-        # Load and export are two calls; an Export page load between them would export under this job.
         if not _same_checkpoint(before, found.path):
             raise ToolError(
                 "Another checkpoint was loaded for export before this job's export began; nothing was exported."
             )
         job.phase, job.op_id = "exporting", f"mcp-{job.job_id}-export"
-        # The route checks this under the export lock, which closes the gap the status check leaves.
         result = await _op(
             caller,
             f"/api/export/export/{format}",
             {**body, "expected_checkpoint": found.path, "op_id": job.op_id},
         )
-        # This call's own answer, not the export status: another export may have finished since.
         details = result.get("details") if isinstance(result, dict) else None
         if isinstance(details, dict):
             job.output = export_jobs.output_name(details.get("output_path")) or job.output
 
-    # Checked again with no await before start, so two calls at once cannot both get past the guard.
     if export_jobs.any_running():
         raise ToolError(RUNNING)
     job = export_jobs.start(caller.account_id, format, run)
     return ExportJobRef(job_id = job.job_id)
 
 
-# The export job keeps the key past the call and loads a checkpoint.
 FACTS = {"export_model": {profile.OUTLIVES_CALL, profile.SWAPS_MODELS}}
 
 TOOLS = ((export_model, PUBLISHES),)

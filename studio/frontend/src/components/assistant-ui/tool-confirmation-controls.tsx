@@ -17,11 +17,14 @@ import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { formatBytes } from "@/features/hub";
 import { FullAccessConfirmContent } from "@/features/chat/permission-mode-select";
 import { hasChatFullAccess, withChatFullAccess } from "@/features/chat/utils/chat-full-access";
+import { toolChoiceRevision } from "@/features/chat/utils/always-allow-storage";
 import {
+  resolveNetworkRequest,
   resolveToolConfirmation,
   ToolApprovalGoneError,
 } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import { mcpToolFromProvenance } from "@/features/chat/utils/mcp-tool-name";
 import { alwaysAllowMcpTool } from "@/features/chat/mcp-tool-permission";
 import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
@@ -67,7 +70,7 @@ export function ToolConfirmationControls({
   );
   const grantChatFullAccess = useChatRuntimeStore((s) => s.grantChatFullAccess);
   const chatFullAccess = useChatRuntimeStore((s) =>
-    fullAccessAllowed && confirmation && !confirmation.imageDisclosure && !confirmation.toolRule &&
+    fullAccessAllowed && confirmation && !confirmation.imageDisclosure && !confirmation.quoted && !confirmation.paidPicture && !confirmation.toolRule &&
     hasChatFullAccess(s.chatFullAccessGrants, confirmation.threadId, confirmation.runId),
   );
   const allowToolAlways = useChatRuntimeStore((s) => s.allowToolAlways);
@@ -76,6 +79,8 @@ export function ToolConfirmationControls({
   );
   const autoAllowKey = confirmation?.autoAllowKey ?? "";
   const disclosure = confirmation?.imageDisclosure;
+  const quoted = !!confirmation?.quoted;
+  const paid = confirmation?.paidPicture;
   // A tool rule asks under Full access too and is never answered from memory.
   const toolRule = confirmation?.toolRule;
   // The server decides when a computer call asks, so only an app can be always allowed.
@@ -85,6 +90,8 @@ export function ToolConfirmationControls({
   const autoAllowed = useChatRuntimeStore(
     (s) =>
       !disclosure &&
+      !quoted &&
+      !paid &&
       !computer &&
       !toolRule &&
       s.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) === (confirmation?.mcpConnection ?? ""),
@@ -115,6 +122,7 @@ export function ToolConfirmationControls({
       if (!toolCallId || !confirmation) return;
       const epoch = getAuthSessionEpoch();
       const choiceVersion = useChatRuntimeStore.getState().chatPermissionChoiceVersion;
+      const revision = alsoAlways && toolChoiceRevision();
       setPending(decision);
       setFailure(null);
       try {
@@ -125,7 +133,8 @@ export function ToolConfirmationControls({
           fullAccess,
         );
         if (ok && getAuthSessionEpoch() === epoch) {
-          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion;
+          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion &&
+            (!alsoAlways || revision === toolChoiceRevision());
           if (fullAccess && confirmation.runId && sameChoice) {
             // Autosave may adopt the first turn while the POST is in flight.
             const current = useChatRuntimeStore.getState().toolConfirmations[toolCallId];
@@ -137,8 +146,13 @@ export function ToolConfirmationControls({
             });
           }
           // Only after the backend accepted, or a failed press auto-approves.
+          if (alsoAlways && confirmation.paidPicture) {
+            // The question about the bill, not this tool in this chat.
+            useCreateImageStore.getState().setAskBeforePaid(false);
+            alsoAlways = false;
+          }
           if (alsoAlways && autoAllowKey && sameChoice) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
-          if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
+          if (alsoAlways && sameChoice) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
           setDecided(true);
           clearToolConfirmation(toolCallId);
@@ -179,6 +193,8 @@ export function ToolConfirmationControls({
   const selectionActive = useChatNavigationStore((s) => s.selectionActive);
   const keyboardReady =
     !disclosure &&
+    !quoted &&
+    !paid &&
     chatActive &&
     !fullAccessOpen &&
     soleRequest &&
@@ -214,8 +230,8 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && !toolRule && (!computer || !!alwaysApp);
-  const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
+  const offerAlways = !disclosure && !quoted && !toolRule && (!computer || !!alwaysApp);
+  const offerFullAccess = !disclosure && !quoted && !paid && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
   if (!showControls) return null;
@@ -258,6 +274,11 @@ export function ToolConfirmationControls({
           The server may keep it.
         </p>
       ) : null}
+      {paid ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="paid-picture-ask">
+          {t("paidPicture.ask", { model: paid.model, provider: paid.provider, count: paid.limit })}
+        </p>
+      ) : null}
       {computer && !disclosure ? (
         <p className="w-full text-xs text-muted-foreground" data-slot="computer-use-ask">
           {computerReasons.length > 0
@@ -268,6 +289,11 @@ export function ToolConfirmationControls({
       {toolRule ? (
         <p className="w-full text-xs text-muted-foreground" data-slot="tool-rule-ask">
           {t("toolApproval.askedByRule", { name: toolRule })}
+        </p>
+      ) : null}
+      {quoted ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="quoted-call">
+          {t("toolApproval.quoted")}
         </p>
       ) : null}
       {sandboxPaths ? (
@@ -282,7 +308,7 @@ export function ToolConfirmationControls({
           size="xs"
           variant="dark"
           className={fullAccessMenu && !offerAlways ? "rounded-r-none" : undefined}
-          aria-keyshortcuts={disclosure ? undefined : "Enter"}
+          aria-keyshortcuts={disclosure || quoted || paid ? undefined : "Enter"}
           disabled={pending !== null || failure === "gone"}
           onClick={() => void resolve("allow")}
         >
@@ -310,7 +336,7 @@ export function ToolConfirmationControls({
         size="xs"
         variant="ghost"
         className="text-muted-foreground"
-        aria-keyshortcuts={disclosure ? undefined : "Escape"}
+        aria-keyshortcuts={disclosure || quoted || paid ? undefined : "Escape"}
         disabled={pending !== null || failure === "gone"}
         onClick={() => void resolve("deny")}
       >
@@ -338,6 +364,64 @@ export function ToolConfirmationControls({
   );
 }
 
+function NetworkRequestControls({ toolCallId }: { toolCallId?: string }) {
+  const t = useT();
+  const request = useChatRuntimeStore((s) =>
+    toolCallId && Object.prototype.hasOwnProperty.call(s.toolNetworkRequests, toolCallId)
+      ? s.toolNetworkRequests[toolCallId]
+      : undefined,
+  );
+  const setToolNetworkRequest = useChatRuntimeStore((s) => s.setToolNetworkRequest);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!toolCallId || !request) return null;
+
+  const answer = async (decision: "allow" | "always" | "deny") => {
+    setPending(true);
+    setFailed(false);
+    try {
+      if (await resolveNetworkRequest(request.sessionId, request.id, decision)) {
+        setToolNetworkRequest(toolCallId, null, request.id);
+      } else {
+        setFailed(true);
+      }
+    } catch (err) {
+      if (err instanceof ToolApprovalGoneError) setToolNetworkRequest(toolCallId, null, request.id);
+      else setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const tool = request.tool === "terminal" ? "Terminal" : "Python";
+  const host =
+    request.port === 443 || request.port === 80 ? request.host : `${request.host}:${request.port}`;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-1" data-slot="network-request">
+      <p className="w-full text-xs text-muted-foreground">
+        {request.kind === "upload"
+          ? t("networkRequest.upload", { tool, host, size: formatBytes(request.sent) })
+          : request.tool === "web"
+            ? t("networkRequest.page", { host })
+            : t("networkRequest.ask", { tool, host })}
+      </p>
+      <Button size="xs" disabled={pending} onClick={() => void answer("allow")}>
+        {t("networkRequest.allow")}
+      </Button>
+      {request.canAlways ? (
+        <Button size="xs" variant="outline" disabled={pending} onClick={() => void answer("always")}>
+          {t("networkRequest.always")}
+        </Button>
+      ) : null}
+      <Button size="xs" variant="destructive" disabled={pending} onClick={() => void answer("deny")}>
+        {t("networkRequest.deny")}
+      </Button>
+      {failed ? <span className="text-xs text-destructive">{t("networkRequest.failed")}</span> : null}
+    </div>
+  );
+}
+
 export function withToolConfirmation(
   Component: ToolCallMessagePartComponent,
 ): ToolCallMessagePartComponent {
@@ -351,6 +435,7 @@ export function withToolConfirmation(
         result={props.result}
         status={props.status}
       />
+      <NetworkRequestControls toolCallId={props.toolCallId} />
     </>
   );
   return WithToolConfirmation;

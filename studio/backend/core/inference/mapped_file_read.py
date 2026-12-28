@@ -1,24 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read a mapped weight from its file instead of through the mapping, on Windows.
-
-Windows takes about 0.1 s per GiB of touched pages to unmap a file, and the last tensor of a checkpoint unmaps it while
-it holds the interpreter lock: 0.6 to 0.9 s of a load after each large file went to the card. Pages nobody touched cost
-nothing. Only bytes that are still the file's are read this way; anything else is copied out of the mapping."""
+"""Unmapping touched pages on Windows is slow and holds the GIL."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
 from bisect import bisect_right
-from typing import Any, Iterable, NamedTuple, Optional
+from typing import Any, Iterable, Iterator, NamedTuple, Optional
 
 MAPPED_FILE_READ_ENV = "UNSLOTH_DIFFUSION_MAPPED_FILE_READ"
 _PAGE = 4096
 _SAMPLE_BYTES = 64
-# A mapping split into more pieces than this was written all over: not worth a walk.
 _MAX_REGIONS = 4096
 _MEM_COMMIT = 0x1000
 _MEM_MAPPED = 0x40000
@@ -68,7 +64,6 @@ def _kernel32() -> Any:
 
 
 def _windows_mapping(address: int) -> Optional[Mapping]:
-    """The file mapping ``address`` lies in, or None: heap memory, or a view this cannot vouch for."""
     import ctypes
 
     lib, region_type = _kernel32()
@@ -95,13 +90,12 @@ def _windows_mapping(address: int) -> Optional[Mapping]:
     name = ctypes.create_unicode_buffer(32768)
     if not lib.K32GetMappedFileNameW(lib.GetCurrentProcess(), base, name, len(name)):
         return None
-    # A device path (\Device\HarddiskVolume3\...), which a plain open() only takes behind this prefix.
+    # A device path, which open() takes only behind this prefix.
     return Mapping(base, at - base, "\\\\?\\GLOBALROOT" + name.value, written)
 
 
 class MappedFileReader:
-    """``fill(view, address, size)`` puts the file's bytes behind ``address`` into ``view``; False: copy them as before.
-    The mappings are looked at once, so make one right before the copies and close it after them."""
+    """Mappings are scanned once: create right before the copies, close after."""
 
     def __init__(self, sources: Iterable[Any]) -> None:
         self._maps: list[Mapping] = []
@@ -129,13 +123,12 @@ class MappedFileReader:
         return self._find(int(tensor.data_ptr())) is not None
 
     def _file(self, mapping: Mapping) -> Any:
-        # One handle per thread: reads on one synchronous handle wait for each other.
+        # One handle per thread: reads on one synchronous handle serialize.
         mine = self._local.__dict__.setdefault("files", {})
         if mapping.path not in mine:
             handle = open(mapping.path, "rb", buffering = 0)  # noqa: SIM115 - closed in close()
             with self._lock:
                 self._files.append(handle)
-            # Mapped as a whole, so an address is a file offset.
             whole = -(-os.fstat(handle.fileno()).st_size // _PAGE) * _PAGE == mapping.size
             mine[mapping.path] = handle if whole else None
         return mine[mapping.path]
@@ -156,7 +149,7 @@ class MappedFileReader:
             if handle is None:
                 return False
             read_exactly(handle, address - mapping.base, view[:size])
-            # The path may lead to another file by now: the mapping has the last word.
+            # The path may lead to another file by now.
             edge = min(_SAMPLE_BYTES, size)
             for at in (0, size - edge):
                 if view[at : at + edge] != ctypes.string_at(address + at, edge):
@@ -164,7 +157,7 @@ class MappedFileReader:
             with self._lock:
                 self.read_bytes += size
             return True
-        except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
+        except Exception:  # the copy out of the mapping still works
             return False
 
     def close(self) -> None:
@@ -175,8 +168,168 @@ class MappedFileReader:
             handle.close()
 
 
+def _host_slots(modules: Iterable[Any]) -> Iterable[tuple[dict, str, Any]]:
+    import torch
+    for module in modules:
+        if not isinstance(module, torch.nn.Module):
+            continue
+        for sub in module.modules():
+            for table in (sub._parameters, sub._buffers):
+                for name, tensor in list(table.items()):
+                    if (
+                        type(tensor) in (torch.Tensor, torch.nn.Parameter)
+                        and tensor.device.type == "cpu"
+                        and tensor.layout == torch.strided
+                    ):
+                        yield table, name, tensor
+
+
+def _file_bytes(path: str, writable: bool = False) -> Any:
+    """Whole file as uint8 tensor. Windows promises memory only for a writable (private) view."""
+    import mmap
+    import warnings
+
+    import torch
+
+    with open(path, "rb") as handle:
+        view = mmap.mmap(
+            handle.fileno(), 0, access = mmap.ACCESS_COPY if writable else mmap.ACCESS_READ
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return torch.frombuffer(view, dtype = torch.uint8)
+
+
+def _like(whole: Any, offset: int, tensor: Any) -> Any:
+    size = tensor.numel() * tensor.element_size()
+    return whole[offset : offset + size].view(tensor.dtype).view(tensor.shape)
+
+
+@contextlib.contextmanager
+def read_only_file_views(modules: Iterable[Any]) -> Iterator[int]:
+    modules = list(modules)
+    places = _to_read_only(modules)
+    try:
+        yield len(places)
+    finally:
+        _to_writable(modules, places)
+
+
+def _put(table: dict, name: str, tensor: Any, view: Any) -> None:
+    import torch
+    if isinstance(tensor, torch.nn.Parameter):
+        tensor.data = view
+    else:
+        table[name] = view
+
+
+def _to_read_only(modules: list) -> dict[int, tuple[str, int]]:
+    """{address of each new view: (path, offset)}. Never return tensors: a local that outlives this frame would hold a mapping."""
+    import torch
+
+    maps: list[Mapping] = []
+    files: dict[str, Any] = {}
+    made: dict[tuple, Any] = {}
+    places: dict[int, tuple[str, int]] = {}
+    with torch.no_grad():
+        for table, name, tensor in _host_slots(modules):
+            try:
+                key = (int(tensor.data_ptr()), tensor.dtype, tuple(tensor.shape))
+                if key[0] in places:
+                    continue
+                if key not in made:
+                    found = _read_only_view(tensor, maps, files)
+                    if found is None:
+                        continue
+                    made[key] = found[0]
+                    places[int(found[0].data_ptr())] = found[1:]
+                _put(table, name, tensor, made[key])
+            except Exception:  # noqa: BLE001
+                continue
+    return places
+
+
+def _to_writable(modules: list, places: dict[int, tuple[str, int]]) -> None:
+    import torch
+
+    files: dict[str, Any] = {}
+    made: dict[tuple, Any] = {}
+    with torch.no_grad():
+        for table, name, tensor in _host_slots(modules):
+            address = int(tensor.data_ptr())
+            if address not in places:
+                continue
+            path, offset = places[address]
+            if path not in files:
+                files[path] = _file_bytes(path, writable = True)
+            key = (address, tensor.dtype, tuple(tensor.shape))
+            if key not in made:
+                made[key] = _like(files[path], offset, tensor)
+            _put(table, name, tensor, made[key])
+
+
+def _read_only_view(tensor: Any, maps: list, files: dict) -> Optional[tuple[Any, str, int]]:
+    import torch
+
+    size = tensor.numel() * tensor.element_size()
+    if not size or not tensor.is_contiguous():
+        return None
+    address = int(tensor.data_ptr())
+    found = next((m for m in maps if m.base <= address < m.base + m.size), None)
+    if found is None:
+        found = _windows_mapping(address)
+        if found is None:
+            return None
+        maps.append(found)
+    offset = address - found.base
+    if any(start < address + size and address < end for start, end in found.written):
+        return None
+    if found.path not in files:
+        files[found.path] = _file_bytes(found.path)
+    whole = files[found.path]
+    if -(-whole.numel() // _PAGE) * _PAGE != found.size or offset % tensor.element_size():
+        return None
+    view = _like(whole, offset, tensor)
+    old = tensor.detach().reshape(-1).view(torch.uint8)
+    new = view.reshape(-1).view(torch.uint8)
+    edge = min(_SAMPLE_BYTES, size)
+    if not (torch.equal(old[:edge], new[:edge]) and torch.equal(old[-edge:], new[-edge:])):
+        return None  # the path leads to another file by now
+    return view, found.path, offset
+
+
+class _LinuxFileMappings:
+    """Which tensors lie in a mapped file, by address: their memory may differ from the file (private changes)."""
+
+    def __init__(self) -> None:
+        self._maps: list[tuple[int, int]] = []
+        with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as lines:
+            for line in lines:
+                fields = line.split(None, 5)
+                if len(fields) == 6 and fields[4] != "0":
+                    start, end = fields[0].split("-")
+                    self._maps.append((int(start, 16), int(end, 16)))
+        self._maps.sort()
+
+    def holds(self, tensor: Any) -> bool:
+        address = int(tensor.data_ptr())
+        at = bisect_right(self._maps, (address, sys.maxsize)) - 1
+        return at >= 0 and address < self._maps[at][1]
+
+    def close(self) -> None:
+        self._maps = []
+
+
+def file_mappings(sources: Iterable[Any]) -> Any:
+    if not sys.platform.startswith("linux"):
+        return mapped_file_reader(sources)
+    try:
+        return _LinuxFileMappings()
+    except Exception:
+        return None
+
+
 def mapped_file_reader(sources: Iterable[Any]) -> Optional[MappedFileReader]:
-    """A reader when one of ``sources`` lies in a mapped file, else None (also when off, or not on Windows)."""
     if not mapped_file_read_enabled():
         return None
     try:

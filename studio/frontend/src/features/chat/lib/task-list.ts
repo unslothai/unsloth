@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
-
 export const TASK_LIST_TOOL = "update_todos";
 
 export function taskListTools(multiStep: boolean): string[] {
@@ -20,6 +18,7 @@ type PartLike = {
   toolName?: string;
   args?: unknown;
   result?: unknown;
+  provenance?: { approval_outcome?: unknown };
 };
 type MessageLike = { content: readonly unknown[] };
 
@@ -44,8 +43,8 @@ export function parseTaskList(args: unknown): TaskItem[] | null {
 }
 
 function rejected(part: PartLike): boolean {
-  // A tool rule can refuse the call, and then its list was never accepted.
-  if (approvalOutcomeOf(part) !== null) return true;
+  // Only a refused call carries an outcome (a tool rule or the user), so its list was never accepted.
+  if (typeof part.provenance?.approval_outcome === "string") return true;
   const text = (part.result as { text?: unknown } | null)?.text ?? part.result;
   return typeof text === "string" && text.startsWith("Error:");
 }

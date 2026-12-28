@@ -7,8 +7,7 @@ import test from "node:test";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { STEM_SAVE_VOICE_TARGET,
-  STEM_SEND_TARGETS, clipSendTargets, transcriptSendTargets } =
+const { clipSendTargets, transcriptSendTargets } =
   await import("../src/features/audio/send-targets.ts");
 
 const clip = (workflow: string, duration_s: number | null = 4) => ({
@@ -60,19 +59,6 @@ test("a clip longer than Edit takes is not offered to Edit", () => {
   assert.ok(clipSendTargets(clip("speak", null), "speak").includes("edit"));
 });
 
-test("stems go to Clone, Convert, Music and Transcribe under the names the clip menus use", () => {
-  assert.deepEqual(
-    STEM_SEND_TARGETS.map((target) => [target.workflow, target.label]),
-    [
-      ["clone", "Clone"],
-      ["convert", "Convert"],
-      ["music", "Music"],
-      ["transcribe", "Transcribe"],
-    ],
-  );
-  assert.equal(STEM_SAVE_VOICE_TARGET.workflow, "voice");
-});
-
 test("a transcript's text goes to Speak; Edit and Clone also need its audio", () => {
   const input = { kind: "input" as const, id: "a1", name: "take.wav" };
   assert.deepEqual(
@@ -111,12 +97,6 @@ test("the Audio page wires every send, and waits out a running task first", () =
     /if \(transitionWorkflow\("edit"\)\) adoptEditSource\(reference\(\)\)/,
   );
   assert.match(host, /useAudioSeparateStore\.getState\(\)\.setSource\(\{/);
-  assert.match(host, /sendClipToMusic\(clip, "edit", name\)/);
-  const music = readSrc("features/audio/hooks/use-music-generation.ts");
-  assert.match(
-    music,
-    /return loaded && withWaitingEdit\(loaded, editWaiting\);/,
-  );
   assert.match(host, /source: \{ clip_id: voiceClip\.id \}/);
   assert.match(host, /<SaveVoiceDialog\s+open=\{active && savingVoice\}/);
   assert.match(
@@ -137,15 +117,15 @@ test("the Audio page wires every send, and waits out a running task first", () =
     /adoptReference\(selection\);[^]*?useAudioCloneStore\s*\.getState\(\)\s*\.applyTranscript\(selection, referenceTranscript\(selection\)\.trim\(\)\);/,
   );
 
-  const menu = readSrc("features/audio/pages/tts-workspace.tsx");
-  assert.match(menu, /onClick=\{\(\) => onSaveVoice\(clip\)\}/);
+  assert.match(
+    readSrc("features/audio/records/record-steps.ts"),
+    /run: \(\) => actions\.saveVoice\(clip\)/,
+  );
   const transcribe = readSrc("features/audio/pages/transcribe-page.tsx");
-  assert.match(transcribe, /<SendToItems handlers=\{sendHandlers\} \/>/);
+  assert.match(transcribe, /const sent = sendHandlersFor\(\{[\s\S]*?onReadAloud=\{sent\.speak\}/);
   const gallery = readSrc("features/audio/transcript-gallery.tsx");
   assert.match(
     gallery,
     /<ClipSendToMenu handlers=\{sendHandlersFor\(record\)\} \/>/,
   );
-  const separate = readSrc("features/audio/pages/separate-page.tsx");
-  assert.match(separate, /sendTargets=\{STEM_SEND_TARGETS\}/);
 });

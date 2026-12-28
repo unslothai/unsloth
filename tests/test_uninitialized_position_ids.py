@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """RaiseUninitialized ignores position_ids buffers but still raises for any real missing weight."""
 
 from __future__ import annotations

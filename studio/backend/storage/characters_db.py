@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -148,6 +149,15 @@ def list_characters() -> list[dict]:
     return [_character_from_row(row, full = False) for row in rows]
 
 
+def library_version() -> str:
+    """Changes with anything list_characters returns, without reading the cards: every edit stamps updated_at."""
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT id, updated_at, avatar_rev, {_ACTIVITY_COLUMNS} FROM characters ORDER BY id"
+        ).fetchall()
+    return hashlib.sha256(repr([tuple(row) for row in rows]).encode("utf-8")).hexdigest()
+
+
 def get_character(character_id: str) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute(
@@ -252,8 +262,7 @@ def retire_starter(starter_id: str, name: str) -> int:
         ).rowcount
         if not claimed:
             return 0
-        # Seeding stamps the row and its claim with one timestamp, so an imported copy never matches;
-        # any edit, avatar change or favorite bumps updated_at; last_chat_at outlives a deleted chat.
+        # Imported copies and edited or used starters never match.
         ids = [
             row[0]
             for row in conn.execute(
@@ -293,8 +302,7 @@ def update_character(
 
 
 def _set_avatar(table: str, item_id: str, data: Optional[bytes], media_type: Optional[str]) -> bool:
-    # File and row change under one write lock, so a racing upload or delete cannot leave
-    # one upload's bytes under another's type, or a file with no row.
+    # One write lock keeps the avatar file and row consistent.
     with _connect("BEGIN IMMEDIATE") as conn:
         if conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (item_id,)).fetchone() is None:
             return False
@@ -374,10 +382,26 @@ def create_persona(
     name: str,
     description: str = "",
     is_default: bool = False,
+    character_id: Optional[str] = None,
 ) -> dict:
     persona_id = uuid.uuid4().hex
     now = now_ms()
     with _connect("BEGIN IMMEDIATE") as conn:
+        made = conn.execute(
+            "SELECT id FROM personas WHERE character_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (character_id,),
+        ).fetchone()
+        if made:
+            if is_default:
+                conn.execute("UPDATE personas SET is_default = 0")
+            conn.execute(
+                "UPDATE personas SET name = ?, description = ?, character_id = ?,"
+                " is_default = MAX(is_default, ?), updated_at = ? WHERE id = ?",
+                (name, description, character_id, int(is_default), now, made["id"]),
+            )
+            return _persona_from_row(
+                conn.execute("SELECT * FROM personas WHERE id = ?", (made["id"],)).fetchone()
+            )
         (count,) = conn.execute("SELECT COUNT(*) FROM personas").fetchone()
         if count >= MAX_PERSONAS:
             raise CharacterLimitReached(f"An account can hold up to {MAX_PERSONAS} personas.")
@@ -387,9 +411,10 @@ def create_persona(
         if is_default:
             conn.execute("UPDATE personas SET is_default = 0")
         conn.execute(
-            "INSERT INTO personas (id, name, description, is_default, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (persona_id, name, description, 1 if is_default else 0, now, now),
+            "INSERT INTO personas"
+            " (id, name, description, is_default, character_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (persona_id, name, description, 1 if is_default else 0, character_id, now, now),
         )
     return get_persona(persona_id)  # type: ignore[return-value]
 

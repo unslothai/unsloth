@@ -1,37 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A backend predating this setting must read as off, not inherit the chat toggle.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
-// The settings API reaches authFetch via the auth barrel; see helpers/auth-stub.mjs.
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 installLocalStorageFake();
 
 const API = {
   enabled: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_idle_seconds: 300,
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_enabled: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   idle_unload_active: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_keep_kv: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_download_model: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_api_only: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_auto_unload_idle_seconds: 0,
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_idle_unload_active: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_auto_switch_model: false,
 };
 
@@ -65,7 +53,6 @@ test("a backend without the field reads as off, not as the chat toggle", async (
 
 test("the toggle round-trips", async () => {
   invalidateOpenAIAutoSwitchSettings();
-  // biome-ignore lint/style/useNamingConvention: API schema
   nextBody = { ...API, media_auto_switch_model: true };
   const saved = await updateOpenAIAutoSwitchSettings({
     enabled: true,
@@ -84,13 +71,11 @@ test("saving it alone leaves the other switches untouched", async () => {
   });
   assert.deepEqual(JSON.parse(bodies[0] ?? "{}"), {
     enabled: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     media_auto_switch_model: true,
   });
 });
 
 test("a false toggle is sent, not dropped as absent", async () => {
-  // Only undefined means leave stored; false must reach the server.
   invalidateOpenAIAutoSwitchSettings();
   bodies.length = 0;
   await updateOpenAIAutoSwitchSettings({
@@ -99,7 +84,6 @@ test("a false toggle is sent, not dropped as absent", async () => {
   });
   assert.deepEqual(JSON.parse(bodies[0] ?? "{}"), {
     enabled: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     media_auto_switch_model: false,
   });
 });
@@ -119,11 +103,9 @@ test("a saved auto-switch value reaches subscribers until they unsubscribe", asy
 });
 
 test("a media TTL save from Model memory leaves the chat toggle stored", async () => {
-  // That row has no chat toggle on screen, so it must not write back a stale `enabled`.
   invalidateOpenAIAutoSwitchSettings();
   bodies.length = 0;
   await updateOpenAIAutoSwitchSettings({ mediaAutoUnloadIdleSeconds: 600 });
-  // biome-ignore lint/style/useNamingConvention: API schema
   assert.deepEqual(JSON.parse(bodies[0] ?? "{}"), {
     media_auto_unload_idle_seconds: 600,
   });
