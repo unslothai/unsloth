@@ -3,7 +3,7 @@
 
 """DDP copies rank 0's buffers by position; transformers 5.0 to 5.15 order the RoPE buffers by set order."""
 
-import importlib.util
+import ast
 import os
 import pathlib
 import subprocess
@@ -59,16 +59,16 @@ class _Renamed(torch.nn.Module):
 
 
 def _exclude(route):
-    if route == "gpu":
-        from unsloth.models.loader_utils import _exclude_rope_inv_freq_from_ddp
-        return _exclude_rope_inv_freq_from_ddp
-    # By path: `import unsloth` picks the GPU or the CPU route.
-    spec = importlib.util.spec_from_file_location(
-        "_rope_buffers_test", ROOT / "unsloth" / "_rope_buffers.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.keep_rope_out_of_ddp
+    """By source: importing unsloth needs a GPU and unsloth_zoo."""
+    scope = {"_frozen_tensor_subclass_names_for_ddp": lambda model: []}
+    for path, name in (
+        ("_rope_buffers.py", "keep_rope_out_of_ddp"),
+        ("models/loader_utils.py", "_exclude_rope_inv_freq_from_ddp"),
+    ):
+        tree = ast.parse((ROOT / "unsloth" / path).read_text(encoding = "utf-8"))
+        found = [n for n in tree.body if getattr(n, "name", None) == name]
+        exec(compile(ast.Module(found, []), path, "exec"), scope)
+    return scope["keep_rope_out_of_ddp" if route == "cpu" else "_exclude_rope_inv_freq_from_ddp"]
 
 
 @pytest.mark.parametrize("route", ["gpu", "cpu"])
