@@ -16157,6 +16157,7 @@ def _qwen4_keep_env(
     lib_dir: Path,
     *,
     lean_ram: bool = False,
+    reads_2048: bool = False,
 ) -> dict[str, str]:
     """Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
@@ -16170,7 +16171,9 @@ def _qwen4_keep_env(
     if (
         not model.startswith(quant)
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        # An empty 12 GB card reads UD-IQ3_XXS 2048 at a time; with these an RTX 30 kept 481 MiB free, without them 261.
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+        not in (("1536", "2048") if reads_2048 and kv is None else ("1536",))
         or _last_flag_value(cmd, frozenset({"--cache-type-k"})) != kv
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name.startswith("LLAMA_KV_LEND_") for name in env)
@@ -19511,7 +19514,7 @@ _QWEN4_24GB_DESKTOP_LAUNCH = (
 def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _extra_args_requests_mtp(cmd, env)
-        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) in ("1536", "2048")
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
@@ -62808,11 +62811,7 @@ class LlamaCppBackend:
                     _long_ctx = _plan_long_ctx(cmd)
                     # An empty card raises to 2048, but the longer context is measured at 1536 only.
                     if (
-                        (
-                            _long_ctx is None
-                            or sys.platform.startswith("linux")
-                            and _is_qwen4_iq3_xxs(cmd)
-                        )
+                        _long_ctx is None
                         and not explicit_ctx
                         and not _user_named_batch
                         and n_ubatch
@@ -62823,13 +62822,12 @@ class LlamaCppBackend:
                         )
                     ):
                         _long_ctx_pair = ["--ubatch-size", str(_QWEN4_PROMPT_GROUP_UBATCH)]
-                        _long_ctx_1536 = _plan_long_ctx(
+                        _long_ctx = _plan_long_ctx(
                             [*cmd, *_long_ctx_pair]
                             if n_ubatch is None
                             else _with_flag_value(cmd, *_long_ctx_pair)
                         )
-                        _long_ctx_ubatch = _long_ctx_1536 is not None
-                        _long_ctx = _long_ctx_1536 or _long_ctx
+                        _long_ctx_ubatch = _long_ctx is not None
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
@@ -64550,7 +64548,14 @@ class LlamaCppBackend:
                             _lend_args = (run_cmd, env, _llama_lib_dir(binary))
                             _attempt_env = {
                                 **env,
-                                **_qwen4_keep_env(*_lend_args, lean_ram = _lean_ram),
+                                **_qwen4_keep_env(
+                                    *_lend_args,
+                                    lean_ram = _lean_ram,
+                                    # An RTX 40 has no run at 2048 with these.
+                                    reads_2048 = _x86_64_linux()
+                                    and len(_detected_gpus or ()) == 1
+                                    and self._single_cuda_gpu_sm(_detected_gpus[0][0]) == 86,
+                                ),
                                 **_qwen4_prompt_room_env(*_lend_args, lean_ram = _lean_ram),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
