@@ -4107,12 +4107,15 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
     return n
 
 
-def _patch_peft_lora_forwards():
+def _patch_peft_lora_forwards(dtype):
     """FastModel's PEFT forward for layers the fused kernels leave out: PEFT's own adds the LoRA to a rounded product."""
     from peft.tuners.lora.layer import Linear
 
+    # Only bf16 adds the LoRA first; fp16 and float32 keep PEFT's result bit for bit.
+    if dtype in (torch.float16, torch.float32) or not hasattr(_zoo_compiler, "_patch_lora_first"):
+        return
     # It reads lora_A and lora_B outside their own forward, where FSDP1 has not gathered them.
-    if fsdp_version_requested() == 1 or not hasattr(_zoo_compiler, "_patch_lora_first"):
+    if fsdp_version_requested() == 1:
         return
     # Nothing left to patch: unsloth_zoo would print that it could not optimize PEFT.
     flag = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0")
@@ -6322,7 +6325,8 @@ class FastLlamaModel:
             functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
-        _patch_peft_lora_forwards()
+        base_dtype = _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj)
+        _patch_peft_lora_forwards(base_dtype)
         for module in model.modules():
             # matmul_lora's rule: narrow FP8 layers train faster in the old order.
             add = module.__dict__.get("_unsloth_lora_add")
@@ -6333,9 +6337,7 @@ class FastLlamaModel:
                 del module._unsloth_lora_add
 
         # float32 bases fuse only under bfloat16 autocast; float32 training keeps PEFT's own forward.
-        float32_base = (
-            _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj) == torch.float32
-        )
+        float32_base = base_dtype == torch.float32
         # Fused kernels read `.weight` directly, bypassing FSDP1's unshard hook, so they would see shard views (#409).
         fused_lora_declined_for_fsdp = fsdp_will_wrap() and not fsdp2_keeps_fused_lora()
 

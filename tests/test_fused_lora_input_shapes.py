@@ -13,6 +13,7 @@ import torch
 import unsloth  # noqa: F401
 
 from unsloth.kernels import fast_lora
+from unsloth.kernels import utils as kernel_utils
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fused_lora_dropout_bias import H, _peft_block  # noqa: E402
@@ -400,6 +401,7 @@ def _small_chain(
     dropout,
     targets,
     layers = 4,
+    dtype = torch.bfloat16,
 ):
     import transformers
     from peft import LoraConfig, get_peft_model
@@ -407,7 +409,7 @@ def _small_chain(
     torch.manual_seed(0)
     config = dict(vocab_size = 64, hidden_size = 64, intermediate_size = 128)
     config.update(num_hidden_layers = layers, num_attention_heads = 4, num_key_value_heads = 4)
-    model = transformers.LlamaForCausalLM(transformers.LlamaConfig(**config)).bfloat16()
+    model = transformers.LlamaForCausalLM(transformers.LlamaConfig(**config)).to(dtype)
     model.max_seq_length = 64
     config = LoraConfig(r = 4, lora_dropout = dropout, target_modules = targets)
     config.task_type = "CAUSAL_LM"
@@ -431,6 +433,10 @@ def test_every_peft_layer_of_a_chain_adds_the_lora_first(monkeypatch, peft_forwa
     ids = torch.arange(16).view(1, 16)
     model(input_ids = ids, labels = ids).loss.backward()
     assert taken == [True] * 8
+    taken.clear()
+    with kernel_utils.vllm_lora_rounding():  # GRPO with vLLM: the base is rounded first there
+        model(input_ids = ids, labels = ids)
+    assert taken == [False] * 8
 
 
 def test_every_fused_layer_of_a_chain_adds_the_lora_first_with_dropout(monkeypatch, peft_forwards):
@@ -459,6 +465,12 @@ def test_a_later_load_prints_nothing_and_other_peft_layers_stay(monkeypatch, pef
         cls.__name__ for cls, f in _peft_class_forwards().items() if f is not peft_forwards[cls]
     }
     assert "Linear" in changed and changed <= {"Linear", "Linear4bit"}
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_fp16_and_float32_models_keep_pefts_forward(monkeypatch, peft_forwards, dtype):
+    _small_chain(monkeypatch, 0.0, ["q_proj"], layers = 1, dtype = dtype)
+    assert _peft_class_forwards() == peft_forwards
 
 
 def test_fsdp1_keeps_and_restores_pefts_forward(monkeypatch, peft_forwards):
