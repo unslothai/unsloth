@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 """Stand-in for missing or unloadable bitsandbytes. Windows never imports an installed one: it can refuse unsigned libraries.
+UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only.
 Stdlib only at import: installed before transformers.
 """
 
@@ -530,6 +531,7 @@ def _spec():
 
 
 def _leftover():
+    """An uninstall can leave a folder without __init__.py behind."""
     spec = _spec()
     return spec is not None and getattr(spec, "origin", _NAME) is None
 
