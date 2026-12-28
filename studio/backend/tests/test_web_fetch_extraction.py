@@ -2075,6 +2075,41 @@ def test_pinned_dial_shares_what_is_left_so_no_address_strands_the_next(monkeypa
     assert sock.timeout == 0.6
 
 
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_pinned_dial_gives_up_on_a_dead_site_after_ten_seconds(monkeypatch, count):
+    import socket as _socket
+
+    from core.inference import tools as tools_mod
+
+    addresses = tuple(f"198.51.100.{i}" for i in range(count))
+    calls, create = _recording_create_connection(monkeypatch, stall = set(addresses))
+    monkeypatch.setattr(_socket, "create_connection", create)
+
+    with pytest.raises(OSError):
+        tools_mod._pinned_create_connection(addresses)((addresses[0], 443), 60)
+
+    assert sum(timeout for _ip, timeout in calls) == pytest.approx(10, rel = 0.01)
+
+
+def test_pinned_dial_still_reaches_a_slow_address_behind_many_dead_ones(monkeypatch):
+    import socket as _socket
+
+    from core.inference import tools as tools_mod
+
+    addresses = tuple(f"198.51.100.{i}" for i in range(12))
+    calls, create = _recording_create_connection(
+        monkeypatch,
+        stall = set(addresses[:-1]),
+        answers_above = (addresses[-1], 0.9),
+    )
+    monkeypatch.setattr(_socket, "create_connection", create)
+
+    sock = tools_mod._pinned_create_connection(addresses)((addresses[0], 443), 20)
+
+    assert sock.address == (addresses[-1], 443)
+    assert sock.timeout == 20
+
+
 def test_pinned_https_connection_walks_a_bracketed_ipv6_host(monkeypatch):
     # http.client strips the brackets; the walk must still see a pinned address.
     import socket as _socket
