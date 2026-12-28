@@ -268,9 +268,9 @@ def test_a_status_read_during_a_change_never_names_the_old_lora(engine, monkeypa
 
     def meanwhile(brought):
         ids = check(brought)
-        if not asked:
-            run_as(ALICE, _draw, engine, ONE)
         asked.append(ids)
+        if len(asked) == 1:
+            run_as(ALICE, _draw, engine, ONE)
         return ids
 
     monkeypatch.setattr(dl, "may_use", lambda lora_id: lora_id == "one")
