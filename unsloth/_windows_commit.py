@@ -75,18 +75,18 @@ class _WindowsFromWSL:
     REFRESH = 20.0
     FRESH = 2.0
     TIMEOUT = 60.0
+    # CUDA reports 1.7 times the RAM on an RTX Spark.
     SHARE = 0.4
     COMMAND = "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"
 
     def __init__(self):
         self.lock = threading.Lock()
         self.answered = threading.Event()
-        self.reading = None
+        self.reading = None  # bytes Windows had, torch held, the VM used
         self.asked = None
         self.asking = self.failed = False
-        self.lost = (
-            False  # a question failed: what other programs took since the reading is unknown
-        )
+        # A question failed: what other programs took since the reading is unknown.
+        self.lost = False
 
     @staticmethod
     def _held(device):
