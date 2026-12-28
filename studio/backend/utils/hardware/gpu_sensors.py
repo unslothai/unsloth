@@ -30,7 +30,7 @@ _energy: dict[str, tuple[float, int, Optional[float]]] = {}
 
 @contextlib.contextmanager
 def card_sensors() -> Iterator[None]:
-    """Placement and fit reads skip the cost of sensors."""
+    """Callers that only need memory skip the cost of sensors."""
     token = _wanted.set(True)
     try:
         yield

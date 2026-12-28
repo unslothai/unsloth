@@ -256,7 +256,9 @@ function ModelSection() {
           ? rate === null
             ? t("floatingPanels.monitor.ready")
             : t("floatingPanels.monitor.lastReply")
-          : t("floatingPanels.monitor.generating");
+          : phase.kind === "generating"
+            ? t("floatingPanels.monitor.generating")
+            : t("generationStats.working");
   return (
     <div className="flex flex-col gap-1.5" data-testid="floating-monitor-model">
       <div className="flex items-end justify-between gap-3">
