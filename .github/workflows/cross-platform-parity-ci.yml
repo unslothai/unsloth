@@ -35,6 +35,7 @@ on:
       - 'scripts/uninstall*.ps1'
       - 'tests/studio/test_uninstall_prebuilt_parity.ps1'
       - 'tests/studio/test_uninstall_reparse_stop_roots.ps1'
+      - 'tests/studio/test_uninstall_root_brackets.ps1'
       - 'tests/studio/test_uninstall_legacy_layout_gate.ps1'
       - 'tests/studio/test_uninstall_uv_cache_note.ps1'
       - 'tests/sh/test_uninstall_legacy_layout_gate.sh'
@@ -149,6 +150,7 @@ on:
       - 'scripts/uninstall*.ps1'
       - 'tests/studio/test_uninstall_prebuilt_parity.ps1'
       - 'tests/studio/test_uninstall_reparse_stop_roots.ps1'
+      - 'tests/studio/test_uninstall_root_brackets.ps1'
       - 'tests/studio/test_uninstall_legacy_layout_gate.ps1'
       - 'tests/studio/test_uninstall_uv_cache_note.ps1'
       - 'tests/sh/test_uninstall_legacy_layout_gate.sh'
@@ -422,6 +424,9 @@ jobs:
       - name: Uninstaller reparse stop-root tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_uninstall_reparse_stop_roots.ps1
+      - name: Uninstaller bracketed-root tests
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/studio/test_uninstall_root_brackets.ps1
       - name: Uninstaller ownership gate tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_uninstall_legacy_layout_gate.ps1
