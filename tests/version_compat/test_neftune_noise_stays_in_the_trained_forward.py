@@ -21,6 +21,10 @@ _spoof.apply()
 
 def _classes(name):
     import trl
+    from packaging.version import Version
+
+    if name == "GRPO" and Version(trl.__version__) < Version("0.20.0"):
+        pytest.skip(f"unsloth refuses GRPO on trl {trl.__version__} (< 0.20.0)")
     try:
         return getattr(trl, name + "Trainer"), getattr(trl, name + "Config")
     except AttributeError:
