@@ -23,6 +23,7 @@ from .packed_experts import (
     converted_experts_format,
     packed_experts_load_pre_hook,
     packed_experts_state_dict_hook,
+    stack_put_on_disk,
     zoo_saves_mxfp4_dense,
 )
 
@@ -1010,34 +1011,29 @@ class _DeepseekV41Experts(nn.Module):
         """Raw MXFP4 blocks / scales -> Mxfp4ExpertParam gate_up_proj / down_proj (idempotent)."""
         if "gate_up_blocks" not in self._parameters:
             return self
-        raw = ("gate_up_blocks", "gate_up_scales", "down_blocks", "down_scales")
-        if any(self._parameters[n].is_meta for n in raw):
+        if any(
+            self._parameters[n].is_meta
+            for n in ("gate_up_blocks", "gate_up_scales", "down_blocks", "down_scales")
+        ):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
-        # offload_layers' disk tier may have spilled these while loading: each is then a placeholder
-        # and `_unsloth_disk` says where its bytes are. disk_ref() raises before anything changes.
-        spilled = {}
-        if any(getattr(self._parameters[n], "_unsloth_disk", None) is not None for n in raw):
-            from unsloth_zoo import block_swap_disk
-            spilled = {n: block_swap_disk.disk_ref(self._parameters[n]) for n in raw}
+        stacks = []
         for name in ("gate_up", "down"):
-            blocks = self._parameters.pop(f"{name}_blocks")
-            scales = self._parameters.pop(f"{name}_scales").data
-            ref = spilled.get(f"{name}_scales")
-            if ref is not None:
-                # Block swap keeps the scales beside the layer on the GPU: read them back.
-                data, _owner = block_swap_disk.read_bytes(ref.store, ref.offset, ref.nbytes)
-                scales = data.view(ref.dtype).view(ref.shape).clone()
+            blocks, scales = (self._parameters[f"{name}_{kind}"] for kind in ("blocks", "scales"))
+            stacks.append((name, blocks, *stack_put_on_disk(blocks, scales)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
+            for kind in ("blocks", "scales"):
+                del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
                 mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
-            if spilled.get(f"{name}_blocks") is not None:
-                # The blocks stay on disk: BlockSwap refuses the layer without this reference.
-                param._unsloth_disk = spilled[f"{name}_blocks"]
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             # built mid-load by the EP cut: transformers must not re-initialize it

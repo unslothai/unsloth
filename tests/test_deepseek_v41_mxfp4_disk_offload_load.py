@@ -11,9 +11,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests", "_shared"))
 from transformers5_loading import require_core_model_loading
 
-if not os.path.exists(os.path.join(REPO, "unsloth", "models", "deepseek_v41", "modeling.py")):
-    pytest.skip("this tree has no native DeepSeek-V4.1", allow_module_level = True)
-
 from tests.test_deepseek_v41_ep_mxfp4_load_gloo import VOCAB, _config, _load
 
 SWAPPED = 4
@@ -106,3 +103,34 @@ def test_mxfp4_experts_spilled_at_load_stay_on_the_disk_tier(tmp_path, monkeypat
     ids = torch.randint(0, VOCAB, (1, 16), generator = torch.Generator().manual_seed(0))
     with torch.no_grad():
         assert torch.equal(model(input_ids = ids).logits, reference(input_ids = ids).logits)
+
+
+@pytest.mark.parametrize("bad", ["gate_up_scales", "down_blocks", "down_scales"])
+def test_a_stack_that_cannot_be_read_leaves_the_module_whole(tmp_path, monkeypatch, bad):
+    from unsloth_zoo import block_swap
+    from unsloth_zoo import block_swap_disk as disk
+    from unsloth.models.deepseek_v41 import modeling as dsv41
+
+    path = str(tmp_path / "ckpt")
+    _write_checkpoint(dsv41, path)
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", "64KB")
+    cls = dsv41._DeepseekV41Experts
+    with monkeypatch.context() as patch, block_swap.load_layers_to_host(SWAPPED) as state:
+        patch.setattr(cls, "finalize_packed", lambda self: self)
+        _load(dsv41, path)
+    experts = next(
+        m for i in state.indices for m in state.layers[i].modules() if isinstance(m, cls)
+    )
+    raw = dict(experts._parameters)
+    ref = raw[bad]._unsloth_disk
+    if bad.endswith("_scales"):
+        # The spill file ends before these bytes.
+        raw[bad]._unsloth_disk = disk.DiskRef(
+            ref.store, 1 << 40, ref.nbytes, ref.shape, ref.dtype, ref.placeholder
+        )
+    else:
+        raw[bad].data = torch.ones_like(raw[bad])
+    with pytest.raises((OSError, RuntimeError)):
+        experts.finalize_packed()
+    assert set(experts._parameters) == set(raw)
+    assert all(experts._parameters[name] is p for name, p in raw.items())
