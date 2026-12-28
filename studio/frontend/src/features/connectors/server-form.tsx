@@ -254,7 +254,7 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
       const headers = entries.length ? (Object.fromEntries(entries) as Record<string, string>) : null;
       let url = address.trim();
       if (local) {
-        // Enter saves without leaving the field, so the line may not be split yet.
+        // Enter saves before blur has split the line.
         const { command, rest } = server ? { command: address, rest: args.map((row) => row.value) } : await splitCommand();
         const next = resolveMcpStdioUrl(command, rest, snapshot);
         url = next.kind === "reuse"

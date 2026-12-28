@@ -281,7 +281,7 @@ def replacement_revision(revision: str, row: dict) -> str:
 
 
 def _target(entry: ParsedMcpEntry) -> str:
-    """Enough to recognise the server and what it runs, never its other arguments, path, query or credentials."""
+    """Never its other arguments, path, query or credentials."""
     if entry.is_stdio:
         from core.inference.mcp_paste import program
         return program(entry.url, True)

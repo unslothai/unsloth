@@ -311,7 +311,7 @@ export function ConnectorsPage() {
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [pendingClear, setPendingClear] = useState<{ server: McpServerConfig | null } | null>(null);
   const [addMode, setAddMode] = useState<AddMode | null>(null);
-  // Read when closing, so a keystroke just before it still counts.
+  // A ref: state would miss a keystroke just before closing.
   const typed = useRef(false);
   const setTyped = useCallback((next: boolean) => {
     typed.current = next;
@@ -1182,7 +1182,6 @@ export function ConnectorsPage() {
     </>
   );
 
-  // The popup keeps its form through the closing animation.
   const shown = view.kind === "list" && formView ? formView : view;
   let subpage: ReactNode = null;
   if (view.kind === "google") {

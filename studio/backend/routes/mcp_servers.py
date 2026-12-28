@@ -1765,7 +1765,6 @@ def parse_pasted_text(
         found, problem = mcp_project_page.read(link)
         if found is None:
             return McpPasteResult(errors = [problem])
-        # A stranger's README must not name what to read from this computer's environment.
         text, env = found, {}
     drafts, errors = mcp_paste.parse_paste(text, env)
     drafts = [mcp_paste.fill_blanks(draft, payload.fill) for draft in drafts]

@@ -178,7 +178,7 @@ def package(url: str) -> tuple[Optional[str], Optional[str]]:
             if not joined and flag in _TAKES_VALUE[registry]:
                 next(rest, None)
             elif not joined and word not in _ALONE[registry]:
-                break  # Its value could pass for the package: no name is better than a wrong one.
+                break
             continue
         return re.sub(r"//[^/@]*@", "//", word) or None, registry
     return None, registry
@@ -254,7 +254,7 @@ def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
 _REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
 
 
-# "KEY": "${KEY}" sets nothing: it stands for the reader's own value.
+# "KEY": "${KEY}" sets nothing.
 _SELF_REFERENCE = re.compile(r'("([A-Z][A-Z0-9_]*)"\s*:\s*"[^"]*?)\$\{(?:env:)?\2\}')
 
 
@@ -303,7 +303,6 @@ def blanks(entry: ParsedMcpEntry) -> list[Blank]:
         parts = parse_stdio_command(entry.url)[1:] if entry.is_stdio else [entry.url]
     except ValueError:
         return []
-    # A server such as mcp-remote reads ${NAME} from the variables set for it.
     own = {f"${{{name}}}" for name in entry.headers or {}} if entry.is_stdio else set()
     found = dict.fromkeys(blank for part in parts for blank in _blanks_in(part))
     return [blank for blank in found if blank.text not in own]
@@ -317,7 +316,6 @@ def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEn
     }
     if not wanted:
         return entry
-    # Longest first: YOUR_API_KEY also begins YOUR_API_KEY_SECRET.
     names = re.compile("|".join(map(re.escape, sorted(wanted, key = len, reverse = True))))
 
     def filled(part: str, encode: bool = False) -> str:

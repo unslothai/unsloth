@@ -124,7 +124,6 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
   const blanks = onFill ? (draft.blanks ?? []) : [];
   const elsewhere = app && !insists ? app : null;
   const complete = !draft.cannot_start && draft.missing.every((key) => values[key]?.trim())
-    // A log can name alternatives, so one of the keys it asks for is enough to try.
     && (asked.length === 0 || asked.some((key) => values[key]?.trim())) && blanks.every(({ text }) => fill[text]?.trim())
     && (wants !== "token" || token.trim()) && (!draft.needs_secret || secret.trim());
 
