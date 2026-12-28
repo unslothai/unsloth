@@ -280,11 +280,16 @@ _COMMAND_BREAK = re.compile(r"&&|\|\||\$\(|[;&|\n()`{}]")
 _LEADING_ASSIGNMENT = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+"
 )
-# Words that run the rest of the command, including shells handed it as a string.
-_LEADING_WRAPPER = re.compile(
-    r"(?:sudo|env|command|exec|nohup|time|builtin|nice|eval|xargs(?:\s+-\S+)*"
-    r"|(?:ba|z|da|k|fi)?sh(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*c[A-Za-z]*)\s+['\"]?"
-)
+# Words that run a later word as a command. Their options vary (`xargs -n 1`, `sudo -u root`,
+# `timeout 5`), so every word after one is checked as the start of a command.
+_RUNS_A_COMMAND = frozenset(
+    {
+        "sudo", "doas", "env", "command", "exec", "nohup", "time", "builtin", "nice", "ionice",
+        "eval", "xargs", "timeout", "setsid", "stdbuf", "taskset", "chroot", "flock", "watch",
+        "find", "parallel", "busybox", "sh", "bash", "zsh", "dash", "ksh", "fish",
+        "if", "then", "else", "elif", "while", "until", "do", "!",
+    }
+)  # fmt: skip
 
 
 def _plain_shell(text: str) -> str:
@@ -300,13 +305,15 @@ def _shell_forms(text: str) -> Iterator[str]:
     yield _plain_shell(text)
     for part in _COMMAND_BREAK.split(text):
         part = part.strip()
-        while True:
-            lead = _LEADING_ASSIGNMENT.match(part) or _LEADING_WRAPPER.match(part)
-            if lead is None:
-                break
+        while (lead := _LEADING_ASSIGNMENT.match(part)) is not None:
             part = part[lead.end() :]
-        if part:
-            yield _plain_shell(part)
+        words = _plain_shell(part).split(" ")
+        if not words[0]:
+            continue
+        yield " ".join(words)
+        if words[0].rsplit("/", 1)[-1] in _RUNS_A_COMMAND:
+            for start in range(1, len(words)):
+                yield " ".join(words[start:])
 
 
 def _arguments_match(
