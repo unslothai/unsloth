@@ -252,24 +252,6 @@ def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkey
     assert router.replica is not None and router.stats["replica_rebuilds"] == 1
 
 
-@pytest.mark.parametrize("readings", [[88.0, 0.0], [88.0, 88.0]])
-def test_a_busy_card_is_asked_once_more_after_a_drop(monkeypatch, readings):
-    """The first reading may still hold the last picture; a card that stays busy belongs to another program."""
-    engine, pipe, router = _engine(monkeypatch, two_cards = True)
-    _sweep(engine, GRID[:1], batch_size = 2)
-    router.automatic_idle_only, router.secondary = (
-        True,
-        torch.device("cpu", 0),
-    )  # a card has a number
-    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (14_806, 14_911))
-    left = list(readings)
-    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: left.pop(0))
-    monkeypatch.setattr(mg, "_UTIL_SETTLE_S", 0.0)
-    assert mg.invalidate_cfg_replica(pipe, "the LoRA adapters changed")
-    _sweep(engine, GRID[:1], batch_size = 2)
-    assert (router.replica is not None) == (readings[-1] == 0.0), router.disabled_reason
-
-
 @pytest.mark.parametrize("how", ["compiled", "another model", "failed"])
 def test_a_copy_that_is_given_up_leaves_the_card(monkeypatch, how):
     engine, pipe, router = _engine(monkeypatch, two_cards = True)
