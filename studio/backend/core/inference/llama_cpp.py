@@ -6606,6 +6606,8 @@ class _AsAutoTry(NamedTuple):
     own_settings: bool = False
     all_auto: bool = False
     only_load: bool = False
+    # False for `unsloth studio --parallel N`: a count set there is the user's too.
+    studio_slots: bool = False
 
 
 class _AsAutoPlan(Exception):
@@ -6666,7 +6668,7 @@ class _AsAutoPlan(Exception):
             same
             and self.now.auto_draft
             and self.now.all_auto
-            and not self.now.auto_slots
+            and self.now.studio_slots
             and not self.now.ubatch_cap
             and not self.now.extra_args
             # Fewer slots and nothing for them is no gain.
@@ -6870,6 +6872,8 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
                 all_auto = (d, n, b, m) == set_now,
+                studio_slots = asked.n_parallel_from_default
+                and asked.n_parallel == _AS_AUTO_DEFAULT_SLOTS,
                 only_load = m
                 and not (d or n or b or both or asked.n_ctx)
                 and not _requested_kv_type(asked.cache_type_kv),

@@ -66,6 +66,7 @@ PROFILES = {
     "b_3072": {"n_batch": 3072},
     "drafter": {"spec": "mtp"},
     "drafter_4slots": {"spec": "mtp", "n_parallel": 4},
+    "drafter_server8": {"spec": "mtp", "server_slots": 8},
     "dflash": {"spec": "dflash"},
     "drafter_ctx": {"spec": "mtp", "depth": 2, "ctx": 32768},
     "gemma": GEMMA,
@@ -139,6 +140,7 @@ def plans(tmp_path_factory):
         MUSE + "kv_4slots",
         IQ3_24 + "drafter",
         IQ3_24 + "drafter_4slots",
+        IQ3_24 + "drafter_server8",
         QWEN4_24 + "dflash",
     ]
     runs = [IQ3 + f"runs_{k}" for k in ("auto", "both", "half", "drafter")]
@@ -213,9 +215,10 @@ def test_autos_drafter_by_hand_gets_autos_slots(plans):
         assert (hand[2], hand[0]["env_added"]) == (auto[2], auto[0]["env_added"])
         assert before[2] != auto[2]
     assert _facts(on[IQ3_24 + "drafter"])[1:3] == (186112, 1)
-    # The slots are the user's as soon as a count was set.
-    cell = IQ3_24 + "drafter_4slots"
-    assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == 4
+    # The slots are the user's as soon as a count was set, for the load or with `studio --parallel`.
+    for name, slots in (("drafter_4slots", 4), ("drafter_server8", 8)):
+        cell = IQ3_24 + name
+        assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == slots
 
 
 def test_more_context_is_not_worth_slots(plans):
@@ -441,10 +444,14 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
             assert not L._AsAutoPlan(own, tries).starts(auto._replace(**other), 0, None)
     # Every set value is Auto's own: its slots too, unless a count or another micro-batch was set.
     more = own._replace(slots = 4, ctx = 2 * own.ctx, ubatch = own.ubatch // 2)
-    whole = L._AsAutoTry(auto_draft = True, all_auto = True)
+    whole = L._AsAutoTry(auto_draft = True, all_auto = True, studio_slots = True)
     assert _verdict(L._AsAutoPlan(more, (whole,)), auto, 0) == "auto"
     assert L._AsAutoPlan(more, (whole,)).starts(auto, 0, None)
-    for tried in (whole._replace(all_auto = False), whole._replace(ubatch_cap = 512)):
+    for tried in (
+        whole._replace(all_auto = False),
+        whole._replace(ubatch_cap = 512),
+        whole._replace(studio_slots = False),
+    ):
         assert _verdict(L._AsAutoPlan(more, (tried,)), auto, 0) == "own"
         assert not L._AsAutoPlan(more, (tried,)).starts(auto, 0, None)
     for gains, want in (
@@ -452,7 +459,7 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
         (own._replace(slots = 4, ctx = 1), "auto"),
     ):
         assert _verdict(L._AsAutoPlan(gains, (whole,)), auto, 0) == want
-    slots = whole._replace(auto_slots = True)
+    slots = whole._replace(auto_slots = True, studio_slots = False)
     assert _verdict(L._AsAutoPlan(more, (slots,)), auto, 0) == "own"
     none = {"drafter": False, "draft_kind": ""}
     assert _verdict(L._AsAutoPlan(own._replace(**none), kind), auto._replace(**none), 0) == "own"
