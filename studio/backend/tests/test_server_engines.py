@@ -2045,7 +2045,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     ]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700, r9700])
-    assert managed_engine._windows_rows_matching_hip() == {1: True}
+    assert managed_engine._windows_amd_selection() == ({1: True}, None)
 
     class Reached(Exception):
         pass
@@ -2082,7 +2082,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     devices[2] = {**devices[2], "name": "AMD Radeon Graphics"}
     for names in ([r9700, r9700, igpu], [r9700], None):
         monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
-        assert managed_engine._windows_rows_matching_hip() is None
+        assert managed_engine._windows_amd_selection() == (None, None)
     trio = [
         {"index": 0, "name": "AMD Radeon RX 7900 XTX"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -2094,7 +2094,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
     )
-    assert managed_engine._windows_rows_matching_hip() == {2: True}
+    assert managed_engine._windows_amd_selection() == ({2: True}, None)
     swapped = [
         {"index": 0, "name": "AMD Radeon RX 5700 XT"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -2105,7 +2105,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
     )
-    assert managed_engine._windows_rows_matching_hip() is None
+    assert managed_engine._windows_amd_selection() == (None, None)
     swapped_with_igpu = [
         {"index": 0, "name": r9700},
         {"index": 1, "name": "AMD Radeon RX 9070 XT"},
@@ -2117,7 +2117,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     monkeypatch.setattr(
         managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
     )
-    assert managed_engine._windows_rows_matching_hip() is None
+    assert managed_engine._windows_amd_selection() == (None, None)
     four = [*swapped_with_igpu, {"index": 3, "name": r9700}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": four})
     monkeypatch.setattr(
@@ -2125,7 +2125,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 9070 XT", r9700, igpu, r9700],
     )
-    assert managed_engine._windows_rows_matching_hip() == {2: False, 3: True}
+    assert managed_engine._windows_amd_selection() == ({2: False, 3: True}, None)
     monkeypatch.setattr(
         managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 2, 3, 1]
     )
@@ -2136,7 +2136,86 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
-    assert managed_engine._windows_rows_matching_hip() is None
+    monkeypatch.setattr(hardware, "_rocm_visibility_mask_active", lambda: False)
+    assert managed_engine._windows_amd_selection() == (None, 0)
+
+
+R9700, IGPU = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+CARD, INTEGRATED = {"name": R9700}, {"name": "AMD Radeon Graphics", "unified_memory": True}
+
+
+@pytest.mark.parametrize(
+    "mask, devices, windows, picked, card_args",
+    [
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], [1], ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], None, ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        (None, [CARD], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [IGPU, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], None, [0], ["--gpu", "0"]),
+        (None, [CARD, CARD, INTEGRATED], [IGPU, R9700, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        ("HIP_VISIBLE_DEVICES", [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        ("HIP_VISIBLE_DEVICES", [CARD], [IGPU, R9700], [0], ["--gpu", "0"]),
+        ("CUDA_VISIBLE_DEVICES", [CARD], [IGPU, R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [1], ["--gpu", "1"]),
+    ],
+)
+def test_strata_on_windows_names_the_only_discrete_card_by_hip_index(
+    tmp_path, monkeypatch, mask, devices, windows, picked, card_args
+):
+    from core.inference import engine_strata, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows")
+    for name in (
+        "ROCR_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    if mask:
+        monkeypatch.setenv(mask, "0")
+    devices = [{"index": index, **device} for index, device in enumerate(devices)]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: windows)
+    if picked is None:
+        monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+        monkeypatch.setattr(managed_engine, "support_reason", lambda *args: None)
+        monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: [0, 1])
+        monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+        monkeypatch.setattr(managed_engine, "installed", lambda engine: {"profile_digest": "ok"})
+        monkeypatch.setattr(managed_engine, "profile_digest", lambda engine: "ok")
+        monkeypatch.setattr(managed_engine, "stale", lambda info: False)
+        request = SimpleNamespace(gpu_ids = None, gguf_variant = "Q4_K_M")
+        picked = managed_engine.validate_load("strata", request)
+        assert picked == [1]
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    argv, _, _ = ManagedEngine("strata")._server_command(
+        {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
+        {"HF_HUB_CACHE": str(tmp_path / "hub")},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    option, value = card_args
+    assert "--" in argv
+    assert argv[argv.index(option) + 1] == value
+    assert ("--gpu" in argv) != ("--set" in argv)
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
