@@ -14512,7 +14512,6 @@ def _qwen4_iq3_pass_env(
 _MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
 _LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
 _LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
-# Most MiB a prompt group may add to the compute buffers; a larger group is computed in two halves.
 _LM_GROW_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
 _LM_LIB_DEFAULT_BATCH = 4096
 _LM_GROUP_TOKENS = 8192
@@ -14552,7 +14551,7 @@ _GEMMA_HIP_AUTO_ENV = {
     "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
     _LM_BATCH_ENV: str(_GEMMA_HIP_AUTO_UBATCH * _GEMMA_HIP_AUTO_GROUP),
     "LLAMA_LM_HOST_FAST": "1",
-    # Chats above 60K tokens grew the buffers by up to 515 MiB and left 162 MiB of a 16 GB card free, for no speed.
+    # Chats above 60K tokens grew the buffers up to 515 MiB, leaving 162 MiB of a 16 GB card free, for no speed.
     _LM_GROW_ENV: "352",
 }
 _GEMMA_HIP_AUTO_CARD_RE = re.compile(
@@ -16921,7 +16920,6 @@ def _rocm_lend_fit_target_argv(
 
 
 _GEMMA_ROCM_FIT_TARGET_MIB = 768
-# A picture keeps about 110 MiB of the card: 768 left 209 MiB of a 12 GB card free, this leaves 318.
 _GEMMA_ROCM_12GB_FIT_TARGET_MIB = 880
 
 
@@ -20696,7 +20694,6 @@ _PIN_OPT_INS = (
         value = "64",
         gpu_only = True,
     ),
-    # The 16 GB class gets its own limit in _GEMMA_HIP_AUTO_ENV.
     _PinOptIn(
         _LM_GROW_ENV,
         "UNSLOTH_GEMMA_HIP_GROUP_GROWTH",
@@ -22029,8 +22026,7 @@ _CACHE_RAM_MIN_USEFUL_MIB = 256
 _MOE_PINNED_CACHE_RAM_ENV = "UNSLOTH_MOE_PINNED_CACHE_RAM"
 _MOE_PINNED_SERVER_MIB = {"gemma4": 2304, "inkling2": 2304, "inkling2_loop": 2304}
 _MOE_PINNED_CACHE_RAM_FLOOR_MIB = 1024
-# Gemma 4 on ROCm under Linux, the launches measured: saved chats are ordinary memory, so beside pinned experts they count
-# against free RAM, not against the share of RAM that may be pinned or the ROCm load cushion. "0": old sizing.
+# Beside pinned experts, saved chats count against free RAM, not the pinnable share or the ROCm load cushion. "0": old sizing.
 _SAVED_CHATS_FREE_RAM_ENV = "UNSLOTH_SAVED_CHATS_FREE_RAM"
 # Half of the spare room beside the load may go to a lowered --cache-ram; the rest covers what the fit misses.
 _CACHE_RAM_LOWERED_SHARE = 0.5
@@ -35577,7 +35573,6 @@ class LlamaCppBackend:
     def _saved_chats_beside_pins_mib(
         self, fit_kwargs: Mapping[str, Any], planned_mib: int, card_expert_bytes: int
     ) -> int:
-        """Raise planned_mib up to llama.cpp's default while the free-RAM floor of the pins stays free."""
         avail, total = self._host_ram_budget_mib(), self._host_memory_capacity_mib()
         if avail is None or not total or not fit_kwargs.get("model_size"):
             return planned_mib

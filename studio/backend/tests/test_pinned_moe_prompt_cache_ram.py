@@ -179,7 +179,6 @@ def test_saved_chats_take_free_ram_beside_pinned_experts(chat_plans, cell):
     old, new = (p[cell][2] for p in chat_plans)
     assert H.flag(new, "--load-mode") == "none"
     before, after = (int(H.flag(argv, "--cache-ram")) for argv in (old, new))
-    # Two 30K chats of Gemma-4-26B take 1.3 GB with 8-bit K/V.
     assert before < 1700 <= after <= lc._LLAMA_CACHE_RAM_DEFAULT_MIB
     assert _without_cache_ram(new) == _without_cache_ram(old)
 
