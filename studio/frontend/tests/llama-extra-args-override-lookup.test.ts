@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors resolve_model_override_key and _folded_override_matches in
-// utils/openai_auto_switch_settings.py; picker and API auto-switch must agree.
+// Mirrors resolve_model_override_key in utils/openai_auto_switch_settings.py; keep in sync.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -39,7 +38,6 @@ test("an exact key wins", () => {
 });
 
 test("a repo id and its quant fold by case", () => {
-  // The browser lowercases the quant before storing.
   assert.deepEqual(
     resolveStoredExtraArgs(
       { "unsloth/Model-GGUF:Q4_K_M": { llama_extra_args: ARGS } },
@@ -50,7 +48,6 @@ test("a repo id and its quant fold by case", () => {
 });
 
 test("a POSIX path stays case-sensitive", () => {
-  // Distinct case-sensitive POSIX files must not share arguments.
   assert.deepEqual(
     resolveStoredExtraArgs({ "/models/Foo.gguf": { llama_extra_args: ARGS } }, [
       "/models/foo.gguf",
@@ -96,7 +93,7 @@ test("a separator and a trailing slash do not make a different key", () => {
 });
 
 test("a UNC share folds however it is spelled", () => {
-  // A forward-slash UNC path still starts with //, which the server treats as Windows.
+  // The server treats a // path as Windows.
   assert.deepEqual(
     resolveStoredExtraArgs(
       { "\\\\Server\\Share\\Foo.gguf": { llama_extra_args: ARGS } },
@@ -107,7 +104,7 @@ test("a UNC share folds however it is spelled", () => {
 });
 
 test("a WSL drive mount folds like the Windows volume it is", () => {
-  // /mnt/<letter> is a Windows path seen through Linux, so the server folds its case.
+  // The server case-folds /mnt/<letter> paths as Windows drives.
   assert.deepEqual(
     resolveStoredExtraArgs(
       { "/mnt/c/models/foo.gguf": { llama_extra_args: ARGS } },
@@ -125,7 +122,7 @@ test("a WSL drive mount folds like the Windows volume it is", () => {
 });
 
 test("two keys that fold together resolve to nothing", () => {
-  // Ambiguous on purpose: picking by enumeration order would apply another model's settings.
+  // Ambiguous on purpose: enumeration order could apply another model's settings.
   assert.deepEqual(
     resolveStoredExtraArgs(
       {
@@ -139,7 +136,7 @@ test("two keys that fold together resolve to nothing", () => {
 });
 
 test("the first entry that exists is the one read, fields and all", () => {
-  // The server stops at the first non-empty override, even if it has no arguments.
+  // The server stops at the first non-empty override, even without arguments.
   assert.deepEqual(
     resolveStoredExtraArgs(
       {
@@ -173,7 +170,7 @@ test("no row at all is no arguments, not an error", () => {
 });
 
 test("a row that carries an empty list is explicit, not absent", () => {
-  // [] is the tombstone for a cleared box; reading it as absent lets /load resurrect old flags.
+  // [] is a cleared box; reading it as absent lets /load resurrect old flags.
   assert.deepEqual(
     resolveStoredExtraArgs(
       {
@@ -253,7 +250,6 @@ test("a server row states which index space its pin is in", () => {
   const vulkan = fromApiOverride({ gpu_ids: [1], gpu_index_kind: "vulkan" });
   assert.deepEqual(vulkan.selectedGpuIds, [1]);
   assert.equal(vulkan.selectedGpuIndexKind, "vulkan");
-  // Absent stays physical so rows written before the field still read back.
   const legacy = fromApiOverride({ gpu_ids: [1] });
   assert.equal(legacy.selectedGpuIndexKind, "physical");
 });
@@ -277,7 +273,6 @@ test("a pin travels to the server with its index space", () => {
 });
 
 test("a row that carries less than the local config does not erase the rest", () => {
-  // The server mirror is best-effort, so hydration must not overwrite local fields it lacks.
   const local = fromApiOverride({
     custom_context_length: 4096,
     kv_cache_dtype: "q8_0",
@@ -295,7 +290,6 @@ test("the row still wins for every field it does carry", () => {
 });
 
 test("a cleared extra-arguments box survives a row that carries no arguments", () => {
-  // [] is a decision that stops fallback to a broader row.
   const local = fromApiOverride({ llama_extra_args: [] });
   assert.deepEqual(local.llamaExtraArgs, []);
   const config = fromApiOverride({ kv_cache_dtype: "q8_0" }, local);

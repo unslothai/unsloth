@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Boot an API-only Unsloth and run the loaded-models indicator suite in one browser engine.
+# Runs the loaded-models indicator suite in one browser engine.
 
 set -euo pipefail
 
@@ -19,8 +19,25 @@ if [ -n "${STUDIO_INDICATOR_FRONTEND:-}" ]; then
 fi
 
 mkdir -p "$artifact_dir"
+
+# On Windows a killed server can hold auth.db: "Device or resource busy".
+wipe_auth() {
+  local tries=0
+  until rm -rf "$studio_home/auth" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge "${STUDIO_AUTH_WIPE_TRIES:-30}" ]; then
+      if rm -rf "$studio_home/auth"; then
+        return 0
+      fi
+      echo "::error::$studio_home/auth is still held open after $((tries + 1)) tries; a server on this home did not exit" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 # Wipe rather than reset: the boot must mint a fresh .bootstrap_password.
-rm -rf "$studio_home/auth"
+wipe_auth
 UNSLOTH_API_ONLY=1 unsloth studio -H 127.0.0.1 -p "$port" "$@" \
   >"$server_log" 2>&1 &
 studio_pid=$!
@@ -31,7 +48,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Same signal report as run-studio-permission-browser.sh.
 suite_done=0
 _on_signal() {
   name="$1"; number="$2"
@@ -45,7 +61,6 @@ trap '_on_signal INT 2' INT
 trap '_on_signal HUP 1' HUP
 
 healthy=0
-# --max-time plus a real deadline, so a wedged server cannot stall the loop.
 health_deadline=$(( SECONDS + 180 ))
 while [ "$SECONDS" -lt "$health_deadline" ]; do
   if curl -fs --connect-timeout 3 --max-time 5 \
@@ -84,5 +99,5 @@ fi
 
 python tests/studio/playwright_loaded_models_indicator.py
 PW_ART_DIR="$artifact_dir/bookmarks" python tests/studio/playwright_browser_bookmarks.py
-# Only after a clean return; see the permission script's comment.
+PW_ART_DIR="$artifact_dir/resize" python tests/studio/playwright_browser_resize.py
 suite_done=1

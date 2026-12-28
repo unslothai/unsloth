@@ -6,7 +6,6 @@ import test from "node:test";
 
 import { readSrcAsync } from "./helpers/kit.ts";
 
-// The rule's margin must equal the menu padding so gaps around the last row match.
 const TAILWIND_UNIT = 4;
 
 function spacing(classes: string, prefix: string): number {
@@ -18,7 +17,6 @@ function spacing(classes: string, prefix: string): number {
 test("the More flyout's rule sits as far from its rows as the menu's own edge", async () => {
   const source = await readSrcAsync("components/app-sidebar.tsx");
 
-  // Match placement props in any order; prop order has changed before.
   let menu: { className: string; end: number } | null = null;
   for (const open of source.matchAll(/<DropdownMenuContent\b/g)) {
     // Handlers contain `=>`, so a bare `>` search would stop inside one.
@@ -28,7 +26,6 @@ test("the More flyout's rule sits as far from its rows as the menu's own edge", 
     const className = /\sclassName="([^"]*)"/.exec(tag);
     if (
       className &&
-      // The rail's media flyouts share these placement props; only More holds this ref.
       /\sref=\{moreContentRef\}/.test(tag) &&
       /\sside=\{isMobile \? "bottom" : "right"\}/.test(tag) &&
       /\salign="start"/.test(tag) &&

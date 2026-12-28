@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Qwen3-ASR checkpoints in the qwen-asr package layout (Qwen/Qwen3-ASR-0.6B, -1.7B) load their real weights."""
-
 import ast
 import re
 from pathlib import Path
@@ -66,7 +64,6 @@ def _tiny_native():
 
 
 def _package_layout(model, audio, text, path):
-    """Re-save a native model the way the qwen-asr package does."""
     import json
     from safetensors.torch import save_file
 
@@ -136,7 +133,7 @@ def test_native_and_other_configs_pass_through():
     native, _, _ = _tiny_native()
     assert convert(native.config) == (native.config, None)
     converted, mapping = convert(native.config)
-    assert convert(converted)[1] is None  # idempotent
+    assert convert(converted)[1] is None
 
     class Other:
         model_type = "qwen2_audio"

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The audit asks whether the null was capable of an opinion, not whether it found one."""
 
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ WORKFLOW = REPO_ROOT / ".github/workflows/studiobench-ui-parity.yml"
 
 
 def action_row(cid: str, action: str, digest: str | None) -> dict:
-    """One action row. `digest=None` records a capture that FAILED, which is blind, not stable."""
+    """`digest=None` records a FAILED capture, which is blind, not stable."""
     if digest is None:
         parity = {"parity_attempted": False, "reason": "threadRoot is not a function"}
     else:
@@ -131,7 +130,6 @@ def test_a_noisy_null_control_is_decided_and_reports_what_differed(tmp_path):
 
 
 def test_an_action_that_never_captured_is_undecided_not_stable(tmp_path):
-    # A blind capture must read UNDECIDED, never stable.
     null = null_run(tmp_path, "blind", two_reps("image_upload", None, None))
     rc, report = U.audit_null([null])
     assert rc == 1
@@ -139,7 +137,6 @@ def test_an_action_that_never_captured_is_undecided_not_stable(tmp_path):
 
 
 def test_an_excused_action_is_allowed_but_still_needs_a_decided_one(tmp_path):
-    # Everything excused means nothing was measured.
     only_excused = null_run(tmp_path, "allblind", two_reps("image_upload", None, None))
     rc, report = U.audit_null([only_excused], frozenset({"image_upload"}))
     assert rc == 1
@@ -185,7 +182,7 @@ def test_the_cli_audits_a_single_repetition_as_a_failure(tmp_path, capsys):
 
 
 def test_the_parity_workflow_audits_the_null_with_the_tool(tmp_path):
-    # Regexes over the tool's printed prose have been wrong twice (e.g. `r100K` vs `100K`).
+    # Regexes over the tool's printed prose have been wrong, e.g. `r100K` vs `100K`.
     text = WORKFLOW.read_text(encoding = "utf-8")
     assert "--audit-null" in text
     assert "--allow-undecided image_upload" in text
@@ -206,7 +203,6 @@ def test_a_difference_in_one_repetition_of_two_is_not_counted(tmp_path):
 
 
 def test_a_difference_in_every_repetition_still_fails(tmp_path):
-    # An injected element differs on every pass, so --min-reps 2 must still fail it.
     mine = null_run(
         tmp_path,
         "both_reps",
@@ -284,7 +280,7 @@ def test_the_same_two_repetitions_decide_it_once_both_cells_completed(tmp_path):
 
 
 def test_a_result_still_reports_a_difference_from_a_cell_that_died(tmp_path):
-    # A cell that died is its own latest attempt and its difference is real; keep it.
+    # A cell that died is its own latest attempt, so its difference is real.
     mine = run_with_completion(
         tmp_path,
         "died",
@@ -314,7 +310,6 @@ def corpus_run(tmp_path: Path, name: str, corpus: str, rep: str) -> Path:
 
 
 def test_two_corpora_are_refused_before_their_observations_pool(tmp_path):
-    # Pooling two corpora would report DECIDED from two different threads.
     a = corpus_run(tmp_path, "c1", "corpusAAAA", "rep0")
     b = corpus_run(tmp_path, "c2", "corpusBBBB", "rep1")
     with pytest.raises(SystemExit) as got:
@@ -375,7 +370,7 @@ def test_a_run_that_compared_almost_nothing_does_not_pass(tmp_path, capsys):
 
 
 def test_the_audit_ignores_an_action_the_result_never_compared(tmp_path):
-    # `copy_markdown` is out of scope; the `settings` excuse keeps the audit non-vacuous.
+    # The `settings` excuse keeps the audit non-vacuous.
     null = null_run(
         tmp_path,
         "n",
@@ -442,7 +437,7 @@ def one_sided_payload(
     reps: tuple[str, ...],
     reason: str = "the control never became visible",
 ) -> Path:
-    """Action runs on base but not treatment; filler actions keep the run above any coverage floor."""
+    """Filler actions keep the run above any coverage floor."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -475,14 +470,13 @@ def test_an_action_the_head_can_no_longer_perform_fails_the_verdict(tmp_path, ca
 
 
 def test_one_arms_missed_slot_in_one_repetition_is_still_only_a_warning(tmp_path, capsys):
-    # Held to the same corroboration bar, since a contended runner can lose one slot once.
+    # A contended runner can lose one slot once.
     path = one_sided_payload(tmp_path, "flake", "settings", ("rep0",))
     assert U.report([path], "t", frozenset(), min_reps = 2, min_compared = 16) == 0
     assert "UNCORROBORATED one-arm-only" in capsys.readouterr().out
 
 
 def test_an_action_expected_to_vary_is_not_failed_for_reaching_one_arm_only(tmp_path, capsys):
-    # `stop_generation` racing the stream end is already declared in UNSTABLE_ACTIONS.
     path = one_sided_payload(
         tmp_path,
         "racy",
@@ -510,7 +504,6 @@ def test_both_arms_missing_the_same_action_is_coverage_and_not_a_verdict(tmp_pat
 
 
 def test_an_undecided_action_the_result_only_matched_does_not_fail_the_audit(tmp_path):
-    # The result matched on `settings`, so the undecided null was never going to be asked.
     result = null_run(tmp_path, "result", two_reps("settings", "SAME", "SAME"))
     null = null_run(tmp_path, "null", [("r100K", "rep0", "settings", "SAME", "SAME")])
     scope = U.actions_needing_an_excuse([result], min_reps = 2)
@@ -520,7 +513,7 @@ def test_an_undecided_action_the_result_only_matched_does_not_fail_the_audit(tmp
 
 
 def test_the_audit_still_fails_on_an_undecided_action_the_result_kept_differing_on(tmp_path):
-    # An undecided null excuses from the declared list unmeasured, so a differing action stays in scope.
+    # An undecided null excuses the declared list unmeasured, so a differing action stays in scope.
     result = null_run(tmp_path, "result", two_reps("settings", "AAA", "BBB"))
     null = null_run(tmp_path, "null", [("r100K", "rep0", "settings", "SAME", "SAME")])
     scope = U.actions_needing_an_excuse([result], min_reps = 2)
@@ -552,7 +545,6 @@ def test_a_corroborated_one_arm_only_action_still_needs_the_null_to_decide_it(tm
 
 
 def test_the_workflow_scopes_the_audit_with_the_verdicts_own_threshold(tmp_path):
-    # The audit must use the same --min-reps as the verdict.
     wf = WORKFLOW.read_text(encoding = "utf-8")
     audit = wf.split("--audit-null", 1)[1].split("outputs/parity-null-control", 1)[0]
     assert "--compared-in outputs/parity-result" in audit
@@ -560,7 +552,6 @@ def test_the_workflow_scopes_the_audit_with_the_verdicts_own_threshold(tmp_path)
 
 
 def missed_slot_payload(tmp_path: Path, name: str, action: str, reps: tuple[str, ...]) -> Path:
-    """Like `one_sided_payload`, except the base arm MISSED THE SLOT rather than failed to open."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -617,7 +608,6 @@ def test_a_difference_at_one_rung_does_not_demand_the_null_decide_another(tmp_pa
 
 
 def test_an_interrupted_retry_does_not_inherit_the_completion_it_superseded(tmp_path):
-    """An interrupted retry must not inherit the completion of the attempt it superseded."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for arm in ("base", "treatment"):
         cid = f"r100K.{arm}.rep0"
@@ -658,12 +648,10 @@ def test_an_interrupted_retry_does_not_inherit_the_completion_it_superseded(tmp_
     assert ("r100K", "settings") not in unstable, unstable
 
 
-# `--mode visible` / `--mode behaviour` have no structural entries; the audit must still run.
+# `--mode visible` and `behaviour` have no structural entries; the audit must still run.
 
 
 def test_the_cli_audits_a_single_repetition_under_forced_visible_mode(tmp_path, capsys):
-    """THE DEFECT. Same payload and same expectation as the auto-mode failure test above, with
-    `--mode visible` added: the audit must still run and still fail."""
     null_run(tmp_path, "visaudit", [("r100K", "rep0", "settings", "SAME", "SAME")])
     rc = U.main(["--audit-null", str(tmp_path / "visaudit"), "--mode", "visible"])
     out = capsys.readouterr().out
@@ -672,7 +660,6 @@ def test_the_cli_audits_a_single_repetition_under_forced_visible_mode(tmp_path, 
 
 
 def test_the_cli_audits_a_single_repetition_under_forced_behaviour_mode(tmp_path, capsys):
-    """The other forced mode, which reaches the same empty structural plan by the same line."""
     null_run(tmp_path, "behaudit", [("r100K", "rep0", "settings", "SAME", "SAME")])
     rc = U.main(["--audit-null", str(tmp_path / "behaudit"), "--mode", "behaviour"])
     out = capsys.readouterr().out
@@ -681,7 +668,6 @@ def test_the_cli_audits_a_single_repetition_under_forced_behaviour_mode(tmp_path
 
 
 def test_a_quiet_null_still_passes_the_audit_under_a_forced_mode(tmp_path, capsys):
-    """The positive control: reaching the audit in these modes must not make it fail everything."""
     null_run(tmp_path, "visquiet", two_reps("settings", "SAME", "SAME"))
     rc = U.main(["--audit-null", str(tmp_path / "visquiet"), "--mode", "visible"])
     out = capsys.readouterr().out
@@ -690,8 +676,7 @@ def test_a_quiet_null_still_passes_the_audit_under_a_forced_mode(tmp_path, capsy
 
 
 def _arm_payload(tmp_path: Path, name: str, regress: str | None, self_race: str | None) -> Path:
-    """One arm's payload. `regress` differs base-vs-head in BOTH reps; `self_race` differs base
-    against ITSELF in both reps, which is what makes an action look unstable."""
+    """`self_race` differs base against ITSELF in both reps, which makes an action look unstable."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -714,7 +699,6 @@ def _arm_payload(tmp_path: Path, name: str, regress: str | None, self_race: str 
 
 
 def test_the_other_runners_race_does_not_excuse_a_regression_on_this_one(tmp_path, capsys):
-    """A race seen only on the null's runner must not excuse a regression on the result's runner."""
     null = _arm_payload(tmp_path, "null", regress = None, self_race = "reasoning_toggle")
     result = _arm_payload(tmp_path, "result", regress = "reasoning_toggle", self_race = None)
 
@@ -775,7 +759,7 @@ def test_an_action_this_runner_could_not_decide_keeps_its_exemption(tmp_path):
 
 
 def test_a_declared_exemption_is_never_dropped_by_a_runner_measurement(tmp_path):
-    # The declared list is a standing claim about the app; only (rung, action) entries are runner-derived.
+    # The declared list is a claim about the app; only (rung, action) entries are runner-derived.
     null = _arm_payload(tmp_path, "null", regress = None, self_race = "reasoning_toggle")
     result = _arm_payload(tmp_path, "result", regress = None, self_race = None)
     imported, _derived, _ = U.unstable_set([null])
@@ -813,7 +797,6 @@ def _expect_payload(
     both: bool = False,
     expect_ok_value: object = True,
 ) -> Path:
-    """`action` runs on BOTH arms with the SAME digest; its assertion fails on `failed_on`."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -837,7 +820,6 @@ def _expect_payload(
 
 
 def test_a_control_that_stopped_working_is_not_excused_by_its_digest_exemption(tmp_path, capsys):
-    """A failed assertion is not a digest, so a digest exemption on the action does not reach it."""
     path = _expect_payload(tmp_path, "regressed", "stop_generation", failed_on = "treatment")
     assert "stop_generation" in U.UNSTABLE_ACTIONS
     assert U.report([path], "t", U.UNSTABLE_ACTIONS, min_reps = 2, min_compared = 16) == 1
@@ -852,7 +834,7 @@ def test_both_arms_failing_the_assertion_is_lost_coverage_not_a_difference(tmp_p
 
 
 def test_an_action_that_asserts_nothing_is_not_an_assertion_failure(tmp_path):
-    # `expect_ok is None` means no claim (and all pre-field payloads); it is not False.
+    # `expect_ok is None` means no claim, as in pre-field payloads; it is not False.
     path = _expect_payload(
         tmp_path, "none", "stop_generation", failed_on = None, expect_ok_value = None
     )
@@ -884,7 +866,6 @@ def test_an_assertion_that_failed_in_one_repetition_of_two_is_not_counted(tmp_pa
 
 
 def _reversing_expect_payload(tmp_path: Path, name: str, action: str) -> Path:
-    """`action` fails its assertion on TREATMENT in rep0 and on BASE in rep1."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -908,7 +889,6 @@ def _reversing_expect_payload(tmp_path: Path, name: str, action: str) -> Path:
 
 
 def test_an_assertion_that_blames_a_different_arm_each_time_is_not_corroborated(tmp_path, capsys):
-    """Assertion failures that blame opposite arms in different reps are uncorroborated, not a firm pair."""
     path = _reversing_expect_payload(tmp_path, "reversing", "stop_generation")
     assert U.report([path], "t", U.UNSTABLE_ACTIONS, min_reps = 2, min_compared = 16) == 0
     printed = capsys.readouterr().out
@@ -917,13 +897,11 @@ def test_an_assertion_that_blames_a_different_arm_each_time_is_not_corroborated(
 
 
 def test_an_assertion_that_blames_the_same_arm_twice_still_fails_the_job(tmp_path):
-    # A consistently failing build must survive the direction keying.
     path = _expect_payload(tmp_path, "consistent", "stop_generation", failed_on = "treatment")
     assert U.report([path], "t", U.UNSTABLE_ACTIONS, min_reps = 2, min_compared = 16) == 1
 
 
 def test_one_arm_only_that_swaps_arms_between_repetitions_is_not_corroborated(tmp_path, capsys):
-    # A race stopping treatment in rep0 and base in rep1 says nothing about either build.
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -947,7 +925,6 @@ def test_one_arm_only_that_swaps_arms_between_repetitions_is_not_corroborated(tm
 
 
 def _scope_payload(tmp_path: Path, name: str, actions: tuple[str, ...]) -> Path:
-    """Every listed action differs between the arms in both repetitions. Others are absent."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -965,7 +942,6 @@ def _scope_payload(tmp_path: Path, name: str, actions: tuple[str, ...]) -> Path:
 
 
 def test_a_scoped_action_with_no_rows_in_the_null_is_undecided_not_absent(tmp_path):
-    """A scoped action with no rows in the null is undecided, not dropped from the audit."""
     null = _scope_payload(tmp_path, "null", ("settings",))
     result = _scope_payload(tmp_path, "result", ("settings", "send_turn"))
     scope = U.actions_needing_an_excuse([result], 2)
@@ -1003,7 +979,6 @@ def test_an_action_outside_the_scope_is_not_required_to_exist(tmp_path):
 
 
 def test_a_broken_control_is_not_excused_because_its_digest_varies(tmp_path, capsys):
-    """keystroke's exemption covers capture timing, not a treatment composer that cannot type at all."""
     path = one_sided_payload(tmp_path, "broken", "keystroke", ("rep0", "rep1"))
     assert "keystroke" in U.UNSTABLE_ACTIONS
     assert "keystroke" not in P.RACY_EXECUTION
@@ -1020,7 +995,6 @@ def test_an_action_with_no_not_run_path_is_never_exempt_from_one_arm_only(tmp_pa
 
 
 def test_every_racy_execution_entry_states_its_mechanism():
-    # Every exemption needs a stated mechanism and markers that match specifically.
     for action, (why, markers) in P.RACY_EXECUTION.items():
         assert action in P.UNSTABLE_ACTIONS, action
         assert "not_run" in why or "not run" in why, action
@@ -1029,7 +1003,6 @@ def test_every_racy_execution_entry_states_its_mechanism():
 
 
 def test_a_racy_execution_action_is_not_put_in_the_audit_scope(tmp_path):
-    """RACY_EXECUTION actions stay out of the audit scope, so a stream-timing race cannot fail the job."""
     path = one_sided_payload(
         tmp_path,
         "racy",
@@ -1043,7 +1016,6 @@ def test_a_racy_execution_action_is_not_put_in_the_audit_scope(tmp_path):
 
 
 def test_a_direction_reversing_one_sided_pair_is_not_put_in_the_audit_scope(tmp_path):
-    # Pairs blaming opposite arms cannot move the verdict, so they stay out of the scope.
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
         for arm in ("base", "treatment"):
@@ -1073,7 +1045,7 @@ def test_a_control_the_head_cannot_open_is_still_in_the_audit_scope(tmp_path):
 
 
 def test_a_removed_stop_button_is_not_exempt_just_because_stop_generation_can_race(tmp_path):
-    """Exempt only the not_run reason named, not the action; a removed Stop button is a regression."""
+    """Only the named not_run reason is exempt; a removed Stop button is a regression."""
     path = one_sided_payload(
         tmp_path,
         "removed",
@@ -1118,8 +1090,6 @@ def streaming_pair_rows(
     treat_scaffold: str | None = None,
     treat_role: str | None = None,
 ) -> list[dict]:
-    """Pair captured while one message still streams on both arms; only its in-flight tail may differ."""
-
     def side(
         cid: str,
         tail: str,
@@ -1179,7 +1149,6 @@ def streaming_null(tmp_path: Path, name: str, cells: list[list[dict]]) -> Path:
 
 
 def test_a_mid_stream_tail_is_still_a_refusal_and_never_a_pass():
-    # The verdict must stay NOT_COMPARABLE; only what the null counts changes.
     rows = streaming_pair_rows(
         "r100K.base.rep0",
         "r100K.treatment.rep0",
@@ -1213,7 +1182,6 @@ def test_a_refusal_that_read_the_settled_thread_is_an_observation():
 
 
 def test_an_ordinary_refusal_is_still_blind():
-    # Control: a failed capture has no settled reading and stays at zero observations.
     blind = {"verdict": P.NOT_COMPARABLE, "reason": "threadRoot is not a function"}
     row = P.derive_unstable([("keystroke", blind), ("keystroke", blind)])["keystroke"]
     assert row["observations"] == 0
@@ -1344,7 +1312,6 @@ def test_the_audit_still_fails_when_the_capture_itself_was_blind(tmp_path):
 
 
 def test_a_settled_match_can_never_grow_the_excuse_set(tmp_path):
-    # A null of only settled-match refusals derives an empty measured set.
     null = streaming_null(
         tmp_path,
         "narrow",

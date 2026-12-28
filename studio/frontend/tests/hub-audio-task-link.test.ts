@@ -80,7 +80,6 @@ test("Separate's repo link opens a page this browser can load, never the relay",
   const link = () => `${getHubWebEndpoint()}/${AUDIO_CPP_REPO}`;
   try {
     assert.equal(link(), "https://huggingface.co/audio-cpp/audio.cpp-gguf");
-    // A reachable mirror: /api/health names it and the relay carries the API calls.
     setHfEndpoints("http://studio.local/api/hub/proxy/abc123", null, "huggingface", { endpoint: true });
     setHubPageLinks("https://hf-mirror.example/");
     assert.equal(getHfEndpoint(), "http://studio.local/api/hub/proxy/abc123");

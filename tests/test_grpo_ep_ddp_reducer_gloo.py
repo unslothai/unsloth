@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GRPO's manual DDP reducer (`_unsloth_average_gradients`, unsloth/models/rl.py) under expert parallel.
-
-zoo's GRPO loss runs the unwrapped model, so DDP never reduces and Unsloth averages the gradients itself. Expert
-parallel keeps every expert shard out of DDP (`_ddp_params_and_buffers_to_ignore`): each rank holds different
-experts of the same shape and ep_native syncs them (/ world hook, replica sum). The reducer must skip them too,
-else rank 0's experts are averaged with rank 1's. Expert LoRA plus LoRA on every Linear (so DDP wraps), gloo CPU,
-fp32, each rank its own rows; gradients vs one process on all rows."""
+"""Expert shards are DDP-ignored and differ per rank; GRPO's gradient average must skip them."""
 
 import multiprocessing
 import os
@@ -67,7 +61,7 @@ def _case(rank, world, ep):
     group = epn._mesh(model).get_group()
     ddp = DistributedDataParallel(model)
     assert ddp.parameters_to_ignore, "expert parallel left no parameter out of DDP"
-    # GRPO: the loss runs the unwrapped module (DDP's reducer never fires), then the manual average.
+    # GRPO's loss runs the unwrapped module, so DDP's reducer never fires.
     (_sum_loss(model, *rows[rank]) * world / n).backward()
     epn.ep_sync_expert_grads(model)
     _average_gradients()(ddp)
@@ -99,7 +93,7 @@ def _worker(rank, world, tmp, ep):
     )
     try:
         res = _case(rank, world, ep)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -143,7 +137,7 @@ def test_grpo_manual_reducer_leaves_expert_shards_to_expert_parallel(world, ep):
         got, want = r["got"], r["want"]
         assert set(got) == set(want), sorted(set(got) ^ set(want))[:6]
         experts = [k for k in want if ".experts." in k and "lora_" in k]
-        assert experts and len(experts) < len(want)  # expert and non-expert LoRA both train
+        assert experts and len(experts) < len(want)
         for k in want:
             torch.testing.assert_close(
                 got[k], want[k], rtol = 1e-5, atol = 1e-6, msg = lambda m, k = k: f"{k}: {m}"
@@ -151,7 +145,6 @@ def test_grpo_manual_reducer_leaves_expert_shards_to_expert_parallel(world, ep):
 
 
 def test_reducer_skips_ddp_ignored_parameters(monkeypatch):
-    # Single process stand-in: whatever DDP ignores keeps this rank's gradient.
     import torch.distributed as dist
     from types import SimpleNamespace
 

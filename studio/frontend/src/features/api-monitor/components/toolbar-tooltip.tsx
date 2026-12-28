@@ -8,7 +8,6 @@ import {
 } from "@/components/ui/tooltip";
 import type { ReactElement, ReactNode } from "react";
 
-// The span is the trigger because a disabled button fires no pointer events.
 export function ToolbarTooltip({
   label,
   children,

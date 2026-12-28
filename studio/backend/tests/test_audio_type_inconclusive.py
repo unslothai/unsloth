@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unreadable tokenizer_config.json must not count as not-audio; None also means could-not-tell."""
-
 from __future__ import annotations
 
 import importlib
@@ -45,7 +43,6 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 from core.training.trainer import _AUDIO_SNIFF_ROWS as _SNIFF_ROWS  # noqa: E402
 from core.training.trainer import UnslothTrainer  # noqa: E402
 
-# Drop the stubs so they do not outlive this module and skew other tests.
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
@@ -68,7 +65,6 @@ class _Dataset:
 
 
 def _trainer(*, audio_type, known, dataset_audio):
-    """A stand-in carrying only what load_and_format_dataset reads."""
     errors: list[str] = []
     trainer = SimpleNamespace(
         should_stop = False,
@@ -120,9 +116,7 @@ def _run(
 
 
 def test_the_stubs_do_not_outlive_this_module():
-    """A leaked stub makes utils.hardware skip shared-policy cases silently in later modules."""
     from utils.hardware import hardware as hw
-
     for name in _STUBBED:
         assert name not in sys.modules, name
     if _STUBBED:
@@ -171,8 +165,6 @@ def test_every_probe_site_records_whether_it_was_definitive():
 
 
 class _TypedDataset(_Dataset):
-    """A dataset with a real `features` schema and rows, as a loaded HF dataset has."""
-
     def __init__(
         self,
         features,
@@ -238,7 +230,6 @@ def test_a_raw_text_run_is_never_refused(monkeypatch):
 
 
 def test_a_transient_probe_failure_is_rechecked_after_the_tokenizer_loads(monkeypatch):
-    # A transient error can leave the probe inconclusive while the next load succeeds.
     import core.training.trainer as trainer_mod
 
     answers = [(None, False), ("whisper", True)]
@@ -425,8 +416,7 @@ def test_the_first_tokenizer_load_failing_still_reaches_the_retry(monkeypatch):
     trainer = UnslothTrainer()
     trainer.pre_detect_and_load_tokenizer("org/spark", is_dataset_audio = True)
 
-    # A failed root load may first try the tokenizer-compat/ subfolder (#21340); the LLM/ retry
-    # must still follow it.
+    # A failed root load may try tokenizer-compat/ first (#21340); the LLM/ retry still follows.
     assert [a for a in attempts if a != "tokenizer-compat"] == [
         None,
         "LLM",

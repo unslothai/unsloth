@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the static step skip on a U-Net pipeline (SDXL: ``pipe.unet``, CFG batched into one call per step)."""
-
 from __future__ import annotations
 
 import types
@@ -18,8 +16,6 @@ SDXL = "stabilityai/stable-diffusion-xl-base-1.0"
 
 
 class _UNet(torch.nn.Module):
-    """UNet2DConditionModel's call shape: positional (sample, timestep), tuple out with return_dict=False."""
-
     def __init__(self):
         super().__init__()
         self.calls = 0
@@ -43,7 +39,6 @@ def _render(pipe, steps):
     ss.reset_static_step_skip(pipe, steps, step_signal = True)
     outs = []
     for i in range(steps):
-        # SDXL batches CFG: one U-Net call per step on a doubled batch.
         outs.append(
             pipe.unet(
                 torch.zeros(2, 4, 8, 8), torch.tensor([1000.0 * (1 - i / steps)]), return_dict = False
@@ -78,7 +73,6 @@ def test_no_denoiser_declines():
 def test_sdxl_auto_row_skips_every_other_step_at_25_on_max():
     plan = dcache.auto_static_skip_plan((SDXL,), "max", 25, env = {})
     assert plan == {"every": 2, "min_steps": 25}
-    # Default tier never skips automatically; the distilled turbo sibling (1 step) has no row.
     assert dcache.auto_static_skip_plan((SDXL,), "default", 25, env = {}) is None
     assert dcache.auto_static_skip_plan(("stabilityai/sdxl-turbo",), "max", 1, env = {}) is None
     pipe = _sdxl_pipe()
@@ -90,7 +84,6 @@ def test_sdxl_auto_row_skips_every_other_step_at_25_on_max():
     want = ss.static_schedule(25, every = 2)
     assert pipe.unet.calls == sum(want) == 16
     assert ss.static_skip_stats(pipe)["stats"] == {"calls": 25, "computed": 16, "skipped": 9}
-    # Fewer steps than measured compute every step.
     pipe.unet.calls = 0
     _render(pipe, 20)
     assert pipe.unet.calls == 20
@@ -98,8 +91,7 @@ def test_sdxl_auto_row_skips_every_other_step_at_25_on_max():
 
 @pytest.mark.parametrize("by_keyword", [False, True])
 def test_a_skipped_step_never_returns_another_latent_shape(by_keyword):
-    """The reuse key reads the latent whether it comes positionally or as ``sample=`` (UNet2DConditionModel's
-    keyword): a step whose latent changed shape computes instead of returning the last step's output."""
+    """The reuse key must read the latent passed positionally or as sample=."""
     plan = dcache.auto_static_skip_plan((SDXL,), "max", 25, env = {})
     pipe = _sdxl_pipe()
     ss.install_static_step_skip(pipe, settings = ss.auto_static_settings(plan, env = {}))
@@ -119,8 +111,7 @@ def test_a_skipped_step_never_returns_another_latent_shape(by_keyword):
 
 
 def test_skip_survives_diffusers_model_offload_reattach():
-    """Studio installs the skip before placement; diffusers removes and re-adds model offload hooks
-    on every call (maybe_free_model_hooks), so the layer must stay in the call path."""
+    """diffusers re-adds offload hooks every call, so the skip stays in the call path."""
     hooks = pytest.importorskip("accelerate.hooks")
     pipe = _sdxl_pipe()
     assert (
@@ -166,8 +157,7 @@ def _linear_render(pipe, steps):
 
 
 def test_whole_module_compile_keeps_one_graph():
-    # Studio compiles the SDXL U-Net whole (``unet.compile()``), which traces the forward slot, i.e. this layer.
-    # Its step counters must stay out of dynamo: one graph for the forward, no per-step recompiles.
+    # The skip's step counters must stay out of dynamo, or every step recompiles.
     dynamo = pytest.importorskip("torch._dynamo")
     from torch._dynamo.utils import counters
 
@@ -191,8 +181,7 @@ def test_whole_module_compile_keeps_one_graph():
 
 
 def test_skip_in_front_of_the_compiled_call_decides_outside_it():
-    # With CUDA graphs on, the graph sits at ``_compiled_call_impl`` and the skip goes in front of it: a computed
-    # step runs the compiled call (whose own read of ``forward`` passes through), a skipped step never enters it.
+    # With CUDA graphs on, the skip fronts _compiled_call_impl.
     dynamo = pytest.importorskip("torch._dynamo")
     from torch._dynamo.utils import counters
 
@@ -230,8 +219,7 @@ def test_skip_in_front_of_the_compiled_call_decides_outside_it():
     "skip_first", [True, False], ids = ["skip-then-compile", "compile-then-skip"]
 )
 def test_fullgraph_whole_compile_without_a_graph_keeps_the_skip_outside(skip_first, monkeypatch):
-    # Max tier compiles the U-Net whole with fullgraph=True; with CUDA graphs off (or ROCm) nothing fronts the skip
-    # at graph install, and on torch 2.13+ its dynamo-disabled frames inside that trace raise on the first render.
+    # On torch 2.13+ the skip's dynamo-disabled frames raise in a fullgraph trace.
     dynamo = pytest.importorskip("torch._dynamo")
     from torch._dynamo.utils import counters
 
@@ -277,8 +265,7 @@ def test_fullgraph_whole_compile_without_a_graph_keeps_the_skip_outside(skip_fir
 
 
 def test_force_eager_gate_keeps_a_fronted_skip_off_the_compiled_call():
-    # A detailer pass gates a whole-compiled U-Net to eager; a fronted skip must not route it back into the compiled
-    # (graphed) call, which would recompile at every crop size.
+    # A fronted skip must not route an eager-gated U-Net into the compiled call.
     from core.inference import diffusion_bg_compile as bg
 
     pipe = _sdxl_pipe(_LinearUNet())

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A card without bf16 computes MOSS-Image, Krea-2 and Qwen-Image in float32. The download plan asks for the text
-encoder with the card's float16 and the loader with the family's float32: both must give the same answer, the hosted
-int8 encoder when the dense one does not fit host RAM."""
-
 from __future__ import annotations
 
 import os
@@ -71,7 +67,6 @@ def test_plan_and_loader_keep_the_dense_encoder_when_it_fits(monkeypatch, name):
     _host(monkeypatch, HOST_256)
     for target in (CARD, LOADER):
         assert _file(name, AutoTeQuant("int8"), target) is None
-        # an explicit request is the user's choice
         assert _file(name, "int8", target) is not None
 
 
@@ -81,7 +76,7 @@ def test_the_dense_encoder_is_priced_in_float32(monkeypatch):
     fits, why = tpq.dense_fp16_encoder_fits_host(fam, fam.base_repo, ("transformer",))
     assert fits is True and "float32" in why
     dense = int(why.split("~")[1].split(" ")[0])
-    assert dense > 2 * 8000  # the 8.9 GB bf16 encoder, widened
+    assert dense > 2 * 8000
 
 
 @pytest.mark.parametrize("value, reading, takes", [("0", HOST_31, False), ("1", HOST_256, True)])
@@ -101,7 +96,7 @@ def test_other_families_and_cards_are_unchanged(monkeypatch):
     _host(monkeypatch, HOST_31)
     # computed in float16 there, and not validated in it
     assert _file("flux.3-klein", "int8", CARD) is None
-    # computed in float32 and served by the same file, but not rendered on a T4
+    # float32 with the same file, but not rendered on a T4
     for name in ("qwen-image-edit", "hunyuanimage-2.1"):
         for target in (CARD, LOADER):
             assert _file(name, "int8", target) is _file(name, AutoTeQuant("int8"), target) is None
@@ -140,7 +135,7 @@ def test_the_planner_settles_one_pick_for_the_whole_load(monkeypatch):
         False,
     )
     assert pick is True
-    _host(monkeypatch, HOST_256)  # RAM freed between the download and the load
+    _host(monkeypatch, HOST_256)
     with tpq.fp16_te_pick_scope(pick):
         assert _file("krea-2", AutoTeQuant("int8"), LOADER) is not None
 
@@ -158,8 +153,7 @@ def test_a_float32_encoder_keeps_its_bf16_weights_stored_and_computes_the_same(
     monkeypatch,
     int8_file,  # noqa: F811
 ):
-    # The stored bf16 weights widen through diffusers' hooks. Backend CI has no diffusers; the VAE seam guard job does
-    # and sets this, so a skip there fails.
+    # Backend CI lacks diffusers; the VAE seam guard job sets this to forbid skips.
     if os.environ.get("UNSLOTH_TE_INT8_FP32_TEST_REQUIRE") != "1":
         pytest.importorskip("diffusers.hooks")
     from core.inference.video_minimax_h3_te import _int8_convrot_linear_class
@@ -169,7 +163,7 @@ def test_a_float32_encoder_keeps_its_bf16_weights_stored_and_computes_the_same(
         if tensor.dtype == torch.float32 and not key.endswith(".weight_scale"):
             state[key] = tensor.to(torch.bfloat16)
     path = _container(path.parent, INT8_NAME, state, tpq.TE_PREQUANT_FORMAT_INT8_CONVROT, "int8")
-    # never fake torch.cuda.is_available here: a first diffusers import under it fails and leaves duplicate classes
+    # Faking torch.cuda.is_available breaks a first diffusers import (duplicate classes).
     monkeypatch.setattr(tpq, "_keeps_bf16_weights_mapped", lambda: False)
     widened = _load(path)
     monkeypatch.setattr(tpq, "_keeps_bf16_weights_mapped", lambda: True)

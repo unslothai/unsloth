@@ -4,12 +4,16 @@
 import { authFetch } from "@/features/auth";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
+export type PromptKind = "image" | "video" | "audio" | "music";
+
 export interface PromptEntry {
   id: string;
   name: string;
   text: string;
   createdAt: number;
   updatedAt: number;
+  kind?: PromptKind | null;
+  itemId?: string | null;
 }
 
 export interface PromptListEntry {

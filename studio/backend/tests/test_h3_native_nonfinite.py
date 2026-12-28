@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 native (sd.cpp) refuses a NaN render (flat black/white frames + constant full-scale PCM).
-
-Clips mimic sd.cpp: MJPEG + PCM s16 in AVI (sd-server) and VP8 + PCM s16 in Matroska (sd-cli WebM)."""
-
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -35,7 +31,7 @@ def _probe(path):
 
 
 def _write_clip(path: Path, frames, audio) -> Path:
-    """``frames``: uint8 (H, W, 3) arrays; ``audio``: int16 mono samples, or None for no soundtrack."""
+    """frames: uint8 (H, W, 3); audio: int16 mono, or None for no soundtrack."""
     is_avi = path.suffix == ".avi"
     with av.open(str(path), mode = "w", format = "avi" if is_avi else "matroska") as output:
         video = output.add_stream("mjpeg" if is_avi else "libvpx", rate = _FPS)
@@ -70,7 +66,7 @@ def _flat(value):
 
 
 def _dark_noise():
-    # A night scene: every pixel 1-3 levels above black. The lossy encode flattens it to almost one value.
+    # The lossy encode flattens these near-black frames to almost one value.
     rng = np.random.default_rng(0)
     return [rng.integers(1, 4, (_SIDE, _SIDE, 3), dtype = np.uint8) for _ in range(_FRAMES)]
 
@@ -109,11 +105,10 @@ def test_a_nan_render_is_flagged_in_both_containers(tmp_path, suffix, value, lev
 def test_legitimate_and_ambiguous_clips_are_kept(tmp_path, suffix, case):
     frames, audio = {
         "dark_noise_with_sound": (_dark_noise(), _samples()),
-        # A clip that really is black (or saturated to it) keeps its soundtrack, so it is never refused.
+        # A really black or saturated clip keeps its soundtrack, so it is never refused.
         "flat_black_with_sound": (_flat(0), _samples()),
         "flat_black_silent": (_flat(0), _samples(0)),
         "flat_white_with_sound": (_flat(255), _samples()),
-        # Only the soundtrack is broken: the frames are real, so this is not the NaN render fingerprint.
         "dark_noise_full_scale_audio": (_dark_noise(), _samples(-32767)),
         "flat_black_no_audio": (_flat(0), None),
         "flat_black_half_scale_dc": (_flat(0), _samples(-16000)),

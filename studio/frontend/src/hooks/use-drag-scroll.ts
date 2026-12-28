@@ -5,7 +5,7 @@ import { useCallback, useRef } from "react";
 
 const DRAG_THRESHOLD_PX = 4;
 
-/** A drag-scrolled strip; `data-at-end` drops its fade. Touch keeps native scrolling. */
+/** data-at-end drops the fade; touch scrolls natively. */
 export function useDragScroll<T extends HTMLElement>(): (element: T | null) => void {
   const cleanup = useRef<(() => void) | null>(null);
   return useCallback((element: T | null) => {
@@ -41,7 +41,7 @@ export function useDragScroll<T extends HTMLElement>(): (element: T | null) => v
       start = null;
       element.style.cursor = "";
     };
-    // A drag ends on a chip: swallow that one click so the drag does not also pick a filter.
+    // Swallow the click ending a drag, so it does not also pick a filter.
     const onClick = (event: MouseEvent) => {
       if (!dragged) return;
       dragged = false;

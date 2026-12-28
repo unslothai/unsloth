@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Only models that generate are left-padded: a BERT classifier reads the first token, which left padding makes a pad."""
+"""Only generating models are left-padded: a BERT classifier reads the first token."""
 
 import json
 
@@ -59,7 +59,7 @@ def test_a_classifier_keeps_the_published_side(tmp_path, published, expected):
     tokenizer = _tokenizer(tmp_path / "t", published)
     _keep_classifier_padding_side(_classifier(), tokenizer, str(tmp_path / "t"), subfolder = "")
     assert tokenizer.padding_side == expected
-    for side in ("left", "right"):  # for_inference / for_training
+    for side in ("left", "right"):
         _set_padding_side(tokenizer, side)
         assert tokenizer.padding_side == expected
 
@@ -100,7 +100,7 @@ def test_save_side_by_model(tmp_path):
         )
     )
 
-    class RepoCodeVLM(transformers.PreTrainedModel):  # its own generate(), no GenerationMixin
+    class RepoCodeVLM(transformers.PreTrainedModel):
         config_class = transformers.LlamaConfig
 
         def generate(self):

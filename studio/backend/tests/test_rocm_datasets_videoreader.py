@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torchvision 0.26 dropped torchvision.io.VideoReader, and datasets <= 4.8.3 imports it unguarded.
-The ROCm 7.1 / 7.2 torch 2.11 routes land torchvision 0.26, so those installs must carry datasets
-4.8.4+ through studio.txt and every constrained step; the default plan keeps datasets==4.3.0."""
+"""torchvision 0.26 dropped VideoReader, which datasets <= 4.8.3 imports unguarded."""
 
 from __future__ import annotations
 
@@ -37,7 +35,7 @@ def _torchvision_spec(stack, plan: str) -> str:
 
 
 def _torchvision_for(stack, plan: str, version: str) -> str:
-    """A torchvision the plan can land; asserted so a spec change cannot silently void the case."""
+    """Asserted so a spec change cannot silently void the case."""
     spec = SpecifierSet(str(Requirement(_torchvision_spec(stack, plan)).specifier))
     assert Version(version) in spec, f"{plan} cannot land torchvision {version} ({spec})"
     return version + "+rocm7.2"
@@ -71,7 +69,6 @@ def _datasets_pins(path: Path) -> list[Version]:
 
 
 def _capture_install(stack, monkeypatch) -> dict[str, list[Version]]:
-    """Run pip_install_try on studio.txt and read the -r / -c files the command was given."""
     seen: dict[str, list[Version]] = {}
 
     def fake_run(cmd, *args, **kwargs):
@@ -153,8 +150,7 @@ def test_repair_after_studio_txt_lifts_datasets(
     ],
 )
 def test_boot_check_accepts_the_datasets_the_installer_chose(torchvision, datasets, missing):
-    """verify_install reads studio.txt; a datasets 4.8.4 the installer put down for torchvision
-    0.26 must not read as studio_deps_missing, or Desktop and reruns repair forever."""
+    """A datasets 4.8.4 installed for torchvision 0.26 must not read as studio_deps_missing."""
     import install_manifest
 
     installed = {"datasets": datasets}

@@ -7,6 +7,7 @@ import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import { LruMap } from "@/features/hub/lib/lru-map";
 import { isHuggingFaceOffline } from "@/features/hub/lib/network";
 import { fingerprintToken } from "@/features/hub/lib/token-fingerprint";
+import { cjk } from "@/lib/cjk-emphasis";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import {
   type MarkdownPluginNeeds,
@@ -370,7 +371,7 @@ async function loadReadmeFromCache({
 }
 
 function loadPlugins(needs: MarkdownPluginNeeds): ReadmePlugins {
-  const plugins: ReadmePlugins = { code: codePlugin };
+  const plugins: ReadmePlugins = { cjk, code: codePlugin };
   if (needs.math) plugins.math = streamdownMath;
   if (needs.mermaid) plugins.mermaid = streamdownMermaid;
   return plugins;

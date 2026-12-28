@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// TimeoutError on Chromium/Gecko; AbortError on WebKit and on engines without signal.reason.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -14,7 +12,7 @@ const TIMED_OUT =
 test("a timeout is named as one on every engine", () => {
   assert.equal(describeVariantListingError(new DOMException("x", "TimeoutError")), TIMED_OUT);
   assert.equal(describeVariantListingError(new DOMException("x", "AbortError")), TIMED_OUT);
-  // Older WebKit: DOMException does not inherit from Error, so instanceof misses it.
+  // Old WebKit's DOMException fails instanceof Error.
   assert.equal(describeVariantListingError({ name: "TimeoutError" }), TIMED_OUT);
   assert.equal(describeVariantListingError({ name: "AbortError", message: "" }), TIMED_OUT);
 });

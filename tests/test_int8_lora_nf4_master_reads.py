@@ -166,7 +166,10 @@ def test_legacy_merged_save_after_conversion_is_bitwise_the_unconverted_save(cpu
 
     model, proj = _tiny_llama_qlora()
     options = dict(
-        save_method = "merged_16bit", push_to_hub = False, temporary_location = str(tmp_path / "scratch")
+        save_method = "merged_16bit",
+        push_to_hub = False,
+        temporary_location = str(tmp_path / "scratch"),
+        safe_serialization = None,  # the default writes pytorch_model.bin with two CPU cores or fewer
     )
     unsloth_save_pretrained_merged(model, str(tmp_path / "plain"), **options)
     _attach_cpu_state(proj.base_layer)
@@ -179,7 +182,7 @@ def test_legacy_merged_save_after_conversion_is_bitwise_the_unconverted_save(cpu
 
 
 def _two_converted_layers(monkeypatch):
-    """Two converted 4-bit bases with their masters "in host RAM"; a copy stands in for the GPU copy on CPU."""
+    """On CPU, a copy stands in for moving the host-RAM master to the GPU."""
     from unsloth.models import float8_training as f8t
 
     monkeypatch.setattr(
@@ -202,8 +205,7 @@ def _two_converted_layers(monkeypatch):
 
 
 def test_generic_merge_brings_one_master_at_a_time_to_the_gpu(cpu_dequant, tmp_path, monkeypatch):
-    """save_pretrained_merged / push_to_hub_merged / GGUF onto the live 4-bit base (unsloth_zoo's dequant merge
-    base): zoo decodes one layer at a time, and only that layer's master is on the GPU while it does."""
+    """zoo decodes one layer at a time, and only that layer's master may be on the GPU."""
     import unsloth_zoo.saving_utils as zoo_saving
 
     from unsloth import save
@@ -234,9 +236,8 @@ def test_generic_merge_brings_one_master_at_a_time_to_the_gpu(cpu_dequant, tmp_p
         save.unsloth_generic_save(
             model, None, str(tmp_path / "out"), save_method = "merged_16bit", push_to_hub = False
         )
-    # (is each layer's master on the GPU): none outside a read, only the layer being read inside one.
+    # Each tuple says whether each layer's master is on the GPU.
     assert seen == [(False, False), (True, False), (False, True)]
-    # Back in host RAM in the same host tensors, still attached, and zoo's reader is its own again.
     for base, host, state in zip(bases, hosts, states):
         assert (
             base.weight.data_ptr() == host.data_ptr()
@@ -284,7 +285,6 @@ def test_cleanup_puts_every_master_back_and_keeps_the_exports_error(cpu_dequant,
     assert not hasattr(raised.value, "add_note") or any(
         "host allocation failed" in n for n in notes
     )
-    # Without an export error the cleanup error surfaces.
     with pytest.raises(MemoryError):
         with int8_nf4_masters_resident(model):
             pass
@@ -361,7 +361,7 @@ def test_overlapping_exports_keep_the_lazy_reader_until_the_last_one_ends(monkey
     first.__enter__()
     second.__enter__()
     first.__exit__(None, None, None)
-    # The second export is still decoding: its layers must still go through the wrapper.
+    # The second export is still decoding, so its layers must still use the wrapper.
     assert getattr(zoo_saving.dequantize_module_weight, "_unsloth_lazy_master", False)
     second.__exit__(None, None, None)
     assert zoo_saving.dequantize_module_weight is reader

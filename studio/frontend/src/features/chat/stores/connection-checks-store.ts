@@ -5,7 +5,7 @@ import { create } from "zustand";
 import type { ConnectionCheck } from "../connection-status";
 
 interface ConnectionChecksState {
-  /** Last check per connection id. In memory only: a result is stale by the next launch. */
+  /** In memory only: results are stale by next launch. */
   checks: Record<string, ConnectionCheck>;
   checking: Record<string, true>;
   setChecking: (providerId: string, checking: boolean) => void;

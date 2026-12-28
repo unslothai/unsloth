@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float32 masters + bf16 gather: GDN A_log / dt_bias must reach the forward in float32, as on one GPU.
-Two gloo ranks on CPU vs one process, tiny Qwen3-Next."""
+"""GDN A_log / dt_bias must reach the forward in float32, as on one GPU."""
 
 import json
 import os
@@ -27,7 +26,7 @@ STEPS = 5
 def _model():
     m = _build(REPO_ID, "AutoModelForCausalLM")
     m.config.torch_dtype = torch.bfloat16  # float32 masters, bf16 compute: the gather dtype is bf16
-    with torch.no_grad():  # distinct, non-round decay values (bf16 rounds them visibly)
+    with torch.no_grad():  # non-round values, so bf16 rounding is visible
         for name, p in m.named_parameters():
             if name.endswith(DECAY):
                 g = torch.Generator().manual_seed(len(name))
@@ -72,7 +71,7 @@ def _train(
     step_fn,
     foreach = None,
 ):
-    # The sharded run: a plain user-built foreach AdamW over model.parameters(), no Unsloth group split.
+    # A plain user-built foreach AdamW, no Unsloth group split.
     opt = torch.optim.AdamW(model.parameters(), lr = 1e-3, foreach = foreach)
     losses, decay_grads = [], None
     for step in range(STEPS):
@@ -171,8 +170,6 @@ def test_full_ft_float32_decay_params_gathered_as_float32(tmp_path):
     print(r)
     assert r["n_decay"] > 0, r
     assert r["seen"] == {"A_log": ["torch.float32"], "dt_bias": ["torch.float32"]}, r
-    # Kept as float32 Replicate DTensors: a plain foreach AdamW over model.parameters() steps, and the
-    # averaged gradients keep the replicas identical.
     assert r["all_dtensor"] and r["decay_layout"] == ["torch.float32:True"], r
     assert r["replica_diff"] == 0.0 and r["decay_names_kept"], r
     assert r["unchecked"] == 0 and r["drift"] == 0.0, r

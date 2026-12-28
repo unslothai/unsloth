@@ -155,7 +155,39 @@ def test_codex_app_switches_the_app_while_running_and_back_on_exit(studio):
     assert ("POST", f"{BASE}/api/auth/api-keys", {"name": "Codex app"}) in studio["calls"]
     assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
     assert APP_KEY not in result.output
-    assert "Switched the Codex app back" in result.output
+    assert "Switched Codex back" in result.output
+
+
+@pytest.mark.parametrize(
+    ("platform", "name", "returncode", "opens"),
+    [
+        ("darwin", "posix", 0, "com.openai.codex"),
+        ("darwin", "posix", 1, None),
+        ("win32", "nt", 0, "OpenAI.Codex_*!*"),
+        ("win32", "nt", 1, None),
+        ("linux", "posix", 0, None),
+    ],
+)
+def test_codex_app_opens_the_chatgpt_app_or_says_so(
+    monkeypatch, capsys, platform, name, returncode, opens
+):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return start.subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(start, "sys", SimpleNamespace(platform = platform))
+    monkeypatch.setattr(start, "os", SimpleNamespace(name = name))
+    monkeypatch.setattr(start.subprocess, "run", run)
+
+    start._open_codex_app()
+
+    told = "Open the ChatGPT app now" in capsys.readouterr().out
+    assert told == (opens is None)
+    if opens:
+        assert opens in commands[0][-1]
+    assert bool(commands) == (platform != "linux")
 
 
 def test_codex_app_switches_back_when_unsloth_stops_answering(studio, monkeypatch):
@@ -284,6 +316,38 @@ def test_app_refuses_a_remote_server_without_an_explicit_key(studio, monkeypatch
     assert result.exit_code == 1
     assert "--api-key" in result.output
     assert not (studio["home"] / ".codex").exists()
+
+
+def test_app_never_sends_its_saved_key_to_an_unverified_server(studio, monkeypatch, tmp_path):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising = False)
+    monkeypatch.setattr(start, "_opencode_command", lambda *_: ("opencode", False))
+    sent, http_json = [], start._http_json
+
+    def recorded(method, url, token, *args, **kwargs):
+        sent.append(token)
+        return http_json(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", recorded)
+    config = studio["home"] / ".config" / "opencode" / "opencode.json"
+    for _ in range(2):
+        assert CliRunner().invoke(start.start_app, ["opencode", "--app"]).exit_code == 0
+    assert studio["minted"] == 1 and APP_KEY in sent
+    before = config.read_text()
+
+    # A key the user passed with --api-key gets this far without the identity check.
+    cache = tmp_path / "agent_api_key.json"
+    cache.write_text(json.dumps({"servers": {BASE: {"saved": [CLI_KEY], "minted": []}}}))
+    monkeypatch.setattr(start, "verify_studio_identity", lambda base: False)
+    sent.clear()
+    result = CliRunner().invoke(start.start_app, ["opencode", "--app"])
+
+    assert set(sent) == {CLI_KEY}
+    assert result.exit_code == 1 and "--api-key" in result.output
+    assert config.read_text() == before
+
+    result = CliRunner().invoke(start.start_app, ["opencode", "--app", "--api-key", CLI_KEY])
+    assert result.exit_code == 0, result.output
+    assert APP_KEY not in sent
 
 
 def test_codex_app_never_revokes_an_explicit_key(studio, monkeypatch):

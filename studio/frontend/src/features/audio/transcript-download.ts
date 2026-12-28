@@ -7,16 +7,16 @@ import {
   type TranscriptExport,
   type TranscriptExportFormat,
   exportFileName,
-  exportTranscript,
+  transcriptFile,
 } from "./transcript-export";
 
 export async function downloadTranscript(
   format: TranscriptExportFormat,
   input: TranscriptExport,
 ): Promise<boolean> {
-  const { content: text, mime } = exportTranscript(format, input);
   try {
-    await downloadFile(text, exportFileName(input.title, format), mime);
+    const { content, mime } = await transcriptFile(format, input);
+    await downloadFile(content, exportFileName(input.title, format), mime);
     return true;
   } catch (error) {
     if (!isDownloadCancelled(error))

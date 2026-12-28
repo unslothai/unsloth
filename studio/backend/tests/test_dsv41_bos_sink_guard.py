@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-V4.1-Flash-1214 launches set LLAMA_DSV41_BOS_SINK_GUARD=1 when the llama.cpp build reads it."""
-
 from __future__ import annotations
 
 import ast
@@ -153,7 +151,6 @@ def test_marker_joins_the_shared_libllama_scan():
 
 
 def test_launch_loop_applies_the_guard_to_the_spawned_env():
-    """The llama-server spawn loop routes its per-attempt env through _dsv41_bos_sink_guard_env."""
     src = Path(lc.__file__).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     hits = []

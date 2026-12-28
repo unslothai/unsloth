@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CP over DDP / accelerate FSDP2 must start the float16 GradScaler at 2**16 / world (rank grads are world x one GPU's)."""
-
 import types
 
 import pytest
@@ -13,9 +11,7 @@ from unsloth import context_parallel as cp
 
 SCALE = 2.0**16
 TOKENS = 8
-FP16_GRAD = (
-    40000.0  # one GPU's scaled per-token output gradient at 2**16: below the float16 max (65504)
-)
+FP16_GRAD = 40000.0  # One GPU's scaled per-token output gradient; the float16 max is 65504.
 
 
 class _Handler:
@@ -47,7 +43,6 @@ def _trainer(
 
 
 def _found_inf(scaler, world):
-    """One CP rank's float16 backward at the scaler's start scale: world x one GPU's per-token gradient."""
     torch.manual_seed(0)
     x = torch.rand(TOKENS // world, 8) * 1e-3
     w = torch.nn.Parameter(torch.randn(8, 8) * 0.1)
@@ -69,11 +64,9 @@ def test_cp_trainer_starts_the_scaler_at_two_16_over_world(world):
     cp._install_accelerator_state(trainer)
     scaler = trainer.accelerator.scaler
     assert scaler._init_scale == SCALE / world
-    # The hook runs again on train / evaluate: divided once.
     cp._install_accelerator_state(trainer)
     assert scaler._init_scale == SCALE / world
     assert _found_inf(scaler, world) == 0.0
-    # The start scale it replaces overflows on the same CP backward (what one GPU at 2**16 does not).
     assert _found_inf(torch.amp.GradScaler("cpu", init_scale = SCALE), world) == 1.0
     assert _found_inf(torch.amp.GradScaler("cpu", init_scale = SCALE), 1) == 0.0
 

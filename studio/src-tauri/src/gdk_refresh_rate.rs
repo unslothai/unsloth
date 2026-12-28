@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! WebKitGTK divides by its monitor's refresh rate (DisplayLinkGLib.cpp; fixed on WebKit main by
-//! d60e429d5e, in no 2.54 release). GDK reports 0 while an output has no mode, as when a Wayland
-//! session loses and regains its displays, and the app died with SIGFPE (#24840).
-//! The dynamic linker prefers the executable's symbol, so WebKit's call lands here.
+//! Overrides GDK's symbol: WebKitGTK divides by the rate, and GDK may report 0 (#24840).
 
 use std::os::raw::c_int;
 use std::sync::OnceLock;
@@ -13,7 +10,7 @@ type RefreshRate = unsafe extern "C" fn(*mut gdk::ffi::GdkMonitor) -> c_int;
 
 const DEFAULT_MILLIHERTZ: c_int = 60_000;
 
-/// WebKit divides by whole hertz, so anything under 1 Hz is zero to it.
+/// WebKit uses whole hertz, so under 1 Hz is zero.
 fn usable_rate(millihertz: c_int) -> c_int {
     if millihertz < 1_000 {
         DEFAULT_MILLIHERTZ
@@ -30,8 +27,7 @@ fn gdk_refresh_rate() -> Option<RefreshRate> {
     })
 }
 
-/// # Safety
-/// `monitor` must be a live `GdkMonitor`, as for GDK's own function.
+/// `monitor` must be a live `GdkMonitor`.
 #[no_mangle]
 pub unsafe extern "C" fn gdk_monitor_get_refresh_rate(monitor: *mut gdk::ffi::GdkMonitor) -> c_int {
     usable_rate(gdk_refresh_rate().map_or(0, |real| unsafe { real(monitor) }))
@@ -51,7 +47,6 @@ mod tests {
         }
     }
 
-    /// Without the export WebKit would silently keep calling GDK's function.
     #[test]
     fn libraries_resolve_to_this_executable() {
         let resolved =

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sandboxed tool launches without a Python pre-exec: the child must get exactly what _sandbox_preexec gave it."""
-
 import json
 import os
 import signal
@@ -19,7 +17,7 @@ from core.inference import os_sandbox
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "the shims are Linux only")
 
-# The production decision, probe included: installed binaries that fail it keep the pre-exec.
+# The production decision, probe included: binaries that fail it keep the pre-exec.
 _HAVE_SHIMS = (
     sys.platform == "linux"
     and sys.version_info >= (3, 10)
@@ -82,7 +80,7 @@ def _report(tmp_path):
 
 
 def _stat(pid):
-    """(state, start time in clock ticks) from /proc/<pid>/stat, or None once the pid is gone."""
+    """(state, start time in clock ticks), or None once the pid is gone."""
     try:
         with open(f"/proc/{pid}/stat") as f:
             fields = f.read().rsplit(")", 1)[1].split()
@@ -92,7 +90,6 @@ def _stat(pid):
 
 
 def _alive(pid, started = None):
-    """Alive: not a zombie (Z) or being reaped (X); with `started`, a reused pid counts as gone."""
     stat = _stat(pid)
     return (
         stat is not None
@@ -194,7 +191,6 @@ def test_an_untrusted_shim_is_not_used(tmp_path, monkeypatch):
     fake.write_text('#!/bin/sh\nexec "$@"\n')
     fake.chmod(0o755)
     monkeypatch.setattr(tools, "_SANDBOX_SHIM_DIRS", (str(tmp_path),))
-    # Not root-owned (the test does not run as root), so it never stands in for the system binary.
     if os.geteuid() != 0:
         assert tools._trusted_system_binary("setpriv") is None
 
@@ -223,8 +219,6 @@ def test_a_missing_program_still_raises_from_popen(tmp_path):
 
 @_needs_shims
 def test_the_death_signal_is_armed_before_the_launch_returns(tmp_path):
-    """The forking thread exits right after the launch: the pre-exec armed the signal before Popen returned, so
-    the child dies with that thread, and the shim launch must not leave a window where it does not."""
     holder = {}
 
     def launch():
@@ -284,7 +278,7 @@ def test_kill_tree_takes_the_whole_group(tmp_path):
     proc, _, _ = _launch(tmp_path, ["bash", "-c", "sleep 100 & sleep 100 & echo $(jobs -p); wait"])
     children = [int(pid) for pid in proc.stdout.readline().split()]
     assert children and all(os.getpgid(pid) == proc.pid for pid in children)
-    # Pin each process by its start time: once reaped, a pid can be handed to an unrelated process.
+    # Pin by start time: a reaped pid can be reused.
     started = {pid: _stat(pid)[1] for pid in (proc.pid, *children)}
     exited_first = proc.poll()  # not None: _kill_process_tree returns without signalling the group
     tools._kill_process_tree(proc)
@@ -298,7 +292,6 @@ def test_kill_tree_takes_the_whole_group(tmp_path):
 
 
 def test_the_readiness_wait_outlasts_a_slow_setpriv(monkeypatch):
-    """Popen with the pre-exec returned only once the signal was armed, however long that took."""
     clock = [0.0]
     reads = []
 
@@ -317,7 +310,7 @@ def test_the_readiness_wait_outlasts_a_slow_setpriv(monkeypatch):
 
 
 def test_an_unreadable_shim_is_not_used(tmp_path, monkeypatch):
-    """An unreadable binary runs non-dumpable, so /proc/<pid>/exe of a live setpriv would fail and pass for exit."""
+    """An unreadable binary runs non-dumpable, so reading /proc/<pid>/exe fails and looks like exit."""
     fake = tmp_path / "setpriv"
     fake.write_bytes(b"")
     real_stat = os.stat
@@ -372,7 +365,7 @@ def test_no_limit_flags_keeps_the_preexec(tmp_path, monkeypatch):
 
 
 def test_the_probe_sets_the_limits_a_launch_sets(monkeypatch):
-    """An unchanged hard limit skips the LSM setrlimit check, so probing the current CPU limit proves nothing."""
+    """An unchanged hard limit skips the LSM setrlimit check."""
     seen = []
     dump = b"no_new_privs: 1\nParent death signal: KILL\n"
 

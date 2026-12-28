@@ -19,6 +19,9 @@ CELL = "rocm-linux|%s" + ONLY
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     out = tmp_path_factory.mktemp("rocm_cpu_miss") / "plan.json"
     r = subprocess.run(
         [

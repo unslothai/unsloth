@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A DFlash sidecar beside the expert cache on one CUDA card keeps at least 1024 MiB VRAM free (--fit-target).
-
-The launch-plan golden cannot show the raise: its stub llama.cpp does not size the drafter in its own fit, so Studio adds
-a reserve and the target is already 1518. The plans below use a llama.cpp that does."""
+"""The launch-plan golden cannot show this: its stub llama.cpp does not size the drafter."""
 
 from __future__ import annotations
 
@@ -140,7 +137,6 @@ def test_launch_plans(tmp_path):
         assert H.flag(argv, "--parallel") == slots and H.flag(argv, "--moe-cache-mib") == "auto"
         planned = H.flag(argv0, "--fit-target")
         assert int(planned) in before, off[cid][1]
-        # Only the target changes.
         want = list(argv0)
         want[want.index("--fit-target") + 1] = after
         assert argv == want, on[cid][1]

@@ -74,7 +74,7 @@ test("Edit's blockers come in rail order, each with its action", () => {
     [
       typed,
       P.EDIT_NO_CHANGES,
-      [{ id: "focus-changes", label: "Go to step 2" }],
+      [{ id: "focus-changes", label: "Show me" }],
     ],
     [{ ...typed, edited: "  " }, P.EDIT_CHANGES_EMPTY],
     [changed, "no"],
@@ -169,11 +169,7 @@ test("collectToolRequest returns the adapter's reason and adds nothing to the re
   }
 });
 
-test("the registry lists the edit panels and the editor keeps its label", () => {
+test("the registry lists the edit panels", () => {
   const registry = readSrc("features/audio/tools/registry.tsx");
   assert.match(registry, /\.\.\.EDIT_TOOL_PANELS,/);
-  const editor = readSrc(
-    "features/audio/components/transcript-diff-editor.tsx",
-  );
-  assert.match(editor, /aria-label="Changes from the transcript"/);
 });

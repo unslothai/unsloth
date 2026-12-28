@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model of an org-aliased Hugging Face org that maps to another ModelScope id must, once mirrored there,
-have loaded files that match Hugging Face's, and ModelScope must not host the model under its own id."""
-
 from __future__ import annotations
 
 import os
@@ -17,7 +14,7 @@ import pytest
 from hub.modelscope import upstream
 
 HF = "https://huggingface.co"
-# Weights, configs, remote code and tokenizers; anything else may differ. ModelScope adds configuration.json.
+# ModelScope adds configuration.json, so only these file types are compared.
 LOADED = re.compile(
     r"\.(safetensors|sft|bin|gguf|pt|pth|ckpt|onnx|nemo|msgpack|h5|json|ya?ml|py|model|tiktoken|jinja|vocab)$"
     r"|(^|/)(vocab|merges|tokenizer|spiece|sentencepiece)[^/]*\.txt$",
@@ -44,7 +41,6 @@ def _get(
     definite = (200, 404),
     headers = None,
 ):
-    """The response once its status is definite; INCONCLUSIVE after repeated throttling or errors."""
     wait = 0.0
     for attempt in range(5):
         time.sleep(wait)
@@ -68,7 +64,7 @@ def _hf_get(
     *,
     definite,
 ):
-    # The token only lifts Hugging Face's anonymous rate limit; it must never reach ModelScope.
+    # The HF_TOKEN only lifts Hugging Face's rate limit; it must never reach ModelScope.
     token = os.environ.get("HF_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else None
     return _get(http, url, params, definite = definite, headers = headers)
@@ -85,7 +81,6 @@ def _hf_models(http: httpx.Client, org: str) -> list[str]:
 
 
 def _hf_files(http: httpx.Client, repo: str):
-    """File -> (size, LFS sha256 or ""); None when Hugging Face refuses the listing."""
     url, params, files = f"{HF}/api/models/{repo}/tree/main", {"recursive": "true"}, {}
     while url:
         response = _hf_get(http, url, params, definite = (200, 401, 403, 404))
@@ -104,7 +99,6 @@ def _hf_files(http: httpx.Client, repo: str):
 
 
 def _ms_files(http: httpx.Client, repo: str):
-    """File -> (size, sha256); None when ModelScope has no such repo."""
     response = _get(
         http, f"{upstream.MODELSCOPE}/api/v1/models/{repo}/repo/files", {"Recursive": "true"}
     )
@@ -121,7 +115,6 @@ def _ms_files(http: httpx.Client, repo: str):
 
 
 def mismatch(hf: dict, ms: dict) -> list[str]:
-    """Loaded files missing, different (non-LFS by size) or extra on ModelScope."""
     bad = []
     for path, (size, sha) in hf.items():
         if not loaded(path):
@@ -155,7 +148,6 @@ def _check(http: httpx.Client, repo: str, target: str):
 
 
 def org_alias_failures(orgs) -> tuple[dict[str, str], list[str], int]:
-    """Failing models, inconclusive models, and how many models were checked (kept ones are not)."""
     with httpx.Client(timeout = 60, follow_redirects = True) as http:
         listed = [repo for org in orgs for repo in _hf_models(http, org)]
         ruled = {org.casefold() for org in orgs}

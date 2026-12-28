@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fails on newly added hasInstallScript deps in package-lock.json; existing ones are not flagged;
-registry metadata fetch is best-effort and the finding is still emitted if unreachable"""
+"""Fails only on newly added hasInstallScript deps."""
 
 from __future__ import annotations
 
@@ -52,10 +51,7 @@ def _strip_nm_prefix(key: str) -> str:
 
 
 def _collect_install_script_entries(lock: dict) -> dict[str, str]:
-    """Return {name@version: name} for entries with hasInstallScript (v2/v3) or a lifecycle script (v1).
-
-    Keyed by name@version so dup copies at different versions aren't lost.
-    """
+    """Keyed by name@version to keep copies at different versions."""
     seen: dict[str, str] = {}
     version = lock.get("lockfileVersion")
 

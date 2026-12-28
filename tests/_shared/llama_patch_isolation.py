@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastLlamaModel.pre_patch rewrites the stock Llama classes process-wide; restore them after an in-process load."""
+"""pre_patch rewrites stock Llama classes globally."""
 
 import pytest
 
