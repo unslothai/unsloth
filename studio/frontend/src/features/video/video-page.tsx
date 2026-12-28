@@ -4412,7 +4412,7 @@ function VideoGenerator({
     }
   }, [loadOrStage, loraSelection, status]);
 
-  // Another model's restored precision is not a change waiting for this one.
+  // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",

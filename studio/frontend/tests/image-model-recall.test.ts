@@ -154,7 +154,6 @@ test("recalling a quantized model carries the selected adapters into its load", 
   await callbacks.handleGenerateWithRecall();
   assert.equal((loads[0][2] as { family_override?: string }).family_override, "flux.1");
 
-  // After "Restore these settings" of another model's picture, Generate brings the remembered model back as it was.
   const after = recall({ rememberedModel: { repoId: "org/mine", kind: "pipeline" } }, [
     { model: "org/a-GGUF", model_kind: "gguf", gguf_filename: "a-Q4_K_M.gguf" },
     { transformerQuant: "none", textEncoderQuant: "none" },
@@ -164,7 +163,6 @@ test("recalling a quantized model carries the selected adapters into its load", 
   const sent = after.loads[0][2] as { transformer_quant?: string; text_encoder_quant?: string };
   assert.deepEqual([sent.transformer_quant, sent.text_encoder_quant], [undefined, undefined]);
 
-  // A cached model is remembered by its folder; the picture records its name.
   const engaged = source.match(/function withEngagedFamily\([\s\S]*?\n\}\n/)![0];
   const { outputText: engagedText } = ts.transpileModule(`${engaged}return withEngagedFamily;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
   const withEngagedFamily = new Function("explicitFamily", "resolvedFamilyOverrideSelection", engagedText)(explicitFamily, () => null);

@@ -12,7 +12,6 @@ const { outputText } = ts.transpileModule(`${source}\nreturn useRestoredPrecisio
 
 type Selects = { transformerQuant?: unknown; textEncoderQuant?: unknown; status?: unknown };
 
-/** The pages' own hook over a form's two selects, under the names the pages use. */
 export function restoredPrecisionOver(form: Selects) {
   const state: { value: unknown } = { value: null };
   let landed: unknown;

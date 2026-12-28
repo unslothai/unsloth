@@ -288,7 +288,6 @@ const A_GGUF = {
 const Q4 = { filename: "a-Q4_K_M.gguf" };
 const sent = (options: Scope) => [options.transformer_quant, options.text_encoder_quant];
 
-/** Restores a GGUF picture over a saved Fast CFG that is on; `saved` lists what the page stored. */
 function restoredOverOther(status: Scope | null) {
   const page = images();
   const { form } = page;
@@ -324,12 +323,10 @@ test("Images: a restored picture's precision is sent for its own model and no ot
   assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
   for (const [repo, file] of [[FLUX], ["org/a-GGUF", { filename: "a-Q8_0.gguf" }]] as const)
     assert.deepEqual(sent(loadOptions(repo, true, false, file)), [undefined, undefined], repo);
-  // The other model's load is cancelled: the restored settings are still there for the right one.
   pick(FLUX);
   failed();
   assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
   assert.equal(form.fastCfgOn, false);
-  // It finishes: its selects and switches are its own.
   pick(FLUX);
   form.lastLoad.current = { repoId: FLUX };
   await loaded({ repo_id: FLUX });
@@ -353,12 +350,10 @@ test("Images: a restore changes no saved setting while another model is loaded",
   assert.deepEqual(saved, []);
   assert.equal(form.restoredSampler.sampler, "euler");
   assert.deepEqual(form.residentPrecision(), { transformerQuant: "auto", textEncoderQuant: "auto" }, "no reload is offered");
-  // The picture's own model keeps the sampler as its choice, as before.
   const own = restoredOverOther({ loaded: true, repo_id: "org/a-GGUF", model_kind: "gguf", gguf_filename: Q4.filename });
   assert.deepEqual(own.saved, ["sampler"]);
 });
 
-/** The page's effect after a load that failed; `resolved` is the record of the model still in memory. */
 function reseedAfterFailure(form: Scope, reseed: () => void) {
   Object.assign(form, {
     reseedAction,
@@ -383,7 +378,6 @@ test("Images: a failed load of another model keeps the restored precision", () =
     assert.deepEqual(sent(loadOptions("org/a-GGUF", true, false, Q4)), ["none", "none"]);
     assert.deepEqual(sent(loadOptions(FLUX)), resident ? ["int8", "fp8"] : [undefined, undefined]);
   }
-  // Without a restore the selects follow the model in memory, as before.
   const { form, reseed } = images();
   Object.assign(form, { transformerQuant: "fp8", status: { loaded: false } });
   reseedAfterFailure(form, reseed);

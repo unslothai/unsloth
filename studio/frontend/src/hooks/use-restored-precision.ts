@@ -40,7 +40,7 @@ export function useRestoredPrecision<T, E>(
       precisionForLoad(latest.current.now, latest.current.restored, id, filename, loadId),
     [],
   );
-  // Another model is in memory: the selects are its own again. Not earlier, as its load can be cancelled.
+  // Revert only once another model is resident: a load can still be cancelled.
   const resident = status?.loaded ? JSON.stringify([status.repo_id, status.gguf_filename, status.model_kind]) : "";
   useEffect(() => {
     const { now, show, restored } = latest.current;
@@ -51,7 +51,6 @@ export function useRestoredPrecision<T, E>(
     show(own);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resident stands for the status
   }, [resident]);
-  /** Shows what the model in memory was loaded with; a failed load of another model keeps the restored values. */
   const reseedPrecision = (record: PrecisionChoice<T | null, E | null>, afterFailedLoad: boolean) => {
     const { now, show, restored } = latest.current;
     if (afterFailedLoad && restored && runsOther(restored)) {
@@ -66,7 +65,6 @@ export function useRestoredPrecision<T, E>(
       textEncoderQuant: record.textEncoderQuant ?? now.textEncoderQuant,
     });
   };
-  /** What the selects say about the model in memory. */
   const residentPrecision = restored && runsOther(restored) ? precisionBeforeRestore(now, restored) : now;
   return { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision };
 }

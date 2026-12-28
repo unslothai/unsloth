@@ -2154,7 +2154,6 @@ export function ImagesPage({
     sizeChosen.current = false;
   }, []);
   const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
-  // The picture whose sampler and switches the form shows; another model gets its saved ones back.
   const restoredFrom = useRef<GalleryImage | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
@@ -3644,7 +3643,7 @@ export function ImagesPage({
       sampler: image.sampler ?? DEFAULT_SAMPLER,
       scheduleType: image.schedule_type ?? AUTOMATIC_SCHEDULE,
     };
-    // Saved per model, so another model's picture must not change what the loaded one keeps.
+    // Another model's picture must not change the sampler the loaded model keeps.
     if (samplerOptions.length > 0 && recipeModelToReload(image, status, ggufQuantLabel) === null) changeSamplerChoice(restoredChoice);
     else setRestoredSampler(restoredChoice);
     setSdChoice(sdControlsFromRecipe(image));
@@ -3652,7 +3651,7 @@ export function ImagesPage({
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
     restoredFrom.current = image;
     if (via === "restore" && image.model_kind !== "connection") {
-      // MLX picks its own precision, and an explicit one would load the model without MLX.
+      // MLX picks its own precision; an explicit one would load without MLX.
       const mlx = image.engine === "mlx";
       showPrecisionOf(image, {
         transformerQuant: mlx ? null : clipPrecisionSelection(image.transformer_quant, image.model_kind),
@@ -5591,7 +5590,7 @@ export function ImagesPage({
             source,
             token,
             false,
-            // The options of the click, not those after the file name was resolved.
+            // Options as of the click, not after the file name was resolved.
             downloadOnly ? currentLoadAdvanced(repoId, false, false, { filename }) : undefined,
           ),
       });
@@ -5745,7 +5744,7 @@ export function ImagesPage({
     reapplyLoad(false);
   }, [reapplyLoad]);
 
-  // Another model's restored precision is not a change waiting for this one.
+  // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",

@@ -693,7 +693,6 @@ test("a newer recipe loads what this build knows and names what it does not", ()
   // Every key today's recipe writes is known, so a current image reports nothing.
   assert.deepEqual(unknownRecipeKeys(JSON.parse(RECIPE)), []);
   assert.deepEqual(unknownRecipeKeys({ prompt: "p", generation_seconds: 1.25, generation_count: 2 }), []);
-  // Written when one run drew this picture together with another person's.
   assert.deepEqual(unknownRecipeKeys({ prompt: "p", coalesced_batch_size: 3, coalesced_index: 1 }), []);
   assert.equal(
     new Set([...APPLIED_RECIPE_KEYS, ...INFO_RECIPE_KEYS, ...PENDING_RECIPE_KEYS]).size,

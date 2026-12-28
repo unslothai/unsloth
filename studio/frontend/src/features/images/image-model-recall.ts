@@ -5,7 +5,7 @@ import { explicitFamily } from "../model-picker/components/model-selector/family
 
 export interface RememberedImageModel {
   repoId: string;
-  /** The model's name when repoId is a folder on this computer; pictures record it. */
+  /** The model's name when repoId is a folder on this computer. */
   displayRepoId?: string;
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;

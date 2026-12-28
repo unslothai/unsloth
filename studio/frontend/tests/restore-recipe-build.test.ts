@@ -51,7 +51,6 @@ test("Images Restore puts back Precision and Text encoder precision, and names a
   const body = restoreBody("features/images/images-page.tsx", "// Like dropping an image on ComfyUI");
   assert.match(body, /if \(via === "restore" && image\.model_kind !== "connection"\) \{/);
   assert.match(body, /showPrecisionOf\(image, \{/);
-  // An explicit precision would load an MLX picture's model without MLX.
   assert.match(body, /transformerQuant: mlx \? null : clipPrecisionSelection\(image\.transformer_quant, image\.model_kind\)/);
   assert.match(body, /textEncoderQuant: mlx \? null : clipTextEncoderPrecisionSelection\(image\.text_encoder_quant, image\.model_kind\)/);
   assert.match(body, /recipeModelToReload\(image, status, ggufQuantLabel\)/);
@@ -121,7 +120,6 @@ test("two restores in a row go back to the choice from before the first one", ()
   const second = restorePrecision({ model: "org/b" }, FP8, first.set, first);
   assert.deepEqual([second.set, second.before], [FP8, AUTO]);
   assert.deepEqual(precisionBeforeRestore(second.set, second), AUTO);
-  // A picture without a precision record does not keep the one of the picture restored before it.
   const old = restorePrecision({ model: "org/c" }, none, first.set, first);
   assert.deepEqual([old.set, old.before], [AUTO, AUTO]);
   const partial = restorePrecision({ model: "org/c" }, { ...none, textEncoderQuant: "none" }, AUTO, null);

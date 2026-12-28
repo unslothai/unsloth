@@ -14,7 +14,6 @@ export function usePersistedToggle(
     }
   }, [key]);
   const [on, setOnState] = useState(read);
-  // Shows a value without saving it; null shows the saved one again.
   const showOn = useCallback((next: boolean | null) => setOnState(next ?? read()), [read]);
   const setOn = useCallback(
     (next: boolean) => {

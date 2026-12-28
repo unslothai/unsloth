@@ -110,14 +110,12 @@ export interface PrecisionChoice<T, E> {
   textEncoderQuant: E;
 }
 
-/** What a restore put into the precision selects and what they held before it. */
 export interface RestoredPrecision<T, E> {
   recipe: RecipeBuild;
   set: PrecisionChoice<T, E>;
   before: PrecisionChoice<T, E>;
 }
 
-/** A select changed after the restore is the user's own choice and stays. */
 export function precisionBeforeRestore<T, E>(
   now: PrecisionChoice<T, E>,
   restored: RestoredPrecision<T, E> | null,
@@ -130,7 +128,6 @@ export function precisionBeforeRestore<T, E>(
   };
 }
 
-/** A recipe without a precision (null) gives the choice from before an earlier restore. */
 export function restorePrecision<T, E>(
   recipe: RecipeBuild,
   made: PrecisionChoice<T | null, E | null>,
@@ -148,7 +145,6 @@ export function restorePrecision<T, E>(
   };
 }
 
-/** After a failed load: the restored values stay, and what is in memory (null: unknown) becomes the choice below them. */
 export function reseedRestored<T, E>(
   record: PrecisionChoice<T | null, E | null>,
   now: PrecisionChoice<T, E>,
@@ -166,7 +162,6 @@ export function reseedRestored<T, E>(
   };
 }
 
-/** A restored precision is for the recipe's model; any other model loads with the choice from before. */
 export function precisionForLoad<T, E>(
   now: PrecisionChoice<T, E>,
   restored: RestoredPrecision<T, E> | null,
