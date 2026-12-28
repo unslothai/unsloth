@@ -782,6 +782,17 @@ def _static(
     return cache
 
 
+def test_a_cache_whose_layers_do_not_count_is_not_used(monkeypatch):
+    # transformers 5.18: StaticCache has linear attention layers, but they do not count their tokens.
+    from transformers import cache_utils
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    monkeypatch.delattr(cache_utils.LinearAttentionCacheLayerMixin, "increase_count")
+    assert not static_supported()
+
+
 @pytest.mark.parametrize("growable", [False, True])
 @pytest.mark.parametrize("slots", [TOKENS, 64, 2048])
 def test_a_cache_of_fixed_size_gives_the_reference_logits(checkpoint, slots, growable):

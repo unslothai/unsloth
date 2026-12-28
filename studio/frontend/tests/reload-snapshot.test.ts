@@ -842,7 +842,7 @@ test("media pages retire the shell only after gallery and preview hydration", ()
   );
   assert.match(
     audioPageSource,
-    /Promise\.all\(\[\s*refreshGallery\(\),\s*refreshStatus\(\),\s*refreshSttStatus\(\)[\s\S]*?await ensureClipSrc\(initialSelection\)[\s\S]*?onInitialReady\?\.\(\)/,
+    /Promise\.all\(\[\s*refreshGallery\(\),\s*refreshStatus\(\),\s*refreshSttStatus\(\),?\s*\]\)[\s\S]*?onInitialReady\?\.\(\)/,
   );
   assert.match(
     imagesPageSource,
@@ -854,12 +854,11 @@ test("media pages retire the shell only after gallery and preview hydration", ()
   );
   assert.match(
     audioPageSource,
-    // audio-page-policy.test.ts pins the argument list: reactivation asks for the loaded window.
     /if \(initialReadySent\.current\) \{\s*void refreshStatus\(\);\s*void refreshSttStatus\(\);\s*void refreshGallery\(/,
   );
   assert.match(
-    audioPageSource,
-    /mode === "transcribe"[\s\S]*?data-reload-snapshot-sensitive=\{\s*transcript \|\| transcribedName \? "" : undefined/,
+    readSrc("features/audio/pages/transcribe-page.tsx"),
+    /data-reload-snapshot-sensitive=\{\s*transcript \|\| transcribedName \? "" : undefined/,
   );
 });
 

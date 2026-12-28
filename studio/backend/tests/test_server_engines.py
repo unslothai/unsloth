@@ -1203,6 +1203,87 @@ def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
 
 
 @pytest.mark.parametrize("engine", ["strata", "auto"])
+@pytest.mark.parametrize("diffusion_kind", [False, None])
+def test_a_strata_gguf_skips_the_llama_server_reasoning_budget_check(
+    monkeypatch, engine, diffusion_kind
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    def no_llama_server(*_args, **_kwargs):
+        raise ValueError("llama-server not found")
+
+    backend = SimpleNamespace(
+        _find_llama_server_binary = lambda: None,
+        validate_reasoning_budget_capabilities = no_llama_server,
+    )
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: backend)
+    config = SimpleNamespace(is_gguf = True, is_lora = False, gguf_file = "/m/x.gguf")
+    request = LoadRequest(model_path = "/m/x.gguf", engine = engine, reasoning_budget = 512)
+
+    check = api._validate_reasoning_budget_preflight(config, diffusion_kind, None, request)
+    if engine == "auto":
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(check)
+        assert refused.value.status_code == 400
+        return
+    asyncio.run(check)
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
+def test_saved_llama_server_args_never_refuse_a_strata_gguf(monkeypatch, engine):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import ValidateModelRequest
+    from routes import inference as api
+    from test_chat_load_during_training import _model_cfg
+
+    repo = "unsloth/model-GGUF"
+    config = _model_cfg(identifier = repo, display_name = repo, is_gguf = True, is_audio = False)
+    guarded = {}
+
+    async def options(*_args):
+        return {}
+
+    async def placement(*_args):
+        return api._LoadPlacement(None, None, False, False)
+
+    async def supported(request):
+        return request
+
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *_a, **_k: (repo, repo, False)
+    )
+    monkeypatch.setattr(api.ModelConfig, "from_identifier", lambda **_k: config)
+    monkeypatch.setattr(api, "load_inference_config", lambda *_a, **_k: {})
+    monkeypatch.setattr(api, "_managed_engine_options", options)
+    monkeypatch.setattr(api, "_managed_engine_request", supported)
+    monkeypatch.setattr(api, "_prepare_load_placement", placement)
+    monkeypatch.setattr(api, "_effective_parallel_slots", lambda slots, **_k: slots)
+    monkeypatch.setattr(
+        api, "_guard_chat_load_against_training", lambda *_a, **kw: guarded.update(kw)
+    )
+    request = ValidateModelRequest(
+        model_path = repo,
+        gguf_variant = "Q4_K_M",
+        engine = engine,
+        n_parallel = 4,
+        llama_extra_args = ["--batch-size", "2"],
+    )
+    check = api.validate_model(request, current_subject = "test-user")
+    if engine == "auto":
+        with pytest.raises(HTTPException, match = "--batch-size 2"):
+            asyncio.run(check)
+        return
+    assert asyncio.run(check).valid
+    assert guarded["llama_extra_args"] == []
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
 def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
     import asyncio
     from unittest.mock import patch

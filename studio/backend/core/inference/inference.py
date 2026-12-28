@@ -69,6 +69,7 @@ from core.inference.chat_template_helpers import (
     tts_voice_options,
 )
 from core.inference.presence_penalty import _make_presence_penalty_processor
+from core.inference.prompt_count import PromptCounter
 from core.inference.generation_timing import (
     GenerationTimer,
     build_generation_timings,
@@ -2285,16 +2286,25 @@ class InferenceBackend:
             raise RuntimeError("The loaded model's prompts cannot be counted.")
         if images or audios:
             raise RuntimeError("Pictures and audio of this model cannot be counted.")
-        tokenizer, prompt, _markers, bos_probe = self._render_text_prompt(
+        tokenizer, prompt, _markers, _bos_probe = self._render_text_prompt(
             messages,
             system_prompt,
             tools = tools,
             enable_thinking = enable_thinking,
             reasoning_effort = reasoning_effort,
             preserve_thinking = preserve_thinking,
+            probe_bos = False,
         )
-        inputs = _tokenize_prompt(tokenizer, prompt, bos_probe is None, bos_probe)
-        return int(inputs["input_ids"].shape[1])
+
+        def _whole(text: str) -> int:
+            probe = _probe_prompt_bos(tokenizer, text)
+            inputs = _tokenize_prompt(tokenizer, text, probe is None, probe)
+            return int(inputs["input_ids"].shape[1])
+
+        counter = getattr(self, "_prompt_counter", None)
+        if counter is None or counter.tokenizer is not tokenizer:
+            counter = self._prompt_counter = PromptCounter(tokenizer)
+        return counter.count(prompt, _whole)
 
     def _render_text_prompt(
         self,
@@ -2306,6 +2316,7 @@ class InferenceBackend:
         reasoning_effort: Optional[str] = None,
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
+        probe_bos: bool = True,
     ) -> tuple:
         """(tokenizer, prompt, (reasoning markers, resolved), BOS probe)."""
         model_info = self.models[self.active_model_name]
@@ -2422,7 +2433,7 @@ class InferenceBackend:
             reasoning_channel_markers_resolved = True
 
         # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
-        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
+        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt) if probe_bos else None
         return (
             tokenizer,
             formatted_prompt,

@@ -79,6 +79,8 @@ import { useCardSelection } from "../components/card-selection";
 import { formatActivityTime, formatCardTime } from "../format";
 import {
   CARD_ICON_CLASS as FILE_CARD_ICON_CLASS,
+  CardBody,
+  CardTile,
   CARD_SURFACE as FILE_CARD_SURFACE,
 } from "../components/library-cards";
 import { FILE_LIST_COLUMNS } from "../components/library-list";
@@ -1815,17 +1817,11 @@ function FavoriteTile({
           FILE_CARD_SURFACE,
         )}
       >
-        <div className="grid aspect-square grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] px-5 pt-5 pb-3.5">
-          <p className="line-clamp-2 min-h-[2.75em] break-words font-medium text-ui-12p5 leading-snug text-foreground">
-            {title}
-          </p>
-          <div className="flex flex-col items-center text-foreground before:flex-5 after:flex-7">
-            {icon}
-          </div>
-          <p className="truncate pr-6 text-ui-11p5 text-muted-foreground">
-            {showTime && <RowDate ts={time} />}
-          </p>
-        </div>
+        <CardBody
+          tile={<CardTile>{icon}</CardTile>}
+          title={title}
+          meta={[showTime && <RowDate key="date" ts={time} />]}
+        />
       </button>
       {menu}
     </div>

@@ -107,6 +107,7 @@ import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { useServerSetting } from "../hooks/use-server-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
+import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
@@ -209,6 +210,7 @@ const PREFS_KEYS: string[] = [
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
+  MINI_PLAYER_KEY,
   LOADED_MODELS_PREFERENCE_KEYS.show,
   LOADED_MODELS_PREFERENCE_KEYS.collapsed,
   LOADED_MODELS_PREFERENCE_KEYS.position,
@@ -261,6 +263,8 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const miniPlayer = useMiniPlayerStore((state) => state.shown);
+  const setMiniPlayer = useMiniPlayerStore((state) => state.setShown);
   const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
@@ -606,6 +610,12 @@ export function GeneralTab() {
             checked={showLoadedModels}
             onCheckedChange={setShowLoadedModels}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.notifications.showMiniPlayer")}
+          description={t("settings.general.notifications.showMiniPlayerDescription")}
+        >
+          <Switch checked={miniPlayer} onCheckedChange={setMiniPlayer} />
         </SettingsRow>
       </SettingsSection>
 

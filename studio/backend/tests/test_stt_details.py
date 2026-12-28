@@ -214,6 +214,16 @@ _INTERRUPTION = (
 )
 
 
+def test_chinese_segments_join_without_spaces():
+    segments = [
+        {"start": n, "end": n + 1, "text": text}
+        for n, text in enumerate(("你好。", "世界。", "Hi"))
+    ]
+    payload = {"text": "[0.00][S01]你好。", "segments": segments}
+    result = stt_details.normalize(payload, "moss_transcribe_diarize", 16000)
+    assert result["text"] == "你好。世界。 Hi"
+
+
 @pytest.mark.parametrize("family", ["moss_transcribe_diarize", "vibevoice_asr"])
 @pytest.mark.parametrize("order", [1, -1])
 @pytest.mark.parametrize("with_segments", [True, False])
@@ -278,3 +288,34 @@ def test_an_unpaired_segment_on_two_speakers_span_falls_back_to_overlap():
     }
     result = stt_details.normalize(payload, "moss_transcribe_diarize", 24000)
     assert result["segments"][0]["speaker"] == "S01"
+
+
+def test_a_reported_word_confidence_is_kept_and_a_zero_is_not():
+    words = [
+        {"start": 0, "end": 1, "word": "sure", "confidence": 0.93},
+        {"start": 1, "end": 2, "word": "unknown", "confidence": 0},
+    ]
+    assert [w.get("confidence") for w in stt_details._words(words, 16000)] == [0.93, None]
+
+
+def test_cohere_words_without_a_time_stand_where_they_were_said():
+    words = [
+        {"word": w, "start_sample": at * 8000, "end_sample": at * 8000 + 6000}
+        for at, w in ((0, "Hello"), (1, "there."), (8, "I am"), (9, "back."))
+    ]
+    text = "Hello there. Nobody timed this. I'm back. Goodbye."
+    result = stt_details.normalize({"text": text, "words": words}, "cohere_asr2", 16000)
+    assert result["text"] == text
+    assert [s["text"] for s in result["segments"]] == [
+        "Hello there.",
+        "Nobody timed this.",
+        "I am back.",
+        "Goodbye.",
+    ]
+    spans = [(s["start"], s["end"]) for s in result["segments"]]
+    assert spans[1] == (0.875, 4.0) and spans[3][0] == 4.875
+    assert spans == sorted(spans)
+    whole = stt_details.normalize(
+        {"text": "Hello there.", "words": words[:2]}, "cohere_asr2", 16000
+    )
+    assert [w["word"] for w in whole["words"]] == ["Hello", "there."]
