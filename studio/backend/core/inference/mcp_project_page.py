@@ -14,9 +14,9 @@ from core.inference.skill_links import SkillLink, parse_skill_link
 from core.inference.skills import SkillError
 
 _PAGE = re.compile(r"(https?://)?(www\.)?github\.com/[^\s/]+/[^\s/]+\S*", re.I)
-_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n(.*?)^[ \t]*\1[ \t]*$", re.S | re.M)
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _CONFIG = re.compile(r"\"(mcpServers|servers|command|url|serverUrl)\"\s*:|\[mcp_servers\b")
-_ADD_LINE = re.compile(r"^\s*(?:\$\s*)?((?:claude|codex)\s+mcp\s+add\s.+)$", re.M)
+_ADD_LINE = re.compile(r"^[^\S\n]*(?:\$\s*)?((?:claude|codex)\s+mcp\s+add\s.+)$", re.M)
 _MAX_BYTES = 1024 * 1024
 _TIMEOUT_SECONDS = 15.0
 
@@ -30,9 +30,20 @@ def project(text: str) -> Optional[SkillLink]:
         return None
 
 
+def _blocks(readme: str) -> Iterator[str]:
+    fence, lines = "", []
+    for line in readme.replace("\r\n", "\n").split("\n"):
+        if fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+            yield textwrap.dedent("\n".join(lines)).strip()
+            fence, lines = "", []
+        elif fence:
+            lines.append(line)
+        elif opened := _FENCE.match(line):
+            fence = opened[1]
+
+
 def _candidates(readme: str) -> Iterator[tuple[int, str]]:
-    for match in _FENCE.finditer(readme.replace("\r\n", "\n")):
-        block = textwrap.dedent(match[2]).strip()
+    for block in _blocks(readme):
         if _CONFIG.search(block):
             yield 0, block
         else:

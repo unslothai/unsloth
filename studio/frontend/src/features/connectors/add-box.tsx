@@ -439,33 +439,33 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
           }}
         >
           {mode === "github" && <HugeiconsIcon icon={Search01Icon} aria-hidden={true} className="pointer-events-none absolute start-4 top-3.5 size-4 text-muted-foreground" />}
-            <Textarea
-              autoFocus={focusesFields()}
-              data-reload-snapshot-sensitive={true}
-              value={text}
-              rows={mode === "server" ? 6 : 1}
-              spellCheck={false}
-              aria-label={t(mode === "server" ? "settings.connectors.pasteLabel" : "settings.connectors.importGithub")}
-              placeholder={mode === "server" ? CONFIG : REPOSITORY}
-              onChange={(event) => {
-                setText(event.target.value);
-                setError(null);
-              }}
-              onPaste={(event) => {
-                const pasted = event.clipboardData.getData("text");
-                if (text.trim() || !pasted.trim()) return;
+          <Textarea
+            autoFocus={focusesFields()}
+            data-reload-snapshot-sensitive={true}
+            value={text}
+            rows={mode === "server" ? 6 : 1}
+            spellCheck={false}
+            aria-label={t(mode === "server" ? "settings.connectors.pasteLabel" : "settings.connectors.importGithub")}
+            placeholder={mode === "server" ? CONFIG : REPOSITORY}
+            onChange={(event) => {
+              setText(event.target.value);
+              setError(null);
+            }}
+            onPaste={(event) => {
+              const pasted = event.clipboardData.getData("text");
+              if (text.trim() || !pasted.trim()) return;
+              event.preventDefault();
+              setText(pasted);
+              submit(pasted);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                setText(pasted);
-                submit(pasted);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  submit();
-                }
-              }}
-              className={cn("resize-none", mode === "server" ? "max-h-80 min-h-40 rounded-2xl px-4 py-3 font-mono text-xs leading-relaxed" : "max-h-60 min-h-11 rounded-3xl ps-10.5 pe-4 py-2.5 text-sm")}
-            />
+                submit();
+              }
+            }}
+            className={cn("resize-none", mode === "server" ? "max-h-80 min-h-40 rounded-2xl px-4 py-3 font-mono text-xs leading-relaxed" : "max-h-60 min-h-11 rounded-3xl ps-10.5 pe-4 py-2.5 text-sm")}
+          />
         </form>
       )}
       {error && <ConnectorError><span className="whitespace-pre-line">{error}</span></ConnectorError>}

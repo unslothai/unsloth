@@ -26,6 +26,7 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 import { ClipboardPasteIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { errorText } from "./connect-draft";
 import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow, SubpageHeader } from "./connector-layout";
 import { isLocalServer } from "./connector-model";
@@ -36,10 +37,6 @@ type Row = { id: string; key: string; value: string };
 
 let rowIds = 0;
 const newRow = (key = "", value = ""): Row => ({ id: `row-${++rowIds}`, key, value });
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function ListHeading({ label, add, disabled, onAdd }: {
   label: string;

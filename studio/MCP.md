@@ -25,8 +25,8 @@ The paste box reads what a guide gives you, and **Open a config file** reads a f
 Pasting saves and runs nothing. A card shows the command and the full name of the package it
 downloads, and waits for **Connect**: check the name, since a lookalike can use a familiar one. If a
 command has a gap such as `/path/to/folder` or `YOUR_API_KEY`, Studio asks for it. A config with
-several servers opens as a list. A setup read from GitHub also has to be trusted with a tick first. Adding an app you already have, under the same name and address,
-replaces its saved key.
+several servers opens as a list. A setup read from GitHub also has to be trusted with a tick first.
+Adding an app you already have, under the same name and address, replaces its saved key.
 
 **New skill** opens a form with a name, when to use it, and the instructions. **From GitHub** (a link
 or `owner/repo`) and **From a file** bring in skills that already exist.

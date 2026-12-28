@@ -65,6 +65,7 @@ import {
   replaceGoogleClient,
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
+import { errorText } from "./connect-draft";
 import { ConnectorDetail } from "./connector-detail";
 import { AppSectionHeading, ConnectorGallery, AddButton, type GalleryTile, TileSection } from "./connector-gallery";
 import {
@@ -132,10 +133,6 @@ function freshProbes(): Record<string, ConnectorProbe> {
 
 function newProbe(ok: boolean, toolCount: number, error: string | null = null, signInRequired?: boolean): ConnectorProbe {
   return { ok, toolCount, error, signInRequired, checkedAt: Date.now() };
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function canAutoCheck(server: McpServerConfig, authState: Record<string, ConnectorAuthState>): boolean {

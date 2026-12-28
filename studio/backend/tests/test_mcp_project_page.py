@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import time
+
 import pytest
 
 from core.inference import mcp_client, mcp_project_page, mcp_start_help
@@ -69,6 +71,28 @@ def test_a_line_that_adds_it_elsewhere_is_enough_and_other_code_is_not():
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```a\n" * 60_000,
+        '```\n{"command": ' + '"\\' * 60_000 + "\n```",
+        '```\n{"command": 1}' + " ".join(f"${{A{n}}}" for n in range(20_000)) + "\n```",
+        '```\n{"command": "npx", "args": ["a"], "env": {"A": "' + "a" * 120_000 + '"}}\n```',
+        '```\n{"command": 1}x' + "\n" * 60_000 + "x\n```",
+    ],
+    ids = ["fences", "quotes", "names", "value", "lines"],
+)
+def test_a_hostile_guide_cannot_hang_studio(text):
+    started = time.process_time()
+    mcp_project_page.setup_in(text)
+    assert time.process_time() - started < 3
+
+
+def test_a_longer_fence_closes_and_a_shorter_one_does_not():
+    blocks = list(mcp_project_page._blocks("````md\n```\na\n```\n`````\n~~~\nb\n~~~\nc"))
+    assert blocks == ["```\na\n```", "b"]
 
 
 def test_a_readme_is_never_filled_in_from_this_computer(monkeypatch):

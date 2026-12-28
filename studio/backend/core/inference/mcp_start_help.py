@@ -61,6 +61,11 @@ def _what_it_said(log: str) -> str:
     return said if len(said) <= _SAID_CHARS else f"{said[:_SAID_CHARS].rstrip()}..."
 
 
+def _reaches_a_share(path: str) -> bool:
+    from utils.datasets.remote_images import is_network_share
+    return any(map(is_network_share, path.split(os.pathsep)))
+
+
 def cannot_start(
     url: str, env: Optional[Mapping[str, str]] = None
 ) -> tuple[Optional[str], Optional[str]]:
@@ -70,14 +75,17 @@ def cannot_start(
         command = mcp_client.parse_stdio_command(url)[0]
         # Not _stdio_env: it would run the `node` on a PATH the config chose.
         env = dict(env or {})
-        path = env.get(mcp_client._path_key(env), os.environ.get("PATH", ""))
+        chosen = env.get(mcp_client._path_key(env))
+        if os.path.dirname(command) or (chosen and _reaches_a_share(chosen)):
+            return None, None
+        path = os.environ.get("PATH", "") if chosen is None else chosen
         found = shutil.which(command, path = path)
         if not found and path and mcp_client._is_node_command(command):
             found = (managed := managed_node_bin_dir()) and shutil.which(command, path = str(managed))
     except (ValueError, IndexError, OSError):
         return None, None
     name, link = _INSTALLERS.get(mcp_client._launcher_name(command), (None, None))
-    if found or os.path.dirname(command):
+    if found:
         return None, None
     if name is None:
         return f"This computer has no program called {command}. Check the command.", None

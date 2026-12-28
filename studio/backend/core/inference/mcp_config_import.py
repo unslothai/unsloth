@@ -38,7 +38,14 @@ def stdio_argv(
     env: Optional[dict] = None,
 ) -> list[str]:
     if not args and len(command.split()) > 1:
+        from utils.datasets.remote_images import is_network_share
+
         env = env or {}
+        # Looking there would sign in to a server the config chose.
+        if any(
+            map(is_network_share, (command, *(env.get(_path_key(env)) or "").split(os.pathsep)))
+        ):
+            return [command]
         try:
             path = env.get(_path_key(env))
             if not os.path.exists(command) and not shutil.which(command, path = path):

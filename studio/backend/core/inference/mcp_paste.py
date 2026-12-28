@@ -15,8 +15,10 @@ from urllib.parse import quote, urlsplit
 from core.inference.mcp_client import join_stdio_command, parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
 
-_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
-_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.S)
+# An unclosed string or comment is kept whole: failing there would rescan the rest from every quote.
+_STRING = r'"(?:\\.|[^"\\])*(?:"|\\?\Z)'
+_COMMENT = re.compile(rf"//[^\n]*|/\*.*?\*/|({_STRING}|/\*.*)", re.S)
+_TRAILING_COMMA = re.compile(rf"({_STRING})|,(?=\s*[}}\]])", re.S)
 _ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 _NOT_A_NAME = frozenset({"mcp", "server", "servers", "mcp-server", "latest", "sse", "api", "www"})
 _UNREADABLE = (
@@ -235,7 +237,7 @@ def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
 
 
 _PLACEHOLDER = re.compile(
-    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b.*)|x{4,}|\*{3,}|\.{3}|(?i:YOUR_\w+|\w+_HERE)"
+    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b)|x{4}|\*{3}|\.{3}|(?i:YOUR_\w|\w_HERE)"
 )
 
 
@@ -257,22 +259,20 @@ def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
 
 
 _REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
-
+_SETS_NAME = re.compile(r'"([A-Z][A-Z0-9_]*)(?=")|(?m:^|[{,])[^\S\n]*([A-Z][A-Z0-9_]*)(?=\s*=)')
 
 # "KEY": "${KEY}" sets nothing.
 _SELF_REFERENCE = re.compile(r"""(\b([A-Z][A-Z0-9_]*)"?\s*[:=]\s*["'][^"']*?)\$\{(?:env:)?\2\}""")
 
 
 def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
-    def blank(match: re.Match) -> str:
-        name = match[1]
-        known = name in env or re.search(rf'"{name}"|(?m:^|[{{,])\s*{name}\s*=', text)
-        return match[0] if known else f"<{name}>"
-
     text = _SELF_REFERENCE.sub(
         lambda match: match[0] if match[2] in env else f"{match[1]}<{match[2]}>", text
     )
-    return _REFERENCE.sub(blank, text)
+    known = {match[1] or match[2] for match in _SETS_NAME.finditer(text)}
+    return _REFERENCE.sub(
+        lambda match: match[0] if match[1] in env or match[1] in known else f"<{match[1]}>", text
+    )
 
 
 class Blank(NamedTuple):
@@ -339,7 +339,7 @@ def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEn
 def parse_paste(
     text: str, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
-    text = re.sub(r"^\s*```[\w-]*\s*\n|\n\s*```\s*$", "", text or "").strip().lstrip("\ufeff")
+    text = re.sub(r"^\s*```[\w-]*\s*\n|\n[^\S\n]*```\s*$", "", text or "").strip().lstrip("\ufeff")
     if not text:
         return [], []
     if env is not None:
