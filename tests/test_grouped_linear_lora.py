@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """LoRA on a block-diagonal grouped linear (DeepSeek-V4's `o_a_proj`)."""
 
+import sys
+
 import pytest
 import torch
 
@@ -226,8 +228,11 @@ def test_fan_in_fan_out_is_reset_like_peft_does_for_nn_linear():
 
 @pytest.mark.parametrize("adapters", [1, 2])
 @pytest.mark.parametrize("hooked", [False, True])
-def test_a_small_lora_keeps_its_effect_in_bf16(adapters, hooked):
+def test_a_small_lora_keeps_its_effect_in_bf16(adapters, hooked, monkeypatch):
     """An update of 0.02% of the weight is under half a rounding step of the base product."""
+    # As in a process without a graphics card, where importing the kernels raises.
+    monkeypatch.setitem(sys.modules, "unsloth.kernels", None)
+    monkeypatch.delitem(sys.modules, "unsloth.kernels.utils", raising = False)
     from peft import LoraConfig, get_peft_model
     from unsloth.models.deepseek_v41.modeling import DeepseekV41GroupedLinear
     from unsloth.models.grouped_linear_lora import register_grouped_linear_lora

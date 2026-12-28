@@ -4,6 +4,7 @@
 """LoRA for block-diagonal grouped linears (DeepSeek-V4 `o_a_proj`): only the forward differs from PEFT's."""
 
 import functools
+import sys
 
 import torch
 
@@ -32,11 +33,11 @@ def grouped_linear_classes(model):
 
 def _plain_bf16_base(base, x):
     """The dense classes of Transformers and Unsloth, not replaced or hooked: forward is one batched product."""
-    from ..kernels import utils
-
+    # Not imported here: without a graphics card unsloth.kernels raises.
+    utils = sys.modules.get("unsloth.kernels.utils")
     state, device = base.__dict__, x.device.type
     return (
-        utils.LORA_FUSED_PASSES
+        getattr(utils, "LORA_FUSED_PASSES", True)
         and type(base).__name__ in ("DeepseekV4GroupedLinear", "DeepseekV41GroupedLinear")
         and type(base.weight) is torch.nn.Parameter
         and base.weight.dtype == x.dtype == torch.bfloat16
