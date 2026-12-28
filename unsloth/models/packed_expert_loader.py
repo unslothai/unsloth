@@ -936,6 +936,9 @@ def install_packed_expert_loading() -> bool:
     global _INSTALLED
     if _INSTALLED:
         return True
+    # On 4.x core_model_loading may be the stub import_fixes gives PEFT.
+    if _transformers_release() < (5,):
+        return False
     try:
         from transformers.quantizers.quantizer_compressed_tensors import (
             CompressedTensorsHfQuantizer,
