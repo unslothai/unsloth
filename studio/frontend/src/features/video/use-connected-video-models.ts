@@ -10,12 +10,11 @@ const NONE: ConnectedVideoModel[] = [];
 let known: ConnectedVideoModel[] = NONE;
 
 export function useConnectedVideoModels(active: boolean): ConnectedVideoModel[] {
-  const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const signature = useExternalProvidersStore((s) =>
     s.providers.map((p) => [p.id, p.providerType, p.name, p.baseUrl, p.hasApiKey, p.updatedAt].join("|")).join("\n"),
   );
   const [models, setModels] = useState(known);
-  const wanted = active && enabled && signature !== "";
+  const wanted = active && signature !== "";
   useEffect(() => {
     if (!wanted) return;
     const request = new AbortController();
@@ -27,5 +26,5 @@ export function useConnectedVideoModels(active: boolean): ConnectedVideoModel[] 
       .catch(() => undefined);
     return () => request.abort();
   }, [wanted, signature]);
-  return enabled && signature !== "" ? models : NONE;
+  return signature !== "" ? models : NONE;
 }

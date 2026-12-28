@@ -3207,6 +3207,8 @@ export const hi = {
         searchPlaceholder: "HF पर कोई भी मॉडल खोजें",
         reindexWarning:
           "केवल नए इंडेक्स किए गए दस्तावेज़ों को प्रभावित करता है। मॉडल बदलने के बाद मौजूदा दस्तावेज़ों को फिर से एम्बेड करें।",
+        largeCollections:
+          "बहुत बड़े संग्रह एक बार खोज लाइब्रेरी डाउनलोड करते हैं (अधिकतम 13 MB)।",
         reembed: {
           label: "दस्तावेज़ फिर से एम्बेड करें",
           staleOne:
@@ -8645,8 +8647,6 @@ export const hi = {
     toast: {
       chatNotFound: "चैट नहीं मिली",
       chatNotFoundDescription: "वह चैट अब मौजूद नहीं है, इसलिए हमने नई चैट खोल दी।",
-      connectionsDisabled: "मॉडल प्रदाता बंद किए गए",
-      connectionsDisabledDescription: "होस्ट किए गए मॉडल से हटकर दूसरा मॉडल चुना गया।",
       alreadyLoading: "यह मॉडल पहले से लोड हो रहा है",
       alreadyLoadingDescription: "चल रहे लोड के हिस्से के रूप में यह डाउनलोड हो रहा है।",
       downloadingInBackground: "बैकग्राउंड में डाउनलोड हो रहा है",
@@ -10030,7 +10030,7 @@ export const hi = {
   },
   recipePackages: {
     title: "Data Recipes तैयार किया जा रहा है",
-    body: "Data Recipes को कुछ और पैकेज चाहिए। यह केवल एक बार होता है और लगभग आधा मिनट लगता है; फिर आपकी रेसिपी आगे बढ़ती है।",
+    body: "एक बार का सेटअप, लगभग 100 MB। फिर आपकी रेसिपी आगे बढ़ती है।",
     preparing: "तैयारी हो रही है...",
     waiting: "दूसरे इंस्टॉलेशन के पूरा होने की प्रतीक्षा है...",
     downloading: "{packages} डाउनलोड हो रहा है...",

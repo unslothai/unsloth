@@ -86,9 +86,9 @@ function connectedWriters(
 export async function listPromptWriters(
   signal?: AbortSignal,
 ): Promise<PromptWriter[]> {
-  const { providers, connectionsEnabled } =
-    useExternalProvidersStore.getState();
-  const connected = connectionsEnabled ? connectedWriters(providers) : [];
+  const connected = connectedWriters(
+    useExternalProvidersStore.getState().providers,
+  );
   const status = await getInferenceStatus(signal).catch(() => null);
   const id = status?.active_model;
   if (!id || status.is_audio || status.is_diffusion) return connected;

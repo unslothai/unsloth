@@ -3212,6 +3212,8 @@ export const ru = {
         searchPlaceholder: "Поиск любой модели на HF",
         reindexWarning:
           "Влияет только на вновь индексируемые документы. После смены модели пересчитайте эмбеддинги существующих документов.",
+        largeCollections:
+          "Для очень больших коллекций один раз загружается поисковая библиотека (до 13 МБ).",
         reembed: {
           label: "Пересчитать эмбеддинги документов",
           staleOne:
@@ -8670,8 +8672,6 @@ export const ru = {
     toast: {
       chatNotFound: "Чат не найден",
       chatNotFoundDescription: "Этого чата больше нет, поэтому мы открыли новый.",
-      connectionsDisabled: "Поставщики моделей отключены",
-      connectionsDisabledDescription: "Выполнен переход с облачной модели на другую.",
       alreadyLoading: "Эта модель уже загружается",
       alreadyLoadingDescription: "Она скачивается в рамках текущей загрузки.",
       downloadingInBackground: "Скачивание в фоне",
@@ -10055,7 +10055,7 @@ export const ru = {
   },
   recipePackages: {
     title: "Подготовка Data Recipes",
-    body: "Для Data Recipes нужно ещё несколько пакетов. Это происходит только один раз и занимает около полминуты, затем рецепт продолжится.",
+    body: "Разовая настройка, около 100 МБ. Затем рецепт продолжится.",
     preparing: "Подготовка...",
     waiting: "Ожидание завершения другой установки...",
     downloading: "Загрузка: {packages}...",

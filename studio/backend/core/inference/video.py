@@ -31,6 +31,7 @@ family's official base repos, or a local path the user explicitly picked.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import collections
 import functools
@@ -1610,27 +1611,42 @@ def _h3_load_schemes(
     return te_scheme, scheme
 
 
-def _h3_released_floor_applies() -> bool:
-    """Windows commits mapped model files too, and AMD is unmeasured, so both keep the whole floor."""
+def _h3_released_floor_applies(device: Any = None) -> bool:
+    """Linux only, as Windows commits mapped model files too. Of the AMD cards only 16 GB ones: an RX 9060 XT was run."""
     import torch
 
     from .diffusion_memory import _torch_is_rocm
-    from .video_minimax_h3 import h3_host_released_floor_enabled
+    from .video_minimax_h3 import h3_host_released_floor_enabled, h3_radeon_16gb
 
-    return h3_host_released_floor_enabled() and not _torch_is_rocm(torch)
+    if not h3_host_released_floor_enabled():
+        return False
+    return not _torch_is_rocm(torch) or h3_radeon_16gb(device)
+
+
+def _h3_kept_at_load_gb(card_gb: float) -> Optional[float]:
+    """Blocks (GB) a load never copies into RAM because the card keeps them. None: the card is too small. On AMD the load
+    streams every block first (``h3_deferred_prefix``), so none counts."""
+    import torch
+
+    from .diffusion_memory import _torch_is_rocm
+    from .video_minimax_h3 import h3_predicted_released_gb
+
+    kept = h3_predicted_released_gb(card_gb)
+    return 0.0 if kept is not None and _torch_is_rocm(torch) else kept
 
 
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
     """Released GB sized on the card's total (the model loaded now is evicted first); None keeps the whole floor."""
     try:
         from .diffusion_memory import snapshot_device_memory
-        from .video_minimax_h3 import h3_predicted_released_gb
         from .video_minimax_h3_te import h3_te_stream_enabled
 
         speed = resolve_speed_mode(
             request.get("speed_mode"), is_gguf = False, dense_default = SPEED_DEFAULT
         )
-        if speed == SPEED_OFF or not h3_te_stream_enabled() or not _h3_released_floor_applies():
+        if speed == SPEED_OFF or not h3_te_stream_enabled():
+            return None
+        if not _h3_released_floor_applies(target.torch_device):
             return None
         memory = snapshot_device_memory(target)
         te_scheme, scheme = _h3_load_schemes(fam, target, **request)
@@ -1643,7 +1659,7 @@ def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[floa
         )
         if _h3_dense_denoiser_fits((int(h3_transformer_resident_gb(scheme) * 1e9), others), usable):
             return None
-        return h3_predicted_released_gb(usable / 1e9)
+        return _h3_kept_at_load_gb(usable / 1e9)
     except Exception:  # noqa: BLE001 -- unanswerable keeps the whole floor
         return None
 
@@ -1723,7 +1739,7 @@ def _h3_refuse_unreleased_load(
     adapter_bytes: int = 0,
 ) -> None:
     """The gate read the card's total, but another process or a bf16 fallback leaves fewer copies released."""
-    if free is None or not _h3_released_floor_applies():
+    if free is None or not _h3_released_floor_applies(target.torch_device):
         return
     from .diffusion_memory import cuda_reusable_cache_bytes
     from .video_minimax_h3 import (
@@ -1731,15 +1747,12 @@ def _h3_refuse_unreleased_load(
         h3_host_capacity_bytes,
         h3_host_total_bytes,
         h3_or_gguf_advice,
-        h3_predicted_released_gb,
         h3_released_host_ram_gb,
         h3_whole_gb,
     )
 
     free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
-    released_gb = (
-        h3_predicted_released_gb(free_gb + H3_RELEASED_CARD_OTHER_GB) if quantised else None
-    )
+    released_gb = _h3_kept_at_load_gb(free_gb + H3_RELEASED_CARD_OTHER_GB) if quantised else None
     adapter_gb = adapter_bytes / 1e9
     if _h3_preload_host_shortfall(target, released_gb = released_gb, adapter_gb = adapter_gb) is None:
         return
@@ -4854,7 +4867,7 @@ def _h3_small_host_clip_budget(state: Any, residency: Any, sink_vae_gb: Any, **f
     """
     from .video_minimax_h3 import h3_clip_beyond_default_gb, h3_small_host
     try:
-        if not (_h3_released_floor_applies() and h3_small_host()):
+        if not (_h3_released_floor_applies(state.device) and h3_small_host()):
             return 0
         if h3_clip_beyond_default_gb(fit["width"], fit["height"], fit["frames"]) <= 0:
             return 0
@@ -5540,11 +5553,11 @@ def _h3_residency_budget_bytes(
         return 0
 
 
-def _h3_initial_fit_canvas(fam: Any) -> tuple[int, int]:
+def _h3_initial_fit_canvas(fam: Any, device: Any = None) -> tuple[int, int]:
     """Clip size the load keeps blocks on the card for; every request fits them again."""
     try:
         from .video_minimax_h3 import h3_small_host
-        if _h3_released_floor_applies() and h3_small_host():
+        if _h3_released_floor_applies(device) and h3_small_host():
             return fam.ui_default_resolution
     except Exception:  # noqa: BLE001 -- unreadable RAM keeps the largest preset
         pass
@@ -5587,7 +5600,7 @@ def _h3_resident_pin_deferral(
             )
 
         total = payload(denoiser)
-        big_w, big_h = _h3_initial_fit_canvas(fam)
+        big_w, big_h = _h3_initial_fit_canvas(fam, device)
         budget = _h3_residency_budget_bytes(
             types.SimpleNamespace(resident_bytes = lambda: 0),
             device,
@@ -15284,6 +15297,7 @@ class VideoBackend:
             nonlocal ltx25_client, ltx25_encoder_on_card
             from .video_ltx25 import (
                 encoder_resident_for_plan,
+                encoder_weights_mib,
                 ltx25_te_quant_scheme,
                 server_weights_mib,
                 start_text_encoder,
@@ -15321,9 +15335,8 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
-                server_weights_mib = server_weights_mib(
-                    plan, ltx25_te_quant_scheme(text_encoder_quant)
-                ),
+                server_weights_mib = server_weights_mib(plan),
+                encoder_weights_mib = encoder_weights_mib(plan),
                 **({"hosted_only": True} if ltx25_hosted_only else {}),
             )
             # Overwriting a newer worker orphans it from token cleanup.
@@ -15492,6 +15505,13 @@ class VideoBackend:
                     "video.denoiser_prequant: no pre-quantized denoiser was seeded; re-planning "
                     "memory at the dense bf16 DiT size"
                 )
+                if ltx25_client is not None and not ltx25_encoder_moves:
+                    from .video_ltx25 import encoder_counts_on_the_server
+
+                    # It was told the INT8 weights, and the full-size ones come now.
+                    if encoder_counts_on_the_server(ltx25_client, str(device)):
+                        _stop_ltx25_encoder(ltx25_client)
+                        ltx25_encoder_moves = True
                 denoiser_seed_scheme = None
                 denoiser_seed_gb = None
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(settled_te_scale, log = False)
@@ -17595,6 +17615,7 @@ class VideoBackend:
                 logger.warning("video.lora_strength: loading the model instead: %s", exc)
                 return False
             video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
             len(files),
@@ -17602,6 +17623,17 @@ class VideoBackend:
             time.monotonic() - start,
         )
         return True
+
+    def _commit_changed_loras(self, state: Any, token: Optional[int]) -> None:
+        """A change in place is a load of its own: load ids and waiting clips tell models apart by the state object."""
+        changed = copy.copy(state)
+        with self._lock:
+            if self._state is state:
+                self._state = changed
+                if self._float_seeds is not None and self._float_seeds[0] is state:
+                    self._float_seeds = (changed, self._float_seeds[1])
+            if self._load_token == token:
+                self._loading = None
 
     @contextlib.contextmanager
     def _between_clips(self, state: Any, token: Optional[int]) -> Any:
@@ -17690,6 +17722,7 @@ class VideoBackend:
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
             len(baked),
@@ -18516,7 +18549,7 @@ class VideoBackend:
                                 from .video_minimax_h3_residency import defer_resident_block_pins
                                 try:
                                     residency = H3Residency(denoiser, device, logger = logger)
-                                    big_w, big_h = _h3_initial_fit_canvas(fam)
+                                    big_w, big_h = _h3_initial_fit_canvas(fam, device)
                                     pin_deferred_budget = _h3_residency_budget_bytes(
                                         residency,
                                         device,
@@ -18614,7 +18647,7 @@ class VideoBackend:
                                     residency.te_share = h3_te_device_share(
                                         _te_for_yield, device, te_streamed, logger = logger
                                     )
-                                    big_w, big_h = _h3_initial_fit_canvas(fam)
+                                    big_w, big_h = _h3_initial_fit_canvas(fam, device)
                                     residency.fit(
                                         h3_initial_fit_budget(
                                             pin_deferred_budget if pin_deferred else None,
@@ -21080,12 +21113,12 @@ class VideoBackend:
                                 if whole_set_resident
                                 else 0.0,
                                 released_gb = released_bytes / 1e9
-                                if _h3_released_floor_applies()
+                                if _h3_released_floor_applies(state.device)
                                 else 0.0,
                                 clip_gb = h3_clip_beyond_default_gb(
                                     clip[0], clip[1], clip[2] * batch_rows
                                 ),
-                                budgeted_pins = _h3_released_floor_applies()
+                                budgeted_pins = _h3_released_floor_applies(state.device)
                                 and bool(getattr(residency, "budgeted_pins", False)),
                                 fits = fits,
                             )
@@ -21110,7 +21143,7 @@ class VideoBackend:
                             return budget, planned
 
                         def clip_that_fits() -> Optional[tuple[int, int, int]]:
-                            if fit_kwargs is None or not _h3_released_floor_applies():
+                            if fit_kwargs is None or not _h3_released_floor_applies(state.device):
                                 return None
                             lengths = {
                                 snap_num_frames(fam, round(seconds * out_fps))
@@ -21974,6 +22007,12 @@ class VideoBackend:
                     from .video_stream_residency import prepare_decode
 
                     prepare_decode(state.pipe, logger = logger)
+                    if fam.name == "minimax-h3" and state.denoiser_streamed:
+                        from .video_minimax_h3_residency import cool_mapped_blocks
+                        try:
+                            cool_mapped_blocks(getattr(pipe, "transformer", None))
+                        except Exception as exc:  # noqa: BLE001 - the kernel then picks the pages itself
+                            logger.debug("video.h3_cool_blocks: %s", exc)
                     try:
                         lift_for_decode(state)
                     except Exception as exc:  # noqa: BLE001 - decode under the limit

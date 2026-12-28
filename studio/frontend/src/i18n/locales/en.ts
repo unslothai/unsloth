@@ -3243,6 +3243,8 @@ export const en = {
         searchPlaceholder: "Search any model on HF",
         reindexWarning:
           "Only affects newly indexed documents. Re-embed existing ones after changing the model.",
+        largeCollections:
+          "Very large collections download a search library once (up to 13 MB).",
         reembed: {
           label: "Re-embed documents",
           staleOne:
@@ -8698,8 +8700,6 @@ export const en = {
     toast: {
       chatNotFound: "Chat not found",
       chatNotFoundDescription: "That thread no longer exists, so we opened a new chat.",
-      connectionsDisabled: "Model providers turned off",
-      connectionsDisabledDescription: "Switched away from the hosted model.",
       alreadyLoading: "This model is already loading",
       alreadyLoadingDescription: "It's downloading as part of the load in progress.",
       downloadingInBackground: "Downloading in the background",
@@ -10084,7 +10084,7 @@ export const en = {
   },
   recipePackages: {
     title: "Setting up Data Recipes",
-    body: "Data Recipes needs a few more packages. This happens only once and takes about half a minute; then your recipe goes on.",
+    body: "One-time setup, about 100 MB. Your recipe then continues.",
     preparing: "Preparing...",
     waiting: "Waiting for another installation to finish...",
     downloading: "Downloading {packages}...",

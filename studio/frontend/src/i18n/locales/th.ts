@@ -3293,6 +3293,8 @@ export const th = {
         searchPlaceholder: "ค้นหาโมเดลใดก็ได้บน HF",
         reindexWarning:
           "มีผลเฉพาะกับเอกสารที่จัดทำดัชนีใหม่ ให้เอ็มเบดเอกสารที่มีอยู่ใหม่หลังเปลี่ยนโมเดล",
+        largeCollections:
+          "คอลเลกชันขนาดใหญ่มากจะดาวน์โหลดไลบรารีค้นหาครั้งเดียว (ไม่เกิน 13 MB)",
         reembed: {
           label: "เอ็มเบดเอกสารใหม่",
           staleOne:
@@ -8739,8 +8741,6 @@ export const th = {
     toast: {
       chatNotFound: "ไม่พบแชท",
       chatNotFoundDescription: "แชทนั้นไม่มีอยู่แล้ว เราจึงเปิดแชทใหม่ให้",
-      connectionsDisabled: "ปิดใช้ผู้ให้บริการโมเดลแล้ว",
-      connectionsDisabledDescription: "สลับออกจากโมเดลที่โฮสต์แล้ว",
       alreadyLoading: "โมเดลนี้กำลังโหลดอยู่แล้ว",
       alreadyLoadingDescription: "กำลังดาวน์โหลดเป็นส่วนหนึ่งของการโหลดที่ดำเนินอยู่",
       downloadingInBackground: "กำลังดาวน์โหลดในเบื้องหลัง",
@@ -10123,7 +10123,7 @@ export const th = {
   },
   recipePackages: {
     title: "กำลังเตรียม Data Recipes",
-    body: "Data Recipes ต้องใช้แพ็กเกจเพิ่มอีกเล็กน้อย ขั้นตอนนี้เกิดขึ้นครั้งเดียวและใช้เวลาประมาณครึ่งนาที จากนั้นสูตรของคุณจะทำงานต่อ",
+    body: "ตั้งค่าเพียงครั้งเดียว ประมาณ 100 MB จากนั้นสูตรของคุณจะทำงานต่อ",
     preparing: "กำลังเตรียม...",
     waiting: "กำลังรอให้การติดตั้งอื่นเสร็จ...",
     downloading: "กำลังดาวน์โหลด {packages}...",

@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import _launch_plan_harness as H
+import pytest
+from core.inference import llama_cpp as lc
+
+pytestmark = pytest.mark.xdist_group("qwen4_24gb_desktop")
+
+STEP = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE", "GGML_CUDA_MOE_STEP_TAIL")
+CARDS = {"4090": "8.9", "3090": "8.6"}
+FREE = (20992, 21504, 22200, 22528, 22600)
+
+
+@pytest.fixture(scope = "module")
+def plans(tmp_path_factory):
+    H.needs_fork()
+    card = lambda n, free, **kw: {  # noqa: E731
+        "cuda_card": (f"NVIDIA GeForce RTX {n}", CARDS[n]),
+        "free_mib": free,
+        "width": 16,
+        **kw,
+    }
+    profiles = {f"{n}_{free}": card(n, free) for n in CARDS for free in FREE}
+    profiles["4090_64k"] = card("4090", 21000)
+    profiles["4090_wsl"] = card("4090", 22200, wsl = True)
+    profiles["4090_wsl_free"] = card("4090", 22600, wsl = True)
+    profiles["4090_typed"] = card("4090", 22200, extra_args = ["--spec-draft-n-max", "3"])
+    profiles["4090_target"] = card("4090", 22200, extra_args = ["--fit-target", "1500"])
+    cell = "cuda-{}|qwen4_35b_a3b_{}|v24|g4|r64|{}"
+    ids = {k: cell.format("linux", "q4kxl", k) for k in profiles}
+    ids["win"] = cell.format("win", "q4kxl", "4090_22200")
+    ids["iq3"] = cell.format("linux", "iq3xxs", "4090_22200")
+    (rows,) = H.plan_variants(
+        tmp_path_factory.mktemp("desktop"),
+        [(list(ids.values()), {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        profiles,
+    )
+    return {k: rows[i] for k, i in ids.items()}
+
+
+def _env(row):
+    return row[0]["env_added"]
+
+
+@pytest.mark.parametrize("free", [21504, 22200, 22528])
+def test_a_desktop_card_starts_like_a_free_one(plans, free):
+    row, full = plans[f"4090_{free}"], plans["4090_22600"]
+    grows = {H.flag(r[2], f) for r in (row, full) for f in ("-c", "--preempt-ram")}
+    assert [a for a in row[2] if a not in grows] == [a for a in full[2] if a not in grows]
+    assert _env(row) == _env(full)
+    assert H.flag(row[2], "--fit-target") == "1344" and H.flag(row[2], "--spec-draft-n-max") == "7"
+    assert _env(row)["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert all(k in _env(row) for k in STEP)
+
+
+@pytest.mark.parametrize(
+    "cell", ["4090_20992", "3090_21504", "3090_22528", "iq3", "win", "4090_wsl"]
+)
+def test_other_launches_do_not_move(plans, cell):
+    env = _env(plans[cell])
+    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"))
+
+
+def test_a_context_of_65536_keeps_the_usual_target(plans):
+    row = plans["4090_64k"]
+    assert H.flag(row[2], "-c") == "65536" and H.flag(row[2], "--fit-target") == "1024"
+    assert "LLAMA_DFLASH2_P_CUM" in _env(row) and all(k in _env(row) for k in STEP)
+
+
+def test_what_the_user_set_stays(plans):
+    typed, target = plans["4090_typed"], plans["4090_target"]
+    assert H.flag(typed[2], "--spec-draft-n-max") == "3"
+    assert "LLAMA_DFLASH2_P_CUM" not in _env(typed)
+    assert H.flag(target[2], "--fit-target") == "1500"
+
+
+def test_wsl2_keeps_the_settings_of_a_free_card(plans):
+    assert _env(plans["4090_wsl_free"]) == _env(plans["4090_22600"])
+
+
+@pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
+def test_other_files_keep_the_short_drafts_beside_a_desktop(plans, quant, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    row, env = plans["4090_22200"][0], _env(plans["4090_22200"])
+    other = [str(a).replace("UD-Q4_K_XL", quant) for a in row["argv"]]
+    for free, drafts in ((22200, False), (22600, True)):
+        rows = [r for r in lc._PIN_OPT_INS if r.env == "LLAMA_DFLASH2_P_CUM"]
+        near = [r for r in rows if 89 in r.cuda_sms and r.free_mib[0] < free <= r.free_mib[1]]
+        assert any(r.when(row["argv"], env) for r in near)
+        assert any(r.when(other, env) for r in near) == drafts
