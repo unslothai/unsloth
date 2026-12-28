@@ -357,6 +357,32 @@ def test_a_run_saved_before_page_parts_still_resumes(research_home, monkeypatch)
     assert "Paragraph 0010." in prompts["synthesis"][0][1]
 
 
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("scope", [{"kb_id": "kb"}, {"project_id": "project-1"}])
+def test_found_passages_reach_the_report_to_their_end(research_home, monkeypatch, scope, resumed):
+    sources = [
+        {
+            "chunkId": f"c{i}",
+            "documentId": "d",
+            "filename": "handbook.pdf",
+            "page": i,
+            "text": "Filler sentence. " * 130 + f"Fact {i} stands last.",
+        }
+        for i in range(5)
+    ]
+    documents = "text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources)
+    _create(rag_scope = scope, maxSteps = 2)
+    search = {"action": "search", "title": "Find", "query": "similar tools"}
+    _, _, prompts = _process(monkeypatch, [search], documents = documents)
+    if resumed:
+        _resume()
+        _, _, prompts = _process(monkeypatch, [FINISH], documents = documents)
+
+    for phase in ("synthesis_audit", "synthesis"):
+        prompt = prompts[phase][0][1]
+        assert [i for i in range(5) if f"Fact {i} stands last." not in prompt] == []
+
+
 def test_cut_document_passages_say_so(research_home, monkeypatch):
     sources = [
         {
@@ -364,9 +390,9 @@ def test_cut_document_passages_say_so(research_home, monkeypatch):
             "documentId": "d",
             "filename": "a.pdf",
             "page": i,
-            "text": "word " * 600,
+            "text": "word " * 1_200,
         }
-        for i in range(4)
+        for i in range(6)
     ]
     documents = "text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources)
     _create(rag_scope = {"kb_id": "kb"}, maxSteps = 2)
@@ -378,8 +404,9 @@ def test_cut_document_passages_say_so(research_home, monkeypatch):
     )
 
     documents = prompts["synthesis"][0][1].split("Knowledge base:\n", 1)[1]
-    assert documents.split("\n</untrusted", 1)[0].endswith("[Evidence truncated]")
-    assert len(documents.split("\n</untrusted", 1)[0]) == 6000
+    documents = documents.split("\n</untrusted", 1)[0]
+    assert documents.endswith("[Evidence truncated]")
+    assert 16_000 < len(documents) <= 6_000 + worker._MORE_PASSAGES_CHARS
 
 
 def test_cut_app_results_say_so():

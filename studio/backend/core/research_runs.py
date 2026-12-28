@@ -22,7 +22,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from itertools import groupby
+from itertools import groupby, zip_longest
 from typing import Any, AsyncIterator, Callable, Iterable, NamedTuple
 
 import httpx
@@ -154,6 +154,10 @@ _MAX_MADE_FILES = 5
 _MAX_MADE_FILES_CHARS = 48_000
 _CHAT_FILES_SECONDS = 5
 _MAX_STEP_RESULT_CHARS = 12_000
+_MAX_PASSAGE_CHARS = 4_000
+_MAX_SEARCH_PASSAGES_CHARS = 6_000
+# What a run's passages together may take beyond that, at most about 3,500 tokens.
+_MORE_PASSAGES_CHARS = 10_500
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 _LONG_EVIDENCE_ABOVE_TOKENS = 32_768
 # The synthesis prompt must fit context or it is silently truncated.
@@ -1407,8 +1411,26 @@ def _newest_evidence(text: str, limit: int) -> str:
     return prefix + text[len(prefix) - limit :] if limit > len(prefix) else ""
 
 
+def _best_passages(searches: list[list[dict]], limit: int) -> str:
+    text = "### Passages found, best matches first\nKnowledge base:\n"
+    seen: set[str] = set()
+    # Scores are relative to their search, so every search gets its best hit in before any second one.
+    for hits in zip_longest(*searches):
+        found = {str(hit.get("chunkId") or hit.get("snippet")): hit for hit in filter(None, hits)}
+        passages = [_passages_text([hit]) for key, hit in found.items() if key not in seen]
+        seen.update(found)
+        room = max(0, limit - len(text) - len("\n\n") * len(passages))
+        limits = _water_fill([len(passage) for passage in passages], room)
+        text += "".join(
+            f"{_truncate_evidence(passage, most)}\n\n" for passage, most in zip(passages, limits)
+        )
+    return text[:limit].rstrip()
+
+
 def _bounded_synthesis_evidence(
-    notes: list[str | tuple[str, ...]], max_chars: int = _MAX_SYNTHESIS_EVIDENCE_CHARS
+    notes: list[str | tuple[str, ...]],
+    max_chars: int = _MAX_SYNTHESIS_EVIDENCE_CHARS,
+    more_passages: int = 0,
 ) -> str:
     if not notes:
         return "(none)"
@@ -1423,21 +1445,29 @@ def _bounded_synthesis_evidence(
         for note in notes
     ]
     limits = _water_fill([len(text) for text in texts], available)
-    bounded = []
+    bounded, searches, passage_room = [], [], more_passages
     for note, text, limit in zip(notes, texts, limits):
         parts = [] if isinstance(note, str) else list(note[1:])
         room = limit - len(text) + sum(map(len, parts))
-        if len(text) <= limit or not parts or room <= 0:
+        if not parts or room <= 0:
             bounded.append(_truncate_evidence(text, limit))
             continue
         part_limits = _water_fill([len(part) for part in parts], room)
-        bounded.append(
-            f"{note[0]}\n"
-            + separator.join(
-                _truncate_evidence(part, part_limit) for part, part_limit in zip(parts, part_limits)
-            )
-        )
-    return separator.join(bounded)[:max_chars]
+        cut = [_truncate_evidence(part, most) for part, most in zip(parts, part_limits)]
+        sources = getattr(parts[-1], "sources", ())
+        if passages := [source for source in sources if source.get("kind") != "mcp"]:
+            apps = _mcp_evidence([source for source in sources if source.get("kind") == "mcp"])
+            room = len(separator) + len(cut.pop())
+            if apps:
+                kept = _water_fill([len(parts[-1]) - len(apps), len(apps)], room)[1]
+                cut.append(_truncate_evidence(apps.lstrip(), kept))
+                room -= kept
+            passage_room += room
+            searches.append(passages)
+        bounded.append(f"{note[0]}\n" + separator.join(cut))
+    if searches:
+        bounded.append(_best_passages(searches, passage_room - len(separator)))
+    return separator.join(bounded)[: max_chars + more_passages]
 
 
 def _prompt_cost(text: str) -> int:
@@ -1449,8 +1479,11 @@ def _fit_attachments(attachments: list[str] | list[tuple[str, ...]], room: int, 
     limit = max(room, floor)
     while True:
         fitted = _bounded_synthesis_evidence(attachments, limit)
-        if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
-            return fitted
+        cost = _prompt_cost(fitted)
+        if limit <= floor or cost <= room:
+            free = max(floor - len(fitted), (room - cost) * len(fitted) // max(cost, 1))
+            more = max(0, min(free, _MORE_PASSAGES_CHARS))
+            return _bounded_synthesis_evidence(attachments, limit, more)
         limit = max(floor, len(fitted) * room * 99 // (cost * 100))
 
 
@@ -1601,7 +1634,7 @@ def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
                 "filename": str(candidate.get("filename") or "Document")[:500],
                 "page": candidate.get("page"),
                 "score": candidate.get("score"),
-                "snippet": _truncate_evidence(str(candidate.get("text") or ""), 2000),
+                "snippet": _truncate_evidence(str(candidate.get("text") or ""), _MAX_PASSAGE_CHARS),
             }
         )
     return text.rstrip(), sources
@@ -1645,7 +1678,7 @@ def _without_documents(note: str | tuple[str, ...], document_ids: set[str]) -> A
         return note
     passages = _passages_text([source for source in kept if source.get("kind") != "mcp"])
     apps = _mcp_evidence([source for source in kept if source.get("kind") == "mcp"])
-    text = f"Knowledge base:\n{_truncate_evidence(passages, 6000)}{apps}"
+    text = f"Knowledge base:\n{_truncate_evidence(passages, _MAX_SEARCH_PASSAGES_CHARS)}{apps}"
     return (*note[:-1], _with_sources(text, kept)) if kept else note[:-1]
 
 
@@ -3278,11 +3311,8 @@ class ResearchSupervisor:
                     document_source_keys.add(source_key)
                     document_sources.append({**source, "stepPosition": step["position"]})
                 accepted_rag_sources.append(source)
-            rag_evidence = "\n".join(
-                f"{item.get('filename') or 'Document'}: "
-                f"{item.get('text') or item.get('snippet') or ''}"
-                for item in accepted_rag_sources
-                if item.get("kind") != "mcp"
+            rag_evidence = _passages_text(
+                [item for item in accepted_rag_sources if item.get("kind") != "mcp"]
             )
             mcp_evidence = _mcp_evidence(
                 [item for item in accepted_rag_sources if item.get("kind") == "mcp"]
@@ -3291,7 +3321,9 @@ class ResearchSupervisor:
             if web_evidence or rag_evidence or mcp_evidence:
                 completed_steps += 1
             rag_part = _with_sources(
-                f"Knowledge base:\n{rag_evidence}{mcp_evidence}", accepted_rag_sources
+                f"Knowledge base:\n{_truncate_evidence(rag_evidence, _MAX_SEARCH_PASSAGES_CHARS)}"
+                f"{mcp_evidence}",
+                accepted_rag_sources,
             )
             title = str(step.get("title") or "Recovered research step")
             heading = f"### {title} ({action})\nInput: {argument}"
@@ -3695,7 +3727,7 @@ class ResearchSupervisor:
             heading = f"### {action['title']} ({action['action']})\nInput: {argument}"
             web_part = f"Result:\n{result}"
             rag_part = _with_sources(
-                f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}",
+                f"Knowledge base:\n{_truncate_evidence(rag_result, _MAX_SEARCH_PASSAGES_CHARS)}{mcp_evidence}",
                 rag_sources,
             )
             # Text-only knowledge replies stay behind web results, so they are cut first.

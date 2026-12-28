@@ -203,3 +203,64 @@ def test_web_only_catalog_is_not_trimmed(research_home, monkeypatch):
 
     catalog = prompt.split("<source_catalog>\n", 1)[1].split("</source_catalog>", 1)[0]
     assert catalog.count("URL: ") == len(research_db.get_run("run-1")["sources"])
+
+
+def _search_notes(
+    count,
+    web,
+    hits = 5,
+    size = 2_300,
+):
+    """Hit 0 of every search is its own, the others are found by all of them."""
+    from core import research_runs as worker
+
+    notes = []
+    for step in range(count):
+        ids = [f"own-{step}", *(f"shared-{index}" for index in range(1, hits))]
+        sources = [
+            {
+                "kind": "knowledge_base",
+                "chunkId": chunk,
+                "documentId": "d",
+                "filename": "handbook.pdf",
+                "page": 1,
+                "snippet": f"<{chunk}>" + "p" * (size - 2 * len(chunk) - 5) + f"</{chunk}>",
+            }
+            for chunk in ids
+        ]
+        text = worker._truncate_evidence(worker._passages_text(sources), 6_000)
+        part = worker._with_sources(f"Knowledge base:\n{text}", sources)
+        notes.append((f"### Step {step}\nInput: q", "Result:\n" + "Z" * web, part))
+    return notes
+
+
+@pytest.mark.parametrize("limit", [1_500, 6_000, 20_000, 32_000, 200_000])
+@pytest.mark.parametrize("web", [400, 12_000])
+@pytest.mark.parametrize("count", [1, 2, 5, 10])
+def test_passages_take_no_room_from_the_web_and_stay_under_the_ceiling(count, web, limit):
+    from core import research_runs as worker
+
+    notes = _search_notes(count, web)
+    cut_per_search = [tuple("".join(part) for part in note) for note in notes]
+    before = worker._bounded_synthesis_evidence(cut_per_search, limit)
+    after = worker._fit_attachments(notes, 0, limit)
+
+    assert after.count("Z") == before.count("Z")
+    assert len(after) <= min(limit, len(before) + worker._MORE_PASSAGES_CHARS)
+    if limit == 200_000:
+        chunks = [f"own-{step}" for step in range(count)] + [f"shared-{n}" for n in range(1, 5)]
+        assert all(after.count(f"</{chunk}>") == 1 for chunk in chunks)
+        assert after.index(f"<own-{count - 1}>") < after.index("<shared-1>")
+
+
+def test_app_results_stay_beside_the_passages():
+    from core import research_runs as worker
+
+    notes = _search_notes(1, 400)
+    app = {"kind": "mcp", "filename": "Notes - search", "snippet": "app result"}
+    sources = [*notes[0][-1].sources, app]
+    part = worker._with_sources(f"{notes[0][-1]}{worker._mcp_evidence([app])}", sources)
+    evidence = worker._fit_attachments([(*notes[0][:-1], part)], 0, 100_000)
+
+    assert "app result" in evidence.split("### Passages found")[0]
+    assert "</shared-4>" in evidence.split("### Passages found")[1]
