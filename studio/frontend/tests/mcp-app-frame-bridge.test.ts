@@ -104,6 +104,9 @@ test("a call an Ask rule stops offers no Always allow and remembers nothing", ()
   assert.match(frame, /byRule = reason === "approval_required_by_rule";/);
   assert.match(frame, /\{asking\.link \|\| asking\.byRule \? null : \(/);
   assert.match(frame, /if \(always && !byRule && /);
+  // Later calls in the frame skip the grant the rule rejects, without deleting it.
+  assert.match(frame, /let byRule = ruleAskedRef\.current\.has\(toolKey\);\n\s*if \(!byRule\) \{/);
+  assert.match(frame, /if \(byRule\) ruleAskedRef\.current\.add\(toolKey\);/);
 });
 
 test("server-bound bridge requests are capped per frame", () => {

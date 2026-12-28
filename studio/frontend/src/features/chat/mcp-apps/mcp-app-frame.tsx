@@ -111,6 +111,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const latest = useRef({ props, theme });
   latest.current = { props, theme };
   const pendingRef = useRef<PendingToolCall[]>([]);
+  // Tools an Ask rule stopped here: their saved grant is kept for when the rule goes, not resent.
+  const ruleAskedRef = useRef<Set<string>>(new Set());
   const portRef = useRef<MessagePort | null>(null);
   const initializedRef = useRef(false);
 
@@ -192,15 +194,18 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const { alwaysAllowToolsBySession } = useChatRuntimeStore.getState();
       const grant = alwaysAllowToolsBySession.get(scope)?.get(toolKey);
       const alwaysAllowed = grant !== undefined;
-      let byRule = false;
-      try {
-        return await send(alwaysAllowed, grant);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : "";
-        if (reason !== "approval_required" && reason !== "approval_required_by_rule") {
-          throw err;
+      let byRule = ruleAskedRef.current.has(toolKey);
+      if (!byRule) {
+        try {
+          return await send(alwaysAllowed, grant);
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : "";
+          if (reason !== "approval_required" && reason !== "approval_required_by_rule") {
+            throw err;
+          }
+          byRule = reason === "approval_required_by_rule";
+          if (byRule) ruleAskedRef.current.add(toolKey);
         }
-        byRule = reason === "approval_required_by_rule";
       }
       if (pendingRef.current.length >= MAX_PENDING_TOOL_CALLS) {
         throw new RpcError("Too many tool requests are waiting");
