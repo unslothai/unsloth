@@ -27,8 +27,8 @@ LIST_URL = (
 LIST_SECONDS = 24 * 3600
 RETRY_SECONDS = 3600
 NATIVE = (".pyd", ".dll", ".exe")
-# torch_cuda.dll has 400 MB: only when Windows refused it.
-LARGE = 60 * 1024 * 1024
+# torch_cuda.dll has 400 MB: only when Windows refused it. libtriton.pyd has 120.
+LARGE = 130 * 1024 * 1024
 _ATTEMPT = 600.0
 
 _lock = threading.RLock()
