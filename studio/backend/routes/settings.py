@@ -4637,7 +4637,7 @@ class TrustedToolFoldersResponse(BaseModel):
 class NetworkFirewallPayload(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
-    mode: Literal["open", "ask", "allowlist"]
+    mode: Optional[Literal["open", "ask", "allowlist"]] = None
     allowed_sites: Optional[list[StrictStr]] = None
     blocked_sites: Optional[list[StrictStr]] = None
 

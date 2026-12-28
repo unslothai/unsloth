@@ -72,9 +72,15 @@ test("saves the mode and every list and returns what the backend stored", async 
 
 test("picking a mode sends the mode alone, so lists changed elsewhere are kept", async () => {
   const { api, requests } = client(() => new Response(JSON.stringify(stored), { status: 200 }));
-  await api.setNetworkMode("allowlist", "fallback");
+  await api.updateNetworkFirewall({ mode: "allowlist" }, "fallback");
   assert.equal(requests[0].init?.method, "PUT");
   assert.deepEqual(JSON.parse(String(requests[0].init?.body)), { mode: "allowlist" });
+});
+
+test("saving one list leaves the other unchanged", async () => {
+  const { api, requests } = client(() => Response.json(stored));
+  await api.updateNetworkFirewall({ blockedSites: [] }, "fallback");
+  assert.deepEqual(JSON.parse(String(requests[0].init?.body)), { blocked_sites: [] });
 });
 
 test("a mode or level this build does not know reads as the weaker one", async () => {

@@ -71,7 +71,7 @@ export async function loadNetworkFirewall(fallbackMessage: string): Promise<Netw
 }
 
 export function updateNetworkFirewall(
-  lists: NetworkFirewallLists,
+  lists: Partial<NetworkFirewallLists>,
   fallbackMessage: string,
 ): Promise<NetworkFirewall> {
   return send(
@@ -84,10 +84,6 @@ export function updateNetworkFirewall(
     },
     fallbackMessage,
   );
-}
-
-export function setNetworkMode(mode: NetworkMode, fallbackMessage: string): Promise<NetworkFirewall> {
-  return send(ROUTE, "PUT", { mode }, fallbackMessage);
 }
 
 export function addNetworkSite(

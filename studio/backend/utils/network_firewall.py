@@ -16,71 +16,23 @@ logger = get_logger(__name__)
 SETTING_KEY = "network_firewall"
 MODES = ("open", "ask", "allowlist")
 MAX_SITES = 200
-DEFAULT_ALLOWED_SITES = (
-    "pypi.org",
-    "files.pythonhosted.org",
-    "download.pytorch.org",
-    "github.com",
-    "githubusercontent.com",
-    "huggingface.co",
-    "hf.co",
-    "registry.npmjs.org",
-    "www.npmjs.com",
-    "crates.io",
-    "www.google.com",
-    "www.bing.com",
-    "duckduckgo.com",
-    "wikipedia.org",
-    "wikimedia.org",
-    "wikidata.org",
-    "wiktionary.org",
-    "www.britannica.com",
-    "openlibrary.org",
-    "www.openstreetmap.org",
-    "python.org",
-    "developer.mozilla.org",
-    "developer.apple.com",
-    "learn.microsoft.com",
-    "docs.docker.com",
-    "pytorch.org",
-    "tensorflow.org",
-    "numpy.org",
-    "pandas.pydata.org",
-    "scipy.org",
-    "scikit-learn.org",
-    "matplotlib.org",
-    "fastapi.tiangolo.com",
-    "starlette.io",
-    "arxiv.org",
-    "scholar.google.com",
-    "openreview.net",
-    "semanticscholar.org",
-    "biorxiv.org",
-    "medrxiv.org",
-    "ncbi.nlm.nih.gov",
-    "stackoverflow.com",
-    "stackexchange.com",
-    "askubuntu.com",
-    "superuser.com",
-    "serverfault.com",
-    "www.w3.org",
-    "tools.ietf.org",
-    "datatracker.ietf.org",
-    "www.rfc-editor.org",
-    "www.bbc.com",
-    "www.bbc.co.uk",
-    "www.reuters.com",
-    "apnews.com",
-    "www.nature.com",
-    "www.science.org",
-    "data.gov",
-    "www.census.gov",
-    "nasa.gov",
-    "www.cdc.gov",
-    "www.nih.gov",
-    "www.who.int",
-    "api.weather.gov",
-    "worldtimeapi.org",
+DEFAULT_ALLOWED_SITES = tuple(
+    """
+    unsloth.ai huggingface.co hf.co github.com githubusercontent.com
+    pypi.org files.pythonhosted.org download.pytorch.org registry.npmjs.org www.npmjs.com crates.io
+    www.google.com www.bing.com duckduckgo.com wikipedia.org wikimedia.org wikidata.org wiktionary.org
+    www.britannica.com openlibrary.org www.openstreetmap.org
+    python.org developer.mozilla.org developer.apple.com developer.android.com learn.microsoft.com
+    docs.docker.com docs.nvidia.com docs.amd.com go.dev rust-lang.org nodejs.org kotlinlang.org
+    pytorch.org tensorflow.org numpy.org pandas.pydata.org scipy.org scikit-learn.org matplotlib.org
+    fastapi.tiangolo.com starlette.io
+    arxiv.org scholar.google.com openreview.net semanticscholar.org biorxiv.org medrxiv.org ncbi.nlm.nih.gov
+    stackoverflow.com stackexchange.com askubuntu.com superuser.com serverfault.com
+    www.w3.org tools.ietf.org datatracker.ietf.org www.rfc-editor.org
+    www.bbc.com www.bbc.co.uk www.reuters.com apnews.com www.nature.com www.science.org
+    data.gov data.worldbank.org ourworldindata.org www.census.gov nasa.gov www.cdc.gov www.nih.gov
+    www.who.int api.weather.gov worldtimeapi.org
+    """.split()
 )
 _CACHE_SECONDS = 2.0
 CHECKPOINT_FAILED = (
@@ -91,7 +43,7 @@ UPLOAD_BUDGET_BYTES = 1_000_000
 
 _OPEN = ("open", (), ())
 _cache: "tuple[float, tuple[str, tuple[str, ...], tuple[str, ...]]] | None" = None
-_write_lock = threading.RLock()
+_write_lock = threading.Lock()
 
 
 def get_network_firewall() -> dict[str, Any]:
@@ -130,16 +82,27 @@ def _clean_sites(values: Any, label: str) -> list[str]:
     return list(sites)
 
 
+def _snapshot(value):
+    return value["mode"], tuple(value["allowed_sites"]), tuple(value["blocked_sites"])
+
+
+def _save(value):
+    from storage.studio_db import upsert_app_settings
+    from utils.account_context import OWNER, run_as
+
+    global _cache
+    run_as(OWNER, upsert_app_settings, {SETTING_KEY: value})
+    # Keep the new rules even if the next read fails.
+    _cache = (time.monotonic(), _snapshot(value))
+    return value
+
+
 def set_network_firewall(
     *,
     mode: Any = None,
     allowed_sites: Any = None,
     blocked_sites: Any = None,
 ) -> dict[str, Any]:
-    from storage.studio_db import upsert_app_settings
-    from utils.account_context import OWNER, run_as
-
-    global _cache
     with _write_lock:
         value = get_network_firewall()
         if mode is not None:
@@ -150,13 +113,7 @@ def set_network_firewall(
             value["allowed_sites"] = _clean_sites(allowed_sites, "Allowed websites")
         if blocked_sites is not None:
             value["blocked_sites"] = _clean_sites(blocked_sites, "Blocked websites")
-        run_as(OWNER, upsert_app_settings, {SETTING_KEY: value})
-        # Seeded, not cleared: a failed read right after a save keeps these rules, not Open.
-        _cache = (
-            time.monotonic(),
-            (value["mode"], tuple(value["allowed_sites"]), tuple(value["blocked_sites"])),
-        )
-    return value
+        return _save(value)
 
 
 def clean_site(host: str) -> str:
@@ -180,12 +137,15 @@ def add_site(
             current["mode"] == "allowlist" or _covers(current["blocked_sites"], site)
         ):
             return current
-        return set_network_firewall(
-            **{
-                kind: [*current[kind], site],
-                other: [item for item in current[other] if item != site],
-            }
-        )
+        if site not in current[kind]:
+            if len(current[kind]) >= MAX_SITES:
+                raise ValueError(f"At most {MAX_SITES} websites per list.")
+            current[kind].append(site)
+        elif site not in current[other]:
+            return current
+        if site in current[other]:
+            current[other].remove(site)
+        return _save(current)
 
 
 def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
@@ -199,11 +159,7 @@ def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     except Exception:  # noqa: BLE001 - the tools keep working on the last known settings
         logger.warning("Could not read the network firewall settings", exc_info = True)
         return _cache[1] if _cache is not None else _OPEN
-    policy = (
-        stored["mode"],
-        tuple(stored["allowed_sites"]),
-        tuple(stored["blocked_sites"]),
-    )
+    policy = _snapshot(stored)
     with _write_lock:
         if _cache is cached:
             _cache = (now, policy)
@@ -211,7 +167,11 @@ def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
 
 
 def _covers(domains: tuple[str, ...] | list[str], host: str) -> bool:
-    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
+    while host and domains:
+        if host in domains:
+            return True
+        host = host.partition(".")[2]
+    return False
 
 
 def blocked_domains() -> tuple[str, ...]:
@@ -232,7 +192,8 @@ def panel_allowed_domains(chat_domains) -> list[str]:
 
 
 def blocks(host: str) -> bool:
-    return _covers(_policy()[2], host.lower().rstrip("."))
+    blocked = blocked_domains()
+    return bool(blocked) and _covers(blocked, host.lower().rstrip("."))
 
 
 def confines_code() -> bool:
@@ -241,6 +202,8 @@ def confines_code() -> bool:
 
 def decide(host: str) -> str:
     mode, allowed, blocked = _policy()
+    if mode == "open" and not blocked:
+        return "allow"
     host = host.lower().rstrip(".")
     if _covers(blocked, host):
         return "deny"

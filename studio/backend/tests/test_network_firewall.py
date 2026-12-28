@@ -96,10 +96,22 @@ def test_a_fresh_install_is_open_with_the_package_hosts_ready_to_allow(store):
     assert firewall.decide("anything.example") == "allow"
 
 
+@pytest.mark.parametrize("sites", [[], ["custom.example"]])
+def test_starter_sites_never_expand_saved_lists(store, sites):
+    firewall.set_network_firewall(allowed_sites = sites)
+    assert firewall.set_network_firewall(mode = "ask")["allowed_sites"] == sites
+    assert firewall.decide("docs.unsloth.ai") == "ask"
+
+
 def test_the_shipped_allowed_websites_cover_the_usual_sources_but_not_shared_hosts(store):
     firewall.set_network_firewall(mode = "ask")
     assert len(firewall.DEFAULT_ALLOWED_SITES) <= firewall.MAX_SITES
     for host in (
+        "unsloth.ai",
+        "docs.unsloth.ai",
+        "huggingface.co",
+        "docs.nvidia.com",
+        "data.worldbank.org",
         "en.wikipedia.org",
         "export.arxiv.org",
         "docs.python.org",
@@ -305,6 +317,13 @@ class TestRoute:
         assert read["blocked_sites"] == ["example.com"]
         assert added.json()["allowed_sites"] == []
         assert added.json()["blocked_sites"] == ["example.com", "pypi.org"]
+
+    def test_saving_one_list_keeps_the_current_mode_and_other_list(self, make):
+        with make(OWNER) as client:
+            firewall.set_network_firewall(mode = "allowlist", allowed_sites = [])
+            saved = client.put("/network-firewall", json = {"blocked_sites": ["a.org"]}).json()
+            assert saved["mode"] == "allowlist" and saved["allowed_sites"] == []
+            assert saved["blocked_sites"] == ["a.org"]
 
     def test_a_computer_that_cannot_lock_code_in_says_it_only_watches(self, make, monkeypatch):
         from core.inference import os_sandbox
@@ -1121,62 +1140,26 @@ def test_a_github_file_read_does_not_reach_a_host_outside_the_allowed_list(askin
     assert fetched == ["github.com"]
 
 
-def test_a_slow_approval_does_not_use_up_the_page_read_time(asking, monkeypatch):
-    fetched = []
-    monkeypatch.setattr(
-        tools,
-        "_validate_and_resolve_host",
-        lambda hostname, port: fetched.append(hostname) or (False, "Blocked: test stops here.", []),
-    )
-
-    def slow_chat(event):
-        question = event["network_request"]
-        if not question.get("done"):
-            threading.Timer(
-                1.5,
-                network_requests.resolve_request,
-                (question["id"], "allow", question["session_id"], OWNER.account_id),
-            ).start()
-
-    token = tools._PAGE_GATE.set(_gate(slow_chat))
-    try:
-        out = tools._download_page("https://example.org/a", timeout = 1)
-    finally:
-        tools._PAGE_GATE.reset(token)
-    assert "timed out" not in out and fetched == ["example.org"]
-
-
-def test_a_slow_approval_in_a_github_read_leaves_time_for_the_page_fallback(asking, monkeypatch):
-    firewall.set_network_firewall(allowed_sites = ["github.com"])
-    fetched = []
-    monkeypatch.setattr(
-        tools,
-        "_validate_and_resolve_host",
-        lambda hostname, port: fetched.append(hostname) or (False, "Blocked: test stops here.", []),
-    )
-
-    def slow_chat(event):
-        question = event["network_request"]
-        if not question.get("done"):
-            threading.Timer(
-                1.5,
-                network_requests.resolve_request,
-                (question["id"], "allow", question["session_id"], OWNER.account_id),
-            ).start()
-
-    token = tools._PAGE_GATE.set(_gate(slow_chat))
-    try:
-        out = tools._download_page("https://github.com/o/r/blob/main/a.py", timeout = 1)
-    finally:
-        tools._PAGE_GATE.reset(token)
-    assert "timed out" not in out, out
-    assert fetched == ["raw.githubusercontent.com", "github.com"], fetched
-
-
-def test_a_slow_redirect_approval_does_not_use_up_the_page_read_time(asking, monkeypatch):
+@pytest.mark.parametrize(
+    "url, redirect, expected",
+    [
+        ("https://example.org/a", None, ["example.org"]),
+        (
+            "https://github.com/o/r/blob/main/a.py",
+            None,
+            ["raw.githubusercontent.com", "github.com"],
+        ),
+        ("https://pypi.org/a", "http", ["pypi.org", "example.org"]),
+        ("https://pypi.org/a", "meta", ["pypi.org", "example.org"]),
+    ],
+)
+def test_approval_time_excluded_from_page_timeout(asking, monkeypatch, url, redirect, expected):
     import email.message
+    import io
     import urllib.error
 
+    if "github.com" in expected:
+        firewall.set_network_firewall(allowed_sites = ["github.com"])
     fetched = []
 
     def resolve(hostname, port):
@@ -1184,57 +1167,6 @@ def test_a_slow_redirect_approval_does_not_use_up_the_page_read_time(asking, mon
         if hostname == "pypi.org":
             return True, "", ["93.184.216.34"]
         return False, "Blocked: test stops here.", []
-
-    class Redirect:
-        def open(
-            self,
-            req,
-            timeout = None,
-        ):
-            headers = email.message.Message()
-            headers["Location"] = "https://example.org/b"
-            raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, None)
-
-    monkeypatch.setattr(tools, "_validate_and_resolve_host", resolve)
-    monkeypatch.setattr(tools.urllib.request, "build_opener", lambda *handlers: Redirect())
-
-    def slow_chat(event):
-        question = event["network_request"]
-        if not question.get("done"):
-            threading.Timer(
-                1.5,
-                network_requests.resolve_request,
-                (question["id"], "allow", question["session_id"], OWNER.account_id),
-            ).start()
-
-    token = tools._PAGE_GATE.set(_gate(slow_chat))
-    try:
-        out = tools._download_page("https://pypi.org/a", timeout = 1)
-    finally:
-        tools._PAGE_GATE.reset(token)
-    assert "timed out" not in out and fetched == ["pypi.org", "example.org"]
-
-
-def test_a_slow_meta_refresh_approval_does_not_use_up_the_page_read_time(asking, monkeypatch):
-    import email.message
-
-    fetched = []
-
-    def resolve(hostname, port):
-        fetched.append(hostname)
-        if hostname == "pypi.org":
-            return True, "", ["93.184.216.34"]
-        return False, "Blocked: test stops here.", []
-
-    class Page:
-        def __init__(self):
-            self._body = b'<meta http-equiv="refresh" content="0; url=https://example.org/b">'
-            self.headers = email.message.Message()
-            self.headers["Content-Type"] = "text/html; charset=utf-8"
-
-        def read(self, n = None):
-            chunk, self._body = (self._body, b"") if n is None else (self._body[:n], self._body[n:])
-            return chunk
 
     class Opener:
         def open(
@@ -1242,7 +1174,14 @@ def test_a_slow_meta_refresh_approval_does_not_use_up_the_page_read_time(asking,
             req,
             timeout = None,
         ):
-            return Page()
+            headers = email.message.Message()
+            if redirect == "http":
+                headers["Location"] = "https://example.org/b"
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, None)
+            page = io.BytesIO(b'<meta http-equiv="refresh" content="0; url=https://example.org/b">')
+            page.headers = headers
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            return page
 
     monkeypatch.setattr(tools, "_validate_and_resolve_host", resolve)
     monkeypatch.setattr(tools.urllib.request, "build_opener", lambda *handlers: Opener())
@@ -1258,10 +1197,10 @@ def test_a_slow_meta_refresh_approval_does_not_use_up_the_page_read_time(asking,
 
     token = tools._PAGE_GATE.set(_gate(slow_chat))
     try:
-        out = tools._download_page("https://pypi.org/a", timeout = 1)
+        out = tools._download_page(url, timeout = 1)
     finally:
         tools._PAGE_GATE.reset(token)
-    assert "timed out" not in out and fetched == ["pypi.org", "example.org"]
+    assert "timed out" not in out and fetched == expected
 
 
 def test_allowed_only_refuses_an_unlisted_page_and_a_search_still_runs(asking, monkeypatch):
