@@ -46,6 +46,7 @@ import {
   isTypedPart,
   splitInlinePastes,
 } from "@/features/chat/utils/pasted-text";
+import { noteOutsideText, typedSitesIn } from "@/features/chat/utils/typed-sites";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { type TranslationKey, translate, useT } from "@/i18n";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
@@ -158,6 +159,7 @@ async function runEnhance(
           controller.signal,
           stream,
         );
+    noteOutsideText(after, typedSitesIn(before) ?? []);
     stream(after);
     const left = settled || typedOnly ? [] : shown.getState().attachments;
     const used = pastes.filter((paste) =>

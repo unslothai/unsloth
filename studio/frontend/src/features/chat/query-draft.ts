@@ -9,6 +9,7 @@ import {
   composerPasteDraftKey,
   writeComposerDraft,
 } from "./utils/composer-draft.ts";
+import { noteOutsideText } from "./utils/typed-sites.ts";
 
 export const NewChatNonceContext = createContext<string | null>(null);
 
@@ -16,6 +17,7 @@ const temporaryQueries = new Map<string, string>();
 
 // Never sends: any page can link to a local Studio.
 export function seedQueryDraft(text: string, temporary: boolean): string {
+  noteOutsideText(text);
   const nonce = QUERY_DRAFT_ID_PREFIX + createNavigationNonce();
   if (temporary) temporaryQueries.set(composerDraftKey(nonce), text);
   else writeComposerDraft(composerDraftKey(nonce), text);
