@@ -344,7 +344,7 @@ test("Vary is disabled with a reason when the load cannot apply the selected rec
   const src = readSrc("features/images/images-page.tsx");
   assert.match(src, /const varyBlocked = canVary && selected \? varyBlockedReason\(selected, loraCapable, sdCaps, status \?\? \{\}\) : null;/);
   assert.match(src, /disabled=\{busy !== null \|\| varyBlocked !== null\}/);
-  assert.match(src, /\{varyBlocked \?\? \(/);
+  assert.match(src, /hint=\{\s*varyBlocked \?\?/);
 });
 
 test("Vary is disabled unless the selected image came off the exact loaded build", async () => {

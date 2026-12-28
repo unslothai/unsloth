@@ -131,11 +131,11 @@ test("a plan's repo renames the pick toast, and later phases keep it", () => {
 
 test("both pages name the pick toast for the downloaded repo, not the picked id", () => {
   for (const [page, catalog] of [
-    ["features/images/images-page.tsx", "currentMediaCatalog\\(\\)\\.image"],
-    ["features/video/video-page.tsx", "VIDEO_CATALOG"],
+    ["features/images/images-page.tsx", "image"],
+    ["features/video/video-page.tsx", "video"],
   ]) {
     const src = readSrc(page);
-    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, ${catalog}\\)\\)`), page);
+    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
     assert.doesNotMatch(src, /pickToast\.show\(opts\.displayRepoId \?\? repoId\)/, page);
     const label = page.includes("images/") ? "stagedDownloadLabel" : "stagedDownloadRepoId";
     assert.ok(src.includes(`${label}(entries, opts.displayRepoId ?? repoId)`), page);

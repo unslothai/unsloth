@@ -19,6 +19,7 @@ import {
 } from "@/features/model-picker";
 import { translate } from "@/i18n";
 import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
+import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { MAX_AUDIO_SIZE } from "@/lib/audio-utils";
 import { isTauri } from "@/lib/api-base";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
@@ -227,20 +228,44 @@ const MAX_EDIT_SOURCE_BYTES = 64 * 1024 * 1024;
 
 let editRequest = 0;
 
-export async function editLibraryImage(navigate: Navigate, item: LibraryItem): Promise<void> {
+async function openImage(read: () => Promise<Blob>, use: (dataUrl: string) => void): Promise<void> {
   const epoch = getAuthSessionEpoch();
   const claimed = ++editRequest;
   try {
-    const file = await libraryItemFile(item, MAX_EDIT_SOURCE_BYTES);
-    const dataUrl = await fitImageDataUrl(await blobToDataUrl(file), MAX_UPLOAD_IMAGE_SIDE);
+    const dataUrl = await fitImageDataUrl(await blobToDataUrl(await read()), MAX_UPLOAD_IMAGE_SIDE);
     if (getAuthSessionEpoch() !== epoch || claimed !== editRequest) return;
-    const galleryId = item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
-    useImageEditHandoffStore.getState().offer(dataUrl, galleryId);
-    void navigate({ to: "/images" });
+    use(dataUrl);
   } catch (error) {
     if (claimed !== editRequest) return;
     toast.error(translate("library.toast.editImageFailed"), { description: errorMessage(error) });
   }
+}
+
+const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
+  openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use);
+
+export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promise<void> {
+  return openImage(read, (dataUrl) => {
+    useImageEditHandoffStore.getState().offer(dataUrl);
+    void navigate({ to: "/images" });
+  });
+}
+
+const galleryIdOf = (item: LibraryItem): string | undefined =>
+  item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
+
+export function editLibraryImage(navigate: Navigate, item: LibraryItem): Promise<void> {
+  return openLibraryImage(item, (dataUrl) => {
+    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item));
+    void navigate({ to: "/images" });
+  });
+}
+
+export function makeVideoFromLibraryImage(navigate: Navigate, item: LibraryItem): Promise<void> {
+  return openLibraryImage(item, (dataUrl) => {
+    useVideoStartHandoffStore.getState().offer({ dataUrl });
+    void navigate({ to: "/video" });
+  });
 }
 
 export async function chatWithModel(

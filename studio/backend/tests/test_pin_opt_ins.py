@@ -86,6 +86,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
@@ -887,6 +888,7 @@ def _but(launch, **changed):
         (_but(Q4_16, free = 24100), (None, None), None),
         (_but(IQ3_16, more = tuple(DFLASH)), ("192", None), None),
         (_but(IQ3_16, ctx = "131328"), ("192", None), None),
+        (_but(IQ3_16, ctx = "32768"), ("192", None), None),
     ],
 )
 def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, launch, want, target):
@@ -3020,6 +3022,8 @@ def test_prompt_switches_stay_off_elsewhere(tmp_path, linux, case):
     [
         (_but(IQ3_12, ctx = "131072", target = "1104"), ROOM),
         (IQ3_16, ROOM_16_IQ3),
+        (_but(IQ3_16, ctx = "32768"), ROOM_16_IQ3),
+        (_but(IQ3_16, ctx = "49152"), ROOM_16_IQ3),
         (_but(Q4_16, free = 15000), ROOM_16),
         (_but(IQ3_16, free = 14849), ROOM_16_IQ3),
         (_but(IQ3_16, free = 15360), ROOM_16_IQ3),
@@ -3059,6 +3063,14 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     off = env_of(launch)
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
+
+
+@pytest.mark.parametrize("ctx,free", [("24576", 15754), ("66560", 15754), ("32768", 15000)])
+def test_qwen4_iq3_gets_no_prompt_room_at_a_context_that_was_not_timed(tmp_path, linux, ctx, free):
+    libs = {"libllama.so.1.1.1": (FLOOR, CHAIN, EXPERTS_AT), "libggml-cuda.so.1.2.0": (GRAPHS,)}
+    args = _qwen4(*_but(IQ3_16, ctx = ctx))
+    env = _run(_build(tmp_path, libs), args, arch = "qwen4exp", gpu_free_mib = [free], cuda_sm = 89)[1]
+    assert not {GRAPHS, CHAIN, EXPERTS_AT} & set(env)
 
 
 def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switches(
@@ -3563,11 +3575,6 @@ def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, lin
         {"args": _from_ram("1024", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
         {"args": _from_ram("1536"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
         {"args": _from_ram("1536"), "gpu_free_mib": (15754,), "env": {**ROOM, HC_FUSE: "1"}},
-        {
-            "args": _from_ram("1536", IQ3_GGUF),
-            "gpu_free_mib": (11916,),
-            "env": {**ROOM, HC_FUSE: "1"},
-        },
         {"args": _from_ram("1024"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
         {"args": _from_ram("2048"), "gpu_free_mib": (24100,)},
         {"gpu_free_mib": (14800,)},
@@ -3595,6 +3602,34 @@ def test_qwen4_q4_k_xl_on_a_12_gb_rtx_40_gets_the_layer_switch_only(tmp_path, li
     assert _switches_16(tmp_path, _from_ram("1536"), **kw) == {LAYER: "1"}
     for args in (_from_ram("1024"), _from_ram("2048")):
         assert _switches_16(tmp_path, args, **kw) == {}
+
+
+def test_qwen4_iq3_xxs_on_a_12_gb_rtx_40_gets_the_layer_switch_only(tmp_path, linux):
+    short = {
+        "args": _from_ram("1536", IQ3_GGUF),
+        "gpu_free_mib": (11705,),
+        "env": {**ROOM, HC_FUSE: "1"},
+    }
+    long = {
+        **short,
+        "args": [*short["args"], "-c", "131072"],
+        "env": {**short["env"], "LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": "2"},
+        "llama": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),
+    }
+    for timed in (short, long):
+        assert _switches_16(tmp_path, **timed) == {LAYER: "1"}
+        for other in (
+            {"args": [*_from_ram("1024", IQ3_GGUF), *timed["args"][len(short["args"]) :]]},
+            {"args": [*timed["args"], "--load-mode", "mmap"]},
+            {"gpu_free_mib": (11300,)},
+            {"gpu_free_mib": (15754,)},
+            {"cuda_sm": 86},
+            {"cuda_sm": 120},
+            {"n_gpus": 2},
+            {"env": {**timed["env"], "LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": "0"}},
+            {"env": {**timed["env"], POOL: "192"}},
+        ):
+            assert _switches_16(tmp_path, **{**timed, **other}) == {}, other
 
 
 def test_the_layer_and_tile_switches_one_by_one(tmp_path, linux, monkeypatch):
@@ -3735,6 +3770,8 @@ def _gives_back(
 @pytest.mark.parametrize("free", [10600, 11705, 12800])
 def test_a_12_gb_card_gives_the_expert_cache_its_memory_back(tmp_path, linux, free, sm):
     assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm) == GIVES_BACK
+    for ctx in ("65536", "98304"):
+        assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm, ctx = ctx) == GIVES_BACK
 
 
 def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, linux):
@@ -3749,7 +3786,8 @@ def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, l
 @pytest.mark.parametrize(
     "case",
     [
-        {"ctx": "65536"},
+        {"ctx": "65280"},
+        {"ctx": "131328"},
         {"kv": "f16"},
         {"env": {"LLAMA_SHARE_COMPUTE_BUFFERS": "2"}},
         {"reads": KEEP_READS[:2]},

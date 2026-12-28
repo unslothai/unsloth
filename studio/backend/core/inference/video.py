@@ -144,6 +144,7 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
+    refuse_card_without_torch_kernels,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -237,8 +238,8 @@ from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
 from . import media_load_ids
-from . import video_lora
-from . import video_lora_swap
+from . import video_lora, video_lora_swap, video_sd_cpp
+from .torch_free import torch_absent
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import (
     ask_again,
@@ -425,6 +426,7 @@ from .video_minimax_h3 import (
     H3_REF_IMAGE_SOURCE_MAX_SIDE,
     H3_REF_SIZE_MATCH,
     H3_TASK_REFERENCES,
+    H3_VULKAN_SHARED_MEASURED,
     fit_h3_keyframe,
     fit_h3_reference_image,
     h3_conditioning_mode,
@@ -738,13 +740,24 @@ def refuse_video_cpu_host_ram(
     from . import diffusion_device
     from .video_cpu_host import cpu_video_host_shortfall, gguf_copy_gb, single_file_packed_gb
 
-    if not diffusion_device.diffusion_target_is_cpu():
+    if (
+        video_sd_cpp.runs_natively(fam, model_kind)
+        or not diffusion_device.diffusion_target_is_cpu()
+    ):
         return
     target = resolve_diffusion_device_target()
     if getattr(target, "backend", None) != "cpu":
         return
     if getattr(fam, "name", None) != "minimax-h3" and not getattr(fam, "bf16_components_gb", None):
         return
+    from .video_minimax_h3 import is_h3_native
+
+    if is_h3_native(fam, model_kind):
+        device, _engine = h3_gguf_engine(
+            checkpoint_repo or "", checkpoint_filename, target = video_sd_cpp.h3_target(target)
+        )
+        if device != "cpu":
+            return
     try:
         base = (
             checkpoint_repo
@@ -834,6 +847,9 @@ def assert_video_precision_available(
     base_repo: Optional[str] = None,
 ) -> None:
     """Must run in the route before the GPU is taken, because begin_load evicts chat first."""
+    if not (getattr(fam, "name", None) == "minimax-h3" and model_kind == "gguf"):
+        # H3 GGUFs run on sd.cpp, which brings its own kernels.
+        refuse_card_without_torch_kernels(gpu_ordinal)
     from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 
     refuse_disabled_nvfp4(
@@ -1774,8 +1790,6 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
-# Shared-memory GPUs measured faster than their processor; a desktop Ryzen's 2-core graphics may well be slower.
-_H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE)
 _h3_vulkan_card_declined = False
 # File name -> free bytes worth a retry, at least 4 GiB over the refused reading: the refusal may concern GPU-mapped memory.
 _h3_vulkan_ram_short: dict[str, int] = {}
@@ -1798,13 +1812,13 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
     device = _h3_vulkan_render_device(binary)
     if sd_cpp_vulkan_device_is_uma(binary, device, probe = False) is not True:
         return False
-    return not _H3_VULKAN_SHARED_MEASURED.search(
+    return not H3_VULKAN_SHARED_MEASURED.search(
         sd_cpp_listed_device(binary, device, probe = False)[1] or ""
     )
 
 
 def _h3_radeon_maps_from_disk() -> bool:
-    """Whether a discrete AMD card maps the weights from their files; never waits for an install."""
+    """Whether an AMD card maps the weights from their files; never waits for an install."""
     try:
         from . import sd_cpp_backend as sd
         from .llama_cpp import LlamaCppBackend
@@ -1819,7 +1833,9 @@ def _h3_radeon_maps_from_disk() -> bool:
         ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
         if not ours or sd._tree_installing:
             return gpu_offload_maps_weights(None, offload, to_install = True) and any(
-                row["type_known"] and not row["is_igpu"] and vulkan_device_is_amd(row["name"])
+                row["type_known"]
+                and vulkan_device_is_amd(row["name"])
+                and (not row["is_igpu"] or H3_VULKAN_SHARED_MEASURED.search(row["name"]))
                 for row in LlamaCppBackend._run_vulkan_probe()
             )
         if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
@@ -1829,7 +1845,9 @@ def _h3_radeon_maps_from_disk() -> bool:
         device = _h3_vulkan_render_device(binary)
         shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
         name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
-        return shares_ram is False and vulkan_device_is_amd(name)
+        if shares_ram and not H3_VULKAN_SHARED_MEASURED.search(name or ""):
+            return False
+        return shares_ram is not None and vulkan_device_is_amd(name)
     except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
         logger.debug("video.h3_vulkan_card: card not read: %s", exc)
         return False
@@ -1991,7 +2009,6 @@ def h3_gguf_host_fit(
             preferred_accelerator,
             selected_card_identity,
         )
-        from .host_pinning import device_integrated_status
         from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
 
         mode = normalize_memory_mode(memory_mode) or "auto"
@@ -2003,13 +2020,17 @@ def h3_gguf_host_fit(
                 if gpu_ordinal is None
                 else resolve_diffusion_device_target(ordinal = gpu_ordinal)
             )
+            target = video_sd_cpp.h3_target(target)
+        torchless = target.backend == "cpu" and h3_gguf_takes_vulkan_card(repo_id, gguf_filename)
         # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
-        if target.device not in ("cuda", "mps") or forces_cpu_backend(target.device):
+        if not torchless and (
+            target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
+        ):
             return None
         binary = find_sd_cpp_binary()
         card = selected_card_identity(gpu_ordinal)
         wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
-        accelerator = preferred_accelerator(wanted, card)
+        accelerator = "vulkan" if torchless else preferred_accelerator(wanted, card)
         if (binary and not is_managed_binary(binary)) or accelerator == "cpu":
             return None
 
@@ -2038,6 +2059,7 @@ def h3_gguf_host_fit(
         if total_mib is None:
             return None
         ram, swap = total_mib << 20, int(psutil.swap_memory().total)
+        live = None
         # A loaded model is outside Studio's RSS and gets evicted: only total RAM and swap are certain.
         if not (
             arbiter.residents()
@@ -2059,6 +2081,7 @@ def h3_gguf_host_fit(
                 binary, offload, to_install = True
             )
         amd = target.backend not in ("cuda", "mps")
+        shares_ram = False
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
@@ -2067,6 +2090,7 @@ def h3_gguf_host_fit(
                 accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
                 pinned_free_bytes = 1 << 62 if amd else None,
                 pageable_offload = amd,
+                reserve_pinned = shares_ram,
                 mappable = mappable,
                 memory_mode = mode,
                 dit_bytes = dit,
@@ -2079,20 +2103,34 @@ def h3_gguf_host_fit(
 
         if judge(te, ram) is None:
             return None
+        if torchless:
+            # Too little RAM: the load moves to the processor instead of refusing.
+            mappable = shares_ram = _h3_radeon_maps_from_disk()
+            found = judge(te, ram if live is None else min(ram, live)) if mappable else None
+            return None if found is None or found.refusal else found
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
         if amd:
-            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
             card = target.device if gpu_ordinal is None else gpu_ordinal
-            mappable = device_integrated_status(card) is False and gpu_offload_maps_weights(
-                binary, offload, to_install = True
+            integrated = h3.h3_mapping_radeon_shares_ram(card)
+            mappable = (
+                accelerator == "vulkan"
+                and integrated is not None
+                and gpu_offload_maps_weights(binary, offload, to_install = True)
             )
+            # A Radeon that shares the RAM holds its working copy there too.
+            shares_ram = mappable and integrated is True
+            if shares_ram and live is not None:
+                # Studio keeps what it holds while nothing is loaded, and the load does not count it.
+                ram = min(ram, live)
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
             if amd and not (cards and all(cards)):
                 cards = _sole_radeon_bytes()
+            elif not cards and video_sd_cpp.torch_absent():
+                cards = video_sd_cpp.nvidia_card_bytes()
             # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
             if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
                 return None
@@ -2922,7 +2960,11 @@ def _video_float_seed_dir(
 
 
 def assert_first_frame_pipeline_available(fam: VideoFamily) -> None:
-    if video_family_uses_i2v_pipeline(fam) and not _i2v_pipeline_available(fam.i2v_pipeline_class):
+    if (
+        video_family_uses_i2v_pipeline(fam)
+        and not fam.native_frames
+        and not _i2v_pipeline_available(fam.i2v_pipeline_class)
+    ):
         raise ValueError(
             f"{fam.name} needs diffusers' {fam.i2v_pipeline_class} for a first frame, which this "
             "install does not have. Update Unsloth to get a newer diffusers."
@@ -2961,7 +3003,9 @@ def _detect_load_family(
             assert_supported_ltx_version(repo_id, ltx_file, display_repo_id)
         else:
             assert_ltx_pick_supported(fam.name, repo_id, ltx_file, display_repo_id)
-    return fam
+    named = str(model_kind or "").strip().lower()
+    is_gguf = named == "gguf" or (not named and str(gguf_filename or "").lower().endswith(".gguf"))
+    return video_sd_cpp.native_family(fam, "gguf" if is_gguf else None)
 
 
 def _resolve_load_family(
@@ -3636,10 +3680,9 @@ def _h3_offloaded_render_flags(
 def _h3_server_admits(
     slot: Any, inputs: Any, live_flags: "Sequence[str]", compute_bytes: Optional[int]
 ) -> bool:
-    """Pageable discrete servers charge activations to GTT: reuse only up to the admitted clip size."""
-    if compute_bytes is None or not (
-        inputs.check_gtt and inputs.pageable_offload and not inputs.uma
-    ):
+    """Reuse only up to the admitted clip size where activations take GTT or the capped share of shared RAM."""
+    sized = not inputs.uma or "--mmap" in live_flags
+    if compute_bytes is None or not (inputs.check_gtt and inputs.pageable_offload and sized):
         return True
     admitted = getattr(slot, "h3_admitted_launch", None)
     return (
@@ -9103,7 +9146,7 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
     try:
         from .video_minimax_h3 import H3MemoryRefusal
 
-        if isinstance(exc, H3MemoryRefusal):
+        if isinstance(exc, (H3MemoryRefusal, video_sd_cpp.NativeClipError)):
             return f"{VIDEO_GENERATION_FAILED_MSG} {exc}"
         if isinstance(exc, NonFiniteFramesError):
             return f"{VIDEO_GENERATION_FAILED_MSG} {NON_FINITE_FRAMES_MSG}"
@@ -9384,6 +9427,15 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         # A -GGUF repo without a filename would fail in from_pretrained after eviction.
         if kind == "pipeline" and repo_id.strip().lower().rstrip("/").endswith("-gguf"):
+            try:
+                gguf_fam = _detect_load_family(
+                    repo_id, None, family_override, display_repo_id, model_kind
+                )
+            except ValueError:
+                gguf_fam = None
+            if gguf_fam is not None and gguf_fam.name in COSMOS3_FAMILIES:
+                from .video_cosmos3 import load_request_refusal as cosmos3_load_request_refusal
+                raise ValueError(cosmos3_load_request_refusal(gguf_fam.name, "gguf", None))
             raise ValueError(
                 f"'{repo_id}' is a GGUF repo: pick one of its .gguf files "
                 "(gguf_filename) instead of loading it as a diffusers pipeline."
@@ -9411,6 +9463,7 @@ class VideoBackend:
                 f"{', '.join(supported_video_family_names())}. If this is a variant of one "
                 f"of them, pass family_override with that family name."
             )
+        video_sd_cpp.refuse_without_torch(fam, kind, repo_id, gguf_filename, display_repo_id)
         refuse_cpu_dense_video_pick(fam, kind, (repo_id, display_repo_id, gguf_filename))
         refusal = video_checkpoint_refusal(fam, repo_id, display_repo_id, gguf_filename)
         if refusal:
@@ -9512,7 +9565,7 @@ class VideoBackend:
                     f"'{Path(gguf_filename or '').name}' is the {picked} partition, but the "
                     f"load asked for {h3_task}. Pick the matching checkpoint."
                 )
-        else:
+        elif not video_sd_cpp.runs_natively(fam, kind):
             # assert_pipeline_class_available closes the dynamo window before its own import diffusers.
             from .diffusion_families import assert_pipeline_class_available
             assert_pipeline_class_available(fam.pipeline_class, fam.name)
@@ -9725,6 +9778,7 @@ class VideoBackend:
             gpu_ordinal = (
                 resolve_selected_cuda_ordinal(gpu_ids)
                 if resolve_diffusion_device_target().device == "cuda"
+                or video_sd_cpp.takes_gpu_pick()
                 else None
             )
         gpu_ordinals = (
@@ -9787,7 +9841,9 @@ class VideoBackend:
         h3_native = is_h3_native(fam, resolve_video_model_kind(gguf_filename, model_kind))
         # An install may hold the components under either repo id.
         claimed_assets = (H3_GGUF_REPO, H3_COMPONENT_REPO) if h3_native else ()
-        if _ltx23_prequant_serves_on_card(
+        if video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind)):
+            claimed_assets = video_sd_cpp.companion_repos(fam, repo_id, gguf_filename)
+        elif _ltx23_prequant_serves_on_card(
             fam,
             resolve_video_model_kind(gguf_filename, model_kind),
             gguf_filename,
@@ -10033,6 +10089,14 @@ class VideoBackend:
                     token = token,
                     cancel_event = cancel_event,
                     **kwargs,
+                )
+                with self._lock:
+                    if self._load_token == token:
+                        self._loading = None
+                return
+            if video_sd_cpp.runs_natively(fam, kind):
+                video_sd_cpp.run_load(
+                    self, fam = fam, token = token, cancel_event = cancel_event, **kwargs
                 )
                 with self._lock:
                     if self._load_token == token:
@@ -10866,7 +10930,7 @@ class VideoBackend:
 
         if cancel_event.is_set():
             raise RuntimeError(VIDEO_CANCELLED_MSG)
-        target = self._device_target(gpu_ordinal)
+        target = video_sd_cpp.h3_target(self._device_target(gpu_ordinal))
         allow_install = _install_allowed() and not local_files_only
         # Failures are read back per card, as recorded, so one card's failure does not divert another.
         selected_card = selected_card_identity(gpu_ordinal)
@@ -11312,6 +11376,10 @@ class VideoBackend:
                 else None
             )
             pageable_offload = check_gtt and vulkan_pageable_offload(binary)
+            may_map = shares_ram is False or (
+                shares_ram is True
+                and H3_VULKAN_SHARED_MEASURED.search(native_listed_description or "") is not None
+            )
             native_fit_inputs = H3NativeFitInputs(
                 base_flags = tuple(native_offload),
                 accelerator = fit_accelerator,
@@ -11329,7 +11397,7 @@ class VideoBackend:
                 pageable_offload = pageable_offload,
                 mappable = sd_cpp_args_mod.metal_maps_weights(binary)
                 if fit_accelerator == "metal"
-                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is False))
+                else (fit_accelerator == "cuda" or (pageable_offload and may_map))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
                 split = h3_split,
@@ -13075,6 +13143,8 @@ class VideoBackend:
                     if any(notices):
                         plan["memory_notice"] = " ".join(n for n in notices if n)
             return plan
+        if video_sd_cpp.runs_natively(fam, kind):
+            return video_sd_cpp.download_plan(fam, repo_id, gguf_filename, hf_token = hf_token)
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         ltx25_dev = _ltx25_dev_load(
@@ -14218,6 +14288,11 @@ class VideoBackend:
             if state is None or state.engine != "sd_cpp":
                 return ()
             repo_id = state.repo_id
+        if isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime):
+            return (
+                repo_id,
+                *video_sd_cpp.companion_repos(state.family, repo_id, state.gguf_filename),
+            )
         from .video_minimax_h3 import (
             H3_COMPONENT_REPO,
             H3_GGUF_REPO,
@@ -14338,6 +14413,27 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 transformer_cache = transformer_cache,
                 speed_mode = speed_mode,
+            )
+            return self.status()
+        if video_sd_cpp.runs_natively(fam, kind):
+            video_sd_cpp.run_load(
+                self,
+                fam = fam,
+                token = _load_token,
+                cancel_event = threading.Event(),
+                repo_id = repo_id,
+                display_repo_id = display_repo_id,
+                gguf_filename = gguf_filename,
+                hf_token = hf_token,
+                memory_mode = memory_mode,
+                family_override = family_override,
+                gpu_ordinal = gpu_ordinal,
+                local_files_only = local_files_only,
+                speed_mode = speed_mode,
+                attention_backend = attention_backend,
+                transformer_cache = transformer_cache,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
             )
             return self.status()
 
@@ -20802,6 +20898,27 @@ class VideoBackend:
                             len(dmd_ts),
                         )
                     steps, guidance, negative_prompt = len(dmd_ts), 1.0, None
+                if isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime):
+                    return video_sd_cpp.generate(
+                        self,
+                        state = state,
+                        prompt = prompt,
+                        negative_prompt = negative_prompt,
+                        width = width,
+                        height = height,
+                        frames = frames,
+                        fps = out_fps,
+                        steps = steps,
+                        guidance = guidance,
+                        guidance_2 = guidance_2,
+                        seed = seed,
+                        first_frame = first_pil,
+                        last_frame = last_pil,
+                        conditioning = conditioning,
+                        flow_shift = shift,
+                        live_preview = live_preview,
+                        cancel = cancel,
+                    )
                 if state.engine == "sd_cpp":
                     return self._generate_h3_native(
                         state = state,
@@ -23276,6 +23393,10 @@ class VideoBackend:
                 gen["active"] = True
             if self._gen_video_id is not None:
                 gen["video_id"] = self._gen_video_id
+        if (since := gen.pop("phase_started", None)) is not None:
+            gen["phase_seconds"] = time.monotonic() - since
+            if expected := gen.pop("phase_expected_s", None):
+                gen["eta_seconds"] = max(0.0, expected - gen["phase_seconds"])
         gen.setdefault("active", False)
         total = int(gen.get("total") or 0)
         step = int(gen.get("step") or 0)
@@ -23673,6 +23794,7 @@ class VideoBackend:
             and state.h3_task != H3_TASK_REFERENCES
             and (
                 not video_family_uses_i2v_pipeline(fam)
+                or bool(fam.native_frames)
                 or _i2v_pipeline_available(fam.i2v_pipeline_class)
             ),
             "supports_last_frame": video_family_accepts_last_frame(fam)
