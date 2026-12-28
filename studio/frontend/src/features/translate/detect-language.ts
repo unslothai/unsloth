@@ -16,6 +16,14 @@ const SINGLE_SCRIPT: readonly [RegExp, string][] = [
   [/\p{Script=Tamil}/gu, "ta"],
   [/\p{Script=Telugu}/gu, "te"],
   [/\p{Script=Gujarati}/gu, "gu"],
+  [/\p{Script=Greek}/gu, "el"],
+  [/\p{Script=Armenian}/gu, "hy"],
+  [/\p{Script=Georgian}/gu, "ka"],
+  [/\p{Script=Kannada}/gu, "kn"],
+  [/\p{Script=Malayalam}/gu, "ml"],
+  [/\p{Script=Gurmukhi}/gu, "pa"],
+  [/\p{Script=Sinhala}/gu, "si"],
+  [/\p{Script=Lao}/gu, "lo"],
   // Letters only: Ethiopic digits and punctuation also turn up beside other scripts.
   [/(?=\p{L})\p{Script=Ethiopic}/gu, "am"],
 ];
