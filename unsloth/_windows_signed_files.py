@@ -17,6 +17,7 @@ import struct
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -209,12 +210,17 @@ def _write(path, raw):
             pass
 
 
-def _pack_bytes(name):
+def _pack_bytes(name, refused = False):
     """The checked zip file of one pack, or None. A failed pack is asked for again after ten minutes."""
     if time.monotonic() < _failed.get(name, 0.0) or _offline():
         return None
+    # A connection that does not answer holds one import, not one per package and start.
+    tried = f"{_cache_file()}.packs.tried"
+    if not refused and _age(tried) < RETRY_SECONDS:
+        return None
     pack = signed_list()["packs"][name]
-    if pack["size"] > LARGE and sys.stderr is not None:
+    # Never from the installers: PowerShell 5.1 ends a program that writes to stderr.
+    if refused and pack["size"] > LARGE and sys.stderr is not None:
         print(
             f"Unsloth: Windows refused a library. Fetching our signed copy ({pack['size'] / 1e6:.0f} MB), once.",
             file = sys.stderr,
@@ -224,14 +230,23 @@ def _pack_bytes(name):
         raw = _fetch(pack["url"], pack["size"])
         if hashlib.sha256(raw).hexdigest() != pack["sha256"]:
             raise ValueError(f"{name}: wrong checksum")
-        return raw
-    except Exception:
+    except Exception as error:
         _failed[name] = time.monotonic() + _ATTEMPT
+        if isinstance(error, OSError) and not isinstance(error, urllib.error.HTTPError):
+            try:
+                open(tried, "wb").close()
+            except OSError:
+                pass
         return None
+    try:
+        os.unlink(tried)
+    except OSError:
+        pass
+    return raw
 
 
-def _open_pack(name):
-    raw = _ready.pop(name, None) or _pack_bytes(name)
+def _open_pack(name, refused):
+    raw = _ready.pop(name, None) or _pack_bytes(name, refused)
     return zipfile.ZipFile(io.BytesIO(raw)) if raw else None
 
 
@@ -240,7 +255,7 @@ def _stamp(path):
     return stat.st_size, stat.st_mtime_ns
 
 
-def _put_pack(site, name):
+def _put_pack(site, name, refused):
     """Every file of the pack below `site` that is still the unsigned original."""
     changed, files, zipped = [], signed_list()["packs"][name]["files"], None
     for member, (old, new) in files.items():
@@ -249,7 +264,7 @@ def _put_pack(site, name):
             stamp = _stamp(path)
             if not is_unsigned(path) or _sha256(path) != old:
                 continue
-            zipped = zipped or _open_pack(name)
+            zipped = zipped or _open_pack(name, refused)
             if zipped is None:
                 break
             raw = zipped.read(member)
@@ -265,7 +280,7 @@ def _put_pack(site, name):
     return changed
 
 
-def cover(paths):
+def cover(paths, refused = False):
     """Puts the signed copies in the place of unsigned files that have one, a whole package at a time. Never raises."""
     changed = []
     with _lock:
@@ -284,7 +299,7 @@ def cover(paths):
                 here = path.replace("\\", "/").lower()
                 for member in signed_list()["packs"][name]["files"]:
                     if here.endswith("/" + member.lower()):
-                        put = _put_pack(path[: -len(member) - 1], name)
+                        put = _put_pack(path[: -len(member) - 1], name, refused)
                         changed.extend(put)
                         if not put:
                             del _done[path]  # no connection or in use
@@ -295,11 +310,15 @@ def cover(paths):
 
 
 def native_files(folder):
-    """Every library below a folder, without the leftovers of a replacement."""
+    """Every library below a folder up to LARGE, without the leftovers of a replacement."""
     for root, _, names in os.walk(folder):
         for name in names:
-            if name.lower().endswith(NATIVE):
-                yield os.path.join(root, name)
+            path = os.path.join(root, name)
+            try:
+                if name.lower().endswith(NATIVE) and os.path.getsize(path) <= LARGE:
+                    yield path
+            except OSError:
+                continue
 
 
 def before_load(file, refused = False):
@@ -310,7 +329,7 @@ def before_load(file, refused = False):
         path = os.path.abspath(file)
         if not refused and os.path.getsize(path) > LARGE:
             return False
-        return bool(cover([path]))
+        return bool(cover([path], refused))
     except Exception:
         return False
 
@@ -321,13 +340,13 @@ def main(folders):
         return 0
     start, files = time.monotonic(), []
     for folder in folders:
-        files.extend(path for path in native_files(folder) if os.path.getsize(path) <= LARGE)
+        files.extend(native_files(folder))
     try:
         names = signed_list()["names"]
         packs = {names.get(_sha256(path)) for path in files if is_unsigned(path)} - {None}
         with ThreadPoolExecutor(6) as pool:
             _ready.update(zip(packs, pool.map(_pack_bytes, packs)))
-    except OSError:
+    except Exception:
         pass
     changed = cover(files)
     left = sum(is_unsigned(path) for path in files)

@@ -162,6 +162,54 @@ def test_a_dead_connection_costs_one_start_only(place, load, monkeypatch):
     assert len(asked) == 1
 
 
+def _two_packs(place):
+    data = json.loads(place.list.read_text())
+    ((_, pack),) = data["packs"].items()
+    data["packs"] = {
+        str(n): {**pack, "files": {name: pack["files"][name]}}
+        for n, name in enumerate(pack["files"])
+    }
+    place.list.write_text(json.dumps(data))
+
+
+def test_a_dead_download_holds_one_import_of_one_start(place, load, monkeypatch):
+    _two_packs(place)
+    load().signed_list()
+    asked = []
+
+    def dead(url, *_):
+        asked.append(url)
+        raise TimeoutError(url)
+
+    for _ in range(2):
+        signed = load()
+        monkeypatch.setattr(signed, "_fetch", dead)
+        for name in place.old:
+            assert not signed.before_load(str(place.site / name))
+    assert len(asked) == 1
+    # A library that Windows refused is always worth a try.
+    signed = load()
+    assert signed.before_load(str(place.site / "pkg/_a.pyd"), refused = True)
+    assert signed.before_load(str(place.site / "pkg.libs/b.dll"))
+    assert place.now() == place.new
+
+
+def test_a_pack_that_is_gone_does_not_stop_the_others(place, load, monkeypatch):
+    _two_packs(place)
+    signed = load()
+    fetch, answers = signed._fetch, iter([signed.urllib.error.HTTPError("", 404, "", None, None)])
+
+    def first_is_gone(url, *rest):
+        if url == place.pack.as_uri():
+            for error in answers:
+                raise error
+        return fetch(url, *rest)
+
+    monkeypatch.setattr(signed, "_fetch", first_is_gone)
+    assert not signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert signed.before_load(str(place.site / "pkg.libs/b.dll"))
+
+
 def test_offline_uses_the_last_list_and_asks_nothing(place, load, monkeypatch):
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     signed = load()
@@ -192,13 +240,7 @@ def test_the_installers_call_covers_a_folder(place, load, capsys):
 
 
 def test_the_installers_call_fetches_several_packs_at_once(place, load, monkeypatch):
-    data = json.loads(place.list.read_text())
-    ((_, pack),) = data["packs"].items()
-    data["packs"] = {
-        str(n): {**pack, "files": {name: pack["files"][name]}}
-        for n, name in enumerate(pack["files"])
-    }
-    place.list.write_text(json.dumps(data))
+    _two_packs(place)
     signed, fetched = load(), []
     fetch = signed._pack_bytes
     monkeypatch.setattr(signed, "_pack_bytes", lambda name: (fetched.append(name), fetch(name))[1])
@@ -206,12 +248,22 @@ def test_the_installers_call_fetches_several_packs_at_once(place, load, monkeypa
     assert place.now() == place.new and sorted(fetched) == ["0", "1"] and not signed._ready
 
 
-def test_large_files_only_after_a_refusal(place, load, monkeypatch):
+def test_large_files_only_after_a_refusal(place, load, monkeypatch, capsys):
     signed = load()
     monkeypatch.setattr(signed, "LARGE", 100)
     assert not signed.before_load(str(place.site / "pkg/_a.pyd"))
     assert signed.before_load(str(place.site / "pkg/_a.pyd"), refused = True)
     assert place.now() == place.new
+    assert "Windows refused a library" in capsys.readouterr().err
+
+
+def test_the_installers_call_writes_nothing_to_stderr(place, load, monkeypatch, capsys):
+    # PowerShell 5.1 with ErrorActionPreference Stop, as in setup.ps1, ends a program that does.
+    signed = load()
+    monkeypatch.setattr(signed, "LARGE", len(place.old["pkg.libs/b.dll"]))
+    assert place.pack.stat().st_size > signed.LARGE
+    assert signed.main([str(place.site)]) == 0
+    assert place.now() == place.new and not capsys.readouterr().err
 
 
 def test_it_runs_as_a_script_with_the_standard_library_only():

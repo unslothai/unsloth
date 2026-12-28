@@ -458,14 +458,18 @@ def _execute(name, run, module):
         if not isinstance(refused, OSError) or not is_refusal(refused):
             raise refused  # an extension module, already tried again
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
-        named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
-        if named and _sign_torch(module, named.group(1)):
+        library = re.compile(r'"([^"]+\.(?:dll|pyd))"')
+        named = library.search(str(refused))
+        # torch_cpu.dll and torch_cuda.dll are both too large to fetch before a refusal.
+        while named and _sign_torch(module, named.group(1)):
             try:
                 _run_torch(run, module)
                 return
             except OSError as error:
                 if not is_refusal(error):
                     raise
+                refused = error
+            named = library.search(str(refused))
         _try_again(
             lambda: _run_torch(run, module), refused, "torch", named.group(1) if named else "torch"
         )
