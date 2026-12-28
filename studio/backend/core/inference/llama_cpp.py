@@ -17189,6 +17189,7 @@ class _PromptFreeFloor(NamedTuple):
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
+    mapped_cache_reserve_mib: Optional[int] = None
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
@@ -17224,6 +17225,13 @@ def _prompt_free_floor_launch(
     if row.linux_only and not _x86_64_linux():
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    if row.mapped_cache_reserve_mib and (
+        _argv_loads_pinned(cmd, env)
+        or not load_mode_left_auto(cmd, env)
+        or _LM_RESERVE_ENV in env
+        or not _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_RESERVE_ENV)
+    ):
         return False
     if row.beside and (
         env.get(row.beside, "1") != "1"
@@ -18661,7 +18669,6 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
-    # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -18673,6 +18680,17 @@ _PROMPT_FREE_FLOORS = (
             cuda_sms = frozenset({75}),
         )
         for kv in ("f16", "q8_0")
+    ),
+    # Not with 16-bit K/V: two chats took 1.12x the time and second turns 1.17x.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_T4,
+        288,
+        launch = (65536, 1024, "q8_0", None),
+        no_drafter = True,
+        mapped_cache_reserve_mib = 160,
+        cuda_sms = frozenset({75}),
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -19268,9 +19286,14 @@ _PIN_OPT_INS = (
             when = functools.partial(_prompt_free_floor_launch, row = row),
             value = str(row.floor_mib),
             free_mib = row.free_mib,
-            sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
-            if row.graph_reserve_mib
-            else (),
+            sets = tuple(
+                (name, str(mib))
+                for name, mib in (
+                    (_CUDA_GRAPH_RESERVE_ENV, row.graph_reserve_mib),
+                    (_LM_RESERVE_ENV, row.mapped_cache_reserve_mib),
+                )
+                if mib
+            ),
             cuda_sms = row.cuda_sms,
             min_link_gbps = row.min_link_gbps,
             markers = (row.beside.encode(),) if row.beside else (),
@@ -23359,6 +23382,7 @@ class LlamaCppBackend:
         self._mtp_watchdog_stop = threading.Event()
         self._idle_clock_monitor = None
         self._idle_clock_warning: Optional[str] = None
+        self._memory_squeeze_monitor = None
         self._mtp_runtime_fallback_active = False
         # (load key, count) of Metal OOM retirements.
         self._metal_oom_strikes = None
@@ -66334,6 +66358,12 @@ class LlamaCppBackend:
                     cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
                     child_env = env,
                 )
+                self._start_memory_squeeze_watch(
+                    binary,
+                    _detected_gpus,
+                    cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
+                    child_env = env,
+                )
                 self._commit_effective_parallel_slots(n_parallel)
                 self._swa_full = swa_full
                 self._kv_cache_unified = kv_cache_unified
@@ -67887,6 +67917,76 @@ class LlamaCppBackend:
             )
         return survivors
 
+    def _watched_gpu_ids(self, detected_gpus, child_env: Optional[Mapping[str, str]]) -> list[int]:
+        from core.inference import gpu_idle_clocks
+
+        child_ids = getattr(self, "_child_gpu_physical_ids", None)
+        if child_ids is not None:
+            return list(dict.fromkeys(int(i) for i in child_ids))
+        return gpu_idle_clocks.child_gpu_ids(
+            (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
+            self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
+        )
+
+    def _watch_probes(self) -> "tuple[Callable[[], Any], Callable[[], bool]]":
+        proc = self._process
+        base_url = self.base_url
+        headers = self._auth_headers
+
+        def _read_slots():
+            resp = httpx.get(
+                f"{base_url}/slots",
+                headers = headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            return resp.json() if resp.status_code == 200 else None
+
+        def _alive() -> bool:
+            return self._process is proc and bool(self._healthy)
+
+        return _read_slots, _alive
+
+    @property
+    def gpu_memory_squeezed(self) -> Optional[bool]:
+        monitor = getattr(self, "_memory_squeeze_monitor", None)
+        return monitor.squeezed if monitor is not None and self.is_loaded else None
+
+    def _start_memory_squeeze_watch(
+        self,
+        binary,
+        detected_gpus,
+        *,
+        cpu_only: bool = False,
+        child_env: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        previous = getattr(self, "_memory_squeeze_monitor", None)
+        if previous is not None:
+            previous.stop()
+        self._memory_squeeze_monitor = None
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            from core.inference import gpu_memory_squeeze
+
+            if not gpu_memory_squeeze.should_watch(
+                platform = sys.platform,
+                backends = self._installed_ggml_backends(binary),
+                cpu_only = cpu_only,
+            ):
+                return
+            _read_slots, _alive = self._watch_probes()
+            pid = self._process.pid
+            self._memory_squeeze_monitor = gpu_memory_squeeze.MemorySqueezeMonitor(
+                gpu_ids = self._watched_gpu_ids(detected_gpus, child_env),
+                read_use = lambda: gpu_memory_squeeze.read_card_use(pid),
+                read_slots = _read_slots,
+                alive = _alive,
+            ).start()
+        except Exception as exc:
+            logger.debug("GPU memory check not started: %s", exc)
+
     def _start_idle_clock_watch(
         self,
         binary,
@@ -67905,15 +68005,7 @@ class LlamaCppBackend:
         try:
             from core.inference import gpu_idle_clocks
 
-            # Only the cards the child sees: Auto pins its pick, a CPU child gets none.
-            child_ids = getattr(self, "_child_gpu_physical_ids", None)
-            if child_ids is not None:
-                gpu_ids = list(dict.fromkeys(int(i) for i in child_ids))
-            else:
-                gpu_ids = gpu_idle_clocks.child_gpu_ids(
-                    (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
-                    self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
-                )
+            gpu_ids = self._watched_gpu_ids(detected_gpus, child_env)
             argv = getattr(self, "_launched_argv", None)
             if argv:
                 if not gpu_idle_clocks.argv_splits_layers_on_gpus(argv):
@@ -67927,22 +68019,7 @@ class LlamaCppBackend:
                 cpu_only = cpu_only,
             ):
                 return
-            proc = self._process
-            base_url = self.base_url
-            headers = self._auth_headers
-
-            def _read_slots():
-                resp = httpx.get(
-                    f"{base_url}/slots",
-                    headers = headers,
-                    timeout = 2.0,
-                    trust_env = False,
-                    verify = _local_ssl_context(),
-                )
-                return resp.json() if resp.status_code == 200 else None
-
-            def _alive() -> bool:
-                return self._process is proc and bool(self._healthy)
+            _read_slots, _alive = self._watch_probes()
 
             def _warn(message: str) -> None:
                 if not _alive():

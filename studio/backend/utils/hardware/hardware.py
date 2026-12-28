@@ -3946,7 +3946,9 @@ def _windows_gpu_pdh_on() -> bool:
 
 
 def _windows_gpu_memory_samples(
-    *counters: str, instance: str = "*"
+    *counters: str,
+    instance: str = "*",
+    counter_set: str = "GPU Adapter Memory",
 ) -> Optional[list[tuple[str, float]]]:
     """One collection for all ``counters``; [] when any of them has no sample."""
     from ctypes import byref, wintypes
@@ -3961,7 +3963,7 @@ def _windows_gpu_memory_samples(
         handles = []
         for counter in counters:
             handles.append(wintypes.HANDLE())
-            path = f"\\GPU Adapter Memory({instance})\\{counter}"
+            path = f"\\{counter_set}({instance})\\{counter}"
             if pdh.PdhAddEnglishCounterW(query, path, 0, byref(handles[-1])):
                 return None
         if pdh.PdhCollectQueryData(query):
@@ -3969,7 +3971,7 @@ def _windows_gpu_memory_samples(
         samples = [_rocm_windows_pdh_samples(pdh, handle) for handle in handles]
         return sum(samples, []) if all(samples) else []
     except Exception as e:  # noqa: BLE001
-        logger.debug("GPU Adapter Memory counters unreadable in-process: %s", e)
+        logger.debug("%s counters unreadable in-process: %s", counter_set, e)
         return None
     finally:
         if query is not None:
