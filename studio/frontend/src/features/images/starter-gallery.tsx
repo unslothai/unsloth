@@ -44,7 +44,7 @@ const GLOW: Record<StarterIcon, readonly [string, string]> = {
   fast: PINK,
   edit: PINK,
   text: BLUE,
-  sound: [PINK[1], BLUE[1]],
+  sound: GREEN,
   video: PINK,
 };
 
