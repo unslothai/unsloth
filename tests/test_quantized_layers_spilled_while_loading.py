@@ -199,14 +199,16 @@ def test_packed_int4_words_on_disk_are_not_repacked(monkeypatch):
     assert not calls and disk.disk_ref(words) is not None
 
 
-def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch):
+@pytest.mark.parametrize("grown", [False, True], ids = ["attached", "grown"])
+def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch, grown):
     """The swapper saves its host copy: repacked words must not reach a saved checkpoint."""
     from unsloth.kernels import int4_packed
-    from unsloth.models.compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
+    from unsloth.models import _utils
+    from unsloth.models.compressed_tensors_int4 import adapter_only_state_dict
 
     words = torch.arange(64 * 16, dtype = torch.int32).view(64, 16)
     layers = torch.nn.ModuleList(
-        [torch.nn.Sequential(_int4_layer(words.flip(0))) for _ in range(2)]
+        [torch.nn.Sequential(_int4_layer(words.flip(0))) for _ in range(3)]
     )
     for layer in layers:
         layer[0].__dict__["_int4_layout"] = "marlin"
@@ -218,21 +220,56 @@ def test_layers_offloaded_later_are_saved_in_the_checkpoints_order(monkeypatch):
         return packed.flip(0)
 
     monkeypatch.setattr(int4_packed, "int4_unpack", unpack)
-    # What the swapper does: the layer keeps an empty weight, and its hook puts the host copy in.
-    host = layers[1][0]._parameters["weight_packed"].data
-    layers[1][0]._parameters["weight_packed"].data = torch.empty(0, dtype = torch.int32)
+    host = {i: layers[i][0]._parameters["weight_packed"].data for i in (1, 2)}
 
-    def put_host_copy(layer, state_dict, prefix, local_metadata):
-        state_dict[prefix + "0.weight_packed"] = host
+    class Swapper:
+        """What BlockSwap does: a swapped layer keeps an empty weight, and its hook puts the host copy in."""
 
-    handle = layers[1]._register_state_dict_hook(put_host_copy)
-    swapper = types.SimpleNamespace(indices = [1], handles = [handle], device = "cpu")
-    save_swapped_int4_in_checkpoint_order(swapper, layers)
-    saved = layers.state_dict()
-    assert len(unpacked) == 2
-    assert all(torch.equal(saved[f"{i}.0.weight_packed"], words) for i in range(2))
+        device = "cpu"
+
+        def __init__(self, layers, n, *args, **kwargs):
+            self.handles = []
+            self.take(n)
+
+        def take(self, indices):
+            for handle in self.handles:
+                handle.remove()
+            self.indices, self.handles = indices, []
+            for i in indices:
+                layers[i][0]._parameters["weight_packed"].data = torch.empty(0, dtype = torch.int32)
+
+                def put(
+                    layer,
+                    state_dict,
+                    prefix,
+                    local_metadata,
+                    i = i,
+                ):
+                    state_dict[prefix + "0.weight_packed"] = host[i]
+
+                self.handles.append(layers[i]._register_state_dict_hook(put))
+
+    monkeypatch.setattr(_utils, "BlockSwap", Swapper)
+    _utils._new_block_swap(layers, [1], 2, placement = "spread").take([])
+    # The second swapper must not unpack twice.
+    swapper = _utils._new_block_swap(layers, [1], 2, placement = "spread")
+    layers._unsloth_block_swap = swapper
+    if grown:
+        swapper.take([1, 2])
+    model = torch.nn.Module()
+    model.layers = layers
+    saved = model.state_dict()
+    assert len(unpacked) == 3
+    assert all(torch.equal(saved[f"layers.{i}.0.weight_packed"], words) for i in range(3))
+    with adapter_only_state_dict():
+        model.state_dict()
+    assert len(unpacked) == 3
     # Swapped back in.
-    layers[1][0]._parameters["weight_packed"].data = host
-    handle.remove()
+    for i in swapper.indices:
+        layers[i][0]._parameters["weight_packed"].data = host[i]
+    for handle in swapper.handles:
+        handle.remove()
     swapper.handles = []
-    assert torch.equal(layers.state_dict()["1.0.weight_packed"], words) and len(unpacked) == 4
+    saved = model.state_dict()
+    assert len(unpacked) == 6
+    assert all(torch.equal(saved[f"layers.{i}.0.weight_packed"], words) for i in range(3))

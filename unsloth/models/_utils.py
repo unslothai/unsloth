@@ -13429,6 +13429,9 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
     if args and args[0] == "auto" and not hasattr(BlockSwap, "stats"):
         # unsloth_zoo before prefetch_depth = "auto" takes a count only.
         args = (2,) + args[1:]
+    from .compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
+
+    save_swapped_int4_in_checkpoint_order(layers)
     try:
         return BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:
@@ -16776,9 +16779,6 @@ def _attach_block_swap(
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed
         offload_prepared_gguf_packed(restored)
-    if swapper is not None:
-        from .compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
-        save_swapped_int4_in_checkpoint_order(swapper, layers)
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper

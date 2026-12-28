@@ -286,36 +286,42 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
     return count
 
 
-def save_swapped_int4_in_checkpoint_order(swapper, layers) -> None:
-    """offload_layers on a loaded model: the swapper saves the host copy, which holds repacked words."""
-    for i in getattr(swapper, "indices", ()):
-        if any(m.__dict__.get("_int4_layout") for m in layers[i].modules()):
-            # After the swapper's own hook, which puts the host copy in.
-            layers[i]._register_state_dict_hook(functools.partial(_unpack_saved_words, swapper))
-
-
-def _unpack_saved_words(swapper, layer, state_dict, prefix, local_metadata) -> None:
-    from ..kernels.int4_packed import Int4QuantState, int4_unpack
+def save_swapped_int4_in_checkpoint_order(layers) -> None:
+    """offload_layers on a loaded model: the swapper saves its host copy, which holds repacked words."""
     if (
-        not swapper.handles or _ADAPTER_ONLY_SAVES[0]
-    ):  # swapped back in: each module unpacks its own
+        isinstance(layers, nn.Module)
+        and _unpack_saved_words not in layers._state_dict_hooks.values()
+        and any(isinstance(m, Int4PackedLinear) for m in layers.modules())
+    ):
+        # On the list, not on a layer: the swapper re-adds its layer hooks when it takes more layers, these must stay last.
+        layers._register_state_dict_hook(_unpack_saved_words)
+
+
+def _unpack_saved_words(layers, state_dict, prefix, local_metadata) -> None:
+    from ..kernels.int4_packed import Int4QuantState, int4_unpack
+
+    swapper = getattr(layers, "_unsloth_block_swap", None)
+    # No handles: swapped back in, each module unpacks its own.
+    if not getattr(swapper, "handles", None) or _ADAPTER_ONLY_SAVES[0]:
         return
-    for name, module in layer.named_modules():
-        if not isinstance(module, Int4PackedLinear):
-            continue
-        key, layout = f"{prefix}{name}.weight_packed", module.__dict__.get("_int4_layout")
-        words = state_dict.get(key)
-        if layout is None or words is None or words.is_meta or not words.numel():
-            continue
-        shape, group = (module.out_features, module.in_features), module._int4_group_size
-        moved = words.to(swapper.device)
-        # Only the words are reordered: the scales are not read, and they may be swapped out.
-        scale = torch.empty(
-            (shape[0], shape[1] // group), dtype = torch.bfloat16, device = moved.device
-        )
-        qs = Int4QuantState(scale, None, None, shape, module._int4_bits, group, torch.bfloat16)
-        qs.layout = layout
-        state_dict[key] = int4_unpack(moved, qs).to(words.device)
+    names = list(layers._modules)
+    for i in swapper.indices:
+        for name, module in layers[i].named_modules():
+            if not isinstance(module, Int4PackedLinear):
+                continue
+            key = f"{prefix}{names[i]}.{name}.weight_packed"
+            layout, words = module.__dict__.get("_int4_layout"), state_dict.get(key)
+            if layout is None or words is None or words.is_meta or not words.numel():
+                continue
+            shape, group = (module.out_features, module.in_features), module._int4_group_size
+            moved = words.to(swapper.device)
+            # Only the words are reordered: the scales are not read, and they may be swapped out.
+            scale = torch.empty(
+                (shape[0], shape[1] // group), dtype = torch.bfloat16, device = moved.device
+            )
+            qs = Int4QuantState(scale, None, None, shape, module._int4_bits, group, torch.bfloat16)
+            qs.layout = layout
+            state_dict[key] = int4_unpack(moved, qs).to(words.device)
 
 
 def save_packed_with_checkpoint_config(model, quantization_config) -> None:
