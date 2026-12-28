@@ -16694,6 +16694,9 @@ def _card24_fit_target_argv(
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
     except ValueError:
         return None
+    # Below 22 GiB only with the RTX 40 step kernels: an RTX 3090 there was not timed.
+    fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
+    low = (_QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24)[0]
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if (
         arch not in _QWEN4_ARCHS
@@ -16702,7 +16705,7 @@ def _card24_fit_target_argv(
         or ctx <= _CARD24_DFLASH_MIN_CTX
         or free_mib is None
         or len(free_mib) != 1
-        or not _KV_LEND_FREE_MIB_24[0] < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
+        or not low < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != _CARD24_DFLASH_UBATCH
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
         or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
@@ -17579,6 +17582,8 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
+# An RTX 4090 whose desktop holds up to 3 GB keeps the launch of a free one. Above any 20 GB card.
+_QWEN4_4090_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
@@ -19106,6 +19111,10 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
+def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_prompts_from_ram_24gb(cmd, env) and _qwen4_step_kernels(cmd, env)
+
+
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Timed here with UD-Q4_K_XL only.
     return (
@@ -19117,6 +19126,7 @@ def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str])
 
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
+    (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_step_kernels_24gb),
     (
         frozenset({89}),
         (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
@@ -19662,7 +19672,7 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         when = _qwen4_prompts_from_ram_24gb,
         host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB_24,
+        free_mib = _QWEN4_4090_FREE_MIB,
         cuda_sms = frozenset({89}),
     ),
     _PinOptIn(
@@ -20730,7 +20740,19 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         value = _DFLASH_COPY_DRAFTS,
         free_mib = _KV_LEND_FREE_MIB_24,
-        cuda_sms = frozenset({86, 89}),
+        cuda_sms = frozenset({86}),
+    ),
+    _PinOptIn(
+        _DFLASH_COPY_DRAFTS_ENV,
+        "UNSLOTH_DFLASH_COPY_DRAFTS",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _dflash_beside_moe_cache,
+        # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
+        host = _x86_64_linux,
+        value = _DFLASH_COPY_DRAFTS,
+        free_mib = _QWEN4_4090_FREE_MIB,
+        cuda_sms = frozenset({89}),
     ),
 )
 
