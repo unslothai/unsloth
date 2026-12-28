@@ -26,7 +26,6 @@ PROFILES = {
     "t4": T4,
     "t4_8bit": {**T4, "kv": "q8_0"},
     "kaggle": {**T4, "ram_mib": 32098, "avail_mib": 29300, "cpus": 4, "phys": 2},
-    # As measured: Kaggle's container has a limit of 30 GB.
     "kaggle_8bit": {
         **T4,
         "kv": "q8_0",

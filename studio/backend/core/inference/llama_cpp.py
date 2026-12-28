@@ -17181,7 +17181,6 @@ class _PromptFreeFloor(NamedTuple):
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
-    # Only where the file stays mapped, with this much less expert cache so that the groups keep their size.
     mapped_cache_reserve_mib: Optional[int] = None
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
@@ -18649,7 +18648,6 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
-    # Mapped without a drafter (Kaggle), this alone read prompts 15% slower: see the next row.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -18662,7 +18660,7 @@ _PROMPT_FREE_FLOORS = (
         )
         for kv in ("f16", "q8_0")
     ),
-    # The same room with 16-bit K/V: two chats took 1.12x and second turns 1.17x the time.
+    # 16-bit K/V in this room: 1.12x the time for two chats, 1.17x for second turns.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
