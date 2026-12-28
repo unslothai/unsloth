@@ -13723,7 +13723,6 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
 # llama.cpp gives up CUDA graphs, and writes slower, when its own process sees under about 180 MiB free (nvidia-smi shows ~500 more).
 _QWEN4_WIN_GRAPH_ROOM_MIB = 256
-# 16-bit K/V: about 3% of the context, given back only together with the writing kernels, which gain more than it costs.
 _QWEN4_WIN_F16_GRAPH_ROOM_MIB = 200
 _QWEN4_WIN_GRAPH_ROOM_MIN_TOTAL_MIB = 28672
 _QWEN4_WIN_GRAPH_ROOM_ENV = "UNSLOTH_WINDOWS_GRAPH_ROOM"
@@ -19503,7 +19502,7 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
-    # Windows: only UD-Q4_K_XL; 16-bit K/V only with the room of _qwen4_f16_graph_room (0.64x without it).
+    # 16-bit K/V only when _qwen4_f16_graph_room is set (0.64x without it).
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if sys.platform == "win32" and (
         not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -56552,7 +56551,6 @@ class LlamaCppBackend:
                             and not _env_switch_off(_QWEN4_WIN_GRAPH_ROOM_ENV)
                             else 0
                         )
-                        # The micro-batch is chosen as before; the context then gives the room back.
                         _res_f16_room = bool(_res_graph_room_mib) and (
                             (cache_type_kv or "").lower() != "q8_0"
                         )

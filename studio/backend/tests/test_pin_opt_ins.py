@@ -4671,7 +4671,6 @@ def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, 
         assert _step(binary, mtp, **whole) == set()
         m.setattr(lc, "_is_wsl", lambda: False)
         m.setattr(lc.sys, "platform", "win32")
-        # 16 bit also needs the room that the planner leaves (test_windows_graph_room.py).
         assert _step(binary, mtp, **whole) == RTX50 - pad
         assert _step(binary, [*mtp, *q8[:2]], **whole) == set()
         assert _step(binary, [*mtp, *q8], **whole) == RTX50
