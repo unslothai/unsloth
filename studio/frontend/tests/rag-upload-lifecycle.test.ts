@@ -25,6 +25,7 @@ type Hook = {
   uploading: boolean;
   hasIndexing: boolean;
   upload: (files: File[], scope?: ScopeOverride) => Promise<void>;
+  remove: (documentId: string) => Promise<boolean>;
   retry: (documentId: string) => Promise<void>;
   canRetry: (documentId: string) => boolean;
   refresh: (opts?: { quiet?: boolean }) => Promise<boolean>;
@@ -839,6 +840,35 @@ test("a chat reopened during its upload waits for the files still to come", asyn
     assert.equal(hook.hasIndexing, false);
   } finally {
     reopened.dispose();
+  }
+});
+
+test("a file removed in a chat leaves the side chat's list too", async () => {
+  let listed = [{ id: "doc", filename: "report.pdf", status: "completed" }] as RagDocument[];
+  let removing = 0;
+  const options = {
+    list: async () => listed,
+    api: {
+      deleteDocument: async () => void (listed = []),
+      knowledgeBaseUploadCount: () => removing,
+      noteKnowledgeBaseUpload(kbId: string, delta: number) {
+        removing += delta;
+        window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+      },
+    },
+  };
+  const chat = harness(options);
+  const side = harness(options);
+  try {
+    for (const app of [chat, side]) app.render();
+    await flush();
+    assert.equal(side.render().documents.length, 1);
+    await chat.render().remove("doc");
+    await flush();
+    const { documents, hasIndexing } = side.render();
+    assert.deepEqual([documents, hasIndexing], [[], false]);
+  } finally {
+    for (const app of [chat, side]) app.dispose();
   }
 });
 

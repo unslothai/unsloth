@@ -971,10 +971,12 @@ function AttachmentTargetMenu({
 export function ThreadDocumentsBar({
   threadId,
   besideProjectId,
+  besideThreadId = null,
   onIndexingChange,
 }: {
   threadId: string | null;
   besideProjectId?: string | null;
+  besideThreadId?: string | null;
   onIndexingChange?: (active: boolean) => void;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
@@ -1064,6 +1066,21 @@ export function ThreadDocumentsBar({
     lister,
   );
 
+  const besideLister = useCallback(
+    () => (besideThreadId ? listThreadDocuments(besideThreadId) : Promise.resolve([])),
+    [besideThreadId],
+  );
+  const {
+    documents: besideDocuments,
+    hasIndexing: besideIndexing,
+    loading: besideListLoading,
+  } = useRagDocuments(
+    besideThreadId && ragEnabled && ragSource.type === "thread"
+      ? { type: "thread", threadId: besideThreadId }
+      : null,
+    besideLister,
+  );
+
   const projectLister = useCallback(
     () =>
       watchedProjectId
@@ -1120,7 +1137,9 @@ export function ThreadDocumentsBar({
     projectListLoading ||
     kbIndexing ||
     kbListLoading ||
-    busyKbs.length > 0;
+    busyKbs.length > 0 ||
+    besideIndexing ||
+    besideListLoading;
   useEffect(() => {
     onIndexingChange?.(hasIndexing);
   }, [hasIndexing, onIndexingChange]);
@@ -1332,7 +1351,8 @@ export function ThreadDocumentsBar({
       <LinkedFolderCard name={folderNames.get(folderId)} docs={docs} />
     </div>
   ));
-  const fileCount = documents.length + (projectId ? projectDocuments.length : 0);
+  const fileCount =
+    documents.length + besideDocuments.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
     useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
   }, [fileCount]);
@@ -1535,6 +1555,14 @@ export function ThreadDocumentsBar({
                   : undefined
               }
             />
+          </div>
+        ))}
+        {besideDocuments.map((doc) => (
+          <div
+            key={`beside:${doc.id}`}
+            className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+          >
+            <DocumentCard doc={doc} shared={false} />
           </div>
         ))}
         {documents.map((doc) => (

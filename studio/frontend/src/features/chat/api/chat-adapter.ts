@@ -122,6 +122,7 @@ import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
+import { threadOfChat } from "../side-chat-return";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
 import {
@@ -5205,6 +5206,7 @@ export function createOpenAIStreamAdapter(
           : undefined;
       const sideContext = options.side?.context() ?? [];
       const mainMessages = options.side?.messages() ?? [];
+      const mainThreadId = (options.side && threadOfChat(options.side.chat())) ?? undefined;
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
         : undefined;
@@ -7806,7 +7808,7 @@ export function createOpenAIStreamAdapter(
                             ...(ragEnabled && ragSource.type === "kb"
                               ? kbRagScope(ragSource)
                               : ragEnabled && resolvedThreadId
-                                ? { thread_id: resolvedThreadId }
+                                ? { thread_id: resolvedThreadId, main_thread_id: mainThreadId }
                                 : {}),
                             ...(projectRagEnabled && ragProjectId
                               ? { project_id: ragProjectId }
@@ -8013,7 +8015,7 @@ export function createOpenAIStreamAdapter(
                           ...(ragEnabled && ragSource.type === "kb"
                             ? kbRagScope(ragSource)
                             : ragEnabled && resolvedThreadId
-                              ? { thread_id: resolvedThreadId }
+                              ? { thread_id: resolvedThreadId, main_thread_id: mainThreadId }
                               : {}),
                           ...(projectRagEnabled && ragProjectId
                             ? { project_id: ragProjectId }
