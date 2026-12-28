@@ -2285,8 +2285,8 @@ export function AppSidebar() {
     [pinnedChatItems, sortChatItems, pinnedSort],
   );
   useEffect(() => {
-    if (activeThreadId) noteViewed(activeThreadId);
-  }, [activeThreadId, noteViewed]);
+    if (actionThreadId) noteViewed(actionThreadId);
+  }, [actionThreadId, noteViewed]);
   useEffect(() => {
     const end = () => useChatNavigationStore.getState().endTraversal();
     const onKeyUp = (event: KeyboardEvent) => {
@@ -4412,7 +4412,11 @@ export function AppSidebar() {
     try {
       await moveChatItemToProject(item, projectId);
       const runtime = useChatRuntimeStore.getState();
-      if (mainThreadId(runtime.activeThreadId, useChatSplitStore.getState()) === item.id) {
+      const { pathname, search } = router.state.location;
+      const currentId = item.type === "single"
+        ? mainThreadId(runtime.activeThreadId, useChatSplitStore.getState())
+        : search.compare;
+      if (pathname.startsWith("/chat") && currentId === item.id) {
         runtime.setActiveProjectId(projectId);
       }
       return true;

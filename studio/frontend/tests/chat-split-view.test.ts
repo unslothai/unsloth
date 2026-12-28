@@ -80,17 +80,21 @@ test("a parked send keeps the split open until cancelled or dispatched", () => {
 test("a project move updates only the main chat still shown when the move finishes", async () => {
   const sidebar = readSrc("components/app-sidebar.tsx");
   const code = sidebar.slice(sidebar.indexOf("async function moveChatToProject("), sidebar.indexOf("function clearChatNotifications("));
-  for (const next of ["A", "C"]) {
-    const store = runtime("A");
+  for (const type of ["single", "compare"]) for (const next of ["A", "C"]) {
+    const store = runtime(type === "single" ? "A" : null);
+    const location = { pathname: "/chat", search: { compare: "A" } };
     const updates: string[] = [];
-    const move = new Function("activeThreadId", "moveChatItemToProject", "useChatRuntimeStore", "useChatSplitStore", "mainThreadId",
+    const move = new Function("router", "moveChatItemToProject", "useChatRuntimeStore", "useChatSplitStore", "mainThreadId",
       stripTypeScriptTypes(code) + ";return moveChatToProject;")(
-      "A", async () => { store.activeThreadId = next; },
+      { state: { location } }, async () => {
+        if (type === "single") store.activeThreadId = next;
+        else location.search.compare = next;
+      },
       { getState: () => ({ ...store, setActiveProjectId: (id: string) => updates.push(id) }) },
       useChatSplitStore, mainThreadId,
     );
-    changeSplit(store, chat("B"));
-    assert.equal(await move({ id: "A", projectId: null, type: "single" }, "P"), true);
+    if (type === "single") changeSplit(store, chat("B"));
+    assert.equal(await move({ id: "A", projectId: null, type }, "P"), true);
     assert.deepEqual(updates, next === "A" ? ["P"] : []);
   }
 });
