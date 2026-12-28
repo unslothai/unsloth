@@ -9691,8 +9691,12 @@ export const de = {
       deleting: "Wird gelöscht…",
       updating: "Wird aktualisiert…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Gemeinsam genutzte Dateien",
       usedBy: "Gemeinsam genutzte Dateien · verwendet von {models}",
+      alsoUsedBy: "Gemeinsam genutzte Dateien · auch verwendet von {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",

@@ -9418,8 +9418,12 @@ export const zhCN = {
       deleting: "正在删除…",
       updating: "正在更新…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "共享资源",
       usedBy: "共享资源 · 由 {models} 使用",
+      alsoUsedBy: "共享资源 · 也由 {models} 使用",
+    },
+    deleteImpact: {
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",

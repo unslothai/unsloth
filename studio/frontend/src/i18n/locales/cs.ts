@@ -10006,8 +10006,12 @@ export const cs = {
       deleting: "Mazání…",
       updating: "Aktualizace…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Sdílené prostředky",
       usedBy: "Sdílené prostředky · používá {models}",
+      alsoUsedBy: "Sdílené prostředky · používá také {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",

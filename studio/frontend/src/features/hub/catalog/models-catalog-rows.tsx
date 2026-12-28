@@ -256,7 +256,9 @@ function CatalogRow({
   label,
   children,
   variant = "flat",
+  indented = false,
 }: {
+  indented?: boolean;
   selected: boolean;
   tooltip?: ReactNode;
   onClick: () => void;
@@ -288,7 +290,9 @@ function CatalogRow({
       onPointerEnter={arm}
       onFocusCapture={armFromFocus}
       className={cn(
-        "group/row relative w-full select-none overflow-hidden text-left",
+        "group/row relative select-none overflow-hidden text-left",
+        // A child row steps in as a whole card, so it reads as part of the row above.
+        indented ? "ml-6 w-[calc(100%-1.5rem)]" : "w-full",
         card
           ? "hub-result-row flex h-full items-center rounded-2xl px-4"
           : "catalog-row block rounded-md pl-3 pr-2.5 py-2.5",
@@ -391,6 +395,7 @@ export function buildRowStatusTooltip({
   isAdapter,
   isAvailableOnDevice,
   isSharedAsset,
+  sharedBy = [],
   partialRepoId,
   downloading = false,
   unsupported,
@@ -401,6 +406,7 @@ export function buildRowStatusTooltip({
   isAdapter?: boolean;
   isAvailableOnDevice?: boolean;
   isSharedAsset?: boolean;
+  sharedBy?: readonly string[];
   partialRepoId?: string;
   downloading?: boolean;
   unsupported?: boolean;
@@ -441,7 +447,14 @@ export function buildRowStatusTooltip({
   } else if (isSharedAsset) {
     lines.push(
       <TooltipLegendRow key="asset" toneClass="bg-status-asset">
-        Shared assets. Supporting files used by compatible models.
+        {sharedBy.length > 0 ? (
+          <>
+            Shared assets. Supporting files used by{" "}
+            <span className="font-medium">{joinNames([...sharedBy])}</span>.
+          </>
+        ) : (
+          "Shared assets. Supporting files used by compatible models."
+        )}
       </TooltipLegendRow>,
     );
   } else if (isAvailableOnDevice) {
@@ -606,13 +619,14 @@ export const InventoryRow = memo(function InventoryRow({
   onSelect,
   onChange,
   onConfigure,
-  nested = false,
+  nestedUnder = null,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
   isDataset: boolean;
   dimmed: boolean;
-  nested?: boolean;
+  /** Repo id of the row this one sits under, when shown as its child. */
+  nestedUnder?: string | null;
   deviceType: string | null;
   compact?: boolean;
   showFormatDot?: boolean;
@@ -656,16 +670,29 @@ export const InventoryRow = memo(function InventoryRow({
   const title = row.kind === "cache" ? row.repo : row.title;
 
   const sharedBy = row.companionPrefetch ? (row.sharedBy ?? []) : [];
+  const nested = Boolean(nestedUnder);
+  // The model above is already named by its own row, so a nested label names only the others.
+  const otherUsers = sharedBy.filter(
+    (id) => id.toLowerCase() !== nestedUnder?.toLowerCase(),
+  );
   const subLabel =
-    sharedBy.length > 0
-      ? t("composerModelPicker.deleteImpact.usedBy", {
-          models: joinNames(sharedBy.map((id) => id.slice(id.indexOf("/") + 1))),
-        })
-      : row.owner;
+    sharedBy.length === 0
+      ? row.owner
+      : otherUsers.length === 0
+        ? t("composerModelPicker.sharedAssets.label")
+        : t(
+            nested
+              ? "composerModelPicker.sharedAssets.alsoUsedBy"
+              : "composerModelPicker.sharedAssets.usedBy",
+            { models: joinNames(otherUsers.map((id) => id.slice(id.indexOf("/") + 1))) },
+          );
+  // Shared assets show their size like the cached rows beside them, since size is why they get deleted.
   const trailing =
-    row.kind === "local" && row.updatedAt
-      ? formatLocalUpdated(row.updatedAt)
-      : null;
+    row.kind === "local" && row.companionPrefetch && row.bytes
+      ? formatBytes(row.bytes)
+      : row.kind === "local" && row.updatedAt
+        ? formatLocalUpdated(row.updatedAt)
+        : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -692,6 +719,7 @@ export const InventoryRow = memo(function InventoryRow({
     isAdapter: showFormatDot && row.modelFormat === "adapter",
     isAvailableOnDevice: !row.partial,
     isSharedAsset: row.companionPrefetch,
+    sharedBy,
     partialRepoId,
     downloading,
     unsupported,
@@ -952,20 +980,14 @@ export const InventoryRow = memo(function InventoryRow({
         tooltip={tooltip}
         label={title}
         onClick={handleClick}
+        indented={nested}
       >
         <div
           className={cn(
             "flex w-full items-center gap-2.5 transition-opacity",
-            nested && "pl-6",
             dimmed && "opacity-25 group-hover/row:opacity-60",
           )}
         >
-          {nested && (
-            <span
-              aria-hidden="true"
-              className="absolute left-2 top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l border-muted-foreground/30"
-            />
-          )}
           <OwnerAvatar
             owner={row.owner}
             repoName={title}
@@ -1028,20 +1050,14 @@ export const InventoryRow = memo(function InventoryRow({
       tooltip={tooltip}
       label={title}
       onClick={handleClick}
+      indented={nested}
     >
       <div
         className={cn(
           "flex w-full items-center gap-3 transition-opacity",
-          nested && "pl-7",
           dimmed && "opacity-25 group-hover/row:opacity-60",
         )}
       >
-        {nested && (
-          <span
-            aria-hidden="true"
-            className="absolute left-2 top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l border-muted-foreground/30"
-          />
-        )}
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <OwnerAvatar
             owner={row.owner}

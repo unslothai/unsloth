@@ -146,3 +146,22 @@ def test_artifact_mirror_root_checkpoint_detection():
     )
     assert _holds_root_checkpoint(folders_only) is False
     assert _holds_root_checkpoint(with_fp8) is True
+
+
+def test_both_listings_reuse_one_index_until_the_cache_changes(monkeypatch):
+    calls = []
+    real = companion_cleanup.companion_assets.required_companion_bases
+    monkeypatch.setattr(
+        companion_cleanup.companion_assets,
+        "required_companion_bases",
+        lambda *a, **k: calls.append(1) or real(*a, **k),
+    )
+    _mikes_cache(monkeypatch)
+    first = companion_cleanup.shared_by_index()
+    assert companion_cleanup.shared_by_index() == first
+    assert len(calls) == 1
+
+    # A finished delete or download is a new scan, so the index is worked out again.
+    _install(monkeypatch, _repo(TURBO_FP8, TURBO_FOLDERS))
+    assert companion_cleanup.shared_by_for(companion_cleanup.shared_by_index(), TURBO_FP8) == []
+    assert len(calls) == 2

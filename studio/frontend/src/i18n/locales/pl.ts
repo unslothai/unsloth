@@ -10044,8 +10044,12 @@ export const pl = {
       deleting: "Usuwanie…",
       updating: "Aktualizowanie…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Zasoby współdzielone",
       usedBy: "Zasoby współdzielone · używane przez {models}",
+      alsoUsedBy: "Zasoby współdzielone · używane także przez {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",

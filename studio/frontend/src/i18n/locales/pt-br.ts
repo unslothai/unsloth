@@ -9629,8 +9629,12 @@ export const ptBR = {
       deleting: "Excluindo…",
       updating: "Atualizando…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Recursos compartilhados",
       usedBy: "Recursos compartilhados · usados por {models}",
+      alsoUsedBy: "Recursos compartilhados · também usados por {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",

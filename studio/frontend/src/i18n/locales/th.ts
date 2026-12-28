@@ -9690,8 +9690,12 @@ export const th = {
       deleting: "กำลังลบ…",
       updating: "กำลังอัปเดต…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "ไฟล์ที่ใช้ร่วมกัน",
       usedBy: "ไฟล์ที่ใช้ร่วมกัน · ใช้โดย {models}",
+      alsoUsedBy: "ไฟล์ที่ใช้ร่วมกัน · ใช้โดย {models} ด้วย",
+    },
+    deleteImpact: {
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",

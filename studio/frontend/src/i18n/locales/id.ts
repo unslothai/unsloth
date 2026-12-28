@@ -9992,8 +9992,12 @@ export const id = {
       deleting: "Menghapus…",
       updating: "Memperbarui…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Aset bersama",
       usedBy: "Aset bersama · digunakan oleh {models}",
+      alsoUsedBy: "Aset bersama · juga digunakan oleh {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",

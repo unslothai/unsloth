@@ -9673,8 +9673,12 @@ export const es = {
       deleting: "Eliminando…",
       updating: "Actualizando…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Recursos compartidos",
       usedBy: "Recursos compartidos · usados por {models}",
+      alsoUsedBy: "Recursos compartidos · también usados por {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",

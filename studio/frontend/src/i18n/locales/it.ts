@@ -9675,8 +9675,12 @@ export const it = {
       deleting: "Eliminazione…",
       updating: "Aggiornamento…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Risorse condivise",
       usedBy: "Risorse condivise · usate da {models}",
+      alsoUsedBy: "Risorse condivise · usate anche da {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",

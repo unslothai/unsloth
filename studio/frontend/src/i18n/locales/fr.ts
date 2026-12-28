@@ -9700,8 +9700,12 @@ export const fr = {
       deleting: "Suppression…",
       updating: "Mise à jour…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Ressources partagées",
       usedBy: "Ressources partagées · utilisées par {models}",
+      alsoUsedBy: "Ressources partagées · également utilisées par {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} et {second}",
       namesMore: "{first}, {second} et {count} autres",
       blocked: "Ce sont des ressources partagées dont {models} a encore besoin : elles ne peuvent donc pas encore être supprimées. Supprimez d'abord ces modèles.",

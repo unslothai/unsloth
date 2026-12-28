@@ -304,7 +304,10 @@ export function SafetensorsDownloadCard({
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
                 and its downloaded files
-                {modelTotalBytes && modelTotalBytes > 0
+                {/* When others go too, the summary below gives the one total that gets freed. */}
+                {modelTotalBytes &&
+                modelTotalBytes > 0 &&
+                listedDependents(deleteImpact).length === 0
                   ? ` (${formatBytes(modelTotalBytes)})`
                   : ""}{" "}
                 from disk. You can re-download it later.

@@ -9832,8 +9832,12 @@ export const sv = {
       deleting: "Tar bort…",
       updating: "Uppdaterar…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Delade resurser",
       usedBy: "Delade resurser · används av {models}",
+      alsoUsedBy: "Delade resurser · används även av {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",

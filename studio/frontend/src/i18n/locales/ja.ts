@@ -9483,8 +9483,12 @@ export const ja = {
       deleting: "削除中…",
       updating: "更新中…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "共有アセット",
       usedBy: "共有アセット · {models} が使用",
+      alsoUsedBy: "共有アセット · {models} も使用",
+    },
+    deleteImpact: {
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",

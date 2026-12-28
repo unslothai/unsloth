@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Optional
@@ -154,15 +155,38 @@ def companion_dependents(
     return sorted(required.get((base_repo_id or "").strip().lower(), set()))
 
 
+# (scans, links, index): the cached and local listings both label rows from one cache state, so they share it.
+_shared_by_last: Optional[tuple[list[tuple], dict, dict[str, list[str]]]] = None
+_shared_by_lock = threading.Lock()
+
+
 def shared_by_index(cache_scans = None) -> dict[str, list[str]]:
     """``{repo_id_lower: installed models that need it}``, the same dependents the delete guard checks."""
+    global _shared_by_last
     try:
         scans = cache_scans if cache_scans is not None else _account_scans()
+        links = companion_assets.read_companion_links()
+        with _shared_by_lock:
+            last = _shared_by_last
+        # Scan objects are reused until the cache changes, so identity says the cache is the same.
+        if (
+            last is not None
+            and len(last[0]) == len(scans)
+            and all(
+                a is b and repos is getattr(b, "repos", None)
+                for (a, repos), b in zip(last[0], scans)
+            )
+            and last[1] == links
+        ):
+            return last[2]
         required = companion_assets.required_companion_bases(scans)
     except Exception as exc:  # noqa: BLE001 -- the label is a hint, never a reason to fail the listing
         logger.debug(f"Could not resolve shared-asset dependents: {exc}")
         return {}
-    return {key: sorted(holders) for key, holders in required.items() if holders}
+    index = {key: sorted(holders) for key, holders in required.items() if holders}
+    with _shared_by_lock:
+        _shared_by_last = ([(scan, getattr(scan, "repos", None)) for scan in scans], links, index)
+    return index
 
 
 def shared_by_for(index: dict[str, list[str]], repo_id: Optional[str]) -> list[str]:

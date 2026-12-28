@@ -10060,8 +10060,12 @@ export const nl = {
       deleting: "Verwijderen…",
       updating: "Bijwerken…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Gedeelde onderdelen",
       usedBy: "Gedeelde onderdelen · gebruikt door {models}",
+      alsoUsedBy: "Gedeelde onderdelen · ook gebruikt door {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",

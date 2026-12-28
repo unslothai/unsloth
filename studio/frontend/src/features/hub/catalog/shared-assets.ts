@@ -39,7 +39,7 @@ export function withListedUserNames(items: InventoryItem[]): InventoryItem[] {
   );
 }
 
-export type NestableInventoryItem = InventoryItem & { nested?: boolean };
+export type NestableInventoryItem = InventoryItem & { nestedUnder?: string };
 
 /** Move each shared-assets row directly under the first listed model that uses it. */
 export function nestSharedAssets(items: InventoryItem[]): NestableInventoryItem[] {
@@ -65,15 +65,15 @@ export function nestSharedAssets(items: InventoryItem[]): NestableInventoryItem[
   }
   if (children.size === 0) return items;
   const out: NestableInventoryItem[] = [];
-  const place = (item: InventoryItem, nested: boolean) => {
-    out.push(nested ? { ...item, nested: true } : item);
+  const place = (item: InventoryItem, parent: string | null) => {
+    out.push(parent ? { ...item, nestedUnder: parent } : item);
     const key = item.row.repoId?.toLowerCase();
     const kids = key ? children.get(key) : undefined;
     if (!kids) return;
     children.delete(key!);
-    for (const kid of kids) place(kid, true);
+    for (const kid of kids) place(kid, item.row.repoId);
   };
-  for (const item of roots) place(item, false);
+  for (const item of roots) place(item, null);
   // Unreachable only through a cycle; keep those rows rather than drop them.
   for (const kids of children.values()) out.push(...kids);
   return out;

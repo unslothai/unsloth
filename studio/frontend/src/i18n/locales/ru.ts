@@ -9624,8 +9624,12 @@ export const ru = {
       deleting: "Удаление…",
       updating: "Обновление…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Общие ресурсы",
       usedBy: "Общие ресурсы · используются в {models}",
+      alsoUsedBy: "Общие ресурсы · используются также в {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} и {second}",
       namesMore: "{first}, {second} и ещё {count}",
       blocked: "Это общие ресурсы, которые всё ещё нужны {models}, поэтому их пока нельзя удалить. Сначала удалите эти модели.",

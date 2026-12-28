@@ -16,8 +16,8 @@ function cached(repoId: string, extra: Record<string, unknown> = {}): InventoryI
   return { variant: "cached", row: { kind: "cache", id: repoId, repoId, ...extra } } as unknown as InventoryItem;
 }
 
-function ids(items: { row: { repoId: string | null }; nested?: boolean }[]) {
-  return items.map((i) => `${i.nested ? "  " : ""}${i.row.repoId}`);
+function ids(items: { row: { repoId: string | null }; nestedUnder?: string }[]) {
+  return items.map((i) => `${i.nestedUnder ? "  " : ""}${i.row.repoId}`);
 }
 
 test("shared-assets rows sit right under the model that uses them", () => {
@@ -75,4 +75,15 @@ test("a base stored in its mirror's folder is matched by the name its row shows"
     const { pinned } = splitPinnedWithSharedAssets(items, 1);
     assert.deepEqual(ids(pinned), [base, "  unsloth/Qwen-Image-2.1-FP8"]);
   }
+});
+
+test("a nested row records the model it sits under, for a label naming only the others", () => {
+  const other = "unsloth/Qwen-Image-2.1-Lightning-GGUF";
+  const items = nestSharedAssets([
+    cached(GGUF),
+    cached("unsloth/Qwen-Image-2.1-FP8", { companionPrefetch: true, sharedBy: [GGUF, other] }),
+    cached(other),
+  ]);
+  assert.deepEqual(ids(items), [GGUF, "  unsloth/Qwen-Image-2.1-FP8", other]);
+  assert.equal((items[1] as { nestedUnder?: string }).nestedUnder, GGUF);
 });

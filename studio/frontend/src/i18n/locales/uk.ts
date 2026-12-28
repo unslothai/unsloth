@@ -10033,8 +10033,12 @@ export const uk = {
       deleting: "Видалення…",
       updating: "Оновлення…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Спільні ресурси",
       usedBy: "Спільні ресурси · використовуються в {models}",
+      alsoUsedBy: "Спільні ресурси · використовуються також у {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} і {second}",
       namesMore: "{first}, {second} і ще {count}",
       blocked: "Це спільні ресурси, які досі потрібні {models}, тому їх поки не можна видалити. Спочатку видаліть ці моделі.",

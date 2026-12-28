@@ -9576,8 +9576,12 @@ export const ar = {
       deleting: "جارٍ الحذف…",
       updating: "جارٍ التحديث…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "أصول مشتركة",
       usedBy: "أصول مشتركة · يستخدمها {models}",
+      alsoUsedBy: "أصول مشتركة · تستخدمها أيضًا {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",

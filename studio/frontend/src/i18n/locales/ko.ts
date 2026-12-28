@@ -9521,8 +9521,12 @@ export const ko = {
       deleting: "삭제하는 중…",
       updating: "업데이트하는 중…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "공유 자산",
       usedBy: "공유 자산 · {models}에서 사용",
+      alsoUsedBy: "공유 자산 · {models}에서도 사용",
+    },
+    deleteImpact: {
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",

@@ -435,8 +435,8 @@ export function DownloadedList({
   const pinnedColumnGapPx = Math.round(CATALOG_COLUMN_GAP_PX * pinnedScale);
   const renderInventoryRow = (item: NestableInventoryItem) => (
     <InventoryRow
-      // Two columns can place the row beside its model, where the connector would point at nothing.
-      nested={item.nested === true && columns === 1}
+      // Two columns can place the row beside its model rather than under it.
+      nestedUnder={columns === 1 ? (item.nestedUnder ?? null) : null}
       row={item.row}
       selected={selectedId === item.row.id}
       isDataset={isDataset}

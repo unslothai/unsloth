@@ -10071,8 +10071,12 @@ export const en = {
       deleting: "Deleting…",
       updating: "Updating…",
     },
-    deleteImpact: {
+    sharedAssets: {
+      label: "Shared assets",
       usedBy: "Shared assets · used by {models}",
+      alsoUsedBy: "Shared assets · also used by {models}",
+    },
+    deleteImpact: {
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",
