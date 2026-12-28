@@ -250,6 +250,8 @@ test("embedded fonts the browser cannot load are dropped with their selections",
       "@/lib/base64-bytes": {},
       "@/lib/image-fit": {},
       "@/lib/native-files": {},
+      "../../holiday/holiday-store.ts": { pickHolidayTheme: () => undefined },
+      "../lib/color-themes.ts": { isHolidayThemeId: () => false },
       "../lib/client-prefs-pending.ts": {},
       "../stores/appearance-custom-store.ts": {},
       "../stores/theme-store.ts": {},
@@ -314,4 +316,28 @@ test("glass scope round-trips and counts as a glass change", () => {
   );
   assert.equal(plan.glass.scope, "newChat");
   assert.deepEqual(plan.changes, ["glass"]);
+});
+
+test("a copied theme code round-trips its colors and glass, and leaves layout and assets out", async () => {
+  const { encodeThemeCode, parseThemeCode, THEME_CODE_PREFIX } = await import(
+    "../src/features/settings/appearance-theme/theme-file.ts"
+  );
+  const snapshot: Snapshot = {
+    ...withLook({ colors: { dark: { accent: "#ee7c37" } } }),
+    palette: "matcha",
+    glass: { ...BASE.glass, material: "liquid" as Snapshot["glass"]["material"] },
+  };
+  const code = encodeThemeCode(snapshot, "Matcha");
+  assert.ok(code.startsWith(THEME_CODE_PREFIX));
+  assert.ok(!code.includes("\n"), "one line, so it pastes anywhere");
+  const result = parseThemeCode(`  ${code}\n`);
+  assert.ok(result.ok);
+  assert.equal(result.theme.palette, "matcha");
+  assert.equal(result.theme.customization.colors.dark.accent?.toLowerCase(), "#ee7c37");
+  assert.equal(result.theme.glass.material, snapshot.glass.material);
+  assert.equal(result.theme.hasLayout, false);
+  assert.equal(result.theme.background, null);
+  assert.ok(parseThemeCode(file({ palette: "matcha" })).ok);
+  assert.deepEqual(parseThemeCode("codex-theme-v1:{}"), { ok: false, error: "invalid" });
+  assert.deepEqual(parseThemeCode(`${THEME_CODE_PREFIX}{"kind":"other"}`), { ok: false, error: "invalid" });
 });

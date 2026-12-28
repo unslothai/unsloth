@@ -20,8 +20,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 
 from core.inference import diffusion_vae_prebuild as prebuild  # noqa: E402
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# Faking NVIDIA must also clear a +rocm version tag.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 BACKEND = Path(__file__).resolve().parents[1]

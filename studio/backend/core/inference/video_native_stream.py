@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native int8 video denoisers built per shard into the local prequant cache when the dense load would not fit host
-RAM (Wan2.2-T2V-A14B: two fp32 14B experts, 57 GB at bf16, on a 53 GB host); the dense experts are never held in RAM.
-``UNSLOTH_VIDEO_NATIVE_STREAM_BUILD=0`` keeps the dense load, ``=1`` streams even where it fits.
-"""
+"""Per-shard int8 build if dense won't fit RAM; UNSLOTH_VIDEO_NATIVE_STREAM_BUILD=0 off, =1 forces."""
 
 from __future__ import annotations
 
+import functools
 import gc
 import json
 import os
@@ -41,10 +39,7 @@ def decide(
     disabled: bool = False,
     held_mib: int = 0,
 ) -> tuple[bool, str]:
-    """(engage, reason). Engages only when the dense pipeline load provably exceeds available host RAM (or forced);
-    an unreadable size or host keeps the dense load, as before. ``held_mib``: mmapped weights of components injected
-    before the dense load (a pre-cast text encoder), page cache it reads beside the dense denoisers that the available
-    reading still counts as free."""
+    """``held_mib``: mmapped weights (a pre-cast text encoder) that the available reading still counts as free."""
     if disabled:
         return False, f"{VIDEO_NATIVE_STREAM_ENV}=0"
     if forced:
@@ -75,8 +70,7 @@ def _component_mib(
     weights_names: tuple,
     keep_in_fp32: Any = None,
 ) -> Optional[int]:
-    """MiB ``component`` occupies once loaded at half precision (fp32 tensors halve, kept-fp32 names stay), 0 with
-    no weight file, None when a header is unreadable."""
+    """MiB once loaded at half precision; 0 with no weight file, None when a header is unreadable."""
     from .diffusion_native_cache import _dense_shards
     from .video_small_host import loaded_mib
 
@@ -97,8 +91,7 @@ def dense_load_mib(
     transformer_cls: Any,
     skip: tuple = (),
 ) -> tuple[Optional[int], dict]:
-    """(total MiB, ``{component: MiB}``) the dense pipeline load holds in host RAM: every denoiser plus the weighted
-    companions ``model_index.json`` lists that are not already injected (``skip``). Denoiser size None = unknown."""
+    """A denoiser size of None means unknown."""
     from . import diffusion_prequant_cache as _cache
 
     keep = list(getattr(transformer_cls, "_keep_in_fp32_modules", None) or ())
@@ -155,13 +148,13 @@ def build_into_cache(
     cancel_check: Optional[Callable[[], None]] = None,
     held_mib: int = 0,
 ) -> dict:
-    """``{component: native module}`` for EVERY denoiser, built per shard and read back from the prequant cache, or
-    ``{}`` for the dense load. A cancel returns ``{}`` (the caller re-checks it); an out-of-memory raises."""
+    """A cancel returns ``{}`` (the caller re-checks it); an out-of-memory raises."""
     if spec is None or transformer_cls is None or not source:
         return {}
     if getattr(target, "device", None) != "cuda":
         return {}
     from . import diffusion_native_cache as NC
+    from .diffusion_batched import host_memory_load_error
     from .diffusion_native_quant import quantise_host_linears_on
     from .diffusion_small_host import host_ram_mib, host_reserve_mib
     from .video_denoiser_prequant import denoiser_components
@@ -208,7 +201,7 @@ def build_into_cache(
         )
 
     def build(component: str) -> Any:
-        """One expert per shard, or None (logged; a cancel raises)."""
+        """None on failure (logged); a cancel raises."""
         with quantise_host_linears_on(host_quant_device):
             module = NC.build_from_shards(
                 transformer_cls,
@@ -279,6 +272,7 @@ def build_into_cache(
             config_kwargs = config_kwargs,
             logger = logger,
             cancel_check = cancel_check,
+            on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
         )
         if module is None:
             if cancel_check is not None:

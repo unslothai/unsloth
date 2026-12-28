@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two adjacent pipeline stages on one gloo rank (loop schedules at pp 1): torch < 2.12 warms up with a send to
-this rank, which gloo cannot pair ("Pair is not connected"); unsloth's adjacent-stage class drops it."""
-
 import datetime
 import os
 import sys
@@ -21,8 +18,7 @@ from test_pp_native_gloo import _free_port, ppn  # noqa: E402  (pp_native from t
 def gloo_world1(monkeypatch):
     if dist.is_initialized():
         pytest.skip("a process group is already initialized")
-    # monkeypatch, not os.environ: a MASTER_ADDR / MASTER_PORT left behind lets a later test's env:// rendezvous
-    # wait for ranks that never come instead of failing fast.
+    # Leaked MASTER_ADDR/PORT hangs later env://
     if not os.environ.get("MASTER_ADDR"):
         monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
     monkeypatch.setenv("MASTER_PORT", str(_free_port()))
@@ -46,7 +42,6 @@ def test_adjacent_stages_on_one_gloo_rank_step(gloo_world1, schedule, train):
     stages = [
         cls(layer, i, 2, torch.device("cpu"), group = gloo_world1) for i, layer in enumerate(layers)
     ]
-    # Only torch without same-rank detection needs the warm-up filter, and it must drop every self send there.
     has_same_rank = hasattr(pipelining.PipelineStage, "_is_same_rank")
     assert ("_get_init_p2p_neighbors_ops" in cls.__dict__) is not has_same_rank
     if not has_same_rank:

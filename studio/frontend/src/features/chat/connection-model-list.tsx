@@ -42,7 +42,6 @@ const INPUT_LABELS: Record<string, string> = {
   pdf: "PDF",
 };
 
-/** Label and value pairs for a model's hover card; empty when the catalog does not know it. */
 export function modelDetails(
   providerType: string,
   modelId: string,
@@ -71,7 +70,6 @@ export function modelDetails(
   return details;
 }
 
-/** Fades the list's top or bottom edge while more rows lie beyond it. */
 export function fadeScrollEdges(list: HTMLElement | null) {
   if (!list) return;
   const update = () => {
@@ -86,7 +84,6 @@ export function fadeScrollEdges(list: HTMLElement | null) {
   };
   update();
   list.addEventListener("scroll", update, { passive: true });
-  // Rows come and go with the search and the Older models fold.
   const observer = new MutationObserver(update);
   observer.observe(list, { childList: true });
   return () => {
@@ -113,14 +110,13 @@ export function ConnectionModelList({
 }: {
   providerType: string;
   panelKey: string;
-  /** Rows after the search. */
   models: string[];
   responseNames?: ReadonlyMap<string, string>;
   totalCount: number;
   selectedIds: string[];
   query: string;
   onQueryChange: (query: string) => void;
-  /** Unticked models released over a year ago; folded away unless searched for or shown. */
+  /** Unticked models over a year old, folded away unless searched for or shown. */
   olderCount: number;
   showOlder: boolean;
   onShowOlderChange: (showOlder: boolean) => void;
@@ -128,7 +124,7 @@ export function ConnectionModelList({
   onSelectAll: () => void;
   onClear: () => void;
 }) {
-  // Subscribed so the names and facts follow a catalog refresh or a fresh listing.
+  // Subscribed so names and facts follow a catalog refresh or a fresh listing.
   useSyncExternalStore(
     subscribeModelCatalog,
     modelCatalogVersion,
@@ -158,7 +154,6 @@ export function ConnectionModelList({
     left: number;
     top: number;
   } | null>(null);
-  // Beside the name, 24px clear of the text.
   const showCard = (
     row: { name: string; details: [string, string][] },
     label: HTMLElement,
@@ -189,7 +184,7 @@ export function ConnectionModelList({
       >
         <Checkbox
           id={`provider-model-${panelKey}-${row.id}`}
-          // Solid fill and a firmer edge: the default box vanishes into the row's hover pill.
+          // Solid fill and firmer edge: the default box vanishes into the row's hover pill.
           className="border-muted-foreground/60 bg-background dark:bg-background"
           checked={selected.has(row.id)}
           onCheckedChange={() => onToggle(row.id)}
@@ -209,7 +204,7 @@ export function ConnectionModelList({
       </label>
     </li>
   );
-  // The toggle remounts in a new parent when the fold flips, so focus follows it there.
+  // The toggle remounts when the fold flips, so focus follows it.
   const foldToggleRef = useRef<HTMLButtonElement>(null);
   const refocusFoldToggle = useRef(false);
   useLayoutEffect(() => {
@@ -309,7 +304,6 @@ export function ConnectionModelList({
         <ul
           ref={fadeScrollEdges}
           className={cn(
-            // Scrolls past 10 rows.
             "hover-scrollbar flex flex-col gap-0.5 pr-1",
             rows.length > 10 &&
               "max-h-[calc(var(--spacing)*90+10px)] overflow-y-auto",

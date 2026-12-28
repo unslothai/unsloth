@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transform output size must be bounded by the Resolution controls, not clamped from the upload."""
-
 from __future__ import annotations
 
 import types
@@ -10,7 +8,7 @@ import types
 import pytest
 
 from core.inference.diffusion import _clamp_max_side, _fit_within
-from core.inference.diffusion_memory import DeviceMemory, image_activation_shortfall_message
+from core.inference.diffusion_memory import DeviceMemory, image_activation_verdict
 
 PIL = pytest.importorskip("PIL.Image")
 
@@ -25,13 +23,13 @@ def test_oversized_source_is_bounded_by_the_requested_box():
 
 
 def test_bound_is_the_box_not_just_the_longest_side():
-    # Height binds here, which a longest-side clamp would miss.
+    # Here height binds.
     assert _fit_within(_img(1024, 1024), 1024, 256).size == (256, 256)
     assert _clamp_max_side(_img(1024, 1024), 1024).size == (1024, 1024)
 
 
 def test_small_source_is_never_enlarged():
-    # Growing a source is the Upscale workflow's job; Transform must not do it.
+    # Growing a source is Upscale's job.
     src = _img(384, 256)
     assert _fit_within(src, 2048, 2048) is src
     on_box = _img(512, 512)
@@ -43,7 +41,6 @@ def test_one_axis_over_still_downscales_both():
 
 
 def test_degenerate_box_does_not_produce_a_zero_dimension():
-    # A 0-px side would raise deep inside the VAE.
     out = _fit_within(_img(1000, 10), 1, 1)
     assert out.size[0] >= 1 and out.size[1] >= 1
 
@@ -59,12 +56,10 @@ def _cuda(free_mib: int, total_mib: int) -> DeviceMemory:
 
 
 def _shortfall(**kwargs) -> str:
-    message = image_activation_shortfall_message(
+    message = image_activation_verdict(
         device_memory = _cuda(free_mib = 14000, total_mib = 16000),
-        width = 4096,
-        height = 4096,
-        **kwargs,
-    )
+        **{"width": 4096, "height": 4096, **kwargs},
+    ).message
     assert message is not None
     return message
 
@@ -84,6 +79,8 @@ def test_source_driven_refusal_points_at_the_upload_instead():
 
 def test_batch_note_still_composes_with_either_remedy():
     for source_driven in (False, True):
-        message = _shortfall(batch_size = 4, source_driven = source_driven)
+        message = _shortfall(width = 1024, height = 1024, batch_size = 4, source_driven = source_driven)
         assert "or a smaller batch size" in message
         assert "at a batch of 4" in message
+        # one picture of 4096 px is refused too
+        assert "smaller batch size" not in _shortfall(batch_size = 4, source_driven = source_driven)

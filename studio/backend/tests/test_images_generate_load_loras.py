@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Omitted ``loras`` on /images/generate (and its tool / queue / XY callers) keeps the load's adapters; ``[]`` none."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,8 +18,6 @@ BAKED = [{"id": "tarot-lora", "weight": 0.8}]
 
 
 class _BakedLoad(_FakeBackend):
-    """An int8 load that baked ``tarot-lora`` at 0.8; generate records the selection it was handed."""
-
     def __init__(
         self,
         baked = BAKED,
@@ -108,7 +104,6 @@ def test_the_chat_generate_image_tool_keeps_the_baked_set(baked):
 
 
 def test_an_xy_cell_with_every_weight_at_0_renders_without_the_baked_set(baked):
-    """A cell whose only adapter is swept to 0 must stay adapter-free."""
     from core.inference import diffusion_xy
     from models.inference import DiffusionGenerateRequest
     from routes.inference import _generate_diffusion_image_core
@@ -127,7 +122,7 @@ def test_an_xy_cell_with_every_weight_at_0_renders_without_the_baked_set(baked):
 
 
 def test_a_compiled_dense_load_omitting_loras_renders_without_its_named_set(client, monkeypatch):  # noqa: F811
-    """supports_lora false after Speed Auto compiled it: the named set must not come back and be refused."""
+    """Speed Auto compiled the load: the named LoRA set must not come back and be refused."""
 
     class _Compiled(_BakedLoad):
         def status(self):
@@ -144,7 +139,6 @@ def test_a_compiled_dense_load_omitting_loras_renders_without_its_named_set(clie
 
 
 def test_a_load_swapped_in_before_the_slot_retries_with_its_own_set(client, monkeypatch):  # noqa: F811
-    """Resolved to none, then a baked load lands before the slot: refuse as replaced and retry with its set."""
     from core.inference.diffusion_families import DiffusionModelReplacedError, load_identity
 
     class _Swapping(_BakedLoad):
@@ -172,7 +166,7 @@ def test_a_load_swapped_in_before_the_slot_retries_with_its_own_set(client, monk
 
 
 def test_a_same_model_reload_with_other_adapters_retries_with_its_own_set(client, monkeypatch):  # noqa: F811
-    """The identity pin still matches, so the adapter signature must refuse it and retry with the new set."""
+    """The identity pin still matches, so only the adapter signature can refuse and retry."""
     from core.inference.diffusion_families import (
         DiffusionModelReplacedError,
         load_identity,
@@ -206,7 +200,6 @@ def test_a_same_model_reload_with_other_adapters_retries_with_its_own_set(client
 
 
 def test_the_diffusers_backend_checks_the_adapter_pin_in_its_slot():
-    """The diffusers backend takes the adapter pin and compares it inside the generation slot."""
     import inspect
 
     from core.inference.diffusion import DiffusionBackend

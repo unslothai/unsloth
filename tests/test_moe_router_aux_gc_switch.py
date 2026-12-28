@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A MoE whose config has a router aux coefficient but output_router_logits = False computes no aux loss, so it
-keeps Unsloth's reentrant offloaded checkpointing. The first forward that asks for the router logits (or a trainer
-with the aux loss on) switches it to non-reentrant, so the aux loss keeps its gradient."""
+"""output_router_logits=False keeps reentrant checkpointing until router logits are first requested."""
 
 import json
 import os
@@ -14,7 +12,7 @@ import pytest
 
 from real_accelerator import (
     has_real_accelerator,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 torch = pytest.importorskip("torch")
 pytestmark = [

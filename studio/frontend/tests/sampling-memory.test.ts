@@ -91,8 +91,8 @@ test("the Sampling section ends with the footer, not a lone Save button", () => 
     "utf8",
   );
   const sampling = sheet.slice(
-    sheet.indexOf('<CollapsibleSection label="Sampling"'),
-    sheet.indexOf('<CollapsibleSection label="Tools"'),
+    sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.sampling")}'),
+    sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.tools")}'),
   );
   assert.match(
     sampling,

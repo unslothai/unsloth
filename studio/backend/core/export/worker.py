@@ -28,7 +28,6 @@ from typing import Any
 
 logger = get_logger(__name__)
 
-# Fresh spawned interpreter: re-apply the process-wide network injections.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
@@ -38,18 +37,17 @@ activate_happy_eyeballs()
 from utils.hardware import apply_gpu_ids
 
 
-# Closed during bootstrap to hide import noise from the export dialog; dropped lines are still echoed.
+# Closed during bootstrap to keep import noise out of the export dialog.
 _log_forward_gate = threading.Event()
 
 
 def _setup_log_capture(resp_queue: Any) -> None:
-    """Redirects fds 1 and 2 into resp_queue pipes; must run before setup_logging and ML imports or handlers bypass it; lines still echo"""
+    """Must run before setup_logging and ML imports, or their handlers bypass the capture."""
 
     try:
         saved_out_fd = os.dup(1)
         saved_err_fd = os.dup(2)
     except OSError:
-        # dup failed; give up quietly (export still works, no live streaming).
         return
 
     try:
@@ -71,7 +69,6 @@ def _setup_log_capture(resp_queue: Any) -> None:
                 pass
         return
 
-    # Close the write ends we just dup2'd (fds 1 and 2 are the real write ends).
     os.close(w_out)
     os.close(w_err)
 
@@ -92,13 +89,12 @@ def _setup_log_capture(resp_queue: Any) -> None:
                 continue
             if not chunk:
                 break
-            # Echo to the original fd so the server console keeps the full output.
             try:
                 os.write(echo_fd, chunk)
             except OSError:
                 pass
             buf.extend(chunk)
-            # Split on \n OR \r so tqdm-style progress bars update.
+            # Split on \r too so tqdm-style progress bars update.
             while True:
                 nl = -1
                 for i, b in enumerate(buf):
@@ -112,7 +108,6 @@ def _setup_log_capture(resp_queue: Any) -> None:
                 if not line:
                     continue
                 if not _log_forward_gate.is_set():
-                    # Gate closed at bootstrap: already echoed above, so drop it to keep import noise out of the dialog
                     continue
                 try:
                     resp_queue.put_nowait(
@@ -124,7 +119,6 @@ def _setup_log_capture(resp_queue: Any) -> None:
                         }
                     )
                 except Exception:
-                    # Queue put failed; drop the line rather than crash the thread.
                     pass
         if buf and _log_forward_gate.is_set():
             try:
@@ -156,7 +150,7 @@ def _setup_log_capture(resp_queue: Any) -> None:
 
 
 def _activate_transformers_version(model_name: str, hf_token: str | None = None) -> None:
-    """Activate the correct transformers version BEFORE any ML imports."""
+    """Must run before any ML imports."""
     backend_path = str(Path(__file__).resolve().parent.parent.parent)
     if backend_path not in sys.path:
         sys.path.insert(0, backend_path)
@@ -168,19 +162,11 @@ def _activate_transformers_version(model_name: str, hf_token: str | None = None)
 
 @contextlib.contextmanager
 def _offline_window_if_unreachable(step = "loading"):
-    """Force HF offline for a network-touching step (transformers version activation, the load
-    preflights that hit the Hub, or a local export) when the endpoint is unreachable, then
-    restore the prior env. Keeps a no-network export from hanging or failing on Hub calls, while
-    letting this persistent worker re-decide per operation once back online.
-
-    Post-ML-import (load preflights, exports), huggingface_hub has already read its in-process
-    offline constant and cached sessions, so env alone is too late: defer to the loader's
-    _force_hf_offline (env + in-process flags + session reset). Pre-import (activation),
-    huggingface_hub is not loaded yet, so setting the env vars suffices for its urllib probes."""
+    """Forces HF offline if unreachable, then restores env; after ML imports, env vars alone are too late."""
     from utils.wheel_utils import HF_OFFLINE_AUTO_ENV
 
     saved: dict[str, str | None] = {}
-    saved_marker: list = []  # [prior value] once this window marked HF offline as auto-set
+    saved_marker: list = []
     force_ctx = None
     try:
         from utils.transformers_version import hf_endpoint_unreachable
@@ -194,15 +180,14 @@ def _offline_window_if_unreachable(step = "loading"):
         )
         if not hf_env_offline() and probe_enabled and hf_endpoint_unreachable():
             logger.warning("Hugging Face endpoint unreachable; %s offline", step)
-            # Only the Hub is known to be down: mark this offline as ours so a required kernel
-            # install (GitHub / PyPI) is still allowed; an operator's HF offline never enters here.
+            # Marked auto-set so kernel installs from GitHub/PyPI stay allowed while the Hub is down.
             saved_marker.append(os.environ.get(HF_OFFLINE_AUTO_ENV))
             os.environ[HF_OFFLINE_AUTO_ENV] = "1"
             if "huggingface_hub" in sys.modules:
                 try:
                     from unsloth.models.loader_utils import _force_hf_offline
                     force_ctx = _force_hf_offline()
-                    force_ctx.__enter__()  # sets env + in-process flags + resets sessions
+                    force_ctx.__enter__()
                 except Exception:
                     force_ctx = None
             if force_ctx is None:
@@ -239,9 +224,7 @@ def _send_response(resp_queue: Any, response: dict) -> None:
 
 
 def _nemotron_auto_trust(checkpoint_path: str, hf_token) -> bool:
-    """Whether a NemotronH/Nano checkpoint gets trust_remote_code without the user asking: a
-    genuine first-party Hub repo only (not a local/spoof name starting with "unsloth/"),
-    authenticated so private repos resolve."""
+    """Auto-trust only genuine first-party Hub repos, never a local or spoof "unsloth/" name."""
     _NEMOTRON_TRUST_SUBSTRINGS = ("nemotron_h", "nemotron-h", "nemotron-3-nano")
     _cp_lower = str(checkpoint_path).lower()
     if not (
@@ -264,14 +247,7 @@ def _run_export_security_gates(
     compute_subdirs: bool = True,
     subject = None,
 ) -> bool:
-    """Malware + (when *trust_remote_code*) remote-code consent gates over *targets* (checkpoint +
-    LoRA base). Sends the matching 'loaded' failure and returns False if blocked, True when every
-    target is clear.
-
-    ``compute_subdirs=False`` keeps the gate transformers-free (``security_load_subdirs`` imports
-    ``model_config`` -> ``transformers``, which would snapshot optional-backend availability before
-    the SSM kernels are installed): used for the preflight before kernel provisioning, where
-    ``_handle_load`` re-runs the authoritative gate with full subdir scoping."""
+    """compute_subdirs=False keeps the gate transformers-free before SSM kernels are installed."""
     from utils.security import evaluate_file_security, load_scan_target
 
     if compute_subdirs:
@@ -309,10 +285,15 @@ def _run_export_security_gates(
             )
             return False
 
-    # Consent gate scans auto_map code before it runs; blocks CRITICAL/HIGH unless pinned-approved;
-    # a LoRA's base code is gated too, scanned as one unit by one fingerprint.
+    from core.inference import science_packages
+
+    status = lambda message: _send_response(
+        resp_queue, {"type": "status", "message": message, "ts": time.time()}
+    )
+    refusal = None
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
+
         _rc = evaluate_remote_code_consent_for_targets(
             security_targets,
             hf_token = hf_token,
@@ -334,13 +315,21 @@ def _run_export_security_gates(
                 },
             )
             return False
+        refusal = science_packages.add_what_model_code_imports(_rc, status)
+    refusal = refusal or science_packages.add_what_model_types_import(
+        security_targets, hf_token, status
+    )
+    if refusal:
+        _send_response(
+            resp_queue,
+            {"type": "loaded", "success": False, "message": refusal, "ts": time.time()},
+        )
+        return False
 
     return True
 
 
 def _local_adapter_base(checkpoint_path: str):
-    """``base_model_name_or_path`` of a local adapter checkpoint, read straight from its
-    adapter_config.json (no ML import), else None."""
     try:
         import json
         cfg = Path(checkpoint_path) / "adapter_config.json"
@@ -355,11 +344,7 @@ def _local_adapter_base(checkpoint_path: str):
 
 
 def _preflight_security_gates(cmd: dict, resp_queue: Any) -> bool:
-    """The security gates, transformers-free, BEFORE any SSM kernel is provisioned: a blocked
-    checkpoint (or LoRA base) must not trigger a native build or a wheel install on its behalf.
-    Gates the checkpoint plus its LoRA base (the explicit one, a local adapter_config.json, or the
-    Hub adapter config), under the trust the load will use. ``_handle_load`` re-runs the
-    authoritative gates afterwards. Returns False after sending the 'loaded' failure."""
+    """Must stay transformers-free and pass before any SSM kernel is built or installed."""
     checkpoint_path = cmd["checkpoint_path"]
     hf_token = cmd.get("hf_token") or None
     base = cmd.get("base_model") or _local_adapter_base(checkpoint_path)
@@ -378,7 +363,7 @@ def _preflight_security_gates(cmd: dict, resp_queue: Any) -> bool:
         hf_token = hf_token,
         approved_fingerprint = cmd.get("approved_remote_code_fingerprint"),
         resp_queue = resp_queue,
-        compute_subdirs = False,  # stay transformers-free until the SSM kernels are installed
+        compute_subdirs = False,
         subject = cmd.get("subject"),
     )
 
@@ -396,7 +381,7 @@ def _provision_ssm_kernels(
     device_backend = None,
     trust_remote_code = None,
 ) -> bool:
-    """Install before the Unsloth import, from config; False only for a model that needs mamba-ssm."""
+    """Must run before the Unsloth import; returns False only for a model that needs mamba-ssm."""
     if not _export_uses_cuda_kernels(device_backend):
         return True
     try:
@@ -408,7 +393,6 @@ def _provision_ssm_kernels(
     base = base_model
     if not base:
         try:
-            # Raw HTTP, no ML import; a local adapter's base is read by the provisioner itself.
             base = _remote_lora_base(checkpoint_path, hf_token or None)
         except Exception as exc:
             logger.debug("Could not resolve the adapter base for SSM kernels: %s", exc)
@@ -416,7 +400,6 @@ def _provision_ssm_kernels(
         resp_queue, {"type": "status", "message": message, "ts": time.time()}
     )
     try:
-        # The trust the load will use decides whether an auto_map model runs its remote code.
         trusted = bool(trust_remote_code) or _nemotron_auto_trust(checkpoint_path, hf_token or None)
         provision_ssm_kernels(
             ssm_probe_identifier(checkpoint_path, base),
@@ -446,11 +429,10 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
     from hub.utils.hf_tokens import hf_token_arg
 
     checkpoint_path = cmd["checkpoint_path"]
-    # The preflight helpers read the policy off the token, so rebuild it once here.
     hf_token = hf_token_arg(cmd.get("hf_token"), allow_ambient_token = cmd.get("allow_ambient", True))
     max_seq_length = cmd.get("max_seq_length", 2048)
     load_in_4bit = cmd.get("load_in_4bit", True)
-    # Latest-sidecar checkpoints load 16-bit: bnb 4-bit hits unvalidated expert paths.
+    # bnb 4-bit hits unvalidated expert paths on latest-sidecar checkpoints.
     if load_in_4bit:
         from utils.transformers_version import latest_tier_forces_16bit
 
@@ -462,10 +444,18 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
                 "export load (4-bit is disabled for brand-new architectures)",
                 checkpoint_path,
             )
+    if load_in_4bit:
+        from core.export.export import adapter_rewrites_base
+        if adapter_rewrites_base(checkpoint_path, fetch = True, hf_token = hf_token):
+            load_in_4bit = False
+            logger.info(
+                "%s was trained with a residual LoRA init (PiSSA, ...) that is rebuilt from the base "
+                "weights on load - loading the base in 16-bit",
+                checkpoint_path,
+            )
     trust_remote_code = cmd.get("trust_remote_code", False)
     base_model = cmd.get("base_model") or None
 
-    # Auto-enable trust_remote_code for NemotronH/Nano models.
     if not trust_remote_code and _nemotron_auto_trust(checkpoint_path, hf_token):
         trust_remote_code = True
         logger.info(
@@ -473,15 +463,10 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
             checkpoint_path,
         )
 
-    # Malware gate: a poisoned pickle deserializes on load even with trust_remote_code False, so
-    # check HF's security scan (metadata-only) every load. Local checkpoints have no Hub scan and
-    # are skipped in the helper; a LoRA merges its base weights, so gate that repo too. This is
-    # the authoritative check (full subdir scoping); the pre-provisioning preflight is a subset.
+    # Scan every load: a poisoned pickle deserializes even with trust_remote_code False.
     requested_security_targets = [checkpoint_path]
     try:
         from utils.models.model_config import get_base_model_from_lora_identifier
-
-        # Resolve a LOCAL or REMOTE adapter's base so a remote LoRA base is gated too.
         _base = base_model or get_base_model_from_lora_identifier(checkpoint_path, hf_token)
         if _base:
             requested_security_targets.append(_base)
@@ -516,6 +501,7 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
             hf_token = hf_token,
             base_model = base_model,
             adapter_free = bool(cmd.get("adapter_free")),
+            adapter_only = bool(cmd.get("adapter_only")),
         )
 
         _send_response(
@@ -546,13 +532,11 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
 
 
 def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
-    export_type = cmd["export_type"]  # "merged", "base", "gguf", "lora"
+    export_type = cmd["export_type"]
     response_type = f"export_{export_type}_done"
 
-    # Opens the log gate for export progress; it stays open until the subprocess is respawned per load
     _log_forward_gate.set()
 
-    # Phase milestone for the server log; merge/save/convert itself only streams stdout to the live panel
     _phase = {
         "merged": f"Exporting merged model ({cmd.get('format_type', '16-bit (FP16)')})...",
         "gguf": f"Exporting GGUF ({cmd.get('quantization_method', 'Q4_K_M')})...",
@@ -566,6 +550,19 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
 
     output_path: Any = None
     try:
+        if export_type != "lora" and getattr(backend, "adapter_only", False):
+            _send_response(
+                resp_queue,
+                {
+                    "type": response_type,
+                    "success": False,
+                    "message": "The LoRA was loaded without its base model. Load the checkpoint "
+                    "again to export it in another format.",
+                    "output_path": None,
+                    "ts": time.time(),
+                },
+            )
+            return
         from core.export.reap import current_reap_key
 
         reap = cmd.get("reap") if export_type in ("merged", "base", "gguf") else None
@@ -574,7 +571,7 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
             and export_type in ("merged", "base", "gguf")
             and current_reap_key(backend) is not None
         ):
-            # Pruned model: "no REAP" must not export it; API clients must reload per export.
+            # A REAP-pruned model must not serve a "no REAP" export; reload it.
             _send_response(
                 resp_queue,
                 {
@@ -605,7 +602,6 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 backend,
                 reap,
                 reap_staging_parent(cmd.get("save_directory")),
-                # The export's token, else the one the checkpoint was loaded with.
                 hf_token = cmd.get("hf_token") or getattr(backend, "_checkpoint_token", None),
             )
             if not ok:
@@ -622,6 +618,22 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 return
             if reap_message:
                 logger.info(reap_message)
+        if getattr(backend, "_qat_export_applied", False) and not (
+            export_type == "merged" and cmd.get("compressed_method") == "qat"
+        ):
+            # Re-applying QAT rounded base weights in place; other formats need a fresh load.
+            _send_response(
+                resp_queue,
+                {
+                    "type": response_type,
+                    "success": False,
+                    "message": "This model was prepared for a QAT export. Load it again to export "
+                    "it in another format.",
+                    "output_path": None,
+                    "ts": time.time(),
+                },
+            )
+            return
         backend._local_export_path = None
         if export_type == "merged":
             success, message, output_path = backend.export_merged_model(
@@ -633,6 +645,8 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
                 private = cmd.get("private", False),
                 compressed_method = cmd.get("compressed_method"),
                 install_missing_dependencies = cmd.get("install_missing_dependencies", False),
+                qat_scheme = cmd.get("qat_scheme"),
+                qat_distill = cmd.get("qat_distill"),
             )
         elif export_type == "base":
             success, message, output_path = backend.export_base_model(
@@ -667,8 +681,7 @@ def _handle_export(backend, cmd: dict, resp_queue: Any) -> None:
             )
         else:
             success, message = False, f"Unknown export type: {export_type}"
-        # A failed Hub upload leaves complete local files: merged / base record their folder once the
-        # local save finishes. GGUF exports keep one report per file themselves.
+        # A failed Hub upload still leaves complete local merged/base files to report.
         local_path = output_path or getattr(backend, "_local_export_path", None)
         if (success or local_path) and export_type in ("merged", "base"):
             from core.export.reap import sync_reap_report
@@ -723,17 +736,16 @@ def _handle_cleanup(backend, resp_queue: Any) -> None:
 
 
 def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None:
-    """Subprocess entrypoint that blocks in the command loop until shutdown."""
     import queue as _queue
 
-    # Install fd-level capture FIRST so child processes inherit the redirected fds.
+    # Capture fds first so child processes inherit the redirected ones.
     _setup_log_capture(resp_queue)
 
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
-    os.environ["PYTHONWARNINGS"] = "ignore"  # suppress C-level warnings before imports
-    # Unbuffered output from child Python (e.g. GGUF converter) so prints surface live.
+    os.environ["PYTHONWARNINGS"] = "ignore"
     os.environ["PYTHONUNBUFFERED"] = "1"
-    # tqdm uses a 10s mininterval on a non-tty stdout, so bars look frozen behind the pipe; force frequent flushes
+    # load_checkpoint retries itself, with an export's smaller reserve and honouring offload_layers=0.
+    os.environ["UNSLOTH_4BIT_AUTO_OFFLOAD"] = "0"
     os.environ.setdefault("TQDM_MININTERVAL", "0.5")
 
     import warnings
@@ -742,7 +754,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     if os.getenv("ENVIRONMENT_TYPE", "production") == "production":
         warnings.filterwarnings("ignore")
 
-    # Keep progress bars on: the Hub upload bar is the only live progress for a long push_to_hub
+    # Keep progress bars on: the only live progress during a long push_to_hub.
     from loggers.config import allow_progress_bars
 
     allow_progress_bars()
@@ -752,7 +764,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         quiet_progress_bars = False,
     )
 
-    # REAP calibration loads a Hub dataset in this process: its card may not name host paths either.
+    # REAP loads a Hub dataset here, whose card must not name host paths.
     from utils.security.hub_data_files import install as guard_hub_data_files
 
     guard_hub_data_files()
@@ -761,7 +773,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
 
     checkpoint_path = config["checkpoint_path"]
 
-    # Before the huggingface_hub import, which latches HF_HUB_DISABLE_IMPLICIT_TOKEN, so exports run as the identity that loaded the checkpoint
+    # Must precede the huggingface_hub import, which latches HF_HUB_DISABLE_IMPLICIT_TOKEN.
     from hub.utils.hf_tokens import apply_token_to_child_env
 
     if not config.get("allow_ambient", True):
@@ -770,10 +782,9 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
 
     from utils.transformers_version import remote_lora_base_scope
 
-    # One adapter_config.json answer serves activation, the preflight gates and SSM provisioning.
     with _offline_window_if_unreachable(step = "activating transformers"), remote_lora_base_scope():
         try:
-            # Plain token: _load_config_json refuses the hub cache for the sentinel, so offline a cached model falls to the default sidecar
+            # Plain token: with the sentinel, the hub cache is refused and a cached model offline gets the default sidecar.
             _activate_transformers_version(checkpoint_path, config.get("hf_token") or None)
         except Exception as exc:
             _send_response(
@@ -800,12 +811,20 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         ):
             return
 
-    # Importable Triton isn't enough on AMD: its clang-cl JIT also needs the MSVC CRT headers (#7595).
+    # On Windows, AMD's Triton clang-cl JIT also needs MSVC CRT headers (#7595).
     if sys.platform == "win32":
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
+    elif sys.platform.startswith("linux"):
+        from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
+        ensure_linux_c_compiler(logger)
+        tell_when_downloading(
+            lambda text: _send_response(
+                resp_queue, {"type": "status", "message": text, "ts": time.time()}
+            )
+        )
 
-    # Before transformers / unsloth_zoo: real torchao via unsloth's shim on Windows ROCm, else the stub.
+    # Before transformers/unsloth_zoo: real torchao shim on Windows ROCm, else the stub.
     from core._torchao_stub import install_torchao_windows_rocm_real_or_stub
 
     install_torchao_windows_rocm_real_or_stub()
@@ -824,13 +843,11 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         if backend_path not in sys.path:
             sys.path.insert(0, backend_path)
 
-        # Recover from any namespace-package shadow before importing Unsloth.
         from core.import_guards import ensure_real_packages
 
         ensure_real_packages("unsloth_zoo", "unsloth")
 
-        # As in the training worker: CPU-training hosts override the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
-        # ensure_hardware_detected never raises, so a failed probe cannot break a GPU export.
+        # CPU-training hosts must override the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
         from utils.hardware import hardware as _hw
 
         _hw.ensure_hardware_detected()
@@ -858,7 +875,6 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     try:
         backend = ExportBackend()
 
-        # Offline window for load preflights that hit the Hub; restored after so later loads re-probe
         with _offline_window_if_unreachable():
             _handle_load(backend, config, resp_queue)
 
@@ -893,9 +909,8 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
 
         try:
             if cmd_type == "load":
-                # Load a new checkpoint, reusing this subprocess.
                 backend.cleanup_memory()
-                # Offline window for Hub preflights; security gates precede SSM kernel builds.
+                # Security gates must precede SSM kernel builds.
                 with _offline_window_if_unreachable():
                     with remote_lora_base_scope():
                         if not _preflight_security_gates(cmd, resp_queue):
@@ -912,7 +927,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
                     _handle_load(backend, cmd, resp_queue)
 
             elif cmd_type == "export":
-                # Probed per export since connectivity may change after load; pinning offline would make a push fail
+                # Offline pinning would break a push.
                 export_window = (
                     contextlib.nullcontext()
                     if cmd.get("push_to_hub")

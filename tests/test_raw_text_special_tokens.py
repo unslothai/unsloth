@@ -114,6 +114,21 @@ def test_text_chunks_cut_between_characters_not_inside_one(raw_text, byte_tokeni
     assert chunks[-1] == "\né[EOS]" and not any("�" in chunk for chunk in chunks)
 
 
+def test_text_chunks_cut_between_byte_fallback_characters(raw_text):
+    vocabulary = {f"<0x{byte:02X}>": byte for byte in range(256)}
+    vocabulary.update({"[UNK]": 256, "[EOS]": 257})
+    model = tokenizers.models.BPE(vocabulary, [], unk_token = "[UNK]", byte_fallback = True)
+    backend = tokenizers.Tokenizer(model)
+    decoders = tokenizers.decoders
+    backend.decoder = decoders.Sequence([decoders.ByteFallback(), decoders.Fuse()])
+    tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_object = backend, eos_token = "[EOS]")
+    text = "日本語のテキスト😀é" * 4
+    for chunk_size in range(7, 13):
+        loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = 0)
+        chunks = loader.chunk_text(text, return_tokenized = False)
+        assert len(chunks) > 4 and all(chunk in text + "[EOS]" for chunk in chunks)
+
+
 def test_text_chunks_keep_literal_replacement_characters(raw_text, byte_tokenizer):
     loader = raw_text.RawTextDataLoader(byte_tokenizer, chunk_size = 4, stride = 0)
     assert loader.chunk_text("a\ufffd\ufffd", return_tokenized = False) == ["a\ufffd", "\ufffd[EOS]"]
@@ -155,3 +170,72 @@ def test_text_chunks_never_skip_tokens_when_no_character_edge_is_near(raw_text):
     loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 5, stride = 2)
     chunks = loader.chunk_text("\u00e9\u00e9\u00e9\u00e9\u00e9xabcdefghi", return_tokenized = False)
     assert "x" in "".join(chunks)
+
+
+@pytest.mark.parametrize("chunk_size", [5, 64])
+@pytest.mark.parametrize("corpus", ["alpha beta gamma delta " * 3, "[BOS] alpha beta"])
+def test_tokenized_chunks_start_with_one_bos_when_the_tokenizer_adds_it(
+    raw_text, tokenizer, chunk_size, corpus
+):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = 1)
+
+    chunks = [chunk["input_ids"] for chunk in loader.chunk_text(corpus)]
+
+    assert all(ids[0] == tokenizer.bos_token_id for ids in chunks)
+    assert all(ids[1:2] != [tokenizer.bos_token_id] for ids in chunks)
+    assert max(map(len, chunks)) <= chunk_size
+    assert chunks[-1][-1] == tokenizer.eos_token_id
+
+
+def test_tokenized_chunks_get_bos_from_a_batch_shaped_tokenizer(raw_text, tokenizer):
+    class BatchShaped(type(tokenizer)):
+        def __call__(self, *args, **kwargs):
+            encoded = super().__call__(*args, **kwargs)
+            if "return_tensors" not in kwargs:  # a "pt" result is already batch-shaped
+                encoded["input_ids"] = [encoded["input_ids"]]
+            return encoded
+
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    tokenizer.__class__ = BatchShaped
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 64, stride = 0)
+
+    assert loader.chunk_text("alpha beta")[0]["input_ids"] == [2, 5, 6, 1]
+
+
+@pytest.mark.parametrize("chunk_size", [5, 2048])
+def test_a_literal_leading_bos_does_not_cost_a_second_slot(raw_text, tokenizer, chunk_size):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = 0)
+    words = "alpha beta gamma" if chunk_size == 5 else "alpha " * 2046
+
+    plain = loader.chunk_text(words)
+    prefixed = loader.chunk_text("[BOS] " + words)
+
+    assert prefixed == plain
+    assert len(plain) == 1
+
+
+def test_the_bos_probe_runs_once_per_tokenizer(raw_text, tokenizer):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    probes = []
+
+    class Counting(type(tokenizer)):
+        def __call__(self, text, *args, **kwargs):
+            probes.append(text == "a")
+            return super().__call__(text, *args, **kwargs)
+
+    tokenizer.__class__ = Counting
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 64, stride = 0)
+    chunks = loader._chunk_documents(["alpha beta", "gamma delta"], True)
+
+    assert [chunk["input_ids"][0] for chunk in chunks] == [2, 2]
+    assert sum(probes) == 1

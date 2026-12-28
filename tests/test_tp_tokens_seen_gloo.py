@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel peers read the same rows: Trainer's input token counter and total batch size count each
-data-parallel batch once (gloo CPU ranks, tp2 and dp2 x tp2)."""
-
 import json
 import os
-import socket
 import subprocess
 import sys
 
@@ -17,9 +13,8 @@ WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tp_tokens_se
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
 
 
 @pytest.mark.parametrize("nproc", [2, 4], ids = ["tp2", "dp2_tp2"])

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shows the readiness gate admitting windowed arms and refusing each unready thread, in Chromium."""
-
 from __future__ import annotations
 
 import os
@@ -87,7 +85,7 @@ def _lines() -> tuple[list[str], callable]:
 
 
 def test_the_fixture_marker_matches_the_seeder_exactly(browser):
-    """The fixture marker must equal the seeder's, or negative cases pass for free and positives fail."""
+    """The fixture marker must equal the seeder's, or negative cases pass for free."""
     page = _page(browser, "full")
     try:
         assert page.evaluate("(i) => window.__fixture.marker(i)", 0) == turn_marker(0, 0)
@@ -97,7 +95,6 @@ def test_the_fixture_marker_matches_the_seeder_exactly(browser):
 
 
 def test_the_fixture_really_mounts_what_each_mode_claims(browser):
-    """The fixture is the instrument here, so its own readings are checked first."""
     expected = {
         "full": MESSAGES,
         "windowed": WINDOW,
@@ -119,7 +116,6 @@ def test_the_fixture_really_mounts_what_each_mode_claims(browser):
 
 
 def test_thread_total_reads_the_published_setsize_and_falls_back_to_the_count(browser):
-    """`threadTotal()` is what every before/after assertion in actions.py now uses."""
     page = _page(browser, "full")
     try:
         assert page.evaluate("() => window.__sb.dom.threadTotal()") == MESSAGES
@@ -161,7 +157,6 @@ def test_full_mount_is_admitted_in_full_mode(browser):
 
 
 def test_a_virtualised_thread_is_admitted_in_windowed_mode(browser):
-    """THE WHOLE POINT. Six of eighteen mounted, and the gate says ready."""
     page = _page(browser, "windowed")
     got, log = _lines()
     try:
@@ -189,7 +184,6 @@ def test_a_virtualised_thread_is_admitted_in_windowed_mode(browser):
 
 @pytest.mark.parametrize("mode", ["windowed", "windowed_flat"])
 def test_the_ordinals_are_accepted_on_the_row_wrapper_or_on_the_message(browser, mode):
-    """aria-posinset may sit on the row wrapper or on the message; the gate must accept either placement."""
     page = _page(browser, mode)
     got, log = _lines()
     try:
@@ -210,7 +204,6 @@ def test_the_ordinals_are_accepted_on_the_row_wrapper_or_on_the_message(browser,
 
 
 def _completeness(browser, mode: str, **kwargs) -> tuple[dict, list[str]]:
-    """Bring `mode` up in windowed mode, then run the completeness probe over it."""
     page = _page(browser, mode)
     got, log = _lines()
     try:
@@ -247,7 +240,6 @@ def test_a_virtualised_thread_passes_the_completeness_probe(browser):
 
 
 def test_a_virtualised_thread_covers_every_ordinal_when_the_sweep_is_continuous(browser):
-    """Overlapping steps make the sweep continuous, so coverage is measurable and complete."""
     out, _ = _completeness(browser, "windowed", step_px = ROW_PX * 2)
     assert out["head_reached"] is True, out
     assert out["sweep_continuous"] is True
@@ -258,8 +250,7 @@ def test_a_virtualised_thread_covers_every_ordinal_when_the_sweep_is_continuous(
 
 
 def test_a_scroll_anchor_jump_does_not_leave_coverage_unmeasured(browser):
-    """A re-anchoring jump can carry one step past a row even below the step cap; the traversal
-    steps back until that row mounts, so coverage stays measured and complete."""
+    """The traversal steps back until a row skipped by a scroll re-anchoring jump mounts."""
     out, _ = _completeness(browser, "windowed_anchor_jump")
     assert out["head_reached"] is True, out
     assert out["sweep_continuous"] is True, out
@@ -268,7 +259,6 @@ def test_a_scroll_anchor_jump_does_not_leave_coverage_unmeasured(browser):
 
 
 def test_a_thread_that_lost_the_middle_passes_the_head_marker_and_fails_coverage(browser):
-    """A store with only its first and last page passes the head marker; ordinal coverage catches it."""
     out, got = _completeness(browser, "windowed_lost_middle")
     assert out["head_reached"] is True, out
     assert out["ordinal_coverage_complete"] is False, out
@@ -280,7 +270,6 @@ def test_a_thread_that_lost_the_middle_passes_the_head_marker_and_fails_coverage
 
 
 def test_coverage_does_not_apply_to_an_arm_that_publishes_no_ordinals(browser):
-    """A fully mounted arm publishes no aria-posinset; coverage is NOT APPLICABLE there, not UNMEASURED."""
     page = _page(browser, "full")
     got, log = _lines()
     try:
@@ -309,7 +298,6 @@ def test_coverage_does_not_apply_to_an_arm_that_publishes_no_ordinals(browser):
 
 
 def test_coverage_is_not_measured_when_the_gesture_never_reached_the_top(browser):
-    """Coverage is unmeasured, not missing, when the scroll gesture never reached the top of the thread."""
     out, got = _completeness(
         browser,
         "windowed",
@@ -326,7 +314,6 @@ def test_coverage_is_not_measured_when_the_gesture_never_reached_the_top(browser
 
 
 def test_windowed_mode_also_admits_a_thread_short_enough_to_mount_whole(browser):
-    """A windowed arm on a thread that fits in the window is admitted only when every message is mounted."""
     page = _page(browser, "full", turns = 2)
     got, log = _lines()
     try:
@@ -349,7 +336,6 @@ def test_windowed_mode_also_admits_a_thread_short_enough_to_mount_whole(browser)
 
 
 def test_a_half_mounted_thread_is_refused_in_full_mode(browser):
-    """The original failure, reproduced: mounting, not finished, and not admitted."""
     page = _page(browser, "mounting")
     got, log = _lines()
     try:
@@ -372,7 +358,6 @@ def test_a_half_mounted_thread_is_refused_in_full_mode(browser):
 
 
 def test_a_half_mounted_thread_is_refused_in_windowed_mode_too(browser):
-    """A half-mounted thread is refused in windowed mode too, or windowed would switch the gate off."""
     page = _page(browser, "mounting")
     got, log = _lines()
     try:
@@ -437,7 +422,6 @@ def test_a_window_over_the_wrong_end_of_the_thread_is_refused(browser):
 
 
 def _refused(browser, mode: str) -> dict:
-    """Run the gate against `mode` in windowed mode and return the conditions it refused on."""
     page = _page(browser, mode)
     got, log = _lines()
     try:
@@ -456,7 +440,7 @@ def _refused(browser, mode: str) -> dict:
 
 
 def test_a_window_whose_rows_all_publish_a_zero_ordinal_is_refused(browser):
-    """aria-posinset is 1-based: rows publishing 0 are not positions, so an all-zero window is refused."""
+    """aria-posinset is 1-based, so 0 is not a position."""
     detail = _refused(browser, "windowed_zero_ordinals")
     conditions = detail["conditions"]
     assert conditions["posinset_on_every_row"] is True
@@ -469,7 +453,6 @@ def test_a_window_whose_rows_all_publish_a_zero_ordinal_is_refused(browser):
 
 
 def test_a_window_whose_rows_all_claim_the_same_ordinal_is_refused(browser):
-    """Ordinals must be unique, because they map each row to its place; a shared ordinal is refused."""
     detail = _refused(browser, "windowed_duplicate_ordinals")
     conditions = detail["conditions"]
     assert conditions["posinset_on_every_row"] is True
@@ -481,7 +464,6 @@ def test_a_window_whose_rows_all_claim_the_same_ordinal_is_refused(browser):
 
 
 def test_a_bottom_window_numbered_from_one_is_refused(browser):
-    """A bottom window numbered from 1 is refused: it would claim to be the thread's first messages."""
     detail = _refused(browser, "windowed_from_one")
     conditions = detail["conditions"]
     assert conditions["posinset_on_every_row"] is True
@@ -521,7 +503,6 @@ def test_a_thread_that_lost_its_head_passes_readiness_and_fails_completeness(bro
 
 
 def test_evaluate_never_reports_a_mode_inapplicable_condition_as_a_pass():
-    """`None` is not `True`, and the difference is the whole design of the two modes."""
     probe = {
         "probe_attempted": True,
         "mounted": 6,
@@ -545,7 +526,6 @@ def test_evaluate_never_reports_a_mode_inapplicable_condition_as_a_pass():
 
 
 def _windowed_probe(**changes) -> dict:
-    """A settled window at the end of an 18-message thread, correct in every respect."""
     probe = {
         "probe_attempted": True,
         "mounted": 6,
@@ -568,8 +548,6 @@ def _windowed_probe(**changes) -> dict:
 
 
 def test_evaluate_refuses_ordinals_that_are_not_positions():
-    """Pins the decision function on the three malformed shapes the live browser tests cover,
-    including which of the two conditions each trips."""
     good = _windowed_probe()
     assert evaluate(good, good, 18, MODE_WINDOWED)["posinset_ordinals_valid"] is True
     zeros = _windowed_probe(posinset_distinct = 1, min_posinset = 0, max_posinset = 0)
@@ -586,7 +564,6 @@ def test_evaluate_refuses_ordinals_that_are_not_positions():
 
 
 def test_evaluate_does_not_waive_malformed_ordinals_for_a_fully_mounted_thread():
-    """Mounting every row does not waive malformed ordinals; the waiver covers only a thread with none."""
     silent = _windowed_probe(
         mounted = 18,
         setsize = None,
@@ -611,7 +588,6 @@ def test_evaluate_does_not_waive_malformed_ordinals_for_a_fully_mounted_thread()
 
 
 def test_ordinal_coverage_never_reports_a_gap_in_the_gesture_as_data_loss():
-    """Missing ordinals are NOT MEASURED, not MISSING, when the traversal's stops did not overlap."""
     coarse = {
         "reached_target": True,
         "ordinals_seen": [1, 2, 3, 16, 17, 18],
@@ -631,7 +607,6 @@ def test_ordinal_coverage_never_reports_a_gap_in_the_gesture_as_data_loss():
 
 
 def test_ordinal_coverage_reports_a_hole_inside_one_mounted_window_whatever_the_step():
-    """A hole inside one mounted window is reported at any step size, unless another stop saw the row."""
     lost_middle = {
         "reached_target": True,
         "ordinals_seen": [1, 2, 3, 16, 17, 18],
@@ -653,7 +628,6 @@ def test_ordinal_coverage_reports_a_hole_inside_one_mounted_window_whatever_the_
 
 
 def test_ordinal_coverage_is_unmeasured_when_the_traversal_never_reached_the_top():
-    """Full coverage proves nothing if the gesture stopped short; unreached rows went unseen."""
     stopped = {
         "reached_target": False,
         "ordinals_seen": list(range(1, 19)),
@@ -668,7 +642,6 @@ def test_ordinal_coverage_is_unmeasured_when_the_traversal_never_reached_the_top
 
 
 def test_ordinal_coverage_separates_a_question_that_does_not_apply_from_one_it_could_not_answer():
-    """Unmeasured ordinals are refused by thread_complete, while an arm that publishes none passes it."""
     walked = {
         "reached_target": True,
         "ordinals_in_window_holes": [],
@@ -683,8 +656,6 @@ def test_ordinal_coverage_separates_a_question_that_does_not_apply_from_one_it_c
 
 
 def test_evaluate_cannot_settle_on_a_single_sample():
-    """One reading is a snapshot, and a snapshot of a growing thread looks exactly like a settled
-    one. The first sample can never report settled, whatever it contains."""
     probe = {"probe_attempted": True, "mounted": 18, "elements": 100, "scroll_height": 10}
     assert evaluate(probe, None, 18, MODE_FULL)["settled"] is False
     assert evaluate(probe, probe, 18, MODE_FULL)["settled"] is True
@@ -723,8 +694,7 @@ def test_a_windowed_thread_with_no_viewport_is_refused(browser):
 
 
 def test_residual_stabilizer_padding_settles_the_pin():
-    """use-intent-aware-autoscroll keeps `--aui-scroll-stabilizer` as residual spacer height after the
-    pin ends and drops it only when the user scrolls up, on fully mounted builds too."""
+    """use-intent-aware-autoscroll keeps --aui-scroll-stabilizer after the pin ends, until the user scrolls up."""
     residual = _windowed_probe(pinning = True, stabilizer = "24px")
     assert evaluate(residual, None, 18, MODE_WINDOWED)["pin_settled"] is False
     assert evaluate(residual, dict(residual), 18, MODE_WINDOWED)["pin_settled"] is True

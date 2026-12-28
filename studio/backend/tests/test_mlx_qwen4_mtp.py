@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4's native MTP head (mtp.* tensors in a qwen4_moe pack) drafting through Studio's MLX speculative path.
-
-On CPU MLX: the head is found and built for a qwen4_moe target under the vendored (fused) runtime and mlx-vlm's own
-qwen4_exp, in both pack layouts, and greedy speculative output equals greedy output without a drafter. The drafter and
-verify level is driven as Studio's MLX engine drives it (resolve_speculation, build_draft, SpeculativeDraft.prepare,
-then mlx-vlm's generate_step with the draft); a full engine load needs Metal for its memory pricing."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +17,7 @@ pytest.importorskip("mlx_vlm.speculative.drafters.qwen4_exp_mtp")
 
 _SKIP_INIT = "UNSLOTH_ZOO_DISABLE_GPU_INIT"
 if "unsloth_zoo" not in sys.modules and _SKIP_INIT not in os.environ:
-    # Off macOS, unsloth_zoo initialises torch unless told not to; its MLX modules need none of it.
+    # Off macOS, unsloth_zoo initialises torch unless told not to.
     os.environ[_SKIP_INIT] = "1"
     try:
         pytest.importorskip("unsloth_zoo.mlx.speculative")
@@ -63,8 +56,6 @@ def _fused_after(monkeypatch):
 
 
 def _add_mtp_head(pack: Path):
-    """Appends a random 8-bit Qwen4 MTP head as mtp.* tensors, with mtp.* quantization entries, as the released
-    oQ4e-mtp packs store it."""
     from mlx_vlm.speculative.drafters.qwen4_exp_mtp import Model, ModelConfig
 
     config = json.loads((pack / "config.json").read_text())
@@ -97,7 +88,7 @@ def packs(tmp_path_factory):
     env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
     root = tmp_path_factory.mktemp("qwen4_mtp")
-    # The tiny packs draw random weights: seed them so the rigged greedy run is the same whatever ran before.
+    # Tiny packs draw random weights; seed them so the greedy run is reproducible.
     mx.random.seed(5)
     np.random.seed(5)
     _save_tiny_mlx_vlm(root / "plain")
@@ -116,7 +107,6 @@ def test_drafter_registered_for_qwen4_moe(monkeypatch, fused):
     _serve(monkeypatch, fused)
     for model_type in Q.QWEN4_MOE_MODEL_TYPES:
         assert MTP_SPLITTERS[model_type] == MTP_SPLITTERS["qwen4_exp"]
-    # The drafter is built on mlx-vlm's own qwen4_exp modules under either runtime.
     stock = sys.modules[_PACKAGE] if not fused else Q._VLM_PACKAGES[False][_PACKAGE]
     assert not Q._is_fused(stock)
     drafter = sys.modules[_DRAFTER + ".qwen4_exp_mtp"]
@@ -137,7 +127,7 @@ def test_drafter_registered_for_qwen4_moe(monkeypatch, fused):
         check(head, target(model_type))
     with pytest.raises(ValueError, match = "hc_count"):
         check(head, target("qwen4_moe_text", hc_count = 4))
-    with pytest.raises(ValueError, match = "Qwen4-Exp target"):
+    with pytest.raises(ValueError, match = "MTP requires a Qwen4-Exp"):
         check(head, target("llama"))
 
 
@@ -157,8 +147,7 @@ def test_a_pack_without_a_head_does_not_speculate(monkeypatch, packs, fused):
 
 
 def _rig_output_table(model):
-    """One live row in a dense output table: the target and the head each pick token 7 or 0 by the sign of one
-    projection, so drafts are accepted in part and rejected in part and every round takes both commit paths."""
+    """Rigged so both models pick token 7 or 0: drafts are partly accepted and rejected."""
     lm = model.language_model
     table = np.zeros((lm.args.vocab_size, lm.args.hidden_size), np.float32)
     table[7] = np.random.default_rng(3).standard_normal(lm.args.hidden_size)
@@ -196,7 +185,6 @@ def test_greedy_speculative_output_equals_plain(monkeypatch, packs, fused, pack)
     _serve(monkeypatch, fused)
     path = packs / pack
     model = load_model(path)
-    # The target drops the head's tensors; the drafter reads them from the checkpoint.
     assert type(model).__module__ == _PACKAGE + ".qwen4_exp"
     assert not any(k.startswith("mtp.") for k, _ in tree_flatten(model.parameters()))
     assert has_native_mtp_head(path)
@@ -221,20 +209,16 @@ def test_greedy_speculative_output_equals_plain(monkeypatch, packs, fused, pack)
 
 @pytest.mark.parametrize("width, spans", [(1, [1]), (6, [6]), (9, [5, 4]), (17, [6, 6, 5])])
 def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width, spans):
-    """A verify block on the fused runtime, run as unsloth-zoo's engine runs it (mlx-vlm's ``verify_forward``),
-    arms oMLX's row-exact mode, so every row's logits equal its serial decode step's bit for bit. Multi-row
-    arithmetic differs from one-row decode at the last bit, which flips a greedy pick wherever the target's top two
-    logits are that close (Qwen4-35B: MTP on and off diverged on a 4096-token prompt); the rigged table hides it."""
+    """Multi-row and one-row decode differ at the last bit; the rigged table hides it."""
     import mlx_vlm.speculative.common as common
     from mlx_vlm.models.cache import make_prompt_cache
     from mlx_vlm.utils import load_model
 
     _serve(monkeypatch, True)
-    verify_forward = common.verify_forward  # as unsloth-zoo's engine binds it, after Studio's patch
+    verify_forward = common.verify_forward
     model = load_model(packs / "vlm")
     if mx.metal.is_available():
-        # As the released packs run: the row-exact kernels serve bfloat16 / float16 rows (CPU MLX gathers experts in
-        # float32 only, and there every row is its own one-row call).
+        # Row-exact kernels serve bfloat16/float16 rows.
         model.set_dtype(mx.bfloat16)
     lm = model.language_model
     shims = sys.modules[_PACKAGE + "._omlx.shims"]
@@ -264,13 +248,12 @@ def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width
     cache = prefilled()
     calls.clear()
     out, transaction = verify_forward(lm, block, cache)
-    # mlx-vlm's 8-row stride would leave a one-row tail; every chunk is two rows or more.
+    # Every chunk is two rows or more; an 8-row stride would leave a one-row tail.
     assert calls == spans, calls
     assert not shims.is_row_exact_armed()
     mx.eval(serial, out.logits)
     assert out.logits.shape == serial.shape
     assert mx.array_equal(out.logits, serial), float(mx.abs(out.logits - serial).max())
-    # Keeping the whole block leaves the cache where the serial steps left theirs.
     transaction.commit(width)
     next_verified = lm(after, cache = cache).logits
     next_serial = lm(after, cache = serial_cache).logits
@@ -280,8 +263,6 @@ def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width
 
 
 def test_row_exact_quantized_linear_rows_equal_one_row_calls(monkeypatch):
-    """While armed, a multi-row QuantizedLinear call gives each row its one-row call's bits; unarmed and one-row
-    calls take the stock call, which unsloth-zoo's pinned generation scopes still recognize."""
     _serve(monkeypatch, True)
     shims = sys.modules[_PACKAGE + "._omlx.shims"]
     shims.install_row_exact_linear()
@@ -304,8 +285,6 @@ def test_row_exact_quantized_linear_rows_equal_one_row_calls(monkeypatch):
 
 
 def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
-    """Studio prices an auto drafter before it attaches (mlx_memory._drafter_sizing): a weightless fused target and
-    the lazily built head probed at two prompt lengths."""
     from core.inference import mlx_memory
 
     _serve(monkeypatch, True)
@@ -319,9 +298,7 @@ def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
 
 @pytest.mark.parametrize("fused", [True, False])
 def test_drafter_sizing_materializes_no_target_weights(monkeypatch, packs, fused):
-    """The sizing target is weightless: its forward must stay lazy. The fused runtime commits its first layers
-    eagerly (async_eval per layer), which outside weightless_forward evaluated the random target weights in full,
-    tens of GB for a released pack, before the drafter attached."""
+    """The fused runtime's async_eval would materialize the target outside weightless_forward."""
     from core.inference import mlx_memory
 
     _serve(monkeypatch, fused)
@@ -337,14 +314,11 @@ def test_drafter_sizing_materializes_no_target_weights(monkeypatch, packs, fused
     )
     grown = mx.get_peak_memory() - base
     assert weight_bytes > 0 and plan
-    # Only the head's own checkpoint tensors are read.
     assert grown <= 2 * weight_bytes < target, (grown, weight_bytes, target)
 
 
 @pytest.fixture(scope = "module")
 def wide_pack(tmp_path_factory):
-    """A tiny pack whose n-gram table and experts dwarf a short probe's activations, as Qwen4-35B's do (160M x 128
-    n-gram rows, 40 x 256 experts): what a probe that materialized its random target would read stands out."""
     env = pytest.MonkeyPatch()
     env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
@@ -359,7 +333,6 @@ def wide_pack(tmp_path_factory):
         vocab_size = 4096,
     )
     _add_mtp_head(path)
-    # Studio's engine loads a processor with the model, so the pack needs a tokenizer.
     _tiny_tokenizer_json(path / "tokenizer.json")
     (path / "tokenizer_config.json").write_text(
         json.dumps({"tokenizer_class": "PreTrainedTokenizerFast", "eos_token": "<|im_end|>"})
@@ -369,10 +342,7 @@ def wide_pack(tmp_path_factory):
 
 
 def _evaluating_probes(monkeypatch):
-    """Sizing probes whose forwards end evaluated, as on Metal: the fused runtime's first-use kernel checks
-    (``mx.array_equal(...).item()``) and its n-gram gather (``memoryview`` of whole shards) force evaluation
-    whatever ``weightless_forward`` defers. CPU MLX takes none of those paths, so the probed caches are evaluated
-    here before they are measured."""
+    """CPU MLX skips Metal's forced-evaluation paths, so evaluate the probed caches here."""
     from core.inference import mlx_memory
 
     entries = mlx_memory._entries
@@ -396,8 +366,6 @@ def _peak_of(run):
 
 
 def test_weightless_towers_hold_no_weights(monkeypatch, wide_pack):
-    """Evaluating every parameter of a sizing tower reads one row per matrix, not a random copy of the checkpoint;
-    integer buffers (the n-gram moduli) keep their values and embeddings leave the exact-type fast paths."""
     from core.inference import mlx_memory
 
     _serve(monkeypatch, True)
@@ -420,9 +388,6 @@ def test_weightless_towers_hold_no_weights(monkeypatch, wide_pack):
 
 
 def test_mtp_sizing_peak_stays_near_the_target_probe_when_forwards_evaluate(monkeypatch, wide_pack):
-    """MTP on prices the drafter beside the target (``_drafter_sizing``), MTP off prices the target alone
-    (``_probe``). With forwards that evaluate, both stay under half the checkpoint and MTP on within a small factor
-    of MTP off; a random-weight sizing target read about the checkpoint's size per probe (0219: 185.9 GiB on Metal)."""
     from core.inference import mlx_memory
 
     _serve(monkeypatch, True)
@@ -430,7 +395,6 @@ def test_mtp_sizing_peak_stays_near_the_target_probe_when_forwards_evaluate(monk
     config = json.loads((wide_pack / "config.json").read_text())
     checkpoint = sum(f.stat().st_size for f in wide_pack.glob("*.safetensors"))
     source = (str(wide_pack), True)
-    # CPU MLX gathers experts in float32 only. The first calls build kernels and first-use caches.
     mlx_memory._probe(config, mx.float32, mlx_memory._PROBE_LONG, None)
     mlx_memory._drafter_sizing(config, mx.float32, source)
     _, off = _peak_of(lambda: mlx_memory._probe(config, mx.float32, mlx_memory._PROBE_LONG, None))
@@ -443,8 +407,6 @@ def test_mtp_sizing_peak_stays_near_the_target_probe_when_forwards_evaluate(monk
 
 
 def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
-    """Studio's MLX engine loads the pack with MTP off, then auto, its sizing probes evaluating as on Metal: the
-    drafter attaches and the auto load, which prices it, peaks within a small factor of the plain load."""
     import gc
 
     from core.inference import mlx_inference as MI
@@ -453,7 +415,6 @@ def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
 
     _serve(monkeypatch, True)
     _evaluating_probes(monkeypatch)
-    # CPU MLX gathers experts in float32 only.
     monkeypatch.setattr(mlx_memory, "_runtime_dtype", lambda: mx.float32)
     if not mx.metal.is_available():
         # CPU MLX reports no Metal budget, and an unpriced drafter never attaches under auto.
@@ -474,7 +435,7 @@ def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
         gc.collect()
         return peak, kind
 
-    load("off")  # builds kernels and prices the target, which later loads of the pack reuse
+    load("off")
     off, plain = load("off")
     on, kind = load("auto")
     assert (plain, kind) == (None, "mtp")
@@ -492,14 +453,12 @@ def test_mtp_quantization_entries_are_drafter_relative():
     remapped = Q._remap_mtp_quantization(quantization)
     assert remapped["fc_embedding"] == {"group_size": 64, "bits": 8}
     assert remapped["layers.0.self_attn.q_proj"] == {"group_size": 64, "bits": 8}
-    # Everything already there stays, including the pack's own default and non-mtp entries.
     assert {k: remapped[k] for k in quantization} == quantization
     assert Q._remap_mtp_quantization(None) is None
 
 
 @pytest.mark.parametrize("fused", [True, False])
 def test_a_head_quantized_apart_from_the_pack_default_loads(monkeypatch, packs, fused):
-    """The tiny packs default to 4-bit and carry an 8-bit head: the splitter must build the drafter at the head's bits."""
     import importlib
 
     from mlx_vlm.speculative.drafters.mtp_split import MTP_SPLITTERS

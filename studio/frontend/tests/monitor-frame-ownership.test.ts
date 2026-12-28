@@ -3,8 +3,7 @@
 
 // AnimatePresence keeps an exiting panel mounted, so its cleanup runs after the replacement.
 
-// The store's half is asserted directly; the panel's half by reading the
-// source, since the node suite has no DOM to mount two panels into.
+// The panel is checked from source: the node suite has no DOM.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -83,7 +82,6 @@ test("the replacement can still clear its own frame when closed", () => {
   assert.deepEqual(published(), []);
 });
 
-// The stack re-renders per notification and ResizeObserver fires often, so skip no-ops.
 test("republishing the same box from the same panel does not notify", () => {
   reset();
   const panel = {};
@@ -130,7 +128,6 @@ test("clearing on behalf of a panel that owns nothing does not notify", () => {
   assert.deepEqual(published(), [corner()]);
 });
 
-// The store keeps every published box, so the stack dodges the card and composer together.
 test("two publishers are dodged together, not one at a time", () => {
   reset();
   const monitor = {};

@@ -6,7 +6,7 @@ import {
   defaultStringifySearch,
 } from "@tanstack/react-router";
 
-// A browser search query is literal text, even when it is valid JSON such as "null" or "1.00".
+// q stays literal, even if JSON.
 export function parseSearch(search: string): Record<string, unknown> {
   const result = defaultParseSearch(search) as Record<string, unknown>;
   const query = new URLSearchParams(search).get("q");

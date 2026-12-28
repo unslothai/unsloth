@@ -4,16 +4,7 @@
 
 """Pick the legs of an install workflow for the event that triggered it.
 
-Reads a matrix file (`.github/ci/*-matrix.yml`: one list of legs per matrix job, each
-leg carrying a `pr` flag) and prints one `<job>={"include": [...]}` line plus a
-`<job>_count=<n>` line per job, in the form `$GITHUB_OUTPUT` takes. On `pull_request` only the `pr: true` legs are
-emitted; on every other event (schedule, push, workflow_dispatch) all of them are. The
-`pr` key never reaches the workflow: what a job sees through `matrix.<key>` is exactly
-what the leg declares, so the steps are unchanged by the selection.
-
-The output is JSON on one line per job, which is what `fromJSON()` in the consuming
-`strategy.matrix` needs, and it is a mapping with a single `include` key rather than a
-bare list because `matrix:` must be a mapping.
+Prints each job's legs and count for `$GITHUB_OUTPUT`; `pull_request` gets only `pr: true` legs.
 """
 
 from __future__ import annotations
@@ -27,7 +18,6 @@ import yaml
 
 
 def select(legs_by_job: dict, event_name: str) -> dict[str, dict]:
-    """The `{"include": [...]}` mapping per job, `pr` stripped, for one event."""
     subset = event_name == "pull_request"
     picked: dict[str, dict] = {}
     for job, legs in legs_by_job.items():
@@ -53,7 +43,6 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(legs_by_job, dict):
         raise SystemExit(f"{args.file}: expected a mapping of job -> legs")
     for job, matrix in select(legs_by_job, args.event).items():
-        # One line per output: a newline inside the JSON would end the value early.
         print(f"{job}={json.dumps(matrix, separators = (',', ':'))}")
         print(f"{job}_count={len(matrix['include'])}")
     return 0

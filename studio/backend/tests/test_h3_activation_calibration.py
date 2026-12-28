@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""H3 phase need covers every measured peak without over-charging (each 0.48 GB extra streams one block)."""
-
 from __future__ import annotations
 
 import pytest
 
 from core.inference import video_minimax_h3_residency as R
 
-# (width, height, frames): (denoise peak reserved GB, VAE decode peak reserved GB), the worst fresh process.
+# (w, h, frames): (denoise, VAE decode) peak reserved GB.
 MEASURED = {
     (864, 480, 124): (2.161, 6.619),
     (960, 544, 124): (2.537, 7.181),

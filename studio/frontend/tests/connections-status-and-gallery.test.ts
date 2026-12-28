@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 
 import {
   checkFailureDetail,
@@ -13,6 +13,7 @@ import {
   suggestedModelIds,
 } from "../src/features/chat/connection-status.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 const NOW = 1_800_000_000_000;
 const keyed = { hasApiKey: true, models: ["m"] };
@@ -104,7 +105,6 @@ test("a failed check names its cause and drops the boilerplate prefix", () => {
     detail: "Check the API key.",
     full: "The server said no.",
   });
-  // No short hint for an unclassified failure: the server's words stand.
   assert.equal(failed(null).detail, "The server said no.");
   assert.equal(failed("billing").label, "No credit");
   assert.equal(failed("rate_limit").label, "Rate limited");
@@ -167,7 +167,6 @@ test("suggestions are the newest listed seeds, capped, or a whole short self-hos
     suggestedModelIds([], ["1", "2", "3", "4", "5", "6", "7"]),
     [],
   );
-  // Seeds the provider no longer lists are not replaced by a guess.
   assert.deepEqual(suggestedModelIds(["retired"], ["a", "b"]), []);
 });
 
@@ -177,10 +176,7 @@ let buildConnectionGallery: (registry: unknown[], query?: string) => Group[];
 let formatContextWindow: (tokens: number) => string;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const gallery = await vite.ssrLoadModule(
     "/src/features/chat/connection-gallery.tsx",
   );
@@ -212,23 +208,22 @@ test("the gallery leads with popular providers and always offers the self-hosted
   const groups = buildConnectionGallery(REGISTRY);
   assert.deepEqual(
     groups.map((group) => group.id),
-    ["popular", "local", "more", "even-more"],
+    ["popular", "more", "even-more", "local"],
   );
   assert.deepEqual(
     groups[0].items.map((item) => item.providerType),
     ["openai_codex", "openai", "anthropic", "deepseek", "unsloth_studio", "custom"],
   );
   assert.deepEqual(
-    groups[1].items.map((item) => item.providerType),
+    groups[3].items.map((item) => item.providerType),
     ["llama_cpp", "vllm", "sglang", "ollama", "splash"],
   );
   assert.deepEqual(
-    groups[2].items.map((item) => item.name),
+    groups[1].items.map((item) => item.name),
     ["OpenCode", "Amazon Bedrock"],
   );
-  // Folded behind a click in the UI.
   assert.deepEqual(
-    groups[3].items.map((item) => item.name),
+    groups[2].items.map((item) => item.name),
     ["Azure OpenAI", "Google Vertex AI", "TypeSafe"],
   );
 });
@@ -354,7 +349,6 @@ test("a typed key is checked once it stops changing, and a late answer cannot la
     dialog,
     /if \(request !== formCheckRequestRef\.current\) return;\s*void loadModels\(\{ keepSelection: true \}\);\s*\}, AUTO_CHECK_DELAY_MS\)/,
   );
-  // Only a load the user asked for may untick a model the fresh list lacks.
   assert.match(
     dialog,
     /const stillListed = keepSelection \? prev : prev\.filter\(\(id\) => modelIds\.includes\(id\)\);/,
@@ -365,7 +359,6 @@ test("a typed key is checked once it stops changing, and a late answer cannot la
     /const owned = \(\) => silent \|\| request === formCheckRequestRef\.current;/,
   );
   assert.match(dialog, /else if \(owned\(\)\) setModelsLoading\(false\);/);
-  // Every way out of a form retires the request it had in flight.
   for (const fn of ["resetForm", "editProvider"]) {
     const body = dialog.match(
       new RegExp(`function ${fn}\\([^)]*\\) \\{([\\s\\S]*?)\\n {2}\\}`),
@@ -373,7 +366,6 @@ test("a typed key is checked once it stops changing, and a late answer cannot la
     assert.ok(body, `${fn} not found`);
     assert.match(body, /formCheckRequestRef\.current \+= 1;/);
   }
-  // Switching provider retires the load too, and the load it retired cannot clear its own spinner.
   const choose = dialog.match(/const chooseProviderType = \(value: string\) => \{([\s\S]*?)\n {2}\};/)?.[1];
   assert.ok(choose, "chooseProviderType not found");
   assert.match(
@@ -412,7 +404,6 @@ test("cloud presets keep their identity across a save and a sync", async () => {
   );
   assert.equal(providers.toExternalBackendProviderType("azure"), "azure");
   assert.equal(providers.toExternalBackendProviderType("bedrock"), "bedrock");
-  // Vertex is the native Gemini API at another host, so the backend row is a Gemini one.
   assert.equal(providers.toExternalBackendProviderType("vertex"), "gemini");
   const uiType = (type: string, baseUrl: string) =>
     sync.resolveUiProviderTypeFromConfig(type, "name", baseUrl, [], undefined);
@@ -428,7 +419,6 @@ test("cloud presets keep their identity across a save and a sync", async () => {
     uiType("gemini", "https://generativelanguage.googleapis.com/v1beta"),
     "gemini",
   );
-  // Vertex's OpenAI-compatible endpoint stays a Gemini row on chat completions.
   assert.equal(
     uiType(
       "gemini",
@@ -440,7 +430,6 @@ test("cloud presets keep their identity across a save and a sync", async () => {
     uiType("azure", "https://res.openai.azure.com/openai/v1"),
     "azure",
   );
-  // SGLang is saved as a plain custom server (chat completions), and reads back as SGLang.
   assert.equal(providers.toExternalBackendProviderType("sglang"), "custom");
   assert.equal(
     sync.resolveUiProviderTypeFromConfig("custom", "SGLang", "http://localhost:30000/v1", [], undefined),
@@ -452,7 +441,6 @@ test("cloud presets keep their identity across a save and a sync", async () => {
     assert.equal(providers.supportsRemoteModelCatalog(type), false);
     assert.equal(providers.connectionCheckNeedsModel(type), true);
   }
-  // The backend checks a Gemini row on any Vertex host by chat, so it needs a model too.
   const openapi = "https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi";
   assert.equal(providers.connectionCheckNeedsModel("gemini", openapi), true);
   assert.equal(

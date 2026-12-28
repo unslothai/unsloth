@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""train_loss is the run mean, so it must not be published as the final step's loss."""
+"""train_loss is the run mean, not the final step's loss."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ if str(_BACKEND) not in sys.path:
 
 
 def _extract_loss(logs: dict):
-    """The corrected reading of an HF on_log record: only a real per-step loss."""
     return logs.get("loss")
 
 
@@ -29,8 +28,6 @@ def test_the_summary_record_reports_no_step_loss():
 
 
 class _History:
-    """The append rule from TrainingManager's event pump."""
-
     def __init__(self):
         self.steps: list[int] = []
         self.loss: list[float] = []
@@ -151,7 +148,7 @@ def test_a_lossless_mid_run_record_is_still_dropped():
 
 
 def test_an_early_stopped_run_still_reports_its_duration():
-    # an early stop still produces HF's summary; a step comparison alone would drop it
+    # An early stop still emits HF's summary; a step comparison alone would drop it.
     import sys
     from pathlib import Path
 

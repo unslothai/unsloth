@@ -5,9 +5,8 @@ import { type UIEvent, useCallback, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
-/** Pass `attach` as the ref and pair with a mask class such as `.panel-scroll-fade`. */
 export function useScrollFades() {
-  // State, not a ref, so the observer re-attaches when the node changes.
+  // State, not a ref, so the observer re-attaches.
   const [node, setNode] = useState<HTMLElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [moreBelow, setMoreBelow] = useState(false);
@@ -19,7 +18,6 @@ export function useScrollFades() {
     setMoreBelow((prev) => (prev === below ? prev : below));
   }, []);
 
-  // ResizeObserver fires once on observe, which seeds the state.
   useEffect(() => {
     if (!node) {
       return;
@@ -33,6 +31,8 @@ export function useScrollFades() {
   }, [node, update]);
 
   return {
+    scrolled,
+    moreBelow,
     attach: setNode,
     onScroll: (e: UIEvent<HTMLElement>) => update(e.currentTarget),
     refresh: useCallback(() => {

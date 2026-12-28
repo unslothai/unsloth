@@ -325,7 +325,8 @@ def test_truncated_notice_sse_does_not_repeat_streamed_text(
     [
         pytest.param("", id = "empty"),
         pytest.param("Updating your file.", id = "short"),
-        pytest.param("x" * 270, id = "long"),
+        # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+        pytest.param(("Updating your file. " * 14)[:270], id = "long"),
     ],
 )
 def test_anthropic_truncated_notice_survives_without_a_provisional_card(

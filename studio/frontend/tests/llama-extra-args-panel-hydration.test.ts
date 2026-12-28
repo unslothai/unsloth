@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Source-level: these rules live inside component effects with no renderer here.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -38,7 +36,6 @@ const PANEL = readFileSync(
 );
 
 test("a list typed while hydration was in flight is not sanitized", () => {
-  // Only legacy stored data is sanitized; text typed during the fetch is live input.
   assert.match(PANEL, /const localAtStart = configAtStart\.llamaExtraArgs;/);
   assert.match(
     PANEL,
@@ -47,7 +44,6 @@ test("a list typed while hydration was in flight is not sanitized", () => {
 });
 
 test("a collapsed section is re-judged once the catalogue lands", () => {
-  // A verdict reached before the flag probe answered must not freeze when Advanced collapses.
   assert.match(
     PANEL,
     /if \(showAdvanced \|\| !target\.isGguf \|\| resolvedIsDiffusion\) \{/,
@@ -61,13 +57,11 @@ const ADAPTER = readFileSync(
 );
 
 test("a background auto-load hydrates a server-only override", () => {
-  // Local storage misses overrides written via the API or another browser.
   assert.match(ADAPTER, /let resolvedExtraArgs = config\.llamaExtraArgs;/);
   assert.match(ADAPTER, /const stored = await fetchLoadExtraArgs\(/);
   assert.match(ADAPTER, /sanitizeStoredExtraArgs\(tokens, managed\?\.managed/);
-  // Older builds may have stored a flag that is managed now, which /load would 400.
   assert.match(ADAPTER, /const cleaned = clean\(resolvedExtraArgs\);/);
-  // Cached inventory can return a different loadId than the one the row was written under.
+  // Cached inventory may return a loadId other than the row's.
   assert.match(ADAPTER, /candidate\.id,\n\s*candidate\.ggufVariant \?\? null,/);
   assert.match(
     ADAPTER,
@@ -77,7 +71,6 @@ test("a background auto-load hydrates a server-only override", () => {
 });
 
 test("a collapsed section stops objecting once nothing is left to object to", () => {
-  // Reset with Advanced collapsed unmounts the row, so the panel must restore loadability.
   assert.match(PANEL, /setExtraArgsLoadable\(true\);\n\s*return;/);
 });
 
@@ -87,24 +80,21 @@ const COMPOSER = readFileSync(
 );
 
 test("a compare pane sanitizes the local list as well as the fetched one", () => {
-  // An older build's config may name a now-managed flag, which /load rejects with 400.
   assert.match(COMPOSER, /const local = ownConfig\.llamaExtraArgs;/);
   assert.match(COMPOSER, /const cleaned = clean\(local\);/);
 });
 
 test("the hidden revalidation can only tighten the verdict", () => {
-  // formatExtraArgs rebalances quotes, so only lowering the verdict here is safe.
+  // formatExtraArgs rebalances quotes, so this check may only lower the verdict.
   assert.match(PANEL, /if \(!loadable\) \{\n\s*setExtraArgsLoadable\(false\);/);
 });
 
 test("a mounted row re-reads the catalogue when the binary changes", () => {
-  // An in-app llama.cpp update replaces the binary while the panel stays open.
   assert.match(PANEL, /subscribeLlamaFlagCatalog\(\(\) => setCatalogEpoch/);
   assert.match(PANEL, /\}, \[catalogEpoch\]\);/);
 });
 
 test("the hidden validation re-runs when the binary changes", () => {
-  // The row is unmounted while this check runs, so it cannot subscribe itself.
   assert.match(
     PANEL,
     /subscribeLlamaFlagCatalog\(\(\) =>\s*\n?\s*setHiddenCatalogEpoch/,
@@ -118,14 +108,12 @@ const OVERRIDES = readFileSync(
 );
 
 test("the legacy overrides fallback searches the caller's own identities", () => {
-  // Older backends return the whole map, so an empty default key list found nothing.
   assert.match(OVERRIDES, /fallbackKeys\.length > 0\s*\n?\s*\? fallbackKeys/);
   assert.match(OVERRIDES, /modelOverrideKey\(loadId, ggufVariant\)/);
   assert.match(OVERRIDES, /modelOverrideKey\(aliasId, ggufVariant\)/);
 });
 
 test("the hidden hydration check knows the slot floor", () => {
-  // The backend deterministically refuses a batch below the floor.
   assert.match(
     PANEL,
     /serverConfig\?\.nParallel \?\? configRef\.current\.nParallel/,
@@ -138,7 +126,6 @@ test("the panel adopts a shared server config without overwriting a live edit", 
     PANEL,
     /const serverConfig = resolvedRow\s*\n?\s*\? fromApiOverride\(resolvedRow, \{/,
   );
-  // Fields the row lacks keep the local value; the list travels sanitized.
   assert.match(
     PANEL,
     /\.\.\.configAtStart,\s*\n?\s*llamaExtraArgs: sanitizedLocal,/,
@@ -152,7 +139,6 @@ test("the panel adopts a shared server config without overwriting a live edit", 
     PANEL,
     /savePerModelConfig\(\s*configId,\s*target\.ggufVariant,\s*storedSpeculativeAuto\(rememberedConfig, !target\.isGguf\),/,
   );
-  // By value: the primed draft is a different object from the first render's fallback.
   assert.match(
     PANEL,
     /perModelConfigsEqual\(configRef\.current, configAtStart\)/,
@@ -165,7 +151,6 @@ test("the panel adopts a shared server config without overwriting a live edit", 
 });
 
 test("the panel strips llama-server arguments from a non-GGUF row", () => {
-  // API auto-switch applies the row to MLX and safetensors loads too.
   assert.match(PANEL, /target\.isGguf \? loadManagedLlamaFlags\(\) : null,/);
   assert.match(PANEL, /\(row\) => panelOverrideRow\(row, target\.isGguf\)/);
   assert.match(
@@ -251,7 +236,7 @@ test("the hydration write-back rejects a stale server response", () => {
 });
 
 test("a build that serves one slot does not raise the floor", () => {
-  // Without --kv-unified the backend clamps to one slot, so an explicit Slots value is not effective.
+  // Without --kv-unified the backend clamps to one slot.
   assert.match(PANEL, /if \(limits\?\.parallelSlotsClamped\) \{\n\s*return 2;/);
   assert.equal(
     PANEL.match(/effectiveBatchFloor\(/g)?.length,
@@ -263,7 +248,7 @@ test("a build that serves one slot does not raise the floor", () => {
 const ADAPTER_AUTOLOAD = ADAPTER;
 
 test("an auto-load records what it launched with", () => {
-  // The loading lease blocks the status applier, so the load itself must record the baseline.
+  // The loading lease blocks the status applier, so the load records the baseline.
   assert.match(
     ADAPTER_AUTOLOAD,
     /loadedLlamaExtraArgs:\s*\n?\s*loadResp\.requested_llama_extra_args !== undefined/,
@@ -279,11 +264,11 @@ test("a compare pane records what it launched with", () => {
 });
 
 test("a stored empty list hydrates as a clear, not as nothing stored", () => {
-  // Explicit [] is a tombstone; treating it as absent lets /load carry cleared flags over.
+  // [] is a tombstone; read as absent, /load would carry cleared flags over.
   assert.match(OVERRIDES, /explicit: Array\.isArray\(tokens\)/);
   assert.match(OVERRIDES, /\{ tokens: \[\], explicit: false \}/);
   assert.match(PANEL, /resolvedArgs\.explicit && local === undefined/);
-  assert.match(ADAPTER, /\} else if \(stored\.explicit\) \{/);
+  assert.match(ADAPTER, /if \(stored\.explicit\) \{/);
   assert.match(COMPOSER, /\} else if \(resolvedArgs\.explicit\) \{/);
 });
 
@@ -293,7 +278,7 @@ const CHAT_PAGE = readFileSync(
 );
 
 test("a Chat launch that applies remembered config carries its arguments", () => {
-  // /load inherits flags only from the same resident model, so cold launches must send them.
+  // /load inherits flags only from the same resident model; cold launches must send them.
   assert.match(
     CHAT_PAGE,
     /const remembered = rememberedConfigFor\(selection\);/,

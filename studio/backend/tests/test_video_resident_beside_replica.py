@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Beside a live CFG-parallel replica the per-request residency fit keeps no denoiser group resident: resident groups
-on the source card left both cards idle part of every step (Wan2.2-TI2V-5B on two 16 GB cards: 2.69 s/step streamed,
-3.95 with every group resident). A disabled router, no router, or the kill switch keep the measured fit."""
+"""Beside a live CFG-parallel replica no denoiser group stays resident: it left both cards idle."""
 
 from __future__ import annotations
 
@@ -41,7 +39,7 @@ def _env(monkeypatch):
 
 
 class _Card:
-    """The measured second render: 2689 MiB (9 groups) or nothing held, room 10656 MiB on a 16 GB card."""
+    """Measured: 2689 MiB (9 groups) or nothing held, room 10656 MiB on a 16 GB card."""
 
     def __init__(
         self,

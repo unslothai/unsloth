@@ -5,8 +5,7 @@ name: Release Desktop App
 
 on:
   workflow_dispatch:
-    # studio_version alone decides the release tag (e.g. v0.1.52-beta); pypi_version has no v
-    # (e.g. 2026.8.3). Keep these examples in sync with the validation step's error messages.
+    # Keep these examples in sync with the validation step's error messages.
     inputs:
       studio_version:
         description: 'Unsloth SemVer tag to release, leading v with no dot after it (for example, v0.1.52-beta)'
@@ -20,6 +19,10 @@ on:
         description: 'Build and validate only; nothing is uploaded to the v... release and GitHub latest is left untouched'
         type: boolean
         default: true
+      publish_flagged:
+        description: 'Publish even if VirusTotal or Smart App Control refuses a Windows installer (only once the false positive is reported)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -467,9 +470,7 @@ jobs:
             args: '--target aarch64-apple-darwin'
             label: macOS (Apple Silicon)
             artifact: macos-aarch64
-          # - platform: macos-latest
-          #   args: '--target x86_64-apple-darwin'
-          #   label: macOS (Intel)
+          # macOS (Intel) is not built: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
             args: ''
             label: Linux (x64)
@@ -518,8 +519,6 @@ jobs:
       # ── Linux dependencies ──
       - name: Install Linux dependencies
         if: startsWith(matrix.artifact, 'linux-')
-        # Bounded and retried: a hung apt step is reported as `cancelled` with no reason.
-        # update + install retry as one unit; two long attempts, since slow mirrors are common.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -536,8 +535,7 @@ jobs:
 
       - name: Lockfile supply-chain audit (pre-install scan)
         shell: bash
-        # Must run BEFORE any `npm ci`: this job has contents: write, so a malicious lockfile
-        # postinstall could publish binaries.
+        # Run before any npm ci: with contents: write, a malicious lockfile postinstall could publish binaries.
         run: python3 scripts/lockfile_supply_chain_audit.py
 
       - name: Install pinned Tauri CLI
@@ -728,8 +726,7 @@ jobs:
         with:
           workspaces: 'studio/src-tauri -> target'
 
-          # Restore only: this job holds signing secrets, and caches saved on main are readable by
-          # every PR. Cargo fingerprints can capture rerun-if-env-changed values.
+          # Restore only: caches saved on main are readable by every PR, and this job holds signing secrets.
           save-if: false
 
       # ── macOS: fail before the build if notarization cannot run ──
@@ -769,8 +766,6 @@ jobs:
           security find-identity -v -p codesigning build.keychain
           rm -f certificate.p12
 
-      # ── Windows: install Azure Trusted Signing CLI ──
-      # Pinned prebuilt with a SHA-256 check: this binary runs next to the signing secrets.
       # Bump the URL and digest together.
       - name: Install trusted-signing-cli
         if: matrix.platform == 'windows-latest'
@@ -799,8 +794,6 @@ jobs:
           # $GITHUB_PATH prepends, so the verified copy wins over a stale one in ~/.cargo/bin.
           $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      # ── Windows: verify signing CLI is accessible ──
-      # Fails closed, so a broken binary does not surface later as an obscure signing error.
       - name: Verify trusted-signing-cli
         if: matrix.platform == 'windows-latest'
         shell: pwsh
@@ -906,9 +899,7 @@ jobs:
           tauriScript: npx --prefix . tauri
           args: -v ${{ matrix.args }}
 
-      # ── macOS: notarize + staple the disk image itself ──
-      # tauri notarizes the .app but only codesigns the .dmg (tauri-apps/tauri#7533), so
-      # notarize and staple the disk image here.
+      # tauri notarizes the .app but only codesigns the .dmg (tauri-apps/tauri#7533).
       - name: Notarize final macOS disk image
         if: matrix.platform == 'macos-latest'
         shell: bash
@@ -1007,7 +998,6 @@ jobs:
             --verbose=4 \
             "$dmg_path"
 
-      # ── Windows: build + sign ──
       # install.ps1 is a bundle resource the bundler never signs, but the app runs it first.
       - name: Sign the bundled install script
         if: matrix.platform == 'windows-latest'
@@ -1050,9 +1040,7 @@ jobs:
           tauriScript: npx --prefix . tauri
           args: -v ${{ matrix.args }}
 
-      # ── Windows: scan the signed bundles with Defender before publishing ──
-      # Runner disables Defender, so restore and verify it; "!ml" is a cloud verdict, so MAPS
-      # must be on; MpCmdRun exit codes are ambiguous, so read the output.
+      # "!ml" is a cloud verdict, so MAPS must be on; MpCmdRun exit codes are ambiguous.
       - name: Scan Windows bundles with Defender
         if: matrix.platform == 'windows-latest'
         # A custom MpCmdRun scan defaults to a one-day timeout.
@@ -1143,8 +1131,7 @@ jobs:
           if (-not $unavailable -and -not $status) { $unavailable += 'Get-MpComputerStatus returned nothing' }
           if (-not $unavailable -and -not $pref)   { $unavailable += 'Get-MpPreference returned nothing' }
 
-          # Only a missing scanner may skip; dead cmdlets are not a missing scanner, so the EICAR
-          # control below decides.
+          # Dead cmdlets are not a missing scanner; the EICAR control decides.
           $cmdletsDown = [bool]$unavailable
           if ($cmdletsDown) {
             Write-Host "::warning::Defender cmdlets are unavailable on this runner ($($unavailable -join '; ')); configuration cannot be read or enforced. Falling back to a direct MpCmdRun scan."
@@ -1153,12 +1140,8 @@ jobs:
             Write-Host "engine $($status.AMEngineVersion), signatures $($status.AntivirusSignatureVersion) ($($status.AntivirusSignatureLastUpdated))"
           }
 
-          # Verify each setting; cloud gaps invalidate a clean verdict. Guard each check on the
-          # cmdlet that read it, since the two fail independently.
           $fatal = @()
           $degraded = @()
-          # RTP off only loses block-at-first-sight for on-demand scans; it is demoted after the
-          # EICAR control runs, since that decision needs $controlPassed.
           $rtpOff = $false
           if ($status) {
             if (-not $status.RealTimeProtectionEnabled) {
@@ -1268,8 +1251,7 @@ jobs:
           Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-          # Exclude both copy ends so RTP cannot quarantine mid-copy; -DisableRemediation ignores
-          # exclusions, so the verdict is unaffected.
+          # Exclude both copy ends so RTP cannot quarantine mid-copy.
           $exclude = @($work) + @($paths | Split-Path -Parent | Sort-Object -Unique)
           Add-MpPreference -ExclusionPath $exclude -ErrorAction Continue
 
@@ -1338,8 +1320,28 @@ jobs:
           Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
           Write-Host "All $($paths.Count) Windows bundle(s) scanned clean."
 
-      # Kept 90 days: clearance is per hash, so these copies are the only submittable sample.
-      # The submission packet is uploaded by a later step, after it is assembled.
+      # The scan above can call a bundle clean that Defender blocks on launch (#25581).
+      - name: Start the Windows bundles like a user would
+        if: matrix.platform == 'windows-latest'
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          ARTIFACT_PATHS: ${{ steps.build_windows.outputs.artifactPaths }}
+        run: &defender-launch |
+          $exe = @($env:ARTIFACT_PATHS | ConvertFrom-Json | Where-Object { $_ -like '*.exe' })
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $exe
+          $code = $LASTEXITCODE
+          # 2: this runner cannot tell. The scan above already decides how much of Defender must work.
+          if ($code -eq 2) { exit 0 }
+          if ($code) {
+            # The scan deleted its copies; put the sample back for the preservation step (excluded path).
+            $keep = Join-Path $env:RUNNER_TEMP 'defender-scan'
+            New-Item -ItemType Directory -Force -Path $keep | Out-Null
+            Copy-Item $exe $keep -Force -ErrorAction Continue
+          }
+          exit $code
+
+      # Clearance is per hash, so these copies are the only submittable sample.
       - name: Preserve flagged Windows bundles
         if: failure() && matrix.platform == 'windows-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -1350,7 +1352,6 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-      # ── Windows: every executable in the bundle must be signed ──
       # NSIS runs plugin DLLs from $PLUGINSDIR; signing the installer misses them.
       - name: Verify every executable in the Windows bundles is signed
         if: matrix.platform == 'windows-latest'
@@ -1363,8 +1364,6 @@ jobs:
           if (-not $paths) { Write-Host '::error::no Windows installer to verify'; exit 1 }
           .github/scripts/assert-bundle-signed.ps1 -Path $paths
 
-      # ── Windows: assemble a Microsoft false-positive submission packet ──
-      # WDSI has no API; pre-fill the lookups so submission is quick.
       - name: Prepare Microsoft submission packet
         if: (success() || failure()) && matrix.platform == 'windows-latest' && steps.build_windows.outcome == 'success'
         shell: pwsh
@@ -1639,8 +1638,15 @@ jobs:
         env:
           ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
         run: *defender-scan
+      - name: Start the combined installer like a user would
+        id: launch_universal
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          ARTIFACT_PATHS: ${{ steps.package.outputs.paths }}
+        run: *defender-launch
       - name: Preserve the signed sample if the combined installer scan fails
-        if: failure() && steps.scan_universal.outcome == 'failure'
+        if: failure() && (steps.scan_universal.outcome == 'failure' || steps.launch_universal.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flagged-windows-bundles-universal
@@ -1669,6 +1675,322 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # Files go to a third party, so this job holds no signing or release credentials.
+  virustotal-windows:
+    name: Check Windows installers on VirusTotal
+    needs: [prepare-version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Wait for the signed Windows installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: &wait-for-installers |
+          set -uo pipefail
+
+          LEGS=('Package Windows installer')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 110 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the Windows installers are packaged" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to scan, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to scan without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "the Windows installers are packaged and signed"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for the Windows installers" >&2
+              exit 1
+            fi
+            echo "the Windows installers are not packaged yet; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
+
+      - name: Check out the scan script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/virustotal_scan.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download the signed Windows installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: desktop-release-windows-*
+          path: ${{ runner.temp }}/windows-installers
+          merge-multiple: true
+
+      # A VirusTotal outage or a missing key does not hold a release back; a detection does.
+      - name: Check the installers
+        id: check
+        env:
+          VT_API_KEY: ${{ secrets.VIRUS_TOTAL_API_TOKEN }}
+          PUBLISH_FLAGGED: ${{ inputs.publish_flagged }}
+        run: |
+          set -euo pipefail
+          gate=(--fail-threshold 4 --fail-engines 'Microsoft,BitDefender,Kaspersky,ESET-NOD32,Avast,AVG,Symantec')
+          if [ "$PUBLISH_FLAGGED" = true ]; then
+            echo "::warning::publish_flagged is set: detections are reported but do not stop this release"
+            gate=()
+          fi
+          if ! python3 scripts/virustotal_scan.py "$RUNNER_TEMP/windows-installers" \
+              --timeout-seconds 1200 ${gate[@]+"${gate[@]}"} \
+              --output-markdown "$RUNNER_TEMP/virustotal-windows.md"; then
+            echo "::error::VirusTotal flags a Windows installer, so nothing was published. The job summary has the report links; the flagged files are attached to this run. Fix the cause or report the false positive, then run this workflow again (publish_flagged ships it anyway)."
+            exit 1
+          fi
+
+      - name: Publish the summary
+        if: always()
+        run: |
+          set -euo pipefail
+          summary="$RUNNER_TEMP/virustotal-windows.md"
+          if [ -f "$summary" ]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      # Every build signs again and so gets new hashes: only these files can be reported.
+      - name: Preserve the flagged Windows installers
+        if: failure() && steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: flagged-windows-installers-virustotal
+          path: |
+            ${{ runner.temp }}/windows-installers/*.exe
+            ${{ runner.temp }}/virustotal-windows.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+  # Three machines: one in a few hangs for good when Smart App Control is switched on.
+  smart-app-control-windows:
+    name: Start Windows installers with Smart App Control (${{ matrix.machine }})
+    needs: [prepare-version]
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    # Smart App Control only exists on Windows 11, which GitHub hosts on Arm64 only; x64 installers run there too.
+    runs-on: windows-11-arm
+    continue-on-error: true
+    timeout-minutes: 135
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # No harden-runner: its agent would run beside, and be judged by, the guard under test.
+      - name: Wait for the signed Windows installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *wait-for-installers
+
+      - name: Check out the launch check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Keep the originals out of quarantine
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'windows-installers'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          # lint-allow: AV006 throwaway runner; the check starts copies from Downloads, which is not excluded
+          Add-MpPreference -ExclusionPath $dir
+
+      - name: Download the signed Windows installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: desktop-release-windows-*
+          path: ${{ runner.temp }}/windows-installers
+          merge-multiple: true
+
+      - name: Start and install them like a user would
+        id: start
+        timeout-minutes: 11
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path report | Out-Null
+          $files = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'windows-installers') -Filter *.exe | Sort-Object Name | ForEach-Object FullName)
+          ConvertTo-Json @($files | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() }) | Set-Content report/installers.json -Encoding utf8
+          $native = $files | Where-Object { $_ -like '*Windows-ARM64.exe' }
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Install $native -SmartAppControl -Recheck 3 -Report report/verdict.json
+          $code = $LASTEXITCODE
+          # 2: this machine cannot tell, which the script has warned about. The job below counts the answers.
+          if (Test-Path report/verdict.json) { "defender=true" >> $env:GITHUB_OUTPUT }
+          if ($code -eq 2) { exit 0 }
+          exit $code
+
+      - name: Hand the answer over
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sac-verdict-${{ matrix.machine }}
+          path: report/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+      # Real use of the app just installed. Only a refusal, a detection or an app that does not start is red.
+      - name: Set Studio up, load a tiny model and chat
+        if: steps.start.outputs.defender == 'true'
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          UNSLOTH_DESKTOP_BACKEND_VERSION: ${{ needs.prepare-version.outputs.pypi_version }}
+        run: .github/scripts/Test-InstalledStudio.ps1 -Report report/use.json
+
+      - name: Hand the result of the real use over
+        id: use_report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: &use-report
+          name: sac-use-${{ matrix.machine }}
+          path: report/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+      # Seen on staging: no name lookups for some seconds, and the machine's result was lost.
+      - name: Give the network a moment
+        if: always() && steps.use_report.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep 30
+
+      - name: Hand the result of the real use over again
+        if: always() && steps.use_report.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: *use-report
+
+  smart-app-control:
+    name: Check Windows installers with Smart App Control
+    needs: [prepare-version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Wait for the signed Windows installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *wait-for-installers
+
+      - name: Check out the verdict script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/smart_app_control_verdict.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download the signed Windows installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: desktop-release-windows-*
+          path: ${{ runner.temp }}/windows-installers
+          merge-multiple: true
+
+      # Machines that cannot tell do not hold a release back; a refusal that stays does.
+      - name: Check the answers
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_FLAGGED: ${{ inputs.publish_flagged }}
+        run: |
+          set -euo pipefail
+          gate=()
+          if [ "$PUBLISH_FLAGGED" = true ]; then
+            echo "::warning::publish_flagged is set: refusals are reported but do not stop this release"
+            gate=(--report-only)
+          fi
+          if ! python3 .github/scripts/smart_app_control_verdict.py "$RUNNER_TEMP/windows-installers" \
+              --machines 3 --timeout-seconds 1200 ${gate[@]+"${gate[@]}"} \
+              --output-markdown "$RUNNER_TEMP/smart-app-control.md"; then
+            echo "::error::Windows refuses to start an installer, so nothing was published. The job summary names the file and the reason; the files are attached to this run. Fix the cause or report the false positive, then run this workflow again (publish_flagged ships it anyway)."
+            exit 1
+          fi
+
+      - name: Publish the summary
+        if: always()
+        run: |
+          set -euo pipefail
+          summary="$RUNNER_TEMP/smart-app-control.md"
+          if [ -f "$summary" ]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      # Every build signs again and so gets new hashes: only these files can be reported.
+      - name: Preserve the refused Windows installers
+        if: failure() && steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: flagged-windows-installers-smart-app-control
+          path: |
+            ${{ runner.temp }}/windows-installers/*.exe
+            ${{ runner.temp }}/smart-app-control.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
   # Only this job gets write access; builds hand off signed files via artifacts.
   publish-release:
     name: Publish desktop release
@@ -1676,7 +1998,7 @@ jobs:
     # below restores the `needs: build` gate.
     needs: [prepare-version]
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 145
     permissions:
       contents: write  # create the versioned Release and replace updater-channel metadata
       actions: read    # the waiter reads this run's job list
@@ -1700,11 +2022,9 @@ jobs:
         run: |
           set -uo pipefail
 
-          # Package Windows installer starts beside the matrix, so all six records exist from the
-          # start; its own wait plus packaging can run past the last build leg.
-          LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)' 'Package Windows installer')
+          LEGS=('Build macOS (Apple Silicon)' 'Build Linux (x64)' 'Build Linux (ARM64)' 'Build Windows (x64)' 'Build Windows (ARM64)' 'Package Windows installer' 'Check Windows installers on VirusTotal' 'Check Windows installers with Smart App Control')
           POLL=30
-          DEADLINE=$(( $(date +%s) + 110 * 60 ))
+          DEADLINE=$(( $(date +%s) + 135 * 60 ))
           STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
           API_FAILS=0
 
@@ -1813,8 +2133,6 @@ jobs:
           print('\n'.join(sorted(actual_names)))
           PY
 
-      # Validate before the scan so a used version is never disclosed to VirusTotal; create the
-      # release after the scan so it is never public and empty.
       - name: Validate versioned release state
         id: versioned_release_state
         shell: bash
@@ -2169,72 +2487,107 @@ jobs:
           PY
 
 
-  # ── Advisory multi-engine scan of the bundles just uploaded ──
-  # Advisory VirusTotal scan; Defender stays the fail-closed gate. Own job because the free
-  # tier's 4 requests/minute would delay publish-release.
-  virustotal-scan:
-    # Not "post-publish": by default the assets are uploaded to a draft.
-    name: VirusTotal release asset scan
-    needs: [publish-release]
+  # Not on `release: published`: that fires before any desktop asset is attached.
+  discord-announce:
+    name: Announce release on Discord
+    needs: [prepare-version]
+    # Drafts upload nothing; forks have no webhook secret.
+    if: ${{ !inputs.draft && github.repository == 'unslothai/unsloth' }}
     runs-on: ubuntu-latest
-    # A missing secret, a VirusTotal outage or quota exhaustion must not fail
-    # the release whose assets are already uploaded.
-    continue-on-error: true
-    timeout-minutes: 30
+    # No continue-on-error: a failed post must show so it gets re-announced by hand.
+    timeout-minutes: 160
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Harden runner (audit)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: audit
 
-      - name: Check out the scan script
+      - name: Wait for the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+
+          LEGS=('Publish desktop release')
+          POLL=30
+          DEADLINE=$(( $(date +%s) + 150 * 60 ))
+          STARTUP_DEADLINE=$(( $(date +%s) + 15 * 60 ))
+          API_FAILS=0
+
+          while :; do
+            if ! JOBS="$(gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
+              API_FAILS=$(( API_FAILS + 1 ))
+              if [ "$API_FAILS" -ge 10 ]; then
+                echo "ERROR: jobs API failed 10 times running; cannot confirm the release was published" >&2
+                exit 1
+              fi
+              echo "jobs API call failed (${API_FAILS}/10); retrying in ${POLL}s"
+              sleep "$POLL"
+              continue
+            fi
+            API_FAILS=0
+
+            MISSING=""
+            PENDING=0
+            BAD=""
+            for leg in "${LEGS[@]}"; do
+              ROW="$(printf '%s\n' "$JOBS" | awk -F'\t' -v n="$leg" '$1 == n {print; exit}')"
+              if [ -z "$ROW" ]; then
+                MISSING="${MISSING} '${leg}'"
+                continue
+              fi
+              STATUS="$(printf '%s' "$ROW" | cut -f2)"
+              CONCL="$(printf '%s' "$ROW" | cut -f3)"
+              if [ "$STATUS" != "completed" ]; then
+                PENDING=$(( PENDING + 1 ))
+              elif [ "$CONCL" != "success" ]; then
+                BAD="${BAD}${leg} (${CONCL}); "
+              fi
+            done
+
+            if [ -n "$BAD" ]; then
+              echo "ERROR: refusing to announce, these jobs did not succeed: ${BAD}" >&2
+              exit 1
+            fi
+            if [ -n "$MISSING" ]; then
+              if [ "$(date +%s)" -gt "$STARTUP_DEADLINE" ]; then
+                echo "ERROR: no job record for:${MISSING}; refusing to announce without confirming it ran" >&2
+                exit 1
+              fi
+              echo "waiting for job records to appear for:${MISSING}"
+              sleep "$POLL"
+              continue
+            fi
+            if [ "$PENDING" -eq 0 ]; then
+              echo "publish-release finished and succeeded"
+              break
+            fi
+            if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+              echo "ERROR: timed out waiting for publish-release" >&2
+              exit 1
+            fi
+            echo "publish-release still running; polling again in ${POLL}s"
+            sleep "$POLL"
+          done
+
+      - name: Check out the announce script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/virustotal_scan.py
-          sparse-checkout-cone-mode: false
+          sparse-checkout: .github/scripts
 
-      - name: Download published assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: desktop-release-*
-          path: ${{ runner.temp }}/desktop-release-assets
-          merge-multiple: true
-
-      - name: VirusTotal scan
+      - name: Post to Discord
         env:
-          VT_API_KEY: ${{ secrets.VIRUS_TOTAL_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-version.outputs.desktop_release_tag }}
+          DISCORD_RELEASES_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
         run: |
           set -euo pipefail
-          if [ ! -f scripts/virustotal_scan.py ]; then
-            echo "::error::scripts/virustotal_scan.py is missing; the checkout step in this job must provide it"
-            exit 1
-          fi
-          python3 scripts/virustotal_scan.py \
-            "$RUNNER_TEMP/desktop-release-assets" \
-            --output-markdown "$RUNNER_TEMP/virustotal-summary.md"
-
-      - name: Publish VirusTotal summary
-        if: always()
-        run: |
-          set -euo pipefail
-          summary="$RUNNER_TEMP/virustotal-summary.md"
-          if [ -f "$summary" ]; then
-            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
-          else
-            # Must stay byte-identical to SUMMARY_HEADING in scripts/virustotal_scan.py (tested).
-            echo '### VirusTotal release asset scan' >> "$GITHUB_STEP_SUMMARY"
-            echo '' >> "$GITHUB_STEP_SUMMARY"
-            echo 'The scan step produced no summary.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      # Keep the summary (it holds the false-positive submission packet).
-      # No env or secret here: a test asserts this job only holds VIRUS_TOTAL_API_TOKEN.
-      - name: Preserve the VirusTotal summary and submission packet
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: virustotal-summary
-          path: ${{ runner.temp }}/virustotal-summary.md
-          if-no-files-found: warn
-          retention-days: 90
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          python3 .github/scripts/discord_release_announce.py "$RUNNER_TEMP/release.json"

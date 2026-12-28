@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// start_install emits install-failed { message, diskFull } and then rejects with the same
-// message. The disk-full dialog has to survive whichever of the two the webview sees last.
-// The hook cannot be rendered, so its functions are lifted by regex, as in
-// managed-environment-wait.test.ts.
+// The disk-full dialog must survive whether the install-failed event or the rejection comes last.
 
 import assert from "node:assert/strict";
 import test from "node:test";

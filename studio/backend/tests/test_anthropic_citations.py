@@ -267,8 +267,6 @@ def test_search_result_location_supported(monkeypatch):
 
 
 def test_same_start_different_end_offsets_get_distinct_numbers(monkeypatch):
-    """Same start_char_index + different end_char_index = distinct spans,
-    so they must get distinct footnote numbers (ranges use exclusive end)."""
     cit_a = {
         "type": "char_location",
         "document_index": 0,
@@ -305,8 +303,7 @@ def test_same_start_different_end_offsets_get_distinct_numbers(monkeypatch):
 
 
 def test_search_result_location_different_indices_get_distinct_numbers(monkeypatch):
-    """Same source + different search_result_index = distinct footnotes
-    (matches the Anthropic search-result citation contract)."""
+    """Per Anthropic's search-result citation contract."""
     cit_a = {
         "type": "search_result_location",
         "search_result_index": 0,

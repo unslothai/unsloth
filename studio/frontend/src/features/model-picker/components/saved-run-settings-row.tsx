@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -11,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -31,7 +33,6 @@ import {
 } from "../model-config/saved-run-settings";
 import { Tick02Icon } from "@/lib/tick-icon";
 
-/** ``target`` is the set being renamed. */
 export type RunSettingsNaming =
   | { mode: "new"; name: string }
   | { mode: "rename"; name: string; target: string };
@@ -39,14 +40,12 @@ export type RunSettingsNaming =
 interface RunSettingsPickerProps {
   modelName: string;
   sets: readonly SavedRunSettings[];
-  /** The set the model loads with, or null for the default (recommended) settings. */
+  /** null means the default (recommended) settings. */
   selected: string | null;
   pinned?: string | null;
-  /** Default with edits: the name they will be saved under. */
   customName: string | null;
   /** Null on Default settings, which cannot be renamed. */
   onEditName: (() => void) | null;
-  /** The narrow sidebar: a smaller pencil, and the name box's buttons below it. */
   compact?: boolean;
   naming: RunSettingsNaming | null;
   disabled?: boolean;
@@ -74,7 +73,7 @@ function Check({ on }: { on: boolean }) {
   );
 }
 
-// Clicking an icon must not also pick its row: Radix selects on pointerup when it missed the pointerdown.
+// Radix selects a row on pointerup if it missed the pointerdown.
 const keepRow = (event: MouseEvent | PointerEvent) => {
   event.preventDefault();
   event.stopPropagation();
@@ -95,13 +94,14 @@ export function RunSettingsPicker({
   onNamingSubmit,
   onDelete,
 }: RunSettingsPickerProps) {
+  const t = useT();
   const [menuOpen, setMenuOpen] = useState(false);
   const isNaming = naming !== null;
   useEffect(() => {
     if (!isNaming) {
       return;
     }
-    // Window capture runs before Radix's document listener, which then skips the prevented Escape.
+    // Window capture runs before Radix's document listener, which skips a prevented Escape.
     const keepPanel = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
@@ -116,7 +116,6 @@ export function RunSettingsPicker({
   }, [isNaming]);
   if (naming) {
     return (
-      // The sidebar is too narrow for a readable name beside the buttons, so they go below it.
       <div
         className={cn(
           "flex min-w-0 gap-2",
@@ -145,10 +144,10 @@ export function RunSettingsPicker({
           autoComplete="off"
           aria-label={
             naming.mode === "new"
-              ? "Name for the new settings"
-              : `New name for ${naming.target}`
+              ? t("modelConfigPage.savedSettings.newName")
+              : t("modelConfigPage.savedSettings.renameTo", { name: naming.target })
           }
-          // The dropdown's type and edge, so renaming keeps the size; md: too, as the Input's md:text-sm wins.
+          // md:text-ui-13 is needed because the Input's md:text-sm would otherwise win.
           className={cn(
             "h-9 min-w-0 rounded-full border-[color-mix(in_oklab,var(--foreground)_calc(15%*var(--contrast-edge-gain,1)),transparent)] text-ui-13 font-medium md:text-ui-13",
             compact ? "w-full" : "flex-1",
@@ -162,7 +161,7 @@ export function RunSettingsPicker({
             disabled={normalizeSavedRunSettingsName(naming.name) === ""}
             onClick={onNamingSubmit}
           >
-            Save
+            {t("common.save")}
           </Button>
           <Button
             type="button"
@@ -171,13 +170,13 @@ export function RunSettingsPicker({
             className="text-muted-foreground"
             onClick={() => onNamingChange(null)}
           >
-            Cancel
+            {t("common.cancel")}
           </Button>
         </div>
       </div>
     );
   }
-  // Closed first: the rename box replaces the menu, and the delete confirmation must not open under it.
+  // Close the menu first, so the delete confirmation does not open under it.
   const rename = (name: string) => {
     setMenuOpen(false);
     onNamingChange({ mode: "rename", name, target: name });
@@ -192,11 +191,12 @@ export function RunSettingsPicker({
         <DropdownMenuTrigger asChild={true} disabled={disabled}>
           <button
             type="button"
-            aria-label="Run settings for this model"
+            aria-label={t("modelConfigPage.savedSettings.pickerLabel")}
+            data-run-settings-picker=""
             className="flex h-9 w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--foreground)_calc(15%*var(--contrast-edge-gain,1)),transparent)] bg-background px-3.5 text-left text-ui-13 font-medium text-foreground outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
           >
             <span className="min-w-0 truncate">
-              {selected ?? customName ?? "Default settings"}
+              {selected ?? customName ?? t("modelConfigPage.savedSettings.defaultSettings")}
             </span>
             <HugeiconsIcon
               icon={ChevronDownStandardIcon}
@@ -210,18 +210,20 @@ export function RunSettingsPicker({
           sideOffset={4}
           className="menu-soft-surface max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-max min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[min(36rem,calc(100vw-2rem))] rounded-lg border-0 p-1 ring-0"
         >
-          <DropdownMenuLabel className={SECTION}>Default</DropdownMenuLabel>
+          <DropdownMenuLabel className={SECTION}>
+            {t("modelConfigPage.savedSettings.defaultSection")}
+          </DropdownMenuLabel>
           <DropdownMenuItem className={ITEM} onSelect={() => onPick(null)}>
             <Check on={selected === null && customName === null} />
             <span className="min-w-0 truncate">
-              Default settings for {modelName}
+              {t("modelConfigPage.savedSettings.defaultFor", { model: modelName })}
             </span>
           </DropdownMenuItem>
           {sets.length > 0 && (
             <>
               <DropdownMenuSeparator className={SEPARATOR} />
               <DropdownMenuLabel className={SECTION}>
-                Custom settings
+                {t("modelConfigPage.savedSettings.customSection")}
               </DropdownMenuLabel>
             </>
           )}
@@ -243,7 +245,7 @@ export function RunSettingsPicker({
             >
               <Check on={entry.name === selected} />
               <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-              {/* Always rendered, hidden off the pinned set, so pinning never widens the menu. */}
+              {/* Always rendered so pinning never widens the menu. */}
               <span
                 aria-hidden={entry.name !== pinned}
                 className={cn(
@@ -251,12 +253,12 @@ export function RunSettingsPicker({
                   entry.name !== pinned && "invisible",
                 )}
               >
-                Always
+                {t("modelConfigPage.savedSettings.always")}
               </span>
               <button
                 type="button"
-                aria-label={`Rename ${entry.name}`}
-                title="Rename (F2)"
+                aria-label={t("modelConfigPage.savedSettings.renameItem", { name: entry.name })}
+                title={t("modelConfigPage.savedSettings.renameShortcut")}
                 tabIndex={-1}
                 className={ROW_ICON}
                 onPointerDown={keepRow}
@@ -274,8 +276,8 @@ export function RunSettingsPicker({
               </button>
               <button
                 type="button"
-                aria-label={`Delete ${entry.name}`}
-                title="Delete (Del)"
+                aria-label={t("modelConfigPage.savedSettings.deleteItem", { name: entry.name })}
+                title={t("modelConfigPage.savedSettings.deleteShortcut")}
                 tabIndex={-1}
                 className={cn(ROW_ICON, "-ml-1")}
                 onPointerDown={keepRow}
@@ -298,8 +300,9 @@ export function RunSettingsPicker({
       {onEditName && (
         <button
           type="button"
-          aria-label="Rename this setting"
-          title="Rename"
+          aria-label={t("modelConfigPage.savedSettings.renameThis")}
+          data-run-settings-rename=""
+          title={t("common.rename")}
           disabled={disabled}
           onClick={onEditName}
           className={cn(ROW_ICON, "size-9 rounded-full disabled:opacity-50")}

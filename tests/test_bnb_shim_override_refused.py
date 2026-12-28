@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The bitsandbytes stand-in refuses skip_zeros (and max_unorm outside Adam / AdamW) in its constructors; a
-per-parameter GlobalOptimManager override of either reaches update_step instead. It must be refused there too,
-before the weight or the optimizer state change, not silently ignored (Lion with skip_zeros would move a weight on
-a zero-gradient step). Adam / AdamW apply a max_unorm override (32-bit state). CPU, fresh interpreter that loads
-the installer by path."""
+"""GlobalOptimManager overrides bypass the constructor checks, so update_step must refuse them too."""
 
 import json
 import os
@@ -78,7 +74,6 @@ def test_per_parameter_unsupported_override_is_refused():
     out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
     for case, row in out.items():
         if case.startswith("AdamW") and "/max_unorm/" in case:
-            # applied: every weight steps once
             assert row["refused"] is False and not row["weights_unchanged"], (case, row)
             assert row["stepped"] == 4 and row["state_allocated"] == 4, (case, row)
             continue

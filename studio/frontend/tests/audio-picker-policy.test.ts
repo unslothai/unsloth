@@ -15,6 +15,7 @@ import {
   isAudioCppUmbrellaRepo,
   macMlxSttRowIsRunnable,
   macTtsHubRowIsRunnable,
+  mlxSpeechRow,
   localAudioRowIsUndecodableGguf,
   speechGgufIsUndecodable,
   shouldDiscoverCommunityModels,
@@ -959,4 +960,14 @@ test("task pickers offer MLX only on a Mac and coerce a stale filter", () => {
     /const formatFilter = coerceFormatFilter\(\s*chosenFormatFilter,\s*offeredFormatFilters,\s*\);/,
   );
   assert.match(pickerSource, /options=\{formatFilterOptions\}/);
+});
+
+test("only complete MLX chat checkpoints advertising Speak belong in Audio", () => {
+  const row = { audio_type: "audio_vlm", audio_workflows: ["speak"] };
+  assert.equal(mlxSpeechRow(row, true), true);
+  assert.equal(mlxSpeechRow(row, false), false);
+  assert.equal(mlxSpeechRow({ ...row, partial: true }, true), false);
+  assert.equal(mlxSpeechRow({ audio_type: "audio_vlm" }, true), false);
+  assert.equal(mlxSpeechRow({ ...row, audio_type: "whisper" }, true), false);
+  assert.equal(audioPipelineTagFor("audio_vlm"), undefined);
 });

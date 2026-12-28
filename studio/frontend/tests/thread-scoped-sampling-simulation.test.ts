@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sampling keys live under `params`, unlike other thread-scoped settings. Drive the real
-// store through generated orderings and check invariants I1-I7 after every step.
+// Sampling keys live under `params`.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

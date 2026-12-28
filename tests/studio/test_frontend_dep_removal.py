@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -139,7 +141,7 @@ CASES: list[Case] = [
     ),
     Case(
         "C16",
-        "removing canvas-confetti (imported in confetti.tsx); no transitive parent",
+        "removing canvas-confetti (imported in confetti-fireworks.ts); no transitive parent",
         ["canvas-confetti"],
         "FAIL",
         ["canvas-confetti"],
@@ -283,6 +285,7 @@ def run_case(case: Case, head_pkg: dict) -> tuple[bool, str]:
             ],
             capture_output = True,
             text = True,
+            cwd = str(REPO),
         )
     finally:
         os.unlink(synth_path)
@@ -1459,7 +1462,36 @@ def run_wrapper_cases() -> int:
     return 0 if (passed == len(WRAPPER_CASES) and int_passed == int_total) else 1
 
 
+def use_own_copy(folder: Path) -> None:
+    """The cases add source files, and the frontend unit tests run at the same time and list the real folder."""
+    global REPO, HEAD_PKG, HEAD_LOCK, SCRIPT, ADVERSARIAL_TMP_DIR
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd = REPO,
+        capture_output = True,
+        check = True,
+    ).stdout.decode("utf-8")
+    searched = [flag.partition("=")[2] for flag in _dep_check.GREP_INCLUDES]
+    for name in filter(None, listed.split("\0")):
+        source = REPO / name
+        if source.is_file() and any(fnmatch(source.name, pattern) for pattern in searched):
+            target = folder / name
+            target.parent.mkdir(parents = True, exist_ok = True)
+            shutil.copyfile(source, target)
+    HEAD_PKG, HEAD_LOCK, SCRIPT, ADVERSARIAL_TMP_DIR = (
+        folder / path.relative_to(REPO)
+        for path in (HEAD_PKG, HEAD_LOCK, SCRIPT, ADVERSARIAL_TMP_DIR)
+    )
+    REPO = folder
+
+
 def main() -> int:
+    with tempfile.TemporaryDirectory(prefix = "dep-removal-") as folder:
+        use_own_copy(Path(folder).resolve())
+        return run_all()
+
+
+def run_all() -> int:
     head_pkg = json.loads(HEAD_PKG.read_text(encoding = "utf-8"))
     print(f"Running {len(CASES)} edge cases against {SCRIPT.relative_to(REPO)}")
     print()

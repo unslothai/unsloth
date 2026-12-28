@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO keeps TRL's old logprob gate: rewriting it to `or (self.use_vllm)` paid a full no-grad
-forward per on-policy vLLM step with IS correction off, where old == per_token_logps.detach()."""
+"""Keep TRL's gate: with IS correction off, on-policy old == per_token_logps.detach()."""
 
 from __future__ import annotations
 

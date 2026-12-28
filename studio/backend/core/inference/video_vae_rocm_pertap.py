@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm only: Conv3d calls whose input or output exceeds 2 GiB (outside autocast) run as one
-Conv2d per temporal tap, fp32 summed with bias once, since stock Conv3d is much slower there
-(gfx1151, torch 2.11, ROCm 7.14); UNSLOTH_VIDEO_VAE_ROCM_PERTAP=0 disables it. LTX-2 causal convs feed the per-tap loop
-their unpadded input and read the replicated edge frames in place, so the padded copy is never built."""
+"""Windows ROCm: Conv3d over 2 GiB, outside autocast, runs as one Conv2d per temporal tap; stock is much slower."""
 
 from __future__ import annotations
 
@@ -15,15 +12,14 @@ from typing import Any
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_ROCM_PERTAP"
-# "0" keeps the stock LTX wrapper, which concatenates the replicated edge frames before the per-tap conv.
+# 0 keeps the stock LTX wrapper, which concatenates the replicated edge frames.
 LTX_EDGES_ENV = "UNSLOTH_VIDEO_VAE_ROCM_LTX_EDGES"
-# Source hash of the diffusers LTX2VideoCausalConv3d.forward the edge offsets below reproduce (0.42.1, 0.43.0).
+# Source hash of the diffusers LTX2VideoCausalConv3d.forward the edge offsets reproduce (0.42.1, 0.43.0).
 _LTX_FORWARD_SHA = "cccfd18730efcce3"
-# A call takes the per-tap path when its input or output tensor is larger than this.
 ENGAGE_BYTES = 2**31
-# Output frames per Conv2d batch: the fp32 accumulator of one chunk stays under this.
+# Bounds the fp32 accumulator of one chunk of output frames.
 CHUNK_BYTES = 256 * 2**20
-# Device types the per-tap path runs on (ROCm torch reports "cuda").
+# ROCm torch reports cuda.
 ENGAGE_DEVICE_TYPES = ("cuda",)
 
 _VAE_CLASSES = frozenset({"AutoencoderKLLTX2Video"})
@@ -37,7 +33,7 @@ def pertap_disabled() -> bool:
 
 
 def platform_applies(torch: Any) -> bool:
-    """Windows + ROCm torch (AMD SDK wheels included: the tag may only sit in ``__version__``)."""
+    """AMD SDK wheels may carry the ROCm tag only in __version__."""
     from .rocm_bf16 import is_rocm_torch
     return sys.platform == "win32" and is_rocm_torch(torch)
 
@@ -56,7 +52,6 @@ def pertap_conv3d(
     groups: int = 1,
     repeat_left: int | None = None,
 ) -> Any:
-    """Conv3d as one Conv2d per temporal tap (zero padding); fp32 sum, bias once, contiguous."""
     import torch
     import torch.nn.functional as F
 
@@ -111,7 +106,7 @@ def pertap_conv3d(
     return out
 
 
-# fp16 stays: real LTX-2.3 fp16 decodes on gfx1151 are finite (a synthetic pair can overflow).
+# Real LTX-2.3 fp16 decodes on gfx1151 are finite, so fp16 stays.
 ENGAGE_DTYPES = ("bfloat16", "float16", "float32")
 
 
@@ -214,8 +209,6 @@ def _covered(vae: Any) -> bool:
 
 
 def install(vae: Any, logger: Any = None) -> int:
-    """Patch ``vae.decoder``'s Conv3d modules on Windows ROCm; returns how many carry the patch (0 = not installed).
-    Idempotent; skips convs whose forward something else already replaced."""
     if pertap_disabled() or not _covered(vae):
         return 0
     import torch
@@ -270,7 +263,6 @@ def install_on_pipe(
 
 
 def pertap_calls(vae: Any) -> int:
-    """How many Conv3d calls in ``vae``'s decoder took the per-tap path since load."""
     decoder = getattr(vae, "decoder", None)
     if decoder is None:
         return 0
@@ -278,7 +270,6 @@ def pertap_calls(vae: Any) -> int:
 
 
 def ltx_edge_calls(vae: Any) -> int:
-    """How many of those calls read the replicated LTX edge frames in place instead of a padded copy."""
     decoder = getattr(vae, "decoder", None)
     if decoder is None:
         return 0

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Latest feed ranks trending against creation date, never against last modified.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -17,7 +15,6 @@ const NOW = Date.parse("2026-10-20T10:00:00Z");
 const daysAgo = (days: number) =>
   new Date(NOW - days * 86_400_000).toISOString();
 
-// Shapes from the Hub's unsloth listing on 2026-10-20.
 const deepseekFlash = {
   name: "DeepSeek-V4.1-Flash-1017-GGUF",
   createdAt: daysAgo(2.6),
@@ -70,7 +67,6 @@ test("trending and creation date are weighed together", () => {
     [retouched, quietNew, embeddingGemma, lfm, nemotronBolt, deepseekFlash],
     NOW,
   ).map((model) => model.name);
-  // The re-uploaded LFM no longer jumps above models released after it.
   assert.deepEqual(ranked.slice(0, 3), [
     deepseekFlash.name,
     nemotronBolt.name,

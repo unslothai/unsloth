@@ -14,6 +14,7 @@ import type {
 import {
   ANIMATION_HOLD_MS,
   holdGlassMotion,
+  MOUNT_HOLD_MS,
   SETTLE_MS,
 } from "@/features/chat-background/glass-motion";
 import { FIND_PORTAL_ATTRIBUTE } from "@/features/find-in-page/lib/find-attributes";
@@ -33,7 +34,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import {
+  AnimatePresence,
+  motion,
+  useIsPresent,
+  useReducedMotionConfig,
+} from "motion/react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
 import { mergeMonitorResponse } from "./monitor-snapshot";
@@ -56,13 +62,11 @@ import { computeStats } from "./use-api-monitor";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 const OPEN_POLL_MS = 1500;
-// The body scrolls, so the grip may shrink below content size (the hardware monitor's floor).
+// The body scrolls, so the grip may shrink below content size.
 const MIN_PANEL_WIDTH = 280;
 const MIN_PANEL_HEIGHT = 200;
-// Closed, the poll only has to notice traffic started, so it backs off.
 const IDLE_POLL_MS = 5000;
 const VISIBLE_ENTRIES = 4;
-// Quiet time before a dismissed panel re-arms.
 const REARM_QUIET_MS = 60_000;
 
 const API_INFERENCE_PREFIX_RE = /^\/api\/inference/;
@@ -148,10 +152,9 @@ export function ApiMonitorOverlay(): ReactElement | null {
   const onFullPage = pathname === "/api-monitor";
 
   const [data, setData] = useState<ApiMonitorResponse | null>(null);
-  // Kept apart from `data`: a failed poll keeps the last rows instead of blanking them.
   const [unreachable, setUnreachable] = useState(false);
 
-  // The chord lives here: reaching this store from the shell pulls the feature into the root chunk.
+  // Shortcut lives here: using this store from the shell pulls the feature into the root chunk.
   useShortcut(
     "toggleApiMonitor",
     () => {
@@ -164,11 +167,9 @@ export function ApiMonitorOverlay(): ReactElement | null {
   const watchRef = useRef<ApiMonitorWatch>(createWatch(0));
   const lastNewEntryAtRef = useRef(0);
 
-  // One loop: panel contents while open, traffic watch while closed; off on the full page.
   useEffect(() => {
-    // Opted out and closed: nothing to open or show, so polling is pure load.
     if (onFullPage || (!autoOpen && !isOpen)) {
-      // Write off the opt-out backlog like the full page, so re-enabling waits for the next call.
+      // Write off the opt-out backlog so re-enabling waits for the next call.
       if (!onFullPage) {
         standDownWatch(watchRef.current);
       }
@@ -177,11 +178,11 @@ export function ApiMonitorOverlay(): ReactElement | null {
     let cancelled = false;
     let timer: number | undefined;
     let inFlight = false;
-    // A stand up's first snapshot is a fresh object so the watch refolds it; later polls share unchanged entries.
+    // The first snapshot after stand-up is a fresh object so the watch refolds it.
     let first = true;
     const intervalMs = isOpen ? OPEN_POLL_MS : IDLE_POLL_MS;
 
-    // Anchor here, not at mount: a hidden tab skips its poll and everything would read as history.
+    // Anchor here, not at mount: a hidden tab skips polls and all would read as history.
     startWatching(watchRef.current, performance.now());
 
     function schedule(): void {
@@ -248,14 +249,13 @@ export function ApiMonitorOverlay(): ReactElement | null {
     if (!autoOpen || isOpen) {
       return;
     }
-    // A dismissal holds for the burst and re-arms only once the API goes quiet.
+    // A dismissal holds until the API goes quiet.
     if (suppressed && quietFor < REARM_QUIET_MS) {
       return;
     }
     open();
   }, [data, autoOpen, suppressed, isOpen, open]);
 
-  // The backlog is not new traffic; the watch re-anchors when the poll stands back up.
   useEffect(() => {
     if (onFullPage) {
       rearmWatch(watchRef.current);
@@ -271,8 +271,7 @@ export function ApiMonitorOverlay(): ReactElement | null {
     }
     wasVisibleRef.current = visible;
   }, [visible]);
-  // A host that stays mounted, so opening and closing the panel never inserts a first child of #root:
-  // Chromium then restyles the whole app root (about 1,700 elements) under Reduce motion in Glass.
+  // Stays mounted: a new first #root child restyles the app in Chromium (Reduce motion, Glass).
   return (
     <div data-api-monitor-host="" className="contents">
       <AnimatePresence>
@@ -312,7 +311,7 @@ function ApiMonitorPanel({
     const active = data?.active_model;
     const activeId = active ? (splitQuantSuffix(active)?.[0] ?? active) : null;
     const names = loadedModels
-      // /status can list a local primary by its path or file name; `active` already names it.
+      // /status can list a local primary by path or file name; `active` already names it.
       .filter(
         (model) =>
           !(
@@ -343,6 +342,8 @@ function ApiMonitorPanel({
     void navigate({ to: "/api-monitor" });
   };
   const isPresent = useIsPresent();
+  // MotionConfig stops only transform and layout animations, not this opacity fade.
+  const reducedMotion = useReducedMotionConfig();
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const {
@@ -417,15 +418,13 @@ function ApiMonitorPanel({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        // A script-driven fade: without this its glass blur is computed again on every frame of it.
-        onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS)}
+        transition={reducedMotion ? { duration: 0 } : undefined}
+        // A script-driven fade fires no DOM animation events, so hold the glass here.
+        onAnimationStart={() => holdGlassMotion(monitorRef.current, ANIMATION_HOLD_MS, MOUNT_HOLD_MS)}
         onAnimationComplete={() => holdGlassMotion(monitorRef.current, SETTLE_MS)}
-        /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */
         className={cn(
-          // transition-none: see floating-monitor.tsx (a drop must not flash at the start spot).
+          // transition-none: a drop must not flash at the start spot (floating-monitor.tsx).
           "menu-soft-surface glass-card pointer-events-auto modal-pe-live absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
-          // The CSS corner until it has been measured, so the first paint
-          // is the corner it has always opened in rather than the top left.
           layout ? "top-0 left-0 resize" : "bottom-0 right-0",
         )}
         style={
@@ -513,7 +512,6 @@ function ApiMonitorPanel({
               ) : null}
             </p>
 
-            {/* Soft tile, as the Hub and Train pages group readouts. */}
             <div className="grid grid-cols-4 rounded-md bg-muted/45 pt-[calc(11.5px*var(--ui-space-scale,1))] pb-[calc(8.5px*var(--ui-space-scale,1))] dark:bg-background/45">
               <StatCell
                 label="In flight"
@@ -618,7 +616,6 @@ function ApiMonitorPanel({
           Open API page
         </button>
 
-        {/* Closing silences this burst; this is the permanent off. */}
         <button
           type="button"
           onClick={() => {

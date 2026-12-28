@@ -55,7 +55,7 @@ export interface CachedGgufRepo {
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
   cache_path?: string;
-  /** Epoch seconds; inventory view models normalize this to milliseconds. */
+  /** Epoch seconds. */
   last_modified?: number | null;
   partial?: boolean;
   partial_transport?: string | null;
@@ -80,7 +80,7 @@ export interface CachedModelRepo {
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
   cache_path?: string;
-  /** Epoch seconds; inventory view models normalize this to milliseconds. */
+  /** Epoch seconds. */
   last_modified?: number | null;
   partial?: boolean;
   partial_transport?: string | null;
@@ -88,6 +88,7 @@ export interface CachedModelRepo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -122,11 +123,12 @@ export interface LocalModelInfo {
   partial?: boolean;
   partial_transport?: string | null;
   partial_resumable?: boolean;
-  /** Pipeline repo holding only a GGUF load's VAE / text encoder: not a download to continue. */
+  /** Holds only a GGUF load's VAE or text encoder: not a download to continue. */
   companion_prefetch?: boolean;
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -154,7 +156,7 @@ export interface LocalModelListResponse {
 export interface CachedDatasetRepo {
   repo_id: string;
   size_bytes: number;
-  /** Epoch seconds; absent when no cache path has a readable mtime. */
+  /** Epoch seconds. */
   last_modified?: number | null;
   cache_path?: string;
   load_cache_path?: string;
@@ -204,7 +206,7 @@ export interface GgufVariantDetail {
   size_bytes: number;
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
-  /** Streamed lookup-table bytes inside `size_bytes`; 0 when none or on an older backend. */
+  /** Included in `size_bytes`; 0 when none or on an older backend. */
   lookup_table_bytes?: number;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
@@ -214,22 +216,20 @@ export interface GgufVariantDetail {
   partial?: boolean;
   partial_transport?: string | null;
   partial_resumable?: boolean;
-  /** An empty leftover quant folder, listed only so it can be deleted; no such file exists. */
+  /** Empty leftover quant folder, listed only for deletion; no such file exists. */
   cleanable?: boolean;
   /** Variants sharing this key share one companion download footprint. */
   dependency_key?: string | null;
-  /** Precision of the Engram table this quant ships with, when the repo publishes others. */
   engram_precision?: string | null;
-  /** Engram precisions this quant loads with without downloading anything. */
   engram_ready?: string[];
 }
 
-/** A standalone Engram table a GGUF repo publishes. */
 export interface EngramTableDetail {
   precision: string;
   filename: string;
   size_bytes: number;
   downloaded: boolean;
+  deletable?: boolean;
 }
 
 export interface GgufVariantsResponse {
@@ -238,12 +238,13 @@ export interface GgufVariantsResponse {
   has_vision: boolean;
   default_variant: string | null;
   dependencies_resolved?: boolean;
-  /** "mlx" for precision folders of an MLX repo. */
   variant_format?: string | null;
-  /** Standalone Engram tables, most precise first; absent or empty when the repo has none. */
+  /** Most precise first. */
   engram_tables?: EngramTableDetail[];
   /** Whether this server's llama.cpp takes --ple; null when there are no tables or no probe. */
   engram_supported?: boolean | null;
+  drafter_kinds?: string[] | null;
+  extras_pending?: boolean;
 }
 
 async function parseJsonOrThrow<T>(
@@ -313,6 +314,20 @@ export async function listCachedGguf(
   return (await fetchCachedGgufInventory(hfToken)).cached;
 }
 
+export interface CachedLoraAdapter {
+  repo_id: string;
+  filename: string;
+  path: string;
+}
+
+export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {
+  const response = await withHubTimeout(INVENTORY_TIMEOUT_MS, (signal) =>
+    authFetch("/api/hub/cached-lora-adapters", { signal }),
+  );
+  return (await parseJsonOrThrow<{ adapters: CachedLoraAdapter[] }>(response))
+    .adapters;
+}
+
 export async function fetchCachedModelsInventory(
   hfToken?: string | null,
 ): Promise<CachedInventoryResponse<CachedModelRepo>> {
@@ -372,6 +387,13 @@ export interface CompanionAssetInfo {
   needed_by: string[];
 }
 
+export interface CachedCopyInfo {
+  repo_id: string;
+  size_bytes: number;
+  cache_path?: string | null;
+  cache_ref?: string | null;
+}
+
 export interface DeleteImpact {
   cache_path?: string | null;
   repo_id: string;
@@ -380,9 +402,10 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
+  /** Copies that must be deleted with this one, in the order the server deletes them. */
+  delete_with?: CachedCopyInfo[];
 }
 
-/** return the delete preview or `null` so confirmation still opens when unavailable. */
 export async function fetchDeleteImpact(
   repoId: string,
   variant?: string | null,
@@ -406,19 +429,13 @@ export async function fetchDeleteImpact(
   }
 }
 
-export interface OrphanCompanion {
-  repo_id: string;
-  size_bytes: number;
-  cache_path?: string | null;
-}
-
 export async function fetchOrphanCompanions(): Promise<{
-  companions: OrphanCompanion[];
+  companions: CachedCopyInfo[];
   total_bytes: number;
 }> {
   const response = await authFetch("/api/hub/orphan-companions");
   return await parseJsonOrThrow<{
-    companions: OrphanCompanion[];
+    companions: CachedCopyInfo[];
     total_bytes: number;
   }>(response);
 }
@@ -429,17 +446,23 @@ export async function deleteCachedModel(
   hfToken?: string | null,
   cachePath?: string | null,
   onlyIfOrphan?: boolean,
+  together: CachedCopyInfo[] = [],
 ): Promise<void> {
-  const payload: Record<string, string | boolean> = { repo_id: repoId };
+  const payload: Record<string, unknown> = { repo_id: repoId };
   if (variant) {
     payload.variant = variant;
   }
   if (cachePath) {
     payload.cache_path = cachePath;
   }
-  // The server re-checks the orphan condition before unlinking and 409s if it changed.
   if (onlyIfOrphan) {
     payload.only_if_orphan = true;
+  }
+  if (together.length > 0) {
+    payload.delete_with = together.map((copy) => ({
+      repo_id: copy.repo_id,
+      cache_path: copy.cache_ref ?? copy.cache_path,
+    }));
   }
   const response = await authFetch("/api/hub/delete-cached", {
     method: "DELETE",
@@ -451,6 +474,32 @@ export async function deleteCachedModel(
     discardDeletedModelInventoryHints(repoId, variant);
     bumpInventoryVersion();
     notifyModelDeleted(repoId);
+    for (const copy of together) {
+      discardDeletedModelInventoryHints(copy.repo_id);
+      notifyModelDeleted(copy.repo_id);
+    }
+  } catch (error) {
+    // A group delete that stops midway has already removed some copies.
+    if (together.length > 0) bumpInventoryVersion();
+    throw error;
+  } finally {
+    invalidateGgufVariantsCache(repoId);
+    for (const copy of together) invalidateGgufVariantsCache(copy.repo_id);
+  }
+}
+
+export async function deleteEngramTable(
+  repoId: string,
+  precision: string,
+): Promise<void> {
+  const response = await authFetch("/api/hub/engram-table", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_id: repoId, precision }),
+  });
+  try {
+    await throwIfNotOk(response, `Failed to delete the ${precision} Engram table`);
+    bumpInventoryVersion();
   } finally {
     invalidateGgufVariantsCache(repoId);
   }
@@ -465,7 +514,7 @@ export const DELETABLE_LOCAL_SOURCES: ReadonlySet<string> = new Set([
   "omlx",
 ]);
 
-/** `id` (the row's load id) picks between Ollama tags that share one blob path. */
+/** `id` picks between Ollama tags that share one blob path. */
 export async function revealLocalModel(path: string, id?: string): Promise<void> {
   const response = await authFetch("/api/hub/local/reveal", {
     method: "POST",
@@ -504,7 +553,7 @@ export async function listScanFolders(): Promise<ScanFolderInfo[]> {
   const data = await parseJsonOrThrow<{ folders?: ScanFolderInfo[] }>(
     response,
   );
-  // Every surface iterates this list, so a body without it must not take the page down.
+  // A body without this list must not crash the page.
   return Array.isArray(data?.folders) ? data.folders : [];
 }
 
@@ -570,6 +619,16 @@ function ggufVariantsTtlMs(
   return GGUF_VARIANTS_TTL_MS;
 }
 
+function ggufVariantsCacheKey(
+  repoId: string,
+  hfToken: string | undefined,
+  mode: "offline" | "local" | "remote",
+  localPath: string | null,
+  includeCacheLocations: boolean,
+): string {
+  return `${repoId}::${fingerprintToken(hfToken)}::${mode}::${localPathCacheKey(localPath)}::${includeCacheLocations}`;
+}
+
 export async function listGgufVariants(
   repoId: string,
   hfToken?: string,
@@ -585,9 +644,13 @@ export async function listGgufVariants(
   const localPath = options?.localPath?.trim() || null;
   const preferLocalCache = !!options?.preferLocalCache || offline;
   const signal = options?.signal;
-  const key = `${repoId}::${fingerprintToken(hfToken)}::${
-    offline ? "offline" : preferLocalCache ? "local" : "remote"
-  }::${localPathCacheKey(localPath)}::${!!options?.includeCacheLocations}`;
+  const key = ggufVariantsCacheKey(
+    repoId,
+    hfToken,
+    offline ? "offline" : preferLocalCache ? "local" : "remote",
+    localPath,
+    !!options?.includeCacheLocations,
+  );
   const now = Date.now();
   const hit = ggufVariantsCache.get(key);
   if (hit && now < hit.expiresAt) {
@@ -624,8 +687,9 @@ export async function listGgufVariants(
   const promise = requestPromise.then((result) => {
     const current = ggufVariantsCache.get(key);
     if (current?.promise === promise) {
-      current.expiresAt =
-        Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
+      current.expiresAt = result.extras_pending
+        ? 0
+        : Date.now() + ggufVariantsTtlMs(result, preferLocalCache);
     }
     return result;
   });
@@ -640,6 +704,67 @@ export async function listGgufVariants(
     }
   });
   return withAbort(promise, signal);
+}
+
+/** Drops older cached listings so later single reads hit the disk too. */
+export async function listLocalGgufVariants(
+  targets: { id: string; localPath: string | null }[],
+  hfToken?: string,
+): Promise<(GgufVariantsResponse | null)[]> {
+  for (const { id, localPath } of targets) {
+    ggufVariantsCache.delete(
+      ggufVariantsCacheKey(id, hfToken, "offline", localPath, true),
+    );
+  }
+  const results = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) => {
+      const response = await authFetch("/api/hub/gguf-variants/local", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...hubTokenHeader(hfToken),
+        },
+        body: JSON.stringify({
+          targets: targets.map(({ id, localPath }) => ({
+            repo_id: id,
+            local_path: localPath,
+          })),
+        }),
+        signal,
+      });
+      return parseJsonOrThrow<{ results: (GgufVariantsResponse | null)[] }>(
+        response,
+      );
+    },
+  ).then(
+    (answer) => answer.results,
+    () => [],
+  );
+  return targets.map((_, i) => results[i] ?? null);
+}
+
+export async function checkCheckpointUpdate(
+  repoId: string,
+  hfToken?: string,
+  loadId?: string | null,
+): Promise<boolean> {
+  const params = new URLSearchParams({ repo_id: repoId });
+  // A path load id means the row loads a pinned snapshot.
+  if (loadId && loadId.toLowerCase() !== repoId.toLowerCase()) {
+    params.set("load_path", loadId);
+  }
+  const result = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) =>
+      parseJsonOrThrow<{ update_available?: boolean }>(
+        await authFetch(`/api/hub/checkpoint-update?${params}`, {
+          headers: hubTokenHeader(hfToken),
+          signal,
+        }),
+      ),
+  );
+  return result.update_available === true;
 }
 
 export function invalidateGgufVariantsCache(repoId?: string): void {

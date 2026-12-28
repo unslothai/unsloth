@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
+import os
 import types
 
 import pytest
@@ -16,8 +18,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 from core.inference import video_minimax_h3_vae as H
 from core.inference.diffusion_vae_canvas import CANVAS_ENV
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# A "+rocm" version tag also means ROCm (torch.version.hip unset), so faking NVIDIA clears both.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 CUDA = torch.cuda.is_available() and not getattr(torch.version, "hip", None)
@@ -120,7 +121,7 @@ def test_apply_is_a_no_op_off_cuda(monkeypatch):
     CUDA or ROCM_GPU, reason = "checks the real gate on a host without an NVIDIA or ROCm GPU"
 )
 @pytest.mark.parametrize("tier", ["eager", "default", "max"])
-def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
+def test_without_cuda_the_real_gate_only_takes_the_canvas(tier):
     vae = _tiny_vae()
     encoder_forward, decoder_forward, decode = (
         vae.encoder.forward,
@@ -129,7 +130,7 @@ def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
     )
     weights = {k: v.clone() for k, v in vae.state_dict().items()}
     assert H.plan_h3_vae_levers(tier, workflow = "fl2va")
-    assert H.apply_h3_vae_speedups(vae, speed_mode = tier, workflow = "fl2va") == ()
+    assert H.apply_h3_vae_speedups(vae, speed_mode = tier, workflow = "fl2va") == (H.LEVER_CANVAS,)
     assert vae.encoder.forward == encoder_forward and vae.decoder.forward == decoder_forward
     assert vae.decode == decode
     for k, v in vae.state_dict().items():
@@ -374,8 +375,6 @@ def test_fused_decoder_matches_the_stock_decoder(device):
 
 
 def _mixed_precision_vae(tmp_path, device):
-    """The tiny VAE through diffusers' own bfloat16 load: ``_keep_in_fp32_modules`` pins the norms and the
-    ``scale1`` / ``scale2`` anchors to float32 while the decoder GEMMs load in bfloat16, as Studio's H3 load does."""
     _tiny_vae().save_pretrained(tmp_path / "vae")
     vae = type(_tiny_vae()).from_pretrained(tmp_path / "vae", torch_dtype = torch.bfloat16)
     return vae.to(device).eval()
@@ -1605,3 +1604,71 @@ def test_an_oom_in_a_fused_module_load_reloads_the_cached_kernel(monkeypatch):
     ), "the single-tile retry must reload the module, not launch function=None"
     assert loader.call_count == 2 and not getattr(holder, "_unsloth_fast_failed", False)
     kernel.module = None
+
+
+def test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock(monkeypatch):
+    # Backend CI lacks diffusers; studio-vae-seam-guard.yml runs this test and requires it.
+    if importlib.util.find_spec("diffusers") is None:
+        if os.environ.get("UNSLOTH_H3_IMAGE_VAE_REQUIRE") == "1":
+            pytest.fail("UNSLOTH_H3_IMAGE_VAE_REQUIRE=1 but diffusers is not installed")
+        pytest.skip("the vendored H3-Image VAE needs diffusers (run by studio-vae-seam-guard.yml)")
+    from core.inference import diffusion_minimax_h3_image as h3i
+    from core.inference import diffusion_vae_canvas as canvas
+
+    torch.manual_seed(0)
+    vae = h3i.vae_class()(
+        in_channels = 3,
+        out_channels = 3,
+        latent_channels = 4,
+        block_out_channels = (8, 16),
+        layers_per_block = 1,
+        temporal_downsample_factors = (1, 1),
+        spatial_downsample_factors = (2, 2),
+        norm_num_groups = 4,
+        decoder_num_layers = 2,
+        decoder_num_attention_heads = 2,
+        decoder_attention_head_dim = 16,
+        decoder_num_register_tokens = 2,
+        decoder_ffn_mult = 2,
+        decoder_rope_theta = 100.0,
+        decoder_rope_dim_ratio = 0.5,
+        latents_mean = (0.0,) * 4,
+        latents_std = (1.0,) * 4,
+    ).eval()
+    for block in vae.decoder.transformer_blocks:
+        block.scale1.data.fill_(0.25)
+        block.scale2.data.fill_(0.25)
+
+    z = torch.randn(2, 4, 4, 5, generator = torch.Generator().manual_seed(7))
+    with torch.no_grad():
+        ref_fp32 = vae.decoder(z)
+        got_fp32 = H._fast_decoder_2d_body(vae.decoder, z)
+    assert torch.allclose(got_fp32, ref_fp32, atol = 1e-5, rtol = 1e-5)
+
+    # Mixed low-precision block Linears (as diffusion_vae_canvas's vae_fp16 sets) match stock.
+    canvas.set_decoder_dtype(vae, torch.bfloat16)
+    with torch.no_grad():
+        ref_mixed = vae.decoder(z)
+        got_mixed = H._fast_decoder_2d_body(vae.decoder, z)
+    assert torch.allclose(got_mixed, ref_mixed, atol = 1e-4, rtol = 1e-4)
+
+    # Install + idempotency + kill switches + canvas integration.
+    monkeypatch.setattr(H, "cuda_fast_path_available", lambda v = None: True)
+    monkeypatch.delenv(H.H3_VAE_FAST_ENV, raising = False)
+    monkeypatch.delenv(H.H3_IMAGE_VAE_FUSED_ENV, raising = False)
+    monkeypatch.setenv(H.H3_IMAGE_VAE_FUSED_ENV, "0")
+    assert H.install_h3_image_fast_decoder(vae, "cuda") == ()
+    monkeypatch.delenv(H.H3_IMAGE_VAE_FUSED_ENV, raising = False)
+    assert H.install_h3_image_fast_decoder(vae, "cpu") == ()
+    assert H.install_h3_image_fast_decoder(vae, "cuda", speed = False) == ()
+
+    monkeypatch.setattr(canvas, "install", lambda *a, **k: ("vae_canvas",))
+    levers = h3i.install_h3_image_vae_canvas(vae, "cuda")
+    assert "vae_canvas" in levers and "h3_vae_fused_decoder" in levers
+    assert "_unsloth_stock_forward" in vae.decoder.__dict__
+    # Second call is idempotent; CPU input falls back cleanly to stock without marking _unsloth_fast_failed.
+    assert H.install_h3_image_fast_decoder(vae, "cuda") == ("h3_vae_fused_decoder",)
+    with torch.no_grad():
+        cpu_out = vae.decoder(z)
+    assert torch.equal(cpu_out, ref_mixed)
+    assert not getattr(vae.decoder, "_unsloth_fast_failed", False)

@@ -1,8 +1,7 @@
 name: Announce Release on Discord
 
+# release-desktop.yml announces each release; this workflow only (re)announces one by hand.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -14,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: discord-release-${{ github.event.release.tag_name || inputs.tag }}
+  group: discord-release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -39,7 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag }}
           DISCORD_RELEASES_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
         run: |
           set -euo pipefail

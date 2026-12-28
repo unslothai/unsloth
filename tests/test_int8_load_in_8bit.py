@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_8bit dispatch: 'int8' (rotated int8 LoRA base), 'bnb' (bitsandbytes), True (bitsandbytes unless the
-GPU is one the rotated int8 base is measured faster on), and which LoRA bases the int8 base converts.
-CPU only: the GPU class and the checkpoint config are stubbed."""
-
 import json
 
 import pytest
@@ -41,7 +37,6 @@ def wrapped():
 
 @pytest.fixture
 def int8_gpu(monkeypatch):
-    """An RTX 50 / RTX PRO 6000 class GPU and a 16-bit checkpoint wide enough for the int8 base."""
     monkeypatch.setattr(oq, "_int8_auto_device_reason", lambda device = None: None)
     monkeypatch.setattr(oq, "_int8_auto_config_reason", lambda arguments, extra: None)
     monkeypatch.setattr(oq, "_int8_auto_memory_reason", lambda arguments, extra, device = None: None)
@@ -78,15 +73,14 @@ def test_int8_string_conflicts_raise(wrapped, kwargs, exc):
 
 @pytest.mark.parametrize("name", ["bnb", "bitsandbytes", "llm.int8", "BNB-8bit"])
 def test_bnb_string_is_bitsandbytes_even_where_auto_picks_int8(wrapped, int8_gpu, name):
-    # Like the fp8 strings, a bitsandbytes string replaces the load_in_4bit = True default.
+    # A bitsandbytes string replaces the load_in_4bit = True default.
     assert wrapped("m", load_in_8bit = name) == (False, True, False, None)
     assert wrapped("m", load_in_8bit = name, load_in_4bit = False) == (False, True, False, None)
     assert oq.normalize_lowbit_flags(False, name) == (False, True, False, None)
 
 
 def test_explicit_bnb_survives_a_nested_load(int8_gpu):
-    # FastLanguageModel delegates load_in_8bit loads to FastModel, which is wrapped too: the inner call must not
-    # re-run the True -> int8 pick on the boolean the outer call normalized 'bnb' to.
+    # The nested FastModel load must not re-run the int8 pick on a normalized 'bnb'.
     inner = oq.onthefly_lowbit_load(_from_pretrained)
 
     def outer_from_pretrained(
@@ -115,7 +109,6 @@ def test_true_stays_bitsandbytes_off_the_measured_gpus(wrapped, monkeypatch):
 def test_explicit_4bit_strings_are_not_dropped(wrapped, int8_gpu, l4):
     with pytest.raises(ValueError, match = "conflicts with load_in_4bit"):
         wrapped("m", load_in_8bit = "int8", load_in_4bit = l4)
-    # True leaves an explicit 4-bit request (and its validation) alone.
     arguments = {"load_in_8bit": True, "load_in_4bit": l4}
     assert oq.resolve_int8_8bit(arguments) == "bnb" and arguments["load_in_4bit"] == l4
     if l4 == "int4":
@@ -132,7 +125,6 @@ def test_true_picks_int8_on_the_measured_gpus_and_says_so_once(wrapped, int8_gpu
             "int8_lora",
         )
     assert capsys.readouterr().out.count("load_in_8bit = True runs the rotated int8") == 1
-    # load_in_4bit left at its True default: the 8-bit request replaces it, so the same pick applies.
     assert wrapped("m", load_in_8bit = True) == (False, False, False, "int8_lora")
 
 
@@ -153,6 +145,51 @@ def test_true_keeps_bitsandbytes_where_int8_cannot_replace_it(wrapped, int8_gpu,
     assert l8 is True and f8 == kwargs.get("float8_training")
 
 
+def _loads(model):
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_8bit = False,
+        **kwargs,
+    ):
+        return model, "tokenizer"
+
+    outer = oq.onthefly_lowbit_load(from_pretrained)
+
+    @oq.onthefly_lowbit_load
+    def nested(
+        model_name,
+        load_in_4bit = True,
+        load_in_8bit = False,
+        **kwargs,
+    ):
+        return outer(model_name, load_in_4bit = load_in_4bit, load_in_8bit = load_in_8bit, **kwargs)
+
+    return nested
+
+
+@pytest.mark.parametrize("l8", [True, "int8", "bnb"])
+@pytest.mark.parametrize("auto", ["1", "0"])
+def test_a_moe_load_says_once_that_its_experts_stay_16bit(int8_gpu, monkeypatch, capsys, l8, auto):
+    from unsloth.models import packed_expert_loader
+
+    monkeypatch.setattr(packed_expert_loader, "_packed_by_4bit", lambda module: True)
+    monkeypatch.setenv(oq.AUTO_8BIT_ENV, auto)
+    model = torch.nn.Module()
+    model.experts = torch.nn.Module()
+    model.experts.down_proj = torch.nn.Parameter(torch.zeros(4, 512, 512, dtype = torch.bfloat16))
+    load = _loads(model)
+    assert load("m", load_in_8bit = l8)[0] is model
+    lines = [l for l in capsys.readouterr().out.splitlines() if "experts in 16 bit" in l]
+    assert len(lines) == 1 and f"load_in_8bit = {l8!r}" in lines[0]
+    assert "load_in_4bit = True" in lines[0]
+    load("m")  # 4-bit
+    load("m", load_in_4bit = False)
+    model.experts = torch.nn.Linear(4, 4)  # one Linear per expert is converted like every other
+    load("m", load_in_8bit = l8)
+    assert "experts in 16 bit" not in capsys.readouterr().out
+
+
 def test_auto_kill_switch(wrapped, int8_gpu, monkeypatch):
     monkeypatch.setenv(oq.AUTO_8BIT_ENV, "0")
     assert wrapped("m", load_in_8bit = True, load_in_4bit = False) == (False, True, False, None)
@@ -168,8 +205,7 @@ def test_auto_kill_switch(wrapped, int8_gpu, monkeypatch):
     ],
 )
 def test_8bit_requests_replace_the_4bit_default(wrapped, monkeypatch, l8, want):
-    # load_in_4bit defaults to True and the loader refuses 4-bit next to 8-bit: an 8-bit request with the
-    # default left alone loads 8-bit (True on main raised "Can only load in 4bit or 8bit or 16bit").
+    # load_in_4bit defaults to True; an 8-bit request must replace it, not conflict.
     monkeypatch.setenv("UNSLOTH_LOAD_IN_8BIT_AUTO", "0")
     assert wrapped("m", load_in_8bit = l8) == want
 
@@ -198,7 +234,7 @@ def test_device_rule(monkeypatch, capability, hip, ok):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(torch.version, "hip", hip)
-    if hip is None:  # Also drop the ROCm version tag: is_rocm_torch falls back to it.
+    if hip is None:  # is_rocm_torch falls back to the ROCm version tag.
         monkeypatch.setattr(
             torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
         )
@@ -252,6 +288,12 @@ def test_config_rule(tmp_path):
         tmp_path / "q", quantization_config = {"quant_method": "bitsandbytes", "load_in_8bit": True}
     )
     assert "pre-quantized" in oq._int8_auto_config_reason({"model_name": quant}, {})
+    (tmp_path / "m").mkdir()
+    modelopt = _config_dir(tmp_path / "m")
+    (tmp_path / "m" / "hf_quant_config.json").write_text(
+        json.dumps({"producer": {"name": "modelopt"}, "quantization": {"quant_algo": "FP8"}})
+    )
+    assert "pre-quantized" in oq._int8_auto_config_reason({"model_name": modelopt}, {})
     assert oq._int8_auto_config_reason({"model_name": str(tmp_path / "missing")}, {}) is not None
     assert (
         oq._int8_auto_config_reason({"model_name": _config_dir(tmp_path)}, {"gguf_file": "x.gguf"})
@@ -284,7 +326,7 @@ def test_config_probe_forwards_offline_and_cache_options(monkeypatch):
 
     monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", fake)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
-    # Only the call's own flag decides here, whatever HF_HUB_OFFLINE the test runner was started with.
+    # Ignore the test runner's HF_HUB_OFFLINE.
     monkeypatch.setattr(
         loader_utils, "_get_effective_local_files_only", lambda kw: bool(kw.get("local_files_only"))
     )
@@ -295,7 +337,7 @@ def test_config_probe_forwards_offline_and_cache_options(monkeypatch):
         "attn_implementation": "sdpa",
     }
     assert oq._int8_auto_config_reason({"model_name": "org/m", "revision": "r"}, extra) is not None
-    ((seen, env),) = calls  # offline asked: one offline read, no network attempt
+    ((seen, env),) = calls
     assert (
         seen["local_files_only"] is True and seen["cache_dir"] == "/c" and seen["revision"] == "r"
     )
@@ -354,7 +396,7 @@ def test_rocm_true_stays_bitsandbytes_and_int8_refuses(wrapped):
     from unsloth import precision as P
 
     if P.current_gpu_class() == "rocm_gfx12":
-        # RDNA4 runs the explicit int8 LoRA base (the torch._int_mm route); every other ROCm GPU refuses it.
+        # RDNA4 runs the explicit int8 LoRA base via torch._int_mm; other ROCm GPUs refuse.
         assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16) == "int8_lora_rotated"
     else:
         with pytest.raises(P.PrecisionRefused):
@@ -363,7 +405,7 @@ def test_rocm_true_stays_bitsandbytes_and_int8_refuses(wrapped):
 
 @pytest.mark.skipif(not _ROCM, reason = "needs a ROCm GPU")
 def test_rocm_int_mm_matches_reference():
-    # Not used by Unsloth on ROCm; records whether the int8 GEMM a future ROCm int8 base would need is exact.
+    # Unused on ROCm by Unsloth; checks the GEMM a future ROCm int8 base needs is exact.
     a = torch.randint(-127, 128, (256, 512), dtype = torch.int8, device = "cuda")
     b = torch.randint(-127, 128, (512, 256), dtype = torch.int8, device = "cuda")
     out = torch._int_mm(a, b)
@@ -432,7 +474,6 @@ def _gpu(
 
 @pytest.fixture
 def bnb_missing(monkeypatch):
-    """bitsandbytes absent as the stand-in probe reports it; checkpoint plain 16-bit, wide, fits in memory."""
     monkeypatch.setattr(oq, "_bnb8_unavailable_reason", lambda: "it is not installed")
     monkeypatch.setattr(
         oq, "_int8_auto_config_reason", lambda arguments, extra, check_hidden = True: None
@@ -444,7 +485,7 @@ def bnb_missing(monkeypatch):
 
 FP8 = (False, False, True, None)
 INT8 = (False, False, False, "int8_lora")
-REFUSE = (False, True, False, None)  # load_in_8bit = True reaches the loader's LLM.int8 refusal
+REFUSE = (False, True, False, None)  # the loader's LLM.int8 refusal
 
 
 @pytest.mark.parametrize(
@@ -452,13 +493,13 @@ REFUSE = (False, True, False, None)  # load_in_8bit = True reaches the loader's 
     [
         ((7, 5), INT8),
         ((8, 0), INT8),  # int8 gate explicit (#20112), no fp8 hardware
-        ((8, 9), INT8),  # on-the-fly load_in_fp8 needs 9.0+; the int8 gate is explicit
+        ((8, 9), INT8),  # on-the-fly load_in_fp8 needs 9.0+
         ((9, 0), FP8),  # int8 unprobed
         ((10, 0), FP8),  # int8 unprobed
-        ((12, 0), INT8),  # the measured int8 pick runs before any fallback
+        ((12, 0), INT8),  # int8 pick precedes fallback
     ],
 )
-# sm120 below the int8 hidden-size gate: the int8 pick declines and fp8 takes over.
+# sm120 below the int8 hidden-size gate falls back to fp8.
 def test_true_without_bitsandbytes_falls_back(
     wrapped, bnb_missing, monkeypatch, capsys, capability, want
 ):
@@ -552,12 +593,10 @@ def test_loaded_base_kind_reads_every_linear():
             layers[-1].weight.quant_state = object()  # what bitsandbytes Params4bit carries
         return torch.nn.Sequential(*layers)
 
-    # A 16-bit tower / head listed before the quantized decoder: still a quantized base.
     assert (
         f8t._loaded_base_kind(model(torch.bfloat16, torch.bfloat16, quantized_last = True))
         == "quantized"
     )
-    # An fp32 router or head first beside 16-bit layers: a 16-bit base.
     assert f8t._loaded_base_kind(model(torch.float32, torch.bfloat16)) is None
     assert f8t._loaded_base_kind(model(torch.float32, torch.float32)) == "float32"
     assert f8t._loaded_base_kind(model(torch.float16)) is None

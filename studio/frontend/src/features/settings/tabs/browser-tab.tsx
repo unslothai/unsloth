@@ -41,6 +41,7 @@ import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { ArrowUpRight01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -131,7 +132,7 @@ function DownloadSiteRows() {
                   size="icon"
                   className="size-8"
                   aria-label={t("browser.downloadSitesRemove", { host: origin })}
-                  onClick={() => setDownloadSite(origin, null)}
+                  onClick={onceOnDoubleClick(() => setDownloadSite(origin, null))}
                 >
                   <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
                 </Button>
@@ -168,6 +169,7 @@ export function BrowserTab() {
   const askBeforeDownloading = useBrowserPrefsStore((state) => state.askBeforeDownloading);
   const askBeforeProgramDownloads = useBrowserPrefsStore((state) => state.askBeforeProgramDownloads);
   const annotationScreenshots = useBrowserPrefsStore((state) => state.annotationScreenshots);
+  const blockAds = useBrowserPrefsStore((state) => state.blockAds);
   const {
     setOpenLinksInBrowser,
     setOpenFilesInBrowser,
@@ -187,6 +189,7 @@ export function BrowserTab() {
     setAskBeforeDownloading,
     setAskBeforeProgramDownloads,
     setAnnotationScreenshots,
+    setBlockAds,
   } = useBrowserPrefsStore.getState();
   const [clearOpen, setClearOpen] = useState(false);
   const importInput = useRef<HTMLInputElement | null>(null);
@@ -351,6 +354,11 @@ export function BrowserTab() {
             </SelectContent>
           </Select>
         </SettingsRow>
+        {native ? (
+          <SettingsRow label={t("browser.blockAdsSetting")} description={t("browser.blockAdsSettingDescription")}>
+            <Switch aria-label={t("browser.blockAdsSetting")} checked={blockAds} onCheckedChange={setBlockAds} />
+          </SettingsRow>
+        ) : null}
       </SettingsSection>
 
       <SettingsSection title={t("browser.addressBarTitle")}>

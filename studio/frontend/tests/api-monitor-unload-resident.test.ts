@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// The page .tsx cannot be imported here, so its Unload sequence is tested via its plain module.
 import {
   type ResidentModel,
   type UnloadResidentDeps,
@@ -18,10 +17,7 @@ function resident(checkpoint: string, advertised?: string): ResidentModel {
   };
 }
 
-/**
- * A backend whose resident model follows `timeline`, one entry per status read. Unloading an id
- * that a concurrent load already replaced returns 200 and evicts nothing.
- */
+/** Unloading an id a concurrent load already replaced returns 200 and evicts nothing. */
 function backend(timeline: (ResidentModel | null)[]): UnloadResidentDeps & {
   readonly sent: string[];
   readonly reads: number;
@@ -71,7 +67,6 @@ test("nothing loaded: no unload is sent", async () => {
 });
 
 test("an API auto-switch under the click does not leave the new model resident", async () => {
-  // A switch between the status read and /unload makes the unload a 200 no-op, so it must recheck.
   const b = backend([resident("/models/a.gguf"), resident("/models/b.gguf")]);
   const result = await unloadResident(b);
   assert.equal(b.peek(), null, "B must not stay resident");

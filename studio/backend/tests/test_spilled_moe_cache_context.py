@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto context for a spilled Qwen4 under the expert cache keeps a minimum cache share (_QWEN4_SPILL_MIN_CACHE_SHARE)."""
-
 from __future__ import annotations
 
 import sys
@@ -60,17 +58,16 @@ def _search(
 
 
 def test_the_cache_share_search():
-    # 6 GiB of cache room over 10 GiB of experts: 0.4 holds while the KV takes at most 2 GiB (131072 cells).
+    # 6 GiB cache room over 10 GiB experts: share 0.4 holds while KV is at most 2 GiB (131072 cells).
     assert _search(100_000) == (100_000, pytest.approx(0.6 - 100_000 * 16384 / (10 * GIB)))
     ctx, share = _search(200_000)
     assert ctx == 131072 and share == pytest.approx(0.4)
     # MTP's draft KV is charged like the target's.
     assert _search(200_000, mtp = 1 * GIB)[0] == 65536
-    # Below the share already at the floor: the floor, never under it, never above the request.
+    # Below the share at the floor: return the floor, never under it, never above the request.
     ctx, share = _search(200_000, dense_gib = 5)
     assert ctx == 32768 and share < 0.4
     assert _search(16384, dense_gib = 5)[0] == 16384
-    # Unpriceable: unchanged.
     assert _search(200_000, experts_gib = 0) == (200_000, None)
 
 
@@ -80,6 +77,7 @@ def _arch(
     n_ctx = 0,
     caps_extra = None,
     sidecar_bytes = None,
+    ram_mib = 64 * 1024,
     **load_kwargs,
 ):
     tmp_path.mkdir(parents = True, exist_ok = True)
@@ -94,7 +92,7 @@ def _arch(
     backend._context_length = 1048576
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
-    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._available_system_memory_mib = lambda: ram_mib
     backend._gguf_tensor_scan = lambda _path: ("qwen4exp", dict(_TABLE_TENSORS), int(20 * GIB))
     caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
     caps.update(placement._CACHE_CAPS_ON)
@@ -111,7 +109,7 @@ def _spilled_qwen4(tmp_path, **load_kwargs):
 
 
 def test_the_floor_is_per_serving_slot(tmp_path, _moe_cache_host, _cache_share_binds):
-    # Two default slots under a capped spill: the cap stops at two reasoning floors, not one.
+    # Two default slots: the cap stops at two reasoning floors, not one.
     _, cmd = _spilled_qwen4(tmp_path, n_parallel = 2, caps_extra = {"supports_kv_unified": True})
     assert _flag(cmd, "--parallel") == "2", cmd
     assert _ctx(cmd) >= 2 * lc._REASONING_SLOT_CTX_FLOOR, cmd
@@ -123,7 +121,7 @@ def _ctx(cmd):
 
 @pytest.fixture
 def _cache_share_binds(monkeypatch):
-    # The fake card's cache holds about 0.75 of its experts at the 25% context; ask for more so the cap binds.
+    # The fake cache holds about 0.75 of experts at 25% context; ask more so the cap binds.
     monkeypatch.setattr(lc, "_QWEN4_SPILL_MIN_CACHE_SHARE", 0.9)
     monkeypatch.setattr(lc, "_QWEN4_SPILL_CTX_CACHE_SHARE_CUDA", 0.9)
 
@@ -168,7 +166,7 @@ def test_a_chosen_speculative_mode_keeps_the_context(
 def test_only_qwen4_trades_context_for_the_cache(
     tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
 ):
-    # Other qwen4exp models keep the 25% rule alone: the switch does not move them.
+    # Other qwen4exp models keep the 25% rule alone.
     _, on = _arch(tmp_path / "on", "unsloth/Qwen3.8-Flash-Next-GGUF")
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
     _, off = _arch(tmp_path / "off", "unsloth/Qwen3.8-Flash-Next-GGUF")
@@ -308,4 +306,56 @@ def test_a_chosen_dflash_keeps_the_context(
     assert _flag(on, "--spec-type") == "draft-dflash", on
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
     off = _auto_dflash_spill(tmp_path / "off", monkeypatch, speculative_type = "dflash")
+    assert _ctx(on) == _ctx(off), (on, off)
+
+
+def _never_called():
+    raise AssertionError("lazy bytes priced although the whole GGUF fits")
+
+
+def test_the_host_ram_gate_discounts_the_streamed_lookup_tables(monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    ok = lc._spill_cache_cap_host_ram_ok
+    assert ok(64 * GIB, 33 * GIB, _never_called)
+    assert ok(int(27.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 0)
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 4 * GIB)
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: 1 / 0)
+    assert not ok(int(11.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
+    assert not ok(int(27.5 * GIB), 33 * GIB, lambda: int(11.65 * GIB))
+    assert ok(64 * GIB, 33 * GIB, _never_called)
+
+
+def test_a_32gb_host_trades_context_for_the_cache_on_a_mapped_load(
+    tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
+):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    _, capped = _spilled_qwen4(tmp_path / "on", ram_mib = 28 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
+    _, wide = _spilled_qwen4(tmp_path / "off", ram_mib = 28 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    _, uncapped = _spilled_qwen4(tmp_path / "ctx_off", ram_mib = 28 * 1024)
+    assert placement._has_moe_cache(capped), capped
+    assert lc._REASONING_SLOT_CTX_FLOOR <= _ctx(capped) < _ctx(wide), (capped, wide)
+    # With the mapped gate off the cap never fires.
+    assert _ctx(wide) == _ctx(uncapped), (wide, uncapped)
+
+
+def test_a_16gb_host_keeps_the_context(tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    _, on = _spilled_qwen4(tmp_path / "on", ram_mib = 12 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
+    _, off = _spilled_qwen4(tmp_path / "off", ram_mib = 12 * 1024)
+    assert _ctx(on) == _ctx(off), (on, off)
+
+
+def test_rocm_keeps_the_whole_gguf_gate(tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch):
+    monkeypatch.delenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_llama_server_runs_on_rocm", staticmethod(lambda *a, **k: True)
+    )
+    _, on = _spilled_qwen4(tmp_path / "on", ram_mib = 28 * 1024)
+    monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_MAPPED_ENV, "off")
+    _, off = _spilled_qwen4(tmp_path / "off", ram_mib = 28 * 1024)
     assert _ctx(on) == _ctx(off), (on, off)

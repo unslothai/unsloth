@@ -67,14 +67,14 @@ test("the first outside click shows no hint text, only the nudge", () => {
   assert.match(dialog, /animate\(NUDGE/);
 });
 
-test("the model picker card is not drawn under the open onboarding dialog", () => {
+test("the + menu card is not drawn under the open onboarding dialog", () => {
   const card = readFileSync(
     new URL(
-      "../src/components/assistant-ui/model-picker-announcement.tsx",
+      "../src/components/assistant-ui/side-panel-announcement.tsx",
       import.meta.url,
     ),
     "utf8",
   );
   assert.match(card, /useOnboardingStore\(\(s\) => s\.pages !== null\)/);
-  assert.match(card, /\{!dismissed && !onboarding && \(/);
+  assert.match(card, /\{!onboarding && \(/);
 });

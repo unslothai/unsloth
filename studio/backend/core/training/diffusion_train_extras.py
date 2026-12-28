@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in LoRA EMA, bit-identical cond cache, aspect bucketing; helpers avoid torch at import."""
-
 from __future__ import annotations
 
 import hashlib
@@ -15,9 +13,7 @@ from typing import Any, Iterable, Optional
 
 
 def accumulate_loss(acc: Any, loss: Any, accumulation_steps: int) -> Any:
-    """``acc + float(loss) / accumulation_steps`` without a per-micro-step host sync: an fp64 device sum is the same
-    IEEE arithmetic as the Python float one. Devices without fp64 (MPS, Arc / integrated XPUs) keep the Python float.
-    Read with loss_value."""
+    """Avoids a host sync per micro-step; devices without fp64 keep the Python float."""
     detached = loss.detach()
     if detached.device.type not in ("cpu", "cuda"):
         from core.inference.video_minimax_h3_pdd import device_has_fp64
@@ -31,22 +27,10 @@ def loss_value(acc: Any) -> float:
     return 0.0 if acc is None else float(acc)
 
 
-# Effective decay = min(decay, (1 + n) / (WARMUP_OFFSET + n)).
-
 _EMA_WARMUP_OFFSET = 10.0
 
 
 class LoRAEMA:
-    """Exponential moving average over a model's TRAINABLE parameters only.
-
-    For a LoRA run the trainable set is just the adapter matrices, so the
-    shadow costs megabytes, not the gigabytes a full-model EMA would. Shadows
-    are stored keyed by parameter name (stable across re-wraps) on the same
-    device/dtype as the source params, and updated in-place:
-
-        shadow = decay * shadow + (1 - decay) * param
-    """
-
     def __init__(
         self,
         model: Any,
@@ -79,14 +63,12 @@ class LoRAEMA:
         self.updates = 0
 
     def effective_decay(self) -> float:
-        """The decay used for the NEXT update (after ``updates`` prior ones)."""
         if not self.warmup:
             return self.decay
         step = self.updates + 1
         return min(self.decay, step / (_EMA_WARMUP_OFFSET + step))
 
     def _update_lists(self, model: Any) -> tuple[list, list]:
-        """(shadows, params) for ``model``, cached per model."""
         import weakref
 
         cached = getattr(self, "_lists", None)
@@ -101,12 +83,11 @@ class LoRAEMA:
             params.append(p.detach())
         try:
             self._lists = (weakref.ref(model), shadows, params)
-        except TypeError:  # not weak-referenceable: rebuild each call
+        except TypeError:
             self._lists = None
         return shadows, params
 
     def update(self, model: Any) -> None:
-        """Apply one EMA update from ``model``'s current trainable params."""
         import torch
 
         decay = self.effective_decay()
@@ -147,7 +128,6 @@ class LoRAEMA:
         self.updates = max(0, int(updates or 0))
 
     def copy_to(self, model: Any) -> dict[str, Any]:
-        """Write shadow values into params, returning displaced originals for restore to undo."""
         import torch
 
         backup: dict[str, Any] = {}
@@ -172,7 +152,6 @@ class LoRAEMA:
 
 
 def save_ema_adapter(ema: "LoRAEMA", transformer: Any, spec_save: Any, out_dir: str) -> str:
-    """Temporarily swaps EMA shadows into the live LoRA params for the diffusers export path, then restores the trained weights."""
     from peft.utils import get_peft_model_state_dict
 
     ema_dir = Path(out_dir) / "ema"
@@ -192,16 +171,17 @@ _LATENT_CACHE_VERSION = "2"
 
 
 def _latent_cache_salt() -> str:
-    """Windows ROCm keys apart: latents encoded there before its VAE attention was routed to exact math are wrong."""
+    """Keys ROCm setups that miscomputed wide VAE attention apart, so their old wrong latents are not reused."""
     try:
-        from core.inference.diffusion_vae_attn_chunked import windows_rocm
-        return "w" if windows_rocm() else ""
+        from core.inference import diffusion_vae_attn_chunked as chunked
+        if chunked.windows_rocm():
+            return "w"
+        return "g" if chunked.linux_wide_heads_untrusted() else ""
     except Exception:  # noqa: BLE001 -- unknown keeps the shared key
         return ""
 
 
 def _file_content_hash(path: str) -> str:
-    """return a truncated sha256; renames preserve cache entries while edits invalidate them."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -246,7 +226,7 @@ _CACHE_SOURCE_SUBDIRS = ("text_encoder", "tokenizer", "vae", "audio_vae", "conne
 
 
 def source_revision(ref: Any) -> str:
-    """A repo id or path is not a version; the marker tracks content so stale cache is not reused; it must never load the encoders."""
+    """A repo id is not a version: tracks content so stale cache is not reused; never load the encoders."""
     import os  # noqa: PLC0415 - keep the module import list light for the subprocess
     try:
         name = str(ref or "").strip()
@@ -289,25 +269,21 @@ def source_revision(ref: Any) -> str:
         return "unresolved"
 
 
-# The persistent training conditioning cache is on by default; these turn the DEFAULT location off
-# (an explicit cond_cache_dir is still honoured) and bound what any cache directory may hold.
+# The off switch covers the default location; an explicit cond_cache_dir is still honoured.
 TRAIN_COND_CACHE_ENV = "UNSLOTH_DIFFUSION_TRAIN_COND_CACHE"
 TRAIN_COND_CACHE_MAX_GB_ENV = "UNSLOTH_DIFFUSION_TRAIN_COND_CACHE_MAX_GB"
 _DEFAULT_COND_CACHE_MAX_GB = 20.0
-# cond_cache_dir values meaning "no persistent cache for this run" (blank means the default instead).
+# Blank means the default directory, not off.
 COND_CACHE_OFF_VALUES = frozenset({"off", "none", "false", "0", "no", "disabled"})
-# Under the account workspace (beside the other Studio caches), never the outputs root the run listings scan.
+# Never under the outputs root, which the run listings scan.
 DEFAULT_COND_CACHE_SUBDIR = "cache/diffusion-train-cond"
-# Only files this cache wrote are ever evicted, so a user directory holding other files is safe: a candidate needs a
-# cache key name (kind, then ``_v`` and a version digit) and the cache's own safetensors header metadata.
+# Only files this cache wrote are ever evicted, so a user directory holding other files is safe.
 _CACHE_ENTRY_NAME = re.compile(r"^(?:lat|txt|h3clip|h3img)_v\d[^/\\]*\.safetensors$")
-# Written into every entry's header; entries from before the marker carry exactly the legacy metadata keys below.
+# Entries older than this owner marker carry exactly the legacy metadata keys.
 _CACHE_OWNER_KEY = "unsloth_cond_cache"
 _CACHE_OWNER_VALUE = "1"
 _CACHE_LEGACY_META_KEYS = frozenset({"version", "family", "none_slots", "count"})
-# Our headers list a handful of tensors; a larger header is not one of ours and is never parsed.
 _CACHE_MAX_HEADER_BYTES = 1 << 20
-# A write that would leave less than this free on the cache's disk is skipped (the run then saves its adapter).
 _COND_CACHE_DISK_RESERVE_BYTES = 2 << 30
 
 
@@ -321,7 +297,6 @@ def default_cond_cache_enabled() -> bool:
 
 
 def default_cond_cache_dir() -> Optional[Path]:
-    """Default cache dir for the account; None when off or paths unresolvable (re-encode only)."""
     if not default_cond_cache_enabled():
         return None
     try:
@@ -332,8 +307,6 @@ def default_cond_cache_dir() -> Optional[Path]:
 
 
 def effective_cond_cache_dir(value: Any) -> Optional[str]:
-    """What a trainer opens for ``cfg.cond_cache_dir``: an off value is None, an explicit directory is itself,
-    unset (None or blank) is the default directory unless the default is switched off."""
     if cond_cache_is_off(value):
         return None
     text = str(value).strip() if value is not None else ""
@@ -344,7 +317,6 @@ def effective_cond_cache_dir(value: Any) -> Optional[str]:
 
 
 def cond_cache_max_bytes() -> int:
-    """Size cap of one cache directory (oldest entries evicted first); 0 or a negative value means no cap."""
     import os  # noqa: PLC0415
 
     raw = (os.environ.get(TRAIN_COND_CACHE_MAX_GB_ENV) or "").strip()
@@ -356,18 +328,14 @@ def cond_cache_max_bytes() -> int:
 
 
 def compact_cache_namespace(family: str, *parts: str) -> str:
-    """Readable family, hashed rest: long local paths cannot push keys past the 255-byte limit."""
     digest = hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:20]
     return f"{_sanitize(family)}-{digest}"
 
 
-# Longest readable namespace in a key; longer ones keep a prefix plus a hash of the whole.
 _MAX_FAMILY_CHARS = 96
 
 
 def _is_cache_entry(path: str) -> bool:
-    """True only for safetensors files this cache wrote: owner marker or exactly the legacy keys
-    over t<i> tensors; reads only the header; unreadable or unexpected files are never evicted."""
     try:
         with open(path, "rb") as f:
             head = f.read(8)
@@ -400,16 +368,7 @@ def _is_cache_entry(path: str) -> bool:
 
 
 class PersistentConditioningCache:
-    """One safetensors file per cached item under ``cache_dir``.
-
-    Keys carry everything that changes the encoded tensors: the cache format
-    version, family, resolution (or explicit bucket shape), the source content
-    hash, and -- for latents -- the crop/flip variant. Tensors are stored fp32
-    exactly as the trainer's in-memory path holds them, so a reload is
-    bit-identical to a fresh encode.
-
-    The directory is bounded by ``max_bytes`` (``cond_cache_max_bytes()`` by default): a write that takes it over
-    the cap evicts the least recently used entries (mtime, refreshed on every hit). Best-effort, never fatal."""
+    """Tensors are stored fp32 as the trainer holds them, so a reload is bit-identical to a fresh encode."""
 
     def __init__(
         self,
@@ -422,7 +381,7 @@ class PersistentConditioningCache:
         self.root = Path(cache_dir).expanduser()
         self.family = _sanitize(family)
         if len(self.family) > _MAX_FAMILY_CHARS:
-            # A local base path in the namespace would push a key past the 255-byte file-name limit.
+            # A long namespace would push a key past the 255-byte file-name limit.
             digest = hashlib.sha256(self.family.encode("utf-8")).hexdigest()[:20]
             self.family = f"{self.family[:_MAX_FAMILY_CHARS - 21]}-{digest}"
         self.resolution = int(resolution)
@@ -433,9 +392,7 @@ class PersistentConditioningCache:
         )
         self.root.mkdir(parents = True, exist_ok = True)
         self.max_bytes = cond_cache_max_bytes() if max_bytes is None else int(max_bytes)
-        # Running size of the directory, read once here and kept current by put(); None until measured.
         self._bytes: Optional[int] = None
-        # (name, inode, size) of files already confirmed as entries this cache wrote, so a rescan skips the header read.
         self._owned: set[tuple[str, int, int]] = set()
 
     def _entries(self) -> list[tuple[float, int, Path]]:
@@ -456,7 +413,6 @@ class PersistentConditioningCache:
         return out
 
     def _account(self, added: int, keep: Path) -> None:
-        """Evict oldest-first until the directory is under the cap again; ``keep`` (just written) goes last."""
         if self.max_bytes <= 0:
             return
         try:
@@ -468,7 +424,6 @@ class PersistentConditioningCache:
                 return
             entries = sorted(self._entries(), key = lambda t: (t[2] == keep, t[0], t[2].name))
             total = sum(size for _m, size, _p in entries)
-            # Down to 90% of the cap, so a run writing many entries does not rescan on every put.
             target = int(self.max_bytes * 0.9)
             for _mtime, size, path in entries:
                 if total <= target:
@@ -490,7 +445,6 @@ class PersistentConditioningCache:
             pass
 
     def entry_key(self, kind: str, version: str, source_path: Optional[str], *parts: Any) -> str:
-        """Generic key: ``{kind}_v{version}_{family}_{parts...}_{source content hash}``. Every part is sanitized."""
         fields = [f"{kind}_v{version}", self.family]
         fields += [_sanitize(str(p)) for p in parts]
         if source_path is not None:
@@ -504,7 +458,6 @@ class PersistentConditioningCache:
         shape: Optional[tuple[int, int]] = None,
         content_hash: Optional[str] = None,
     ) -> str:
-        """``content_hash``: ``self.content_hash(image_path)`` read once by a caller keying many variants of one image."""
         u_left, u_top, flip = variant
         geom = f"{shape[0]}x{shape[1]}" if shape else str(self.resolution)
         var = f"{u_left:.6f}_{u_top:.6f}_{int(bool(flip))}"
@@ -531,7 +484,6 @@ class PersistentConditioningCache:
             return False
 
     def put(self, key: str, tensors: Iterable[Any]) -> None:
-        """store an ordered tensor tuple with None slots recorded for exact reconstruction."""
         from safetensors.torch import save_file
 
         named: dict[str, Any] = {}
@@ -562,7 +514,7 @@ class PersistentConditioningCache:
             save_file(named, str(tmp), metadata = meta)
             tmp.replace(final)
         except BaseException:
-            # A full disk or a stop mid-write must not leave a partial file the size cap never counts.
+            # A partial file would never count toward the size cap.
             try:
                 tmp.unlink()
             except OSError:
@@ -575,12 +527,11 @@ class PersistentConditioningCache:
         self._account(size, final)
 
     def get(self, key: str) -> Optional[tuple]:
-        """Load a tuple previously stored with ``put``; None if absent/corrupt."""
         path = self.path_for(key)
         try:
             if not path.is_file():
                 return None
-        except OSError:  # an unusable name is a miss, never fatal
+        except OSError:
             return None
         try:
             from safetensors import safe_open
@@ -592,7 +543,6 @@ class PersistentConditioningCache:
                 out: list[Any] = []
                 for i in range(count):
                     out.append(None if i in none_slots else f.get_tensor(f"t{i}"))
-            # Least recently USED goes first under the size cap, so a hit refreshes the entry.
             self._touch(path)
             return tuple(out)
         except Exception:  # noqa: BLE001 -- a corrupt entry is re-encoded, never fatal
@@ -603,7 +553,6 @@ class PersistentConditioningCache:
 
 BUCKET_DIVISOR = 64
 
-# Widest bucket aspect ratio; more extreme images clamp to it, as is common for panoramas.
 MAX_BUCKET_RATIO = 2.0
 
 
@@ -612,7 +561,6 @@ def bucket_resolutions(
     divisor: int = BUCKET_DIVISOR,
     max_ratio: float = MAX_BUCKET_RATIO,
 ) -> list[tuple[int, int]]:
-    """The exact legacy square plus kohya BucketManager buckets (tallest grid height within resolution**2)."""
     base = int(resolution)
     area = base * base
     out = {(base, base)}
@@ -627,7 +575,6 @@ def bucket_resolutions(
 
 
 def nearest_bucket(width: int, height: int, buckets: list[tuple[int, int]]) -> tuple[int, int]:
-    """Closest aspect in log space; ties: larger area, then sorted order (deterministic)."""
     if width <= 0 or height <= 0:
         raise ValueError("image dimensions must be positive")
     r = math.log(width / height)
@@ -641,7 +588,6 @@ def compute_bucket(
     divisor: int = BUCKET_DIVISOR,
     max_ratio: float = MAX_BUCKET_RATIO,
 ) -> tuple[int, int]:
-    """The (bucket_w, bucket_h) for an image of ``width`` x ``height``."""
     return nearest_bucket(width, height, bucket_resolutions(base_resolution, divisor, max_ratio))
 
 
@@ -659,15 +605,12 @@ def assign_buckets(
 
 
 def cover_resize_dims(width: int, height: int, canvas_w: int, canvas_h: int) -> tuple[int, int]:
-    """Smallest uniform scale covering the canvas (square canvas = legacy short-side resize)."""
     scale = max(canvas_w / width, canvas_h / height)
     return max(canvas_w, round(width * scale)), max(canvas_h, round(height * scale))
 
 
 def oriented_image_size(path: str) -> tuple[int, int]:
-    """(width, height) after EXIF orientation, from the header only (no pixel decode)."""
     from PIL import Image
-
     with Image.open(path) as im:
         w, h = im.size
         try:
@@ -678,10 +621,7 @@ def oriented_image_size(path: str) -> tuple[int, int]:
 
 
 class BucketBatchSampler:
-    """Batch indices so every batch comes from ONE bucket (one latent shape).
-
-    Epoch-style like PermutationBatchSampler: every image once per cycle; a bucket's last partial
-    batch wraps within itself so shapes stay fixed."""
+    """A bucket's last partial batch wraps within itself so shapes stay fixed."""
 
     def __init__(self, buckets: dict[tuple[int, int], list[int]], rng: random.Random):
         if not buckets or not any(buckets.values()):

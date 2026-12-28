@@ -153,7 +153,7 @@ logs = [
     {k: v for k, v in h.items() if k.startswith("eval_reward")} for h in trainer.state.log_history
 ]
 result = dict(scored = scored, marks = marks, eval_logs = [l for l in logs if l])
-with open(os.path.join(out, f"result_{rank}.json"), "w") as f:
+with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 if tp:
     dist.destroy_process_group()

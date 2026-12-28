@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The image / video status and load-progress polls never run blocking engine work on the event loop.
-
-``load_progress()`` walks the Hub cache (one ``stat`` per blob), and the first engine lookup imports and builds
-the backend. Both are blocking calls; run on the loop, a slow disk or a cold import under host-memory pressure
-freezes every other request (health, the other polls) for as long as they take."""
-
 from __future__ import annotations
 
 import contextlib
@@ -25,29 +19,24 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from routes.inference import studio_router
 from routes.video import router as video_router
 
-_BLOCK_S = 1.0
-# A loop-blocked server answers the ping after about _BLOCK_S; an unblocked one at once.
-_PING_BUDGET_S = 0.3
+from ._loop_probe import LoopProbe
 
 
 class _SlowEngine:
-    """A media engine whose progress read blocks, the way a cache walk on a busy disk does."""
-
     _loading = None
     _state = None
 
     def __init__(self, block_load_progress: bool = True) -> None:
         self.block_load_progress = block_load_progress
-        self.entered = threading.Event()
+        self.probe = LoopProbe()
 
     def status(self):
         return {"loaded": False, "repo_id": None, "family": None, "cpu_offload": False}
 
     def load_progress(self):
-        self.entered.set()
         if self.block_load_progress:
-            time.sleep(_BLOCK_S)
-        # Image progress names its bytes bytes_downloaded / bytes_total, video downloaded_bytes / expected_bytes.
+            self.probe.block()
+        # Image progress uses bytes_downloaded / bytes_total, video downloaded_bytes / expected_bytes.
         return {
             "phase": "downloading",
             "bytes_downloaded": 1,
@@ -77,7 +66,7 @@ def _app() -> FastAPI:
 
 @contextlib.contextmanager
 def _served(app: FastAPI):
-    """A real uvicorn server on a thread: its loop is the one a blocking handler would hold."""
+    """A real uvicorn server, whose loop a blocking handler would hold."""
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -96,8 +85,7 @@ def _served(app: FastAPI):
         thread.join(timeout = 10)
 
 
-def _ping_while(path: str, started: threading.Event) -> tuple[float, int]:
-    """Latency of /ping sent while ``path`` sits in its blocking call, and ``path``'s own status code."""
+def _ping_while(path: str, probe: LoopProbe) -> int:
     with _served(_app()) as base:
         result: dict = {}
 
@@ -106,13 +94,12 @@ def _ping_while(path: str, started: threading.Event) -> tuple[float, int]:
 
         slow = threading.Thread(target = _slow)
         slow.start()
-        assert started.wait(10), f"{path} never reached the blocking call"
-        t0 = time.perf_counter()
+        assert probe.entered.wait(10), f"{path} never reached the blocking call"
         ping = httpx.get(base + "/ping", timeout = 30)
-        elapsed = time.perf_counter() - t0
+        probe.loop_ran.set()
         slow.join(timeout = 30)
         assert ping.status_code == 200
-        return elapsed, result.get("code")
+        return result.get("code")
 
 
 @pytest.fixture
@@ -132,53 +119,49 @@ def video_engine(monkeypatch):
 
 
 def test_image_load_progress_does_not_block_the_loop(image_engine):
-    elapsed, code = _ping_while("/api/inference/images/load-progress", image_engine.entered)
+    code = _ping_while("/api/inference/images/load-progress", image_engine.probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind images/load-progress"
+    assert image_engine.probe.loop_stayed_free, "/ping waited behind images/load-progress"
 
 
 def test_video_load_progress_does_not_block_the_loop(video_engine):
-    elapsed, code = _ping_while("/api/inference/video/load-progress", video_engine.entered)
+    code = _ping_while("/api/inference/video/load-progress", video_engine.probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind video/load-progress"
+    assert video_engine.probe.loop_stayed_free, "/ping waited behind video/load-progress"
 
 
 def test_image_status_first_engine_lookup_does_not_block_the_loop(monkeypatch):
-    """The first status poll imports and builds the image backend; that must not hold the loop."""
     engine = _SlowEngine(block_load_progress = False)
-    entered = threading.Event()
+    probe = LoopProbe()
 
     def _cold_lookup():
-        entered.set()
-        time.sleep(_BLOCK_S)
+        probe.block()
         return engine
 
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", _cold_lookup)
     monkeypatch.setattr(engine_router, "_active_engine_name", "diffusers")
     monkeypatch.setattr(engine_router, "_fallback_reason", None)
-    elapsed, code = _ping_while("/api/inference/images/status", entered)
+    code = _ping_while("/api/inference/images/status", probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind images/status"
+    assert probe.loop_stayed_free, "/ping waited behind images/status"
 
 
 def test_image_load_progress_first_engine_lookup_does_not_block_the_loop(monkeypatch):
     engine = _SlowEngine(block_load_progress = False)
-    entered = threading.Event()
+    probe = LoopProbe()
 
     def _cold_lookup():
-        entered.set()
-        time.sleep(_BLOCK_S)
+        probe.block()
         return engine
 
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", _cold_lookup)
     monkeypatch.setattr(engine_router, "_active_engine_name", "diffusers")
-    elapsed, code = _ping_while("/api/inference/images/load-progress", entered)
+    code = _ping_while("/api/inference/images/load-progress", probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind images/load-progress"
+    assert probe.loop_stayed_free, "/ping waited behind images/load-progress"
 
 
 def test_load_progress_body_unchanged(image_engine, video_engine):
-    """Same answer as before the move off the loop."""
     image_engine.block_load_progress = False
     video_engine.block_load_progress = False
     from fastapi.testclient import TestClient
@@ -225,7 +208,7 @@ def test_load_progress_body_unchanged(image_engine, video_engine):
 def test_cold_engine_built_once_across_threads(
     monkeypatch, module_name, attribute, cls_name, getter
 ):
-    """Status and load-progress polls now look the engine up on worker threads at the same time."""
+    """Status and load-progress polls look the engine up on worker threads concurrently."""
     import importlib
 
     module = importlib.import_module(module_name)

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""An explicit quantization_config must not be swapped for a pre-quantized repo's saved one by the name remap."""
 
 import pytest
 
@@ -28,7 +27,7 @@ def _no_remote_mapper():
 
 @pytest.fixture
 def bnb_host(monkeypatch):
-    # CPU hosts turn bitsandbytes off, which skips the 4bit remap entirely; pretend a CUDA host where it runs.
+    # CPU hosts turn bitsandbytes off, skipping the 4bit remap; pretend a CUDA host.
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)
     monkeypatch.setattr(loader, "ALLOW_PREQUANTIZED_MODELS", True)
     monkeypatch.setattr(loader_utils, "_get_new_mapper", _no_remote_mapper)

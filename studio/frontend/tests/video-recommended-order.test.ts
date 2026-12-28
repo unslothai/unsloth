@@ -17,7 +17,7 @@ import {
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { orderRecommendedRows } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
 
-const HOSTS: HostClass[] = ["unknown", "gguf-only", "cpu-only", "accelerated", "dense-quant"];
+const HOSTS: HostClass[] = ["unknown", "gguf-only", "cpu-only", "torch-free", "accelerated", "dense-quant"];
 const FP8 = ["fp8"];
 
 type Row = { id: string; isGguf?: boolean };
@@ -76,6 +76,15 @@ test("video on an accelerated host without dense quant: the Fast H3 row leads, G
   const firstSlow = out.findIndex((n) => n?.includes("(Slow)"));
   assert.ok(out.slice(firstSlow).every((n) => n?.includes("(Slow)")), out.join(" | "));
   assert.ok(out.slice(0, firstSlow).every((n) => !n?.includes("(Slow)")));
+});
+
+test("a video GGUF this card runs fast loses its label and keeps its place", () => {
+  const ids = recommended(VIDEO_CATALOG, "dense-quant", FP8, VIDEO_LISTING);
+  const rows = { "unsloth/ltx-2.5-gguf": false, "unsloth/ltx-2.3-gguf": false };
+  assert.deepEqual(
+    ids.slice(-3).map((id) => curatedRowLabelFor(id, VIDEO_CATALOG, "dense-quant", FP8, rows)?.name),
+    ["LTX-2.5-GGUF", "MiniMax-H3-GGUF (Slow)", "LTX-2.3-GGUF"],
+  );
 });
 
 test("the lead rows keep catalog order whatever the listing trends; the rest follow the listing", () => {
