@@ -5223,6 +5223,7 @@ export function createOpenAIStreamAdapter(
       const releaseCurrentPreStreamRun = () =>
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
+      const interactive = !options.pairId && (!queuedRunSettings || queuedRunSettings.interactive === true);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
       const runModelIntent =
         queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
@@ -7698,7 +7699,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                      ...askUserTool(messages, interactive),
                       ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
@@ -7930,7 +7931,7 @@ export function createOpenAIStreamAdapter(
                     ...computerTools,
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-                    ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                    ...askUserTool(messages, interactive),
                     ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,

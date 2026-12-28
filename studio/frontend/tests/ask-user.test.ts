@@ -94,7 +94,7 @@ test("only interactive chats can opt into follow-up questions", () => {
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(messages, !options\.pairId && !queuedRunSettings\),/g,
+      /\.\.\.askUserTool\(messages, interactive\),/g,
     )?.length,
     2,
   );
@@ -102,6 +102,7 @@ test("only interactive chats can opt into follow-up questions", () => {
     adapter,
     /!interactive \|\| !useChatPreferencesStore\.getState\(\)\.followUpQuestions/,
   );
+  assert.match(adapter, /const interactive = !options\.pairId && \(!queuedRunSettings \|\| queuedRunSettings\.interactive === true\);/);
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
 });
 

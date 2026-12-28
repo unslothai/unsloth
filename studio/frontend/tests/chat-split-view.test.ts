@@ -189,6 +189,7 @@ test("a delayed first send keeps its own settings after the other chat gets focu
       "./utils/chat-model-selection-persistence": { persistChatModelSelection: { intent: () => 1 } },
       "./utils/pre-stream-run-reservation": { findPreStreamRunReservation, subscribePreStreamRunReservations },
       "./utils/queued-chat-run-settings": {
+        consumeQueuedChatRunSettings: () => null,
         discardQueuedChatRunSettings: () => { released = true; },
         snapshotQueuedChatRunSettings: (state: object) => state,
         registerQueuedChatRunSettings: (ids: string[]) => { assert.deepEqual(ids, ["local"]); return 1; },
@@ -202,11 +203,30 @@ test("a delayed first send keeps its own settings after the other chat gets focu
   assert.ok(draft.has(null) && draft.has("local") && !draft.has("B"));
   draft.bind();
   assert.equal(draft.bound()?.params.checkpoint, "draft");
+  assert.equal(draft.bound()?.interactive, true);
   const token = reservePreStreamRun(["local"])!;
   draft.release();
   assert.equal(released, false);
   releasePreStreamRunReservation(token);
   assert.equal(released, true);
+
+  let running = true;
+  let notify!: () => void;
+  const source = useBoundRun("B");
+  source.capture(true, {
+    getState: () => ({ isRunning: running }),
+    subscribe(fn: () => void) { notify = fn; return () => {}; },
+  } as Parameters<typeof source.capture>[1]);
+  focusPane(store, false);
+  const mirror = useBoundRun("B");
+  mirror.capture();
+  assert.ok(mirror.has("B"));
+  running = false;
+  notify();
+  assert.ok(mirror.has("B"));
+  const later = useBoundRun("B");
+  later.capture();
+  assert.ok(!later.has("B"));
 });
 
 test("a pending send or live reply blocks both close and replacement", () => {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ThreadRuntime } from "@assistant-ui/react";
 import { useEffect, useMemo } from "react";
 import { useChatRuntimeStore, withChatOwnedSettings } from "./stores/chat-runtime-store";
 import { chatOwnedSamplingKeys, withChatMaxTokens } from "./stores/compare-settings-store";
@@ -13,6 +14,8 @@ import {
   snapshotQueuedChatRunSettings,
   type QueuedChatRunSettings,
 } from "./utils/queued-chat-run-settings";
+
+const runningGroups = new Map<string, QueuedChatRunSettings>();
 
 export function useBoundRun(threadId: string | null | undefined, localId?: string) {
   // The local adapter keeps the runtime ID when it first persists a draft.
@@ -33,16 +36,25 @@ export function useBoundRun(threadId: string | null | undefined, localId?: strin
       });
     }
     return {
-      capture(queued = true) {
+      capture(queued = true, group?: ThreadRuntime) {
         if (!key) return;
         const state = useChatRuntimeStore.getState();
-        snapshot = queued ? consumeQueuedChatRunSettings(key) : null;
+        snapshot = queued ? consumeQueuedChatRunSettings(key) ?? runningGroups.get(key) ?? null : null;
         const owner = state.activeThreadId ?? localId;
         if (!snapshot && owner === key && !state.threadScopedSettingsPending) {
           snapshot = snapshotQueuedChatRunSettings(withChatMaxTokens(state, state.activeThreadId), {
             chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
             chatThinking: withChatOwnedSettings(state).reasoningEnabled,
             modelIntent: persistChatModelSelection.intent(),
+          });
+          snapshot.interactive = true;
+        }
+        if (snapshot && group?.getState().isRunning && !runningGroups.has(key)) {
+          runningGroups.set(key, snapshot);
+          const stop = group.subscribe(() => {
+            if (group.getState().isRunning) return;
+            stop();
+            runningGroups.delete(key);
           });
         }
       },

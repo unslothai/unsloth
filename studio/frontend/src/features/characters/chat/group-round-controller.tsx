@@ -37,7 +37,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const finished = seen.current.threadId === threadId && seen.current.running && !running;
     seen.current = { threadId, running };
     if (running && threadId && (useCharactersStore.getState().scenes[threadId]?.cast.length ?? 0) > 1) {
-      round.capture();
+      round.capture(true, aui.threads().__internal_getAssistantRuntime?.()?.threads.getById(threadId));
       return;
     }
     round.release();
@@ -50,7 +50,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const next = nextInRound(messages, scene);
     if (!next) return;
     const name = useCharactersStore.getState().characters[next]?.name ?? "";
-    const release = claimGroupRound(threadId, reply.id);
+    let release = claimGroupRound(threadId, reply.id);
     if (!release) return;
     // Wait for narration: the next run would cut it off.
     const narrated = useVoiceSettingsStore.getState().autoReadAloud || threadAutoReads(threadId);
@@ -62,10 +62,12 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
       const state = useChatRuntimeStore.getState();
       const background = state.activeThreadId !== threadId || state.threadScopedSettingsPending;
       if (background && !round.has(threadId)) {
+        release?.();
         resume = useChatRuntimeStore.subscribe((s) => {
           if (s.activeThreadId !== threadId || s.threadScopedSettingsPending) return;
           resume?.();
-          timer = window.setTimeout(advance, SETTLE_MS);
+          release = claimGroupRound(threadId, reply.id);
+          if (release) timer = window.setTimeout(advance, SETTLE_MS);
         });
         return;
       }
@@ -79,19 +81,19 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
       }
       const thread = aui.thread().getState();
       if (aui.threads().getState().mainThreadId !== threadId || thread.isRunning || thread.messages.at(-1)?.id !== reply.id) {
-        release();
+        release?.();
         return;
       }
       if (background) round.bind();
       markAutomaticRunStart(aui.threadListItem().getState().id);
       ask(next, name, background);
-      release(true);
+      release?.(true);
     };
     timer = window.setTimeout(advance, SETTLE_MS);
     return () => {
       resume?.();
       window.clearTimeout(timer);
-      release();
+      release?.();
     };
   }, [running, threadId, mainThreadId, aui, ask, round]);
 

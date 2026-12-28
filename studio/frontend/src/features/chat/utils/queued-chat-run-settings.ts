@@ -74,6 +74,7 @@ export type QueuedChatRunSettings = Pick<
   // A model pick made after this time outranks the turn's model.
   modelIntent?: number;
   createImageEnabled?: boolean;
+  interactive?: boolean;
 };
 
 type PendingSettings = {
