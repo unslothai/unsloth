@@ -1182,7 +1182,7 @@ def fit_old_thoughts_first(
     counted: dict[tuple, tuple[list, int]] = {}
 
     def count_off(given: list[dict]) -> int:
-        # A file too long is cut in its message. What the ids name stays beside the count.
+        # Ids are only unique while their objects live: `held` keeps them alive beside the count.
         held = [part for row in given for part in (row, row.get("content"))]
         key = tuple(map(id, held))
         if key not in counted:
@@ -1200,7 +1200,7 @@ def fit_old_thoughts_first(
     bare = leaving_out(messages, len(messages))
 
     def over_without_thoughts() -> bool:
-        """The fit asks for the same count again. Tags in place of a thought can be longer than it."""
+        """Tags in place of a thought can be longer than it, so they are left out of this count."""
         window, _, size = _counted_overflow(bare, target, count_off, as_whole, protected) or (
             (),
             0,

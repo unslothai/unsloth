@@ -459,7 +459,6 @@ def test_a_chat_far_over_its_window_is_counted_once_to_see_that():
         can_reset = lambda: True,
     )
     assert truncation["fits"]
-    # llama_cpp.py and the page keep a count of the same messages.
     assert len(set(large)) == 1 and large[0][0]
 
 
@@ -470,7 +469,6 @@ def test_thoughts_shorter_than_empty_tags_keep_a_chat_that_fits():
             message["reasoning_content"] = "ok"
 
     def size(rows):
-        # "<think></think>" where the thought is left out, only the thought where it stays.
         each = 12 if counted_without_thoughts.get() else 1
         return sum(8 + each * (m["role"] == "assistant") for m in rows)
 
