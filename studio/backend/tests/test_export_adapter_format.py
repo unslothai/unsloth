@@ -265,6 +265,8 @@ def _converter_harness(monkeypatch, tmp_path, with_converter):
         env = None,
         **kwargs,
     ):
+        if cmd[1] == "-c":  # the converter runs inside Unsloth's runner
+            cmd = [cmd[0], *cmd[3:]]
         calls.append((cmd, env))
         with open(cmd[cmd.index("--outfile") + 1], "wb") as f:
             f.write(b"GGUF")
