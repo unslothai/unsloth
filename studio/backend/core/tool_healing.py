@@ -6,6 +6,7 @@ import itertools
 import json
 import operator
 import re
+import sys
 
 # Bare calls to these and mcp__* need a wrapper. Must cover _LOCAL_CODE_TOOLS.
 EXECUTION_CLASS_TOOL_NAMES = frozenset(
@@ -204,6 +205,29 @@ _FUNC_CLOSE_TAG = "</function>"
 _FUNC_CLOSE_TAG_RE = re.compile(re.escape(_FUNC_CLOSE_TAG))
 _WRAP_OPEN_RE = re.compile(r"<tool_call>\s*$")
 _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
+# What may follow a value, and the ways a call's own tags get damaged.
+_AFTER_VALUE = r"<parameter=[\w-]+>|</function>|</tool_call>|<\|end_message\|>|\Z"
+_AFTER_VALUE_RE = re.compile(rf"\s*(?:{_AFTER_VALUE})")
+_DAMAGED_CALL_RE = re.compile(
+    rf"</parameter>\s*(?!\s|{_AFTER_VALUE})|<function=[\w-]+[ \t]*\n|<function=[\w-]+>\s*<parameter(?!=[\w-]+>)"
+)
+_CALL_OPEN_RE = re.compile(r"(<function=[\w-]+)(?:(>)|[ \t]*\n(?=<parameter=))")
+_VALUE_OPEN_RE = re.compile(r"\s*<parameter=[\w-]+>")
+_VALUE_TAG_RE = re.compile(r"<parameter=[\w-]+>|</parameter>")
+_BROKEN_OPEN_RE = re.compile(
+    r"\s*(?:<parameter[ \t_<=]{0,3}(?=[A-Za-z][\w-]*>)|<?=(?=[A-Za-z][\w-]*>\s*[^<\s])"
+    r"|<parameter=(?=[A-Za-z][\w-]*[ \t]*\n(?!\s*</parameter>)))([\w-]+)[ \t]*[>\n]"
+)
+_SCRAP_RE = re.compile(
+    rf"((?:(?!</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>).){{0,120}})"
+    rf"(?:</parameter>(?=\s*(?:{_AFTER_VALUE}))|(?={_AFTER_VALUE}))",
+    re.DOTALL,
+)
+_TAG_SCRAP_RE = re.compile(
+    r"</?(?:param|function|tool|arg_|value|invoke|[<?|]|[a-z_]*\Z)|</\s|=[\w-]+\n"
+    r"|[\s<>='/]*\Z|[\w <=]{0,40}\w>\W*\Z"
+)
+_SCRAP_WITH_VALUE_RE = re.compile(r"(?!</)[^\w\s]*\s*(?:parameter\W*)?[\w-]+>\W*\w")
 # A comma not followed by a key is part of a bare Gemma value.
 _GEMMA_NEXT_KEY_RE = re.compile(r'\s*(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z_][\w.\-]*)\s*:')
 
@@ -1158,6 +1182,86 @@ def _marker_coverage(content: str, markers) -> list[tuple[int, int]]:
     return coverage
 
 
+def _only_tag_scraps(rest: str) -> bool:
+    """The rest of a tag the model lost its way in, holding neither a parameter with a value nor plain text."""
+    rest = rest.strip()
+    return not rest or bool(_TAG_SCRAP_RE.match(rest) and not _SCRAP_WITH_VALUE_RE.match(rest))
+
+
+def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]]]":
+    """Mends tags between a call's values, never a value; also (new, old) positions where the text goes on."""
+    moved: list[tuple[int, int]] = []
+    if "<function=" not in content or _DAMAGED_CALL_RE.search(content) is None:
+        return content, moved
+    out: list[str] = []
+    done = length = 0
+
+    def put(
+        start: int,
+        end: int,
+        tag: str = "",
+    ) -> int:
+        nonlocal done, length
+        out.extend((content[done:start], tag))
+        length += start - done + len(tag)
+        done = end
+        moved.append((length, end))
+        return end
+
+    pos = 0
+    while (call := _CALL_OPEN_RE.search(content, pos)) is not None:
+        at = call.end()
+        if not call.group(2):
+            put(call.start(), at, call.group(1) + ">")
+        while True:
+            opener = _VALUE_OPEN_RE.match(content, at)
+            if opener is not None:
+                at = opener.end()
+            elif (opener := _BROKEN_OPEN_RE.match(content, at)) is not None:
+                # A lost ">" leaves the value's own line break in the match.
+                end = "" if opener.group().endswith(">") else "\n"
+                at = put(at, opener.end(), f"<parameter={opener.group(1)}>{end}")
+            else:
+                break
+            depth = 0
+            closed = quotes = False
+            for tag in _VALUE_TAG_RE.finditer(content, at):
+                # A value that quotes calls keeps every tag it holds.
+                quotes = quotes or content.find("<parameter", at, tag.start()) >= 0
+                at = tag.end()
+                if tag.group() != _PARAM_CLOSE_TAG:
+                    depth += 1
+                    quotes = True
+                elif depth:
+                    depth -= 1
+                elif _AFTER_VALUE_RE.match(content, at):
+                    closed = True
+                # A close tag inside a line is the value's own text.
+                elif quotes or not content[max(0, at - 200) : tag.start()].rstrip(" \t").endswith(
+                    "\n"
+                ):
+                    continue
+                elif _BROKEN_OPEN_RE.match(content, at):
+                    closed = True
+                else:
+                    scrap = _SCRAP_RE.match(content, at)
+                    if scrap is not None and _only_tag_scraps(scrap.group(1)):
+                        at = put(at, scrap.end())
+                        closed = True
+                if closed:
+                    break
+            if not closed:
+                break
+        pos = max(at, call.end())
+    out.append(content[done:])
+    return "".join(out), moved
+
+
+def _unmoved(moved: list, pos: int) -> int:
+    i = bisect.bisect_right(moved, (pos, sys.maxsize)) - 1
+    return pos if i < 0 else moved[i][1] + pos - moved[i][0]
+
+
 def _build_markers(content: str):
     """brace_end < 0 means unclosed."""
     markers = []
@@ -1267,6 +1371,9 @@ def parse_tool_calls_from_text(
     client_calls: bool = False,
 ):
     """Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
+    moved = []
+    if allow_incomplete or client_calls:
+        content, moved = _mend_call_tags(content)
     _think_spans = _think_spans_outside_tool_markup(content)
     _think_starts = [s for s, _e in _think_spans]
 
@@ -1687,6 +1794,8 @@ def parse_tool_calls_from_text(
                 call_spans.append((start, region_end))
 
     if with_spans:
+        if moved:
+            call_spans = [(_unmoved(moved, a), _unmoved(moved, b)) for a, b in call_spans]
         return tool_calls, call_spans
     return tool_calls
 

@@ -372,6 +372,22 @@ def reprompt_to_act_message(tool_hint: str) -> str:
     return f"{_ACT_OPENS}{tool_hint}{_ACT_CLOSES}"
 
 
+_CALL_ENDS = ("</tool_call>", "</function>", "<tool_call|>")
+
+
+def ends_in_unread_call(text: str) -> bool:
+    """For a reply no call was read from: it closes with a call's own tag, so it is no answer."""
+    text = text.rstrip()
+    if not text.endswith(_CALL_ENDS):
+        return False
+    text = text[text.rfind("</think>") + 1 :]
+    if "<think>" in text or not any(
+        sig in text for sig in ("<tool_call>", "<|tool_call>", "<function")
+    ):
+        return False
+    return not _tool_healing._in_code(_tool_healing._code_spans(text), len(text) - 1)
+
+
 # Only the tail is carried: replaying the whole thought reproduces the same ending.
 _LENGTH_PROGRESS_TAIL_CHARS = 600
 

@@ -38,6 +38,7 @@ from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
+    ends_in_unread_call,
     is_reprompt_repeat,
     is_short_intent_without_action,
     reads_as_answer,
@@ -2056,6 +2057,7 @@ async def _stream_with_studio_tools(
                     and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
                     else is_short_intent_without_action(visible_answer)
+                    or (turn_heal_names and ends_in_unread_call(visible_answer))
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
