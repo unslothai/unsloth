@@ -755,6 +755,7 @@ from core.inference.tool_call_parser import (
     repeated_result_message as _repeated_result_message,
     starved_result_message as _starved_result_message,
     reprompt_to_act_message as _reprompt_to_act_message,
+    MAX_UNREAD_CALLS as _MAX_UNREAD_CALLS,
     UNREAD_CALL_MESSAGE as _UNREAD_CALL_MESSAGE,
     unread_call as _unread_call,
     reasoning_cap_spent_message as _reasoning_cap_spent_message,
@@ -73897,18 +73898,19 @@ class LlamaCppBackend:
             )
 
         def _asks_again(text: str) -> bool:
-            """A call nobody could read is asked for once more: its values are neither guessed nor run."""
-            nonlocal _unread_calls, _accumulated_completion_tokens
+            """A call nobody could read is asked for again: its values are neither guessed nor run."""
+            nonlocal _unread_calls, _extra, _accumulated_completion_tokens
             words = (
                 auto_heal_tool_calls
                 and active_tools
-                and not _unread_calls
+                and _unread_calls < _MAX_UNREAD_CALLS
                 and _iter_finish_reason not in ("length", "content_filter")
                 and _unread_call(text)
             )
             if not words:
                 return False
             _unread_calls += 1
+            _extra += 1
             append_assistant_turn(
                 conversation,
                 {"role": "assistant", "content": words},

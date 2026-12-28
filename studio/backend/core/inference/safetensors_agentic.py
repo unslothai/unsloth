@@ -45,6 +45,7 @@ from core.inference.tool_call_parser import (
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
     strip_tool_markup,
+    MAX_UNREAD_CALLS,
     UNREAD_CALL_MESSAGE,
     unread_call,
 )
@@ -835,17 +836,19 @@ def run_safetensors_tool_loop(
     unread_calls = 0
 
     def _asks_again(text: str) -> bool:
-        """A call nobody could read is asked for once more: its values are neither guessed nor run."""
-        nonlocal unread_calls
+        """A call nobody could read is asked for again: its values are neither guessed nor run."""
+        nonlocal unread_calls, _extra_iters
         if not (
             auto_heal_tool_calls
             and active_tools
-            and not unread_calls
+            and unread_calls < MAX_UNREAD_CALLS
             and not tool_denied
             and (words := unread_call(text))
         ):
             return False
         unread_calls += 1
+        _extra_iters += 1
+        cut_replies.extra_steps += 1
         if not split_reasoning_content or reasoning_prefilled:
             text = words
         _append_raw_turn(

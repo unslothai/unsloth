@@ -213,6 +213,7 @@ _DAMAGED_CALL_RE = re.compile(
 )
 _CALL_OPEN_RE = re.compile(r"(<function=[\w-]+)(?:(>)|[ \t]*\n(?=<parameter=))")
 _VALUE_OPEN_RE = re.compile(r"\s*<parameter=[\w-]+>")
+_VALUE_OR_JSON_RE = re.compile(r"\s*(?:<parameter=[\w-]+>|\{)")
 _VALUE_TAG_RE = re.compile(r"<parameter=[\w-]+>|</parameter>")
 _BROKEN_OPEN_RE = re.compile(
     r"\s*(?:<parameter[ \t_<=]{0,3}(?=[A-Za-z][\w-]*>)|<?=(?=[A-Za-z][\w-]*>\s*[^<\s][^<\n]*\s*</parameter>)"
@@ -231,6 +232,8 @@ _REST_IS_MARKUP_RE = re.compile(
     r"|<?=[\w-]+(?:>|\s*\n)|[\s<>='/]*\Z|[^\n<]{0,40}\w>\W*(?:\n|\Z))"
 )
 _SCRAP_RE = re.compile(r"</?[\w-]+>?|[\w-]+>")
+# The text ends inside the tag that opens the next value: cut, not damaged.
+_CUT_OPEN_RE = re.compile(r"\s*<parameter[= ][^<>\n]*\Z")
 # A comma not followed by a key is part of a bare Gemma value.
 _GEMMA_NEXT_KEY_RE = re.compile(r'\s*(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z_][\w.\-]*)\s*:')
 
@@ -1213,7 +1216,8 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
         opened = length + call.start() - done
         if not call.group(2):
             put(call.start(), at, call.group(1) + ">")
-        if not _VALUE_OPEN_RE.match(content, at) and not _BROKEN_OPEN_RE.match(content, at):
+        # A call may hold its values as one JSON object.
+        if not _VALUE_OR_JSON_RE.match(content, at) and not _BROKEN_OPEN_RE.match(content, at):
             first = _CALL_TAG_RE.search(content, at)
             if first is not None and first.group() == _PARAM_CLOSE_TAG:
                 unread.add(opened)
@@ -1250,7 +1254,7 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
                 else:
                     rest = _REST_RE.match(content, at)
                     words = rest.group(1) if rest else content[at : at + 200]
-                    if not _REST_IS_MARKUP_RE.match(words):
+                    if not _REST_IS_MARKUP_RE.match(words) or _CUT_OPEN_RE.match(content, at):
                         continue
                     if rest is None or re.search(r"\w", _SCRAP_RE.sub("", words)):
                         unread.add(opened)

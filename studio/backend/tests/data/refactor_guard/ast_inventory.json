@@ -1309,6 +1309,9 @@
       "MAX_ACT_REPROMPTS": {
         "kind": "assign"
       },
+      "MAX_UNREAD_CALLS": {
+        "kind": "assign"
+      },
       "NUDGE_TOOL_CALLS_STATUS": {
         "kind": "assign"
       },
@@ -2666,6 +2669,7 @@
       "_CALL_OPEN_RE": "'(<function=[\\\\w-]+)(?:(>)|[ \\\\t]*\\\\n(?=<parameter=))' flags=32",
       "_CALL_TAG_RE": "'</?parameter>|<parameter=[\\\\w-]+>|</?function[>=]|</?tool_call>' flags=32",
       "_CODE_SPAN_RE": "'^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`' flags=56",
+      "_CUT_OPEN_RE": "'\\\\s*<parameter[= ][^<>\\\\n]*\\\\Z' flags=32",
       "_DAMAGED_CALL_RE": "'</parameter>\\\\s*(?!\\\\s|<parameter=[\\\\w-]+>|</function>|</tool_call>|<\\\\|end_message\\\\|>|\\\\Z)|<function=[\\\\w-]+[ \\\\t]*\\\\n|<function=[\\\\w-]+>\\\\s*(?!\\\\s|\\\\{|<parameter=[\\\\w-]+>|</function>|</tool_call>|<\\\\|end_message\\\\|>|\\\\Z)' flags=32",
       "_EXAMPLE_CLOSE_RE": "'\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)' flags=32",
       "_EXAMPLE_TAG_RE": "'(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)' flags=32",
@@ -2723,6 +2727,7 @@
       "_TOOL_OPEN_XML_TAIL_PATS[2]": "'<function=[\\\\w-]+>.*$' flags=48",
       "_TOOL_TAG_HINT_RE": "'</?(?:tool|function|param|arg_|minimax:|seed:)|<[|｜]|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\]' flags=32",
       "_VALUE_OPEN_RE": "'\\\\s*<parameter=[\\\\w-]+>' flags=32",
+      "_VALUE_OR_JSON_RE": "'\\\\s*(?:<parameter=[\\\\w-]+>|\\\\{)' flags=32",
       "_VALUE_TAG_RE": "'<parameter=[\\\\w-]+>|</parameter>' flags=32",
       "_WRAP_CLOSE_RE": "'\\\\s*</tool_call>' flags=32",
       "_WRAP_OPEN_RE": "'<tool_call>\\\\s*$' flags=32"
@@ -2769,10 +2774,12 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
       "re.compile('\\\\s*(?:\"[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*\"|[A-Za-z_][\\\\w.\\\\-]*)\\\\s*:')": 1,
       "re.compile('\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)')": 1,
+      "re.compile('\\\\s*(?:<parameter=[\\\\w-]+>|\\\\{)')": 1,
       "re.compile('\\\\s*(?:<parameter[ \\\\t_<=]{0,3}(?=[A-Za-z][\\\\w-]*>)|<?=(?=[A-Za-z][\\\\w-]*>\\\\s*[^<\\\\s][^<\\\\n]*\\\\s*</parameter>)|<parameter=(?=[A-Za-z][\\\\w-]*[ \\\\t]*\\\\n(?!\\\\s*</parameter>)))([\\\\w-]+)[ \\\\t]*[>\\\\n]')": 1,
       "re.compile('\\\\s*</function>\\\\s*$')": 1,
       "re.compile('\\\\s*</tool_call>')": 1,
       "re.compile('\\\\s*<parameter=[\\\\w-]+>')": 1,
+      "re.compile('\\\\s*<parameter[= ][^<>\\\\n]*\\\\Z')": 1,
       "re.compile('^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`', re.DOTALL | re.MULTILINE)": 1,
       "re.compile('^[ \\\\t]*<parameter=', re.MULTILINE)": 1,
       "re.compile(f'((?:(?!</?parameter>|<parameter=[\\\\w-]+>|</?function[>=]|</?tool_call>).){{0,120}})(?:</parameter>(?=\\\\s*(?:{_AFTER_VALUE}))|(?={_AFTER_VALUE}))', re.DOTALL)": 1,
@@ -2817,6 +2824,9 @@
         "kind": "assign"
       },
       "_CODE_SPAN_RE": {
+        "kind": "assign"
+      },
+      "_CUT_OPEN_RE": {
         "kind": "assign"
       },
       "_DAMAGED_CALL_RE": {
@@ -3076,6 +3086,9 @@
         "kind": "assign"
       },
       "_VALUE_OPEN_RE": {
+        "kind": "assign"
+      },
+      "_VALUE_OR_JSON_RE": {
         "kind": "assign"
       },
       "_VALUE_TAG_RE": {

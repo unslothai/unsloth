@@ -41,6 +41,7 @@ from core.inference.tool_call_parser import (
     is_reprompt_repeat,
     is_short_intent_without_action,
     reads_as_answer,
+    MAX_UNREAD_CALLS,
     UNREAD_CALL_MESSAGE,
     reprompt_to_act_message,
     strip_tool_markup,
@@ -2048,7 +2049,11 @@ async def _stream_with_studio_tools(
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
-            unread = turn_heal_names and not unread_calls and bool(unread_call(visible_answer))
+            unread = (
+                turn_heal_names
+                and unread_calls < MAX_UNREAD_CALLS
+                and bool(unread_call(visible_answer))
+            )
             # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2069,6 +2074,7 @@ async def _stream_with_studio_tools(
             ):
                 if unread:
                     unread_calls += 1
+                    max_provider_turns += 1
                 else:
                     reprompts += 1
                 thought_nudged = thought_nudged or thought_only

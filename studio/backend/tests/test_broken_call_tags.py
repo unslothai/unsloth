@@ -109,6 +109,11 @@ def test_a_value_that_holds_tags_is_left_as_it_is(value):
     assert _read(text)[0][1] == {"command": value, "workdir": "/srv"}
 
 
+def test_a_json_body_that_quotes_a_close_tag_is_still_read():
+    values = {"command": "echo '</parameter>' done"}
+    assert _read(f"<function=terminal>{json.dumps(values)}</function>") == [("terminal", values)]
+
+
 def test_with_repair_off_the_tags_are_read_as_written():
     for name in ("function without its end", "opener with a space"):
         calls = _read(_BROKEN[name], allow_incomplete = False)
@@ -131,6 +136,12 @@ def test_a_call_that_lost_something_does_not_run_in_our_own_loops(body):
     healer = StreamToolCallHealer({"terminal"}, _TOOLS, asks_again = True)
     events = [e for char in text for e in healer.feed(char)] + healer.finalize()
     assert {kind for kind, _ in events} == {"text"} and "".join(v for _, v in events) == text
+
+
+@pytest.mark.parametrize("cut", ["<parameter=w", "<parameter=workdir", "<parameter workdir"])
+def test_a_call_cut_inside_its_next_tag_is_still_a_call(cut):
+    text = "<tool_call>\n<function=terminal>\n" + _CMD + cut
+    assert _read(text)[0][1]["command"].endswith(cut)
 
 
 @pytest.mark.parametrize("body", [b for b in _LOST.values() if "=command>" in b])
@@ -160,7 +171,7 @@ def test_what_counts_as_a_call_nobody_could_read():
 
 
 @pytest.mark.parametrize("lead", ["", "Let me look at the folder first. "])
-def test_a_local_model_is_asked_once_more(lead):
+def test_a_local_model_is_asked_again(lead):
     loop, executed = _make_loop(turns = [[lead + _UNREAD], [_call(_CMD)], ["Done."]])
     events = _collect_events(loop)
     assert executed.calls == [("terminal", {"command": "  ls -la"})]
@@ -179,26 +190,41 @@ def test_the_words_name_the_fault_and_are_known_as_our_own():
     assert "damaged" in UNREAD_CALL_MESSAGE and not without_loop_notice(UNREAD_CALL_MESSAGE)
 
 
+_ASKS = [
+    # (replies, how many of them the loop asks for, the good call runs)
+    ([_UNREAD, "good", "Done."], 3, 1),
+    ([_UNREAD, _UNREAD, "good", "Done."], 4, 1),
+    ([_UNREAD] * 3 + ["good", "Done."], 5, 1),
+    ([_UNREAD] * 4 + ["good"], 4, 0),
+    ([_UNREAD] * 3 + ["good"] + [_UNREAD] * 3 + ["good", "Done."], 9, 2),
+]
+_ASK_IDS = ["once", "twice", "three times", "four times", "again after a tool"]
+
+
 @pytest.mark.parametrize("lead", ["", "Let me look at the folder first, then I will go on. "])
-def test_a_gguf_model_is_asked_once_more(monkeypatch, lead):
+@pytest.mark.parametrize("replies, asked, runs", _ASKS, ids = _ASK_IDS)
+def test_a_gguf_model_is_asked_up_to_three_times(monkeypatch, replies, asked, runs, lead):
     calls = _record_tool_calls(monkeypatch, "file.txt")
-    replies = [lead + _UNREAD, lead + _UNREAD, _call(_CMD), "Done."]
-    for asked, expected in (([0, 2, 3], [("terminal", {"command": "  ls -la"})]), ([0, 1, 2], [])):
-        calls.clear()
-        streams = [[_llama_sse({"content": replies[i]}), "data: [DONE]\n\n"] for i in asked]
-        backend, payloads = _backend_and_payloads(monkeypatch, streams)
-        ask = [{"role": "user", "content": "What is in the folder?"}]
-        events = _run_tool_loop(backend, ask, _TOOLS, max_tool_iterations = 3)
-        assert calls == expected
-        assert payloads[1]["messages"][-1]["content"] == UNREAD_CALL_MESSAGE
-        assert len(payloads) == (3 if expected else 2)
-    assert not any("<parameter" in e.get("text", "") for e in events if e["type"] == "content")
+    good = iter([_call(_CMD), _call(_DIR + _CMD)])
+    texts = [next(good) if r == "good" else r.replace(_UNREAD, lead + _UNREAD) for r in replies]
+    streams = [[_llama_sse({"content": text}), "data: [DONE]\n\n"] for text in texts]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    ask = [{"role": "user", "content": "What is in the folder?"}]
+    events = _run_tool_loop(backend, ask, _TOOLS, max_tool_iterations = max(runs, 1))
+    assert len(calls) == runs and len(payloads) == asked
+    assert payloads[1]["messages"][-1]["content"] == UNREAD_CALL_MESSAGE
+    shown = "".join(e.get("text", "") for e in events if e["type"] == "content")
+    assert "<parameter" not in shown and shown.endswith("Done.") == bool(runs)
 
 
-def test_a_second_unread_call_in_a_row_ends_the_run():
-    loop, executed = _make_loop(turns = [[_UNREAD], [_UNREAD], [_call(_CMD)]])
-    _collect_events(loop)
-    assert executed.calls == [] and len(executed.offered) == 2
+@pytest.mark.parametrize("replies, asked, runs", _ASKS, ids = _ASK_IDS)
+def test_a_local_model_is_asked_up_to_three_times(replies, asked, runs):
+    good = iter([_call(_CMD), _call(_DIR + _CMD)])
+    turns = [[next(good) if r == "good" else r] for r in replies]
+    loop, executed = _make_loop(turns = turns, max_tool_iterations = max(runs, 1))
+    events = _collect_events(loop)
+    assert len(executed.calls) == runs and len(executed.offered) == asked
+    assert not runs or [e["text"] for e in events if e["type"] == "content"][-1] == "Done."
 
 
 def test_not_asked_again_with_repair_off():
@@ -207,12 +233,15 @@ def test_not_asked_again_with_repair_off():
     assert executed.calls == [] and len(executed.offered) == 1
 
 
-def test_a_connected_model_is_asked_once_more(loop_env):  # noqa: F811
+@pytest.mark.parametrize("damaged, runs", [(1, True), (2, True), (3, True), (4, False)])
+def test_a_connected_model_is_asked_up_to_three_times(loop_env, damaged, runs):  # noqa: F811
     unread = _UNREAD.replace("<function=ls -la", "<function=look for 42")
     good = '<tool_call>{"name": "web_search", "arguments": {"query": "42"}}</tool_call>'
     turn = lambda text: [_sse({"content": text}), _sse(finish = "stop"), _DONE]  # noqa: E731
-    lines = _relay([turn(unread), turn(good), _ANSWER_TURN], ui_events = True)
-    assert loop_env == ["web_search"] and any("The answer is 42." in line for line in lines)
+    turns = [turn(unread)] * damaged + [turn(good), _ANSWER_TURN]
+    lines = _relay(turns, ui_events = True)
+    assert loop_env == ["web_search"] * runs
+    assert any("The answer is 42." in line for line in lines) == runs
 
 
 @pytest.mark.parametrize(
