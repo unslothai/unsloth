@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Union
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, without_nvfp4
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import model_identity, normalize_family_name, token_in_name, token_length
 from .family_profile import AutoPrefer, ConvRotSpec, FamilyProfile, UntiledVae
 
@@ -1694,6 +1695,7 @@ _NAME_SEGMENT_DEFAULT_KEYS = frozenset(
 _FAMILY_SCOPED_DEFAULT_KEYS = {"pdd": "minimax-h3"}
 
 
+@functools.lru_cache(maxsize = 512)
 def default_video_generation_params(
     *identifiers: Optional[str],
     fallback: tuple[int, float] = (40, 4.0),
@@ -1703,11 +1705,27 @@ def default_video_generation_params(
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
     if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
-        return LTX23_DEV_DEFAULTS
-    for key, steps, guidance in _VIDEO_GENERATION_DEFAULTS:
-        if key == variant:
-            return steps, guidance
-    return fallback
+        recipe = LTX23_DEV_DEFAULTS
+    else:
+        recipe = next(
+            (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
+        )
+    if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
+        return recipe
+    steps = fast_name_steps("video", identifiers, _names_video_model)
+    return recipe if steps is None else (steps, 1.0)
+
+
+@functools.lru_cache(maxsize = 1)
+def unlisted_video_families() -> tuple[VideoFamily, ...]:
+    return tuple(fam for fam in _FAMILIES if video_generation_variant(fam.name) is None)
+
+
+def _names_video_model(segment: str) -> bool:
+    folded = normalize_family_name(segment)
+    return video_generation_variant(segment) is not None or any(
+        fam.name in folded for fam in unlisted_video_families()
+    )
 
 
 # Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4.
