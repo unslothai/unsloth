@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
-import json
 import logging
 import os
 import sqlite3
@@ -1269,21 +1268,10 @@ class FileHistory:
         of every edit shown, as (rel, before, after) contents, None for no file. Equal contents: the
         file is back where it started. A file is left out when their part in it cannot be told.
         One file at a time, as together they can be larger than memory."""
-        shown = Counter(edits)
-        rels = json.dumps(sorted({rel for _turn, rel in shown}))
-        steps: dict = {}
+        shown: dict = {}
+        for turn, rel in edits:
+            shown.setdefault(rel, Counter())[turn] += 1
         with self._lock:
-            for workdir, turn, unsure, rel, *versions in self._db.execute(
-                "SELECT c.workdir, c.turn_id, c.ambiguous, fv.rel_path,"
-                " fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
-                " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
-                " WHERE c.chat_id=? AND c.turn_id IS COALESCE(?, c.turn_id)"
-                " AND fv.rel_path IN (SELECT value FROM json_each(?)) ORDER BY c.id",
-                (chat_id, turn_id, rels),
-            ):
-                steps.setdefault(rel, []).append(
-                    (workdir, turn, unsure, tuple(versions[:2]), tuple(versions[2:]))
-                )
             trimmed = {
                 rel
                 for (rel,) in self._db.execute(
@@ -1292,12 +1280,24 @@ class FileHistory:
                     (chat_id, chat_id),
                 )
             }
-        for rel, own in steps.items():
+        for rel, counts in shown.items():
+            if rel in trimmed:
+                continue
+            with self._lock:
+                own = [
+                    (workdir, turn, unsure, tuple(versions[:2]), tuple(versions[2:]))
+                    for workdir, turn, unsure, *versions in self._db.execute(
+                        "SELECT c.workdir, c.turn_id, c.ambiguous,"
+                        " fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
+                        " FROM checkpoints c JOIN file_versions fv"
+                        " ON fv.checkpoint_id=c.id AND fv.rel_path=?"
+                        " WHERE c.chat_id=? AND c.turn_id IS COALESCE(?, c.turn_id) ORDER BY c.id",
+                        (rel, chat_id, turn_id),
+                    )
+                ]
             recorded = Counter(step[1] for step in own)
-            if (
-                rel in trimmed
-                or len({step[0] for step in own}) > 1
-                or any(recorded[turn] < count for (turn, of), count in shown.items() if of == rel)
+            if len({step[0] for step in own}) != 1 or any(
+                recorded[turn] < count for turn, count in counts.items()
             ):
                 continue
             first, last = own[0][3], own[-1][4]
