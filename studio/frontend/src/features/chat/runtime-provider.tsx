@@ -1439,6 +1439,8 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
+      network: (partId, request, requestId) =>
+        useChatRuntimeStore.getState().setToolNetworkRequest(partId, request, requestId),
     }, history, unmarkedFolder);
     // Settled before disarmAll so no arm lands after the run ends.
     let seededApprovals: Promise<void> | null = null;
@@ -2752,6 +2754,7 @@ function useStudioRuntimeAdapters(
         return item.remoteId === threadId || item.id === threadId;
       },
       recoverCurrentThread,
+      () => ownsVisibleThread() && aui.thread().getState().isLoading,
     );
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,

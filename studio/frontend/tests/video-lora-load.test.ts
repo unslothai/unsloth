@@ -11,6 +11,7 @@ import {
   MAX_VIDEO_LORAS,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraMayStay,
   videoLoraReloadNeeded,
   videoLoraSpecs,
   videoLoraStrengthOnly,
@@ -152,6 +153,21 @@ test("only a full pipeline load offers LoRAs; an older backend reads as none bak
   assert.equal(videoLoraCapable(status({ lora_refusal: null })), true);
   assert.deepEqual(bakedVideoLoraSpecs(status({})), []);
   assert.deepEqual(bakedVideoLoraSpecs(status({ loaded: false, baked_lora_specs: [{ id: "a", weight: 1 }] })), []);
+});
+
+test("another LoRA on a model that can keep it is applied, not reloaded", () => {
+  const held = status({
+    baked_loras: ["a"],
+    baked_lora_specs: [{ id: "a", weight: 1 }],
+    lora_change_in_place: true,
+  });
+  assert.equal(videoLoraMayStay([{ id: "b", weight: 1 }], held), true);
+  assert.equal(videoLoraMayStay([{ id: "a", weight: 1 }, { id: "b", weight: 0.5 }], held), true);
+  assert.equal(videoLoraMayStay([{ id: "a", weight: 1 }], held), false);
+  assert.equal(videoLoraMayStay([], held), false);
+  assert.equal(videoLoraMayStay([{ id: "b", weight: 1 }], { ...held, lora_change_in_place: false }), false);
+  const page = readSrc("features/video/video-page.tsx");
+  assert.match(page, /mayStay=\{videoLoraMayStay\(loraSelection, status\)\}/);
 });
 
 test("a trained adapter deploys under its catalog stem", () => {

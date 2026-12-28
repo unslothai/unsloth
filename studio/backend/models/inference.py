@@ -4259,6 +4259,12 @@ class BrowserActionResultRequest(BaseModel):
     result: dict[str, Any]
 
 
+class NetworkDecisionRequest(BaseModel):
+    session_id: Optional[str] = None
+    request_id: str = Field(min_length = 1, max_length = 64)
+    decision: Literal["allow", "always", "deny"]
+
+
 class ToolApprovalStatusRequest(BaseModel):
     """Ask whether one approval is still waiting. Takes the id rather than listing them, so a
     caller can only ask about an approval it already holds and cannot enumerate anyone else's."""
@@ -9269,6 +9275,11 @@ class VideoStatusResponse(BaseModel):
     lora_strength_in_place: bool = Field(
         False,
         description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
+    )
+    lora_change_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes the LoRAs may keep this build; it still reloads for LoRAs that do "
+        "not fit it",
     )
     switchable_loras: list[str] = Field(
         default_factory = list,

@@ -5404,34 +5404,68 @@ def _flat_pieces(tensor, size = 1 << 22):
         yield from _flat_pieces(part, size) if part.numel() > size else (part.reshape(-1),)
 
 
-def _reference_hash_in_pieces(state):
+def _hash_in_pieces(digest, tensor):
     """The bytes of TRL's hash_module, 16 MB at a time: TRL holds two whole 32-bit copies of each table in RAM."""
-    import hashlib
+    digest.update(str(tensor.dtype).encode())
+    widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
+    for piece in _flat_pieces(tensor.detach()):
+        piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
+        if piece.numel():
+            digest.update(piece.numpy())
 
-    digest = hashlib.sha256()
-    for _, tensor in sorted(state.items()):
-        digest.update(str(tensor.dtype).encode())
-        widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
-        for piece in _flat_pieces(tensor.detach()):
-            piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
-            if piece.numel():
-                digest.update(piece.numpy())
-    return digest.hexdigest()
+
+def _state_dict_by_layer(module):
+    """state_dict() and its reader, which brings layers kept on disk back to RAM one at a time."""
+    swap = getattr(module, "_unsloth_block_swap", None)
+    if swap is None or os.environ.get("UNSLOTH_STREAM_REF_HASH", "1") == "0":
+        state = module.state_dict()
+        return state, state.__getitem__
+    from .gguf_packed import _deferred_swapped_reads
+
+    with _deferred_swapped_reads():
+        state = module.state_dict()
+    roots = {id(block.modules[0]) for block in swap.blocks if getattr(block, "modules", None)}
+    layers = {
+        name + ".": layer
+        for name, layer in module.named_modules(remove_duplicate = False)
+        if id(layer) in roots
+    }
+    held = {}
+
+    def read(name):
+        if not state[name].is_meta:
+            return state[name]
+        if name not in held:
+            held.clear()
+            prefix = next((p for p in layers if name.startswith(p)), None)
+            held.update(layers[prefix].state_dict(prefix = prefix))
+        if hasattr(held[name], "__tensor_flatten__"):
+            raise KeyError(name)
+        return held[name]
+
+    return state, read
 
 
 def _sharded_reference_hash(original, module):
+    import hashlib
+
     from ._utils import _is_unsloth_tensor_parallel
     from .fsdp2_native import is_native_fsdp2
 
     if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
-        state = module.state_dict()
-        # torchao's tensors have no single buffer to cut.
-        if any(hasattr(tensor, "__tensor_flatten__") for tensor in state.values()):
-            del state
-            return original(module)
-        return _reference_hash_in_pieces(state)
+        state, read = _state_dict_by_layer(module)
+        digest = hashlib.sha256()
+        try:
+            # torchao's tensors have no single buffer to cut.
+            if any(hasattr(tensor, "__tensor_flatten__") for tensor in state.values()):
+                raise KeyError
+            for name in sorted(state):
+                _hash_in_pieces(digest, read(name))
+            return digest.hexdigest()
+        except KeyError:  # also a layer whose names a hook of the model changed
+            del state, read
+        return original(module)
 
-    import hashlib
     import torch.distributed as dist
     from .tp_native import _flag_device, _is_dtensor
 
