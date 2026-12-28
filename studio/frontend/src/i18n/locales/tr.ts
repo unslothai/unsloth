@@ -3398,6 +3398,8 @@ export const tr = {
         searchPlaceholder: "HF'de herhangi bir modeli arayın",
         reindexWarning:
           "Yalnızca yeni dizinlenen belgeleri etkiler. Modeli değiştirdikten sonra mevcut belgeleri yeniden gömün.",
+        largeCollections:
+          "Çok büyük koleksiyonlar bir kez arama kitaplığı indirir (en fazla 13 MB).",
         reembed: {
           label: "Belgeleri yeniden göm",
           staleOne:
@@ -10417,7 +10419,7 @@ export const tr = {
   },
   recipePackages: {
     title: "Data Recipes hazırlanıyor",
-    body: "Data Recipes için birkaç paket daha gerekiyor. Bu yalnızca bir kez olur ve yaklaşık yarım dakika sürer; ardından tarifiniz devam eder.",
+    body: "Tek seferlik kurulum, yaklaşık 100 MB. Ardından tarifiniz devam eder.",
     preparing: "Hazırlanıyor...",
     waiting: "Başka bir kurulumun bitmesi bekleniyor...",
     downloading: "{packages} indiriliyor...",

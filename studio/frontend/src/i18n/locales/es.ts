@@ -3227,6 +3227,8 @@ export const es = {
         searchPlaceholder: "Buscar cualquier modelo en HF",
         reindexWarning:
           "Solo afecta a los documentos recién indexados. Vuelve a incrustar los existentes tras cambiar el modelo.",
+        largeCollections:
+          "Las colecciones muy grandes descargan una sola vez una biblioteca de búsqueda (hasta 13 MB).",
         reembed: {
           label: "Volver a incrustar documentos",
           staleOne:
@@ -10104,7 +10106,7 @@ export const es = {
   },
   recipePackages: {
     title: "Preparando Data Recipes",
-    body: "Data Recipes necesita algunos paquetes más. Esto ocurre una sola vez y tarda alrededor de medio minuto; después, tu receta continúa.",
+    body: "Configuración única, unos 100 MB. Después, tu receta continúa.",
     preparing: "Preparando...",
     waiting: "Esperando a que termine otra instalación...",
     downloading: "Descargando {packages}...",
