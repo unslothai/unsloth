@@ -24526,16 +24526,14 @@ async def _custom_code_can_stand_in(
     if not requires_trust_remote_code or transformers_upgrade is None or not targets:
         return requires_trust_remote_code
     try:
-        from utils.transformers_version import _load_config_json, config_maps_custom_config
-        configs = await asyncio.to_thread(
+        from utils.transformers_version import _load_config_json, custom_code_fallback_available
+        return await asyncio.to_thread(
             _offline_guarded,
             targets,
-            lambda: [_load_config_json(target, hf_token) for target in targets],
+            lambda: custom_code_fallback_available(
+                [_load_config_json(target, hf_token) for target in targets]
+            ),
         )
-        if isinstance(configs[-1], dict) and not any(
-            config_maps_custom_config(cfg) for cfg in configs if isinstance(cfg, dict)
-        ):
-            return False
     except Exception as exc:
         logger.debug("Custom-config check failed for %s: %s", targets, exc)
     return requires_trust_remote_code
