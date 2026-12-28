@@ -2375,7 +2375,7 @@ def server_weights_mib(plan: Any) -> Optional[int]:
 
 
 def encoder_weights_mib(plan: Any) -> Optional[int]:
-    """As the plan counts it: at full size when no ready-made INT8 file exists and INT8 is made from the full model."""
+    """The plan's encoder size: full size, unless a ready-made INT8 file is read instead."""
     try:
         return int(plan.estimates["text_encoder_dense_mib"])
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -2383,19 +2383,15 @@ def encoder_weights_mib(plan: Any) -> Optional[int]:
 
 
 def encoder_counts_on_the_server(client: Any, device: str) -> bool:
-    """The encoder process on this PC decides by the server's weights, so a load of other weights starts it again."""
     if "server_takes_mib" not in (getattr(client, "config", None) or {}):
         return False
     from .diffusion_fast_load import _windows_rocm_igpu_ring
-
     return _windows_rocm_igpu_ring(device)
 
 
 def _windows_memory_beside_worker(
     weights_mib: Optional[int], encoder_mib: Optional[int], device: str
 ) -> dict:
-    """What Windows can promise now, and what the server takes of it from now on: each weight as file and as copy.
-    Where the GPU's own memory takes both models, each process gives its file view back before it copies."""
     if sys.platform != "win32" or not weights_mib:
         return {}
     try:

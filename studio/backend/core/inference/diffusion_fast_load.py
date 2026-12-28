@@ -1062,7 +1062,6 @@ def _same_device(a: Any, b: Any) -> bool:
 
 
 def _file_views(modules: Sequence[Any], device: Any) -> Any:
-    """Only where the GPU's own memory takes the weights: there RAM and page file are the smaller part."""
     try:
         if _windows_rocm_igpu_ring(device):
             from utils.hardware import rocm_windows_apu_own_free_bytes
@@ -1076,7 +1075,7 @@ def _file_views(modules: Sequence[Any], device: Any) -> Any:
                 )
                 if total <= own:
                     return read_only_file_views(modules)
-    except Exception:  # noqa: BLE001 - the private views upload as before
+    except Exception:  # noqa: BLE001
         pass
     return contextlib.nullcontext(0)
 

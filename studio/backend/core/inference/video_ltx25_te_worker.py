@@ -244,7 +244,6 @@ def _load(config: dict) -> tuple[Any, Any]:
 
 
 def _wait_for_server(config: dict) -> None:
-    """Returns once the server has its own weights on the card, if this load has to wait for that."""
     commands = config.pop("_wait_on", None)
     if commands is None:
         return
@@ -265,7 +264,7 @@ def _room_beside_the_server(config: dict, model: Any) -> bool:
     from core.inference.video_ltx25 import _WORKER_START_MIB
     from core.inference.windows_free_pages import _RESERVE_MIB
 
-    # Windows promises the mapped file and its copy on the GPU, one after the other with read-only views.
+    # Read-only views release the file's promise before the copy: one weight's worth, not two.
     times = 1 if config.get("read_only_views") else 2
     return free - times * (weights >> 20) - _WORKER_START_MIB >= _RESERVE_MIB
 

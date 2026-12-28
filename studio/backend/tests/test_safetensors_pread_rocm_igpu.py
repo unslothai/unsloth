@@ -510,7 +510,6 @@ def test_every_custom_assembler_call_is_scoped():
 def test_weights_that_the_gpus_own_memory_takes_stay_in_their_file(
     monkeypatch, tmp_path, own_gib, pread
 ):
-    # 32 GB of RAM beside 96 GB for the GPU: reading 60 GiB into RAM first goes through the page file
     _gpu(monkeypatch, "rocm", True, (20 * GiB, 32 * GiB), platform = "win32")
     monkeypatch.setattr(sp, "checkpoint_bytes", lambda shard: 60 * GiB)
     monkeypatch.setattr(

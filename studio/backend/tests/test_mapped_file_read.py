@@ -694,9 +694,9 @@ def test_read_only_views_hold_the_same_bytes_and_free_the_private_view(tmp_path,
     with mf.read_only_file_views([holder, None]) as swapped:
         assert swapped == 2 and _same([holder.a, holder.b], want)
         assert holder.a.data_ptr() != first and private() is None
-        copied = holder.b.data = holder.b.clone()  # as the card copy would replace it
+        copied = holder.b.data = holder.b.clone()
     assert holder.b.data_ptr() == copied.data_ptr()
-    holder.a.zero_()  # not copied: writable again, and the file stays as it was
+    holder.a.zero_()
     assert _same(
         [torch.frombuffer(bytearray(path.read_bytes()[256 : 2 * MIB + 256]), dtype = torch.bfloat16)],
         want[:1],
@@ -780,7 +780,7 @@ def test_the_encoder_process_waits_until_the_server_has_its_weights(monkeypatch)
     commands.put({"type": "load"})
     thread.join(10)
     assert done == [None] and config == {"windows_free_mib": 30_000, "server_takes_mib": 0}
-    worker._wait_for_server(config)  # nothing to wait for
+    worker._wait_for_server(config)
     commands.put({"type": "shutdown"})
     with pytest.raises(RuntimeError, match = "stopped before"):
         worker._wait_for_server({"_wait_on": commands})

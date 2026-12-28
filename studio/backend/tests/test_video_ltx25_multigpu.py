@@ -151,11 +151,9 @@ _HANDED = ("windows_free_mib", "server_takes_mib")
 @pytest.mark.parametrize(
     "free_mib, own, encoder_mib, waits",
     [
-        (77_000, 90 << 30, 12_493, True),  # 32 GB of RAM beside 96 GB for the GPU
-        # each weight counts once: a file view goes before its copy comes
+        (77_000, 90 << 30, 12_493, True),
         (90_000, 90 << 30, 12_493, False),
-        (90_000, 90 << 30, 22_792, True),  # no ready-made INT8 file: the full encoder is read
-        # both models do not fit there: as on a GPU that shares the RAM
+        (90_000, 90 << 30, 22_792, True),
         (77_000, 60 << 30, 12_493, None),
         (77_000, None, 12_493, None),
     ],
@@ -194,7 +192,6 @@ def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
 
 
 def test_the_servers_share_is_the_plan_without_the_encoder():
-    # The plan counts the encoder at full size where INT8 has to be made from it.
     for encoder in (12_493, 22_792):
         plan = types.SimpleNamespace(
             estimates = {"model_dense_mib": 40_000 + encoder, "text_encoder_dense_mib": encoder}

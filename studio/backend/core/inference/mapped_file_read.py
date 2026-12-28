@@ -169,7 +169,6 @@ class MappedFileReader:
 
 
 def _host_slots(modules: Iterable[Any]) -> Iterable[tuple[dict, str, Any]]:
-    """(table, name, tensor) of every plain weight and buffer that is still in RAM."""
     import torch
     for module in modules:
         if not isinstance(module, torch.nn.Module):
@@ -186,7 +185,7 @@ def _host_slots(modules: Iterable[Any]) -> Iterable[tuple[dict, str, Any]]:
 
 
 def _file_bytes(path: str, writable: bool = False) -> Any:
-    """The whole file as a uint8 tensor. Windows promises memory only for a writable (private) view."""
+    """Whole file as uint8 tensor. Windows promises memory only for a writable (private) view."""
     import mmap
     import warnings
 
@@ -197,7 +196,7 @@ def _file_bytes(path: str, writable: bool = False) -> Any:
             handle.fileno(), 0, access = mmap.ACCESS_COPY if writable else mmap.ACCESS_READ
         )
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # "not writable": put back below before anything may write
+        warnings.simplefilter("ignore")
         return torch.frombuffer(view, dtype = torch.uint8)
 
 
@@ -208,7 +207,6 @@ def _like(whole: Any, offset: int, tensor: Any) -> Any:
 
 @contextlib.contextmanager
 def read_only_file_views(modules: Iterable[Any]) -> Iterator[int]:
-    """While the weights are copied to the card: a private file view keeps its whole size promised, beside the copy."""
     modules = list(modules)
     places = _to_read_only(modules)
     try:
@@ -221,12 +219,12 @@ def _put(table: dict, name: str, tensor: Any, view: Any) -> None:
     import torch
     if isinstance(tensor, torch.nn.Parameter):
         tensor.data = view
-    else:  # a buffer cut from the file holds the private view through its base
+    else:
         table[name] = view
 
 
 def _to_read_only(modules: list) -> dict[int, tuple[str, int]]:
-    """{address of the new view: (path, offset)}. No name of this frame may outlive it: each would hold a mapping."""
+    """{address of each new view: (path, offset)}. Never return tensors: a local that outlives this frame would hold a mapping."""
     import torch
 
     maps: list[Mapping] = []
@@ -238,7 +236,7 @@ def _to_read_only(modules: list) -> dict[int, tuple[str, int]]:
             try:
                 key = (int(tensor.data_ptr()), tensor.dtype, tuple(tensor.shape))
                 if key[0] in places:
-                    continue  # a shared weight, seen before
+                    continue
                 if key not in made:
                     found = _read_only_view(tensor, maps, files)
                     if found is None:
@@ -246,13 +244,12 @@ def _to_read_only(modules: list) -> dict[int, tuple[str, int]]:
                     made[key] = found[0]
                     places[int(found[0].data_ptr())] = found[1:]
                 _put(table, name, tensor, made[key])
-            except Exception:  # noqa: BLE001 - this weight keeps its private view
+            except Exception:  # noqa: BLE001
                 continue
     return places
 
 
 def _to_writable(modules: list, places: dict[int, tuple[str, int]]) -> None:
-    """Weights that were not copied may be written to again."""
     import torch
 
     files: dict[str, Any] = {}

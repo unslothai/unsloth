@@ -155,7 +155,6 @@ def pressure_decision(
 
 
 def _own_memory_decision(load_bytes: int) -> Optional[tuple[bool, str]]:
-    """RAM set aside for the GPU takes the weights, so file pages need no room beside them; reading into RAM would."""
     from utils.hardware import rocm_windows_apu_own_free_bytes
 
     own = rocm_windows_apu_own_free_bytes()
