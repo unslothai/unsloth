@@ -349,6 +349,7 @@ import {
   reasoningEffortOnLoad,
   reasoningIsOn,
   researchReasoningRequested,
+  thinkingIsOff,
   externalMaxOutputTokensNeedsConnectionCap,
   externalStopWindow,
   externalRequestMaxTokens,
@@ -5852,6 +5853,38 @@ export function createOpenAIStreamAdapter(
       }
       const externalProvider =
         externalRouting.kind === "external" ? externalRouting.provider : null;
+      const externalReasoningCaps: ReturnType<
+        typeof getExternalReasoningCapabilities
+      > =
+        externalSelection && externalProvider
+          ? getExternalReasoningCapabilities(
+              externalProvider.providerType,
+              externalSelection.modelId,
+              {
+                id: externalProvider.id,
+                isReasoningProvider: externalProvider.isReasoningModel === true,
+                baseUrl: externalProvider.baseUrl ?? null,
+                apiType: externalProvider.apiType,
+                reasoningConfig: externalProvider.reasoningConfig,
+              },
+            )
+          : {
+              supportsReasoning: runtime.supportsReasoning,
+              reasoningStyle: runtime.reasoningStyle,
+              reasoningAlwaysOn: false,
+              supportsReasoningOff: false,
+              reasoningEffortLevels: ["low", "medium", "high"] as const,
+            };
+      if (
+        isExternalRequest &&
+        thinkingIsOff({
+          ...runtime,
+          ...externalReasoningCaps,
+          reasoningEffortDefault: externalReasoningCaps.fallbackEffort ?? null,
+        })
+      ) {
+        runtime = { ...runtime, preserveThinking: false };
+      }
       const providerCompactionTargetConnectionKey =
         providerCompactionConnectionKey(
           externalProvider?.id,
@@ -7247,28 +7280,6 @@ export function createOpenAIStreamAdapter(
         reasoningEffortLevels,
         reasoningEffortDefault,
       } = runtime;
-      const externalReasoningCaps: ReturnType<
-        typeof getExternalReasoningCapabilities
-      > =
-        externalSelection && externalProvider
-          ? getExternalReasoningCapabilities(
-              externalProvider.providerType,
-              externalSelection.modelId,
-              {
-                id: externalProvider.id,
-                isReasoningProvider: externalProvider.isReasoningModel === true,
-                baseUrl: externalProvider.baseUrl ?? null,
-                apiType: externalProvider.apiType,
-                reasoningConfig: externalProvider.reasoningConfig,
-              },
-            )
-          : {
-              supportsReasoning,
-              reasoningStyle,
-              reasoningAlwaysOn: false,
-              supportsReasoningOff: false,
-              reasoningEffortLevels: ["low", "medium", "high"] as const,
-            };
       const externalReasoningEnabled =
         !externalReasoningCaps.supportsReasoningOff ? true : reasoningEnabled;
       type RequestReasoningEffort = Extract<

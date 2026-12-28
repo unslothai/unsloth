@@ -230,10 +230,7 @@ export function useComposerReasoning(
       setPaneChoice(pane.key, { enabled: false });
       return;
     }
-    applyQwenThinkingParams(false, () => {
-      setReasoningEnabled(false);
-      setPreserveThinking(false);
-    });
+    applyQwenThinkingParams(false, () => setReasoningEnabled(false));
   };
 
   const setValue = (next: string) => {
@@ -261,9 +258,13 @@ export function useComposerReasoning(
     if (codexFast) store.setCodexFastMode(next);
     else store.setParams({ ...store.params, fastMode: next });
   };
+  const thinkingOff = supports && (isEffort ? isThinkingOffLevel(value) : !enabled);
   const setPreserve = (next: boolean) => {
-    if (next && externalSelection === null) {
+    if (next && (externalSelection === null || thinkingOff)) {
       applyQwenThinkingParams(true, () => {
+        if (effort === "none") {
+          setReasoningEffort(clampReasoningEffortToLevels("medium", ladder));
+        }
         setPreserveThinking(true);
         setReasoningEnabled(true);
       });
@@ -273,10 +274,7 @@ export function useComposerReasoning(
   };
 
   const thinksWithTools =
-    supports &&
-    externalSelection === null &&
-    (isEffort ? isThinkingOffLevel(value) : !enabled) &&
-    mayThinkWithTools(checkpoint);
+    externalSelection === null && thinkingOff && mayThinkWithTools(checkpoint);
 
   // Not while loading: the store still holds the previous model's reasoning until the new one lands.
   const modelLoaded = pane ? known : runtimeModelLoaded;
@@ -306,7 +304,7 @@ export function useComposerReasoning(
     supportsFast,
     fast,
     setFast,
-    preserve,
+    preserve: preserve && !thinkingOff,
     setPreserve,
     thinksWithTools,
     chipLabel,
