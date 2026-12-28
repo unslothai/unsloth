@@ -301,7 +301,7 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   );
 }
 .create-count [data-count] {
-  font-size: clamp(22px, 14cqw, 40px * var(--ui-space-scale, 1));
+  font-size: clamp(22px, 14cqw, 40px / 0.9375 * var(--ui-font-scale, 1));
   line-height: 1.1;
   letter-spacing: -0.03em;
   counter-reset: count var(--count);

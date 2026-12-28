@@ -6536,6 +6536,10 @@ class _LaunchFacts(NamedTuple):
             and (ours != theirs or self.fit_target_mib < own.fit_target_mib)
         )
 
+    def keeps_switches(self, own: "_LaunchFacts") -> bool:
+        ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
+        return self.resident >= own.resident and theirs.keys() <= ours.keys()
+
     def same_server(self, own: "_LaunchFacts") -> bool:
         ours, theirs = (
             (last_arguments(f.launch[0]), f.launch[1:], f.kv_types, f.prompt_cache_mib)
@@ -6733,9 +6737,11 @@ class _AsAutoPlan(Exception):
             if same_kv or self.now.keep_kv:
                 raise self.again(tries = rest)
             raise self.again(tries = (self.now._replace(keep_kv = True), *rest))
+        repeats = self._repeats_auto(auto, same and same_kv)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
             self._only_repeats(auto)
-            or auto.gives_back(own, self._repeats_auto(auto, same and same_kv))
+            or (repeats and auto.costs_nothing(own, True) and auto.keeps_switches(own))
+            or auto.gives_back(own, repeats)
         )
         if same and same_kv and not kept:
             return
@@ -18080,7 +18086,7 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
         and (
             _effective_main_cache_types(cmd, env) == ("f16", "f16")
-            or _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+            or _effective_main_cache_types(cmd, env) in (("q8_0", "q8_0"), ("q5_1", "q5_1"))
             and _prompts_from_ram_with_room(cmd, env)
         )
         and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
@@ -18630,17 +18636,21 @@ _PROMPT_FREE_FLOORS = (
         pinned = True,
         fit_target = 608,
     ),
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[0],
-        _KV_LEND_FREE_MIB_16,
-        288,
-        224,
-        launch = (65536, 1024, "q8_0", "draft-mtp"),
-        pinned = True,
-        fit_target = 608,
-        cuda_sms = frozenset({120}),
-        switch = _QWEN4_16GB_LEND_SWITCH,
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[0],
+            _KV_LEND_FREE_MIB_16,
+            288,
+            224,
+            launch = (65536, 1024, kv, "draft-mtp"),
+            pinned = True,
+            fit_target = 608,
+            cuda_sms = sms,
+            switch = _QWEN4_16GB_LEND_SWITCH,
+        )
+        # q4_0 read a 16K prompt at 0.94x on an RTX 5060 Ti (2026-12-27).
+        for kv, sms in (("q8_0", frozenset({89, 120})), ("q5_1", frozenset({120})))
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
