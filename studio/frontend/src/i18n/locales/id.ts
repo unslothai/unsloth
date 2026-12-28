@@ -5089,7 +5089,7 @@ export const id = {
         sectionTitle: "Cadangan & pemulihan",
         make: "Cadangkan sekarang",
         makeDescription: "Menyimpan chat, file yang diunggah, pencarian dokumen, Pustaka, dan pengaturan dalam satu file.",
-        makeHint: "Model, hasil pelatihan, folder proyek, kata sandi, dan sesi masuk tidak disertakan.",
+        makeHint: "Model, hasil pelatihan, folder proyek, skill berupa tautan, paket terinstal, kata sandi, dan sesi masuk tidak disertakan.",
         makeAction: "Cadangkan",
         running: "Mencadangkan… {percent}%",
         checking: "Memeriksa… {percent}%",

@@ -287,6 +287,40 @@ def _fold_log(database: Path) -> None:
         logger.warning("restore.log_not_folded", error = str(exc))
 
 
+def _keep_left_out(here: Path, restored: Path, staged: Path) -> None:
+    try:
+        entries = list(os.scandir(here))
+    except OSError as exc:
+        logger.warning("restore.skill_file_not_kept", error = str(exc))
+        return
+    for entry in entries:
+        place = restored / entry.name
+        if not contents.left_out(entry):
+            if entry.is_dir() and place.is_dir():
+                _keep_left_out(Path(entry.path), place, staged)
+            continue
+        if os.path.lexists(place):
+            continue
+        # Copied aside first: after a crash, the next start takes what is in place for complete.
+        copy = staged / uuid.uuid4().hex
+        try:
+            if entry.is_dir(follow_symlinks = False):
+                shutil.copytree(entry.path, copy, symlinks = True)
+            else:
+                shutil.copy2(entry.path, copy, follow_symlinks = False)
+            os.rename(copy, place)
+        except OSError as exc:
+            logger.warning("restore.skill_file_not_kept", error = str(exc))
+            shutil.rmtree(copy, ignore_errors = True)
+
+
+def _switches(path: Path) -> dict:
+    try:
+        return _read_json(path) or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _with_sidecars(name: str) -> tuple[str, ...]:
     if contents.split_account(name)[1] in contents.DATABASES:
         return (name, *(name + suffix for suffix in contents.SQLITE_SIDECARS))
@@ -337,6 +371,9 @@ class _Swap:
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     _keep_current_settings(conn, current, media)
                 _fold_log(current)
+            self._keep_switched_off(contents.account_prefix(account_id))
+            if not self._replaces_skills(account_id):
+                names.remove(contents.account_prefix(account_id) + "skills")
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):
@@ -354,6 +391,28 @@ class _Swap:
             ],
             new = [name for name in names if os.path.lexists(self.staged / name)],
         )
+
+    def _keep_switched_off(self, prefix: str) -> None:
+        name = prefix + "skill-overrides.json"
+        restored, folder = _switches(self.staged / name), self.staged / prefix / "skills"
+        off = {
+            skill: False
+            for skill, on in _switches(self.root / name).items()
+            if on is False and skill not in restored and not (folder / skill).is_dir()
+        }
+        if off:
+            _write_json(self.staged / name, {**restored, **off})
+
+    def _replaces_skills(self, account_id: Optional[str]) -> bool:
+        name = contents.account_prefix(account_id) + "skills"
+        # A backup without skills can come from a version that did not find them.
+        if not (self.staged / name).is_dir():
+            return False
+        if account_id is None and contents.shared_skills(self.root) is not None:
+            return False
+        if (self.root / name).is_dir():
+            _keep_left_out(self.root / name, self.staged / name, self.staged)
+        return True
 
     def _set_aside(self, name: str, *, old_may_remain: bool) -> None:
         for part in _with_sidecars(name):
@@ -383,6 +442,37 @@ class _Swap:
                     _move(self.root / name, self.kept / name)
             self._sync()
         self._install(self.staged, self.marker["new"], old_may_remain = False)
+
+    def add_shared_skills(self) -> Optional[str]:
+        from core.inference.skills import _agents_root_linked
+
+        folder, missed = contents.shared_skills(self.root), []
+        if folder is None or not (self.staged / "skills").is_dir():
+            return None
+        for skill in sorted((self.staged / "skills").iterdir()):
+            place = folder / skill.name
+            scratch = folder / f".{skill.name}.{self.marker['token']}"
+            if skill.name.startswith(".") or not skill.is_dir() or os.path.lexists(place):
+                continue
+            try:
+                # Studio never writes through a linked skills folder.
+                if _agents_root_linked(None):
+                    raise OSError(f"{folder} is a link")
+                folder.mkdir(mode = 0o700, parents = True, exist_ok = True)
+                try:
+                    os.rename(skill, place)
+                except OSError:
+                    shutil.rmtree(scratch, ignore_errors = True)
+                    shutil.copytree(skill, scratch)
+                    os.rename(scratch, place)
+            except OSError as exc:
+                logger.warning("restore.skill_not_added", name = skill.name, error = str(exc))
+                shutil.rmtree(scratch, ignore_errors = True)
+                missed.append(skill.name)
+        _sync_folder(folder)
+        if not missed:
+            return None
+        return f"These skills could not be added to {folder}: {', '.join(missed)}."
 
     def _install(self, source: Path, names: list[str], *, old_may_remain: bool) -> None:
         for name in names:
@@ -420,12 +510,18 @@ def _remove_empty(folder: Path) -> None:
             pass
 
 
-def _finish(root: Path, marker: dict, error: Optional[str]) -> dict:
+def _finish(
+    root: Path,
+    marker: dict,
+    error: Optional[str],
+    warning: Optional[str] = None,
+) -> dict:
     result = {
         "name": marker.get("name"),
         "finished_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
         "ok": error is None,
         "error": error,
+        "warning": warning,
         "previous_data": str(root / marker["kept"]) if error is None else None,
     }
     try:
@@ -475,7 +571,7 @@ def _apply(root: Path) -> Optional[dict]:
     try:
         if marker["state"] == _SWAPPING and marker.get("attempts", 0) < _MAX_ATTEMPTS:
             swap.forward()
-            return _finish(root, marker, None)
+            return _finish(root, marker, None, swap.add_shared_skills())
         logger.error("restore.gave_up", attempts = marker.get("attempts", 0))
     except Exception as exc:  # noqa: BLE001 -- any failure means the old data comes back
         logger.error("restore.swap_failed", error = str(exc))

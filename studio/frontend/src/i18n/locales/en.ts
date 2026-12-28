@@ -4833,7 +4833,7 @@ export const en = {
         sectionTitle: "Backup & restore",
         make: "Back up now",
         makeDescription: "Saves chats, uploaded files, document search, your Library and settings in one file.",
-        makeHint: "Models, training outputs, project folders, passwords and sign-ins are not included.",
+        makeHint: "Models, training outputs, project folders, linked skills, installed packages, passwords and sign-ins are not included.",
         makeAction: "Back up",
         running: "Backing up… {percent}%",
         checking: "Checking… {percent}%",

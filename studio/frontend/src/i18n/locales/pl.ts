@@ -5135,7 +5135,7 @@ export const pl = {
         sectionTitle: "Kopia zapasowa i przywracanie",
         make: "Utwórz kopię teraz",
         makeDescription: "Zapisuje czaty, przesłane pliki, wyszukiwanie w dokumentach, Bibliotekę i ustawienia w jednym pliku.",
-        makeHint: "Modele, wyniki trenowania, foldery projektów, hasła i logowania nie są uwzględniane.",
+        makeHint: "Modele, wyniki trenowania, foldery projektów, umiejętności będące linkami, zainstalowane pakiety, hasła i logowania nie są uwzględniane.",
         makeAction: "Utwórz kopię",
         running: "Tworzenie kopii… {percent}%",
         checking: "Sprawdzanie… {percent}%",

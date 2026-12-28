@@ -4736,7 +4736,7 @@ export const zhCN = {
         sectionTitle: "备份与恢复",
         make: "立即备份",
         makeDescription: "将聊天、上传的文件、文档搜索、资料库和设置保存到一个文件中。",
-        makeHint: "不包括模型、训练输出、项目文件夹、密码和登录信息。",
+        makeHint: "不包括模型、训练输出、项目文件夹、链接的技能、已安装的软件包、密码和登录信息。",
         makeAction: "备份",
         running: "正在备份… {percent}%",
         checking: "正在检查… {percent}%",

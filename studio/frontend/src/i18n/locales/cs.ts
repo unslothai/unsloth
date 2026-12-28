@@ -5106,7 +5106,7 @@ export const cs = {
         sectionTitle: "Záloha a obnovení",
         make: "Zálohovat teď",
         makeDescription: "Uloží chaty, nahrané soubory, vyhledávání v dokumentech, vaši knihovnu a nastavení do jednoho souboru.",
-        makeHint: "Modely, výstupy tréninku, složky projektů, hesla a přihlášení se nezálohují.",
+        makeHint: "Modely, výstupy tréninku, složky projektů, dovednosti vložené jako odkaz, nainstalované balíčky, hesla a přihlášení se nezálohují.",
         makeAction: "Zálohovat",
         running: "Zálohuje se… {percent} %",
         checking: "Kontroluje se… {percent} %",

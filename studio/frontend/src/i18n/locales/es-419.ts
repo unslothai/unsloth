@@ -5145,7 +5145,7 @@ export const es419 = {
         sectionTitle: "Copia de seguridad y restauración",
         make: "Crear copia ahora",
         makeDescription: "Guarda en un solo archivo los chats, los archivos subidos, la búsqueda en documentos, tu biblioteca y los ajustes.",
-        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las contraseñas ni los inicios de sesión.",
+        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las skills enlazadas, los paquetes instalados, las contraseñas ni los inicios de sesión.",
         makeAction: "Crear copia",
         running: "Creando copia… {percent} %",
         checking: "Comprobando… {percent} %",

@@ -92,6 +92,7 @@ class LastRestore(BaseModel):
     finished_at: str
     ok: bool
     error: Optional[str]
+    warning: Optional[str] = None
     previous_data: Optional[str]
 
 

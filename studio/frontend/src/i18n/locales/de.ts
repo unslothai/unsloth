@@ -4869,7 +4869,7 @@ export const de = {
         sectionTitle: "Sichern & Wiederherstellen",
         make: "Jetzt sichern",
         makeDescription: "Speichert Chats, hochgeladene Dateien, die Dokumentensuche, deine Bibliothek und die Einstellungen in einer Datei.",
-        makeHint: "Modelle, Trainingsergebnisse, Projektordner, Passwörter und Anmeldungen sind nicht enthalten.",
+        makeHint: "Modelle, Trainingsergebnisse, Projektordner, verknüpfte Fähigkeiten, installierte Pakete, Passwörter und Anmeldungen sind nicht enthalten.",
         makeAction: "Sichern",
         running: "Wird gesichert… {percent} %",
         checking: "Wird geprüft… {percent} %",

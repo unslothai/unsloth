@@ -4870,7 +4870,7 @@ export const fr = {
         sectionTitle: "Sauvegarde et restauration",
         make: "Sauvegarder maintenant",
         makeDescription: "Enregistre les discussions, les fichiers importés, la recherche dans les documents, votre bibliothèque et les réglages dans un seul fichier.",
-        makeHint: "Les modèles, les résultats d'entraînement, les dossiers de projets, les mots de passe et les connexions ne sont pas inclus.",
+        makeHint: "Les modèles, les résultats d'entraînement, les dossiers de projets, les compétences qui sont des liens, les paquets installés, les mots de passe et les connexions ne sont pas inclus.",
         makeAction: "Sauvegarder",
         running: "Sauvegarde… {percent} %",
         checking: "Vérification… {percent} %",
