@@ -247,7 +247,8 @@ export function useStagedDownload({
   }, [queue, parallel, blockedByJob, blockedByStart, isBlocked, scopeId, variantOf]);
   useEffect(
     () => () => {
-      run.current?.staged.close(cancelOnUnmount);
+      if (cancelOnUnmount) run.current?.staged.cancel();
+      else run.current?.staged.close();
       run.current = null;
     },
     [cancelOnUnmount],

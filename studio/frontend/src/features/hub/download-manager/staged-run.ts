@@ -54,17 +54,20 @@ export class StagedRun<T extends StagedFiles> {
     }
   }
 
-  close(cancel = false, cancelledKey?: string): void {
-    if (cancel) this.cancelled = true;
+  close(): void {
+    for (const flight of this.flights.values()) flight.stop();
+    this.flights.clear();
+  }
+
+  cancel(cancelledKey?: string): void {
+    this.cancelled = true;
     const pending: T[] = [];
     for (const [key, flight] of this.flights) {
-      flight.stop();
-      if (cancel && key !== cancelledKey) {
-        flight.cancel = true;
-        pending.push(flight.entry);
-      }
+      if (key === cancelledKey) continue;
+      flight.cancel = true;
+      pending.push(flight.entry);
     }
-    this.flights.clear();
+    this.close();
     for (const entry of pending) this.hooks.cancel(entry);
   }
 
@@ -101,7 +104,8 @@ export class StagedRun<T extends StagedFiles> {
   }
 
   private end(reason: StagedFailure, cancelledKey?: string): void {
-    this.close(reason === "cancelled", cancelledKey);
+    if (reason === "cancelled") this.cancel(cancelledKey);
+    else this.close();
     this.hooks.onStopped(reason);
   }
 }
