@@ -176,7 +176,6 @@ def save(
     meta: dict[str, Any],
     video_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Persist an encoded MP4 (its bytes, or a file to copy) plus its recipe sidecar; return the record."""
     if video_id is None:
         video_id = uuid.uuid4().hex
     elif not _ID_RE.match(video_id):

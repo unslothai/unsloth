@@ -1204,8 +1204,8 @@ async def generate_video(
     With media auto-switch on, ``model`` names the video model to generate on and is loaded
     when it is not the resident one.
 
-    ``generator`` names a saved connection's model instead: that clip is made by its provider, beside
-    any local render, and is followed and stopped through the same routes by its ``video_id``."""
+    ``generator`` names a saved connection's model instead: its provider makes the clip beside any
+    local render, and the same routes follow and stop it by its ``video_id``."""
     from core.inference import hosted_video_jobs
 
     if request.generator:
@@ -1500,8 +1500,8 @@ async def video_generate_progress(
 ):
     """``video_id`` names the caller's clip: once it has ended its own outcome answers, even after
     a successor's progress replaced it (the queue starts the next clip at once). Without it, a clip a
-    connection is making answers while nothing renders here. ``preview``: a visible page shows the
-    running render's live preview, so the denoise loop keeps producing it."""
+    connection is making answers while nothing renders here. ``preview``: a visible page keeps the
+    denoise loop producing live previews."""
     from core.inference import hosted_video_jobs
 
     account_id = current_account_id()
@@ -1552,9 +1552,7 @@ async def _local_generate_progress(video_id: Optional[str], preview: bool):
 
 @router.get("/video/queue", response_model = VideoQueueResponse)
 async def video_queue_jobs(current_subject: str = Depends(get_current_subject)):
-    """The caller's own waiting videos (every entry point), each with its place and ETA, and its
-    queued Video page clips that ended before they started. ``running`` names the clips connections are
-    making for the caller."""
+    """The caller's waiting videos, each with its place and ETA, and the connection clips running for the caller."""
     return await asyncio.to_thread(_own_video_queue)
 
 
@@ -2025,8 +2023,7 @@ async def export_gallery_video(
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The settings inside an MP4, MOV or WebM (multipart field ``file``): one Unsloth saved, or ComfyUI's graph. A
-    file without any, or one that cannot be read, answers null. Nothing is kept."""
+    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:

@@ -117,7 +117,6 @@ export interface VideoGenerateProgress {
   step: number;
   total: number;
   eta_seconds?: number | null;
-  // How long the engine decodes, and the part of it that is done when it says so.
   phase_seconds?: number | null;
   phase_fraction?: number | null;
   eta_without_decode?: boolean;
@@ -129,7 +128,6 @@ export interface VideoGenerateProgress {
   provider?: string | null;
   // Stopped when the provider could not stop it any more: still charged, so it is saved when it comes.
   stopped_late?: boolean;
-  // Made and paid for, but not fetched.
   can_fetch_again?: boolean;
 }
 

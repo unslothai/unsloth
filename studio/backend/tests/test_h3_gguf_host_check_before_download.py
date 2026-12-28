@@ -180,7 +180,6 @@ def test_a_host_that_can_never_hold_it_is_refused(host, setup, memory_mode):
 
 @pytest.fixture
 def no_torch(host, monkeypatch):
-    """A PC without PyTorch; the inventory names its cards."""
     from core.inference import diffusion_device, video_cpu_host, video_sd_cpp
     from core.inference import diffusion_engine_router as router
 

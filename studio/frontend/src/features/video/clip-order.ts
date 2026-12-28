@@ -55,7 +55,6 @@ function dollars(amount: number): string {
 export interface OrderSummary {
   what: string;
   price: string | null;
-  /** Many clips or a high price: asked before anything is ordered. */
   asksFirst: boolean;
 }
 

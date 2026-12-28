@@ -161,7 +161,6 @@ class SdCppClipParams:
     sample_method: Optional[str] = "euler"
     lossless_output: bool = False
     preview_path: Optional[str] = None
-    # Latent frames decoded at a time (0: the whole clip), and whether each piece's picture is cut into tiles too.
     decode_frames: int = 0
     decode_picture_tiles: bool = False
 

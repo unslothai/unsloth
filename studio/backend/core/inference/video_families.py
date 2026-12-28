@@ -1457,7 +1457,6 @@ def video_family_accepts_last_frame(fam: VideoFamily) -> bool:
 
 
 def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
-    """True also for ``native_frames``: both take the preset nearest the frame's aspect and centre-crop onto it."""
     return bool(
         getattr(fam, "i2v_pipeline_class", None) or getattr(fam, "native_frames", None)
     ) and not getattr(fam, "supports_keyframes", False)

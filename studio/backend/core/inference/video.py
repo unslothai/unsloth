@@ -757,7 +757,7 @@ def refuse_video_cpu_host_ram(
             checkpoint_repo or "", checkpoint_filename, target = video_sd_cpp.h3_target(target)
         )
         if device != "cpu":
-            return  # h3_gguf_host_fit or the load prices the card
+            return
     try:
         base = (
             checkpoint_repo
