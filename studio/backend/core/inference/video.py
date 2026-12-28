@@ -31,6 +31,7 @@ family's official base repos, or a local path the user explicitly picked.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import collections
 import functools
@@ -17568,6 +17569,7 @@ class VideoBackend:
                 logger.warning("video.lora_strength: loading the model instead: %s", exc)
                 return False
             video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
             len(files),
@@ -17575,6 +17577,17 @@ class VideoBackend:
             time.monotonic() - start,
         )
         return True
+
+    def _commit_changed_loras(self, state: Any, token: Optional[int]) -> None:
+        """A change in place is a load of its own: load ids and waiting clips tell models apart by the state object."""
+        changed = copy.copy(state)
+        with self._lock:
+            if self._state is state:
+                self._state = changed
+                if self._float_seeds is not None and self._float_seeds[0] is state:
+                    self._float_seeds = (changed, self._float_seeds[1])
+            if self._load_token == token:
+                self._loading = None
 
     @contextlib.contextmanager
     def _between_clips(self, state: Any, token: Optional[int]) -> Any:
@@ -17663,6 +17676,7 @@ class VideoBackend:
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+            self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
             len(baked),
