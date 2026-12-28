@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Windows without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
+"""Without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
 in one line saying `pip install bitsandbytes`.
 """
 
@@ -16,16 +16,16 @@ from real_accelerator import has_real_cuda
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _package():
-    # Not find_spec: a conftest importing unsloth registered the stand-in.
-    return importlib.machinery.PathFinder.find_spec("bitsandbytes") is not None
+# The package may be installed where the tests run: Python's own finder does not see it there.
+HIDE = """
+import importlib.machinery as _m
+_find, _dists = _m.PathFinder.find_spec, _m.PathFinder.find_distributions
+_m.PathFinder.find_spec = lambda name, path = None, target = None: None if name == "bitsandbytes" and path is None else _find(name, path, target)
+_m.PathFinder.find_distributions = lambda *a, **k: (d for d in _dists(*a, **k) if "bitsandbytes" not in str(getattr(d, "_path", "")).lower().rsplit("site-packages", 1)[-1])
+"""
 
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform != "win32", reason = "the package is left out on Windows only"),
-    pytest.mark.skipif(_package(), reason = "the package is installed"),
-    pytest.mark.timeout(900),
-]
+pytestmark = pytest.mark.timeout(900)
 
 
 TINY = """
@@ -51,13 +51,21 @@ def run(
     body,
     fails = False,
     path = ROOT,
+    hide = HIDE,
     **env,
 ):
     # No conftest switches: one turns off running without a graphics card.
     full = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "BNB_"))}
-    full.update(PYTHONPATH = path, PYTHONUTF8 = "1", HF_HUB_OFFLINE = "1", WANDB_DISABLED = "true", **env)
+    full.update(
+        PYTHONPATH = os.pathsep.join([path, os.environ.get("PYTHONPATH", "")]),
+        PYTHONUTF8 = "1",
+        HF_HUB_OFFLINE = "1",
+        WANDB_DISABLED = "true",
+        UNSLOTH_FORCE_GPU_PATH = "1",  # a Mac with MLX has a way of its own
+        **env,
+    )
     p = subprocess.run(
-        [sys.executable, "-c", body], env = full, cwd = tmp_path, capture_output = True,
+        [sys.executable, "-c", hide + body], env = full, cwd = tmp_path, capture_output = True,
         text = True, encoding = "utf-8", errors = "replace",
     )  # fmt: skip
     if fails:
@@ -96,7 +104,7 @@ from accelerate.utils import is_4bit_bnb_available, is_8bit_bnb_available
 print("OUT " + json.dumps([kind, losses, [bool(f()) for f in (is_bitsandbytes_available, is_bnb_available,
     is_bnb_4bit_available, is_4bit_bnb_available, is_8bit_bnb_available)]]))
 """
-    kind, losses, checks = run(tmp_path, body)
+    kind, losses, checks = run(tmp_path, body, UNSLOTH_BNB_SHIM_INT8 = "1")
     assert kind == ("Linear8bitLt" if name == "8bit" else "Linear4bit") and all(checks)
     assert losses[-1] < losses[0]
 
@@ -207,6 +215,22 @@ print("OUT " + json.dumps(out))
     } <= set(out)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or importlib.machinery.PathFinder.find_spec("bitsandbytes") is None,
+    reason = "Windows never uses the package, and elsewhere it has to be installed for this",
+)
+@pytest.mark.parametrize("order", ["import unsloth, bitsandbytes", "import bitsandbytes, unsloth"])
+def test_an_installed_package_keeps_serving(tmp_path, order):
+    body = f"""{order}
+import json, sys, importlib.metadata
+from unsloth import bnb_shim
+print("OUT " + json.dumps([bool(getattr(bitsandbytes, "__unsloth_shim__", False)), bnb_shim.is_active(),
+    any(getattr(f, "_unsloth_bnb_shim", False) for f in sys.meta_path), "bnb_shim" in bitsandbytes.__file__,
+    importlib.metadata.version("bitsandbytes") == bitsandbytes.__version__]))
+"""
+    assert run(tmp_path, body, hide = "") == [False, False, False, False, True]
+
+
 def test_package_imported_first_is_pythons_own_line(tmp_path):
     out = run(tmp_path, "import bitsandbytes", fails = True)
     assert "No module named 'bitsandbytes'" in out
@@ -236,7 +260,9 @@ print("OUT " + json.dumps([bnb.__unsloth_shim__]))
 def test_what_needs_the_package_says_how_to_get_it(tmp_path, code, extra):
     out = run(tmp_path, f"import unsloth{TINY}\n{code}", fails = True, **extra)
     last = [line for line in out.splitlines() if line.strip()][-6:]
-    assert any("pip install" in line and "bitsandbytes" in line for line in last), "\n".join(last)
+    hint = any("pip install" in line and "bitsandbytes" in line for line in last)
+    # Transformers 4.x says it its own way.
+    assert hint or "metadata was found for bitsandbytes" in last[-1], "\n".join(last)
 
 
 @pytest.mark.skipif(has_real_cuda(), reason = "a card keeps no decoded weights in RAM")

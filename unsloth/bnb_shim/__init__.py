@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Stand-in for missing or unloadable bitsandbytes; always on Windows (except Intel GPUs), where an
-installed one is never imported: Windows can refuse its unsigned libraries, with an error box
-per try. UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the
+"""Stand-in for missing or unloadable bitsandbytes, with or without a GPU (not for Intel GPUs, nor
+where MLX runs); always on Windows, where an installed one is never imported: Windows can refuse its
+unsigned libraries, with an error box per try. UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the
 stand-in, unset = Windows only. Stdlib only at import: installed before transformers.
 """
 
@@ -21,6 +21,7 @@ __all__ = [
     "is_active",
     "is_shim",
     "refuse_int8",
+    "replaces_missing",
     "vllm_blocked",
 ]
 
@@ -49,14 +50,34 @@ def int8_layers_enabled():
 
 
 def _windows_default():
-    """Windows with a non-Intel torch. Reads metadata only: Studio asks before it may import torch."""
-    if sys.platform != "win32":
-        return False
+    return sys.platform == "win32" and _torch_not_intel()
+
+
+def _torch_not_intel():
+    """Reads metadata only: Studio asks before it may import torch."""
     try:
         version = importlib.metadata.version("torch")
     except Exception:  # some torch builds carry no metadata
         version = getattr(sys.modules.get("torch"), "__version__", None)
     return version is not None and "xpu" not in str(version).lower()
+
+
+def _mlx_serves():
+    """As unsloth_zoo.mlx.is_mlx_available: unsloth_zoo has its own stub there."""
+    import importlib.util
+    import platform
+
+    return (
+        sys.platform == "darwin"
+        and platform.machine() == "arm64"
+        and os.environ.get("UNSLOTH_FORCE_GPU_PATH", "0") != "1"
+        and importlib.util.find_spec("mlx") is not None
+    )
+
+
+def replaces_missing():
+    """Whether install() puts the stand-in in the place of a package that is not there."""
+    return _mode() == "auto" and not _real_installed() and _torch_not_intel() and not _mlx_serves()
 
 
 class _ShimDistribution(importlib.metadata.Distribution):
@@ -459,21 +480,19 @@ def install():
         return _register(
             "Unsloth's own kernels serve 4-bit and 8-bit on Windows", first = True, quiet = True
         )
-    real = loaded is not None or _real_installed()
-    if mode == "auto" and not _has_gpu():
-        # Its kernels need a CUDA / ROCm GPU.
-        return False
-    if mode == "auto" and real:
-        if not _real_unusable():
+    if mode == "auto" and not _real_installed():
+        # Nothing is wrong, so nothing is printed.
+        return replaces_missing() and _register("it is not installed", first = False, quiet = True)
+    if mode == "auto":
+        # Without a GPU the probe has nothing to say: the package serves.
+        if not _has_gpu() or not _real_unusable():
             return False
         reason = "its native library cannot load on this GPU"
         if _STATE.get("probe") == "disk":
             reason += ", remembered from an earlier run; UNSLOTH_BNB_SHIM_CACHE=0 checks again"
-    elif mode == "force":
-        reason = "UNSLOTH_BNB_SHIM=1"
     else:
-        reason = "it is not installed"
-    return _register(reason, first = real or mode == "force")
+        reason = "UNSLOTH_BNB_SHIM=1"
+    return _register(reason, first = True)
 
 
 def _register(

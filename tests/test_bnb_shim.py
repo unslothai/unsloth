@@ -528,16 +528,33 @@ def test_torch_adam_steps_small_weights_together_with_the_same_bits():
     assert out["count"] <= 4 * 8, out
 
 
-def test_auto_without_gpu_does_nothing():
+@pytest.mark.parametrize("case, stand_in", [
+    ("missing", True), ("installed", False), ("intel", False), ("mac", True), ("mac_mlx", False), ("off", False),
+])  # fmt: skip
+def test_auto_without_gpu_replaces_only_a_missing_package(case, stand_in):
     out = run(
-        """
-        shim._real_installed = lambda: False
-        print("OUT " + json.dumps({"installed": shim.install(),
-                                   "finders": [type(f).__name__ for f in sys.meta_path]}))
+        f"""
+        import importlib.metadata as metadata, platform
+        os.environ.pop("UNSLOTH_FORCE_GPU_PATH", None)
+        case = {case!r}
+        real_version, real_spec = metadata.version, importlib.util.find_spec
+        metadata.version = lambda name: ("2.12.0+xpu" if case == "intel" else "2.12.0") if name == "torch" else real_version(name)
+        def spec(name, *a):
+            if name == "bitsandbytes": return object() if case == "installed" else None
+            if name == "mlx": return object() if case == "mac_mlx" else None
+            return real_spec(name, *a)
+        importlib.util.find_spec = spec
+        shim._has_gpu = lambda: False
+        real = sys.platform
+        if case.startswith("mac"):
+            sys.platform, platform.machine = "darwin", lambda: "arm64"
+        got = shim.install()
+        sys.platform = real
+        print("OUT " + json.dumps({{"got": got, "finders": [type(f).__name__ for f in sys.meta_path]}}))
         """,
-        mode = "auto",
+        mode = "0" if case == "off" else "auto",
     )
-    assert out["installed"] is False and "_ShimFinder" not in out["finders"]
+    assert out["got"] is stand_in and ("_ShimFinder" in out["finders"]) is stand_in
 
 
 def test_vllm_gate_and_int8_refusal():
