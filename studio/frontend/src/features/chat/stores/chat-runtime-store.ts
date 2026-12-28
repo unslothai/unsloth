@@ -2580,9 +2580,9 @@ export function awaitThreadScopedPairing(
 // Must exceed the worst-case read with retries.
 const THREAD_PAIRING_WAIT_MS = 30_000;
 
-export function releaseHeldThreadScopedEdits(): void {
+export function releaseHeldThreadScopedEdits(abandonedThreadId?: string): void {
   const held = heldThreadScopedEdits;
-  const threadId = pendingPairingThreadId;
+  const threadId = pendingPairingThreadId ?? abandonedThreadId ?? null;
   heldThreadScopedEdits = [];
   pendingPairingThreadId = null;
   pairingWindowDefaultsThreadId = null;

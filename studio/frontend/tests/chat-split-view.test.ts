@@ -470,26 +470,8 @@ test("an open split cannot claim a Compare or detached continuation", () => {
   }
 });
 
-test("abandoning a settings read releases focus but not a held edit", async () => {
-  const store = readSrc("features/chat/stores/chat-runtime-store.ts");
-  const start = store.indexOf("function deferWhileThreadSettingsLoad");
-  const gate = store.slice(start, store.indexOf("\n}", start) + 2);
-  const run = new Function(`
-    const useChatRuntimeStore = { getState: () => ({ activeThreadId: "A" }) };
-    const pairingSettledByThreadId = new Map([["A", { promise: Promise.resolve() }]]);
-    let pendingPairingThreadId = "A", threadScopedSettingsThreadId = null;
-    ${stripTypeScriptTypes(gate)}
-    const calls = [];
-    deferWhileThreadSettingsLoad(() => calls.push("edit"));
-    deferWhileThreadSettingsLoad(() => calls.push("focus"), { allowDefaults: true });
-    pendingPairingThreadId = null;
-    return Promise.resolve().then(() => calls);
-  `);
-  assert.deepEqual(await run(), ["focus"]);
-  assert.match(readSrc("features/chat/chat-page.tsx"), /deferWhileThreadSettingsLoad\(apply, \{ allowDefaults: true \}\)/);
-});
-
 test("a pane waiting for focus cannot send with the outgoing settings", () => {
+  assert.match(readSrc("features/chat/chat-page.tsx"), /deferWhileThreadSettingsLoad\(apply, \{ allowDefaults: true \}\)/);
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /onResumeClick=\{settingsBlocked \? undefined : resumeQueue\}/);
   assert.match(thread, /<PromptQueueStack [^>]*blocked=\{settingsBlocked\}/);

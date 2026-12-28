@@ -4143,12 +4143,11 @@ function ThreadScopedSettingsSync({
 
     // The read did not answer: send held edits to their chat but keep it paired, or later edits hit the defaults.
     const retryThreadRead = () => {
-      if (cancelled) return;
+      if (cancelled || retryTimer !== null) return;
       commitHeldThreadScopedEditsToTheirThread();
-      if (retryTimer !== null) return;
       if (retriesLeft <= 0) {
         applyThreadScopedSettings(null, null);
-        releaseHeldThreadScopedEdits();
+        releaseHeldThreadScopedEdits(activeThreadId);
         toast.error("Could not load this chat's settings", {
           description:
             "It is using the default settings. Reopen the chat to try again.",

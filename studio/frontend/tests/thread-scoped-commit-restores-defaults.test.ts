@@ -160,3 +160,25 @@ test("leaving a chat for a fresh draft saves its pending Fast choice before clea
   const writes = threadRows.writesFor(CHAT).map((write) => write.settingsPatch);
   assert.equal(writes.at(-1)?.codexFastMode, true, JSON.stringify(writes));
 });
+
+test("only the final failed read releases focus, without applying held actions", async () => {
+  const runtime: typeof import("../src/features/chat/stores/chat-runtime-store.ts") =
+    await import(`${STORE_URL}?scenario=retry-focus`);
+  const state = runtime.useChatRuntimeStore.getState();
+  state.setActiveThreadId(CHAT_A);
+  runtime.beginThreadScopedPairing(CHAT_A);
+  const calls: string[] = [];
+  runtime.deferWhileThreadSettingsLoad(() => calls.push("edit"));
+  runtime.deferWhileThreadSettingsLoad(() => calls.push("focus"), { allowDefaults: true });
+  for (let i = 0; i < 2; i++) {
+    void runtime.commitHeldThreadScopedEditsToTheirThread();
+    runtime.beginThreadScopedPairing(CHAT_A);
+    await Promise.resolve();
+    assert.deepEqual(calls, []);
+  }
+  void runtime.commitHeldThreadScopedEditsToTheirThread();
+  state.applyThreadScopedSettings(null, null);
+  runtime.releaseHeldThreadScopedEdits(CHAT_A);
+  await Promise.resolve();
+  assert.deepEqual(calls, ["focus"]);
+});

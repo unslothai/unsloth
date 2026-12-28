@@ -41,6 +41,8 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
     ...(paid ? { paidPicture: { model: "GPT Image", provider: "OpenAI", limit: 10 } } : {}),
   };
   const state = {
+    chatActive: true,
+    threadScopedSettingsPending: false,
     toolConfirmations: { call: confirmation } as Record<string, typeof confirmation>,
     permissionMode: scopedFull ? "full" : "ask",
     chatFullAccessPreviousMode: scopedFull ? "ask" : null,
@@ -105,7 +107,7 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       },
       "@/features/chat/side-chat-focus": { useChatShortcutClaims: () => () => true },
       "@/features/chat": {
-        useChatActive: () => true,
+        useChatActive: () => state.chatActive,
         useChatNavigationStore: (selector: (s: unknown) => unknown) => selector({ selectionActive: false }),
       },
     },
@@ -299,6 +301,19 @@ test("Ask in another window wins even before the first Always allow finishes", a
   await settle();
   assert.equal(h.requests.length, 1);
   assert.deepEqual(remembered, []);
+});
+
+test("a waiting approval cannot borrow the focused chat's permission mode", () => {
+  const h = harness();
+  h.state.permissionMode = "auto";
+  Object.assign(h.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
+  h.state.chatActive = false;
+  assert.equal(controls(h.render("computer")), "Allow|Deny");
+  h.state.chatActive = true;
+  h.state.threadScopedSettingsPending = true;
+  assert.equal(controls(h.render("computer")), "Allow|Deny");
+  h.state.threadScopedSettingsPending = false;
+  assert.match(controls(h.render("computer")), /alwaysAllowApp Safari/);
 });
 
 test("an app new to the chat can be always allowed from its card, a risky call cannot", async () => {
