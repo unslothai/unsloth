@@ -256,11 +256,27 @@ def _generate_accepts_use_model_defaults():
         return False
 
 
+def _ban_rows_without_token(model, generation_config):
+    config = getattr(model, "config", None)
+    config = getattr(config, "get_text_config", lambda: config)()
+    padded = getattr(config, "unsloth_vocab_pad_ids", None)
+    if not padded:
+        return generation_config
+    generation_config = copy.copy(generation_config)
+    banned = generation_config.suppress_tokens or ()
+    generation_config.suppress_tokens = list(dict.fromkeys([*banned, *padded]))
+    return generation_config
+
+
 def _caller_sampling_only(model, kwargs):
     # transformers 4.50-4.x refills TRL's default-valued fields from the model, skewing rollout logprobs.
     generation_config = kwargs.get("generation_config", None)
     if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
+    if getattr(generation_config, "suppress_tokens", None) is not None:
+        generation_config = _ban_rows_without_token(model, generation_config)
+        if generation_config is not kwargs["generation_config"]:
+            kwargs = {**kwargs, "generation_config": generation_config}
     model_config = getattr(model, "generation_config", None)
     if not _generate_accepts_use_model_defaults():
         # The value at which each field does nothing.
@@ -425,10 +441,25 @@ def PatchRL(FastLanguageModel):
             generate_with_clone._unsloth_caller_sampling_only = True
             generating_model.generate = generate_with_clone
 
+            # Continuous batching reads only the config it is given, never the model's own.
+            original_generate_batch = getattr(generating_model, "generate_batch", None)
+
+            def generate_batch_with_bans(*args, **kwargs):
+                if kwargs.get("generation_config", None) is not None:
+                    kwargs["generation_config"] = _ban_rows_without_token(
+                        generating_model, kwargs["generation_config"]
+                    )
+                return original_generate_batch(*args, **kwargs)
+
+            if original_generate_batch is not None:
+                generating_model.generate_batch = generate_batch_with_bans
+
             try:
                 yield unwrapped_model
             finally:
                 generating_model.generate = original_generate
+                if original_generate_batch is not None:
+                    generating_model.generate_batch = original_generate_batch
                 # Free the decode graphs and their KV cache for the backward pass, unless they fit beside it.
                 _decode_graphs.release_for_training(model)
                 FastLanguageModel.for_training(
