@@ -653,13 +653,14 @@ RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
 def _unsloth_rloo_mark_scored(trainer):
-    """Remember the step the answers were scored at; with dropout two scores of one policy differ for a reason."""
+    """Remember the step the answers were scored at; with dropout two scores of one policy differ for a reason.
+    Kept on the state: a second train() replaces it and counts from 0 again, but reuses the buffered answers."""
     import os
     from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
 
     on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
     on = on and not grpo_policy_is_stochastic(trainer.model)
-    trainer._unsloth_rloo_scored_at = trainer.state.global_step if on else None
+    trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
 
 
 def rloo_trainer_on_policy_ratio(function_name, function):
@@ -674,7 +675,7 @@ def rloo_trainer_on_policy_ratio(function_name, function):
     if function_name == "_compute_loss":
         return re.sub(
             r"^([ \t]*)log_ratio = logps - old_logps$",
-            r"\1if self.model.training and getattr(self, '_unsloth_rloo_scored_at', None) == self.state.global_step:\n"
+            r"\1if self.model.training and getattr(self.state, '_unsloth_rloo_scored_at', None) == self.state.global_step:\n"
             r"\1    old_logps = logps.detach()\n\g<0>",
             function,
             flags = re.MULTILINE,
