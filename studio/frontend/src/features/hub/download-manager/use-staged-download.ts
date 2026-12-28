@@ -83,10 +83,12 @@ export function useStagedDownload({
   onReady,
   onCancelled,
   onReset,
+  cancelOnUnmount = false,
   publishQueue = true,
 }: {
   scopeId: string;
   publishQueue?: boolean;
+  cancelOnUnmount?: boolean;
   onReady: () => void;
   /** Clear pending auto-load here, or a later completion may load it. */
   onCancelled?: () => void;
@@ -245,10 +247,11 @@ export function useStagedDownload({
   }, [queue, parallel, blockedByJob, blockedByStart, isBlocked, scopeId, variantOf]);
   useEffect(
     () => () => {
-      run.current?.staged.close();
+      if (cancelOnUnmount) run.current?.staged.cancel();
+      else run.current?.staged.close();
       run.current = null;
     },
-    [],
+    [cancelOnUnmount],
   );
 
   const stage = useCallback((entries: StagedDownloadEntry[]): number => {

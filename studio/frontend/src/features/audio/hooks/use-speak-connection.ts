@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   buildExternalModelId,
   servesMediaRequests,
@@ -16,6 +16,8 @@ import {
   connectionSpeechModels,
   isDirectOpenAISpeechProvider,
   OPENAI_FALLBACK_SPEECH_MODELS,
+  speechModelAbout,
+  speechModelOrder,
 } from "../speak-connection-models";
 
 export interface SpeakConnection {
@@ -27,7 +29,6 @@ export interface SpeakConnection {
   maxSpeed: number;
 }
 
-// One fetch per connection revision, reused for a while so model access granted later shows up.
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const speechCatalogs = new Map<
   string,
@@ -54,14 +55,11 @@ export function speechCatalog(
 
 export function useSpeakConnection(active: boolean) {
   const connections = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const [catalogs, setCatalogs] = useState<
     Record<string, readonly ConnectionSpeechModel[]>
   >({});
   useEffect(() => {
-    if (!active || !connectionsEnabled) return;
+    if (!active) return;
     let cancelled = false;
     for (const connection of connections) {
       if (isDecisionConnection(connection) || !isDirectOpenAISpeechProvider(connection)) continue;
@@ -75,29 +73,37 @@ export function useSpeakConnection(active: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [active, connectionsEnabled, connections]);
+  }, [active, connections]);
 
   const day = new Date().toISOString().slice(0, 10);
   const models = useMemo<(ExternalModelOption & { maxSpeed: number })[]>(
     () =>
-      connectionsEnabled
-        ? connections
-            .filter((c) => servesMediaRequests(c))
-            .flatMap((c) =>
-              connectionSpeechModels(c, catalogs[c.id], Date.parse(day)).map((model) => ({
-                id: buildExternalModelId(c.id, model.id),
-                name: model.id,
-                providerId: c.id,
-                providerName: c.name,
-                providerType: c.providerType,
-                maxSpeed: model.max_speed,
-              })),
-            )
-        : [],
-    [catalogs, connections, connectionsEnabled, day],
+      connections
+        .filter((c) => servesMediaRequests(c))
+        .flatMap((c) =>
+          connectionSpeechModels(c, catalogs[c.id], Date.parse(day)).map((model) => ({
+            id: buildExternalModelId(c.id, model.id),
+            name: model.id,
+            description: speechModelAbout(model),
+            order: speechModelOrder(model.id),
+            providerId: c.id,
+            providerName: c.name,
+            providerType: c.providerType,
+            maxSpeed: model.max_speed,
+          })),
+        ),
+    [catalogs, connections, day],
   );
-  const [modelId, setModelId] = useState<string | null>(null);
+  const [modelId, setModel] = useState<string | null>(null);
   const [voice, setVoice] = useState("");
+  const setModelId = useCallback(
+    (next: string | null) => {
+      const provider = (id: string | null) => models.find((model) => model.id === id)?.providerId;
+      if (next && provider(next) !== provider(modelId)) setVoice("");
+      setModel(next);
+    },
+    [models, modelId],
+  );
   const [speed, setSpeed] = useState(1);
   const connection = useMemo<SpeakConnection | null>(() => {
     const option = models.find((model) => model.id === modelId);

@@ -257,7 +257,10 @@ def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
 
     assert room() == {pool: "384", graphs: "384"}
     assert room(ubatch = "2048") == room()  # no desktop on the card: 140 -> 376 MiB free
-    assert not room(ctx = 98304) and not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
+    for ctx in (65536, 98304):
+        assert room(ctx = ctx) == room()
+    assert not room(ctx = 65535) and not room(ctx = 131328)
+    assert not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
     assert not room(kv = ()) and not room(spec = ("--spec-type", "none"))
     assert not room(llama = "") and not room(cuda = "")
     for name in (pool, graphs, "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"):
@@ -515,12 +518,42 @@ def test_a_32gb_windows_pc_gets_no_larger_reserve_without_the_prompt_switches(tm
         assert "--fit-target" not in run[cell][2] and "--batch-size" not in run[cell][2], env
 
 
+def test_a_shorter_context_set_by_hand_keeps_autos_prompt_settings(tmp_path):
+    cards = {
+        "50": ("NVIDIA GeForce RTX 5070", "12.0"),
+        "40": ("NVIDIA GeForce RTX 4070", "8.9"),
+        "30": ("NVIDIA GeForce RTX 3060", "8.6"),
+    }
+    at = {"total_mib": 12282, "free_mib": 11700, "cpus": 16, "phys": 8}
+    profiles = {
+        f"{name}_{ctx}": {**at, "cuda_card": card, "ctx": ctx}
+        for name, card in cards.items()
+        for ctx in (0, 49152, 65536, 98304)
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [([cell + p for p in profiles], {}, release)], profiles)[0]
+    env = {p: plans[cell + p][0]["env_added"] for p in profiles}
+    for name in cards:
+        auto = env[f"{name}_0"]
+        assert auto["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+        assert auto["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == "384"
+        assert env[f"{name}_65536"] == env[f"{name}_98304"] == auto
+        assert "LLAMA_MOE_PROMPT_CHAIN" not in env[f"{name}_49152"]
+    for ctx in ("65536", "98304"):
+        short, auto = (plans[f"{cell}50_{c}"][0]["argv"] for c in (ctx, 0))
+        assert H.normalize([x.replace(ctx, "131072") for x in short], None) == H.normalize(
+            auto, None
+        )
+
+
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
+    before = {ENV: "0", "UNSLOTH_OWN_VALUES_AS_AUTO": "0"}
     on, off = H.plan_variants(
         tmp_path,
-        [([cell], {}, release), ([cell], {ENV: "0"}, release)],
+        [([cell], {}, release), ([cell], before, release)],
         {"q8_32k": {"ctx": 32768, "kv": "q8_0"}},
     )
     assert "LLAMA_KV_LEND" not in on[cell][0]["env_added"]

@@ -29,7 +29,12 @@ _INT8_POOL_MAX = {_LTX25: 78.5}
 _INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 
 
-def _radeon_rows() -> dict:
+# 16 GB cards only: a 32 GB R9700 is refused in a 32 GB PC.
+_RADEON_H3_VIDEO = frozenset({"gfx1200", "gfx1201"})
+_RADEON_H3_VIDEO_MAX_GIB = 17.0
+
+
+def _radeon_rows(card_gib: float = 0.0) -> dict:
     """Empty with mixed cards: a load may use one not run."""
     from utils.hardware import hardware
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
@@ -37,7 +42,16 @@ def _radeon_rows() -> dict:
     if not hardware.IS_ROCM:
         return {}
     chips = set(amd_kfd_gpu_gfx_targets() or ()) - _INTEGRATED
-    return _RADEON.get(chips.pop(), {}) if len(chips) == 1 else {}
+    if len(chips) != 1:
+        return {}
+    chip = chips.pop()
+    rows = _RADEON.get(chip, {})
+    if chip in _RADEON_H3_VIDEO and card_gib <= _RADEON_H3_VIDEO_MAX_GIB:
+        from .video_minimax_h3 import h3_small_pc_ram_gib
+        ram = h3_small_pc_ram_gib()
+        if ram is not None:
+            rows = {**rows, _H3_VIDEO: ((15.5, ram),)}
+    return rows
 
 
 def shared_memory_fit_tiers(
@@ -74,8 +88,8 @@ def shared_memory_fit_tiers(
     }
 
 
-def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
-    """Linux only, not WSL2: Windows counts mapped files as used."""
+def measured_fit_tiers(nvidia: bool = False, card_gib: float = 0.0) -> dict[str, list[dict]]:
+    """Linux only, not WSL2: Windows counts mapped files as used. ``card_gib``: the largest card, 0 = unknown."""
     if not sys.platform.startswith("linux"):
         return {}
     from utils.paths.path_utils import _is_wsl
@@ -96,5 +110,5 @@ def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
             }
             for card, ram in rows
         ]
-        for repo, rows in (_NVIDIA if nvidia else _radeon_rows()).items()
+        for repo, rows in (_NVIDIA if nvidia else _radeon_rows(card_gib)).items()
     }

@@ -2741,6 +2741,12 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         description = "Non-blocking advisory about the active load, or null: the "
         "memory_warning its load response carried, kept while that model is running.",
     )
+    gpu_memory_squeezed: Optional[bool] = Field(
+        None,
+        description = "True while another program holds graphics memory a loaded model needs, so Windows keeps "
+        "a part of the model in system RAM; null where this is not watched. Covers every loaded model "
+        "unless one is named.",
+    )
     loading: List[str] = Field(default_factory = list, description = "Models currently being loaded")
     loaded: List[str] = Field(default_factory = list, description = "Models currently loaded")
     multi_model_mode: Optional[Literal["off", "fit", "always"]] = Field(
@@ -3521,6 +3527,11 @@ class ChatCompletionRequest(BaseModel):
             "Images, Video and Audio pages and the Library is not listed there until it is."
         ),
     )
+    temporary_chat_draft: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "[x-unsloth] With the first message of a temporary chat: the key its pictures were edited under before.",
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (
@@ -4257,6 +4268,12 @@ class BrowserActionResultRequest(BaseModel):
     session_id: Optional[str] = None
     action_id: str = Field(min_length = 1, max_length = 64)
     result: dict[str, Any]
+
+
+class NetworkDecisionRequest(BaseModel):
+    session_id: Optional[str] = None
+    request_id: str = Field(min_length = 1, max_length = 64)
+    decision: Literal["allow", "always", "deny"]
 
 
 class ToolApprovalStatusRequest(BaseModel):
@@ -5912,6 +5929,14 @@ MediaSeed = Annotated[
 ]
 
 
+class DraftSpec(BaseModel):
+    """The full settings a quick, small render stands for, so it can be enhanced to them later."""
+
+    width: int = Field(..., ge = 64, le = 8192)
+    height: int = Field(..., ge = 64, le = 8192)
+    steps: int = Field(..., ge = 1, le = 100)
+
+
 class DiffusionGenerateRequest(BaseModel):
     """Request to generate one image from the loaded diffusion model."""
 
@@ -6032,6 +6057,31 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Upscale (hires fix) factor for an init_image: enlarges the source "
         "by this multiple and re-denoises at low strength. Requires init_image; "
         "ignored for txt2img/inpaint/edit.",
+    )
+    saved_prompt: Optional[str] = Field(
+        None,
+        max_length = 20_000,
+        description = "What the gallery lists the image under, when `prompt` also tells the model how to read the "
+        "picture (drawn marks, a flat backdrop). The full prompt is then kept as enhanced_prompt.",
+    )
+    source_image: Optional[str] = Field(
+        None,
+        max_length = 32 * 1024 * 1024,
+        description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
+        "when init_image is not it. Unused with source_image_id.",
+    )
+    temporary_chat: Optional[str] = Field(
+        None,
+        max_length = 128,
+        description = "Id of the unsaved chat the picture was opened in (its draft key before the first message). The "
+        "result is listed nowhere until that chat is saved.",
+    )
+    unfinished: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "Set by a page that still has a last step to do with the picture (erase, remove background): "
+        "a key it finds the picture by. The gallery lists the picture only a few minutes later, marked unfinished, "
+        "unless the page has put the finished one in its place.",
     )
     live_preview: Optional[bool] = Field(
         None,
@@ -6217,6 +6267,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Hires fix for text to image: upscale the render and refine it in the same request. "
         "Requires status `hires` to be non-null; omitted = off.",
     )
+    draft: Optional[DraftSpec] = Field(
+        None,
+        description = "Marks this render as a draft and records the full size and steps it stands for. "
+        "It does not change the render.",
+    )
     upscale_model: Optional[str] = Field(
         None,
         max_length = 160,
@@ -6334,7 +6389,9 @@ class GalleryImage(BaseModel):
         description = "The caption the prompt upsampler wrote and the model encoded; null when "
         "not enhanced. Replaying it with enhance_prompt=false reproduces the image.",
     )
-    prompt_enhancement: Optional[Literal["applied", "off", "unavailable", "failed"]] = Field(
+    prompt_enhancement: Optional[
+        Literal["applied", "off", "unavailable", "failed", "token_limit"]
+    ] = Field(
         None,
         description = "Prompt upsampling outcome for families that have one: applied | off | "
         "unavailable (not downloaded or no llama-server) | failed; null otherwise.",
@@ -6460,6 +6517,9 @@ class GalleryImage(BaseModel):
         None, description = "img2img/inpaint denoise strength, when the workflow used one"
     )
     upscale: Optional[float] = Field(None, description = "Upscale factor, for the upscale workflow")
+    draft: Optional[DraftSpec] = Field(
+        None, description = "Set on a draft: the full size and steps it stands for"
+    )
     upscale_model: Optional[str] = Field(
         None, description = "Model upscaler id the upscale workflow used; null = Lanczos"
     )
@@ -6569,20 +6629,49 @@ class GalleryImage(BaseModel):
         "size, seed) and timing, or `error` when it did not run; null = no pass",
     )
     created_at: float = Field(..., description = "Creation time (epoch seconds)")
+    unfinished: Optional[str] = Field(
+        None,
+        description = "Set on a picture whose page was closed before the last step of its edit; null = finished",
+    )
     # Library state, not recipe: stored beside the PNG, so older files simply read as unset.
-    pinned: bool = Field(False, description = "Pinned to the front of the gallery")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from the strip")
     order_at: Optional[float] = Field(
         None,
-        description = "Unpinned sort key (epoch-second scale): the manual key once dragged, else the file mtime",
+        description = "Sort key (epoch-second scale): the manual key once dragged, else the file mtime",
     )
 
 
 class GalleryFlagsPatch(BaseModel):
-    """Partial update of one gallery item's pin/archive flags; omitted fields are left alone."""
+    """Partial update of one gallery item; omitted fields are left alone."""
 
-    pinned: Optional[bool] = Field(None, description = "Pin (True) or unpin (False) the item")
     archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the item")
+
+
+class GalleryCopyRequest(BaseModel):
+    image: str = Field(
+        # Any 4096 px picture as a PNG: a lossy one would change what the edit left alone.
+        ...,
+        max_length = 96 * 1024 * 1024,
+        description = "Base64/data-URL picture to save",
+    )
+    workflow: Literal["resize", "cutout", "markup", "erase"] = Field(
+        ...,
+        description = "What was done: a new shape, the background removed, notes drawn on it, or part of it erased",
+    )
+    prompt: str = Field("", max_length = 20_000, description = "The title it is listed under")
+    source_image_id: Optional[str] = Field(
+        None, description = "Gallery id of the picture it was made from"
+    )
+    source_image: Optional[str] = Field(
+        None,
+        max_length = 32 * 1024 * 1024,
+        description = "The picture it was made from, kept as the original when that is not in the gallery",
+    )
+    temporary_chat: Optional[str] = Field(
+        None,
+        max_length = 128,
+        description = "Id of the unsaved chat the picture was opened in (empty before its first message)",
+    )
 
 
 class GalleryMoveRequest(BaseModel):
@@ -7747,7 +7836,6 @@ class AudioGalleryItem(BaseModel):
     sample_rate: int
     duration_s: float
     created_at: str
-    pinned: bool = Field(False, description = "Pinned to the top of history")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from history")
     workflow: Optional[str] = Field(
         None,
@@ -7755,7 +7843,7 @@ class AudioGalleryItem(BaseModel):
     )
     order_at: Optional[float] = Field(
         None,
-        description = "Unpinned sort key (epoch-second scale): the manual key once dragged, else the file mtime",
+        description = "Sort key (epoch-second scale): the manual key once dragged, else the file mtime",
     )
     group_id: Optional[str] = Field(None, description = "Clips made by one run share this id")
     role: Optional[str] = Field(None, description = "The clip's part in its run, e.g. output")
@@ -8250,20 +8338,13 @@ class AudioCatalogResponse(BaseModel):
     models: List[AudioCatalogModel] = Field(default_factory = list)
 
 
-class AudioGalleryFlagsPatch(BaseModel):
-    pinned: Optional[bool] = Field(None, description = "Pin (True) or unpin (False) the clip")
-    archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the clip")
-
-
 class AudioGalleryListResponse(BaseModel):
-    """A window of the audio gallery for infinite scroll: pinned first, then newest first."""
+    """A window of the audio gallery for infinite scroll, newest first."""
 
     audio: List[AudioGalleryItem] = Field(default_factory = list)
     has_more: bool = False
-    # Cursor: the last clip's order key (mtime unless dragged), id, and pin rank (None if unpinned).
     next_before_mtime: Optional[float] = None
     next_before_id: Optional[str] = None
-    next_before_pin: Optional[float] = None
 
 
 class VideoJobCreateRequest(BaseModel):
@@ -8273,7 +8354,9 @@ class VideoJobCreateRequest(BaseModel):
         None, description = "Clip duration in seconds, snapped to the loaded family's frame lattice."
     )
     size: Optional[str] = Field(
-        None, description = "'<width>x<height>', a resolution preset of the loaded family."
+        None,
+        description = "'<width>x<height>', a resolution preset of the loaded family. Left out, a clip "
+        "with a start or end picture takes a canvas near the picture's shape.",
     )
     # Unsloth Studio extensions; a plain OpenAI request leaves them all out.
     seed: MediaSeed = Field(
@@ -8424,6 +8507,12 @@ class VideoJobDeleteResponse(BaseModel):
 
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
+
+    local_files_only: bool = Field(
+        False,
+        description = "Load only local or cached model files. Stop if a required file is missing "
+        "instead of downloading it. Applies to this video load only.",
+    )
 
     load_token: Optional[str] = Field(
         None,
@@ -8671,6 +8760,36 @@ class VideoGenerateRequest(BaseModel):
     negative_prompt: Optional[str] = Field(
         None, description = "What to avoid (if the model supports it)"
     )
+    generator: Optional[str] = Field(
+        None,
+        max_length = 512,
+        description = "A saved connection's video model from GET /video/connected-models, as "
+        "external::<provider_id>::<model id>. The clip is then made there: no local model is "
+        "loaded, waited for or unloaded. Omit for the loaded model.",
+    )
+    request_id: Optional[str] = Field(
+        None,
+        min_length = 8,
+        max_length = 64,
+        description = "Made by the caller, one per clip. Sending the same request again with it, after a lost "
+        "answer, returns the clip it already started instead of starting (and paying for) another.",
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None,
+        description = "Settings of the connection's own model, as offered by "
+        "GET /video/connected-models (for example {'resolution': '1080p'}). Only read with generator.",
+    )
+    duration_s: Optional[float] = Field(
+        None,
+        gt = 0,
+        le = 600,
+        description = "Clip length in seconds, one of the model's durations. Only read with generator.",
+    )
+    aspect_ratio: Optional[str] = Field(
+        None,
+        max_length = 16,
+        description = "Clip shape, one of the model's ratios (for example 16:9). Only read with generator.",
+    )
     model: Optional[str] = Field(
         None,
         description = "Video model to generate on. Only read when media auto-switch is on, "
@@ -8732,8 +8851,8 @@ class VideoGenerateRequest(BaseModel):
         None,
         max_length = 32 * 1024 * 1024,
         description = "Base64/data-URL image the clip starts from (image-to-video). With width "
-        "and height omitted it picks the canvas: MiniMax-H3 keeps its default 1344x768 (as the "
-        "reference workflow does) and stretches the frame on; Wan2.2-TI2V-5B and LTX-2 take the resolution preset nearest its aspect and "
+        "and height omitted it picks the canvas: MiniMax-H3 takes the picture's shape on a 768 px short "
+        "edge and at most 768x1344 pixels; Wan2.2-TI2V-5B and LTX-2 take the resolution preset nearest its aspect and "
         "centre-crop it on. Omit for text-to-video. Rejected by a family that takes no first "
         "frame (status supports_first_frame).",
     )
@@ -8865,8 +8984,10 @@ class GalleryVideo(BaseModel):
     num_frames: int = Field(..., description = "Number of frames")
     fps: int = Field(..., description = "Playback frame rate")
     duration_s: float = Field(..., description = "Clip duration in seconds")
-    steps: int = Field(..., description = "Denoising steps")
-    guidance: float = Field(..., description = "Guidance scale")
+    steps: Optional[int] = Field(
+        None, description = "Denoising steps; null when a connection's model does not say"
+    )
+    guidance: Optional[float] = Field(None, description = "Guidance scale; null as for steps")
     guidance_2: Optional[float] = Field(
         None, description = "Second-expert guidance scale (dual-expert families), if sent"
     )
@@ -8881,7 +9002,9 @@ class GalleryVideo(BaseModel):
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
     )
-    seed: int = Field(..., description = "Seed used")
+    seed: Optional[int] = Field(
+        None, description = "Seed used; null when a connection's model takes none"
+    )
     has_audio: bool = Field(False, description = "Whether the MP4 carries an audio track")
     conditioning: Optional[str] = Field(
         None,
@@ -8889,10 +9012,25 @@ class GalleryVideo(BaseModel):
         "(prompt only), i2va (first frame), l2va (last frame) or fl2va (both). Absent on "
         "clips saved before keyframes existed.",
     )
-    model: Optional[str] = Field(None, description = "Model repo id that produced it")
+    model: Optional[str] = Field(
+        None, description = "Model repo id that produced it, or a connection's model name"
+    )
+    provider: Optional[str] = Field(
+        None, description = "Name of the connection that made it; null for a local clip"
+    )
+    generator: Optional[str] = Field(
+        None, description = "The request's generator, for a clip a connection made"
+    )
+    connection_options: Optional[Dict[str, str]] = Field(
+        None, description = "The connection model's own settings used, for example its resolution"
+    )
+    aspect_ratio: Optional[str] = Field(
+        None, description = "Shape asked of a connection's model, for example 16:9"
+    )
     # All optional so old sidecars still list; the repo id alone omits the checkpoint and precision.
     model_kind: Optional[str] = Field(
-        None, description = "How the model was loaded: gguf, single_file or pipeline"
+        None,
+        description = "How the model was loaded: gguf, single_file or pipeline; connection for a cloud clip",
     )
     gguf_filename: Optional[str] = Field(
         None,
@@ -8921,11 +9059,10 @@ class GalleryVideo(BaseModel):
     )
     created_at: str = Field(..., description = "Creation time (ISO 8601 timestamp)")
     # Library state, not recipe: stored beside the clip, so older sidecars simply read as unset.
-    pinned: bool = Field(False, description = "Pinned to the front of the gallery")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from the strip")
     order_at: Optional[float] = Field(
         None,
-        description = "Unpinned sort key (epoch-second scale): the manual key once dragged, else the file mtime",
+        description = "Sort key (epoch-second scale): the manual key once dragged, else the file mtime",
     )
 
 
@@ -8968,10 +9105,33 @@ class VideoQueueJob(BaseModel):
     created_at: int
     source: Literal["page", "api", "chat"] = "page"
     error: Optional[str] = None
+    provider: Optional[str] = Field(
+        None, description = "The connection it waits for; null for a clip on this computer"
+    )
+
+
+class HostedVideoRunning(BaseModel):
+    video_id: str
+    prompt: str
+    created_at: int
+    provider: str
+    generator: str
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the provider could no longer stop it: it is still charged, so it is saved when it comes",
+    )
 
 
 class VideoQueueResponse(BaseModel):
     jobs: list[VideoQueueJob] = Field(default_factory = list)
+    running: list[HostedVideoRunning] = Field(
+        default_factory = list,
+        description = "The caller's clips being made by a connection, which can run beside a local render",
+    )
+    failed_unseen: list[HostedVideoRunning] = Field(
+        default_factory = list,
+        description = "The caller's connection clips that failed and whose outcome nobody has read yet",
+    )
 
 
 class VideoGalleryListResponse(BaseModel):
@@ -8988,7 +9148,8 @@ class VideoGenerateProgressResponse(BaseModel):
     active: bool = Field(False, description = "Whether a generation is running")
     phase: Optional[str] = Field(
         None,
-        description = "Current phase: queued | encode | denoise | decode | export | completed | failed | null",
+        description = "Current phase: queued | encode | denoise | decode | export | completed | failed | null. "
+        "For a connection's clip: queued | submitting | rendering | downloading | saving | completed | failed",
     )
     step: int = Field(0, description = "Denoising steps completed so far")
     total: int = Field(0, description = "Total denoising steps for this run")
@@ -8996,6 +9157,15 @@ class VideoGenerateProgressResponse(BaseModel):
     total_steps: int = Field(0, description = "Total denoising steps (alias of total)")
     fraction: float = Field(0.0, description = "step / total, clamped to [0,1]")
     eta_seconds: Optional[float] = Field(None, description = "Estimated seconds remaining")
+    phase_seconds: Optional[float] = Field(
+        None, description = "How long the engine has been decoding, in seconds"
+    )
+    eta_without_decode: bool = Field(
+        False, description = "eta_seconds leaves out a decode whose time is not known yet"
+    )
+    phase_fraction: Optional[float] = Field(
+        None, description = "The part of the decode that is done, when the engine reports it"
+    )
     preview: Optional[str] = Field(
         None,
         description = "Live latent preview of the first frame being denoised, as a JPEG data URL",
@@ -9008,6 +9178,60 @@ class VideoGenerateProgressResponse(BaseModel):
         None, description = "Client-safe failure detail when phase is 'failed'"
     )
     video_id: Optional[str] = Field(None, description = "The id of the clip this progress is for")
+    provider: Optional[str] = Field(
+        None,
+        description = "The connection making this clip; step and total are then its own percentage, "
+        "or 0 when it reports none",
+    )
+    can_cancel: Optional[bool] = Field(
+        None,
+        description = "False when the connection's provider goes on making, and charging for, a clip it has taken",
+    )
+    can_fetch_again: bool = Field(
+        False,
+        description = "The connection's provider made this clip, but it could not be fetched: "
+        "POST /video/generate/fetch-again asks for it again without a new order",
+    )
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the connection's provider could no longer stop this clip: it is still saved when it comes",
+    )
+
+
+class ConnectedVideoModel(BaseModel):
+    provider_id: str
+    provider_name: str
+    provider_type: str
+    id: str = Field(..., description = "Model id; the generator is external::<provider_id>::<id>")
+    label: str
+    note: str
+    durations: list[int] = Field(..., description = "Clip lengths offered, in seconds")
+    default_duration: int
+    ratios: list[str]
+    default_ratio: str
+    choices: list[ConnectedImageChoice] = Field(default_factory = list)
+    supports_first_frame: bool = False
+    supports_last_frame: bool = Field(
+        False, description = "An end frame is taken together with a start frame"
+    )
+    supports_negative_prompt: bool = False
+    supports_seed: bool = False
+    has_audio: bool = False
+    can_cancel: bool = Field(True, description = "The provider can stop a clip it has started")
+    second_prices: Dict[str, float] = Field(
+        default_factory = dict,
+        description = "USD per second of clip by '<resolution>|<on or off for sound>', where the provider "
+        "publishes it",
+    )
+
+
+class ConnectedVideoModelsResponse(BaseModel):
+    models: list[ConnectedVideoModel] = Field(default_factory = list)
+
+
+class VideoFileSettings(BaseModel):
+    settings: Optional[Dict[str, Any]] = None
+    source: Optional[Literal["unsloth", "comfyui"]] = None
 
 
 class VideoLoadProgressResponse(BaseModel):
@@ -9094,9 +9318,12 @@ class VideoGenerationDefaults(BaseModel):
     )
     keyframe_keeps_canvas: bool = Field(
         False,
-        description = "True when a keyframe without width/height renders at the family default "
-        "canvas (stretched / centre-cropped on, as MiniMax-H3's reference workflow does) rather "
-        "than a canvas matched to its aspect",
+        description = "True when a keyframe keeps the pixel count of the chosen size, so the page sends "
+        "width and height with it (MiniMax-H3); false when a request without a size asks for the "
+        "same canvas",
+    )
+    keyframe_match_source: bool = Field(
+        True, description = "True when a picked keyframe selects Match source on the page"
     )
     default_resolution: Optional[list[int]] = Field(
         None,
@@ -9181,6 +9408,7 @@ class VideoStatusResponse(BaseModel):
         None, description = "Resolved load kind: gguf | single_file | pipeline (gates GGUF-only UI)"
     )
     engine: Optional[str] = Field(None, description = "Active video engine: diffusers | sd_cpp")
+    gguf_filename: Optional[str] = Field(None, description = "The loaded transformer file, or null")
     gguf_variant: Optional[str] = Field(
         None, description = "Selected GGUF quantisation variant (for example Q8_0)"
     )
@@ -9270,10 +9498,19 @@ class VideoStatusResponse(BaseModel):
         False,
         description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
     )
+    lora_change_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes the LoRAs may keep this build; it still reloads for LoRAs that do "
+        "not fit it",
+    )
     switchable_loras: list[str] = Field(
         default_factory = list,
         description = "Ids of the LoRAs in this build that a load can leave out or bring back, in this order, without a "
         "reload; empty when it cannot",
+    )
+    suggested_lora: Optional[str] = Field(
+        None,
+        description = "Id of a LoRA that makes this loaded model much faster, null without one or while it holds a LoRA",
     )
     lora_refusal: Optional[str] = Field(
         None,

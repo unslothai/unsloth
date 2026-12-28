@@ -8,11 +8,13 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import math
 import logging
 import functools
 import os
 import re
 import shutil
+import struct
 import sys
 import threading
 import time
@@ -750,7 +752,9 @@ def h3_gpu_build_expected(binary: Optional[str], accelerator: str) -> bool:
         import platform
         return bool(
             _installer_module().pinned_release_ships(
-                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+                system = platform.system(),
+                machine = platform.machine(),
+                **_install_kwargs(accelerator),
             )
         )
     if _tree_installing:
@@ -764,7 +768,9 @@ def native_package_missing(accelerator: str) -> bool:
     try:
         return (
             _installer_module().host_has_package(
-                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+                system = platform.system(),
+                machine = platform.machine(),
+                **_install_kwargs(accelerator),
             )
             is False
         )
@@ -775,8 +781,16 @@ def native_package_missing(accelerator: str) -> bool:
 
 def native_host_label(accelerator: str) -> str:
     import platform
+
     names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan"}
-    return f"{platform.system()} {platform.machine()} with {names.get(accelerator, accelerator)}"
+    label = f"{platform.system()} {platform.machine()} with {names.get(accelerator, accelerator)}"
+    try:
+        lacking = _installer_module().pinned_arm64_cuda_shortfall(
+            system = platform.system(), machine = platform.machine(), **_install_kwargs(accelerator)
+        )
+    except Exception:  # noqa: BLE001
+        lacking = None
+    return f"{label} here (it needs {lacking})" if lacking else label
 
 
 def accelerator_verdict_keeps_gpu(verdict: Optional[bool]) -> bool:
@@ -2861,6 +2875,7 @@ def _native_condition_images(
         fit_photo_to_output,
         match_source_size,
     )
+    from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
 
     images = decode_condition_images(fam, init_image, reference_images, localized_edit)
     if source_sized and _layer_count(fam):
@@ -2872,6 +2887,10 @@ def _native_condition_images(
     elif width is None or height is None:
         width, height = match_source_size(fam, images[0].size, 1024)
     check_output_size(fam, int(width), int(height))
+    if is_flux3_family(fam) and (len(images) == 1 or width * height <= 1024 * 1024):
+        # sd.cpp shrinks a larger photo without smoothing it, which costs detail.
+        if reference_matches(images[0].size, width, height):
+            images[0] = match_reference(images[0], width, height)
     if getattr(fam, "name", None) == "flux.1-kontext":
         images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
@@ -2916,16 +2935,17 @@ class _NativeRedraw:
     mask: Any
     strength: float
     mask_blur: Optional[int] = None
+    sigmas: Optional[list[float]] = None
 
     @property
     def size(self) -> tuple[int, int]:
         return self.source.size
 
-    def request_fields(self) -> dict[str, Any]:
+    def request_fields(self, steps: int) -> dict[str, Any]:
         return {
             "init_image": _png_data_url(self.source),
             "mask_image": _png_data_url(self.mask) if self.mask is not None else None,
-            "strength": self.strength,
+            "strength": 1.0 if self.sigmas else _redraw_request_strength(steps, self.strength),
         }
 
     def finish(self, image: Any) -> Any:
@@ -2944,6 +2964,35 @@ def _extend_blur(mask: Any) -> int:
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
+
+
+def _redraw_steps(steps: int, strength: float) -> int:
+    from core.inference.diffusion_hires import RULE_FLOW, steps_run
+    return max(1, steps_run(steps, strength, RULE_FLOW))
+
+
+def _redraw_request_strength(steps: int, strength: float) -> float:
+    """sd.cpp runs int(steps * strength) + 1 steps; the -0.5 cancels the extra one on whole products."""
+    if strength >= 1.0:
+        return strength
+    return (_redraw_steps(steps, strength) - 0.5) / max(1, int(steps))
+
+
+# The flow shift of Z-Image and Qwen-Image, whose Upscale keeps to the source at low strengths.
+_UPSCALE_START_SHIFT = 3.0
+
+
+def _upscale_sigmas(shift: Optional[float], steps: int, strength: float) -> Optional[list[float]]:
+    """FLUX.3 klein's shift of 16 starts even strength 0.35 at 0.91 noise, which redraws the picture.
+    Start at the noise level Z-Image has at the same strength, then follow the model's own schedule at
+    its own step spacing. None = the engine's levels already fit."""
+    if not shift or shift <= _UPSCALE_START_SHIFT or strength >= 1.0:
+        return None
+    start = _UPSCALE_START_SHIFT * strength / (1.0 + (_UPSCALE_START_SHIFT - 1.0) * strength)
+    share = start / (shift - (shift - 1.0) * start)
+    count = max(1, math.ceil(share * int(steps) - 1e-9))
+    left = [share * (count - i) / count for i in range(count)]
+    return [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
 
 
 def _png_data_url(image: Any) -> str:
@@ -3651,6 +3700,9 @@ def _offload_would_exhaust_host_ram(
     return True
 
 
+_VIDEO_ONLY_FIELDS = ("high_noise_diffusion_model", "embeddings_connectors", "audio_vae")
+
+
 def _offload_host_spare_mib(files: Any) -> Optional[int]:
     """Host RAM (Windows: commit headroom) left after the weights and host reserve; None when unread."""
     try:
@@ -3669,7 +3721,7 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
             return None
         weights = sum(
             file_mib(getattr(files, f, None))
-            for f in ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS)
+            for f in ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS, *_VIDEO_ONLY_FIELDS)
         )
         return available - weights - host_reserve_mib(total)
     except Exception as exc:  # noqa: BLE001
@@ -4272,16 +4324,27 @@ def _vae_tile(
 
 def _request_ref_image_args(
     state: Any,
-    has_refs: bool,
+    ref_pngs: Optional[list[bytes]],
     width: int = 0,
     height: int = 0,
 ) -> Optional[str]:
-    area = int(width) * int(height)
-    if has_refs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
+    from core.inference.diffusion_flux3 import is_flux3_family, reference_matches
+
+    pngs, size = ref_pngs or [], (int(width), int(height))
+    area = size[0] * size[1]
+    if pngs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
         # sd.cpp reads the photo at 1 MP at most, which puts it small into the corner of a larger output.
         return f"vae_input_max_pixels={area}"
+    if (
+        len(pngs) == 1
+        and area > 1024 * 1024
+        and is_flux3_family(state.family)
+        and struct.unpack(">II", pngs[0][16:24]) == size
+        and reference_matches(size, *size)
+    ):
+        return f"vae_input_max_pixels={area}"
     return sd_cpp_args_mod.ref_image_args_for_family(
-        getattr(getattr(state, "family", None), "name", None), has_refs
+        getattr(getattr(state, "family", None), "name", None), bool(pngs)
     )
 
 
@@ -6180,8 +6243,16 @@ class SdCppDiffusionBackend:
                     if extending and redraw.mask is not None and mask_blur is None:
                         redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
                     width, height = redraw.size
-                    # sd.cpp samples only this share of the steps and counts those.
-                    sampled = min(int(int(steps) * redraw.strength), int(steps) - 1) + 1
+                    if redraw.workflow == "upscale" and not state.sample_sigmas:
+                        shift = _request_flow_shift(state, width, height)
+                        redraw = replace(
+                            redraw, sigmas = _upscale_sigmas(shift, steps, redraw.strength)
+                        )
+                    sampled = (
+                        len(redraw.sigmas) - 1
+                        if redraw.sigmas
+                        else _redraw_steps(steps, redraw.strength)
+                    )
                     self._gen = _batch_gen((sampled,), batch_size)
                 elif width is None or height is None:
                     raise ValueError("width and height are required for this workflow.")
@@ -6521,7 +6592,8 @@ class SdCppDiffusionBackend:
         base_seed = int(seed) & ((1 << 63) - 1)
         images: list = []
         seeds: list[int] = []
-        redraw_fields = redraw.request_fields() if redraw is not None else {}
+        redraw_fields = redraw.request_fields(int(steps)) if redraw is not None else {}
+        redraw_sigmas = redraw.sigmas if redraw is not None else None
 
         lora_payload: Optional[list[dict]] = None
         lora_stages: list[Path] = []
@@ -6595,7 +6667,7 @@ class SdCppDiffusionBackend:
                     negative_prompt = negative_prompt or None,
                     width = int(width),
                     height = int(height),
-                    steps = int(steps),
+                    steps = len(redraw_sigmas) - 1 if redraw_sigmas else int(steps),
                     seed = chunk_seed,
                     batch_count = count,
                     sample_method = state.sampling_method,
@@ -6604,7 +6676,7 @@ class SdCppDiffusionBackend:
                     custom_sigmas = (
                         sd_cpp_sample_sigmas(state.sample_sigmas, int(steps))
                         if state.sample_sigmas
-                        else None
+                        else redraw_sigmas
                     ),
                     cfg_scale = cfg_scale,
                     distilled_guidance = flux_guidance,
@@ -6616,7 +6688,7 @@ class SdCppDiffusionBackend:
                     qwen_image_layers = layers,
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
-                    ref_image_args = _request_ref_image_args(state, bool(ref_pngs), width, height),
+                    ref_image_args = _request_ref_image_args(state, ref_pngs, width, height),
                     vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
@@ -7110,7 +7182,7 @@ class SdCppDiffusionBackend:
         extra_sample_args = _request_extra_sample_args(state)
         if extra_sample_args:
             extra_args += ["--extra-sample-args", extra_sample_args]
-        ref_image_args = _request_ref_image_args(state, bool(ref_pngs), width, height)
+        ref_image_args = _request_ref_image_args(state, ref_pngs, width, height)
         if ref_image_args:
             extra_args += ["--ref-image-args", ref_image_args]
 

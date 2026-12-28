@@ -32,7 +32,7 @@ test("the video ModelSelector passes the loaded precision, as the Images page do
   const selector = VIDEO.slice(VIDEO.indexOf('triggerDataTour="video-model"'));
   assert.match(
     selector.slice(0, selector.indexOf("/>")),
-    /loadedPrecisionOverride=\{busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
+    /loadedPrecisionOverride=\{!hosted && busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
   );
 });
 
@@ -56,5 +56,5 @@ test("an older clip without a precision record keeps the current pick, even as t
 test("Restore sets Precision from the clip", () => {
   const restore = VIDEO.slice(VIDEO.indexOf("const restoreSettings = useCallback("));
   const body = restore.slice(0, restore.indexOf('toast.success("Settings restored to inputs")'));
-  assert.match(body, /const precision = clipPrecisionSelection\(video\.transformer_quant, video\.model_kind\);\s*if \(precision\) setTransformerQuant\(precision\);/);
+  assert.match(body, /transformerQuant: clipPrecisionSelection\(video\.transformer_quant, video\.model_kind\),/);
 });

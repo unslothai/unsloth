@@ -3,7 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { readGenerationProgress } from "./lib/generation-progress";
-import { NewChatNonceContext } from "./query-draft";
+import { NewChatNonceContext, takeServerForNewChat } from "./query-draft";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
@@ -129,7 +129,6 @@ import {
   UndecodableTextError,
 } from "./text-attachment-accept";
 import {
-  loadConnectionsEnabled,
   loadExternalProviders,
   parseExternalModelId,
   externalModelSupportsStudioTools,
@@ -532,7 +531,7 @@ class VisionImageAdapter implements AttachmentAdapter {
     let externalSupportsVision: boolean | null = null;
     let externalModelLabel: string | null = null;
     if (externalSelection !== null) {
-      const providers = loadConnectionsEnabled() ? loadExternalProviders() : [];
+      const providers = loadExternalProviders();
       const provider = providers.find(
         (p) => p.id === externalSelection.providerId,
       );
@@ -1051,9 +1050,7 @@ export function pythonToolRunsInStudio(
   const codeToolsEnabled = codeToolsOn(state);
   const external = parseExternalModelId(state.params.checkpoint);
   if (!external) return state.supportsTools && codeToolsEnabled;
-  const provider = (
-    loadConnectionsEnabled() ? loadExternalProviders() : []
-  ).find((p) => p.id === external.providerId);
+  const provider = loadExternalProviders().find((p) => p.id === external.providerId);
   if (
     !provider ||
     providerModelSupportsStudioTools(
@@ -1088,7 +1085,7 @@ export function selectedToolsRunInStudio(
 ): boolean {
   const external = parseExternalModelId(state.params.checkpoint);
   const provider = external
-    ? (loadConnectionsEnabled() ? loadExternalProviders() : []).find(
+    ? loadExternalProviders().find(
         (p) => p.id === external.providerId,
       )
     : undefined;
@@ -1439,6 +1436,8 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
+      network: (partId, request, requestId) =>
+        useChatRuntimeStore.getState().setToolNetworkRequest(partId, request, requestId),
     }, history, unmarkedFolder);
     // Settled before disarmAll so no arm lands after the run ends.
     let seededApprovals: Promise<void> | null = null;
@@ -1472,6 +1471,9 @@ function scheduleGenerationRecovery(
     let repeating =
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "repeating";
+    let tokenLimit =
+      (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
+      "token_limit";
     let currentMetadata = { ...metadata };
     let stopped = false;
     const serverCancel = () => {
@@ -1592,6 +1594,7 @@ function scheduleGenerationRecovery(
         lengthLimited,
         quoteCut,
         repeating,
+        tokenLimit,
         firstChunkAt,
         totalChunks,
         usage: recoveryUsage,
@@ -1735,6 +1738,7 @@ function scheduleGenerationRecovery(
                 context_truncated?: OpenAIChatChunk["context_truncated"];
                 quote_cut?: boolean;
                 repeating?: boolean;
+                token_limit?: boolean;
               };
               if (
                 caughtUp(update.run) &&
@@ -1847,6 +1851,7 @@ function scheduleGenerationRecovery(
               }
               if (chunk.quote_cut === true) quoteCut = true;
               if (chunk.repeating === true) repeating = true;
+              if (chunk.token_limit === true) tokenLimit = true;
               if (chunk.usage) recoveryUsage = chunk.usage;
               if (chunk.timings) recoveryTimings = chunk.timings;
               if (typeof chunk.usage?.completion_tokens === "number") {
@@ -1903,7 +1908,7 @@ function scheduleGenerationRecovery(
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
-      if (followStalled) notifyPromptQueueRunFailed(threadId);
+      if (followStalled || tokenLimit) notifyPromptQueueRunFailed(threadId);
       if (
         researchQuestion !== null &&
         !followStalled && !stopped &&
@@ -2752,6 +2757,7 @@ function useStudioRuntimeAdapters(
         return item.remoteId === threadId || item.id === threadId;
       },
       recoverCurrentThread,
+      () => ownsVisibleThread() && aui.thread().getState().isLoading,
     );
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
@@ -3229,6 +3235,11 @@ function useStudioRuntimeAdapters(
               });
             }
           }
+          const thread =
+            message.role === "user"
+              ? ensureStoredChatThread(remoteId)
+              : undefined;
+          thread?.catch(() => undefined);
           const existingMessage = await getStoredChatMessage(
             remoteId,
             message.id,
@@ -3277,16 +3288,19 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          await saveStoredChatMessage({
-            id: message.id,
-            threadId: remoteId,
-            parentId: parentId ?? null,
-            role: message.role,
-            content,
-            ...(attachments.length > 0 && { attachments }),
-            ...(incomingMetadata && { metadata: incomingMetadata }),
-            createdAt,
-          });
+          await saveStoredChatMessage(
+            {
+              id: message.id,
+              threadId: remoteId,
+              parentId: parentId ?? null,
+              role: message.role,
+              content,
+              ...(attachments.length > 0 && { attachments }),
+              ...(incomingMetadata && { metadata: incomingMetadata }),
+              createdAt,
+            },
+            thread,
+          );
           await throwIfHistoryWasCleared(remoteId);
         })();
         return trackHistoryAppend(message.id, write);
@@ -3688,6 +3702,8 @@ function ThreadNewChatSwitch({
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
+      const server = takeServerForNewChat();
+      if (server) useChatRuntimeStore.getState().includeMcpServer(server);
     }
     const lastDraft = savesFiles && sameProject && switchState.plainDraft === plainDraft();
     const afterSaved = switchState.savedShown === true;

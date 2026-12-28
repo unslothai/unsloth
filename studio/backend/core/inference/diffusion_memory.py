@@ -1030,6 +1030,22 @@ def _defer_module_pins(
     return True
 
 
+def _follow_renamed_weights(mod: Any, state: dict) -> None:
+    """A LoRA renames the weights below it (``x.base_layer.weight``, ``x.weight``) but keeps the Parameter objects, so
+    their host copies and pinned chunks stay theirs. ``owner`` holds each object, so its id is never reused."""
+    now = {id(p): name for name, p in mod.named_parameters()}
+    names = {old: now.get(id(p)) for old, p in state["owner"].items()}
+    if all(old == new for old, new in names.items()):
+        return
+    for kept in (state["host"], state["owner"]):
+        # list: a background pin may still add to host
+        moved = {names[old]: value for old, value in list(kept.items()) if names.get(old)}
+        kept.clear()
+        kept.update(moved)
+    for _buf, entries in state.get("pin_layout") or ():
+        entries[:] = [(names.get(entry[0]) or entry[0], *entry[1:]) for entry in entries]
+
+
 def _wrap_cpu_offload_hook(
     hook: Any,
     module: Any,
@@ -1046,6 +1062,7 @@ def _wrap_cpu_offload_hook(
     buffer_version = state.setdefault("buffer_version", {})
 
     def _capture(mod: Any) -> None:
+        _follow_renamed_weights(mod, state)  # diffusers adds a LoRA between two enables
         host.clear()
         owner.clear()
         buffer_host.clear()
@@ -1119,6 +1136,7 @@ def _wrap_cpu_offload_hook(
             pinner = ref() if ref is not None else None
             if pinner is not None:
                 pinner.wait(mod)  # never read weights a background pin is replacing
+            _follow_renamed_weights(mod, state)
             for name, p in mod.named_parameters():
                 kept = host.get(name)
                 if kept is not None and (
@@ -1378,6 +1396,32 @@ def trim_host_heap_after_load(logger: Any = None) -> bool:
             except Exception:
                 pass
         return False
+
+
+def trim_host_heap_after_video_load(logger: Any = None) -> int:
+    if not sys.platform.startswith("linux"):
+        return 0
+    before = _rss_anon_mib()
+    if not trim_host_heap_after_load(logger):
+        return 0
+    after = _rss_anon_mib()
+    return 0 if before is None or after is None else max(0, before - after)
+
+
+_PINS_TRIMMED_ATTR = "_unsloth_heap_trimmed_pins"
+
+
+def trim_host_heap_after_pins(pipe: Any, logger: Any = None) -> bool:
+    try:
+        pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+        done = sum(1 for p in pinners if p.pinned and p.join(0))
+        if done <= getattr(pipe, _PINS_TRIMMED_ATTR, 0):
+            return False
+        setattr(pipe, _PINS_TRIMMED_ATTR, done)
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
+    trim_host_heap_after_video_load(logger)
+    return True
 
 
 # "=1" re-enables per-request denoiser promotion (video residency, image whole tier) under Low VRAM.
@@ -2390,6 +2434,7 @@ def flux3_conditioned_denoise_mib(
     capability: Optional[tuple],
     rocm: bool = False,
     text_tokens: Optional[int] = None,
+    photo_pixels: Optional[int] = None,
 ) -> Optional[int]:
     """None keeps the flat estimate: the rate was measured on L4 / A100-40 only."""
     try:
@@ -2405,7 +2450,8 @@ def flux3_conditioned_denoise_mib(
         h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
         tokens = (
             (w // _FLUX3_PATCH_PIXELS) * (h // _FLUX3_PATCH_PIXELS)
-            + refs * _FLUX3_REFERENCE_TOKENS
+            + (refs - 1) * _FLUX3_REFERENCE_TOKENS
+            + max(_FLUX3_REFERENCE_TOKENS, int(photo_pixels or 0) // _FLUX3_PATCH_PIXELS**2)
             + max(_FLUX3_TEXT_TOKENS, int(text_tokens or 0))
         )
         batch = max(1, int(batch_size or 1))
@@ -9405,6 +9451,9 @@ def apply_memory_plan(
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:
         pass
+    from .diffusion_vae_strips import set_planned_tight
+
+    set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(plan))
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
     from .rocm_shared_mapping import share_pipeline_mapped_weights
 
@@ -9487,6 +9536,7 @@ def apply_memory_plan(
             lowered = _retry_group_offload_lower(pipe, plan, placement, logger, failure)
             if lowered is not None:
                 applied = True
+                set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(lowered))
                 try:
                     pipe._unsloth_applied_plan = lowered
                 except Exception:

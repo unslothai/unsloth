@@ -74,6 +74,7 @@ function loadStorage(options: {
         markChatThreadDeleted: () => {},
         markChatThreadsDeleted: () => {},
       },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {
         ThreadRecordWriteCoordinator: StubWriteCoordinator,
       },

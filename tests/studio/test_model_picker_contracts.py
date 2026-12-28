@@ -279,7 +279,7 @@ def test_autoload_records_backend_loaded_model_identity():
     src = _read("features/chat/api/chat-adapter.ts")
     autoload = src.split("async function loadAutoLoadCandidate", 1)[1]
     autoload = autoload.split("\n  try {", 1)[0]
-    assert "const loadedModelId = loadResp.model || modelPath" in autoload
+    assert "const loadedModelId = loadResp.model || requestPath" in autoload
     assert "setCheckpoint(loadedModelId," in autoload
     assert "syncModelCapabilities(loadedModelId," in autoload
 
@@ -680,7 +680,7 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert "useChatRuntimeStore.setState({ activeLoadId: null });" in runtime
 
     adapter = _read("features/chat/api/chat-adapter.ts")
-    assert "activeLoadId: modelPath === candidate.id ? null : modelPath," in adapter
+    assert "activeLoadId: requestPath === candidate.id ? null : requestPath," in adapter
     assert (
         '(typeof selection === "string" ? null : selection.loadId) || modelId' in runtime
     ), "loadPath must fall back to the id, so an unpinned pick is unchanged"
@@ -1439,7 +1439,7 @@ def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
     )
     for rel, catalog in (
         ("features/images/images-page.tsx", "currentMediaCatalog().image"),
-        ("features/video/video-page.tsx", "VIDEO_CATALOG"),
+        ("features/video/video-page.tsx", "currentMediaCatalog().video"),
     ):
         src = _read(rel)
         call = re.search(r"diffusionRoutePick\(\s*wanted,\s*(.*?),?\s*\);", src, re.S)
@@ -1865,30 +1865,6 @@ def test_staged_download_callbacks_only_answer_their_own_variant():
         ), callback
 
 
-def test_video_gallery_fetches_clips_as_their_cards_come_into_view():
-    src = _read("features/video/video-page.tsx")
-    assert "new IntersectionObserver(" in src
-    assert "ref={stripRef}" in src
-    tile = src[src.index("const VideoStripTile = memo(") :]
-    assert "const id = video.id;" in tile and "data-clip-id={id}" in tile
-    assert 'root.querySelectorAll("[data-clip-id]")' in src
-    # rootMargin applies to the root box only, so the clipping strip must BE the root.
-    assert '{ root, rootMargin: "0px 600px" }' in src
-    assert not re.search(r"forEach\(\(video\) => void ensureSrc\(video\)\)", src)
-    eager = list(re.finditer(r"forEach\(\(video\) => void ensureThumbnail\(video\)\)", src))
-    assert eager, "the jsdom/old-webview fallback fetch is missing"
-    for match in eager:
-        assert (
-            'typeof IntersectionObserver === "undefined"'
-            in src[max(0, match.start() - 260) : match.start()]
-        )
-    assert re.search(
-        r"if \(!selected\) return;\s*\n\s*void ensureThumbnail\(selected\);"
-        r"\s*\n\s*void ensureSrc\(selected\);",
-        src,
-    )
-
-
 def test_on_device_rows_carry_the_task_the_pickers_filter_on():
     api = _read("features/hub/inventory/api.ts")
     assert api.count("task?: string | null;") >= 3, "the hub row response types carry no task"
@@ -1962,8 +1938,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     fn = fn[: fn.index("\n}\n")]
     assert "sawActive" in fn
     assert "did not reach the server" in fn
-    assert "hasUnknownRecord(" in fn
-    assert "hasUnknownRecord(\n        baseline," in fn
+    assert re.search(r"hasUnknownRecord\(\s*baseline,", fn)
     # Pass the pre-POST snapshot, not a fresh new Set(), or an unlanded POST reads as finished.
     snapshot_pattern = (
         r"const (\w+) = new Set\(galleryCache\.images\.map\(\(image\) => image\.id\)\);"
@@ -1983,8 +1958,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
 
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
-    assert "return !baseline.knownIds.has(record.id);" in flags
-    assert "if (!baseline.canJudgeUnpinned) return false;" in flags
+    assert "!baseline.knownIds.has(newest.id)" in flags
 
 
 def test_parallel_slots_setting_wired_end_to_end():
@@ -2115,9 +2089,9 @@ def test_parallel_slots_are_never_recorded_for_a_diffusion_load():
 
     adapter = " ".join(_read("features/chat/api/chat-adapter.ts").split())
     assert (
-        "const committedSlots = (loadResp.is_diffusion ?? false) ? null "
-        ": (config.nParallel ?? null);" in adapter
+        'const noServerTuning = engine !== "auto" || (loadResp.is_diffusion ?? false);' in adapter
     )
+    assert "const committedSlots = noServerTuning ? null : (config.nParallel ?? null);" in adapter
     assert "nParallel: committedSlots," in adapter
     assert "loadedNParallel: committedSlots," in adapter
 

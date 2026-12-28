@@ -110,6 +110,7 @@ __all__ = [
     "auto_plan_depth",
     "block_swap_load_device",
     "begin_block_swap_load",
+    "check_layers_on_disk",
     "finish_block_swap_load",
     "planned_prefetch_depth",
     "trim_config_for_block_swap",
@@ -229,6 +230,10 @@ try:
     from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
 except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
     _block_swap_wrapper_bytes = None
+try:
+    from unsloth_zoo.block_swap import _stays_in_ram, _swappable
+except ImportError:
+    _stays_in_ram = _swappable = None
 try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
@@ -1489,14 +1494,23 @@ _ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 def _rocm_short_rows_to_sdpa():
     if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
         return False
-    if _flex_large_head_dim_override() is True:
-        return False
+    return _flex_large_head_dim_override() is not True
+
+
+@functools.lru_cache(maxsize = None)
+def _rocm_card_allows_sdpa(index):
     try:
         from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
-        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        arch = torch.cuda.get_device_properties(index).gcnArchName
         return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
     except Exception:
         return False
+
+
+# Dynamo drops both the cache and a constant mark set on it, so the mark needs its own function.
+@torch.compiler.assume_constant_result
+def _rocm_card_takes_short_rows(index):
+    return _rocm_card_allows_sdpa(index)
 
 
 def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
@@ -1531,7 +1545,7 @@ def _rocm_training_block_mask(query, key, value, args, kwargs):
 
 def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
     tokens = query.shape[2]
-    if tokens > _ROCM_SHORT_ROW_TOKENS:
+    if tokens > _ROCM_SHORT_ROW_TOKENS or not _rocm_card_takes_short_rows(query.device.index):
         return None
     block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
     if block_mask is None:
@@ -5218,6 +5232,10 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+from ._ddp_defaults import patch_trainer_evaluation_before_train
+
+patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
+
 # Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
 from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
 
@@ -6571,6 +6589,7 @@ def _unsloth_load_begins():
         apply_cudnn_sdpa_for_unsloth_load()
     except Exception:
         pass
+    before_load()
 
 
 def _mark_unsloth_model(model):
@@ -10896,7 +10915,9 @@ def save_lora_relative_to_original_base(model):
     save_signature = inspect.signature(original_save)
 
     def _converted_state_dict(rows, state_dict):
-        state_dict = dict(model.state_dict() if state_dict is None else state_dict)
+        from .compressed_tensors_int4 import adapter_state_dict
+
+        state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
         for module, k, name in rows:
             key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
             A0, B0, scaling0 = module._unsloth_initial_lora[k]
@@ -11171,15 +11192,14 @@ def _vllm_plain_bnb_or_16bit(model_name):
 
 def save_lora_adapter(model, save_directory, *args, **kwargs):
     """Pass PEFT the whole state dict: filtering to lora_A / lora_B breaks modules_to_save and DoRA."""
-    from .compressed_tensors_int4 import adapter_only_state_dict
+    from .compressed_tensors_int4 import adapter_only_state_dict, adapter_state_dict
 
     def write():
         dtype = model.get_input_embeddings().weight.dtype
-        with adapter_only_state_dict():
-            kwargs["state_dict"] = {
-                key: (value.to(dtype) if "lora_" in key else value)
-                for key, value in model.state_dict().items()
-            }
+        kwargs["state_dict"] = {
+            key: (value.to(dtype) if "lora_" in key else value)
+            for key, value in adapter_state_dict(model).items()
+        }
         return model.save_pretrained(save_directory, *args, **kwargs)
 
     if _is_unsloth_pipeline_parallel(model):
@@ -13647,6 +13667,33 @@ def _block_swap_shaped_fallback(swapper):
                 p.data = e
 
 
+def check_layers_on_disk(state):
+    if _swappable is None or not getattr(state, "disk", None):
+        return
+    import sys
+
+    owners = {}
+    for i, layer in enumerate(state.layers):
+        for _, p in _swappable(layer):
+            owners.setdefault(id(p), set()).add(i)
+    for i in sorted(state.disk):
+        for name, p in _swappable(state.layers[i]):
+            if (
+                _stays_in_ram(p)
+                or len(owners[id(p)]) > 1
+                or getattr(p, "_unsloth_disk", None) is not None
+            ):
+                continue
+            compressors = sys.modules.get("compressed_tensors.compressors")
+            old = compressors is not None and not hasattr(compressors, "decompress_module")
+            raise RuntimeError(
+                f"Unsloth: offload_layers put layer {i} on disk while the model loaded, because host RAM is too "
+                f"small for it, and a later load step then replaced its weight {name}. Load this checkpoint without "
+                "offload_layers, or on a machine with more free RAM"
+                + (", or update compressed-tensors to 0.15 or newer." if old else ".")
+            )
+
+
 def finish_block_swap_load(
     model,
     state,
@@ -13842,7 +13889,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
-from .._windows_card_limit import plan_margin
+from .._windows_card_limit import before_load, plan_margin, warn_if_too_large
 from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
@@ -15795,6 +15842,7 @@ def _retry_step_on_oom(training_step):
         if getattr(window, "passthrough", False):
             # One of several interleaved micro-batches: the window undoes a failed one itself.
             return training_step(self, *args, **kwargs)
+        warn_if_too_large(self)
         planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
         if not isinstance(planner, _AutoCheckpointSkip):
             planner = None
