@@ -2317,7 +2317,6 @@ def _resolve_with_mappers(
 
 
 def repos_loaded_instead(name):
-    """What the mappers may load for name: its 4-bit, 16-bit or FP8 repo."""
     for load_in_4bit, load_in_fp8 in ((True, False), (False, False), (False, True)):
         yield _resolve_with_mappers(
             str(name),

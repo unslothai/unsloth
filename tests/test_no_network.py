@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Without a network a model on disk loads at once; a slow network is not taken for none."""
-
 import errno
 import importlib.util
 import json
@@ -34,18 +32,18 @@ FAILS = socket.gaierror(-3, "Temporary failure in name resolution")
             [FAILS, FAILS, [V4]],
             {V4[4]: errno.EINPROGRESS},
             False,
-        ),  # a name server that wakes up slowly
-        ([[V4]], {V4[4]: errno.EINPROGRESS}, False),  # on its way: nobody waits for the answer
+        ),
+        ([[V4]], {V4[4]: errno.EINPROGRESS}, False),
         ([[V4]], {V4[4]: 0}, False),
-        ([[V4]], {V4[4]: errno.ECONNREFUSED}, False),  # somebody answered
-        ([[V4]], {V4[4]: errno.ENETUNREACH}, True),  # the name was still cached
-        ([[V6, V4]], {V6[4]: errno.ENETUNREACH, V4[4]: errno.EINPROGRESS}, False),  # IPv4 only
+        ([[V4]], {V4[4]: errno.ECONNREFUSED}, False),
+        ([[V4]], {V4[4]: errno.ENETUNREACH}, True),
+        ([[V6, V4]], {V6[4]: errno.ENETUNREACH, V4[4]: errno.EINPROGRESS}, False),
         (
             [[V6, V4]],
             {V6[4]: OSError(errno.EAFNOSUPPORT, "no IPv6"), V4[4]: errno.EHOSTUNREACH},
             True,
         ),
-        ([[V4]], {V4[4]: errno.EADDRNOTAVAIL}, False),  # busy: no port is free
+        ([[V4]], {V4[4]: errno.EADDRNOTAVAIL}, False),
         ([[V4]], {V4[4]: OSError(errno.EMFILE, "Too many open files")}, False),
     ],
 )
@@ -157,7 +155,6 @@ def test_only_a_model_on_disk_skips_the_requests(monkeypatch, tmp_path):
 
 @pytest.fixture
 def nowhere(monkeypatch, tmp_path):
-    """No network, and org/there on disk."""
     from huggingface_hub import constants
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
@@ -193,7 +190,7 @@ def test_two_threads_leave_the_network_on(monkeypatch, nowhere, first):
     threads = [threading.Thread(target = run, args = (me,)) for me in (0, 1)]
     [thread.start() for thread in threads]
     [thread.join(60) for thread in threads]
-    assert seen == [(True, "1")] * 2  # the second one stays offline after the first is done
+    assert seen == [(True, "1")] * 2
     assert offline() == (False, None)
     assert not N._FOUND and not N._ONLINE and N._force_offline_depth == 0
 
@@ -251,7 +248,6 @@ def load(
     code = LOAD,
     **more,
 ):
-    # No conftest switches: one turns off running without a graphics card.
     env = {
         k: v
         for k, v in os.environ.items()
@@ -262,7 +258,7 @@ def load(
     env.update(
         PYTHONPATH = os.pathsep.join([ROOT, env.get("PYTHONPATH", "")]),
         PYTHONUTF8 = "1",
-        UNSLOTH_FORCE_GPU_PATH = "1",  # a Mac with MLX has a way of its own
+        UNSLOTH_FORCE_GPU_PATH = "1",
         **more,
     )
     out = subprocess.run(
@@ -283,7 +279,6 @@ def test_the_load_asks_three_times_and_goes_on(tmp_path, endpoint):
 
 
 def test_a_proxy_that_answers_gets_the_requests(tmp_path):
-    """The Hub's name does not resolve here, which says nothing: the proxy looks it up."""
     i = LOAD.index("socket.getaddrinfo = none")
     code = (
         LOAD[:i]
@@ -338,7 +333,7 @@ except Exception as error:
 """
     )
     (error, offline, lookups), said = load(tmp_path, code)
-    assert offline is False and lookups > 3  # it asked the Hub, as without the check
+    assert offline is False and lookups > 3
     assert ("No network" in said) is (there != "nothing")
     expected = (
         "org/tiny does not appear"
@@ -371,7 +366,6 @@ def test_the_gpu_loaders_go_offline_for_one_load(monkeypatch, tmp_path):
     first, second = load("on disk"), load("elsewhere")
     assert calls == [("on disk", True, "1"), ("elsewhere", False, None)]
     assert not L._tokenizer_wants_local_only(first) and not L._tokenizer_wants_local_only(second)
-    # FastSentenceTransformer is offline already when it calls FastModel.
     third = _no_network.loads_without_network(lambda name: load(name))("on disk")
     assert calls[-1] == ("on disk", True, "1") and not L._tokenizer_wants_local_only(third)
     assert L._tokenizer_wants_local_only(load("on disk", local_files_only = True))

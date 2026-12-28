@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A computer without a network loads a model that is on its disk at once.
-
-huggingface_hub repeats every request that finds no network five times, 23 seconds long, and a load makes several.
-"""
+"""Without a network a model on disk loads at once; huggingface_hub repeats each request five times, 23 seconds long."""
 
 import contextlib
 import errno
@@ -18,14 +15,12 @@ import time
 
 _OFFLINE_ENV_KEYS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 
-_PREQUANTIZED = re.compile(
-    r"(-unsloth)?-bnb-4bit$", re.IGNORECASE
-)  # without a card its original loads
+_PREQUANTIZED = re.compile(r"(-unsloth)?-bnb-4bit$", re.IGNORECASE)
 
-_FOUND = []  # the threads whose load runs offline without having been asked to
-_ONLINE = []  # the threads whose load lacked a file on disk and asks the Hub after all
+_FOUND = []
+_ONLINE = []
 
-# connect() says these at once without a network. Not EADDRNOTAVAIL: a busy computer that is out of ports says it.
+# connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
     getattr(errno, name)
     for name in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")
@@ -34,8 +29,6 @@ _NO_ROUTE = tuple(
 
 
 def no_network():
-    """The name of the Hub, or of the proxy before it, fails to resolve three times in a row at once, or none of its
-    addresses has a route. A slow, busy or filtered network is not taken for none."""
     from urllib.parse import urlsplit
     from urllib.request import getproxies, proxy_bypass
 
@@ -48,7 +41,6 @@ def no_network():
     proxies = getproxies()
     proxy = proxies.get(url.scheme) or proxies.get("all")
     if proxy and not proxy_bypass(url.hostname):
-        # The proxy looks the Hub up; this computer has to find the proxy only.
         url = urlsplit(proxy if "://" in proxy else "//" + proxy)
         if not url.hostname:
             return False
@@ -73,7 +65,7 @@ def no_network():
                 if probe.connect_ex(address) not in _NO_ROUTE:
                     return False
         except OSError as error:
-            if error.errno != errno.EAFNOSUPPORT:  # this computer has no IPv6
+            if error.errno != errno.EAFNOSUPPORT:
                 return False
     return True
 
@@ -104,7 +96,6 @@ def _user_asked(kwargs):
 
 
 def asked_for_offline(kwargs):
-    """For a load that runs offline: False if only the missing network is the reason, in this thread or in another."""
     if threading.get_ident() in _FOUND:
         return False
     return bool(kwargs.get("local_files_only")) or not _FOUND
@@ -115,7 +106,6 @@ def no_network_but_on_disk(
     kwargs,
     also = None,
 ):
-    """For from_pretrained's arguments; also(name) lists the repos the loader may take instead of name."""
     if os.environ.get("UNSLOTH_NO_NETWORK_CHECK", "1").strip() == "0":
         return False
     try:
@@ -150,7 +140,7 @@ _force_offline_saved_env = {}
 
 
 def reset_hf_sessions():
-    """On hub 0.x the offline adapter is baked in at Session creation, so cached Sessions must be cleared."""
+    """Hub 0.x bakes the offline adapter into each Session, so cached Sessions must be cleared."""
     try:
         from huggingface_hub.utils._http import reset_sessions
     except Exception:
@@ -256,7 +246,7 @@ def loads_without_network(load = None, *, also = None):
         except Exception as error:
             if not _lacks_a_file(error):
                 raise
-        # Outside the except, which holds the frames of the failed load and with them its tensors.
+        # Outside the except, which keeps the failed load's frames and their tensors alive.
         print(
             "Unsloth: Not all of the model is on this computer, so the Hub is asked for the rest."
         )
