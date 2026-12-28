@@ -3180,7 +3180,6 @@ async def get_gguf_variants_answer(
                 file.sha256 and file.sha256 not in blobs.get(file.path, ())
                 for file in requirement.expected_files
             ):
-                # The current revision is not all here, so compare that copy alone with it.
                 on_disk = _local_main_gguf_blobs_by_quant(
                     repo_id, repo_cache_dir, hf_token, commit = copy.commit_hash
                 )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed or cancelled update must not mark the intact copy it was replacing as partial."""
-
 import asyncio
 import hashlib
 import os
@@ -65,7 +63,6 @@ class _Cache:
         (snapshot / name).symlink_to(os.path.relpath(blob, (snapshot / name).parent))
 
     def manifest(self, files, commit):
-        """What the worker writes before it transfers anything."""
         older = download_manifest.older_copies_for_update(REPO, QUANT, commit, self.repo)
         assert download_manifest.write_manifest(
             "model",
@@ -90,8 +87,6 @@ class _Cache:
         (self.repo / "blobs" / f"{unfinished}.incomplete").write_bytes(b"GGUF")
 
     def surfaces(self):
-        """How the Model Hub card, the chat picker and the On Device row each show the quant."""
-
         def label(row):
             return "partial" if row.partial else "downloaded" if row.downloaded else "absent"
 
@@ -119,7 +114,6 @@ def cache(monkeypatch, tmp_path):
     monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: paths)
     monkeypatch.setattr("hub.utils.hf_cache_state.hf_cache_roots", lambda *_a, **_k: [built.hub])
     monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda *_a, **_k: [built.hub])
-    # Copied files carry no hash of their own, so Studio asks the Hub about their revision.
     monkeypatch.setattr(
         gguf_variants,
         "_snapshot_file_hashes",
@@ -187,7 +181,6 @@ def test_a_stopped_update_leaves_the_older_copy_as_it_was(cache, update, stopped
     for name, data in OLD_FILES.items():
         cache.place(name, data, copy = copies)
     cache.manifest(OLD_FILES, OLD)
-    # Cancelled while the worker still fetches the listing.
     cache.cancel()
     assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
     download_manifest.clear_cancel_marker("model", REPO, QUANT, hub_cache = cache.hub)

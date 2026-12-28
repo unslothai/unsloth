@@ -1772,11 +1772,6 @@ def whole_recorded_copy(
     snapshot_dir: Optional[Path] = None,
     variant_state = None,
 ) -> Optional["Manifest"]:
-    """The record of the newest complete copy that matches what its own revision's download saved.
-
-    Partial signals describe the latest download attempt, so they say nothing about such a copy.
-    Looks only at snapshot_dir when given.
-    """
     from hub.utils import download_manifest
 
     manifest = (
@@ -1813,7 +1808,6 @@ def kept_copy_snapshot(
     snapshot_dir: Path,
     variant_state = None,
 ) -> Optional[Path]:
-    """The snapshot to show and load when snapshot_dir holds only what stopped updates left there."""
     updates = [
         (variant, manifest)
         for variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state)

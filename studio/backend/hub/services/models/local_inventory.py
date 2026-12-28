@@ -801,7 +801,6 @@ def _scan_hf_cache(
                 active_cache = active_cache,
             )
             scan_path, load_path = candidate, candidate_load_path
-            # Other weights in the newest snapshot keep their row.
             if any(row.model_format not in ("gguf", "unknown") for row in rows):
                 break
         # External tools cache tokenizers and configs only: neither installed nor interrupted downloads.
