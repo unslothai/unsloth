@@ -1235,7 +1235,7 @@ def test_a_clip_with_nothing_to_hear_is_a_client_error(monkeypatch, samples, av_
 
     pytest.importorskip("torch")
     pytest.importorskip("soundfile")
-    # Studio installs librosa only on demand, so the answer must not depend on it.
+    # Studio installs librosa on demand, so the answer must not depend on it.
     monkeypatch.setitem(sys.modules, "librosa", None)
     if av_installed:
         pytest.importorskip("av")

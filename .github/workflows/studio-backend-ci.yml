@@ -302,7 +302,7 @@ jobs:
             "$(grep -oE '^numpy<[0-9.]+' studio/backend/requirements/single-env/constraints.txt)" \
             'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # numpy: Studio's own cap. Above it uv picks an old Numba, and librosa then fails to import.
+          # Above Studio's NumPy cap uv picks an old Numba and librosa fails to import.
           # pytest 9.2.0 breaks torch config reads after monkeypatch undo.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'

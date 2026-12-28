@@ -32336,7 +32336,7 @@ def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
         except (_DecodedAudioTooLongError, _AudioTooShortError):
             raise
         except Exception as av_error:
-            # An empty recording is the client's error, with or without librosa installed.
+            # Empty audio is a client error, with or without librosa installed.
             if isinstance(soundfile_error, _AudioTooShortError):
                 raise soundfile_error from av_error
             try:
