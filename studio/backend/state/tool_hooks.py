@@ -18,10 +18,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
-try:
-    import regex as _engine
-except ImportError:
-    _engine = None
+# Not stdlib re: a saved pattern must stop at MATCH_TIMEOUT_S instead of hanging the call.
+import regex as _engine
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +98,7 @@ def _choice(value: Any, options: tuple[str, ...], label: str, number: int, defau
 
 
 def _compile_pattern(pattern: str) -> Any:
-    return (_engine or re).compile(pattern, re.IGNORECASE)
+    return _engine.compile(pattern, _engine.IGNORECASE)
 
 
 def normalize_rules(value: Any) -> list[dict[str, Any]]:
@@ -124,7 +122,7 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
         if pattern:
             try:
                 _compile_pattern(pattern)
-            except (re.error, getattr(_engine, "error", re.error)) as exc:
+            except _engine.error as exc:
                 raise ValueError(
                     f"Rule {number}: pattern is not a valid regular expression ({exc})."
                 ) from None
@@ -266,8 +264,6 @@ def _tool_matches(rule: _Rule, name: str) -> bool:
 
 
 def _pattern_matches(rule: _Rule, text: str) -> bool:
-    if _engine is None:
-        return rule.pattern.search(text) is not None
     try:
         return rule.pattern.search(text, timeout = MATCH_TIMEOUT_S, concurrent = True) is not None
     except TimeoutError:

@@ -159,7 +159,6 @@ class TestEvaluate:
     def test_a_slow_pattern_is_cut_off_and_counts_as_a_match(self, rules, owner):
         import time
 
-        pytest.importorskip("regex")
         rules([{"tool": "python", "pattern": r"(a|aa)+$", "action": "deny"}])
         started = time.monotonic()
         verdict = hooks.evaluate("python", {"code": "a" * 60 + "!"})
