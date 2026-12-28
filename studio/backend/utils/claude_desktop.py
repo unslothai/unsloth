@@ -398,7 +398,6 @@ def quit_app(timeout: float = 30) -> bool:
         running = pids()
         if not running:
             return True
-        # Only force tray survivors, never a new launch during the grace period.
         pending.intersection_update(running)
         if pending and time.monotonic() >= started + min(_TRAY_GRACE_S, timeout / 2):
             command = ["taskkill", "/F", "/T", *(a for pid in pending for a in ("/PID", str(pid)))]
