@@ -43,6 +43,11 @@ class _Backend:
     gguf_path = "/models/qwen.gguf"
     model_identifier = "unsloth/Qwen3-4B-GGUF"
     hf_variant = "Q4_K_M"
+    _last_kill_monotonic = 0.0
+    _last_kill_vram_baseline = None
+
+    def _wait_for_vram_settle(self, **_):
+        pass
 
 
 @pytest.fixture
@@ -373,6 +378,23 @@ def test_a_run_waits_out_a_load_that_passed_the_fence_first(bench, monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
     _wait(client)
+
+
+def test_llama_bench_starts_once_the_memory_of_chats_model_is_free(bench, monkeypatch):
+    client, _, unloads = bench
+    order = []
+    spawn = llama_bench._spawn
+    monkeypatch.setattr(llama_bench, "_spawn", lambda *a: order.append("spawn") or spawn(*a))
+    monkeypatch.setattr(_Backend, "_last_kill_monotonic", 12.5)
+    monkeypatch.setattr(_Backend, "_last_kill_vram_baseline", {0: (100, 900.0)})
+    monkeypatch.setattr(
+        _Backend,
+        "_wait_for_vram_settle",
+        lambda self, **k: order.append((len(unloads), k["since_kill"], k["baseline"])),
+    )
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
+    _wait(client)
+    assert order == [(1, 12.5, {0: (100, 900.0)}), "spawn"]
 
 
 def test_the_run_is_saved_with_its_status_before_the_job_reads_terminal(bench, monkeypatch):

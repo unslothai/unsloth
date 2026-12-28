@@ -38,6 +38,8 @@ _loads_waiting: dict[str, int] = {}
 _generations_in_flight: dict[str, int] = {}
 # Bounds the wait for a dropped generation to end; past it the load route answers as usual.
 GENERATION_DRAIN_SECONDS = 10.0
+# How long a new run waits for a running reply: a just-stopped one takes a moment to end.
+LEASE_DRAIN_SECONDS = 3.0
 
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
@@ -172,14 +174,41 @@ class BenchmarkLease(BaseModel):
 
 
 @router.post("/lease")
-def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current_subject)):
-    return {"ttl": LEASE_TTL_SECONDS, "outside": claim_lease(lease)}
+async def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current_subject)):
+    return {"ttl": LEASE_TTL_SECONDS, "outside": await claim_lease(lease)}
 
 
-def claim_lease(lease: BenchmarkLease, ttl: float = LEASE_TTL_SECONDS) -> int:
+async def claim_lease(lease: BenchmarkLease, ttl: float = LEASE_TTL_SECONDS) -> int:
     """One benchmark at a time across tabs and devices: each reloads the one llama-server, so a
     second runner would swap settings under the first and credit its rows to the wrong row.
     Returns the outside generations counted so far."""
+    deadline = time.monotonic() + LEASE_DRAIN_SECONDS
+    while (outside := _claim_lease(lease, ttl)) is None:
+        if time.monotonic() >= deadline:
+            raise HTTPException(
+                status_code = 409,
+                detail = {
+                    "error": "generation_running",
+                    "message": "A reply is still being generated. Start the run once it finishes.",
+                },
+            )
+        await asyncio.sleep(0.05)
+    return outside
+
+
+def _generations_running() -> int:
+    """Generations on this server, counting a request not registered yet but not one an external
+    provider answers."""
+    from core.inference.llama_keepwarm import other_inference_request_count
+    from state import active_generations
+
+    external = active_generations.count() - active_generations.count(include_external = False)
+    return other_inference_request_count(current_request_counted = False) - external
+
+
+def _claim_lease(lease: BenchmarkLease, ttl: float) -> Optional[int]:
+    """The outside generations counted so far, or None while a reply that began before the run is
+    still going: it would share the server with the first rows, uncounted."""
     global _lease
     now = time.monotonic()
     with _lease_lock:
@@ -209,9 +238,12 @@ def claim_lease(lease: BenchmarkLease, ttl: float = LEASE_TTL_SECONDS) -> int:
                 status_code = 409,
                 detail = {
                     "error": "model_loading",
-                    "message": "A model is loading. Start the run once it finishes.",
+                    "message": "A model is loading or unloading. Start the run once it finishes.",
                 },
             )
+        # A renewal's run is already sharing: those replies are its own or counted as outside.
+        if not renewing and not lease.renew and _generations_running() > 0:
+            return None
         outside = _lease["outside"] if _lease and _lease["holder"] == lease.holder else 0
         _lease = {
             "holder": lease.holder,
@@ -359,14 +391,15 @@ def _forget_expired_sweep(holder: Optional[str]) -> None:
         _lease = None
 
 
-def refuse_chat_eviction() -> None:
+def admit_chat_eviction() -> Callable[[], None]:
     """Called before an image or video model, a training run or a llama.cpp install unloads chat:
-    mid-sweep that would take the server from under the rows. Its callers turn the error into a refusal."""
-    with _lease_lock:
-        held = _sweep_holds_against(_request_holder.get())
-        _forget_expired_sweep(_request_holder.get())
-    if held:
+    mid-sweep that would take the server from under the rows. Its callers turn the error into a refusal.
+    Counted as a load until the returned release runs, so no run starts under the teardown."""
+    holder = _request_holder.get()
+    admitted = _admit_load(holder)
+    if admitted is False:
         raise RuntimeError(SWEEP_BUSY_DETAIL)
+    return (lambda: _load_done(holder)) if admitted else (lambda: None)
 
 
 def _holder_is_loading(holder: Optional[str]) -> bool:

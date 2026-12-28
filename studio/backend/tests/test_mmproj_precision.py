@@ -292,7 +292,7 @@ def test_llama_update_job_clears_the_device_precision(monkeypatch):
     device_mmproj_precision()
     assert device_mmproj_precision.cache_info().currsize == 1
     upd._operation_lock.acquire()
-    upd._run_claimed_job([])
+    upd._run_claimed_job([], lambda: None)
     assert device_mmproj_precision.cache_info().currsize == 0
 
 

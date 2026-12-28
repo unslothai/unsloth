@@ -465,8 +465,11 @@ def test_a_runner_can_cancel_its_own_running_load(monkeypatch):
 
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {"tab-aaaaaaaa": 1})
-    benchmarks_routes.take_lease(
-        benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+    asyncio.run(
+        benchmarks_routes.take_lease(
+            benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"),
+            current_subject = "unsloth",
+        )
     )
     reached = []
 
@@ -503,8 +506,11 @@ def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     monkeypatch.setattr(benchmarks_routes, "_generations_in_flight", {})
-    benchmarks_routes.take_lease(
-        benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+    asyncio.run(
+        benchmarks_routes.take_lease(
+            benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"),
+            current_subject = "unsloth",
+        )
     )
     order = []
 
@@ -534,13 +540,13 @@ def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
         benchmarks_routes.release_lease("tab-aaaaaaaa", current_subject = "unsloth")
         other = benchmarks_routes.BenchmarkLease(holder = "tab-bbbbbbbb")
         with pytest.raises(HTTPException) as refused:
-            benchmarks_routes.take_lease(other, current_subject = "unsloth")
+            await benchmarks_routes.take_lease(other, current_subject = "unsloth")
         assert refused.value.detail["error"] == "model_loading"
         dropped.set()
         await asyncio.wait_for(asyncio.gather(reply, restore), 5)
 
         # One that never ends only delays the load.
-        benchmarks_routes.take_lease(
+        await benchmarks_routes.take_lease(
             benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
         )
         dropped.clear()
@@ -595,7 +601,7 @@ def test_a_heartbeat_fails_once_another_load_ran_after_the_lease_lapsed(monkeypa
     # So does an image model that evicted chat meanwhile.
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
     benchmarks_routes._lease["expires"] = 0
-    benchmarks_routes.refuse_chat_eviction()
+    benchmarks_routes.admit_chat_eviction()()
     assert renew().status_code == 409
 
 
@@ -613,44 +619,54 @@ def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     # Chat's image tool inside the sweep's own turn swaps chat out and back.
     token = benchmarks_routes._request_holder.set("tab-aaaaaaaa")
     try:
-        benchmarks_routes.refuse_chat_eviction()
+        benchmarks_routes.admit_chat_eviction()()
     finally:
         benchmarks_routes._request_holder.reset(token)
     client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
-    benchmarks_routes.refuse_chat_eviction()
+    benchmarks_routes.admit_chat_eviction()()
 
 
-def test_training_and_llama_installs_cannot_evict_chat_mid_sweep(monkeypatch):
-    import asyncio
+def _kept_slot(monkeypatch, unload):
     from types import SimpleNamespace
 
-    import pytest
-
     from core.inference import model_slots
-    from routes import llama as llama_routes
-    from routes import training_vram
 
-    monkeypatch.setattr(benchmarks_routes, "_lease", None)
-    client = _client()
-    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
-    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
-    with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
-        training_vram.free_chat_models_for_training("test")
     slot = SimpleNamespace(
         orchestrator = SimpleNamespace(active_model_name = None),
         llama = SimpleNamespace(model_identifier = "kept"),
     )
     monkeypatch.setattr(model_slots, "slots", [slot])
+    monkeypatch.setattr(model_slots, "unload_extra_models", unload)
+
+
+def test_training_and_llama_installs_cannot_evict_chat_mid_sweep(monkeypatch):
+    import asyncio
+
+    import pytest
+
+    from routes import llama as llama_routes
+    from routes import training_vram
+    from utils import llama_cpp_update
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(llama_cpp_update, "update_checks_disabled", lambda: False)
+    monkeypatch.setattr(llama_cpp_update, "_env_backend_override", lambda: None)
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
+        training_vram.free_chat_models_for_training("test")
     unloaded = []
-    monkeypatch.setattr(model_slots, "unload_extra_models", lambda **_: unloaded.append(1))
+    _kept_slot(monkeypatch, lambda **_: unloaded.append(1))
     with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
         training_vram.free_kept_models_for_training("test")
     assert not unloaded
-    started = []
-    for name in ("start_update", "start_backend_switch"):
-        monkeypatch.setattr(
-            llama_routes, name, lambda *a: started.append(a) or {"started": True, "job": {}}
-        )
+    monkeypatch.setattr(
+        llama_cpp_update,
+        "_start_admitted_llama_job",
+        lambda *_: {"started": False, "reason": "up_to_date", "job": {}},
+    )
     installs = lambda: [
         asyncio.run(llama_routes.llama_update(current_subject = "unsloth")),
         asyncio.run(
@@ -660,10 +676,94 @@ def test_training_and_llama_installs_cannot_evict_chat_mid_sweep(monkeypatch):
         ),
     ]
     assert [(r.started, r.reason) for r in installs()] == [(False, "benchmark_running")] * 2
-    assert not started
     client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
-    assert all(r.started for r in installs())
+    assert [r.reason for r in installs()] == ["up_to_date"] * 2
     assert training_vram.free_kept_models_for_training("test") == ["kept:kept"]
+    # Neither leaves the server marked busy once it is done or refused.
+    assert benchmarks_routes._loads_in_flight == {}
+
+
+def test_a_lease_waits_out_chat_being_unloaded_for_something_else(monkeypatch):
+    """The check and the unload are one step: a run that starts between them would lose its server."""
+    from core.inference import gpu_arbiter
+    from routes import training_vram
+    from utils import llama_cpp_update
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    seen = []
+
+    def during(*_a, **_k):
+        answer = client.post("/api/benchmarks/lease", json = mine)
+        seen.append((answer.status_code, answer.json()["detail"]["error"]))
+        return []
+
+    monkeypatch.setattr(gpu_arbiter, "_unload_chat", during)
+    gpu_arbiter._evict_chat()
+    monkeypatch.setattr(training_vram, "_free_chat_models", during)
+    training_vram.free_chat_models_for_training("test")
+    _kept_slot(monkeypatch, during)
+    training_vram.free_kept_models_for_training("test")
+
+    # An install unloads chat on its worker, after the request that started it was answered.
+    worker = []
+
+    def start(_request, release):
+        worker.append(release)
+        return {"started": True, "reason": None, "job": {}}
+
+    monkeypatch.setattr(llama_cpp_update, "_start_admitted_llama_job", start)
+    assert llama_cpp_update._start_llama_job()["started"] is True
+    during()
+    monkeypatch.setattr(llama_cpp_update._flow, "run_chained_update", during)
+    assert llama_cpp_update._operation_lock.acquire(blocking = False)
+    llama_cpp_update._run_claimed_job([], worker[0])
+    assert seen == [(409, "model_loading")] * 5
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+
+
+def test_a_lease_waits_out_a_reply_that_was_already_running(monkeypatch):
+    import threading
+    import time
+
+    from core.inference import llama_keepwarm
+    from state import active_generations
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(benchmarks_routes, "LEASE_DRAIN_SECONDS", 0.2)
+    monkeypatch.setattr(llama_keepwarm, "_inflight", 0)
+    monkeypatch.setattr(llama_keepwarm, "_pending", 0)
+    monkeypatch.setattr(active_generations, "_ACTIVE", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    take = lambda **more: client.post("/api/benchmarks/lease", json = {**mine, **more})
+
+    reply = llama_keepwarm.InferenceActivityReservation()
+    reply.reserve()
+    refused = take()
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "generation_running"
+    assert benchmarks_routes._lease is None
+
+    # One that is just ending is waited for.
+    monkeypatch.setattr(benchmarks_routes, "LEASE_DRAIN_SECONDS", 5)
+    threading.Timer(0.2, reply.finish).start()
+    assert take().status_code == 200
+
+    # A run already going keeps its lease through its own replies, also once it has lapsed.
+    llama_keepwarm._note_pending()
+    assert take(renew = True).status_code == 200
+    benchmarks_routes._lease["expires"] = time.monotonic() - 1
+    assert take(renew = True).status_code == 200
+    client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
+
+    # A reply from an external provider does not use this server.
+    with active_generations.ActiveGeneration(threading.Event(), external = True):
+        assert take().status_code == 200
+    llama_keepwarm._note_unpending()
 
 
 def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch):

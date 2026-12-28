@@ -285,6 +285,18 @@ def _give_gpu_back(job: _Job, chat, had_model: bool) -> None:
             job.notice = f"Chat's model didn't load back: {error}"[:500]
 
 
+def _wait_for_chats_memory() -> None:
+    """The driver frees a killed server's VRAM a moment later. llama-bench started before that would
+    fit fewer layers, or run out of memory."""
+    from routes.inference import get_llama_cpp_backend
+
+    backend = get_llama_cpp_backend()
+    backend._wait_for_vram_settle(
+        since_kill = backend._last_kill_monotonic,
+        baseline = backend._last_kill_vram_baseline,
+    )
+
+
 def _run(job: _Job, cmd: list[str], placement: dict[str, Optional[str]], chat, had_model) -> None:
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.process_lifetime import forget_pid
@@ -297,6 +309,8 @@ def _run(job: _Job, cmd: list[str], placement: dict[str, Optional[str]], chat, h
                 env.pop(name, None)
             else:
                 env[name] = value
+        if had_model:
+            _wait_for_chats_memory()
         job.proc = _spawn(cmd, env)
         if job.cancelled:
             _stop(job.proc)
@@ -490,7 +504,7 @@ async def run(
     backend = get_llama_cpp_backend()
     run_id = f"llama-bench-{uuid.uuid4().hex[:12]}"
     # First, and until the run ends: from here on no sweep, chat load or second run can start.
-    claim_lease(BenchmarkLease(holder = run_id, kind = KIND), ttl = float("inf"))
+    await claim_lease(BenchmarkLease(holder = run_id, kind = KIND), ttl = float("inf"))
     try:
         gguf, model, variant = await asyncio.to_thread(_target, backend, request)
         other = _peek_inference_backend()
