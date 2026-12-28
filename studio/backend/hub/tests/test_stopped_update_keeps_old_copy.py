@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hub.services.models import cache_inventory, gguf_variants
+from hub.services.models import cache_inventory, gguf_variants, local_inventory
 from hub.utils import download_manifest, gguf_sources, inventory_scan, state_dir
 
 REPO = "unsloth/Qwen3.8-Flash-Next-GGUF"
@@ -349,3 +349,72 @@ def test_a_cancelled_first_download_stays_partial(cache):
     cache.cancel()
 
     assert cache.row(prefer_local_cache = True).partial is True
+
+
+@pytest.mark.parametrize("active", [True, False], ids = ["active-cache", "remembered-cache"])
+@pytest.mark.parametrize(
+    "stopped", ["mid-transfer", "after-projector", "after-main-file", "before-a-second-update"]
+)
+@pytest.mark.parametrize("update", ["changed-and-renamed-projector", "adds-drafter", "split"])
+def test_the_rows_open_the_copy_that_is_whole(
+    cache, monkeypatch, tmp_path, update, stopped, active
+):
+    from utils import hf_cache_settings
+
+    current = cache.hub if active else tmp_path / "current"
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = current, source = "environment"),
+    )
+    cache.listing = UPDATES[update]
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(cache.listing, NEW)
+    if stopped == "mid-transfer":
+        cache.transfer_some()
+    else:
+        done = next(n for n in cache.listing if ("mmproj" in n) == (stopped == "after-projector"))
+        cache.place(done, cache.listing[done], commit = NEW)
+    if stopped == "before-a-second-update":
+        cache.manifest(cache.listing, "c" * 40)
+    os.utime(cache.old, (1, 1))
+
+    inventory_scan.invalidate_hf_cache_scans()
+    (row,) = asyncio.run(cache_inventory.list_cached_gguf_response())["cached"]
+    (local,) = local_inventory._scan_hf_cache(
+        cache.hub, active_cache = active, active_hub_cache = current
+    )
+    assert (row["partial"], local.partial, local.model_format) == (False, False, "gguf")
+    if not active:
+        assert row["load_id"] == local.load_id == str(cache.old)
+        variant = cache.row(prefer_local_cache = True, local_path = row["load_id"])
+        assert (variant.downloaded, variant.partial) == (True, False)
+
+
+def test_a_quant_the_newer_snapshot_serves_keeps_it_selected(cache):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(WITH_DRAFTER, NEW)
+    cache.place(MAIN, NEW_FILES[MAIN], commit = NEW)
+    new = cache.old.with_name(NEW)
+    assert inventory_scan.kept_copy_snapshot(REPO, cache.repo, new) == cache.old
+
+    cache.place(MAIN.replace(QUANT, "Q8_0"), b"GGUF" + b"8" * 40, commit = NEW)
+    assert inventory_scan.kept_copy_snapshot(REPO, cache.repo, new) is None
+
+
+def test_other_weights_in_the_newer_snapshot_keep_their_row(cache):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(NEW_FILES, NEW)
+    cache.place("config.json", b'{"model_type": "llama"}', commit = NEW)
+    cache.place("model.safetensors", b"w" * 64, commit = NEW)
+    os.utime(cache.old, (1, 1))
+
+    inventory_scan.invalidate_hf_cache_scans()
+    rows = local_inventory._scan_hf_cache(cache.hub, active_hub_cache = cache.hub)
+    assert "safetensors" in {row.model_format for row in rows}

@@ -701,6 +701,13 @@ def _scan_cached_gguf(
                     continue
                 # Must run after the skips above and before the partial walk it scopes.
                 gguf_snapshot, gguf_payload_snapshots = _repo_gguf_payload_snapshots(repo_info)
+                if gguf_snapshot is not None:
+                    gguf_snapshot = (
+                        hf_cache_scan.kept_copy_snapshot(
+                            repo_id, repo_path, gguf_snapshot, variant_state
+                        )
+                        or gguf_snapshot
+                    )
                 # Resolve before classifying: refs/main can name an older revision than the newest payload.
                 gguf_identity = _resolve_load_identity(
                     repo_id,
