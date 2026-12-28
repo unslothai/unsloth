@@ -2171,7 +2171,9 @@ async def call_mcp_ui_tool(
     if needs_approval and not approved:
         raise HTTPException(
             status_code = 409,
-            detail = UI_TOOL_RULE_APPROVAL_REQUIRED if hook is not None else UI_TOOL_APPROVAL_REQUIRED,
+            detail = UI_TOOL_RULE_APPROVAL_REQUIRED
+            if hook is not None
+            else UI_TOOL_APPROVAL_REQUIRED,
         )
     try:
         result = await asyncio.to_thread(

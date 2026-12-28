@@ -240,7 +240,14 @@ class TestEvaluate:
         assert hooks.evaluate("terminal", {"command": command}) is None
 
     @pytest.mark.parametrize(
-        "command", ["{rm,-rf,/tmp/x}", "{rm,} -rf x", "{{rm,},} -rf x", "sudo {rm,-rf} x", "{r..s..99}m -rf x"]
+        "command",
+        [
+            "{rm,-rf,/tmp/x}",
+            "{rm,} -rf x",
+            "{{rm,},} -rf x",
+            "sudo {rm,-rf} x",
+            "{r..s..99}m -rf x",
+        ],
     )
     def test_brace_expansion_is_expanded_before_matching(self, rules, owner, command):
         rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
