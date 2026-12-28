@@ -7911,8 +7911,6 @@ _MOE_EDGE_MAX_CTX = int(_QWEN4_SPILL_CTX_CAP / _QWEN4_SPILL_CTX_GAIN)
 # 14,588. The long plan wrote 0.82x as fast on an R9700, so only plans this short leave the card.
 _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
-# RX 6700M over Vulkan on Windows, no expert cache: depth 2 won 14% decode at a 0.155 share and 12% at 0.108.
-_QWEN4_VULKAN_AMD_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.1
 # Under the expert cache MTP lost decode speed at a 0.204 resident share and won at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 # On an 8 GB card Auto drafts under that floor; "0" turns it off.
@@ -19489,7 +19487,7 @@ _QWEN4_VULKAN_ROOM_PINS = tuple(
         _QWEN4_ARCHS,
         backends = frozenset({"vulkan"}),
         when = functools.partial(_qwen4_vulkan_room_launch, room = room),
-        host = _x86_64_linux,
+        host = _x86_64_linux_or_windows,
         free_mib = room.free_mib,
     )
     for room in _QWEN4_VULKAN_ROOMS
@@ -21689,25 +21687,16 @@ def _moe_cache_cpu_share_tokens(
     return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
-def _spill_mtp_floor(*, cached: bool = False, amd_vulkan: bool = False) -> float:
+def _spill_mtp_floor(*, cached: bool = False) -> float:
     if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
         return _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
     if cached:
         return _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
-    if amd_vulkan:
-        return _QWEN4_VULKAN_AMD_SPILLED_MTP_MIN_RESIDENT_SHARE
     return _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
 
 
-def _spill_mtp_below_floor(
-    resident_share: Optional[float],
-    *,
-    cached: bool = False,
-    amd_vulkan: bool = False,
-) -> bool:
-    return resident_share is not None and resident_share < _spill_mtp_floor(
-        cached = cached, amd_vulkan = amd_vulkan
-    )
+def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
+    return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
 
 
 def _qwen4_small_cache_drafts(
@@ -44707,6 +44696,17 @@ class LlamaCppBackend:
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
         return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
 
+    def _qwen4_on_windows_radeon(
+        self, model_path: Optional[str], binary: Optional[str], gpu_indices = None
+    ) -> bool:
+        return (
+            _x86_64_windows()
+            and self._is_qwen4_model(model_path)
+            and self._vulkan_targets_are_amd_discrete(
+                binary, gpu_indices or self._cards_beside_igpu(binary)
+            )
+        )
+
     def _vulkan_card_is_radeon(self, binary: Optional[str]) -> bool:
         return self._mtp_draft_gpu_backend(
             binary
@@ -55708,6 +55708,19 @@ class LlamaCppBackend:
                             )
                         ) and _win_drop_keeps_cache(_share_after)
                         _raise_ok = _raise_ok and _raise_keeps_cache(_share_after)
+                        # RX 6700M, counting the experts it pushes off the card: 2048 read an 8K prompt 1.45x as fast as
+                        # 512 and wrote 0.90x (2026-12-28). At this share Auto does not draft.
+                        if (
+                            not _raise_ok
+                            and _moe_ub_switch == "auto"
+                            and _full_fits
+                            and _share_after is not None
+                            and _spec_canon_requested == "auto"
+                            and _spill_mtp_below_floor(_share_before)
+                            and is_vulkan_backend
+                            and self._qwen4_on_windows_radeon(model_path, binary, gpu_indices)
+                        ):
+                            _raise_ok = True
                         if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
                             _raise_ok = _partial is not None
@@ -59888,15 +59901,6 @@ class LlamaCppBackend:
                 _spill_mtp_cached = bool(
                     _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                 )
-                _spill_mtp_amd_vulkan = bool(
-                    _spill_mtp_share is not None
-                    and is_vulkan_backend
-                    and _x86_64_windows()
-                    and self._is_qwen4_model(model_path)
-                    and self._vulkan_targets_are_amd_discrete(
-                        binary, gpu_indices or self._cards_beside_igpu(binary)
-                    )
-                )
                 _spill_mtp_floor_share = _spill_mtp_share
                 if _desktop_mib and _spill_mtp_share is not None:
                     # Other programs do not cost the drafter: an RX 9070 XT wrote half as fast without it (#23388).
@@ -59904,7 +59908,6 @@ class LlamaCppBackend:
                 _spill_mtp_under_floor = _spill_mtp_below_floor(
                     _spill_mtp_floor_share,
                     cached = _spill_mtp_cached,
-                    amd_vulkan = _spill_mtp_amd_vulkan,
                 )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
@@ -59925,9 +59928,7 @@ class LlamaCppBackend:
                         "spilled MTP floor (%s the expert cache); standing the MTP head down. "
                         "Choose MTP explicitly, or set a draft depth, to force it.",
                         _spill_mtp_floor_share or 0.0,
-                        _spill_mtp_floor(
-                            cached = _spill_mtp_cached, amd_vulkan = _spill_mtp_amd_vulkan
-                        ),
+                        _spill_mtp_floor(cached = _spill_mtp_cached),
                         "with" if _spill_mtp_cached else "without",
                     )
                 if _spill_mtp_paging_now and _spill_mtp_stands_down:
