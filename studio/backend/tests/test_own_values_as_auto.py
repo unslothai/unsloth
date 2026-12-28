@@ -439,7 +439,6 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
 
 
 def test_values_that_are_all_autos_own_start_its_launch():
-    """Also with a smaller micro-batch or K/V type: those are Auto's choice for this card."""
     own = OWN._replace(drafter = True, draft_depth = 2, ubatch = 2048)
     whole = (L._AsAutoTry(all_auto = True),)
     assert _verdict(L._AsAutoPlan(own, whole), AUTO_FACTS) == "auto"

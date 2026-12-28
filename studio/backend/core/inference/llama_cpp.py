@@ -6537,7 +6537,6 @@ class _LaunchFacts(NamedTuple):
         )
 
     def keeps_switches(self, own: "_LaunchFacts") -> bool:
-        """The rest may differ when every value set by hand is Auto's own: a smaller micro-batch or K/V type is Auto's choice for this card."""
         ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
         return self.resident >= own.resident and theirs.keys() <= ours.keys()
 

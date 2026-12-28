@@ -465,7 +465,6 @@ def _draft_kind(argv):
     return kind.removeprefix("draft-") if kind.startswith("draft-") else None
 
 
-# How each value that Auto picked is set by hand in the UI.
 TYPED = {
     "context": lambda argv: {"ctx": int(_flag(argv, "-c"))},
     "K/V type": lambda argv: {"kv": _flag(argv, "--cache-type-k") or "f16"},
@@ -483,8 +482,7 @@ TYPED = {
 
 
 def _lost_by_typing(auto, typed):
-    """Settings that a typed copy of Auto's own value changes. [] as well where that launch has something that Auto's has
-    not (context, slots, drafter, expert cache, a switch): no typed value may cost what it has today."""
+    """Lost settings; [] where the typed launch has more context or slots, or a drafter, cache or switch Auto's lacks."""
     (a, a_env), (t, t_env) = auto, typed
     has = lambda argv: (
         _int(_flag(argv, "-c"), 0),
@@ -515,8 +513,6 @@ def _lost_by_typing(auto, typed):
 
 
 def test_autos_own_value_set_by_hand_keeps_autos_launch(plan, tmp_path_factory):
-    """Every plain launch gets one of its values typed: every second its context, the rest the other values in turn.
-    LAUNCH_PLAN_FULL=1 types each value into each launch, also with less free RAM."""
     every = os.environ.get("LAUNCH_PLAN_FULL") == "1"
     cells = [c for c in H.cells() if c["profile"] == "auto" and (every or "avail_gb" not in c)]
     others = [kind for kind in TYPED if kind != "context"]
