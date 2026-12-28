@@ -3533,11 +3533,11 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
 
     assert run() == {}
     monkeypatch.setattr(sys, "platform", "win32")
-    for free in (15000, 15360, 15361):
+    for free in (14337, 15000, 15360, 15361):
         assert run(gpu_free_mib = (free,)) == every, free
     assert run(env = {"LLAMA_KV_LEND": "0"}) == every
     for kw in (
-        {"gpu_free_mib": (14999,)},
+        {"gpu_free_mib": (14336,)},
         {"link_gbps": 7.88},
         {"link_gbps": None},
         {"cuda_sm": 89},
@@ -4386,7 +4386,7 @@ def test_qwen4_iq3_xxs_on_a_16_gb_rtx_50_gets_two_prompt_switches(tmp_path, linu
         {"env": {POOL: "256", GRAPHS: "224"}},
         {"env": {POOL: "256"}},
         {"env": {POOL: "256", GRAPHS: "384", "LLAMA_KV_LEND": "20480"}},
-        {"gpu_free_mib": (15360,)},
+        {"gpu_free_mib": (14336,)},
         {"gpu_free_mib": (17409,)},
         {"gpu_free_mib": (15900, 15900), "n_gpus": 2},
         {"cuda_sm": 86},
@@ -5281,7 +5281,7 @@ def test_a_16gb_rtx50_lends_its_chat_memory(tmp_path, linux, monkeypatch):
         {"cores": 6, "logical": 6},
         {"cores": None},
         {"allowed": 5},
-        {"gpu_free_mib": (15000,)},
+        {"gpu_free_mib": (14336,)},
         {"gpu_free_mib": (24100,)},
         {"cuda_sm": 89},
         {"n_gpus": 2},
