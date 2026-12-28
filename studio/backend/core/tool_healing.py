@@ -1378,8 +1378,11 @@ def parse_tool_calls_from_text(
     enabled_tool_names = None,
     with_spans: bool = False,
     client_calls: bool = False,
+    skip_unread: bool = True,
 ):
-    """Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
+    """skip_unread: the caller asks for an unreadable call again; else it is read as well as it can be.
+
+    Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
     moved, unread = [], ()
     if allow_incomplete or client_calls:
         content, moved, unread = _mend_call_tags(content)
@@ -1715,7 +1718,7 @@ def parse_tool_calls_from_text(
             arguments = _json_object_body(body) or arguments
 
         span_start = fm.start()
-        if span_start in unread:
+        if skip_unread and span_start in unread:
             continue
         ws_start = span_start
         while ws_start > 0 and content[ws_start - 1].isspace():

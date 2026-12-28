@@ -125,16 +125,26 @@ _LOST = {
 
 
 @pytest.mark.parametrize("body", _LOST.values(), ids = _LOST)
-def test_a_call_that_lost_something_runs_nowhere(body):
-    """The local loops, API clients in pieces and API clients whole all read it the same way."""
+def test_a_call_that_lost_something_does_not_run_in_our_own_loops(body):
     text = _call(body)
-    assert not _read(text) and not parse_spanned(text, client_calls = True)
-    message = {"role": "assistant", "content": text}
-    assert not heal_openai_message(message, {"terminal"}, _TOOLS) and message["content"] == text
-    healer = StreamToolCallHealer({"terminal"}, _TOOLS)
+    assert not _read(text) and unread_call(text) == text
+    healer = StreamToolCallHealer({"terminal"}, _TOOLS, asks_again = True)
     events = [e for char in text for e in healer.feed(char)] + healer.finalize()
     assert {kind for kind, _ in events} == {"text"} and "".join(v for _, v in events) == text
-    assert unread_call(text) == text
+
+
+@pytest.mark.parametrize("body", [b for b in _LOST.values() if "=command>" in b])
+def test_a_client_still_gets_that_call_because_text_would_end_its_run(body):
+    text = _call(body)
+    message = {"role": "assistant", "content": text}
+    assert heal_openai_message(message, {"terminal"}, _TOOLS)
+    healer = StreamToolCallHealer({"terminal"}, _TOOLS)
+    events = [e for char in text for e in healer.feed(char)] + healer.finalize()
+    [streamed] = [
+        json.loads(v["function"]["arguments"]) for kind, v in events if kind == "tool_call"
+    ]
+    whole = json.loads(message["tool_calls"][0]["function"]["arguments"])
+    assert streamed == whole and whole["command"].startswith("  ls -la")
 
 
 _UNREAD = _call("ls -la\n</parameter>\n" + _DIR, "<function=ls -la")

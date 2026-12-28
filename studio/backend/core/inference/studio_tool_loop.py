@@ -1777,6 +1777,7 @@ async def _stream_with_studio_tools(
                             transport, "prefilled_thought_closers", ()
                         ),
                         only_at_end = structured_server,
+                        asks_again = True,
                     )
 
                 delta = choice.get("delta")
