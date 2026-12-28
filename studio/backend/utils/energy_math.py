@@ -19,6 +19,7 @@ from typing import NamedTuple
 # W * milliseconds -> kWh
 _KWH = 3_600_000_000
 _MAX_GAP = 15_000
+_MAX_EPISODES = 128
 _CPU_MAX_STEP = 3000  # Allow jitter around the 2 s LHM publication period.
 _DAY = 86_400_000
 
@@ -492,14 +493,31 @@ def _unpriced(book, request, tz):
         )
 
 
-def _missing(book, left, right, elapsed, tz):
+def _gap(row, left, right, seconds, reason):
+    """Keep the most recent episodes without affecting the full daily totals."""
+    gaps = row.setdefault("gaps", [])
+    if gaps and gaps[-1]["end"] == left and gaps[-1]["reason"] == reason:
+        gaps[-1]["end"] = right
+        gaps[-1]["seconds"] += seconds
+        return
+    gaps.append(dict(start = left, end = right, seconds = seconds, reason = reason))
+    if len(gaps) > _MAX_EPISODES:
+        del gaps[0]
+        row["gapsTruncated"] = True
+
+
+def _missing(book, left, right, elapsed, tz, reason):
     # A wall-clock correction must not create hours of fictitious consumption.
     if elapsed <= 0:
         return
     if right <= left or abs(right - left - elapsed) > 1000 or elapsed > 366 * _DAY:
-        for s in _rows(book, right, tz):
+        date = _day(right, tz)
+        for s in _dated_rows(book, date):
             s["missing"] += elapsed / 1000
             s["partialTokens"] = True
+        # A jump invalidates the old wall-clock timestamp. Anchor the
+        # monotonic interval at the first observation on the corrected clock.
+        _gap(book["days"][date], right - elapsed, right, elapsed / 1000, reason)
         return
     pos = left
     while pos < right:
@@ -509,9 +527,12 @@ def _missing(book, left, right, elapsed, tz):
         if end <= pos:
             end = right
         if not _deleted(book, pos, tz):
-            for s in _rows(book, pos, tz):
-                s["missing"] += (end - pos) / (right - left) * elapsed / 1000
+            date = local.date().isoformat()
+            seconds = (end - pos) / (right - left) * elapsed / 1000
+            for s in _dated_rows(book, date):
+                s["missing"] += seconds
                 s["partialTokens"] = True
+            _gap(book["days"][date], pos, end, seconds, reason)
         pos = end
 
 
@@ -572,12 +593,12 @@ def _close(book, at, tz, date, targets):
             crossing["carried"] += carried
 
 
-def _charge(s, cpu, gpu, seconds, plan, rate, signature, estimated):
+def _charge(s, cpu, gpu, seconds, plan, rate, signature, estimated, missing):
     mode = plan["mode"]
     s["meter"] = signature if s.get("meter", signature) == signature else "*"
     s["cpu"] += cpu or 0
     s["gpu"] += gpu or 0
-    if (mode != "gpu" and cpu is None) or (mode != "cpu" and gpu is None):
+    if missing:
         s["missing"] += seconds
         return None
     if estimated:
@@ -703,13 +724,21 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             estimated = (cpu.estimated and current["mode"] != "gpu") or (
                 gpu.estimated and current["mode"] != "cpu"
             )
+            no_cpu = cpu_part is None and current["mode"] != "gpu"
+            no_gpu = gpu_part is None and current["mode"] != "cpu"
+            missing = no_cpu or no_gpu
+            if missing:
+                reason = "both" if no_cpu and no_gpu else "cpu" if no_cpu else "gpu"
+                _gap(book["days"][current_date], l, r, seconds, reason)
             for s in targets:
-                _charge(s, cpu_part, gpu_part, seconds, current, tariff, signature, estimated)
+                _charge(
+                    s, cpu_part, gpu_part, seconds, current, tariff, signature, estimated, missing
+                )
                 if uncertain or lost:
                     s["partialTokens"] = True
             if active:
                 charge = _charge(
-                    g, cpu_part, gpu_part, seconds, current, tariff, signature, estimated
+                    g, cpu_part, gpu_part, seconds, current, tariff, signature, estimated, missing
                 )
                 g["genSeconds"] += seconds
                 if charge is None:
@@ -810,11 +839,12 @@ def record(
             if q["done"]:
                 _unpriced(book, q, tz)
         # Preserve the measured duration and date of each waiting poll.
+        reason = "clock" if jump else "pause"
         for through, scale, _ in tail.get("weights", ()):
             if left < through:
-                _missing(book, left, through, (through - left) * scale, tz)
+                _missing(book, left, through, (through - left) * scale, tz, reason)
                 left = through
-        _missing(book, t, u, elapsed, tz)
+        _missing(book, t, u, elapsed, tz, reason)
         book.update(last = u, running = [], pending = False, paused = finalize)
         return
     edits = [*tail.get("edits", ()), *edits]

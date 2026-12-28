@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { usePower, changePlan, removeDays } from "./energy-collector";
 import { UserActivity, amount, energy, fmt, symbols } from "./energy-shares";
+import { EnergyHealth } from "./energy-health-ui";
 import { ArchiveCosts } from "./energy-archive-ui";
 import {
   type Plan,
@@ -69,6 +70,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
             {t(s.ownerOnly ? "electricity.archives" : "electricity.setup")}
           </button>
         )}
+        {s.health && (s.health.savedAt !== null || !!s.totals?.["All time"].missing || !!s.totals?.["All time"].seconds) && <EnergyHealth />}
         {s.host && <UserActivity host={s.host} />}
       </div>
     );
@@ -217,6 +219,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
         {message} {warnings && <>{partial && "* "}{warnings} · </>}
         {server && !s.ownerOnly && <>{t("electricity.personal")} </>}{t("electricity.info")}
       </p>
+      {s.health && <EnergyHealth />}
       {s.host && <UserActivity host={s.host} />}
     </section>
   );

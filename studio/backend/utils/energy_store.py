@@ -16,7 +16,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from storage import sqlite_gate
 from utils import energy_archives
-from utils.energy_math import _Curve, _credit, _dated_rows, _deleted, _settle, _unpriced, new_book
+from utils.energy_math import (
+    _MAX_EPISODES,
+    _Curve,
+    _credit,
+    _dated_rows,
+    _deleted,
+    _gap,
+    _settle,
+    _unpriced,
+    new_book,
+)
 
 LIVE = "\x01live"
 _MAX_SAFE = 2**53 - 1
@@ -209,17 +219,56 @@ def _pack(value: dict) -> str:
     return json.dumps(value, allow_nan = False, separators = (",", ":"))
 
 
-def _private_days(original, days):
-    # Only the internal sampler may supply private usage, never a browser import.
+def _private_days(
+    original,
+    days,
+    *,
+    live = False,
+):
+    # Only the internal sampler may supply diagnostics, never a browser import.
     # Preserve old allocations verbatim without interpreting them as request data.
+    fields = ("usage", "usageIncomplete", "split")
+    if live:
+        fields += ("gaps", "gapsTruncated")
     for day, row in days.items():
-        for field in ("usage", "usageIncomplete", "split"):
+        for field in fields:
             if field in original[day]:
                 row[field] = original[day][field]
 
 
+def _restore_gaps(
+    row,
+    entries,
+    missing,
+    *,
+    recovery = False,
+):
+    """Damaged optional details must not prevent billing or alter its totals."""
+    if not isinstance(entries, list) or not entries:
+        row["gapsTruncated"] = True
+        return
+    if len(entries) > _MAX_EPISODES:
+        row["gapsTruncated"] = True
+    total = 0
+    for item in entries[-_MAX_EPISODES:]:
+        try:
+            gap = _dict(item)
+            left = _number(gap.get("start"), _LAST_MS)
+            right = _number(gap.get("end"), _LAST_MS)
+            seconds = _number(gap.get("seconds"))
+            reason = gap.get("reason")
+            _check(left < right and seconds > 0)
+            _check(reason in ("cpu", "gpu", "both", "pause", "clock", "recovery"))
+            _check(total + seconds <= missing or math.isclose(total + seconds, missing))
+        except ValueError:
+            row["gapsTruncated"] = True
+            continue
+        total += seconds
+        _gap(row, left, right, seconds, "recovery" if recovery else reason)
+
+
 def _checkpoint(source, checked, delete_range):
-    """Keep only the aggregate loss if the writer dies before sensors catch up."""
+    """Keep the unresolved time and totals if the writer dies before sensors catch up."""
     h = checked["history"]
     tail = source.get("_tail", {})
     left = h["last"]
@@ -284,6 +333,12 @@ def _checkpoint(source, checked, delete_range):
             day: [row["sum"]["missing"], row["sum"]["tokens"]] for day, row in book["days"].items()
         },
     }
+    # Retain exact unsettled boundaries after deletion and midnight cuts.
+    # The aggregates stay compatible with older readers and legacy archives.
+    if right > left:
+        recovery["gaps"] = {
+            day: row["gaps"] for day, row in book["days"].items() if row.get("gaps")
+        }
     if any(book[key] != h[key] for key in ("start", "end", "generation")):
         recovery.update(
             start = book["start"], end = book["end"], generation = _summary(book["generation"])
@@ -299,6 +354,10 @@ def _recover(history, recovery):
         _credit(targets, dict(tokens = tokens), partial = True)
         for s in targets:
             s["missing"] += seconds
+        if seconds and "gaps" in recovery:
+            details = recovery["gaps"]
+            entries = details.get(day) if isinstance(details, dict) else None
+            _restore_gaps(history["days"][day], entries, seconds, recovery = True)
     history["last"] = recovery["through"]
     if "generation" in recovery:
         for key in ("start", "end", "generation"):
@@ -428,7 +487,15 @@ class EnergyStore:
                 scope,
             ).fetchall()
         history = json.loads(row[3])
+        saved = history.get("_savedAt")
+        if type(saved) is not int or not 0 <= saved <= _LAST_MS:
+            history.pop("_savedAt", None)
         history["days"] = {key: json.loads(value) for key, value in days}
+        for day in history["days"].values():
+            if not isinstance(day.get("gapsTruncated", False), bool):
+                day["gapsTruncated"] = True
+            if "gaps" in day:
+                _restore_gaps(day, day.pop("gaps"), day["sum"]["missing"])
         # A retry starts from the same unmodified base. The next successful
         # save atomically writes the recovered dates and replaces the marker.
         recovery = history.pop("_recovery", None)
@@ -451,6 +518,7 @@ class EnergyStore:
         delete_range: tuple[str, str] | None = None,
         connection = None,
         archive = None,
+        saved_at: int | None = None,
     ) -> None:
         """Commit a delta, with an optional bounded deletion, or replace the archive on import."""
         _scope(scope)
@@ -462,6 +530,8 @@ class EnergyStore:
                 _day(first)
             _check(first <= _day(last))
         d = validate_import(disk)
+        if saved_at is not None:
+            d["history"]["_savedAt"] = _uint(saved_at, _LAST_MS)
         revision = d["revision"]
         _check(revision > 0)
         rows = d["history"].pop("days")
@@ -469,7 +539,7 @@ class EnergyStore:
         # supply private recovery inputs outside the public import schema.
         if not replace_days:
             _checkpoint(disk["history"], d, delete_range)
-            _private_days(disk["history"]["days"], rows)
+            _private_days(disk["history"]["days"], rows, live = True)
         if delete_range is not None:
             _check(not any(first <= key <= last for key in rows))
         records = [(*scope, key, _pack(row)) for key, row in rows.items()]

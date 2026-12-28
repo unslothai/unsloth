@@ -82,9 +82,10 @@ def _response(access, action, *args):
     service, scope, owner = access
     try:
         data = getattr(service, action)(scope, *args)
-        if action != "usage":
+        if action not in ("usage", "gaps"):
             if not owner:
                 data.pop("host", None)
+                data.pop("health", None)
                 data["ownerOnly"] = True
             data["canImport"] = owner and not data["initialized"]
         return JSONResponse(data, headers = {"Cache-Control": "no-store"})
@@ -104,6 +105,18 @@ def _response(access, action, *args):
 @router.get("")
 def snapshot(access = Depends(_access)):
     return _response(access, "view")
+
+
+@router.get("/gaps")
+def gaps(
+    day: str,
+    expected: int = Query(..., ge = 0, le = 2**53 - 1),
+    access = Depends(_access),
+):
+    _, scope, owner = access
+    if not owner or scope[0] != OWNER_ACCOUNT_ID:
+        raise HTTPException(403, "Only the owner can inspect missing measurements")
+    return _response(access, "gaps", day, expected)
 
 
 @router.get("/usage")

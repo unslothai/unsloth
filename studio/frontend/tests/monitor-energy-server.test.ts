@@ -68,7 +68,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
       return next(id,c);
     }`;
   register("data:text/javascript,"+encodeURIComponent(loader),import.meta.url);
-  const {EnergyCollector,usePower,changePlan,removeDays,readArchive,removeArchiveDays} = await import("../src/features/monitor/energy-collector.ts");
+  const {EnergyCollector,usePower,changePlan,removeDays,readGaps,readArchive,removeArchiveDays} = await import("../src/features/monitor/energy-collector.ts");
   const state=usePower.getState;
   const wait=async()=>{for(let i=0;i<3;i++)await new Promise<void>(r=>setImmediate(r));};
   const advance=async()=>{
@@ -319,6 +319,42 @@ test("the server owns accounting, migration and revisions", async (t) => {
     respond=()=>Response.json(snapshot(2));
     await advance();
   });
+  const health = {
+    savedAt:12345, delayed:true, yesterday:"2026-01-31", previousMonth:"2026-01",
+    dayBefore:null, monthBefore:empty(),
+  };
+  await t.test("gap reads are owner-only and bound to the current session and revision",async()=>{
+    const signal=new AbortController().signal;
+    const report={day:"2026-02-01",revision:2,timezone:"Europe/Moscow",missing:0,measured:3,rows:[],truncated:false};
+    assert.equal(state().health,undefined);
+    await assert.rejects(readGaps(report.day,signal),/revision/);
+    respond=()=>Response.json({...snapshot(2),health});
+    await advance();
+    assert.deepEqual(state().health,health);
+    const sent=calls.length;
+    for(const bad of ["","2026-02-29","2026-02-02"]) await assert.rejects(readGaps(bad,signal),/invalid/);
+    assert.equal(calls.length,sent);
+    respond=()=>Response.json(report);
+    assert.deepEqual(await readGaps(report.day,signal),report);
+    assert.equal(calls.at(-1)?.path,"/api/energy/gaps?day=2026-02-01&expected=2");
+    for(const action of ["deletion","logout"]) {
+      let release!:(r:Response)=>void;
+      respond=()=>new Promise<Response>(r=>{release=r;});
+      const late=readGaps(report.day,signal);
+      respond=()=>Response.json({...snapshot(action==="deletion"?3:2),health});
+      if(action==="deletion") await removeDays(report.day,report.day,2);
+      else await changeUser();
+      release(Response.json({...report,revision:action==="deletion"?2:3}));
+      await assert.rejects(late,/revision/);
+    }
+    respond=()=>new Response("",{status:403});
+    await assert.rejects(readGaps(report.day,signal),/server/);
+    assert.equal(state().health,undefined);
+    respond=()=>Response.json({...snapshot(2),health:{...health,dayBefore:{cost:-1}}});
+    await changeUser();
+    assert.equal(state().health,undefined);
+    assert.equal(state().totals?.Today.cost,0.125);
+  });
   await t.test("a new currency keeps old totals distinct and owner activity clears on session changes",async()=>{
     const archives=[{id:"f".repeat(32),revision:1,source:"currency",currency:"RUB",timezone:"UTC",first:"2026-03-01",last:"2026-03-31",kwh:1,cost:8,unpriced:0,missing:0,tokens:100}];
     const row={label:"", kind:"retired",tokens:112,seconds:0.5};
@@ -360,7 +396,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     const host={rows:[{kind:"user",label:"other",tokens:112,seconds:2}],incomplete:true};
     owner=false;
     try {
-      respond=()=>Response.json({...snapshot(3),ownerOnly:true,host,archives:[archive]});
+      respond=()=>Response.json({...snapshot(3),ownerOnly:true,host,health,archives:[archive]});
       await changeUser();
       assert.equal(state().host,undefined);
       assert.equal(state().ownerOnly,true);
@@ -369,6 +405,8 @@ test("the server owns accounting, migration and revisions", async (t) => {
       assert.equal(state().sample,null);
       assert.equal(state().totals?.Today.cost,0.125);
       const sent=calls.length;
+      assert.equal(state().health,undefined);
+      await assert.rejects(readGaps("2026-02-01",new AbortController().signal),/revision/);
       await assert.rejects(changePlan(plan,3),/owner/);
       assert.equal(calls.length,sent);
       const day={day:"2026-03-01",kwh:1,cpu:0.6,gpu:0.4,cost:8,unpriced:0,missing:0,tokens:100};

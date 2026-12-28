@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { DisclosureSummary } from "@/components/context-summary";
+import { getLocale, useT } from "@/i18n";
+import { useEffect, useRef, useState } from "react";
+import type { Sum } from "./electricity";
+import { allDates, validDates } from "./energy-archive.ts";
+import { readGaps, usePower } from "./energy-collector";
+import {
+  type GapReport,
+  type MeterHealth,
+  comparison,
+  displayZone,
+  missingDetails,
+} from "./energy-health.ts";
+import { amount, energy } from "./energy-shares";
+
+const control =
+  "min-w-0 max-w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground";
+const warning =
+  "rounded-md bg-amber-500/10 px-2 py-1 font-medium text-amber-900 dark:text-amber-200";
+
+export function EnergyHealth() {
+  const t = useT();
+  const s = usePower();
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState<string>();
+  const { today, health, totals, usageZone } = s;
+  if (
+    s.source !== "server" ||
+    s.ownerOnly ||
+    !health ||
+    !today ||
+    !usageZone ||
+    !totals
+  )
+    return null;
+  const zone = displayZone(usageZone);
+  const saved =
+    health.savedAt === null
+      ? "—"
+      : new Intl.DateTimeFormat(getLocale(), {
+          timeZone: zone,
+          dateStyle: "medium",
+          timeStyle: "medium",
+          hourCycle: "h23",
+        }).format(health.savedAt);
+  const day = date ?? today;
+  const valid = validDates({ first: day, last: today });
+  return (
+    <div className="energy-health w-full space-y-2 text-xs [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-muted-foreground">
+          {t("electricity.lastSaved")}
+        </span>
+        <bdi className="tabular-nums">
+          {saved} · {zone}
+        </bdi>
+        {s.plan.enabled && health.delayed && (
+          <span role="alert" className={warning}>
+            {t("electricity.saveDelayed")}
+          </span>
+        )}
+      </div>
+      <PeriodComparison
+        health={health}
+        today={today}
+        totals={totals}
+        currency={s.plan.currency}
+      />
+      <details
+        className="border-t pt-2"
+        onToggle={(e) => setOpen(e.currentTarget.open)}
+      >
+        <DisclosureSummary className="text-sm">
+          {t("electricity.missing")}
+        </DisclosureSummary>
+        {open && (
+          <div className="mt-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                className={control}
+                min={allDates.first}
+                max={today}
+                required
+                value={day}
+                aria-label={`${t("electricity.missing")} · ${zone}`}
+                onChange={(e) => setDate(e.target.value)}
+              />
+              <bdi className="text-muted-foreground">{zone}</bdi>
+              <button
+                type="button"
+                className={control}
+                onClick={() => setDate(undefined)}
+              >
+                {t("electricity.today")}
+              </button>
+            </div>
+            {valid ? (
+              <GapResults
+                key={JSON.stringify([
+                  s.session,
+                  s.revision,
+                  today,
+                  usageZone,
+                  day,
+                ])}
+                date={day}
+                zone={zone}
+                missing={day === today ? totals.Today.missing : undefined}
+                measured={day === today && totals.Today.seconds > 0}
+              />
+            ) : (
+              <p role="alert">
+                {allDates.first} – {today}
+              </p>
+            )}
+          </div>
+        )}
+      </details>
+    </div>
+  );
+}
+
+function PeriodComparison({
+  health,
+  today,
+  totals,
+  currency,
+}: {
+  health: MeterHealth;
+  today: string;
+  totals: Record<string, Sum>;
+  currency: string;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const relative = new Intl.RelativeTimeFormat(getLocale(), {
+    numeric: "auto",
+  });
+  const percent = new Intl.NumberFormat(getLocale(), {
+    style: "percent",
+    signDisplay: "exceptZero",
+    maximumFractionDigits: 1,
+  });
+  const change = (n: number | null) => (n === null ? "—" : percent.format(n));
+  const periods = [
+    {
+      label: t("electricity.today"),
+      date: today,
+      now: totals.Today,
+      previous: relative.format(-1, "day"),
+      before: health.dayBefore,
+      first: health.yesterday,
+    },
+    {
+      label: t("electricity.month"),
+      date: today.slice(0, 7),
+      now: totals.Month,
+      previous: relative.format(-1, "month"),
+      before: health.monthBefore,
+      first: health.previousMonth,
+    },
+  ];
+  return (
+    <details
+      className="border-t pt-2"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <DisclosureSummary className="text-sm">
+        {t("electricity.compare")}
+      </DisclosureSummary>
+      {open && (
+        <div className="mt-2 space-y-2">
+          <p className="text-muted-foreground">
+            {t("electricity.compareHint")}
+          </p>
+          <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr))]">
+            {periods.map((pair) => {
+              const result = comparison(pair.now, pair.before);
+              const rows = [
+                {
+                  label: pair.label,
+                  date: pair.date,
+                  sum: pair.now,
+                  value: result.now,
+                },
+                {
+                  label: pair.previous,
+                  date: pair.first,
+                  sum: pair.before,
+                  value: result.before,
+                },
+              ];
+              return (
+                <table
+                  key={pair.date}
+                  className="w-full table-fixed text-end tabular-nums"
+                  aria-label={pair.label}
+                >
+                  <thead className="text-muted-foreground">
+                    <tr>
+                      <th scope="col" className="text-start font-medium">
+                        {t("electricity.period")}
+                      </th>
+                      <th scope="col" className="px-1 text-end font-medium">
+                        {t("electricity.energy")}
+                      </th>
+                      <th scope="col" className="text-end font-medium">
+                        {t("electricity.cost")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {rows.map(({ label, date, sum, value }) => (
+                      <tr key={date}>
+                        <th scope="row" className="py-1 text-start font-normal">
+                          {label}
+                          <bdi className="block text-muted-foreground">
+                            {date}
+                          </bdi>
+                        </th>
+                        {value.kwh === null ? (
+                          <td colSpan={2}>{t("electricity.noReadings")}</td>
+                        ) : (
+                          <>
+                            <td className="px-1">
+                              {energy(value.kwh)}
+                              {!!sum?.missing && (
+                                <small className="block">
+                                  {t("electricity.missing")}
+                                </small>
+                              )}
+                              {sum?.estimated && (
+                                <small className="block">
+                                  {t("electricity.estimated")}
+                                </small>
+                              )}
+                            </td>
+                            <td>
+                              {amount(value.cost, currency)}
+                              {!!sum?.unpriced && (
+                                <small className="block">
+                                  {t("electricity.unpriced")}
+                                </small>
+                              )}
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    ))}
+                    {result.mixed ? (
+                      <tr>
+                        <td className="pt-1 text-start" colSpan={3}>
+                          {t("electricity.mixed")}
+                        </td>
+                      </tr>
+                    ) : (
+                      (result.kwh !== null || result.cost !== null) && (
+                        <tr className="font-medium">
+                          <th scope="row" className="pt-1 text-start">
+                            Δ %
+                          </th>
+                          <td className="px-1 pt-1">{change(result.kwh)}</td>
+                          <td className="pt-1">{change(result.cost)}</td>
+                        </tr>
+                      )
+                    )}
+                  </tbody>
+                </table>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </details>
+  );
+}
+
+function GapResults({
+  date,
+  zone,
+  missing,
+  measured,
+}: { date: string; zone: string; missing?: number; measured: boolean }) {
+  const t = useT();
+  const [report, setReport] = useState<GapReport | null>();
+  const [retry, setRetry] = useState(0);
+  const reload = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    // Coalesce updates while a slow read is in flight. A continuing outage
+    // must not cancel every read before any of them can finish.
+    let running = false;
+    let pending = false;
+    reload.current = async () => {
+      pending = true;
+      if (running) return;
+      running = true;
+      while (pending && !controller.signal.aborted) {
+        pending = false;
+        const data = await readGaps(date, controller.signal).catch(() => null);
+        if (!controller.signal.aborted) setReport(data);
+      }
+      running = false;
+    };
+    return () => controller.abort();
+  }, [date]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these changes signal a new report even when the previous read is still running.
+  useEffect(() => {
+    reload.current?.();
+  }, [date, missing, measured, retry]);
+  if (report === undefined) return <output>{t("common.loading")}</output>;
+  if (!report)
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-2">
+        {t("electricity.serverError")}
+        <button
+          type="button"
+          className={control}
+          onClick={() => {
+            setReport(undefined);
+            setRetry((n) => n + 1);
+          }}
+        >
+          {t("electricity.reload")}
+        </button>
+      </div>
+    );
+  const clock = new Intl.DateTimeFormat(getLocale(), {
+    timeZone: zone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "shortOffset",
+    hourCycle: "h23",
+  });
+  const seconds = new Intl.NumberFormat(getLocale(), {
+    style: "unit",
+    unit: "second",
+    maximumFractionDigits: 3,
+  });
+  const sources = {
+    cpu: "CPU",
+    gpu: "GPU",
+    both: "CPU + GPU",
+    clock: t("electricity.gapClock"),
+    pause: t("electricity.gapPause"),
+    recovery: t("electricity.gapRecovery"),
+  };
+  return (
+    <>
+      {!report.missing ? (
+        <output>
+          {t(
+            report.measured ? "electricity.gapEmpty" : "electricity.noReadings",
+          )}
+        </output>
+      ) : (
+        <p>
+          {t("electricity.missing")} · {seconds.format(report.missing)}
+        </p>
+      )}
+      {report.truncated && (
+        <p className={warning}>{t("electricity.gapTruncated")}</p>
+      )}
+      {missingDetails(report) && (
+        <p className={warning}>{t("electricity.gapUnknown")}</p>
+      )}
+      {report.rows.length > 0 && (
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the full interval list.
+        <div className="max-h-56 overflow-y-auto" tabIndex={0}>
+          <table
+            className="w-full table-fixed text-end tabular-nums"
+            aria-label={t("electricity.missing")}
+          >
+            <thead className="text-muted-foreground">
+              <tr>
+                <th scope="col" className="text-start font-medium">
+                  {t("electricity.gapStart")}
+                </th>
+                <th scope="col" className="px-1 text-end font-medium">
+                  {t("electricity.gapDuration")}
+                </th>
+                <th scope="col" className="text-end font-medium">
+                  {t("electricity.gapSource")}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {report.rows.map((row, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: clock rollbacks can create identical intervals and rows have no local state.
+                <tr key={i}>
+                  <th scope="row" className="py-1 text-start font-normal">
+                    <bdi>
+                      {row.reason === "clock" && "≈ "}
+                      {clock.format(row.start)}
+                    </bdi>
+                  </th>
+                  <td className="px-1">{seconds.format(row.seconds)}</td>
+                  <td>{sources[row.reason]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

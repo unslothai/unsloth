@@ -17,9 +17,136 @@ const output = process.env.SCREEN_DIR;
 if (output) mkdirSync(output, { recursive: true });
 // Runs in the same page as the real collector and authenticated fetch wrapper.
 const activityTests = String.raw`
+  const diagnosticCapture=location.search.includes("diagnostics");
+  const gapCalls=[];
+  let gapHold=false, releaseGap, gapFault, dailyMissing=36, dailySeconds=3600;
+  const measured=(kwh,cost,missing=0)=>({...empty(),meter:"gpu/0/100",seconds:3600,kwh,cost,missing});
+  const healthSnapshot=()=>capture&&!diagnosticCapture?{}:{
+    health:{
+      savedAt:Date.parse(today+"T10:27:30Z"), delayed:true,
+      yesterday:new Date(Date.parse(today)-86400000).toISOString().slice(0,10),
+      previousMonth:"2026-02",dayBefore:measured(1.16,4.64),monthBefore:measured(24,96)
+    }
+  };
+  function gapResponse(url,init) {
+    const query=Object.fromEntries(url.searchParams);
+    gapCalls.push({query,signal:init.signal});
+    if(typeof gapFault==="number")return new Response("",{status:gapFault});
+    const rows=["cpu","gpu","both","pause","clock","recovery"].map((reason,i)=>{
+      const start=Date.parse(query.day+"T05:10:00Z")+i*1720000;
+      return {start,end:start+(i+1)*1000,seconds:i+1,reason};
+    });
+    const data={day:query.day,timezone:"Europe/Moscow",revision,missing:dailyMissing,
+      measured:3600,truncated:!capture,rows,...gapFault};
+    if(gapHold)return new Promise(resolve=>{releaseGap=()=>resolve(Response.json(data))});
+    return Response.json(data);
+  }
+  async function checkHealth(){
+    const area=container.querySelector(".energy-health");
+    const [compare,gaps]=area.querySelectorAll("details");
+    const find=selector=>gaps.querySelector(selector);
+    const check=(ok,name)=>{if(!ok)throw Error(name)};
+    const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+    const until=async(test,name)=>{
+      for(let i=0;i<80;i++){if(test())return;await frame()}
+      throw Error(name);
+    };
+    const tick=()=>document.dispatchEvent(new Event("visibilitychange"));
+    const msg=name=>translate("electricity."+name,{},getLocale());
+    const date=async value=>{
+      const input=find("input");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,value);
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+      await frame();
+    };
+    check(area.innerText.includes("13:27:30")&&area.innerText.includes(msg("lastSaved"))&&
+      area.querySelector("[role=alert]")?.innerText===msg("saveDelayed"),"last save or delay");
+    check(!gapCalls.length,"eager gap query");
+    compare.querySelector("summary").click();
+    find("summary").click();
+    if(diagnosticCapture) {
+      await until(()=>find("input"),"diagnostic date");
+      await date("2026-01-30");
+    }
+    await until(()=>compare.querySelectorAll("table").length===2&&find("tbody"),"health panels");
+    if(diagnosticCapture) {
+      container.querySelector(".energy-usage summary").click();
+      await document.fonts.ready;
+      await frame();await frame();
+      return;
+    }
+    check(compare.innerText.includes("2026-02-28")&&compare.innerText.includes("2026-02")&&
+      compare.innerText.includes("50")&&!compare.innerText.includes("2.32"),"calendar periods or invalid price");
+    check(gapCalls.length===1&&gapCalls[0].query.day===today&&gapCalls[0].query.expected==="1"&&
+      find("input").value===today&&find("tbody").innerText.includes("08:10:00")&&
+      find("tbody").innerText.includes(msg("gapClock"))&&find("tbody").innerText.includes("CPU + GPU")&&
+      gaps.innerText.includes(msg("gapUnknown")),"meter date, source or missing details");
+    check(gaps.innerText.includes(msg("gapTruncated")),"truncated list");
+    for(const width of [320,390,540,768,1024,1366]) {
+      container.style.width=width+"px";
+      await frame();
+      check([area,...area.querySelectorAll("input,button,table,summary")].every(el=>
+        el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=width+1),"health overflow "+width);
+    }
+    find("input").focus();
+    check(document.activeElement===find("input"),"date keyboard focus");
+    tick();await frame();await frame();
+    check(gapCalls.length===1,"poll triggered gap query");
+    dailyMissing=41;tick();
+    await until(()=>gapCalls.length===2&&gaps.innerText.includes("41"),"today missing refresh");
+    await date("");
+    check(!find("table")&&!!find("[role=alert]")&&gapCalls.length===2,"empty date");
+    await date("2026-03-04");
+    check(!find("table")&&gapCalls.length===2,"future date");
+    gapHold=true;
+    await date("2026-02-27");
+    await until(()=>gapCalls.length===3&&find("output"),"missing loading");
+    gapHold=false;gapFault={rows:[],measured:0,missing:0,truncated:false};
+    await date("2026-02-28");
+    await until(()=>gaps.innerText.includes(msg("noReadings")),"day without readings");
+    check(gapCalls[2].signal.aborted,"late date change");
+    releaseGap();await frame();await frame();
+    check(!find("table"),"late gap data");
+    gapFault.measured=123;
+    await date("2026-02-26");
+    await until(()=>gaps.innerText.includes(msg("gapEmpty")),"measured day with no gaps");
+    gapFault=503;
+    find("button").click();
+    await until(()=>find("[role=alert] button"),"gap error");
+    gapFault=undefined;
+    find("[role=alert] button").click();
+    await until(()=>find("table"),"gap retry");
+    gapHold=true;dailyMissing++;tick();
+    await until(()=>gapCalls.length===8,"gap cancellation setup");
+    dailyMissing++;tick();
+    await until(()=>usePower.getState().totals.Today.missing===dailyMissing,"slow poll");
+    await frame();await frame();
+    check(gapCalls.length===8&&!gapCalls.at(-1).signal.aborted,"slow query starved");
+    const releaseSlow=releaseGap;
+    releaseSlow();
+    await until(()=>gapCalls.length===9,"coalesced refresh");
+    find("summary").click();
+    await until(()=>gapCalls.at(-1).signal.aborted,"closed gap panel");
+    releaseGap();gapHold=false;
+    dailySeconds=dailyMissing=0;gapFault={measured:0,missing:0,rows:[],truncated:false};tick();
+    await until(()=>usePower.getState().totals.Today.seconds===0,"meter reset");
+    find("summary").click();
+    await until(()=>gaps.innerText.includes(msg("noReadings")),"today empty");
+    dailySeconds=gapFault.measured=3;tick();
+    await until(()=>gaps.innerText.includes(msg("gapEmpty")),"first reading");
+    const afterFirst=gapCalls.length;
+    dailySeconds=6;tick();
+    await until(()=>usePower.getState().totals.Today.seconds===6,"second reading");
+    await frame();await frame();
+    check(gapCalls.length===afterFirst,"refresh after ordinary reading");
+    find("summary").click();
+    compare.querySelector("summary").click();
+    container.style.width="320px";
+    await frame();
+  }
   const usageCalls=[];
   let hold=false, releaseUsage, fault, revision=1;
-  let today="2026-03-01", mark=0;
+  let today=diagnosticCapture?"2026-03-15":"2026-03-01", mark=0;
   const retired=()=>translate("electricity.retired",{},getLocale());
   function usageResponse(url,init) {
     const query=Object.fromEntries(url.searchParams);
@@ -224,6 +351,7 @@ if(location.search.includes("server")) {
   const stats={...empty(),seconds:3600,kwh:1,gpu:1,cost:12.34,estimated:true};
   window.fetch=async (input,init)=>{
     const url=new URL(input.url??input,location.href);
+    if(url.pathname==="/api/energy/gaps"&&!member)return gapResponse(url,init);
     if(url.pathname==="/api/energy/usage"&&!member)return usageResponse(url,init);
     if(url.pathname !== "/api/energy") {sampled=true;return new Response("",{status:500});}
     const latest=waiting?stats:{...empty(),tokens:150,pricedTokens:150,seconds:270,kwh:0.0075,gpu:0.0075,cost:0.03,genCost:0.03,genSeconds:270};
@@ -235,14 +363,15 @@ if(location.search.includes("server")) {
         {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735+mark,seconds:18.25},
         {label:"mira",kind:"user",tokens:1208,seconds:36.5},
         {label:"",kind:"retired",tokens:64,seconds:0.125}]},
-      totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:latest},
+      ...healthSnapshot(),
+      totals:{Session:stats,Today:{...measured(0.58,2.32,diagnosticCapture?0:dailyMissing),seconds:dailySeconds},Month:measured(12,48),"All time":stats,Generation:latest},
       busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
       rate:4,timezone:"Europe/Moscow",today,
     });
   };
   const container=document.querySelector("#root");
   container.className="@container/monitor p-3";
-  container.style.width=capture?"100%":"320px";
+  container.style.width=diagnosticCapture?new URLSearchParams(location.search).get("width")+"px":capture?"100%":"320px";
   if(capture)document.body.className="@container/page";
   Promise.resolve(setLocale(language)).then(()=>
     createRoot(container).render(<><EnergyCollector/><EnergyCard/>{member&&<ElectricitySettings/>}</>)
@@ -277,13 +406,13 @@ if(location.search.includes("server")) {
       return;
     }
     if(stage===2&&!sensing&&!warning&&text.includes("0.03 $")&&text.includes("150")&&!sampled) {
-      container.querySelector("details summary")?.click();
+      container.querySelector(".energy-usage summary")?.click();
       stage=3;
       return;
     }
     if(stage===3&&text.includes(capture?"alex":"example_really_long_account_name")&&
        text.includes(translate("electricity.retired",{},getLocale()))&&!sampled) {
-      const table=container.querySelector("details table");
+      const table=container.querySelector(".energy-usage table");
       const cells=[...table.querySelectorAll("tbody td")].map(x=>x.innerText);
       const seconds=new Intl.NumberFormat(language,{style:"unit",unit:"second"});
       const usage=table.querySelectorAll("thead th").length===3&&
@@ -300,7 +429,11 @@ if(location.search.includes("server")) {
         container.scrollWidth<=container.clientWidth+1?"testing":"layout";
       clearInterval(timer);
       if(document.title==="testing") {
-        try {await checkActivity();document.title="server"} catch(e) {document.title=e.message}
+        try {
+          if(!capture||diagnosticCapture)await checkHealth();
+          if(!diagnosticCapture)await checkActivity();
+          document.title="server";
+        } catch(e) {document.title=e.message}
       }
     } else if(++tries<60)return;
     else document.title="failed";
@@ -601,6 +734,11 @@ try {
             [...args, "--dump-dom", new URL("/test?server&" + language, url).href], options);
           assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
             language + " server totals, waiting generation, narrow prices and owner usage");
+          if (output) for(const [w,h] of [[980,950],[390,1440]]) await run(process.env.CHROMIUM, [
+            ...args.filter(x => !x.startsWith("--window-size=")), "--window-size="+w+","+h,
+            "--screenshot=" + join(output, "health-" + language + "-" + w + ".png"),
+            new URL("/test?server&capture&diagnostics&" + language+"&width="+w, url).href,
+          ], options);
           if (output) await run(process.env.CHROMIUM, [
             ...args.filter(x => !x.startsWith("--window-size=")), "--window-size=900,760",
             "--screenshot=" + join(output, "usage-" + language + ".png"),

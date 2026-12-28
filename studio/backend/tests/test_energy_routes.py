@@ -324,3 +324,36 @@ def test_empty_usage_matches_the_uninitialized_snapshot_without_loading_names(ap
         rows = [], today = snapshot["today"], timezone = snapshot["timezone"], revision = 0
     )
     assert not reads
+
+
+def test_gap_log_is_owner_only_and_dates_and_revision_are_strict(api, tmp_path):
+    from test_energy_host import OWNER, setup
+
+    client, who = api
+    hw, _, service, _ = setup(tmp_path)
+    client.app.state.energy = service
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    hw.step(20000)
+    service.tick()
+    today = client.get("").json()["today"]
+    path = f"gaps?day={today}&expected=1"
+    result = client.get(path)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    data = result.json()
+    assert data["missing"] == 20 and data["measured"] == 0
+    assert data["rows"] == [dict(start = hw.t - 20000, end = hw.t, seconds = 20, reason = "pause")]
+    assert "gaps" not in client.get("").json()["history"]["days"][today]
+    assert client.get(path.replace("expected=1", "expected=0")).status_code == 409
+    for invalid in ("2024-02-30", "2024-1-01", "2024-W15-2", "0000-01-01", ""):
+        assert client.get("gaps", params = dict(day = invalid, expected = 1)).status_code == 422
+    for actor in (
+        AccountContext("x", "Alice", "user", "session"),
+        AccountContext("x", "admin", "owner", "session"),
+        AccountContext(*OWNER, "user", "session"),
+        AccountContext(*OWNER, "owner", "key", via_api_key = True),
+    ):
+        who[0] = actor
+        assert client.get(path).status_code == 403
+        assert "health" not in client.get("").json()
+    who[0] = None
+    assert client.get(path).status_code == 401

@@ -154,7 +154,7 @@ const out = await build({
         if (id.endsWith("/settings-dialog-store"))
           return "export const useSettingsDialogStore={}";
         if (id === "\0./energy-collector")
-          return 'export const usePower=f=>f({revision:window.revision||0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}; export const guardArchive=removeDays,readArchive=removeDays,removeArchiveDays=removeDays,guardUsage=removeDays,readUsage=removeDays';
+          return 'export const usePower=f=>f({revision:window.revision||0,plan:{currency:"RUB",enabled:false,mode:"gpu",efficiency:100,extra:0,rates:["8.50"],slots:[{start:"00:00",zone:0}]}});export const removeDays=()=>{throw Error("unexpected deletion")};export const changePlan=()=>{}; export const guardArchive=removeDays,readArchive=removeDays,removeArchiveDays=removeDays,guardUsage=removeDays,readUsage=removeDays,readGaps=removeDays';
       },
     },
   ],

@@ -14,7 +14,7 @@ import time
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from storage.sqlite_gate import is_busy_error
 from utils import energy_usage
@@ -253,21 +253,43 @@ class _Meter:
     host: energy_usage.HostUsage | None = None
     retiring: bool = False
     quiet: int = 0
+    last_commit: float = 0.0
+
+    def committed(self, saved_at, monotonic):
+        # Expose an attempt only after the outer SQLite transaction succeeded.
+        self.disk["history"]["_savedAt"] = saved_at
+        self.last_commit = monotonic
+        self.dirty.clear()
+        self.error = False
 
     def totals(self, today, session):
         # Exclude today from the cache. Most ticks only touch this one day.
         book = self.disk["history"]
         if self.cache.get("day") != today:
             totals = {k: empty_sum() for k in ("Session", "Month", "All time")}
+            local = date.fromisoformat(today)
+            yesterday = (local - timedelta(days = 1)).isoformat()
+            previous_month = (local.replace(day = 1) - timedelta(days = 1)).isoformat()[:7]
+            month_before = None
             for key, row in book["days"].items():
                 if key == today:
                     continue
                 _add(totals["All time"], row["sum"])
                 if key[:7] == today[:7]:
                     _add(totals["Month"], row["sum"])
+                elif key[:7] == previous_month:
+                    if month_before is None:
+                        month_before = empty_sum()
+                    _add(month_before, row["sum"])
                 if row["session"] == session:
                     _add(totals["Session"], row["run"])
-            self.cache = dict(day = today, totals = totals)
+            self.cache = dict(
+                day = today,
+                totals = totals,
+                yesterday = yesterday,
+                previousMonth = previous_month,
+                monthBefore = month_before,
+            )
         out = {k: dict(s) for k, s in self.cache["totals"].items()}
         current = book["days"].get(today)
         if current:
@@ -295,6 +317,7 @@ class EnergyService:
     ):
         self.store, self.monitor, self.sampler = store, monitor, sampler
         self.now, self.interval = now, interval
+        self.monotonic = time.monotonic
         self.final_sampler = final_sampler or sampler
         self.session = uuid.uuid4().hex
         self.lock = threading.RLock()
@@ -421,7 +444,9 @@ class EnergyService:
                 disk["plan"]["enabled"] = False
             # Recovery only mutates our snapshot. Commit the affected dates with
             # the next checkpoint, even if the new session has no settled sample.
-            self.meters[scope] = _Meter(disk, dirty = disk["history"].pop("_dirty", set()))
+            self.meters[scope] = _Meter(
+                disk, dirty = disk["history"].pop("_dirty", set()), last_commit = self.monotonic()
+            )
         return self.meters[scope]
 
     def _subscribe(self, scope, meter):
@@ -562,6 +587,7 @@ class EnergyService:
             disk = {**disk, "history": {**book, "days": days}}
         if meter.future:
             disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
+        saved_at = int(self.now())
         self.store.save(
             scope,
             disk,
@@ -570,10 +596,11 @@ class EnergyService:
             delete_range = dates,
             connection = connection,
             archive = archive,
+            saved_at = saved_at,
         )
         if connection is None:
-            meter.dirty.clear()
-            meter.error = False
+            meter.committed(saved_at, self.monotonic())
+        return saved_at
 
     def _sample(self, finalize = False):
         try:
@@ -591,18 +618,17 @@ class EnergyService:
                 conn.execute("SAVEPOINT meter")
                 try:
                     expected = meter.disk["revision"] - int(meter.retiring)
-                    self._save(scope, meter, expected, connection = conn)
+                    saved_at = self._save(scope, meter, expected, connection = conn)
                 except (ValueError, TypeError, Conflict, sqlite3.IntegrityError) as exc:
                     conn.execute("ROLLBACK TO meter")
                     meter.error = True
                     _log.warning("Invalid electricity checkpoint (%s)", type(exc).__name__)
                 else:
-                    successful.append((scope, meter))
+                    successful.append((scope, meter, saved_at))
                 finally:
                     conn.execute("RELEASE meter")
-        for scope, meter in successful:
-            meter.dirty.clear()
-            meter.error = False
+        for scope, meter, saved_at in successful:
+            meter.committed(saved_at, self.monotonic())
             if meter.retiring:
                 self.active.discard(scope)
                 meter.retiring = False
@@ -879,6 +905,26 @@ class EnergyService:
             self._get(scope).archives = None
             return self.view(scope)
 
+    def gaps(self, scope, day, expected):
+        """One day in the current owner ledger. Never send the whole history on a poll."""
+        if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
+            raise PermissionError("Only the owner can inspect missing measurements")
+        if not isinstance(day, str) or len(day) != 10 or date.fromisoformat(day).isoformat() != day:
+            raise ValueError("Invalid date")
+        with self.lock:
+            disk = self._editable(self._identity(scope), expected).disk
+            row = disk["history"]["days"].get(day, {})
+            summary = row.get("sum", {})
+            return dict(
+                day = day,
+                timezone = disk["timezone"],
+                revision = disk["revision"],
+                missing = summary.get("missing", 0),
+                measured = summary.get("seconds", 0),
+                truncated = bool(row.get("gapsTruncated")),
+                rows = [dict(gap) for gap in row.get("gaps", ())],
+            )
+
     def usage(self, scope, period, first, last, expected):
         if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
             raise PermissionError("Only the owner can read host usage")
@@ -922,6 +968,18 @@ class EnergyService:
             totals = meter.totals(today, self.session)
             host = {}
             if scope[0] == OWNER_ACCOUNT_ID and self.directory:
+                # Age is relative to this process, so wall-clock corrections
+                # and time spent offline cannot trigger a false write outage.
+                yesterday = meter.cache["yesterday"]
+                host["health"] = dict(
+                    savedAt = book.get("_savedAt"),
+                    delayed = disk["plan"]["enabled"]
+                    and (meter.error or self.monotonic() - meter.last_commit >= 15),
+                    yesterday = yesterday,
+                    previousMonth = meter.cache["previousMonth"],
+                    dayBefore = book["days"].get(yesterday, {}).get("sum"),
+                    monthBefore = meter.cache["monthBefore"],
+                )
                 # Polling stops when the meter is disabled. A rename or deletion
                 # must still take effect before displaying any historical labels.
                 try:

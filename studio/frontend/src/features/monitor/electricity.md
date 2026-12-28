@@ -58,6 +58,16 @@ Detailed Monitor integrates the visible graph window. The electricity card measu
 
 On Windows the optional LibreHardwareMonitor bridge provides timestamped CPU temperature and package power through an existing local V3 or V4 mapping. Readings older than eight seconds expire. Where only temperature is available, choose GPU for electricity estimates. CPU watts are measured package power. They do not represent a thermal rating or a power limit.
 
+## Reading meter health
+
+The owner can expand the energy card to inspect the active meter. The saved time is the server timestamp recorded for the last successful SQLite transaction. A failed write raises a warning immediately. While the meter is enabled, 15 seconds without a successful write also triggers a warning. A disconnected browser cannot diagnose the server from its last snapshot.
+
+The day picker fetches missing intervals on demand for the selected date in the meter's time zone. The report distinguishes absent CPU, GPU or both readings, sampling pauses, clock discontinuities and recovery after an interrupted checkpoint. Durations count missing time only. Adjacent losses of the same kind are combined. Each day's totals retain the full duration even when only the latest 128 intervals are available. Earlier versions recorded totals without timestamps, so older gaps can have no details. An approximate time is indicated for clock adjustments. GPU interpolation is an estimate, separate from a missing interval.
+
+The comparisons use today so far against all of yesterday and this calendar month so far against the previous calendar month. They use the active ledger and exclude archives. An empty period has no baseline. A zero baseline, missing data, interpolation or incompatible meter configurations suppress percentage changes for affected values. Energy remains visible when prices are unavailable.
+
+These fields are additive. Older versions can discard diagnostics when rewriting a day. Keep a database backup before a downgrade. Never replace a live database with an earlier copy to roll back the application.
+
 ## Measurement boundaries
 
 - Estimated watts equal the sum of the selected sensor readings and other watts, divided by PSU efficiency as a fraction. At 100% efficiency with zero additional watts, the estimate uses raw sensor power. Hourly cost uses the current rate.
@@ -82,10 +92,10 @@ Browser collection scopes its keys and locks to the account ID when available. W
 
 ## Verification
 
-From `studio/frontend` run `node --test tests/monitor-electricity.test.ts tests/monitor-energy-collector.test.ts tests/monitor-energy-server.test.ts tests/monitor-live-history.test.ts tests/monitor-sensor-energy.test.ts`. These cover calculations, graph windows, the legacy sampler and the authenticated snapshot and migration contract using isolated storage and simulated responses.
+From `studio/frontend` run `node --test tests/monitor-energy-health.test.ts tests/monitor-electricity.test.ts tests/monitor-energy-collector.test.ts tests/monitor-energy-server.test.ts tests/monitor-live-history.test.ts tests/monitor-sensor-energy.test.ts`. These cover calculations, graph windows, the legacy sampler and the authenticated snapshot and migration contract using isolated storage and simulated responses.
 
 After a frontend build, set `CHROMIUM` to a local Chrome or Edge executable. Run `node tests/electricity-layout.mjs` to check the editor with English and Russian labels at multiple scales. Run `node tests/electricity-dialog.mjs` to exercise the full settings dialog in both orientations, a real browser lock for the legacy sampler, member history, the owner table and archived activity. These fixtures use isolated profiles, simulated server responses and a simulated coarse pointer for the dialog. Set `SCREEN_DIR` to save dialog screenshots and the English and Russian activity cards.
 
-From `studio/backend` run `python -m pytest tests/test_energy_math.py tests/test_energy_store.py tests/test_energy_service.py tests/test_energy_routes.py tests/test_api_monitor.py`. These cover delayed readings, independent clocks, time-zone changes, partial generation groups, writer exclusion, account isolation, restart and checkpoint recovery.
+From `studio/backend` run `python -m pytest tests/test_energy_gaps.py tests/test_energy_health.py tests/test_energy_math.py tests/test_energy_store.py tests/test_energy_service.py tests/test_energy_routes.py tests/test_api_monitor.py`. These cover delayed readings, independent clocks, time-zone changes, partial generation groups, writer exclusion, account isolation, restart and checkpoint recovery.
 
 Run `python -m pytest tests/test_energy_accounts.py tests/test_energy_host.py tests/test_energy_archives.py tests/test_energy_sensor_boundaries.py tests/test_energy_math.py tests/test_energy_cadence.py tests/test_energy_routes.py tests/test_api_monitor_energy.py` for account lifecycle, overlapping requests, archives, hardware freshness and cursor regressions. Run `node --test tests/monitor-energy-archive.test.ts tests/monitor-energy-usage.test.ts` from the frontend for export and paging checks.
