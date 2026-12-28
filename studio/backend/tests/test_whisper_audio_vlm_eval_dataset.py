@@ -282,6 +282,19 @@ def test_whisper_skips_recordings_longer_than_its_window(audio_trainer):
     assert any("1 of 2 eval recordings were skipped" in w for w in warnings)
 
 
+def test_whisper_eval_split_of_only_long_recordings_trains_without_evaluation(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _Clips([5, 6]), eval_dataset = _Clips([40, 50])
+    )
+
+    assert [int(x[0]) for x in train_data["labels"]] == [0, 1]
+    assert eval_data is None
+    (warning,) = audio_trainer.training_progress.warnings
+    assert "no evaluation" in warning and "longer than the 30 seconds" in warning
+
+
 def test_whisper_with_only_long_recordings_says_why_it_stops(audio_trainer):
     audio_trainer.tokenizer = _real_whisper_tokenizer()
     with pytest.raises(ValueError, match = "longer than the 30 seconds Whisper can hear"):
