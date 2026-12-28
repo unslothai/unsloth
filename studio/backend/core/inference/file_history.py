@@ -1259,8 +1259,6 @@ class FileHistory:
             return None
         return Counter(line for line in text.splitlines() if line.strip())
 
-    # Net changes
-
     def net_changes(
         self,
         chat_id,

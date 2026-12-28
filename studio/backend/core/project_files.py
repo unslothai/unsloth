@@ -798,21 +798,24 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
     if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
         return unclear
     old, new = _text_lines(before), _text_lines(after)
-    # Only the part that changed is compared.
-    head = max(0, len(os.path.commonprefix([old, new])) - _DIFF_CONTEXT)
-    same = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
-    tail = max(0, same - _DIFF_CONTEXT)
-    old, new = old[head : len(old) - tail], new[head : len(new) - tail]
-    runs = _fewest_changes(old, new)
+    head = len(os.path.commonprefix([old, new]))
+    tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
+    old_end, new_end = len(old) - tail, len(new) - tail
+    runs = _fewest_changes(old[head:old_end], new[head:new_end])
     if runs is None:
         return unclear
     matcher = difflib.SequenceMatcher()
-    matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
+    matcher.matching_blocks = [
+        (0, 0, head),
+        *((head + i, head + j, size) for i, j, size in runs),
+        (old_end, new_end, tail),
+        (len(old), len(new), 0),
+    ]
     rows: list[str] = []
     added = removed = 0
     for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
         (_, a, _, c, _), (_, _, b, _, d) = group[0], group[-1]
-        rows.append(f"@@ -{head + a + (b > a)},{b - a} +{head + c + (d > c)},{d - c} @@")
+        rows.append(f"@@ -{a + (b > a)},{b - a} +{c + (d > c)},{d - c} @@")
         for tag, a, b, c, d in group:
             if tag == "equal":
                 rows += [f" {line}" for line in old[a:b]]

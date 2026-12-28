@@ -3111,9 +3111,7 @@ class ChatReplyRef(BaseModel):
 
 
 class ChatNetChangesRequest(BaseModel):
-    # Every edit the chat shows.
     edits: list[ChatEditRef] = Field(max_length = 5000)
-    # The reply to also tell about alone.
     latest_reply: Optional[ChatReplyRef] = None
 
 

@@ -2340,7 +2340,6 @@ def test_a_file_the_chat_put_back_has_no_net_change(chat, monkeypatch, steps):
     (workdir / "a.txt").write_text("one\ntwo\nthree\n", encoding = "utf-8")
     edits = _turns("a.txt", *steps)
     assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
-    # The last reply still did something.
     last = _latest(monkeypatch, *edits)["a.txt"]
     assert last["status"] == "modified" and last["added"] and last["removed"]
 
@@ -2404,15 +2403,12 @@ def test_edits_by_anyone_else_are_not_shown_as_the_chats(chat, monkeypatch):
     file_history.set_turn("chat-1", "u1")
     _edit("a.txt", "one", "1")
     (workdir / "a.txt").write_text("1\ntwo\nmine\n", encoding = "utf-8")
-    # After the chat's last edit: left out of it.
     change = _net(monkeypatch, ("u1", "a.txt"))["a.txt"]
     assert (change["added"], change["removed"]) == (1, 1) and "mine" not in change["diff"]
-    # Between two of them: not known.
     file_history.set_turn("chat-1", "u2")
     _edit("a.txt", "two", "2")
     edits = [("u1", "a.txt"), ("u2", "a.txt")]
     assert _net(monkeypatch, *edits) == {}
-    # Unless the file went back anyway.
     (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
     assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
 
@@ -2456,7 +2452,6 @@ def test_a_file_history_cannot_answer_for_is_left_out(chat, monkeypatch):
     names = ("trimmed.txt", "damaged.txt", "binary.txt", "endings.txt", "big.txt", "../outside.txt")
     # One edit of trimmed.txt is no longer recorded.
     net = _net(monkeypatch, ("u1", "trimmed.txt"), *(("u1", name) for name in names))
-    # The contents of these two are known, there are only no lines to show.
     assert net == {
         name: {"path": name, "status": "modified", "diff": None}
         for name in ("binary.txt", "endings.txt")
@@ -2549,7 +2544,6 @@ def test_a_change_with_no_lines_to_show_is_still_listed(chat, monkeypatch, why):
         monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 1000)
         command = "seq 1000 > a.txt"
     tools.execute_tool("terminal", {"command": command}, session_id = "s")
-    # Known contents say so. Else its edits are listed.
     change = _net(monkeypatch, *edits).get("a.txt")
     if why == "too large to record":
         assert change is None
@@ -2600,7 +2594,6 @@ def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat
     (workdir / ".signal" / "end").touch()
     assert task.done.wait(30)
     assert _net(monkeypatch, ("u1", "a.txt")) == {}
-    # Back at the start, it does not matter who wrote what.
     (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
     assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
 
@@ -2618,6 +2611,12 @@ def test_a_diff_counts_only_changed_lines_among_many_identical_ones():
         "@@ -1,4 +1,4 @@\n-a\n+A\n same\n same\n same\n"
         "@@ -2998,4 +2998,4 @@\n same\n same\n same\n-b\n+B\n"
     )
+
+
+def test_a_diff_keeps_the_lines_after_a_removed_repeat():
+    from core.project_files import net_file_diff
+    change = net_file_diff("a.txt", b"b\nb\nb\nb\nc\nd\n", b"b\nb\nb\nc\nd\n")
+    assert change["diff"] == "@@ -1,6 +1,5 @@\n b\n b\n b\n-b\n c\n d\n"
 
 
 def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monkeypatch):
