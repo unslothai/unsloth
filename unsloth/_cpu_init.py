@@ -13,6 +13,7 @@ import torch
 
 from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
+from ._rope_buffers import keep_rope_out_of_ddp
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
@@ -707,6 +708,7 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
+        keep_rope_out_of_ddp(model)
         return _attach_cpu_lora_gguf(model)
 
 
@@ -1013,6 +1015,7 @@ def _cpu_from_pretrained(
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
+    keep_rope_out_of_ddp(model)
     _report_cpu_memory("load", model)
     tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer
