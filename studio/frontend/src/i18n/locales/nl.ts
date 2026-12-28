@@ -59,6 +59,7 @@ export const nl = {
     byZone: "Per zone",
     missing: "Ontbrekende metingen",
     unpriced: "Energie zonder tarief",
+    estimated: "GPU-verbruik geschat tijdens onderbrekingen in de meting",
     tokenGap: "Onvolledige tokentelling",
     gap: "Gat vanaf",
     overlap: "Overlap vanaf",

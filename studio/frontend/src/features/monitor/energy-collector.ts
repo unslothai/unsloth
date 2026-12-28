@@ -54,6 +54,7 @@ type Snapshot = Disk & {
   session: string;
   sample: Sample | null;
   busy: boolean;
+  waiting?: boolean;
   error: boolean;
 };
 type State = Disk & {
@@ -67,6 +68,7 @@ type State = Disk & {
   error: string;
   tracking: boolean;
   busy: boolean;
+  waiting?: boolean;
   backupFailed?: boolean;
 };
 export const usePower = create<State>(() => ({
@@ -90,6 +92,7 @@ const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC
 
 function isTotal(s: Sum | undefined) {
   return !!s && typeof s.incomplete === "boolean" &&
+    (s.estimated === undefined || typeof s.estimated === "boolean") &&
     Number.isSafeInteger(s.tokens) && s.tokens >= 0 &&
     (s.pricedTokens === undefined || (Number.isSafeInteger(s.pricedTokens) && s.pricedTokens >= 0)) &&
     [s.seconds, s.cost, s.kwh, s.cpu, s.gpu, s.genSeconds, s.genCost, s.missing, s.unpriced]
@@ -129,6 +132,7 @@ function operation() {
     const s: Snapshot = await response.json();
     guard();
     if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
+        (s.waiting !== undefined && typeof s.waiting !== "boolean") ||
         typeof s.initialized !== "boolean" || !valid(s.plan) ||
         !s.history || !s.totals || !s.today || !s.timezone || typeof s.session !== "string" ||
         (s.rate !== null && (!Number.isFinite(s.rate) || s.rate < 0)) ||
@@ -157,6 +161,7 @@ function display(s: Snapshot) {
     rate: s.rate,
     tracking: s.plan.enabled,
     busy: s.busy,
+    waiting: s.waiting === true,
     error: s.error ? "server" : "",
   });
 }
@@ -292,7 +297,7 @@ export async function changePlan(plan: Plan, expected: number) {
     const saved = db().checkpoint({ ...d, plan, changedAt: Date.now() });
     publish(saved);
     backup(saved);
-    usePower.setState({ sample: null, busy: false });
+    usePower.setState({ sample: null, busy: false, waiting: false });
   });
 }
 export async function removeDays(from: string, to: string, expected: number) {
@@ -549,7 +554,7 @@ function collect() {
                 legacy = !!api?.legacy;
                 lastServer = api && api.logging_enabled !== false ? serverNow : 0;
               }
-              usePower.setState({ sample: null, busy: false, error: "" });
+              usePower.setState({ sample: null, busy: false, waiting: false, error: "" });
               return;
             } else {
               previous = null;
@@ -606,6 +611,11 @@ function collect() {
               h.legacy = !!api?.legacy;
               if (record(h, latest.plan, before, sample, session, requests, uncertain || unknownPlan, edits, held) === false) {
                 held = sample;
+                // Keep the durable cursor until a new sensor sample arrives,
+                // but don't present the last completed group as the new one.
+                if (requests.some(q => q.start >= h.last) || nextTail.some(q => q.start >= h.last)) {
+                  usePower.setState({ waiting: true, busy: true });
+                }
                 retry = true;
                 return;
               }
@@ -646,9 +656,13 @@ function collect() {
           changes.length = 0;
           held = undefined;
           tail = nextTail;
+          const through = usePower.getState().history.last;
+          const waiting = pending?.requests.some(q => q.start >= through) ||
+            nextTail.some(q => q.start >= through);
           usePower.setState({
             sample,
-            busy: requests.some((q) => !q.done),
+            waiting,
+            busy: waiting || requests.some((q) => !q.done),
             error: "",
           });
         } catch {
@@ -689,6 +703,6 @@ function collect() {
       controller.abort();
       window.clearTimeout(timer);
       release();
-      usePower.setState({ tracking: false, sample: null, busy: false });
+      usePower.setState({ tracking: false, sample: null, busy: false, waiting: false });
     };
 }

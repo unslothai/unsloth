@@ -59,6 +59,7 @@ export const cs = {
     byZone: "Podle zóny",
     missing: "Chybějící měření",
     unpriced: "Energie bez ceny",
+    estimated: "Spotřeba GPU při výpadcích měření je odhadnutá",
     tokenGap: "Neúplný počet tokenů",
     gap: "Mezera od",
     overlap: "Překryv od",

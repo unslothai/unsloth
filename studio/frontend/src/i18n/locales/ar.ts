@@ -59,6 +59,7 @@ export const ar = {
     byZone: "حسب المنطقة",
     missing: "قياسات مفقودة",
     unpriced: "طاقة بلا سعر",
+    estimated: "تم تقدير استهلاك طاقة GPU خلال فترات انقطاع القياس",
     tokenGap: "عدد الرموز غير مكتمل",
     gap: "فجوة من",
     overlap: "تداخل من",

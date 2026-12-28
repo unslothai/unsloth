@@ -2,7 +2,7 @@
 import { register } from "node:module";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initial, book, empty } from "../src/features/monitor/electricity.ts";
+import { initial, book, empty, report } from "../src/features/monitor/electricity.ts";
 
 test("the server owns accounting, migration and revisions", async (t) => {
   const effects: Array<() => (() => void) | undefined> = [];
@@ -285,14 +285,46 @@ test("the server owns accounting, migration and revisions", async (t) => {
   });
   await t.test("a malformed period cannot crash the report or keep a stale live price",async()=>{
     const raw=snapshot(2);
-    respond=()=>Response.json({...raw,totals:{...raw.totals,Today:{}}});
-    await advance();
-    assert.ok(state().error);
-    assert.equal(state().sample,null);
-    assert.equal(state().rate,null);
-    assert.equal(state().totals?.Today.tokens,900);
+    for (const bad of [
+      {totals:{...raw.totals,Today:{}}},
+      {totals:{...raw.totals,Today:{...raw.totals.Today,estimated:"yes"}}},
+      {waiting:1},
+    ]) {
+      respond=()=>Response.json({...raw,...bad});
+      await advance();
+      assert.ok(state().error);
+      assert.equal(state().sample,null);
+      assert.equal(state().rate,null);
+      assert.equal(state().totals?.Today.tokens,900);
+    }
     respond=()=>Response.json(snapshot(2));
     await advance();
+  });
+  await t.test("a reply waiting on sensors hides an old group, including an unsettled group", async () => {
+    const prior = { ...empty(), tokens: 7, genCost: 0.02, genSeconds: 1, seconds: 1, cost: 0.02 };
+    const snap = snapshot(2);
+    for (const pending of [false, true]) {
+      respond = () => Response.json({
+        ...snap, busy: true, waiting: true, history: { ...snap.history, pending },
+        totals: { ...snap.totals, Generation: prior, Session: { ...prior, estimated: true } },
+      });
+      await advance();
+      const s = state();
+      const generation = report(s.totals!.Generation, "Generation", s.busy, s.history.pending, s.waiting);
+      assert.equal(s.waiting, true);
+      assert.equal(generation.sum.tokens, 0);
+      assert.equal(generation.sum.cost, 0);
+      assert.equal(generation.genCost, null);
+      assert.equal(generation.tokenPrice, null);
+      const session = report(s.totals!.Session, "Session", s.busy, s.history.pending, s.waiting);
+      assert.equal(session.sum.estimated, true);
+      assert.equal(session.genCost, 0.02);
+    }
+    respond = () => Response.json({ ...snap, totals: { ...snap.totals, Generation: { ...prior, tokens: 150 } } });
+    await advance();
+    const s = state();
+    assert.equal(s.waiting, false);
+    assert.equal(report(s.totals!.Generation, "Generation", s.busy, s.history.pending, s.waiting).sum.tokens, 150);
   });
   await t.test("lost credentials clear private totals before any subsequent retry",async()=>{
     for(const status of [401,403]) {

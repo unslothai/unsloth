@@ -6,13 +6,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 from threading import Barrier
 import sqlite3
 
 import pytest
 
 from storage import sqlite_gate
+from utils.energy_math import erase, new_book, record
 from utils.energy_store import (
     Conflict,
     EnergyStore,
@@ -207,6 +208,254 @@ def test_no_identifiers_or_transient_data_even_on_interrupted_generation(tmp_pat
     assert b"not-for-disk" not in path.read_bytes()
 
 
+MIDNIGHT = 1767225600000  # 2026-01-01 UTC
+
+
+def _sample(
+    ms,
+    cpu_ms = None,
+    mono = None,
+):
+    return dict(
+        t = MIDNIGHT + ms,
+        cpuStamp = MIDNIGHT + (ms if cpu_ms is None else cpu_ms),
+        cpu = 100,
+        gpu = 150,
+        mono = ms if mono is None else mono,
+    )
+
+
+def _done(start, end, tokens):
+    return dict(
+        id = f"private-id-{start}",
+        start = MIDNIGHT + start,
+        end = MIDNIGHT + end,
+        tokens = tokens,
+        done = True,
+    )
+
+
+def _pending(
+    *events,
+    mode = "both",
+    start = 0,
+    stop = 3000,
+    stamp = 2000,
+    mono = None,
+):
+    d = disk(0)
+    d["plan"].update(mode = mode, rates = ["10"], slots = [dict(start = "00:00", zone = 0)])
+    d["history"] = new_book()
+    record(
+        d["history"],
+        d["plan"],
+        _sample(start),
+        _sample(stop, stamp, mono),
+        "old",
+        events,
+        tz = timezone.utc,
+    )
+    return d
+
+
+def test_crash_recovery_marks_only_the_unsettled_part_and_survives_retry(tmp_path):
+    path = tmp_path / "test.db"
+    db = EnergyStore(path)
+    d = _pending(_done(100, 500, 7), _done(2100, 2600, 90), _done(2500, 2800, 10))
+    expected = deepcopy(d)
+    db.save(OWNER, d, 0)
+    assert d == expected
+    with closing(sqlite_gate.connect(path)) as conn:
+        raw = conn.execute("SELECT history FROM energy_meters").fetchone()[0]
+        assert "private-id" not in raw and "requests" not in raw and "cpuTrace" not in raw
+    # Ordinary reads must still describe the live writer's settled checkpoint.
+    settled = db.load(OWNER)["history"]["days"]["2026-01-01"]["sum"]
+    assert settled["tokens"] == 7 and settled["missing"] == 0
+    first = EnergyStore(path).load(OWNER, recover = True)
+    hist = first["history"]
+    assert hist["_dirty"] == {"2026-01-01"}
+    assert hist["last"] == MIDNIGHT + 3000
+    assert hist["generation"]["incomplete"] and hist["generation"]["tokens"] == 100
+    for row in ("sum", "run"):
+        s = hist["days"]["2026-01-01"][row]
+        assert s["tokens"] == 107 and s["pricedTokens"] == 7
+        assert s["seconds"] == 2 and s["missing"] == pytest.approx(1) and s["partialTokens"]
+        for field in ("cost", "genCost", "kwh", "cpu", "gpu"):
+            assert s[field] == settled[field]
+    with closing(sqlite_gate.connect(path)) as conn:
+        conn.execute(
+            "CREATE TRIGGER quota BEFORE UPDATE ON energy_days "
+            "BEGIN SELECT RAISE(ABORT, 'out of space'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.save(OWNER, first, 1)
+        conn.execute("DROP TRIGGER quota")
+    assert db.load(OWNER, recover = True) == first
+    db.save(OWNER, first, 1)
+    hist.pop("_dirty")
+    assert EnergyStore(path).load(OWNER, recover = True) == first
+
+
+def test_settlement_supersedes_the_crash_marker_and_preserves_estimate_flag(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    d = _pending(_done(2100, 2600, 100))
+    db.save(OWNER, d, 0)
+    record(
+        d["history"],
+        d["plan"],
+        _sample(3000, 2000),
+        _sample(6000),
+        "old",
+        [],
+        tz = timezone.utc,
+        finalize = True,
+    )
+    h = d["history"]
+    h["generation"]["estimated"] = h["days"]["2026-01-01"]["sum"]["estimated"] = True
+    db.save(OWNER, d, 1)
+    saved = db.load(OWNER, recover = True)["history"]
+    assert "_dirty" not in saved and saved["generation"]["estimated"]
+    s = saved["days"]["2026-01-01"]["sum"]
+    assert s["estimated"] and s["seconds"] == 6 and s["missing"] == 0
+    assert s["pricedTokens"] == s["tokens"] == 100
+
+
+@pytest.mark.parametrize("deleted", ["2025-12-31", "2026-01-01"])
+def test_recovery_respects_midnight_monotonic_scale_and_deleted_dates(tmp_path, deleted):
+    db = EnergyStore(tmp_path / "test.db")
+    d = _pending(
+        _done(-700, -300, 7),
+        _done(100, 800, 9),
+        start = -2000,
+        stop = 1000,
+        stamp = -1000,
+        mono = 1600,
+    )
+    db.save(OWNER, d, 0)
+    erase(d["history"], deleted, deleted, at = MIDNIGHT + 1000, tz = timezone.utc)
+    d["revision"] += 1
+    db.save(OWNER, d, 1, delete_range = (deleted, deleted))
+    h = db.load(OWNER, recover = True)["history"]
+    keep = "2026-01-01" if deleted == "2025-12-31" else "2025-12-31"
+    assert set(h["days"]) == h["_dirty"] == {keep}
+    s = h["days"][keep]["sum"]
+    assert s["tokens"] == (9 if keep == "2026-01-01" else 7)
+    assert s["missing"] == pytest.approx(1.2) and s["partialTokens"]
+    assert h["generation"]["tokens"] == s["tokens"]
+
+
+def test_diagnostic_lag_is_not_a_gap_and_post_sample_completion_is_counted(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    d = _pending(_done(2100, 2600, 7), mode = "gpu")
+    db.save(OWNER, d, 0)
+    assert db.load(OWNER, recover = True) == db.load(OWNER)
+    d["history"]["_future"] = [
+        dict(
+            id = "not-for-disk",
+            prompt = "not-for-disk",
+            started_at = (MIDNIGHT + 2900) / 1000,
+            finished_at = (MIDNIGHT + 3050) / 1000,
+            completion_tokens = 20,
+        )
+    ]
+    db.save(OWNER, d, 1)
+    h = db.load(OWNER, recover = True)["history"]
+    s = h["days"]["2026-01-01"]["sum"]
+    assert s["tokens"] == 27 and s["pricedTokens"] == 7 and s["partialTokens"]
+    assert s["missing"] == 0 and h["last"] == MIDNIGHT + 3000
+    assert h["generation"]["incomplete"] and h["generation"]["tokens"] == 20
+    assert b"not-for-disk" not in db.path.read_bytes()
+
+
+def test_delete_preserves_only_completions_after_the_cutoff(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    d = _pending(_done(2100, 2600, 100))
+    db.save(OWNER, d, 0)
+    day = "2026-01-01"
+    erase(d["history"], day, day, at = MIDNIGHT + 3000, tz = timezone.utc)
+    d["revision"] += 1
+    d["history"]["_future"] = [
+        dict(
+            id = str(end),
+            started_at = (MIDNIGHT + 2900) / 1000,
+            finished_at = (MIDNIGHT + end) / 1000,
+            completion_tokens = tokens,
+        )
+        for end, tokens in [(3000, 17), (3100, 23)]
+    ]
+    db.save(OWNER, d, 1, delete_range = (day, day))
+    assert db.load(OWNER)["history"]["days"] == {}
+    h = db.load(OWNER, recover = True)["history"]
+    s = h["days"][day]["sum"]
+    assert s["tokens"] == 23 and s["partialTokens"]
+    assert s["missing"] == s["seconds"] == s["cost"] == 0
+    assert h["generation"]["tokens"] == 23
+
+
+def test_browser_import_cannot_restore_private_checkpoint_data(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    d = _pending(_done(2100, 2600, 100))
+    d["history"]["_recovery"] = {"days": {"2026-01-01": [1, 200]}}
+    d["history"]["_future"] = [{"id": "not-for-disk"}]
+    checked = validate_import(d)
+    assert not any(key.startswith("_") for key in checked["history"])
+    db.save(OWNER, d, 0, replace_days = True)
+    assert db.load(OWNER, recover = True) == checked
+
+
+def test_recovery_does_not_duplicate_the_settled_part_of_an_overlap(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    d = _pending(_done(100, 1800, 11), _done(1700, 2500, 19))
+    db.save(OWNER, d, 0)
+    assert db.load(OWNER)["history"]["generation"]["tokens"] == 11
+    h = db.load(OWNER, recover = True)["history"]
+    s = h["days"]["2026-01-01"]["sum"]
+    assert s["tokens"] == h["generation"]["tokens"] == 30
+    assert s["pricedTokens"] == 0 and h["generation"]["incomplete"]
+
+
+def test_completion_after_the_sample_joins_both_sides_of_the_sensor_tail(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    bridge = dict(_done(1400, 3000, 0), done = False)
+    d = _pending(_done(100, 1900, 10), bridge, _done(2400, 2800, 4))
+    d["history"]["_future"] = [
+        dict(
+            id = bridge["id"],
+            started_at = (MIDNIGHT + 1400) / 1000,
+            finished_at = (MIDNIGHT + 3100) / 1000,
+            completion_tokens = 7,
+        )
+    ]
+    db.save(OWNER, d, 0)
+    h = db.load(OWNER, recover = True)["history"]
+    assert h["days"]["2026-01-01"]["sum"]["tokens"] == h["generation"]["tokens"] == 21
+    assert h["start"] == MIDNIGHT + 100 and h["end"] == MIDNIGHT + 3100
+    assert h["generation"]["missing"] == pytest.approx(1) and h["generation"]["incomplete"]
+
+
+def test_identical_unpriced_replies_keep_the_latest_dates_after_recovery(tmp_path):
+    db = EnergyStore(tmp_path / "test.db")
+    d = disk(0)
+    h = d["history"] = new_book()
+    before = dict(_sample(-2000), cpu = None, gpu = None)
+    record(h, d["plan"], before, _sample(1000), "old", [_done(-1500, -1000, 7)], tz = timezone.utc)
+    record(
+        h,
+        d["plan"],
+        _sample(1000),
+        _sample(4000, 2000),
+        "old",
+        [_done(2500, 3000, 7)],
+        tz = timezone.utc,
+    )
+    db.save(OWNER, d, 0)
+    restored = db.load(OWNER, recover = True)["history"]
+    assert restored["generation"] == h["generation"]
+    assert restored["start"] == MIDNIGHT + 2500 and restored["end"] == MIDNIGHT + 3000
+    erase(restored, "2025-12-31", "2025-12-31", tz = timezone.utc)
+    assert restored["generation"]["tokens"] == 7
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -273,6 +522,7 @@ def test_bad_timezone(zone):
         ("history.generation.carriedTokens", 1),
         ("history.generation.crossing", {}),
         ("history.generation.partialTokens", "true"),
+        ("history.generation.estimated", 1),
         ("history.generation.meter", "arbitrary prompt"),
         ("history.days.2025-01-01.session", "x" * 500),
         ("history.days.2025-01-01.sum.gpu", 1e308),

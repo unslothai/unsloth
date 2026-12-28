@@ -16,6 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date
 
+from storage.sqlite_gate import is_busy_error
 from utils.account_context import AccountContext, run_as
 from utils.energy_math import _day, _tariff, empty_sum, erase, new_book, record
 from utils.energy_store import (
@@ -161,7 +162,7 @@ def _add(target, part):
     if part.get("seconds") or part.get("missing"):
         source = part.get("meter", "?")
         target["meter"] = source if target.get("meter", source) == source else "*"
-    for field in ("partialTokens", "incomplete"):
+    for field in ("partialTokens", "incomplete", "estimated"):
         if part.get(field):
             target[field] = True
     for field in (
@@ -181,6 +182,29 @@ def _add(target, part):
     target["pricedTokens"] += part.get("pricedTokens", 0 if part["incomplete"] else part["tokens"])
 
 
+def _waiting_for_group(book, events, future):
+    """Is there a newer group entirely beyond the settled sensor boundary?"""
+    held = book.get("_tail", {}).get("requests", ())
+    through = book["last"]
+    # Completions are retained in the tail. The monitor repeats live requests.
+    # Keep showing a partially measured group if the waiting requests overlap it.
+    if not book.get("pending"):
+        return bool(held or future) or any(not q["done"] for q in events)
+    if not held and not future:
+        return False
+    windows = [(q["start"], q["end"]) for q in held]
+    finishes = {row["id"]: row["finished_at"] * 1000 for row in future}
+    windows.extend((row["started_at"] * 1000, finishes[row["id"]]) for row in future)
+    windows.extend(
+        (q["start"], math.inf) for q in events if not q["done"] and q["id"] not in finishes
+    )
+    for start, end in sorted(windows):
+        if start >= through:
+            return True
+        through = max(through, end)
+    return False
+
+
 @dataclass
 class _Meter:
     disk: dict
@@ -190,6 +214,7 @@ class _Meter:
     dirty: set = field(default_factory = set)
     error: bool = False
     busy: bool = False
+    waiting: bool = False
     cache: dict = field(default_factory = dict)
 
     def totals(self, today, session):
@@ -290,12 +315,14 @@ class EnergyService:
 
     def _get(self, scope):
         if scope not in self.meters:
-            disk = self.store.load(scope)
+            disk = self.store.load(scope, recover = True)
             if disk is None:
                 disk = dict(
                     plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book()
                 )
-            self.meters[scope] = _Meter(disk)
+            # Recovery only mutates our snapshot. Commit the affected dates with
+            # the next checkpoint, even if the new session has no settled sample.
+            self.meters[scope] = _Meter(disk, dirty = disk["history"].pop("_dirty", set()))
         return self.meters[scope]
 
     def _advance(
@@ -308,6 +335,15 @@ class EnergyService:
     ):
         previous = meter.point
         if previous and sample["mono"] <= previous["mono"] and not finalize:
+            # A settings save can coincide with the last poll. Keep its old
+            # price for any unsettled prefix, without taking a second reading.
+            if edits:
+                book = meter.disk["history"]
+                tail = book.get("_tail")
+                if tail and tail["at"] > book["last"]:
+                    changes = tail["edits"]
+                    if not changes or changes[-1]["at"] < previous["t"]:
+                        changes.append(dict(at = previous["t"], before = edits[0]["before"]))
             return
         snapshot = run_as(
             AccountContext(*scope), self.monitor.energy_snapshot, scope[1], meter.cursor
@@ -361,11 +397,12 @@ class EnergyService:
             meter.dirty.update(book["_dirty"])
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
                 meter.cache.clear()
+        meter.waiting = not finalize and _waiting_for_group(meter.disk["history"], events, future)
         meter.point, meter.cursor, meter.busy, meter.future = (
             sample,
             snapshot["cursor"],
             busy,
-            future,
+            [] if finalize else future,
         )
 
     def _save(
@@ -381,6 +418,8 @@ class EnergyService:
             book = disk["history"]
             days = {k: book["days"][k] for k in meter.dirty if k in book["days"]}
             disk = {**disk, "history": {**book, "days": days}}
+        if meter.future:
+            disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
         self.store.save(scope, disk, expected, replace_days = replace, delete_range = dates)
         meter.dirty.clear()
         meter.error = False
@@ -398,6 +437,9 @@ class EnergyService:
         if not targets:
             return
         point = self._sample(finalize)
+        # All scopes share one SQLite writer. A busy database costs at most
+        # one wait per poll (plus a final retry), independent of account count.
+        blocked = False
         for scope in targets:
             with self.lock:
                 if scope not in self.active or (not finalize and scope in self.settling):
@@ -405,7 +447,14 @@ class EnergyService:
                 try:
                     meter = self._get(scope)
                     self._advance(scope, meter, point, finalize)
-                    if meter.dirty or meter.error or finalize:
+                    book = meter.disk["history"]
+                    unsettled = book.get("_tail", {}).get("at", 0) > book["last"]
+                    if meter.dirty or meter.error or finalize or unsettled or meter.future:
+                        if blocked:
+                            # Continue sampling and advancing cursors. Keep each
+                            # dirty set until this scope has committed successfully.
+                            meter.error = True
+                            continue
                         try:
                             self._save(scope, meter, meter.disk["revision"])
                         except (OSError, sqlite3.OperationalError):
@@ -415,6 +464,8 @@ class EnergyService:
                             # without polling sensors or charging the interval again.
                             self._save(scope, meter, meter.disk["revision"])
                 except Exception as exc:
+                    if isinstance(exc, sqlite3.OperationalError) and is_busy_error(exc):
+                        blocked = True
                     meter = self.meters.get(scope)
                     if finalize:
                         _log.warning("Final electricity checkpoint failed (%s)", type(exc).__name__)
@@ -469,7 +520,10 @@ class EnergyService:
                     self._advance(scope, meter, point, finalize = boundary is not None)
             if dates:
                 at = meter.point["t"] if meter.point else self.now()
-                erase(disk["history"], *dates, at = at, tz = get_timezone(disk["timezone"]))
+                tz = get_timezone(disk["timezone"])
+                erase(disk["history"], *dates, at = at, tz = tz)
+                if dates[0] <= _day(at, tz) <= dates[1]:
+                    meter.waiting = bool(meter.future)
                 meter.dirty.update(disk["history"]["_dirty"])
                 meter.cache.clear()
             if plan is not None:
@@ -483,7 +537,8 @@ class EnergyService:
                 if not old["enabled"]:
                     self._advance(scope, meter, self._sample())
             else:
-                meter.point, meter.cursor, meter.future, meter.busy = None, None, [], False
+                meter.point, meter.cursor, meter.future = None, None, []
+                meter.busy = meter.waiting = False
             disk["revision"] = expected + 1
             self._save(scope, meter, expected, replace = imported is not None, dates = dates)
             self.meters[scope] = meter
@@ -571,6 +626,7 @@ class EnergyService:
                     sample = sample,
                     rate = _tariff(disk["plan"], now, tz),
                     error = meter.error,
-                    busy = meter.busy,
+                    busy = meter.busy or meter.waiting,
+                    waiting = meter.waiting,
                 )
             )

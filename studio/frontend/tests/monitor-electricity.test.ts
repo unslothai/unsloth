@@ -835,6 +835,73 @@ test("price the GPU burst inside a single poll and split tariff at the real boun
   assert.equal(JSON.stringify(b).includes("gpuTrace"), false);
 });
 
+test("a later NVML hole retains the measured peak held for the CPU clock", () => {
+  const gpuTrace: [number, number][] = [];
+  for (let ms = 0; ms <= 6000; ms += 100)
+    gpuTrace.push([t + ms, ms >= 2100 && ms <= 2500 ? 320 : 20]);
+  for (const trace of [gpuTrace.filter(([at]) => at <= t+1800 || at >= t+2700),
+    gpuTrace.slice(0, 20), undefined]) {
+    const b = book();
+    const mid = {...sample(t+3000), cpuStamp:t+1500, gpu:20, gpuTrace:gpuTrace.slice(0,31)};
+    record(b, p, {...sample(t), cpuStamp:t, gpu:20}, mid, "s", [
+      { id:"r", start:t+2100, end:t+2500, done:true, tokens:100 },
+    ]);
+    assert.equal(b.last, t+1500);
+    record(b, p, mid, {...sample(t+6000), cpuStamp:t+6000, gpu:20, gpuTrace:trace}, "s", []);
+    assert.ok(Math.abs(b.generation.gpu * 3600000 - 128) < 1e-8, String(b.generation.gpu * 3600000));
+    assert.equal(b.generation.estimated, undefined);
+    assert.equal(b.days[day(t)].sum.estimated, undefined);
+    assert.equal(b.days[day(t)].sum.pricedTokens, 100);
+    assert.ok(Math.abs(b.days[day(t)].sum.gpu * 3600000 - 270) < 1e-8);
+  }
+});
+
+test("a generation with a gap before midnight marks its quote on the completion day", () => {
+  const midnight = new Date(2026,1,1).getTime();
+  const gpuTrace: [number,number][] = [];
+  for (let ms = -1500; ms <= 1500; ms += 100)
+    if (ms <= -1200 || ms >= -400) gpuTrace.push([midnight+ms, 40]);
+  const b = book();
+  record(b, p, sample(midnight-1500), {...sample(midnight+1500),gpuTrace}, "s", [
+    { id:"r", start:midnight-700, end:midnight+500, done:true, tokens:50 },
+  ]);
+  assert.equal(b.generation.estimated, true);
+  assert.equal(b.days[day(midnight)].sum.estimated, true);
+  assert.equal(b.days[day(midnight)].run.estimated, true);
+  assert.equal(b.days[day(midnight)].sum.pricedTokens, 50);
+});
+
+test("only overlapping charges inherit an NVML gap, and the marker survives reload", () => {
+  const gpuTrace: [number, number][] = [];
+  for (let ms = 0; ms <= 3000; ms += 100) {
+    if (ms === 0 || ms >= 700) gpuTrace.push([t + ms, ms >= 900 && ms <= 2000 ? 320 : 20]);
+  }
+  for (const [start, end, joules, estimated] of [[900, 2000, 352, false], [100, 600, 10, true]] as const) {
+    const b = book();
+    const plan = { ...p, mode: "gpu" as const };
+    record(b, plan, {...sample(t), gpu:20}, {...sample(t+3000), gpu:20, gpuTrace}, "s", [
+      { id:"r", start:t+start, end:t+end, done:true, tokens:100 },
+    ]);
+    assert.ok(Math.abs(b.generation.gpu * 3600000 - joules) < 1e-8);
+    assert.ok(Math.abs(b.generation.cost - joules * price(plan, t)! / 3600000) < 1e-12);
+    assert.equal(!!b.generation.estimated, estimated);
+    assert.equal(b.days[day(t)].sum.pricedTokens, 100);
+    assert.equal(perThousand(b.generation), b.generation.genCost * 1000 / 100);
+    const local = new Map<string, string>([[key, JSON.stringify({plan, revision:1, history:b})]]);
+    const loaded = energyStore({
+      getItem: k => local.get(k) ?? null,
+      setItem: (k,v) => { local.set(k,v); },
+      removeItem: k => { local.delete(k); },
+    }).read();
+    for (const period of ["Today", "Session", "Month", "All time"]) {
+      const sum = total(loaded.history, period, "s", t);
+      assert.equal(sum.estimated, true);
+      assert.equal(sum.missing, 0);
+      assert.ok(Math.abs(sum.gpu * 3600000 - 420) < 1e-8);
+    }
+  }
+});
+
 test("a stale, corrupt or incomplete GPU trace falls back to the existing endpoints", () => {
   for (const trace of [
     [], [[-1000, 40],[-750, 400]], [[0, 40],[1500, 400],[3000, 40]],

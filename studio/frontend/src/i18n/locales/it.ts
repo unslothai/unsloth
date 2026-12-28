@@ -56,6 +56,7 @@ export const it = {
     byZone: "Per zona",
     missing: "Misurazioni mancanti",
     unpriced: "Energia senza tariffa",
+    estimated: "Consumo GPU stimato durante le interruzioni della misurazione",
     tokenGap: "Conteggio token parziale",
     gap: "Intervallo mancante dalle",
     overlap: "Sovrapposizione dalle",

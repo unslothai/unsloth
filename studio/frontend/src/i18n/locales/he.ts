@@ -59,6 +59,7 @@ export const he = {
     byZone: "לפי אזור",
     missing: "מדידות חסרות",
     unpriced: "אנרגיה ללא מחיר",
+    estimated: "צריכת האנרגיה של ה-GPU הוערכה בזמן הפסקות במדידה",
     tokenGap: "ספירת טוקנים חלקית",
     gap: "פער משעה",
     overlap: "חפיפה משעה",

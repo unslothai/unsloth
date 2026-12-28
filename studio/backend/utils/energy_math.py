@@ -157,10 +157,13 @@ class _Curve:
         self,
         points,
         valid_from = -math.inf,
+        estimates = (),
     ):
         self.valid_from = valid_from
         self.points = points
         self.i = 1
+        self.estimates = estimates
+        self.estimated = False
         # A failed poll can follow a measured prefix retained for the
         # slower device. Split there even when no request happens to end there.
         self.stops = [points[i - 1][0] for i, (_, w) in enumerate(points) if i and w is None]
@@ -174,6 +177,7 @@ class _Curve:
 
     def energy(self, left, right):
         """kWh, or None unless the entire interval has coverage."""
+        self.estimated = False
         if left < self.valid_from or left >= right:
             return None
         total = 0
@@ -185,6 +189,8 @@ class _Curve:
                 continue
             if left < a or b - a > _MAX_GAP or x is None or y is None:
                 return None
+            if self.estimates and a in self.estimates:
+                self.estimated = True
             end = min(right, b)
             mean = x + (y - x) * ((left - a) + (end - a)) / (2 * (b - a))
             total += mean * (end - left)
@@ -210,67 +216,98 @@ def _trace(data, limit):
     return points
 
 
-def _package(a, z, tail):
+def _package(a, z, tail, finalize):
     t = a.get("cpuStamp") if a.get("cpuStamp") is not None else a["t"]
     u = z.get("cpuStamp") if z.get("cpuStamp") is not None else z["t"]
     x, y = _watts(a.get("cpu")), _watts(z.get("cpu"))
     if type(t) not in (int, float) or not 0 <= a["t"] - t <= 8000:
         t, x = a["t"], None
-    if type(u) not in (int, float) or not 0 <= z["t"] - u <= 8000 or u < t:
+    if type(u) not in (int, float) or not 0 <= z["t"] - u <= 8000:
         y = None
-    # If a publication vanished, the next reading establishes a new baseline.
     points = list(tail.get("cpu", [])) or [(t, x)]
     floor = tail.get("cpuFloor", -math.inf)
-    if x is None or y is None:
+    trace = _trace(z.get("cpuTrace"), 32)
+    if tail.get("cpuWait"):
+        # A failed mapping read can leave the background history intact.
+        # Require the same anchor and an unbroken run of LHM publications
+        # through the failed poll. Two endpoints alone cannot prove coverage.
+        t, x = points[-1]
+        if y is not None and u > a["t"] and (t, x) in trace:
+            recovered = [(ts, w) for ts, w in trace if t < ts < u]
+            recovered.append((u, y))
+            if all(0 < b[0] - a[0] <= 3000 for a, b in zip([(t, x), *recovered], recovered)):
+                return _Curve(points + recovered, floor), int(u), False
         points.append((z["t"], None))
-        return _Curve(points, floor), z["t"]
-    if points[-1][1] is None:
+        return _Curve(points, floor), z["t"], False
+    if x is not None and points[-1][1] is None:
         # The previous GPU sample may still be unsettled. Clip the resumed
         # CPU segment at its arrival, retaining its original slope.
         points, floor = [(t, x)], a["t"]
+    if x is not None and not finalize and z.get("cpu") is None and z.get("cpuStamp") is None:
+        # Hold only one poll. An absent CPU at startup never delays billing.
+        return _Curve(points, floor), int(t), True
+    if x is None or y is None or u < t:
+        points.append((z["t"], None))
+        return _Curve(points, floor), z["t"], False
     if u > t:
-        points.extend((ts, w) for ts, w in _trace(z.get("cpuTrace"), 32) if t < ts < u)
+        points.extend((ts, w) for ts, w in trace if t < ts < u)
         points.append((u, y))
-    return _Curve(points, floor), int(u)
+    return _Curve(points, floor), int(u), False
+
+
+def _nvml_holes(points, first, estimates):
+    return {
+        l
+        for (l, _), (r, _) in zip(points, points[1:])
+        if r - l > 500 and (r >= first or l in estimates)
+    }
 
 
 def _device(a, z, tail):
     x, y = _watts(a.get("gpu")), _watts(z.get("gpu"))
     points = list(tail.get("gpu", [])) or [(a["t"], x)]
+    estimates = tail.get("gpuEstimates", ())
     if x is None or y is None or a.get("gpuSet") != z.get("gpuSet"):
         # A later overlapping NVML ring belongs to the new device set.
         # Mark the break even if CPU lag postpones settlement of this gap.
         points.append((z["t"], None))
-        return _Curve(points), z["t"]
+        return _Curve(points, estimates = estimates), z["t"]
     barrier = max((t for t, w in points if w is None), default = -math.inf)
     if barrier == a["t"]:
         points.append((a["t"], x))
     trace = _trace(z.get("gpuTrace"), 512)
-    if trace and z["t"] - 500 <= trace[-1][0] <= z["t"] + 500:
+    if len(trace) >= 2 and a["t"] < trace[-1][0] <= z["t"] + 500:
         # Reuse the previously retained prefix when the eight-second NVML
         # ring rolled past a delayed package boundary. Never count the
         # overlapping portion twice or replace known pulses with idle watts.
         start = tail.get("gpuStart", a["t"])
         join = max(start, trace[0][0])
         left = max(0, bisect_right(trace, (join, math.inf)) - 1)
-        # Adjacent driver buffers need not share a knot. Use the same
-        # maximum sample spacing across their seam as within each buffer.
-        if trace[0][0] - points[-1][0] <= 500 and all(
-            trace[i][0] - trace[i - 1][0] <= 500 for i in range(left + 1, len(trace))
-        ):
-            if barrier >= trace[left][0]:
-                joined = [p for p in points if p[0] <= barrier] + [
-                    p for p in trace if p[0] > barrier
-                ]
-            else:
-                joined = [p for p in points if p[0] < trace[left][0]] + trace[left:]
-            through = min(z["t"], int(trace[-1][0]))
-            if through > start:
-                return _Curve(joined), through
+        if barrier >= trace[left][0]:
+            joined = [p for p in points if p[0] <= barrier] + [p for p in trace if p[0] > barrier]
+        else:
+            joined = [p for p in points if p[0] < trace[left][0]] + trace[left:]
+        # A missing stretch only degrades the segment between its two
+        # nearest knots. Keep intervening peaks and flag affected quotes.
+        if z["t"] - joined[-1][0] > 500:
+            joined.append((z["t"], y))
+        through = min(z["t"], int(joined[-1][0]))
+        if through > start:
+            holes = _nvml_holes(joined, trace[left][0], estimates)
+            if holes and points[-1][0] > max(barrier, min(holes)):
+                # The previous ring may still cover a hole in the new
+                # one when CPU settlement lagged. Keep each timestamp once.
+                known = {at for at, _ in joined}
+                extra = [p for p in points if barrier < p[0] < through and p[0] not in known]
+                if extra:
+                    joined.extend(extra)
+                    joined.sort(key = lambda p: p[0])
+                    holes = _nvml_holes(joined, trace[left][0], estimates)
+            return _Curve(joined, estimates = holes), through
     if points[-1][0] < a["t"]:
         points.append((a["t"], x))
     points.append((z["t"], y))
-    return _Curve(points), z["t"]
+    return _Curve(points, estimates = estimates), z["t"]
 
 
 def _tariff(plan, at, tz):
@@ -346,6 +383,14 @@ def _revoke_overlaps(book, events):
             if quote.first != quote.date:
                 s["carriedTokens"] -= quote.carried
                 s.pop("crossing", None)
+            elif crossing := s.get("crossing"):
+                # Subtracting a later quote can round the aggregate below
+                # its surviving midnight component and block every checkpoint.
+                for total, part in (("genSeconds", "seconds"), ("genCost", "cost")):
+                    if s["pricedTokens"] == crossing["tokens"]:
+                        s[total] = crossing[part]
+                    else:
+                        s[total] = max(s[total], crossing[part])
     book["_quotes"] = keep
 
 
@@ -436,6 +481,8 @@ def _close(book, at, tz, date, targets):
         s["pricedTokens"] = s.get("pricedTokens", 0) + g["tokens"]
         s["genSeconds"] += g["genSeconds"]
         s["genCost"] += g["genCost"]
+        if g.get("estimated"):
+            s["estimated"] = True
         if first != date:
             s["carriedTokens"] = s.get("carriedTokens", 0) + carried
             s["crossing"] = dict(
@@ -447,7 +494,7 @@ def _close(book, at, tz, date, targets):
             )
 
 
-def _charge(s, cpu, gpu, seconds, plan, rate, signature):
+def _charge(s, cpu, gpu, seconds, plan, rate, signature, estimated):
     mode = plan["mode"]
     s["meter"] = signature if s.get("meter", signature) == signature else "*"
     s["cpu"] += cpu or 0
@@ -455,6 +502,8 @@ def _charge(s, cpu, gpu, seconds, plan, rate, signature):
     if (mode != "gpu" and cpu is None) or (mode != "cpu" and gpu is None):
         s["missing"] += seconds
         return None
+    if estimated and mode != "cpu":
+        s["estimated"] = True
     kwh = (0 if mode == "gpu" else cpu) + (0 if mode == "cpu" else gpu)
     kwh = (kwh + plan["extra"] * seconds / 3_600_000) * 100 / plan["efficiency"]
     s["seconds"] += seconds
@@ -573,11 +622,13 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             if targets is None:
                 targets = _dated_rows(book, current_date)
             for s in targets:
-                _charge(s, cpu_part, gpu_part, seconds, current, tariff, signature)
+                _charge(s, cpu_part, gpu_part, seconds, current, tariff, signature, gpu.estimated)
                 if uncertain or lost:
                     s["partialTokens"] = True
             if active:
-                charge = _charge(g, cpu_part, gpu_part, seconds, current, tariff, signature)
+                charge = _charge(
+                    g, cpu_part, gpu_part, seconds, current, tariff, signature, gpu.estimated
+                )
                 g["genSeconds"] += seconds
                 if charge is None:
                     g["incomplete"] = True
@@ -639,6 +690,12 @@ def record(
     if elapsed <= 0 and not finalize:
         return
     if book.get("session") != session or book.get("paused"):
+        if t < book["last"] and book.get("_deleted"):
+            # Resume on a new cursor after a backward clock correction.
+            # Keep rejecting pre-resume callbacks and previously seen IDs.
+            book["_deleted"] = [
+                (first, last, min(t, until)) for first, last, until in book["_deleted"]
+            ]
         book.pop("_tail", None)
         book.pop("_quotes", None)
         book.update(session = session, pending = False, paused = False, running = [], last = t)
@@ -680,7 +737,7 @@ def record(
         return
     edits = [*tail.get("edits", ()), *edits]
     weights = [*tail.get("weights", ()), (u, elapsed / dt, uncertain)]
-    cpu, cpu_end = _package(a, z, tail)
+    cpu, cpu_end, cpu_wait = _package(a, z, tail, finalize)
     gpu, gpu_end = _device(a, z, tail)
     for field, curve, through in (("cpu", cpu, cpu_end), ("gpu", gpu, gpu_end)):
         if field in tail.get("diagnostics", {}):
@@ -724,6 +781,7 @@ def record(
             "at": u,
             "cpu": cpu.tail(min(end, cpu_end)),
             "cpuFloor": cpu.valid_from,
+            "cpuWait": cpu_wait,
             "gpu": gpu.tail(min(end, gpu_end)),
             "gpuStart": min(end, gpu_end),
             "edits": [e for e in edits if e["at"] > end],
@@ -731,6 +789,8 @@ def record(
             "requests": [q for q in events if q["done"] and q["end"] > end],
             "diagnostics": {},
         }
+        if gpu.estimates:
+            extra["gpuEstimates"] = {at for at, _ in extra["gpu"] if at in gpu.estimates}
         for field, through in (("cpu", cpu_end), ("gpu", gpu_end)):
             if through < end:
                 extra["diagnostics"][field] = max(

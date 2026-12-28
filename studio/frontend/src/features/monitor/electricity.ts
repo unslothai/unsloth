@@ -198,6 +198,7 @@ export type Sum = {
   genSeconds: number;
   incomplete: boolean;
   partialTokens?: boolean;
+  estimated?: boolean;
   meter?: string;
 };
 export function empty() {
@@ -303,6 +304,7 @@ function accumulate(out: Sum, s: Sum) {
     out.meter = out.meter && out.meter !== source ? "*" : source;
   }
   out.partialTokens ||= s.partialTokens;
+  if (s.estimated) out.estimated = true;
   for (const k of Object.keys(empty()) as (keyof ReturnType<typeof empty>)[]) {
     if (k === "incomplete") out.incomplete ||= s.incomplete;
     else out[k] += s[k];
@@ -385,9 +387,11 @@ export function perThousand(s: Sum) {
 }
 // A request can be visible in the API monitor before its first measured
 // interval. The stored generation still describes the previous group then.
-export function report(previous: Sum, period: string, busy: boolean, pending = false) {
-  const active = period === "Generation" && (busy || pending);
-  const sum: Sum = active && !pending ? empty() : previous;
+export function report(previous: Sum, period: string, busy: boolean, pending = false, waiting = false) {
+  const active = period === "Generation" && (busy || pending || waiting);
+  // A new reply can finish entirely beyond the latest sensor timestamp
+  // while a previous group is still pending. Its values must not leak here.
+  const sum: Sum = active && (waiting || !pending) ? empty() : previous;
   return {
     sum,
     genCost: !active && sum.genSeconds && !sum.incomplete ? sum.genCost : null,
@@ -447,7 +451,7 @@ export function record(
   const { points: gpu, through } = changedGpu
     ? {points: [], through: z.t}
     : gpuInterval(sequence, from, carry?.gpu);
-  const gpuScan = {index: 1};
+  const gpuScan = { index: 1, estimated: false };
   if (carry) {
     edits = [...carry.edits, ...edits];
     const seen = new Set(requests.map(q => q.id));
@@ -700,6 +704,7 @@ export function record(
     for (const s of targets) {
       s.meter = s.meter && s.meter !== signature ? "*" : signature;
       if (uncertain || lost || partial) s.partialTokens = true;
+      if (plan.mode !== "cpu" && gpuKwh != null && gpuScan.estimated) s.estimated = true;
       if (uncertain && s === b.generation) s.incomplete = true;
       s.cpu += cpuKwh ?? 0;
       s.gpu += gpuKwh ?? 0;
@@ -752,6 +757,7 @@ export function record(
             target.crossing = { first: day(b.start), seconds: g.genSeconds,
               cost: g.genCost, tokens: g.tokens, carried };
           }
+          if (g.estimated) target.estimated = true;
           target.genSeconds += g.genSeconds;
           target.genCost += g.genCost;
           target.pricedTokens += g.tokens;
@@ -819,6 +825,7 @@ function checkHistory(h: Book) {
     s &&
     (s.meter === undefined || typeof s.meter === "string") &&
     (s.partialTokens === undefined || typeof s.partialTokens === "boolean") &&
+    (s.estimated === undefined || typeof s.estimated === "boolean") &&
     (!s.crossing || (/^\d{4}-\d{2}-\d{2}$/.test(s.crossing.first) &&
       Number.isSafeInteger(s.crossing.tokens) && s.crossing.tokens >= 0 &&
       s.crossing.tokens <= (s.pricedTokens ?? 0) && Number.isSafeInteger(s.crossing.carried) &&

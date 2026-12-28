@@ -32,7 +32,9 @@ export function sensorClock(now: number, stamp: number | null | undefined, age: 
   const offset = prior ?? sensorOffset(sync) ?? (now - age - stamp);
   return { time: stamp + offset, offset };
 }
-export type Point = { at: number; watts: number | null };
+// estimated describes only the preceding edge, so a nearby measured burst
+// can still be priced normally even if the poll contains a driver outage.
+export type Point = { at: number; watts: number | null; estimated?: true };
 type GpuReading = { t: number; gpu: number | null; gpuTrace?: [number, number][] };
 
 // The server already converts NVML timestamps to milliseconds. Shift the epoch once.
@@ -66,34 +68,57 @@ function gpuHistory(sequence: GpuReading[], from: number, carry?: Point[]) {
   if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512 ||
       sequence.some(v => v.gpu == null)) return null;
   let previous = -Infinity;
+  let retained = 0;
+  // The previous poll is also a measured point when a gap straddles the
+  // left edge. The backend uses that endpoint if no older tail was held.
+  const prefix = carry?.length ? carry : [{ at: sequence[0].t, watts: sequence[0].gpu }];
   const points: Point[] = [];
   for (const pair of trace) {
     if (!Array.isArray(pair) || pair.length !== 2) return null;
     const [at, watts] = pair;
     if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
         at <= previous || at > end.t + 500) return null;
-    if (at <= from) points.length = 0;
-    else {
-      if (!points.length) {
-        // The NVML ring may have rolled past the previous boundary.
-        // Preserve the measured prefix and apply the same spacing limit at
-        // the seam as inside the ring. Never bridge a missing sensor.
-        const prefix = carry?.length ? carry : [{ at: sequence[0].t, watts: sequence[0].gpu }];
-        for (const point of prefix) {
-          if (point.at >= at) break;
-          if (point.watts == null) return null;
-          points.push(point);
-        }
-        if (!points.length || points[0].at > from) return null;
-        previous = points[points.length - 1].at;
-      }
-      if (at - previous > 500) return null;
+    // Validate the entire ring, even if the poll ends between its last knots.
+    if (previous >= end.t) {
+      previous = at;
+      continue;
     }
+    if (at <= from) points.length = 0;
+    else if (!points.length) {
+      // The NVML ring may have rolled past the previous boundary.
+      // Keep the prefix at the seam. A missing device still breaks the curve.
+      for (const point of prefix) {
+        if (point.at >= at) break;
+        if (point.watts == null) return null;
+        points.push(point);
+      }
+      if (!points.length || points[0].at > from) return null;
+      previous = points[points.length - 1].at;
+    }
+    // The CPU clock can lag long enough for a subsequent overlapping ring
+    // to have a hole where the previous one measured a burst. Merge only
+    // inside gaps, keeping a single forward cursor over the unsettled tail.
+    if (at > from && at - previous > 500) {
+      while (retained < prefix.length && prefix[retained].at < at) {
+        const knot = prefix[retained++];
+        if (knot.at <= previous) continue;
+        if (knot.watts == null) return null;
+        points.push(knot.at - previous > 500
+          ? { at: knot.at, watts: knot.watts, estimated: true }
+          : { at: knot.at, watts: knot.watts });
+        previous = knot.at;
+      }
+    }
+    points.push(at > from && at - previous > 500 ? { at, watts, estimated: true } : { at, watts });
     previous = at;
-    points.push({at, watts});
-    if (at >= end.t) break;
   }
-  if (previous <= from || end.t - previous > 500) return null;
+  if (previous <= sequence[0].t) return null;
+  // An old last knot still measures the prefix. Estimate just the trailing
+  // hole from the last driver sample to the current measured power.
+  if (end.t - previous > 500) {
+    points.push({ at: end.t, watts: end.gpu, estimated: true });
+    return { points, through: end.t };
+  }
   // Retain a fallback for the unsettled tail if the driver disappears.
   // Durable request boundaries use integer milliseconds. A fractional cut
   // would disagree with the rounded group end and reopen a running request.
@@ -103,7 +128,8 @@ function gpuHistory(sequence: GpuReading[], from: number, carry?: Point[]) {
   return {points, through};
 }
 
-export function integral(points: Point[], left: number, right: number, scan?: { index: number }) {
+export function integral(points: Point[], left: number, right: number, scan?: { index: number; estimated?: boolean }) {
+  if (scan) scan.estimated = false;
   let wh = 0, cursor = left;
   for (let i = scan?.index ?? 1; i < points.length && cursor < right; i++) {
     if (scan) scan.index = i;
@@ -112,6 +138,7 @@ export function integral(points: Point[], left: number, right: number, scan?: { 
     if (a.at > cursor) return null;
     const value = clippedWh(a.at, b.at, a.watts, b.watts, cursor, right);
     if (value == null) return null;
+    if (scan && b.estimated) scan.estimated = true;
     wh += value;
     cursor = Math.min(right, b.at);
   }

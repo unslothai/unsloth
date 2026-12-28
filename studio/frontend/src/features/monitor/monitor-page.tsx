@@ -714,6 +714,7 @@ function GpuCard({
   device,
   sampleKey,
   energy,
+  estimated,
   unified,
   samples,
   windowMs,
@@ -722,6 +723,7 @@ function GpuCard({
   device: GpuDevice;
   sampleKey: string;
   energy: number | null;
+  estimated?: boolean;
   unified: boolean;
   samples: readonly MonitorSample[];
   windowMs: number;
@@ -777,7 +779,7 @@ function GpuCard({
           <span key="power">{`${Math.round(power)} W`}</span>
         ) : null,
         energy != null ? (
-          <span key="energy">{`${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`}</span>
+          <span key="energy">{`${estimated ? "≈" : ""}${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`}</span>
         ) : null,
       ].filter(Boolean)}
       chart={
@@ -1469,7 +1471,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     failures,
   } = useLiveMonitorStore();
   const now = latest(allSamples)?.t ?? Date.now();
-  const { samples, packageRows, cpuWh, energyTotals } = useMemo(() => {
+  const { samples, packageRows, cpuWh, energyTotals, estimatedGpus } = useMemo(() => {
     const raw = samplesInWindow(allSamples, now, windowMs);
     return {
       samples: thinSamples(raw, MAX_CHART_POINTS),
@@ -1559,6 +1561,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
             device={device}
             sampleKey={key}
             energy={energyTotals[key] ?? null}
+            estimated={estimatedGpus?.has(key)}
             unified={unified}
             samples={samples}
             windowMs={windowMs}
@@ -1598,6 +1601,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ...sensorWidgets({
         packageRows,
         energy: energyTotals,
+        estimatedGpus,
         cpuWh,
         powerLabel: "CPU " + t("settings.resources.liveMonitor.power"),
         temperatureLabel: "CPU " + t("settings.resources.liveMonitor.temperature"),
@@ -1613,7 +1617,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
         title: "Session readings",
         span: 4,
         element: (
-          <SessionStrip totals={totals} energy={energy} counters={counters} />
+          <SessionStrip totals={totals} energy={energy} estimated={!!estimatedGpus} counters={counters} />
         ),
       },
     );

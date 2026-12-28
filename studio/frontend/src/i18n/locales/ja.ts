@@ -60,6 +60,7 @@ export const ja = {
     byZone: "区分別",
     missing: "測定の欠落",
     unpriced: "単価未設定の電力",
+    estimated: "測定が途切れた区間の GPU 消費電力量は推定値です",
     tokenGap: "トークン集計が不完全",
     gap: "空白の開始",
     overlap: "重複の開始",

@@ -59,6 +59,7 @@ export const vi = {
     byZone: "Theo vùng",
     missing: "Thiếu số đo",
     unpriced: "Điện chưa tính giá",
+    estimated: "Ước tính điện năng GPU trong các khoảng gián đoạn đo",
     tokenGap: "Thiếu dữ liệu token",
     gap: "Khoảng trống từ",
     overlap: "Trùng từ",

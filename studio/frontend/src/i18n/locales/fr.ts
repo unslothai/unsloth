@@ -59,6 +59,7 @@ export const fr = {
     byZone: "Par zone",
     missing: "Mesures manquantes",
     unpriced: "Énergie sans tarif",
+    estimated: "Consommation du GPU estimée pendant les interruptions de mesure",
     tokenGap: "Comptage partiel des jetons",
     gap: "Plage manquante dès",
     overlap: "Chevauchement dès",

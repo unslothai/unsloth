@@ -59,6 +59,7 @@ export const tr = {
     byZone: "Bölgeye göre",
     missing: "Ölçüm eksikleri",
     unpriced: "Fiyatsız enerji",
+    estimated: "Ölçüm kesintilerinde GPU enerji tüketimi tahmin edildi",
     tokenGap: "Eksik token sayımı",
     gap: "Boşluk başlangıcı",
     overlap: "Çakışma başlangıcı",

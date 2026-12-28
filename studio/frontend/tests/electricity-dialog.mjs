@@ -27,29 +27,58 @@ import {SettingsDialog} from "./src/features/settings/settings-dialog";
 import {useSettingsDialogStore} from "./src/features/settings/stores/settings-dialog-store";
 import {usePower,EnergyCollector,changePlan} from "./src/features/monitor/energy-collector";
 import {EnergyCard} from "./src/features/monitor/electricity-ui";
+import {getLocale,setLocale,translate} from "./src/i18n";
 import {initial,preset,addZone,empty,book} from "./src/features/monitor/electricity";
 import "./src/index.css";
 if(location.search.includes("server")) {
-  let sampled = false;
-  const stats={...empty(),seconds:3600,kwh:1,cost:12.34};
+  const language=location.search.includes("ru")?"ru":"en";
+  let sampled=false, waiting=true, stage=0;
+  const stats={...empty(),seconds:3600,kwh:1,gpu:1,cost:12.34,estimated:true};
   window.fetch=async input=>{
     const url=new URL(input.url??input,location.href);
     if(url.pathname !== "/api/energy") {sampled=true;return new Response("",{status:500});}
+    const latest=waiting?stats:{...empty(),tokens:150,pricedTokens:150,seconds:270,kwh:0.0075,gpu:0.0075,cost:0.03,genCost:0.03,genSeconds:270};
     return Response.json({
-      initialized:true,canImport:false,revision:1,session:"test",history:book(),
+      initialized:true,canImport:false,revision:1,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
-      totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:stats},
-      busy:false,error:false,sample:{cpu:null,gpu:100,t:1000},
+      totals:{Session:stats,Today:stats,Month:stats,"All time":stats,Generation:latest},
+      busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
       rate:4,timezone:"Europe/Moscow",today:"2026-03-01",
     });
   };
-  createRoot(document.querySelector("#root")).render(<><EnergyCollector/><EnergyCard/></>);
+  const container=document.querySelector("#root");
+  container.className="@container/monitor p-3";
+  container.style.width="320px";
+  Promise.resolve(setLocale(language)).then(()=>
+    createRoot(container).render(<><EnergyCollector/><EnergyCard/></>)
+  );
   let tries=0;
   const timer=setInterval(()=>{
     // Deliberately divergent client clock, price and empty local history.
     const text=document.querySelector("#root").innerText.replaceAll(",",".");
-    if(text.includes("100.0 W")&&text.includes("12.34 $")&&text.includes("0.40 $")&&!sampled) {
-      document.title="server";
+    const warning=text.includes(translate("electricity.estimated",{},getLocale()));
+    const sensing=text.includes(translate("electricity.waiting",{},getLocale()));
+    if(!stage&&warning&&text.includes("100.0 W")&&text.includes("12.34 $")&&text.includes("0.40 $")) {
+      // The session keeps its estimate while a newer reply waits behind a pending group.
+      const period=document.querySelector("select");
+      period.value="Generation";
+      period.dispatchEvent(new Event("change",{bubbles:true}));
+      stage=1;
+      return;
+    }
+    if(stage===1&&sensing&&!warning&&!text.includes("12.34 $")) {
+      waiting=false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      stage=2;
+      return;
+    }
+    if(stage===2&&!sensing&&!warning&&text.includes("0.03 $")&&text.includes("150")&&!sampled) {
+      const price=[...container.querySelectorAll("strong")].find(el=>
+        el.innerText.replaceAll(",",".")==="0.20 $");
+      const range=document.createRange();
+      if(price)range.selectNodeContents(price);
+      document.title=getLocale()===language&&price&&range.getClientRects().length===1&&
+        container.scrollWidth<=container.clientWidth+1?"server":"layout";
     } else if(++tries<60)return;
     else document.title="failed";
     clearInterval(timer);
@@ -311,10 +340,12 @@ try {
           [...args, "--dump-dom", new URL("/test?sampler", url).href], options);
         assert.equal(smoke.stdout.match(/<title>(.*?)<\/title>/)?.[1], "sampling",
           "sampler must acquire a real browser lock");
-        const card = await run(process.env.CHROMIUM,
-          [...args, "--dump-dom", new URL("/test?server", url).href], options);
-        assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
-          "use server totals, freshness and tariff even when the browser clock disagrees");
+        for (const language of ["en", "ru"]) {
+          const card = await run(process.env.CHROMIUM,
+            [...args, "--dump-dom", new URL("/test?server&" + language, url).href], options);
+          assert.equal(card.stdout.match(/<title>(.*?)<\/title>/)?.[1], "server",
+            language + " server totals and tariff, generation awaiting sensors, narrow price layout");
+        }
       }
       const { stdout } = await run(
         process.env.CHROMIUM,

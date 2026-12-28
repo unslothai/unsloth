@@ -709,6 +709,19 @@ test("dashboard counts a sub-poll GPU pulse once, clips the window and defers th
   assert.equal(windowEnergy(rows,2000).energyTotals["0"], undefined);
 });
 
+test("a gap before a GPU pulse does not replace the rest of the window with idle watts", () => {
+  const trace: [number, number][] = [];
+  for (let t = 0; t <= 3000; t += 100) {
+    if (t === 0 || t >= 700) trace.push([t, t >= 900 && t <= 2000 ? 320 : 20]);
+  }
+  const rows = appendSample([sample(0,20)], sample(3000,20), 60000, trace);
+  const energy = (start: number) => windowEnergy(rows, start).energyTotals["0"] * 3600;
+  assert.ok(Math.abs(energy(0) - 420) < 1e-8);
+  assert.ok(Math.abs(energy(900) - energy(2000) - 352) < 1e-8);
+  assert.ok(windowEnergy(rows, 699).estimatedGpus?.has("0"));
+  assert.equal(windowEnergy(rows, 700).estimatedGpus, undefined);
+});
+
 test("dashboard keeps GPU peaks across a 200 ms seam in a rolled driver ring", () => {
   const trace: [number,number][] = Array.from({length:81},(_,i) => {
     const t = 3200 + 100*i;

@@ -59,6 +59,7 @@ export const ko = {
     byZone: "구간별",
     missing: "측정 누락",
     unpriced: "요금 미설정 전력",
+    estimated: "측정이 끊긴 구간의 GPU 전력량은 추정치입니다",
     tokenGap: "토큰 집계 누락",
     gap: "누락 시작",
     overlap: "중복 시작",

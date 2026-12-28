@@ -59,6 +59,7 @@ export const ptBR = {
     byZone: "Por zona",
     missing: "Lacunas nas medições",
     unpriced: "Energia sem tarifa",
+    estimated: "Consumo da GPU estimado nos intervalos sem medição",
     tokenGap: "Contagem parcial de tokens",
     gap: "Lacuna a partir de",
     overlap: "Sobreposição a partir de",

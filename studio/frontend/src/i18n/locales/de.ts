@@ -59,6 +59,7 @@ export const de = {
     byZone: "Nach Zone",
     missing: "Messlücken",
     unpriced: "Energie ohne Preis",
+    estimated: "GPU-Verbrauch in Messlücken geschätzt",
     tokenGap: "Unvollständige Token-Erfassung",
     gap: "Lücke ab",
     overlap: "Überschneidung ab",

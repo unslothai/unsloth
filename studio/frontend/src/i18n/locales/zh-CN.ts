@@ -59,6 +59,7 @@ export const zhCN = {
     byZone: "按费率区",
     missing: "测量缺失",
     unpriced: "未定价电量",
+    estimated: "测量中断期间的 GPU 耗电量为估算值",
     tokenGap: "令牌统计不完整",
     gap: "时段缺失",
     overlap: "时段重叠",

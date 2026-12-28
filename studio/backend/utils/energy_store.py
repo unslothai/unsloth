@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from storage import sqlite_gate
+from utils.energy_math import _Curve, _credit, _dated_rows, _deleted, _settle, _unpriced
 
 _MAX_SAFE = 2**53 - 1
 _LAST_MS = 253402300799999  # Last millisecond in calendar year 9999.
@@ -140,8 +141,9 @@ def _summary(raw) -> dict:
     result = {key: _number(row.get(key)) for key in _FIELDS}
     result["tokens"] = _uint(row.get("tokens"))
     result["incomplete"] = _boolean(row.get("incomplete"))
-    if "partialTokens" in row:
-        result["partialTokens"] = _boolean(row["partialTokens"])
+    for key in ("partialTokens", "estimated"):
+        if key in row:
+            result[key] = _boolean(row[key])
     if "meter" in row:
         result["meter"] = _text(row["meter"], _METER)
     for key in ("pricedTokens", "carriedTokens"):
@@ -205,6 +207,93 @@ def _pack(value: dict) -> str:
     return json.dumps(value, allow_nan = False, separators = (",", ":"))
 
 
+def _checkpoint(source, checked, delete_range):
+    """Keep only the aggregate loss if the writer dies before sensors catch up."""
+    h = checked["history"]
+    tail = source.get("_tail", {})
+    left = h["last"]
+    right = tail.get("at", left)
+    future = source.get("_future", ())
+    # Non-billed diagnostics can lag without any missing metered time.
+    if right <= left and not future:
+        return
+    tz = get_timezone(checked["timezone"])
+    # Use the normal request grouping and monotonic weights on a scratch book.
+    # Empty curves make every unsettled interval unpriced. Never mutate the
+    # live book or persist request IDs, sensor buffers or the API cursor.
+    book = dict(source, days = {}, generation = dict(h["generation"]), _dirty = set())
+    book.setdefault("session", "")
+    if delete_range:
+        # A completion can follow the cutoff on the very date being cleared.
+        # Apply the cutoff to events, not to the aggregate date afterwards.
+        book["_deleted"] = [*book.get("_deleted", ()), (*delete_range, right)]
+    # A callback between the sample and cursor read may bridge several other
+    # requests. Include the overlap now, but credit its tokens only once below.
+    later = []
+    for row in future:
+        end = row["finished_at"] * 1000
+        if end > right and not _deleted(book, end, tz, completion = True):
+            later.append(
+                dict(
+                    id = row["id"],
+                    start = row["started_at"] * 1000,
+                    end = end,
+                    tokens = row["completion_tokens"],
+                    done = True,
+                )
+            )
+    if right > left:
+        events = [
+            q
+            for q in tail["requests"]
+            if q["end"] > left and not _deleted(book, q["end"], tz, completion = True)
+        ]
+        weights = [(at, scale, True) for at, scale, _ in tail["weights"]]
+        _settle(
+            book,
+            checked["plan"],
+            left,
+            right,
+            _Curve([]),
+            _Curve([]),
+            events + later,
+            (),
+            weights,
+            tz,
+            (),
+        )
+    # Never extend the observed time beyond the last poll.
+    for q in sorted(later, key = lambda q: q["start"]):
+        _unpriced(book, q, tz)
+    if not book["days"]:
+        return
+    recovery = h["_recovery"] = {
+        "through": right,
+        "days": {
+            day: [row["sum"]["missing"], row["sum"]["tokens"]] for day, row in book["days"].items()
+        },
+    }
+    if any(book[key] != h[key] for key in ("start", "end", "generation")):
+        recovery.update(
+            start = book["start"], end = book["end"], generation = _summary(book["generation"])
+        )
+
+
+def _recover(history, recovery):
+    """Merge a delta into the loading writer's copy, never into a live snapshot."""
+    history["_dirty"] = set()
+    history.setdefault("session", "")
+    for day, (seconds, tokens) in recovery["days"].items():
+        targets = _dated_rows(history, day)
+        _credit(targets, dict(tokens = tokens), partial = True)
+        for s in targets:
+            s["missing"] += seconds
+    history["last"] = recovery["through"]
+    if "generation" in recovery:
+        for key in ("start", "end", "generation"):
+            history[key] = recovery[key]
+
+
 class EnergyStore:
     """A settings revision, current state and per-day aggregates for each account and subject."""
 
@@ -248,7 +337,12 @@ class EnergyStore:
                 "SELECT account, subject FROM energy_meters WHERE enabled = 1"
             ).fetchall()
 
-    def load(self, scope: tuple[str, str]) -> dict | None:
+    def load(
+        self,
+        scope: tuple[str, str],
+        *,
+        recover: bool = False,
+    ) -> dict | None:
         _scope(scope)
         with self._transaction() as db:
             row = db.execute(
@@ -264,6 +358,11 @@ class EnergyStore:
             ).fetchall()
         history = json.loads(row[3])
         history["days"] = {key: json.loads(value) for key, value in days}
+        # A retry starts from the same unmodified base. The next successful
+        # save atomically writes the recovered dates and replaces the marker.
+        recovery = history.pop("_recovery", None)
+        if recover and recovery:
+            _recover(history, recovery)
         return {
             "revision": row[0],
             "timezone": row[1],
@@ -293,6 +392,10 @@ class EnergyStore:
         revision = d["revision"]
         _check(revision > 0)
         rows = d["history"].pop("days")
+        # Full replacements are browser imports. Only a live writer can
+        # supply private recovery inputs outside the public import schema.
+        if not replace_days:
+            _checkpoint(disk["history"], d, delete_range)
         if delete_range is not None:
             _check(not any(first <= key <= last for key in rows))
         records = [(*scope, key, _pack(row)) for key, row in rows.items()]

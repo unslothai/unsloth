@@ -59,6 +59,7 @@ export const es419 = {
     byZone: "Por zona",
     missing: "Faltan mediciones",
     unpriced: "Energía sin tarifa",
+    estimated: "Consumo de la GPU estimado en intervalos sin medición",
     tokenGap: "Conteo parcial de tokens",
     gap: "Falta cobertura desde",
     overlap: "Superposición desde",

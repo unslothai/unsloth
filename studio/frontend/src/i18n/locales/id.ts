@@ -59,6 +59,7 @@ export const id = {
     byZone: "Per zona",
     missing: "Pengukuran terlewat",
     unpriced: "Energi tanpa tarif",
+    estimated: "Energi GPU diperkirakan saat pengukuran terputus",
     tokenGap: "Hitungan token tidak lengkap",
     gap: "Celah mulai",
     overlap: "Tumpang tindih mulai",

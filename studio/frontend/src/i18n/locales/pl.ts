@@ -59,6 +59,7 @@ export const pl = {
     byZone: "Według strefy",
     missing: "Braki pomiarów",
     unpriced: "Energia bez taryfy",
+    estimated: "Zużycie energii GPU w przerwach pomiaru jest szacunkowe",
     tokenGap: "Niepełne dane o tokenach",
     gap: "Luka od",
     overlap: "Nakładanie od",

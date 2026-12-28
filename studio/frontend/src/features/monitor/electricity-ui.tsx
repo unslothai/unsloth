@@ -49,7 +49,7 @@ function Line({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
       <span className="text-muted-foreground">{label}</span>
-      <strong className="min-w-0 text-right font-medium tabular-nums [overflow-wrap:anywhere]">
+      <strong className="max-w-1/2 min-w-0 shrink-0 text-right font-medium tabular-nums [overflow-wrap:anywhere]">
         {value}
       </strong>
     </div>
@@ -80,9 +80,10 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
       </div>
     );
   const now = Date.now();
+  const waiting = period === "Generation" && s.waiting;
   const { sum, genCost, tokenPrice } = report(
     s.totals?.[period] ?? total(s.history, period, s.session, now),
-    period, s.busy, s.history.pending,
+    period, s.busy, s.history.pending, waiting,
   );
   const cpu = sensorEnergy(sum, "cpu");
   const gpu = sensorEnergy(sum, "gpu");
@@ -93,17 +94,18 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const cost = sum.seconds ? money(sum.cost) : "—";
   const warnings = [
     sum.missing > 0 && t("electricity.missing"),
+    sum.estimated && t("electricity.estimated"),
     sum.unpriced > 0 && t("electricity.unpriced"),
     (sum.partialTokens || sum.incomplete || s.history.legacy) && t("electricity.tokenGap"),
   ].filter(Boolean).join(" · ");
-  const partial = sum.unpriced > 0 || sum.missing > 0;
+  const partial = sum.unpriced > 0 || sum.missing > 0 || sum.estimated;
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
     ? t(server ? "electricity.serverError" : "electricity.storage")
     : s.backupFailed ? t("electricity.backup")
     : !s.tracking
       ? t("electricity.other")
-      : !s.sample
+      : !s.sample || waiting
         ? t("electricity.waiting")
         : w == null
           ? t("electricity.sensor")
@@ -191,13 +193,13 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
           <Line label={t("electricity.rate") + " / kWh"} value={money(rate)} />
           <Line
             label={t("electricity.time")}
-            value={fmt(sum.seconds / 3600) + " h"}
+            value={waiting ? "—" : fmt(sum.seconds / 3600) + " h"}
           />
         </div>
         <div className="space-y-1">
           <Line
             label={t("electricity.tokens")}
-            value={sum.tokens.toLocaleString()}
+            value={waiting ? "—" : sum.tokens.toLocaleString()}
           />
           <Line
             label={t("electricity.genCost")}

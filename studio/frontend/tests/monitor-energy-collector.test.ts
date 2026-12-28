@@ -128,6 +128,41 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     await changePlan({...initial,mode,enabled:true,rates:["10"]},0);
     stop=await begin();
   }
+  await t.test("a reply entirely past the latest CPU stamp waits instead of showing the previous quote",async()=>{
+    const probe=fixtures.fetchSystemInfo;
+    let delay=1000;
+    fixtures.fetchSystemInfo=async options=>{
+      stamp=now-delay;
+      return probe(options);
+    };
+    try {
+      await reset(now,"both");
+      const finish=(id:string,tokens:number,offset:number)=>({...reply,id,completion_tokens:tokens,
+        started_at:now/1000+offset,finished_at:now/1000+offset+0.5});
+      entries=[finish("first",7,0.1)];
+      await advance();
+      assert.equal(state().history.generation.tokens,7);
+      entries=[finish("second",150,2.1)];
+      await advance();
+      assert.equal(state().waiting,true);
+      assert.equal(state().history.generation.tokens,7);
+      entries=[];
+      await advance();
+      assert.equal(state().waiting,false);
+      assert.equal(state().history.generation.tokens,150);
+      // A repeated publication holds the whole interval for another tick.
+      delay=4000;
+      entries=[finish("third",30,0.4)];
+      await advance();
+      assert.equal(state().waiting,true);
+      assert.equal(state().history.generation.tokens,150);
+      delay=1000;
+      await advance();
+      assert.equal(state().waiting,false);
+      assert.equal(state().history.generation.tokens,30);
+      assert.equal(state().history.days[day(now)].sum.tokens,187);
+    } finally { fixtures.fetchSystemInfo=probe; }
+  });
   await t.test("a slow GPU probe must not reuse the previous poll as a fresh endpoint",async()=>{
     // The Studio server timestamps the cache when the hardware query completes.
     // 100 ms of probe time leaves the cached idle sample only 2.9 s old at t=3.

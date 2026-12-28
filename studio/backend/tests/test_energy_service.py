@@ -230,6 +230,26 @@ def test_tariff_change_does_not_break_active_generation(rig):
     assert result["genCost"] == pytest.approx((0.5 * 8 + 4) * 200 / 3600000)
 
 
+def test_same_tick_edits_keep_the_old_price_for_delayed_measurements(rig):
+    srv, hw, store = rig
+    hw.complete(OWNER, 1, start = 2.25, end = 2.75, tokens = 5)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - 1000)
+    srv.tick()
+    # Both saves see the same millisecond as the poll. Only the final
+    # price applies going forward, and neither edit can reprice the reply.
+    srv.configure(OWNER, {**PLAN, "rates": ["6"]}, "UTC", 1)
+    srv.configure(OWNER, {**PLAN, "rates": ["4"]}, "UTC", 2)
+    hw.step()
+    srv.sampler = hw.sample
+    srv.tick()
+    s = next(iter(store.load(OWNER)["history"]["days"].values()))["sum"]
+    assert s["seconds"] == 6 and s["missing"] == 0
+    assert s["cost"] == pytest.approx(200 * (3 * 8 + 3 * 4) / 3600000)
+    assert s["genCost"] == pytest.approx(200 * 0.5 * 8 / 3600000)
+    assert s["pricedTokens"] == 5
+
+
 def test_real_monitor_request_burst(rig, monkeypatch):
     from core.inference.api_monitor import ApiMonitor
     from utils.account_context import AccountContext, run_as
@@ -497,3 +517,214 @@ def test_request_started_during_shutdown_wait_is_outside_meter_window(rig):
     srv.final_sampler = delayed
     srv.tick(finalize = True)
     assert srv.view(OWNER)["totals"]["Today"]["tokens"] == 0
+
+
+def test_latest_reply_waits_for_the_sensor_instead_of_showing_previous_price(rig):
+    srv, hw, _ = rig
+    hw.complete(OWNER, 1, start = 0.1, end = 0.6, tokens = 7)
+    hw.step()
+    srv.tick()
+    assert srv.view(OWNER)["totals"]["Generation"]["pricedTokens"] == 7
+
+    hw.complete(OWNER, 2, start = 1.1, end = 2.7, tokens = 150)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - 2000)
+    srv.tick()
+    v = srv.view(OWNER)
+    assert v.get("waiting") and v["busy"]
+    assert v["totals"]["Session"]["pricedTokens"] == 7
+    hw.step()
+    srv.tick()
+    v = srv.view(OWNER)
+    assert not v["waiting"] and not v["busy"]
+    assert v["totals"]["Generation"]["pricedTokens"] == 150
+    assert v["totals"]["Session"]["pricedTokens"] == 157
+
+
+@pytest.mark.parametrize("start, waiting", [(1.8, False), (2.1, True)])
+def test_latest_distinguishes_overlaps_from_new_groups_behind_a_sensor(rig, start, waiting):
+    srv, hw, _ = rig
+    hw.complete(OWNER, 1, start = 0.1, end = 2, tokens = 5)
+    hw.complete(OWNER, 2, start = start, end = 2.8, tokens = 3)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - 2000)
+    srv.tick()
+    v = srv.view(OWNER)
+    assert v["history"]["pending"]
+    assert v.get("waiting") is waiting
+    hw.step()
+    srv.tick()
+    v = srv.view(OWNER)
+    assert v["totals"]["Generation"]["pricedTokens"] == (3 if waiting else 8)
+    assert v["totals"]["Session"]["pricedTokens"] == 8
+
+
+@pytest.mark.parametrize("lag", [1000, 3000])
+def test_restart_keeps_known_tokens_once_even_when_no_interval_settled(rig, lag):
+    srv, hw, store = rig
+    hw.complete(OWNER, 1, start = 2.15, end = 2.65, tokens = 100)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - lag)
+    srv.tick()
+    # Simulate a crash after a successful checkpoint. No final sample.
+    for _ in range(2):
+        hw.step(90000)
+        srv = EnergyService(store, hw, hw.sample, now = lambda: hw.t)
+        srv.tick()
+        v = srv.view(OWNER)
+        s = v["totals"]["Today"]
+        assert s["tokens"] == 100
+        assert s["pricedTokens"] == 0 and s["partialTokens"]
+        assert s["missing"] == lag / 1000
+        assert s["seconds"] == 3 - lag / 1000
+        assert v["totals"]["Generation"]["incomplete"]
+        assert v["totals"]["Session"]["tokens"] == 0
+    hw.step()
+    srv.tick()
+    assert srv.view(OWNER)["totals"]["Today"]["tokens"] == 100
+
+
+def test_recovery_marker_replaced_on_clean_shutdown(rig):
+    srv, hw, store = rig
+    hw.complete(OWNER, 1, start = 2.15, end = 2.65, tokens = 100)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - 1000)
+    srv.tick()
+    hw.step(400)
+    srv.tick(finalize = True)
+    reboot = EnergyService(store, hw, hw.sample, now = lambda: hw.t)
+    s = reboot.view(OWNER)["totals"]["Today"]
+    assert s["tokens"] == s["pricedTokens"] == 100
+    assert s["missing"] == 0 and s["seconds"] == pytest.approx(3.4)
+
+
+def test_crash_after_terminal_callback_during_sensor_poll(rig):
+    srv, hw, store = rig
+    hw.complete(OWNER, 1, start = 3.01, end = 3.1, tokens = 19)
+    hw.step()
+    srv.tick()
+    hw.step(30000)
+    reboot = EnergyService(store, hw, hw.sample, now = lambda: hw.t)
+    s = reboot.view(OWNER)["totals"]["Today"]
+    assert s["tokens"] == 19 and s["pricedTokens"] == 0 and s["partialTokens"]
+    assert s["seconds"] == 3 and s["missing"] == 0
+
+
+def test_busy_sqlite_waits_once_per_poll_without_losing_other_accounts(rig, monkeypatch):
+    from contextlib import closing
+    from storage import sqlite_gate
+
+    srv, hw, store = rig
+    scopes = [OWNER, OTHER, ("abc", "bob")]
+    for scope in scopes[1:]:
+        srv.configure(scope, PLAN, "UTC", 0)
+    for i, scope in enumerate(scopes, 1):
+        hw.complete(scope, i, tokens = i)
+
+    # Count transactions under a real lock, independently of OS timer granularity.
+    attempted = []
+    connect = sqlite_gate.connect
+
+    def trace(*args, **kwargs):
+        db = connect(*args, **{**kwargs, "timeout": 0.01})
+        db.set_trace_callback(
+            lambda sql: attempted.append(sql) if sql == "BEGIN IMMEDIATE" else None
+        )
+        return db
+
+    with closing(connect(store.path)) as writer, monkeypatch.context() as patch:
+        writer.execute("BEGIN IMMEDIATE")
+        patch.setattr(sqlite_gate, "connect", trace)
+        hw.step()
+        srv.tick()
+        assert len(attempted) == 1
+        for i, scope in enumerate(scopes, 1):
+            v = srv.view(scope)
+            assert v["error"] and v["totals"]["Today"]["tokens"] == i
+            assert v["totals"]["Today"]["seconds"] == 3
+    hw.step()
+    srv.tick()
+    for i, scope in enumerate(scopes, 1):
+        assert not srv.view(scope)["error"]
+        s = next(iter(store.load(scope)["history"]["days"].values()))["sum"]
+        assert s["seconds"] == 6 and s["missing"] == 0
+        assert s["pricedTokens"] == s["tokens"] == i
+
+
+def test_late_revocation_does_not_block_persistence_or_disable_at_midnight(rig):
+    srv, hw, store = rig
+    # One 200 ms crossing group and one 450 ms group on the new day.
+    # After removing the latter, the remaining cost is a few ulps below
+    # the crossing subtotal. A later overlapping request must not stop writes.
+    hw.t = 1767311999000
+    hw.mono = 100
+    hw.events.clear()
+    plan = {**PLAN, "rates": ["10"], "efficiency": 100, "extra": 0}
+    srv.sampler = lambda: dict(hw.sample(), cpu = 100, gpu = 40)
+    srv.final_sampler = srv.sampler
+    srv.configure(OTHER, plan, "UTC", 0)
+    hw.complete(OTHER, 1, start = 0.9, end = 1.1, tokens = 7)
+    hw.complete(OTHER, 2, start = 2.2, end = 2.65, tokens = 6)
+    hw.step(2651)
+    srv.tick()
+    assert srv.view(OTHER)["totals"]["Today"]["pricedTokens"] == 13
+    hw.complete(OTHER, 3, start = -0.002, end = 0.001, tokens = 3)
+    hw.step()
+    srv.tick()
+    state = srv.view(OTHER)
+    assert not state["error"]
+    saved = store.load(OTHER)["history"]["days"][state["today"]]["sum"]
+    assert saved["tokens"] == 16 and saved["pricedTokens"] == 7
+    assert saved["genCost"] == pytest.approx(0.2 * 140 * 10 / 3600000)
+    hw.step()
+    srv.configure(OTHER, {**plan, "enabled": False}, "UTC", 1)
+    assert OTHER not in store.active()
+
+
+def test_day_estimate_survives_restart_without_tainting_a_measured_generation(rig):
+    srv, hw, store = rig
+    start = hw.t
+    hw.complete(OWNER, 1, start = 0.9, end = 2, tokens = 100)
+    hw.step()
+    trace = [(start + t, 100) for t in range(0, 3001, 100) if not 0 < t < 700]
+    srv.sampler = lambda: dict(hw.sample(), gpuTrace = trace)
+    srv.tick()
+    reboot = EnergyService(store, hw, hw.sample, now = lambda: hw.t)
+    for service in (srv, reboot):
+        totals = service.view(OWNER)["totals"]
+        assert totals["All time"].get("estimated")
+        assert totals["Today"].get("estimated")
+        assert not totals["Generation"].get("estimated")
+        assert totals["Generation"]["pricedTokens"] == 100
+        assert totals["Generation"]["genCost"] == pytest.approx(1.1 * 200 * 8 / 3600000)
+
+
+def test_delete_current_unsettled_generation_does_not_recover_it(rig):
+    srv, hw, store = rig
+    hw.complete(OWNER, 1, start = 2.15, end = 2.65, tokens = 100)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - 1000)
+    srv.tick()
+    today = srv.view(OWNER)["today"]
+    cleared = srv.delete(OWNER, today, today, 1)
+    assert not cleared["waiting"] and not cleared["busy"]
+    reboot = EnergyService(store, hw, hw.sample, now = lambda: hw.t)
+    v = reboot.view(OWNER)
+    assert not v["history"]["days"] and not v["totals"]["Generation"]["tokens"]
+    assert not v["totals"]["Today"]["missing"] and not v["totals"]["Today"]["tokens"]
+
+
+def test_second_reply_after_a_pending_group_during_sensor_read(rig):
+    srv, hw, _ = rig
+    hw.complete(OWNER, 1, start = 0.1, end = 2.4, tokens = 5)
+    hw.complete(OWNER, 2, start = 3.01, end = 3.1, tokens = 19)
+    hw.step()
+    srv.sampler = lambda: dict(hw.sample(), cpuStamp = hw.t - 1000)
+    srv.tick()
+    assert srv.view(OWNER)["waiting"]
+    hw.step()
+    srv.tick()
+    v = srv.view(OWNER)
+    assert not v["waiting"]
+    assert v["totals"]["Generation"]["pricedTokens"] == 19
+    assert v["totals"]["Session"]["pricedTokens"] == 24

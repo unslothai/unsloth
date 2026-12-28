@@ -56,6 +56,7 @@ export const sv = {
     byZone: "Per zon",
     missing: "Mätluckor",
     unpriced: "Energi utan pris",
+    estimated: "GPU:ns energiförbrukning uppskattas vid mätavbrott",
     tokenGap: "Ofullständigt tokenantal",
     gap: "Lucka från",
     overlap: "Överlapp från",

@@ -66,6 +66,8 @@ interface GpuEnergy {
   through: number;
   wh: number;
   points: Float64Array;
+  // Only the most recent estimated edge matters when clipping a rolling window.
+  estimatedUntil?: number;
 }
 
 export interface MonitorSample {
@@ -186,11 +188,14 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
   const wh = integral(points, from, through);
   if (wh == null) return null;
   const packed = new Float64Array(points.length * 2);
+  let estimatedUntil: number | undefined;
   for (let i = 0; i < points.length; i++) {
+    if (i && points[i].estimated && points[i].at > from && points[i-1].at < through)
+      estimatedUntil = Math.min(points[i].at, through);
     packed[i*2] = points[i].at;
     packed[i*2+1] = points[i].watts!;
   }
-  return { key: y.key, previous: a.t, from, through, wh, points: packed };
+  return { key: y.key, previous: a.t, from, through, wh, points: packed, estimatedUntil };
 }
 
 // Keep the package chart on the same timeline as its integral. Only expand
@@ -786,6 +791,7 @@ export function windowCpuWh(samples: readonly MonitorSample[]): number | null {
 export function windowEnergy(raw: readonly MonitorSample[], start: number) {
   let cpuWh: number | null = null;
   const energyTotals: Record<string, number> = {};
+  let estimatedGpus: Set<string> | undefined;
   const end = raw.at(-1)?.t ?? start;
   // Keep the leading trapezoid, including any repeated sensor readings.
   const first = Math.max(0, firstIndex(raw, start - 15000) - 1);
@@ -823,8 +829,13 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
         ? start <= segment.from ? segment.wh : start >= segment.through ? null
           : integral(unpack(segment.points), start, segment.through)
         : clippedWh(a.t, b.t, watts, gpu.powerW, start);
-      if (wh != null) energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh * scale;
+      if (wh != null) {
+        energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh * scale;
+        if (segment?.key === gpu.key && segment.previous === a.t &&
+            segment.estimatedUntil != null && start < segment.estimatedUntil)
+          (estimatedGpus ??= new Set()).add(gpu.key);
+      }
     }
   }
-  return { cpuWh, energyTotals };
+  return estimatedGpus ? { cpuWh, energyTotals, estimatedGpus } : { cpuWh, energyTotals };
 }

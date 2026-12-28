@@ -59,6 +59,7 @@ export const zhTW = {
     byZone: "依費率區",
     missing: "測量缺漏",
     unpriced: "未定價電量",
+    estimated: "量測中斷期間的 GPU 耗電量為估算值",
     tokenGap: "權杖統計不完整",
     gap: "時段缺漏",
     overlap: "時段重疊",

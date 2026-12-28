@@ -64,6 +64,7 @@ function temperatureTone(celsius: number | null): string | undefined {
 export function sensorWidgets({
   packageRows,
   energy: energyTotals,
+  estimatedGpus,
   cpuWh,
   powerLabel,
   temperatureLabel,
@@ -79,6 +80,7 @@ export function sensorWidgets({
   powerLabel: string;
   temperatureLabel: string;
   energy: Readonly<Record<string, number>>;
+  estimatedGpus?: ReadonlySet<string>;
   devices: readonly GpuDevice[];
   unified: boolean;
   counters: LiveCounters | null;
@@ -225,7 +227,7 @@ export function sensorWidgets({
             title={`${name} power`}
             badge={
               energy != null
-                ? `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`
+                ? `${estimatedGpus?.has(key) ? "≈" : ""}${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`
                 : undefined
             }
             value={power == null ? "–" : String(Math.round(power))}
@@ -302,10 +304,12 @@ export function sensorWidgets({
 export function SessionStrip({
   totals,
   energy,
+  estimated,
   counters,
 }: {
   totals: RequestTotals;
   energy: number | null;
+  estimated?: boolean;
   counters: LiveCounters | null;
 }): ReactElement {
   const load = counters?.cpu.load_average;
@@ -341,7 +345,7 @@ export function SessionStrip({
       value:
         energy == null
           ? "–"
-          : `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
+          : `${estimated ? "≈" : ""}${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
       hint: "in selected window",
     },
     {

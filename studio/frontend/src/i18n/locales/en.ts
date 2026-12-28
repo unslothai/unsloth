@@ -56,6 +56,7 @@ export const en = {
     byZone: "By zone",
     missing: "Measurement gaps",
     unpriced: "Unpriced energy",
+    estimated: "GPU energy estimated during measurement gaps",
     tokenGap: "Limited token coverage",
     gap: "Gap",
     overlap: "Overlap",

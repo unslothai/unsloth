@@ -453,7 +453,7 @@ def test_sensor_loss_keeps_the_measured_prefix_independent_of_request_edges(devi
     for events in ([], [request(2650, 2800)]):
         h = new_book()
         tick(h, point(0), mid, events)
-        tick(h, mid, point(6000, **{device: None}))
+        tick(h, mid, point(6000, **{device: None}), finalize = True)
         s = today(h)
         assert s["seconds"] == pytest.approx(2.8)
         assert s["missing"] == pytest.approx(3.2)
@@ -569,3 +569,166 @@ def test_full_buffer_of_late_parallel_completions_removes_no_extra_energy():
     assert s["pricedTokens"] == s["genSeconds"] == s["genCost"] == 0
     assert s["kwh"] * J == pytest.approx(840)
     assert s["cost"] * J == pytest.approx(8400)
+
+
+@pytest.mark.parametrize("duration", [450, 700])
+def test_revoking_price_leaves_exact_midnight_group_on_disk(tmp_path, duration):
+    from utils.energy_store import EnergyStore
+
+    h = new_book()
+    tick(
+        h,
+        point(-1000),
+        point(3000),
+        [request(-100, 100, 7), request(1200, 1200 + duration, 6, "later")],
+    )
+    tick(h, point(3000), point(6000), [request(1201, 1204, 3, "late")])
+    store = EnergyStore(tmp_path / "meter.sqlite3")
+    scope = ("a", "b")
+    store.save(scope, dict(revision = 1, plan = PLAN, history = h), 0)
+    persisted = store.load(scope)["history"]["days"]["2026-01-02"]
+    for s in (persisted["run"], persisted["sum"]):
+        assert s["pricedTokens"] == 7
+        assert s["genSeconds"] == s["crossing"]["seconds"] == 0.2
+        assert s["genCost"] == s["crossing"]["cost"]
+        assert s["tokens"] == 16
+
+
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "both"])
+@pytest.mark.parametrize("gap", ["before", "inside", "after"])
+def test_nvml_gap_only_estimates_the_affected_segment(mode, gap):
+    h = new_book()
+    # A pulse entirely surrounded by valid readings must survive a gap
+    # elsewhere in the ring, even if the request itself lasts only 1.1 s.
+    skip = {"before": 0, "inside": 1000, "after": 2300}[gap]
+    trace = [
+        (T + i, 320 if 900 <= i <= 2000 else 20)
+        for i in range(0, 3001, 100)
+        if not skip < i < skip + 700
+    ]
+    tick(
+        h,
+        point(0, gpu = 20),
+        point(3000, gpu = 20, gpuTrace = trace),
+        [request(900, 2000, 100)],
+        dict(PLAN, mode = mode),
+    )
+    assert h["generation"]["gpu"] * J == pytest.approx(352)
+    assert today(h)["gpu"] * J == pytest.approx(420)
+    assert today(h)["pricedTokens"] == 100
+    assert today(h)["missing"] == 0
+    assert bool(today(h).get("estimated")) == (mode != "cpu")
+    assert bool(h["generation"].get("estimated")) == (mode != "cpu" and gap == "inside")
+
+
+@pytest.mark.parametrize("gap", ["start", "end"])
+def test_nvml_partial_ring_keeps_interior_and_interpolates_missing_edge(gap):
+    h = new_book()
+    trace = [
+        (T + i, 320 if 900 <= i <= 2000 else 20)
+        for i in range(700 if gap == "start" else 0, 2301 if gap == "end" else 3001, 100)
+    ]
+    tick(h, point(0, gpu = 20), point(3000, gpu = 20, gpuTrace = trace), [request(900, 2000)])
+    assert today(h)["gpu"] * J == pytest.approx(420)
+    assert h["generation"]["gpu"] * J == pytest.approx(352)
+    assert today(h)["estimated"] and not h["generation"].get("estimated")
+
+
+def test_nvml_gap_survives_delayed_cpu_even_if_next_ring_is_unavailable():
+    h = new_book()
+    trace = [(T + i, 40) for i in range(0, 3001, 100) if not 2100 < i < 2800]
+    mid = point(3000, 2000, gpuTrace = trace)
+    tick(h, point(0), mid, [request(2100, 2800)])
+    assert not today(h).get("estimated")
+    tick(h, mid, point(6000))
+    assert h["generation"]["estimated"]
+    assert today(h)["estimated"]
+    assert today(h)["seconds"] == 6
+
+
+def test_new_nvml_hole_must_not_discard_proven_pulse_in_delayed_tail():
+    h = new_book()
+    trace = [(T + i, 320 if 2100 <= i <= 2500 else 20) for i in range(0, 6001, 100)]
+    mid = point(3000, 1500, gpu = 20, gpuTrace = trace[:31])
+    tick(h, point(0, gpu = 20), mid, [request(2100, 2500)])
+    partial = [p for p in trace if not T + 1800 < p[0] < T + 2700]
+    tick(h, mid, point(6000, gpu = 20, gpuTrace = partial))
+    assert h["generation"]["gpu"] * J == pytest.approx(128)
+    assert not today(h).get("estimated")
+
+
+def test_gap_in_midnight_request_flags_the_quote_on_its_completion_day():
+    h = new_book()
+    trace = [(T + i, 40) for i in range(-1500, 1501, 100) if not -1200 < i < -400]
+    tick(h, point(-1500), point(1500, gpuTrace = trace), [request(-700, 500)])
+    assert h["generation"]["estimated"]
+    assert today(h)["estimated"]
+    assert today(h)["pricedTokens"] == 50
+
+
+@pytest.mark.parametrize("mode", ["cpu", "gpu", "both"])
+def test_one_missing_cpu_poll_can_be_recovered_from_continuous_history(mode):
+    h = new_book()
+    plan = dict(PLAN, mode = mode)
+    mid = point(3000, cpu = None)
+    tick(h, point(0), mid, [request(1000, 2500, 30)], plan)
+    if mode == "gpu":
+        assert today(h)["seconds"] == 3
+    trace = [(T + i, 200 if i == 2000 else 100) for i in (0, 2000, 4000, 6000)]
+    tick(h, mid, point(6000, 6000, cpuTrace = trace), [request(4000, 5800, 90, "next")], plan)
+    s = today(h)
+    assert s["seconds"] == 6
+    assert s["missing"] == 0
+    assert s["cpu"] * J == pytest.approx(800)
+    assert s["gpu"] * J == pytest.approx(240)
+    assert s["tokens"] == s["pricedTokens"] == 120
+    assert s["kwh"] * J == pytest.approx({"cpu": 800, "gpu": 240, "both": 1040}[mode])
+
+
+@pytest.mark.parametrize("source", ["missing", "no-trace", "sparse", "different"])
+def test_cpu_wait_is_bounded_and_never_fills_an_unproven_break(source):
+    h = new_book()
+    mid = point(3000, cpu = None)
+    tick(h, point(0), mid, [request(1000, 2000)])
+    trace = [(T, 100), (T + 2000, 100), (T + 4000, 100), (T + 6000, 100)]
+    if source == "different":
+        trace[0] = (T, 120)
+    if source == "sparse":
+        del trace[1]
+    if source == "no-trace":
+        trace = []
+    end = point(6000, cpu = None) if source == "missing" else point(6000, 6000, cpuTrace = trace)
+    tick(h, mid, end)
+    assert today(h)["missing"] == 6
+    assert today(h)["tokens"] == 50
+    assert today(h)["pricedTokens"] == today(h)["seconds"] == 0
+    assert not h.get("_tail")
+
+
+def test_cpu_absent_from_start_and_shutdown_never_wait_for_another_tick():
+    for a, finalize in [(point(0, cpu = None), False), (point(0), True)]:
+        h = new_book()
+        tick(h, a, point(3000, cpu = None), finalize = finalize)
+        assert today(h)["missing"] == 3
+        assert not h.get("_tail")
+
+
+def test_delete_then_resume_after_backward_clock_change_accepts_only_new_samples():
+    h = new_book()
+    tick(h, point(0), point(3600), [request(1500, 1900, 9, "old")])
+    erase(h, "2026-01-02", "2026-01-02", T + 3600, UTC)
+    tick(h, point(3600), point(4000), finalize = True)
+    tick(
+        h,
+        point(1000),
+        point(4000),
+        [
+            request(500, 700, 5, "old-before-restart"),
+            request(1500, 1900, 9, "old"),
+            request(1400, 1800, 15, "new"),
+        ],
+    )
+    s = today(h)
+    assert s["seconds"] == pytest.approx(3.4)
+    assert s["tokens"] == s["pricedTokens"] == 15
+    assert s["missing"] == 0
