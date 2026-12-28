@@ -2058,6 +2058,8 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     ):  # fmt: skip
         assert skip not in _run(binary, args + extra, **card)[1]
     assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
+    for extra in (["--cache-type-v", "q8_0"], ["--fit", "on"], ["--flash-attn", "off"]):
+        assert skip not in _run(binary, args + extra, env = {dense: "8"}, **card)[1]
     assert _run(binary, args, env = {skip: "0"}, **card)[1][skip] == "0"
     old = tmp_path / "old"
     old.mkdir()

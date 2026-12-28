@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The launch with the stored llama.cpp release that gets LLAMA_MOE_BORROW_VISITS, and its neighbours that do not."""
+"""The launches with the stored llama.cpp release that get the two measured switches, and neighbours that do not."""
 
 from __future__ import annotations
 
@@ -18,10 +18,16 @@ import _launch_plan_harness as H  # noqa: E402
 PROFILES = {
     "auto": H.PROFILES["auto"],
     "rx9060": {"card": "AMD Radeon RX 9060 XT", "rocm_torch": "gfx1200"},
+    "r9700_two": {"rocm_torch": "gfx1201", "n_parallel": 2},
 }
 INKLING = "rocm-linux|inkling2_mini_q4kxl|v16|g4|r64|rx9060"
-ADDED = {INKLING: {"LLAMA_MOE_BORROW_VISITS": "1"}}
+TWO_CHATS = "rocm-linux|inkling2_mini_q4kxl_dspark|v32|g4|r64|r9700_two"
+ADDED = {
+    INKLING: {"LLAMA_MOE_BORROW_VISITS": "1"},
+    TWO_CHATS: {"GGML_HIP_FA_STEP_SKIP": "1"},
+}
 OTHERS = [
+    "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|r9700_two",
     "rocm-linux|inkling2_mini_q4kxl|v16|g4|r32|rx9060",
     "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|rx9060",
     "rocm-win|inkling2_mini_q4kxl|v16|g4|r64|rx9060",

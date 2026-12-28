@@ -17406,6 +17406,7 @@ def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """The launch timed on an R9700: DSpark drafts two tokens, two chats share one cache."""
     return (
         env.get("LLAMA_INKLING_DENSE_NMAX") == "8"
+        and _inkling2_small_steps(cmd, env)
         and Path(last_flag_text(cmd, ("-m", "--model")) or "").name == _INKLING_HIP_W1_MODEL
         and _extra_args_n_parallel(cmd, env) == 2
         and _kv_unified_from_args(cmd, env = env)
