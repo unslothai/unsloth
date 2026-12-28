@@ -497,7 +497,12 @@ def PatchRL(FastLanguageModel):
                 inputs = {**inputs, "use_cache": False}
         if ignore_keys is None:
             if hasattr(self.model, "config"):
-                ignore_keys = getattr(self.model.config, "keys_to_ignore_at_inference", [])
+                # The KV cache is no prediction: past_key_values in transformers 4, cache in 5.
+                ignore_keys = getattr(
+                    self.model.config,
+                    "keys_to_ignore_at_inference",
+                    ["past_key_values", "cache"],
+                )
             else:
                 ignore_keys = []
 
@@ -554,18 +559,20 @@ def PatchRL(FastLanguageModel):
                 else:
                     loss = None
                     with self.compute_loss_context_manager():
-                        tokenized_output = self.processing_class(
-                            inputs["prompt"],
-                            padding = True,
-                            truncation = True,
-                            return_tensors = "pt",
-                        ).to(model.device)
-                        outputs = model(**tokenized_output)
+                        if "prompt" in inputs:
+                            inputs = self.processing_class(
+                                inputs["prompt"],
+                                padding = True,
+                                truncation = True,
+                                return_tensors = "pt",
+                            ).to(model.device)
+                        outputs = model(**inputs)
                     if isinstance(outputs, dict):
                         logits = tuple(v for k, v in outputs.items() if k not in ignore_keys)
                     else:
                         logits = outputs
-                    if self.args.past_index >= 0:
+                    # transformers 5 has no past_index.
+                    if getattr(self.args, "past_index", -1) >= 0:
                         self._past = outputs[self.args.past_index - 1]
         finally:
             # A raising eval must not leave UNSLOTH_RETURN_LOGITS=1 on, which blocks packing and padding-free
