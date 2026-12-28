@@ -9,7 +9,9 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { usePlatformStore } from "@/config/env";
 import { audioModelsForTask } from "@/features/audio/catalog";
+import { VoiceList } from "@/features/audio/components/voice-list";
 import { pageModels } from "@/features/audio/page-models";
+import { ClosePopup } from "@/features/audio/simple/popup-list";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { useChatRuntimeStore } from "@/features/chat";
@@ -23,7 +25,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type FC, useEffect, useMemo, useState } from "react";
+import { type FC, useMemo, useState } from "react";
 
 interface VoiceModelSelectorProps {
   value: string;
@@ -70,10 +72,6 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
         ),
     [isMac],
   );
-
-  useEffect(() => {
-    if (voiceOpen) void useAudioVoicesStore.getState().refresh();
-  }, [voiceOpen]);
 
   const savedName = savedVoices.find((v) => v.id === savedVoiceId)?.name;
 
@@ -141,35 +139,16 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
             <div className="px-2 pb-1 pt-0.5 text-ui-11 font-semibold uppercase tracking-wide text-muted-foreground">
               Voice
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setSavedVoiceId("");
-                setVoiceOpen(false);
-              }}
-              className={cn(
-                "mb-0.5 flex w-full items-center rounded-full px-2 py-1.5 text-left text-ui-13 transition-colors hover:bg-accent",
-                !savedVoiceId && "bg-muted",
-              )}
-            >
-              Model's own voice
-            </button>
-            {savedVoices.map((voice) => (
-              <button
-                key={voice.id}
-                type="button"
-                onClick={() => {
-                  setSavedVoiceId(voice.id);
-                  setVoiceOpen(false);
-                }}
-                className={cn(
-                  "mb-0.5 flex w-full items-center rounded-full px-2 py-1.5 text-left text-ui-13 transition-colors hover:bg-accent",
-                  savedVoiceId === voice.id && "bg-muted",
-                )}
-              >
-                <span className="min-w-0 truncate">{voice.name}</span>
-              </button>
-            ))}
+            {/* VoiceList's own first row is the model's own voice. */}
+            <ClosePopup value={() => setVoiceOpen(false)}>
+              <VoiceList
+                speaker={{ model: value || null, voiceOption: null, clones: true }}
+                ready={[]}
+                picked={savedVoiceId || null}
+                disabled={disabled}
+                onPick={(voice) => setSavedVoiceId(voice?.saved?.id ?? "")}
+              />
+            </ClosePopup>
           </PopoverContent>
         </Popover>
       )}
