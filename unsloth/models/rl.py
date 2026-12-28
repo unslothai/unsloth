@@ -5399,7 +5399,7 @@ def _patch_base_reference_resume(cls):
         trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         added = saved and not had_ref and not (native and base)
         if added:
-            # Loading fills the adapters it knows; transformers 4 would even skip the policy beside an unknown one.
+            # Add first: load fills only known adapters; transformers 4 would skip the policy beside an unknown one.
             _add_frozen_adapter(self.model, "ref", folder)
         before = None
         if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):

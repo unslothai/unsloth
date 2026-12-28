@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Which reference a DPO / KTO checkpoint was trained against. Imports nothing: tp_native and ep_native also run alone."""
+"""Imports no unsloth modules: tp_native and ep_native also run alone."""
 
 import os
 
