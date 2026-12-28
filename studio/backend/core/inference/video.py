@@ -144,6 +144,7 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
+    refuse_card_without_torch_kernels,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -835,6 +836,9 @@ def assert_video_precision_available(
     base_repo: Optional[str] = None,
 ) -> None:
     """Must run in the route before the GPU is taken, because begin_load evicts chat first."""
+    if not (getattr(fam, "name", None) == "minimax-h3" and model_kind == "gguf"):
+        # H3 GGUFs run on sd.cpp, which brings its own kernels.
+        refuse_card_without_torch_kernels(gpu_ordinal)
     from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 
     refuse_disabled_nvfp4(
