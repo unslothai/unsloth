@@ -65,6 +65,33 @@ def offline_snapshot_source(
     return repo_id
 
 
+def offline_config_source(
+    base: str,
+    local_dir: Optional[str] = None,
+    *,
+    local_files_only: bool,
+    revision: Optional[str] = None,
+    subfolder: str = "transformer",
+) -> str:
+    """Offline, the folder with the base's denoiser config, else ``base``. After a cache folder change diffusers'
+    ``from_single_file``, which ignores ``cache_dir``, looks in the old folder only and our own loaders in the new one."""
+    from .diffusion import hub_cache_dir
+    from .hub_reachability import hub_unreachable
+
+    if not (local_files_only or hub_unreachable()):
+        return base
+    if local_dir and Path(local_dir, subfolder, "config.json").is_file():
+        return str(local_dir)
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        hit = try_to_load_from_cache(
+            base, f"{subfolder}/config.json", cache_dir = hub_cache_dir(), revision = revision
+        )
+    except Exception:  # noqa: BLE001 -- a local path or an unreadable cache: keep the caller's source
+        return base
+    return str(Path(hit).parents[1]) if isinstance(hit, str) else base
+
+
 def tokenizer_snapshot_source(
     repo_id: Any,
     subfolder: Optional[str],

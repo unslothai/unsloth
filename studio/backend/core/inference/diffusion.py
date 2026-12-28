@@ -2182,7 +2182,9 @@ def _assert_base_repo_accessible(
             return other_root_snapshot
         raise ValueError(_repo_access_message(repo, gated = False)) from None
     except Exception:  # noqa: BLE001 - offline / transient: the download surfaces any real error
-        return None
+        if hub_reachability.hub_unreachable():
+            _already_downloaded()
+        return other_root_snapshot
     # Nothing to carry: model_info answered, so each base file resolves via whichever root holds it.
     if not gated or _already_downloaded():
         return None
@@ -9787,7 +9789,13 @@ class DiffusionBackend:
             # Download outside the lock so unload can preempt it.
             forced_offline = False
             if not local_files_only and _pick_cached_while_hub_unreachable(
-                fam, kind, kwargs["repo_id"], kwargs.get("gguf_filename"), base, fetch_base
+                fam,
+                kind,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                base,
+                fetch_base,
+                base_snapshot,
             ):
                 logger.info(
                     "diffusion.hub_unreachable: %s is cached and the Hub did not connect moments ago; loading "
@@ -15240,11 +15248,18 @@ class DiffusionBackend:
                                         pipe, hosted_auto_ram_note, picked = False
                                     )
                         elif kind in ("single_file", "gguf") and fam.single_file_is_pipeline:
+                            from .diffusion_offline_source import offline_config_source
+
                             sf_pipe_kwargs: dict[str, Any] = {
                                 "local_files_only": local_files_only,
                                 "torch_dtype": dtype,
                                 # A gated base id would 401 here, before the mirrored load.
-                                "config": fetch_base,
+                                "config": offline_config_source(
+                                    fetch_base,
+                                    _base_local_dir,
+                                    local_files_only = local_files_only,
+                                    subfolder = fam.denoiser_attr,
+                                ),
                                 "cache_dir": hub_cache_dir(),
                             }
                             if hf_token:
@@ -15274,12 +15289,16 @@ class DiffusionBackend:
                                 # The base repo's scheduler is epsilon; a v-pred checkpoint says so only in its header.
                                 apply_checkpoint_prediction_type(pipe, single_file_path, logger)
                         else:
+                            from .diffusion_offline_source import offline_config_source
+
                             sf_kwargs: dict[str, Any] = {
                                 "torch_dtype": dtype,
                                 # FLUX.3 reads the staged config: fetch_base would re-resolve it.
                                 "config": (_base_local_dir or fetch_base)
                                 if is_flux3_family(fam)
-                                else fetch_base,
+                                else offline_config_source(
+                                    fetch_base, _base_local_dir, local_files_only = local_files_only
+                                ),
                                 "subfolder": "transformer",
                                 "token": hf_token,
                                 "cache_dir": hub_cache_dir(),
@@ -15493,6 +15512,8 @@ class DiffusionBackend:
                                         cache_dir = hub_cache_dir(),
                                     )
                             elif fam.name == KREA2_FAMILY_NAME:
+                                # Offline the files may lie in an earlier cache folder.
+                                krea_dir = _base_local_dir if local_files_only else None
                                 krea_components = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -15502,11 +15523,13 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = krea_dir
+                                    or (fetch_base if local_files_only else None),
+                                    config_source = krea_dir,
                                 )
                                 with _custom_pipeline_pread(dtype, None, _load_device(target)):
                                     pipe = load_krea2_pipeline(
-                                        fetch_base,
+                                        krea_dir or fetch_base,
                                         dtype,
                                         hf_token = hf_token,
                                         check_cancelled = lambda: self._raise_if_load_cancelled(
@@ -25147,6 +25170,7 @@ def _pick_cached_while_hub_unreachable(
     gguf_filename: Optional[str],
     base: Optional[str],
     fetch_base: Optional[str],
+    base_snapshot: Optional[str] = None,
 ) -> bool:
     if not hub_reachability.hub_unreachable():
         return False
@@ -25154,6 +25178,8 @@ def _pick_cached_while_hub_unreachable(
         manifest = _base_manifest_name(fam)
         if not (
             (bool(base) and _is_local_path(base))
+            # The access check also finds a base in the cache folder from before a change.
+            or bool(base_snapshot)
             or any(
                 _cached_while_hub_unreachable(repo, manifest)
                 for repo in dict.fromkeys(r for r in (fetch_base, base) if r)

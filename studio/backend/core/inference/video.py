@@ -4329,6 +4329,29 @@ def _video_offline_pinned_snapshot(
     return found[0] if len(found) == 1 else None
 
 
+def _video_base_in_earlier_cache(base: Optional[str]) -> Optional[str]:
+    """The base's snapshot in the cache folder the server started with, if the current folder has none."""
+    from .diffusion_families import _is_local_path, mirror_repo
+
+    try:
+        from huggingface_hub import constants, try_to_load_from_cache
+
+        if not base or _is_local_path(base):
+            return None
+        roots = (hub_cache_dir(), constants.HF_HUB_CACHE)
+        if Path(roots[0]) == Path(roots[1]):
+            return None
+        for root in roots:
+            for repo in filter(None, (base, None if _video_no_mirror() else mirror_repo(base))):
+                for name in ("model_index.json", "modular_model_index.json"):
+                    hit = try_to_load_from_cache(repo, name, cache_dir = root)
+                    if isinstance(hit, str):
+                        return None if root is roots[0] else str(Path(hit).parent)
+    except Exception:  # noqa: BLE001 -- an unreadable cache: keep the repo id
+        pass
+    return None
+
+
 def _video_offline_cache_miss(exc: BaseException) -> bool:
     return isinstance(exc, OSError) or bool(getattr(exc, "cache_miss", False))
 
@@ -10665,7 +10688,8 @@ class VideoBackend:
             )
             wait_for_media_imports("video load", logger)
             # The 2.3 assembly pulls per component from the hub id (its snapshot lacks the base VAEs).
-            kwargs["_base_local_dir"] = None if ltx23 else base_local
+            offline = local_files_only or hub_reachability.hub_unreachable()
+            kwargs["_base_local_dir"] = None if ltx23 and not offline else base_local
             # Reuse the exact-name check's repo: re-deciding without file names could pick a partial upstream.
             kwargs["_base_fetch_repo"] = base_fetch_choice.get("repo") or (
                 base_plan.repo if base_plan is not None else None
@@ -13974,8 +13998,10 @@ class VideoBackend:
     ) -> Optional[str]:
         """None makes the caller keep the hub id for from_pretrained."""
         cancel = cancel_event if cancel_event is not None else self._cancel_event
-        if local_files_only:
-            return None
+        if local_files_only or hub_reachability.hub_unreachable():
+            earlier = _video_base_in_earlier_cache(base)
+            if earlier or local_files_only:
+                return earlier
         try:
             if not base or Path(base).expanduser().exists():
                 return None
@@ -15748,10 +15774,17 @@ class VideoBackend:
                     from .diffusion_memory import note_cast_cache_writes
                     note_cast_cache_writes(pipe, cast_writes)
         else:
+            from .diffusion_offline_source import offline_config_source
+
             transformer_cls = getattr(diffusers, fam.transformer_class)
             sf_kwargs: dict[str, Any] = {
                 "torch_dtype": dtype,
-                "config": fetch_base,
+                "config": offline_config_source(
+                    fetch_base,
+                    _base_local_dir,
+                    local_files_only = local_files_only,
+                    revision = _base_fetch_revision,
+                ),
                 **({"revision": _base_fetch_revision} if _base_fetch_revision else {}),
                 "subfolder": "transformer",
                 "token": hf_token,
@@ -15789,7 +15822,7 @@ class VideoBackend:
                     ltx23_override = load_ltx23_comfy_transformer(
                         checkpoint_path,
                         comfy_scan,
-                        base_repo = fetch_base,
+                        base_repo = _base_local_dir or fetch_base,
                         torch_dtype = dtype,
                         hf_token = hf_token,
                         cache_dir = hub_cache_dir(),
@@ -15814,7 +15847,7 @@ class VideoBackend:
                         fam,
                         ltx23_scheme,
                         checkpoint_path,
-                        config_repo = fetch_base,
+                        config_repo = _base_local_dir or fetch_base,
                         device = device,
                         dtype = dtype,
                         hf_token = hf_token,
@@ -15871,14 +15904,14 @@ class VideoBackend:
                 # 2.3 needs the full assembly: new config flags, key renames the stock converter lacks.
                 pipe = load_ltx23_pipeline(
                     checkpoint_path,
-                    base_repo = fetch_base,
+                    base_repo = _base_local_dir or fetch_base,
                     revision = _base_fetch_revision,
                     torch_dtype = dtype,
                     is_gguf = kind == "gguf",
                     hf_token = hf_token,
                     # 2.3 assembly never sees pipe_kwargs: pass the pre-cast encoder to it explicitly.
                     text_encoder = pipe_kwargs.get("text_encoder"),
-                    # This path has no staged snapshot, so each component resolves the hub id.
+                    # No staged snapshot online, so each component resolves the hub id.
                     local_files_only = local_files_only,
                     transformer_override = ltx23_override,
                     device = ltx23_device,
