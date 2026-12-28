@@ -2117,9 +2117,12 @@ def credit_page_cache(
 
 
 def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
+    """Under WDDM CUDA's own reading does not see what other programs hold; the load's plan takes that off too."""
     import torch
+
     free, total = torch.cuda.mem_get_info() if device is None else torch.cuda.mem_get_info(device)
-    return credit_page_cache(free, total, device)
+    free -= other_programs_mib(device) << 20
+    return credit_page_cache(max(0, free), total, device)
 
 
 def _available_system_memory_mib() -> Optional[int]:

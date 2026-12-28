@@ -250,7 +250,7 @@ def physical_unused_mib(
 
 
 def _physical_reading(torch: Any, dev: Any, cuda_reusable_cache_bytes: Any) -> tuple[int, int, int]:
-    from .diffusion_memory import credit_page_cache
+    from .diffusion_memory import credit_page_cache, other_programs_mib
 
     free, total = torch.cuda.mem_get_info(dev)
     unused = cuda_reusable_cache_bytes(dev)
@@ -267,6 +267,8 @@ def _physical_reading(torch: Any, dev: Any, cuda_reusable_cache_bytes: Any) -> t
         reserved_mib = reserved >> 20,
         unused_mib = int(unused) >> 20,
     )
+    # Only now: what other programs hold is not this process's cache in system memory.
+    free = max(0, int(free) - (other_programs_mib(dev) << 20))
     free, total = credit_page_cache(free, total, dev)
     return int(free), int(total), phys << 20
 
