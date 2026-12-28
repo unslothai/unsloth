@@ -174,10 +174,15 @@ class _MessageFold:
         entry["tokens"] += tokens
 
     def note_day(self, day: date, tokens: int, thread_id: str) -> None:
-        bucket = self.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": set()})
+        bucket = self.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": Counter()})
         bucket["tokens"] += tokens
         bucket["messages"] += 1
-        bucket["threads"].add(thread_id)
+        bucket["threads"][thread_id] += 1
+
+    def move_day_chat(self, day: date, to_chat: str, from_chat: str) -> None:
+        bucket = self.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": Counter()})
+        bucket["threads"][to_chat] += 1
+        bucket["threads"][from_chat] -= 1
 
 
 class _ApiUsageFold:
@@ -241,7 +246,7 @@ def _fold_api_usage(
 
 def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
     for day, tokens in api.by_day.items():
-        bucket = chat.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": set()})
+        bucket = chat.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": Counter()})
         bucket["tokens"] += tokens
         bucket["apiRequests"] = bucket.get("apiRequests", 0) + api.requests_by_day.get(day, 0)
     for model_id, api_model in api.models.items():
@@ -309,6 +314,9 @@ class _ChatEvent(NamedTuple):
     tokens_per_second: Optional[float] = None
     stream_ms: Optional[float] = None
     first_token_ms: Optional[float] = None
+    # Archive only: chat time the delete removed, and the chat that took over a cloned message.
+    session_seconds: float = 0.0
+    replaced_by: Optional[str] = None
 
 
 _ARCHIVE_COLUMNS = _ChatEvent._fields
@@ -483,22 +491,19 @@ def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]
         "WHERE thread_id NOT IN (SELECT id FROM chat_threads) "
         "ORDER BY thread_id, created_at, id"
     )
-    current_thread: Optional[str] = None
-    previous: Optional[int] = None
-    previous_counted = False
     for row in rows:
         event = _ChatEvent(*row)._replace(has_usage = bool(row["has_usage"]))
-        if event.thread_id != current_thread:
-            current_thread, previous, previous_counted = event.thread_id, None, False
-        # A role-less row marks a deleted chat's message that a surviving fork's clone now counts:
-        # the chat stays in the total, and a gap between two such rows is already the fork's time.
-        counted = event.role is not None
-        if counted or previous_counted:
-            fold.session_seconds += _session_gap(previous, event.created_at)
-        previous, previous_counted = event.created_at, counted
+        # Chat time is stored as what each delete removed, so no gap is measured here.
+        fold.session_seconds += event.session_seconds or 0.0
         fold.threads.add(event.conversation_id)
-        if counted:
+        if event.role is not None:
             _count_event(fold, event, zone, on_usage)
+        elif event.replaced_by:
+            # A surviving fork's clone now counts this message: the day keeps the deleted chat, not
+            # the fork, as it did before the delete.
+            stamp = _local_stamp(event.created_at, zone)
+            if stamp is not None:
+                fold.move_day_chat(stamp.date(), event.conversation_id, event.replaced_by)
 
 
 def _fold_messages(
@@ -567,38 +572,62 @@ def _event_identity(event: _ChatEvent) -> tuple:
     return event[2:]
 
 
+def _scope_session_seconds(
+    conn, scope: Optional[set[str]]
+) -> tuple[dict[str, float], dict[str, str]]:
+    """Chat time per thread as the live fold counts it, and each thread's conversation."""
+    seconds: dict[str, float] = {}
+    conversations: dict[str, str] = {}
+    previous: dict[str, int] = {}
+    for row, conversation_id, event in _scan_messages(conn, scope):
+        thread_id = row["thread_id"]
+        conversations[thread_id] = conversation_id
+        seconds.setdefault(thread_id, 0.0)
+        if event is None:
+            continue
+        seconds[thread_id] += _session_gap(previous.get(thread_id), event.created_at)
+        previous[thread_id] = event.created_at
+    return seconds, conversations
+
+
 def snapshot_chat_usage(conn, thread_ids: Optional[Iterable[str]]) -> tuple:
     """Counted usage of the chats about to be deleted (None = every chat), taken in the delete's
     own transaction before any row changes. Pass it to ``retain_chat_usage`` after the delete."""
     scope = None if thread_ids is None else _usage_scope(conn, thread_ids)
     events = [event for _, _, event in _scan_messages(conn, scope) if event is not None]
-    live = {row["id"] for row in conn.execute("SELECT id FROM chat_threads")}
-    return scope, events, live if scope is None else live & scope
+    sources = {
+        row["id"]: row["forked_from_thread_id"]
+        for row in conn.execute("SELECT id, forked_from_thread_id FROM chat_threads")
+        if scope is None or row["id"] in scope
+    }
+    seconds, conversations = _scope_session_seconds(conn, scope)
+    return scope, events, sources, seconds, conversations
 
 
 def retain_chat_usage(conn, snapshot: tuple) -> None:
-    """Archive the usage the delete removed from the counted rows, so the Profile tab keeps it."""
-    scope, before, live = snapshot
+    """Archive what the delete removed from the counted stats, so the Profile tab keeps it."""
+    scope, before, sources, seconds_before, conversations = snapshot
+    live_now = {row["id"] for row in conn.execute("SELECT id FROM chat_threads")}
+    deleted = sorted(thread for thread in sources if thread not in live_now)
     # A chat archived once and then re-imported under its old id was counted live just now, so its
     # earlier archive rows are superseded by what this delete archives.
-    gone = sorted(live)
+    gone = sorted(sources)
     for start in range(0, len(gone), _IN_CHUNK):
         chunk = gone[start : start + _IN_CHUNK]
         conn.execute(
             f"DELETE FROM chat_usage_archive WHERE thread_id IN ({','.join('?' * len(chunk))})",
             chunk,
         )
-    if not before:
+    if not deleted:
         return
-    remaining: Counter = Counter()
+
+    remaining: dict[tuple, list[str]] = {}
     remaining_own: Counter = Counter()
-    present: set[str] = set()
     surviving: set[str] = set()
     for row, conversation_id, event in _scan_messages(conn, scope):
-        present.add(conversation_id)
         surviving.add(row["thread_id"])
         if event is not None:
-            remaining[_event_identity(event)] += 1
+            remaining.setdefault(_event_identity(event), []).append(conversation_id)
             remaining_own[(event.thread_id, _event_identity(event))] += 1
     rows = []
     unmatched = []
@@ -608,23 +637,51 @@ def retain_chat_usage(conn, snapshot: tuple) -> None:
         own = (event.thread_id, _event_identity(event))
         if event.thread_id in surviving and remaining_own[own]:
             remaining_own[own] -= 1
-            remaining[own[1]] -= 1
+            remaining[own[1]].remove(event.conversation_id)
         else:
             unmatched.append(event)
     for event in unmatched:
-        key = _event_identity(event)
-        if remaining[key]:
-            remaining[key] -= 1
-            if event.conversation_id not in present:
-                # A fork's clone now counts this message; keep its time for the chat total and the
-                # session gap to the deleted chat's own later messages.
-                rows.append(
-                    _ChatEvent(
-                        event.thread_id, event.conversation_id, None, event.created_at, 0, False
-                    )
-                )
-        else:
+        takers = remaining.get(_event_identity(event))
+        if not takers:
             rows.append(event)
+            continue
+        taker = takers.pop()
+        if taker != event.conversation_id:
+            # A fork's clone now counts this message under the fork's chat.
+            rows.append(
+                _ChatEvent(
+                    event.thread_id,
+                    event.conversation_id,
+                    None,
+                    event.created_at,
+                    0,
+                    False,
+                    replaced_by = taker,
+                )
+            )
+
+    # Chat time: what the deleted threads had, less what surviving threads gained from taking over
+    # their history, charged to the deleted source each survivor forked from.
+    seconds_after, _ = _scope_session_seconds(conn, scope)
+    lost = {thread: seconds_before.get(thread, 0.0) for thread in deleted}
+    for thread, after in seconds_after.items():
+        change = after - seconds_before.get(thread, 0.0)
+        if change:
+            source = sources.get(thread)
+            lost[source if source in lost else deleted[0]] -= change
+    for thread, value in lost.items():
+        if value:
+            rows.append(
+                _ChatEvent(
+                    thread,
+                    conversations.get(thread, thread),
+                    None,
+                    0,
+                    0,
+                    False,
+                    session_seconds = value,
+                )
+            )
     if rows:
         conn.executemany(
             f"INSERT INTO chat_usage_archive ({', '.join(_ARCHIVE_COLUMNS)}) "
@@ -644,7 +701,9 @@ def _daily_series(fold: _MessageFold, today: date, days: int) -> list[dict[str, 
                 "date": _iso(day),
                 "tokens": int(bucket["tokens"]) if bucket else 0,
                 "messages": int(bucket["messages"]) if bucket else 0,
-                "chats": len(bucket["threads"]) if bucket else 0,
+                "chats": sum(1 for count in bucket["threads"].values() if count > 0)
+                if bucket
+                else 0,
                 "apiRequests": int(bucket.get("apiRequests", 0)) if bucket else 0,
             }
         )

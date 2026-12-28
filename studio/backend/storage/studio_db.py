@@ -677,7 +677,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             tool_calls INTEGER NOT NULL DEFAULT 0,
             tokens_per_second REAL,
             stream_ms REAL,
-            first_token_ms REAL
+            first_token_ms REAL,
+            session_seconds REAL NOT NULL DEFAULT 0,
+            replaced_by TEXT
         )
         """
     )
