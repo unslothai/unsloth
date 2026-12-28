@@ -18228,6 +18228,7 @@ def _qwen4_whole_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and not _is_wsl()
         and _planned_without_fit(cmd, env)
         and not _moe_cache_on(cmd, env)
+        and not _argv_puts_moe_experts_on_cpu(cmd, env)
         and _extra_args_requests_dflash(cmd, env)
         and (
             model.startswith(_QWEN4_Q4_K_S)

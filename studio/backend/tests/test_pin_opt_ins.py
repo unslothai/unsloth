@@ -1120,6 +1120,8 @@ def _whole(
         (_whole(more = MTP), 24109, 89, None),
         (_whole(more = [*DFLASH, *CACHE]), 24109, 89, None),
         (_whole(more = [*DFLASH, "--fit", "on"]), 24109, 89, None),
+        (_whole(more = [*DFLASH, "--n-cpu-moe", "8"]), 24109, 89, None),
+        (_whole("Q4_K_S", more = [*DFLASH, "-ot", "exps=CPU"]), 24109, 89, None),
     ],
 )
 def test_four_long_chats_leave_memory_beside_a_whole_model_and_drafter(
