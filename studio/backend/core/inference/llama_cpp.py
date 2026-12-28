@@ -11544,12 +11544,24 @@ def _halved_ctx_after_oom(
         "failed to create context with model" not in output or not is_memory_failure(output)
     ):
         return None
+    return _halved_ctx(cmd, floor)
+
+
+def _halved_ctx(cmd: Sequence[str], floor: int) -> Optional[int]:
     try:
         ctx = int(cmd[list(cmd).index("-c") + 1])
     except (IndexError, ValueError):
         return None
     half = (ctx // 2) // 256 * 256
     return half if half >= floor else None
+
+
+def _stopped_in_vulkan_warmup(output: str) -> bool:
+    _, marker, tail = output.rpartition("warming up the model with an empty run")
+    if not marker:
+        return False
+    _, _, after = tail.partition("\n")
+    return not after or "ggml_vulkan: device lost on " in after.partition("\n")[0]
 
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
@@ -62497,6 +62509,9 @@ class LlamaCppBackend:
                     (requested_ctx <= 0 and int(intent.n_ctx or 0) <= 0)
                     or bool(getattr(intent, "max_seq_length_auto_derived", False))
                 )
+                # Later retries inherit the last context, so the budget spans the whole load.
+                _warmup_halvings = 0
+                _reduced_contexts: set[str] = set()
 
                 def _restore_fit_retry_mask() -> None:
                     nonlocal _child_gpu_physical_ids, _fit_retry_restore
@@ -62600,7 +62615,7 @@ class LlamaCppBackend:
                     nonlocal _rocm_signal_undo, _rocm_retry_undone
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
-                    nonlocal _spill_chain_batch_pair
+                    nonlocal _spill_chain_batch_pair, _warmup_halvings
                     nonlocal _cuda_own_context_mib, _cuda_fit_raise_mib, _cuda_fit_withdrawn_mib
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
@@ -63917,8 +63932,11 @@ class LlamaCppBackend:
                                 self._max_context_length = max(
                                     self._max_context_length, effective_ctx
                                 )
-                            if _ctx_halvings:
-                                # A halved context came up: the limits are what it allocated.
+                            if (
+                                _reduced_contexts
+                                and "-c" in run_cmd
+                                and run_cmd[run_cmd.index("-c") + 1] in _reduced_contexts
+                            ):
                                 effective_ctx = int(run_cmd[run_cmd.index("-c") + 1])
                                 self._effective_context_length = effective_ctx
                                 self._max_context_length = effective_ctx
@@ -64374,35 +64392,46 @@ class LlamaCppBackend:
                                 self._record_memory_state(run_cmd, env)
                             _did_fit_retry = True
                             continue
-                        # Estimate ran low: halve context rather than fail or drop the drafter.
-                        _half_ctx = (
-                            _halved_ctx_after_oom(
+                        _half_ctx = None
+                        if (
+                            _studio_chose_ctx
+                            and not _tensor_crash_loads_layer()
+                            and _startup_crashed
+                            and not _capability_crash
+                            and _ctx_halvings < _CTX_HALVE_MAX
+                            and not _load_cancelled()
+                        ):
+                            _half_ctx = _halved_ctx_after_oom(
                                 run_cmd,
                                 "\n".join(self._stdout_lines[-200:]),
                                 self._is_gpu_memory_start_failure,
                                 _ctx_halve_floor,
                             )
+                            _ctx_retry_reason = "could not allocate its context"
                             if (
-                                _studio_chose_ctx
-                                and not _tensor_crash_loads_layer()
-                                and _startup_crashed
-                                and not _capability_crash
-                                and _ctx_halvings < _CTX_HALVE_MAX
-                                and not _load_cancelled()
-                            )
-                            else None
-                        )
+                                _half_ctx is None
+                                and is_vulkan_backend
+                                and _warmup_halvings < 2
+                                and self._is_signal_crash(_crashed_proc.returncode)
+                                and _stopped_in_vulkan_warmup(_startup_output)
+                            ):
+                                _half_ctx = _halved_ctx(run_cmd, _ctx_halve_floor)
+                                if _half_ctx is not None:
+                                    _warmup_halvings += 1
+                                _ctx_retry_reason = "crashed during Vulkan warmup"
                         if _half_ctx is not None:
                             _ctx_was = run_cmd[run_cmd.index("-c") + 1]
                             logger.warning(
-                                "llama-server could not allocate its context at %s tokens; "
+                                "llama-server %s at %s tokens; "
                                 "Studio chose that length, retrying at %d. Crash log: %s",
+                                _ctx_retry_reason,
                                 _ctx_was,
                                 _half_ctx,
                                 self._llama_log_path,
                             )
                             run_cmd = list(run_cmd)
                             run_cmd[run_cmd.index("-c") + 1] = str(_half_ctx)
+                            _reduced_contexts.add(str(_half_ctx))
                             # The context limits follow only a launch that comes up.
                             self._vram_fit_context_length = None
                             self._record_memory_state(run_cmd, env)
