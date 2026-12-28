@@ -80,7 +80,7 @@ def _is_managed_cmd_shim(path: Path) -> bool:
     return all(marker in body for marker in _CMD_SHIM_MARKERS)
 
 
-# Gives up after 10 seconds: the next start or update tries again.
+# Gives up quietly: the next start or update tries again.
 _DELETE_ONCE_FREE = """import os, sys, time
 for _ in range(20):
     try:
@@ -107,8 +107,7 @@ def _delete_after_exit(path: Path) -> None:
 
 
 def _drop_refused_shim() -> bool:
-    """With Smart App Control on, "unsloth" must find unsloth.cmd: an .exe beside it wins and is refused.
-    False: this command was started through the .exe, which keeps it in use."""
+    """With Smart App Control on, drop unsloth.exe so "unsloth" finds our unsloth.cmd. False if it is in use."""
     shim = STUDIO_HOME / "bin" / "unsloth.exe"
     if not shim.is_file() or not smart_app_control_is_on():
         return True

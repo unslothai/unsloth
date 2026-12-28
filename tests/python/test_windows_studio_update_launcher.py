@@ -752,7 +752,6 @@ def test_an_update_typed_as_unsloth_deletes_the_refused_exe_when_it_ends(
 
 
 def test_an_exe_in_use_is_deleted_once_it_is_free(studio, tmp_path):
-    """On Windows an open file cannot be deleted, like the .exe that started the command."""
     shim = tmp_path / "with space" / "unsloth.exe"
     shim.parent.mkdir()
     shim.write_bytes(b"MZ")
