@@ -16700,6 +16700,7 @@ _CARD24_SM86_DESKTOP = (
     ((20992, 23000), "2048", 1376),
     ((22 * 1024, 23552), "1536", 1216),
 )
+_CARD24_DFLASH_FIT_TARGETS = {_CARD24_DFLASH_UBATCH: _CARD24_DFLASH_FIT_TARGET_MIB, "1536": 1216}
 
 
 # RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
@@ -16738,19 +16739,18 @@ def _card24_one_key(
         return False
 
 
-def _card24_fit_target_argv(
+def _card24_reserve_mib(
     cmd: Sequence[str],
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
     sm86: bool = False,
-) -> Optional[list[str]]:
-    flags = frozenset({"--fit-target", "-fitt"})
+) -> int:
+    """The fit target a 24 GB card needs for this Qwen4 launch, 0 when the usual one does."""
     try:
-        have = int(_last_flag_value(cmd, flags) or 0)
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
     except ValueError:
-        return None
+        return 0
     # Below 22 GiB only the cards timed there apply: RTX 4090 (has step kernels) or RTX 3090.
     fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
     free = _QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
@@ -16764,10 +16764,13 @@ def _card24_fit_target_argv(
             if ubatch == size and room[0] < have_free <= room[1]:
                 free, want = room, target
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if free == (0, 0) and env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS:
+        # The longer drafts need the same room with any other micro-batch.
+        free = _KV_LEND_FREE_MIB_24
+        want = _CARD24_DFLASH_FIT_TARGETS.get(ubatch, _CARD24_DFLASH_FIT_TARGET_MIB)
     if (
         arch not in _QWEN4_ARCHS
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or not 0 < have < want
         or ctx <= _CARD24_DFLASH_MIN_CTX
         or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
@@ -16775,6 +16778,24 @@ def _card24_fit_target_argv(
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
     ):
+        return 0
+    return want
+
+
+def _card24_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+    sm86: bool = False,
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    want = _card24_reserve_mib(cmd, env, arch, free_mib, sm86)
+    if not 0 < have < want:
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
@@ -18075,8 +18096,13 @@ def _qwen4_prompts_24gb_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> b
     return not _is_wsl() and _qwen4_prompts_from_ram_24gb(cmd, env)
 
 
+def _qwen4_copy_drafts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Other files have no measured reserve, and the longer drafts need up to 80 MiB of a nearly full card.
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return model.startswith(_QWEN4_LONG_CTX_QUANTS[0]) and _dflash_beside_moe_cache(cmd, env)
+
+
 def _qwen4_copy_drafts_desktop(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # Other files get no larger fit target here, and the longer drafts need up to 80 MiB of a nearly full card.
     return _qwen4_prompts_24gb_desktop(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
@@ -18116,6 +18142,11 @@ def _qwen4_prompts_24gb_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str])
 
 def _qwen4_copy_drafts_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop_sm86(cmd, env) and _dflash_beside_moe_cache(cmd, env)
+
+
+def _card24_short_context(cmd: Sequence[str]) -> bool:
+    ctx = str(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or "")
+    return ctx.isdecimal() and 0 < int(ctx) <= _CARD24_DFLASH_MIN_CTX
 
 
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19267,6 +19298,15 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_step_kernels(cmd, env)
+
+
+_QWEN4_24GB_DESKTOP_LAUNCH = (
+    _qwen4_prompts_24gb_desktop,
+    _qwen4_copy_drafts_desktop,
+    _qwen4_step_kernels_24gb,
+    _qwen4_prompts_24gb_desktop_sm86,
+    _qwen4_copy_drafts_desktop_sm86,
+)
 
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21058,7 +21098,7 @@ _PIN_OPT_INS = (
             cuda_sms = sms,
         )
         for sms, free, when in (
-            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _dflash_beside_moe_cache),
+            (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _qwen4_copy_drafts),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
@@ -45856,19 +45896,34 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = fit_target_margin_in(user_args or (), os.environ)
+        reserve = _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
         self._card24_sm86 = (
             _arch in _QWEN4_ARCHS
-            and margin is None
+            and reserve
             and _x86_64_linux()
             and not _is_wsl()
-            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
             and _pin_backend() == "cuda"
             and _pin_cuda_sm() == 86
         )
-        if not self._card24_sm86:
-            # Without the reserve the longer drafts do not fit beside a desktop.
-            alone = (_qwen4_prompts_24gb_desktop_sm86, _qwen4_copy_drafts_desktop_sm86)
-            rows = tuple(r for r in rows if r.when not in alone)
+        typed_room = False
+        if _arch in _QWEN4_ARCHS and reserve and margin is not None:
+            # A target the user set is never raised, so it must already leave what the longer drafts need.
+            longer = {**_env, _DFLASH_COPY_DRAFTS_ENV: _DFLASH_COPY_DRAFTS}
+            if _pin_backend() == "cuda" and _pin_cuda_sm() == 89:
+                longer["GGML_CUDA_HC_STEP_FUSE"] = "1"
+            free_mib = getattr(self, "_detected_gpu_free_mib", None)
+            need = _card24_reserve_mib(cmd, longer, _arch, free_mib, self._card24_sm86)
+            typed_room = 0 < need <= (_single_device_fit_margin(cmd, _env) or 0)
+            reserve = typed_room
+            self._card24_sm86 = self._card24_sm86 and typed_room
+        if _arch in _QWEN4_ARCHS and not reserve:
+            # Without the reserve the longer drafts and the desktop launch run out of video memory.
+            rows = tuple(
+                r
+                for r in rows
+                if r.when not in _QWEN4_24GB_DESKTOP_LAUNCH
+                and (r.env != _DFLASH_COPY_DRAFTS_ENV or _card24_short_context(cmd))
+            )
         if (
             margin is not None
             and (_single_device_fit_margin(cmd, _env) or 0)
@@ -45930,7 +45985,7 @@ class LlamaCppBackend:
             row is None
             and _x86_64_linux()
             and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
-            and _card24_fit_target_argv(
+            and (_card24_reserve_mib if typed_room else _card24_fit_target_argv)(
                 cmd,
                 _env,
                 _arch,
@@ -45951,7 +46006,7 @@ class LlamaCppBackend:
             floor
             and _LM_GROW_FLOOR_ENV not in _env
             # The floor without the raised target is slower.
-            and margin is None
+            and (margin is None or typed_room)
             and _pin_backend() == "cuda"
             and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
         ):

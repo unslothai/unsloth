@@ -5307,7 +5307,9 @@ def test_two_cards_on_auto_leave_the_projector_to_the_processor(
 
 
 COPY_DRAFTS = "LLAMA_DFLASH2_P_CUM"
-DFLASH3 = ["--spec-type", "draft-dflash", "--spec-draft-n-max", "3", *CACHE, "--load-mode", "none"]
+Q4_K_XL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+DFLASH3 = ["--spec-type", "draft-dflash", "--spec-draft-n-max", "3", *Q4_K_XL]
+DFLASH3 += [*CACHE, "--load-mode", "none"]
 RTX3090 = {"arch": "qwen4exp", "gpu_free_mib": [24126], "cuda_sm": 86}
 
 
@@ -5335,7 +5337,8 @@ def test_long_drafts_while_the_drafter_is_sure(tmp_path, linux, sm, free):
         (DFLASH3, {"arch": "qwen35moe"}),
         (DFLASH3, {"backend": "rocm"}),
         (DFLASH3, {"backend": "vulkan"}),
-        ([*DFLASH3[:4], *DFLASH3[-2:]], {}),
+        ([*DFLASH3[:6], *DFLASH3[-2:]], {}),
+        ([*DFLASH3, "-m", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"], {}),
         (DFLASH3[:-2], {}),
         ([*DFLASH3[:-1], "mmap"], {}),
         ([*DFLASH3[:3], "2", *DFLASH3[4:]], {}),
@@ -5395,7 +5398,8 @@ def test_the_launch_allows_the_longest_draft_of_the_rule(
         lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: {0: 86, 1: 120})
     )
     monkeypatch.setattr(b, "_is_qwen4_model", lambda path = None: path != "flash-next.gguf")
-    cmd = [_copy_drafts_build(tmp_path), "-m", "m.gguf", *DFLASH3]
+    args = [*DFLASH3[:4], *DFLASH3[6:]]
+    cmd = [_copy_drafts_build(tmp_path), *Q4_K_XL, *args]
 
     def launch(cmd, card):
         env = b._pin_opt_in_spawn_env(
@@ -5406,11 +5410,11 @@ def test_the_launch_allows_the_longest_draft_of_the_rule(
 
     rule, out = launch(cmd, 0)
     assert (rule == lc._DFLASH_COPY_DRAFTS) is on
-    assert out == ([*cmd[:-5], "7", *DFLASH3[4:]] if on else cmd)
+    assert out == ([*cmd[:-5], "7", *args[4:]] if on else cmd)
     # A restart of the same command keeps the rule: 7 drafts without it lose.
     assert launch(out, 0) == (rule, out)
     assert launch(cmd, 1) == (None, cmd)
-    flash_next = [cmd[0], "-m", "flash-next.gguf", *DFLASH3]
+    flash_next = [cmd[0], "-m", "flash-next.gguf", *args]
     assert launch(flash_next, 0) == (None, flash_next)
 
 
