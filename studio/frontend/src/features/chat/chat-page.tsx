@@ -441,7 +441,7 @@ import { ExportFormatItems } from "./components/export-format-items";
 import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { SplitChatPane, SplitDropZone } from "./split-chat-pane";
-import { useMainThreadId, useSplitPaneStatus } from "./split-pane-status";
+import { focusSplitComposer, useMainThreadId, useSplitPaneStatus } from "./split-pane-status";
 import { focusPane, focusedProjectId, changeSplit, useChatSplitStore } from "./stores/chat-split-store";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
@@ -4645,7 +4645,7 @@ export function ChatPage({
       splitThreadId && nativeDropElementAt(point)?.closest("[data-split-chat-pane]")
         ? splitAttachmentTargetKey
         : undefined,
-    onAttachmentDrop: splitShown ? (key) => requestPane(Boolean(key)) : undefined,
+    onAttachmentDrop: splitShown ? (key) => requestPane(Boolean(key), true) : undefined,
     nativePathLeasesSupported,
     hasActiveModel,
     isModelLoading: Boolean(loadingModel) || modelLoading,
@@ -5720,7 +5720,7 @@ export function ChatPage({
 
   const pendingFocus = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => pendingFocus.current?.(), [splitShown, chatSplit?.threadId]);
-  const requestPane = (right: boolean) => {
+  const requestPane = (right: boolean, focusInput = false) => {
     pendingFocus.current?.();
     let cancelled = false;
     let stop: (() => void) | undefined;
@@ -5737,13 +5737,15 @@ export function ChatPage({
       }
       stop?.();
       stop = undefined;
-      if (!deferWhileThreadSettingsLoad(apply, { allowDefaults: true })) focusPane(runtime, right);
+      if (deferWhileThreadSettingsLoad(apply, { allowDefaults: true })) return;
+      focusPane(runtime, right);
+      if (focusInput) focusSplitComposer(right ? "right" : "left");
     };
     apply();
   };
   const paneSurfaces = ".aui-thread-root, .unsloth-composer-shell, .character-stage, .character-novel-figures, [data-project-landing]";
-  const focusMainPane = (event: { target: EventTarget }) => {
-    if (event.target instanceof Element && (event.target.matches("[data-main-chat-pane]") || event.target.closest(paneSurfaces))) requestPane(false);
+  const focusMainPane = (event: { target: EventTarget }, drop = false) => {
+    if (event.target instanceof Element && (event.target.matches("[data-main-chat-pane]") || event.target.closest(paneSurfaces))) requestPane(false, drop);
   };
   const blockInactiveAction = (event: React.SyntheticEvent) => {
     if (!(event.target instanceof Element) || !event.target.closest(paneSurfaces)) return;
@@ -5752,8 +5754,8 @@ export function ChatPage({
     event.preventDefault();
     event.stopPropagation();
   };
-  const focusSplitPane = ({ target }: { target: EventTarget }) => {
-    if (target instanceof Element && !target.closest('[data-testid="split-pane-close"]')) requestPane(true);
+  const focusSplitPane = ({ target }: { target: EventTarget }, drop = false) => {
+    if (target instanceof Element && !target.closest('[data-testid="split-pane-close"]')) requestPane(true, drop);
   };
   useLayoutEffect(() => {
     if (!splitOwnsFocus) {
@@ -6066,7 +6068,7 @@ export function ChatPage({
             onFocusCapture={splitShown ? focusMainPane : undefined}
             onPointerDownCapture={splitShown ? focusMainPane : undefined}
             onDropCapture={splitShown ? (e) => {
-              if (e.dataTransfer.files.length) focusMainPane(e);
+              if (e.dataTransfer.files.length) focusMainPane(e, true);
             } : undefined}
             onClickCapture={splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={splitFocused ? blockInactiveAction : undefined}
@@ -6152,7 +6154,7 @@ export function ChatPage({
             onFocusCapture={splitShown ? focusSplitPane : undefined}
             onPointerDownCapture={splitShown ? focusSplitPane : undefined}
             onDropCapture={splitShown ? (e) => {
-              if (e.dataTransfer.files.length) focusSplitPane(e);
+              if (e.dataTransfer.files.length) focusSplitPane(e, true);
             } : undefined}
             onClickCapture={!splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}

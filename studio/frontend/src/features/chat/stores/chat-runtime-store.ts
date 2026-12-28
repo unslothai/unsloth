@@ -1093,7 +1093,7 @@ function defaultChatApps(
 }
 
 function hasPickedApps(state: ChatRuntimeStore): boolean {
-  return state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds);
+  return state.restoredDraftApps || (state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds));
 }
 
 const temporaryPillEdits = new Set<string>();
@@ -1134,7 +1134,7 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
 }
 
 let parkedPaneDraft: { owner: string | null } & Pick<ChatRuntimeStore,
-  "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds" | "mcpEnabledForChat"
+  "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds" | "mcpEnabledForChat" | "deepResearchEnabled"
 > | undefined;
 
 export function promoteParkedDraft(id: string) {
@@ -1146,6 +1146,7 @@ export function promoteParkedDraft(id: string) {
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
+    restoredDraftApps: false,
     mcpChatServerIds: defaultChatApps(),
     mcpChatEpoch: state.mcpChatEpoch + 1,
   };
@@ -3488,6 +3489,7 @@ type ChatRuntimeStore = {
   searchImages: boolean;
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
+  restoredDraftApps?: boolean;
   mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => boolean;
@@ -6595,7 +6597,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           draftEpoch: current.draftEpoch,
           codexFastMode: current.codexFastMode,
           chatAutoCompactPercent: current.chatAutoCompactPercent,
-          mcpEnabledForChat: current.mcpEnabledForChat,
+          deepResearchEnabled: current.deepResearchEnabled,
+          mcpEnabledForChat: ownPill(current, "mcpEnabledForChat"),
           mcpChatServerIds: current.mcpChatServerIds,
         }
       : undefined;
@@ -6624,13 +6627,18 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
+        ...(options?.draftMaterialized && { restoredDraftApps: false }),
         ...(carryAutoCompact ? { chatAutoCompactThreadId: activeThreadId } : {}),
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? clearDraftChatSettings(state)
           : {}),
         ...(restore && {
+          restoredDraftApps: true,
           codexFastMode: restore.codexFastMode,
-          ...changedPills("mcpEnabledForChat", restore.mcpEnabledForChat),
+          deepResearchEnabled: restore.deepResearchEnabled &&
+            state.permissionMode !== "full" && !createImageHoldsResearch() &&
+            !isPillClampedOff(state, "deepResearchEnabled"),
+          mcpEnabledForChat: restore.mcpEnabledForChat,
           mcpChatServerIds: restore.mcpChatServerIds,
           chatAutoCompactPercent: restore.chatAutoCompactPercent,
           chatAutoCompactThreadId: activeThreadId,

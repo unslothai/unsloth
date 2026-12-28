@@ -274,6 +274,26 @@ test("a split chat cannot turn off the app selected in a parked draft", async (t
   assert.equal(state().deepResearchEnabled, false);
 });
 
+test("an app picked beside a parked draft changes the next chat, not its research mode", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  openNewChat(runtime);
+  state().setDeepResearchEnabled(true);
+  assert.equal(state().deepResearchEnabled, true);
+  state().setActiveThreadId("B", { paneFocus: true });
+  state().applyThreadScopedSettings("B", null);
+  state().selectMcpServers(["calendar"]);
+  state().setActiveThreadId(null, { paneFocus: true });
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().deepResearchEnabled, true);
+  assert.equal(state().toolsEnabled, false);
+  assert.equal(state().mcpEnabledForChat, false);
+  state().resetDraftChatSettings();
+  openNewChat(runtime);
+  assert.equal(state().deepResearchEnabled, false);
+  assert.deepEqual(apps(runtime), [true, ["calendar"]]);
+});
+
 test("apps picked in an open chat start the next new chat, until MCP is turned off", async (t) => {
   const runtime = await boot(t);
   const state = () => runtime.useChatRuntimeStore.getState();

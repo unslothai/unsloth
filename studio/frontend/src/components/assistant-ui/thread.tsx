@@ -7651,6 +7651,7 @@ const ComposerToolsMenu: FC<{
   }, []);
 
   const [plusOpen, setPlusOpen] = useState(false);
+  const pendingTrigger = useRef<string | undefined>(undefined);
   const plusText = useAuiState(({ composer }) => (plusOpen ? composer.text : ""));
   const setPlusText = (next: string) =>
     flushResourcesSync(() => aui.composer().setText(next));
@@ -7660,7 +7661,10 @@ const ComposerToolsMenu: FC<{
     setPlusText,
     inputRef,
     () => setPlusMenuOpen(false),
-    () => setPlusMenuOpen(true),
+    () => {
+      if (blocked) pendingTrigger.current = inputRef.current?.value;
+      else setPlusMenuOpen(true);
+    },
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
@@ -7676,9 +7680,23 @@ const ComposerToolsMenu: FC<{
       search.reset();
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (blocked && plusOpen) setPlusMenuOpen(false);
-  }, [blocked, plusOpen]);
+    if (blocked || !pendingTrigger.current) return;
+    const prefix = pendingTrigger.current;
+    pendingTrigger.current = undefined;
+    const input = inputRef.current;
+    if (input && input === document.activeElement && input.value.startsWith(prefix)) {
+      setPlusMenuOpen(true);
+    }
+  }, [blocked, plusOpen, inputRef]);
+  useEffect(() => {
+    if (!blocked) return;
+    const input = inputRef.current;
+    const clear = () => { pendingTrigger.current = undefined; };
+    input?.addEventListener("blur", clear);
+    return () => input?.removeEventListener("blur", clear);
+  }, [blocked, inputRef]);
   const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   useEffect(() => {
     if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);
