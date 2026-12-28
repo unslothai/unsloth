@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import textwrap
+import threading
 import warnings
 import weakref
 import contextlib
@@ -6207,32 +6208,44 @@ def _first_tensor_device(args, kwargs):
     return None
 
 
-@contextlib.contextmanager
-def _router_loss_on_head_device(model):
-    """TRL adds the router loss, computed on the first router's GPU, to a loss on the head's GPU."""
-    try:
-        from transformers.models.mixtral import modeling_mixtral as mixtral
+# Set only while a split model's fused forward runs, and only in its own thread.
+_ROUTER_LOSS = threading.local()
 
-        router_loss = mixtral.load_balancing_loss_func
+
+def _router_loss_on_head_device():
+    """TRL adds the router loss, computed on the first router's GPU, to a loss on the head's GPU."""
+    from transformers.models.mixtral import modeling_mixtral as mixtral
+
+    router_loss = mixtral.load_balancing_loss_func
+    if getattr(router_loss, "_unsloth_on_head_device", False):
+        return
+
+    @functools.wraps(router_loss)
+    def load_balancing_loss_func(*args, **kwargs):
+        loss = router_loss(*args, **kwargs)
+        device = getattr(_ROUTER_LOSS, "device", None)
+        return loss.to(device) if device is not None and isinstance(loss, torch.Tensor) else loss
+
+    load_balancing_loss_func._unsloth_on_head_device = True
+    mixtral.load_balancing_loss_func = load_balancing_loss_func
+
+
+def _router_loss_device(model, kwargs):
+    """The GPU of the head when TRL is about to add a router loss, else None."""
+    try:
+        text_config = model.config.get_text_config()
+        wanted = getattr(text_config, "output_router_logits", False)
+        if not kwargs.get("output_router_logits", wanted):
+            return None
         head = model.get_output_embeddings()
         meta = getattr(head, "unsloth_weight_meta", None)  # a packed head would unpack for .weight
         device = (meta() if callable(meta) else head.weight).device
         if device.type == "meta" and getattr(head, "_hf_hook", None) is not None:
             device = head._hf_hook.execution_device
+        _router_loss_on_head_device()
     except (ImportError, AttributeError):
-        yield
-        return
-
-    @functools.wraps(router_loss)
-    def on_head_device(*args, **kwargs):
-        loss = router_loss(*args, **kwargs)
-        return loss.to(device) if isinstance(loss, torch.Tensor) else loss
-
-    mixtral.load_balancing_loss_func = on_head_device
-    try:
-        yield
-    finally:
-        mixtral.load_balancing_loss_func = router_loss
+        return None
+    return device
 
 
 class _ApplyOnInputDevice:
@@ -6318,8 +6331,12 @@ def patch_trl_fused_lm_head_devices():
         def forward(*f_args, **f_kwargs):
             if not f_kwargs.get("fused_lm_head", False):
                 return fused_forward(*f_args, **f_kwargs)
-            with _router_loss_on_head_device(model):
+            outer = getattr(_ROUTER_LOSS, "device", None)
+            _ROUTER_LOSS.device = _router_loss_device(model, f_kwargs)
+            try:
                 outputs = fused_forward(*f_args, **f_kwargs)
+            finally:
+                _ROUTER_LOSS.device = outer
             device = _first_tensor_device(f_args, f_kwargs)
             if device is None:
                 return outputs

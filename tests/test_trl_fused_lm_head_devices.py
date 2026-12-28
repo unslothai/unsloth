@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import ast
-import contextlib
 import functools
 import os
 import sys
+import threading
 import types
 from collections import OrderedDict
 
@@ -22,7 +22,9 @@ RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
     "_spans_several_devices",
     "_first_tensor_device",
+    "_ROUTER_LOSS",
     "_router_loss_on_head_device",
+    "_router_loss_device",
     "_ApplyOnInputDevice",
     "_bf16_autocast_fused_forward",
     "_keep_bf16_autocast_on_fused_forward",
@@ -38,13 +40,16 @@ def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
     ns = {
         "torch": torch,
-        "contextlib": contextlib,
         "functools": functools,
         "sys": sys,
+        "threading": threading,
         "types": types,
     }
     for node in ast.parse(src).body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in NAMES:
+        name = getattr(node, "name", None)
+        if isinstance(node, ast.Assign):
+            name = getattr(node.targets[0], "id", None)
+        if name in NAMES:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
     assert all(n in ns for n in NAMES)
     return ns
@@ -224,8 +229,11 @@ def test_missing_trl_helper_is_a_no_op(monkeypatch):
     assert not hasattr(utils, "add_fused_lm_head")
 
 
-def test_the_router_loss_joins_the_loss_on_the_device_of_the_head(fake_trl):
+@pytest.fixture
+def moe(fake_trl, monkeypatch):
+    """(split MoE model with its head on meta, Mixtral's module, router losses TRL's fused forward got)"""
     mixtral = pytest.importorskip("transformers.models.mixtral.modeling_mixtral")
+    monkeypatch.setattr(mixtral, "load_balancing_loss_func", mixtral.load_balancing_loss_func)
     utils, _, _ = fake_trl
     seen = []
 
@@ -235,27 +243,96 @@ def test_the_router_loss_joins_the_loss_on_the_device_of_the_head(fake_trl):
             *f_args,
             fused_lm_head = False,
             labels = None,
+            during = None,
             **f_kwargs,
         ):
-            from transformers.models.mixtral.modeling_mixtral import load_balancing_loss_func
-
-            gates = (torch.randn(labels.numel(), 4),)  # on the first router's device
-            seen.append(load_balancing_loss_func(gates, 4, 2, None))
-            loss = torch.zeros((), device = self.lm_head.weight.device)
-            return _Outputs(loss = loss, aux_loss = seen[-1])
+            if f_kwargs.get("output_router_logits"):
+                from transformers.models.mixtral.modeling_mixtral import load_balancing_loss_func
+                seen.append(load_balancing_loss_func(self.gates, 4, 2, None))
+            if during is not None:
+                during()
+            return _Outputs(loss = torch.zeros(()))
 
         model.forward = types.MethodType(_fused_forward, model)
 
     utils.add_fused_lm_head = _moe_fused_lm_head
     _load()["patch_trl_fused_lm_head_devices"]()
     model = _Model({"model.layers.0": 0, "lm_head": 1})
+    model.gates = (torch.randn(10, 4, requires_grad = True),)  # on the first router's device
     model.lm_head = torch.nn.Linear(4, 8, device = "meta")
     model.get_output_embeddings = lambda: model.lm_head
+    model.config = types.SimpleNamespace(get_text_config = lambda: types.SimpleNamespace())
     utils.add_fused_lm_head(model)
-    router_loss = mixtral.load_balancing_loss_func
-    ids = torch.zeros(2, 5, dtype = torch.long)
-    model(labels = ids.to("meta"), fused_lm_head = True)
+    return model, mixtral, seen
+
+
+IDS = torch.zeros(2, 5, dtype = torch.long)
+ROUTER = {"fused_lm_head": True, "output_router_logits": True}
+
+
+def _router_loss_device(mixtral):
+    return mixtral.load_balancing_loss_func((torch.randn(10, 4),), 4, 2).device.type
+
+
+def test_the_router_loss_joins_the_loss_on_the_device_of_the_head(moe):
+    model, mixtral, seen = moe
+    model(labels = IDS, **ROUTER)
     assert seen[-1].device.type == "meta"
-    assert mixtral.load_balancing_loss_func is router_loss
-    model(labels = ids)  # not the fused head: transformers moves it itself
+    assert seen[-1].requires_grad  # still reaches the routers
+    assert _router_loss_device(mixtral) == "cpu"
+    model(labels = IDS, output_router_logits = True)  # not the fused head: transformers moves it
     assert seen[-1].device.type == "cpu"
+
+
+def test_a_head_kept_by_an_offload_hook_uses_its_execution_device(moe):
+    model, _, seen = moe
+    model.lm_head._hf_hook = types.SimpleNamespace(execution_device = "cpu")
+    model(labels = IDS, **ROUTER)
+    assert seen[-1].device.type == "cpu"
+
+
+@pytest.mark.parametrize("router_logits", [{}, {"output_router_logits": False}])
+def test_without_a_router_loss_nothing_is_patched(moe, router_logits):
+    model, mixtral, seen = moe
+    router_loss = mixtral.load_balancing_loss_func
+    model.config.get_text_config = lambda: types.SimpleNamespace(
+        output_router_logits = bool(router_logits)
+    )
+    model(labels = IDS, fused_lm_head = True, **router_logits)
+    assert seen == []
+    assert mixtral.load_balancing_loss_func is router_loss
+
+
+def test_the_head_device_is_dropped_after_an_exception(moe):
+    model, mixtral, _ = moe
+
+    def _raise():
+        raise ValueError("stop")
+
+    with pytest.raises(ValueError, match = "stop"):
+        model(labels = IDS, during = _raise, **ROUTER)
+    assert _router_loss_device(mixtral) == "cpu"
+
+
+def test_the_head_device_stays_in_its_own_thread(moe):
+    model, mixtral, seen = moe
+    running, leave = threading.Barrier(3), [threading.Event(), threading.Event()]
+
+    def _train(event):
+        def _during():
+            running.wait(30)
+            event.wait(30)
+
+        model(labels = IDS, during = _during, **ROUTER)
+
+    threads = [threading.Thread(target = _train, args = (event,)) for event in leave]
+    for thread in threads:
+        thread.start()
+    running.wait(30)
+    during = _router_loss_device(mixtral)
+    for thread, event in zip(threads, leave):  # the first one in leaves first
+        event.set()
+        thread.join()
+    assert during == "cpu"
+    assert [loss.device.type for loss in seen] == ["meta", "meta"]
+    assert _router_loss_device(mixtral) == "cpu"
