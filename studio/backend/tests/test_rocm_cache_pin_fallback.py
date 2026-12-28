@@ -159,3 +159,20 @@ def test_iq3_experts_stay_mapped_where_the_pin_leaves_little_for_saved_chats(tmp
             plans[ids[group, "qwen4_35b_a3b_iq3xxs", a]][2] for a in ("chatsnamed", "chatsnamedoff")
         ]
         assert named_rows[0] == named_rows[1], group
+
+
+def test_the_expert_copy_on_windows_leaves_the_saved_chats_their_room(tmp_path):
+    arms = {}
+    for vram, free in ((8, 30.5), (12, 30.5), (16, 31)):
+        arms[f"copy{vram}"] = {
+            "total_mib": vram * 1024 - 16,
+            "free_mib": vram * 1024 - 400,
+            "ram_mib": 48384,
+            "avail_mib": int(free * 1024),
+            "rocm_answered": True,
+        }
+    ids = [f"rocm-win|qwen4_35b_a3b_iq3xxs|v{arm[4:]}|g4|r64|{arm}" for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for cid in ids:
+        assert int(H.flag(plans[cid][2], "--cache-ram")) >= 2048, (cid, plans[cid][1])
