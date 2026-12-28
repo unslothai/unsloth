@@ -82,10 +82,8 @@ test("the visual novel view keeps the rail above the composer's fade and refits 
 test("a tall draft in a short panel still leaves room for the rail", () => {
   const ROW = 8;
   const PADDING = 8;
-  // A tall chat keeps the 48px inset at each end.
   assert.equal(railMaxHeight(430, 430), 764);
   assert.equal(railMaxHeight(430, 192), 288);
-  // Half of the visible panel, from an empty message box down to a ten-line draft.
   let previous = Number.POSITIVE_INFINITY;
   for (const half of [125, 58, 47, 36, 25]) {
     const height = railMaxHeight(half, half + 200);
