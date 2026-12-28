@@ -259,7 +259,7 @@ def gate_torchao_import() -> None:
     """torchao imports torch._dynamo, and its probes keep a failed answer for the whole process."""
     try:
         gate_torch_stack_import("torchao probe", logger)
-    except Exception as exc:  # noqa: BLE001 -- the probe reports what it finds
+    except Exception as exc:  # noqa: BLE001
         logger.debug("torchao import gate skipped: %r", exc)
 
 
@@ -906,7 +906,7 @@ def _stop_if_diffusers_is_broken(cancel_event: Optional[threading.Event]) -> Non
     with _ModuleLockManager("diffusers"):
         try:
             import diffusers  # noqa: F401, PLC0415
-        except Exception as exc:  # noqa: BLE001 -- the load reports it
+        except Exception as exc:  # noqa: BLE001
             purge_partial_import("diffusers")
             cancel_event.import_error = exc.with_traceback(None)
             cancel_event.set()

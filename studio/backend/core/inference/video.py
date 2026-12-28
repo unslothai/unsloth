@@ -9531,7 +9531,7 @@ class VideoBackend:
         else:
             from .diffusion_families import _diffusers_package_has_file, family_selectable
 
-            # Importing diffusers takes seconds, so only a refusal does it here; load_pipeline checks the class.
+            # Importing diffusers is slow, so only a refusal imports it here.
             h3_model = "models/transformers/transformer_minimax_h3.py"
             if not family_selectable(fam) or (
                 fam.modular_workflow and _diffusers_package_has_file(h3_model) is False

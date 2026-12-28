@@ -257,7 +257,6 @@ def test_a_diffusers_that_cannot_be_imported_ends_the_download(warm, monkeypatch
 
     monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
     monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: case != "missing")
-    # "once": the second try works, so the load goes on.
     monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace() if case == "once" else None)
     stopped = []
 
