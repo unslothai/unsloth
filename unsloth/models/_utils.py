@@ -110,6 +110,7 @@ __all__ = [
     "auto_plan_depth",
     "block_swap_load_device",
     "begin_block_swap_load",
+    "check_layers_on_disk",
     "finish_block_swap_load",
     "planned_prefetch_depth",
     "trim_config_for_block_swap",
@@ -13665,17 +13666,32 @@ def _block_swap_shaped_fallback(swapper):
                 p.data = e
 
 
-def _check_layers_on_disk(state):
+def check_layers_on_disk(state):
     """A weight replaced after its layer went to disk is made from a placeholder: never train on that."""
-    if _swappable is None:
+    if _swappable is None or not getattr(state, "disk", None):
         return
-    for i in sorted(getattr(state, "disk", ())):
-        weights = [p for _, p in _swappable(state.layers[i]) if not _stays_in_ram(p)]
-        if weights and all(getattr(p, "_unsloth_disk", None) is None for p in weights):
+    import sys
+
+    owners = {}
+    for i, layer in enumerate(state.layers):
+        for _, p in _swappable(layer):
+            owners.setdefault(id(p), set()).add(i)
+    for i in sorted(state.disk):
+        for name, p in _swappable(state.layers[i]):
+            # Small and shared weights never went to disk.
+            if (
+                _stays_in_ram(p)
+                or len(owners[id(p)]) > 1
+                or getattr(p, "_unsloth_disk", None) is not None
+            ):
+                continue
+            compressors = sys.modules.get("compressed_tensors.compressors")
+            old = compressors is not None and not hasattr(compressors, "decompress_module")
             raise RuntimeError(
                 f"Unsloth: offload_layers put layer {i} on disk while the model loaded, because host RAM is too "
-                "small for it, and a later load step then replaced its weights. Load this checkpoint without "
-                "offload_layers, or on a machine with more free RAM."
+                f"small for it, and a later load step then replaced its weight {name}. Load this checkpoint without "
+                "offload_layers, or on a machine with more free RAM"
+                + (", or update compressed-tensors to 0.15 or newer." if old else ".")
             )
 
 
@@ -13688,7 +13704,6 @@ def finish_block_swap_load(
     """Call once the loader is done patching: the slot pool streams the layers' host copies."""
     if state is None or getattr(state, "layers", None) is None or not state.indices:
         return None
-    _check_layers_on_disk(state)
     head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     weight = getattr(head, "weight", None)
     device = weight.device if weight is not None and weight.device.type == "cuda" else None

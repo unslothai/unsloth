@@ -17,6 +17,10 @@ if disk.disk_tier_reason() is not None:
     pytest.skip(reason = "no disk tier here", allow_module_level = True)
 
 import transformers
+from compressed_tensors import compressors
+
+if not hasattr(compressors, "decompress_module"):
+    pytest.skip(reason = "needs compressed-tensors 0.15", allow_module_level = True)
 from compressed_tensors.compressors import BaseCompressor
 from compressed_tensors.quantization import QuantizationConfig
 from compressed_tensors.quantization.utils import calculate_qparams
@@ -160,6 +164,10 @@ def _write(path, arch, name):
         packed = compressor.compress(
             {"weight": weight} | _scales(name, weight, args, scheme), scheme
         )
+        try:
+            compressor.decompress(dict(packed), scheme)
+        except NotImplementedError:
+            pytest.skip(reason = f"this compressed-tensors cannot decode {name}")
         state |= {f"{module}.{k}": v.contiguous() for k, v in packed.items()}
     os.makedirs(path)
     save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
@@ -217,7 +225,7 @@ def test_a_layer_on_disk_keeps_its_weights(tmp_path, monkeypatch, arch, name):
     plain = _plain(path)
     monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", "1KB")
     model, state = _offloaded(path)
-    _utils._check_layers_on_disk(state)
+    _utils.check_layers_on_disk(state)
     assert _same_weights(model, plain) == set(range(LAYERS))
     status = lambda m: m.hf_quantizer.compressor.quantization_config.quantization_status
     assert status(model) == status(plain)
@@ -228,7 +236,7 @@ def test_layers_in_host_ram_keep_their_weights(tmp_path):
     path = _write(tmp_path / "model", "qwen3", "int4")
     model, state = _offloaded(path)
     assert not state.disk
-    _utils._check_layers_on_disk(state)
+    _utils.check_layers_on_disk(state)
     assert not _same_weights(model, _plain(path))
     ids = torch.arange(12)[None]
     with torch.no_grad():
@@ -241,7 +249,64 @@ def test_lost_weights_stop_the_load(tmp_path, monkeypatch):
     model, state = _offloaded(path, unpack = False)
     assert not model.model.layers[0].self_attn.q_proj.weight.any()
     with pytest.raises(RuntimeError, match = "put layer 0 on disk"):
-        _utils.finish_block_swap_load(model, state)
+        _utils.check_layers_on_disk(state)
+
+
+def test_one_lost_weight_stops_the_load(tmp_path, monkeypatch):
+    path = _write(tmp_path / "model", "qwen3", "fp8")
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", "1KB")
+    model, state = _offloaded(path)
+    layers = model.model.layers
+    _utils.check_layers_on_disk(state)
+    layers[1].mlp.shared = layers[2].mlp.shared = torch.nn.Parameter(
+        torch.ones(4, 4), requires_grad = False
+    )
+    _utils.check_layers_on_disk(state)
+    layers[2].mlp.up_proj.weight = torch.nn.Parameter(
+        torch.zeros_like(layers[2].mlp.up_proj.weight), requires_grad = False
+    )
+    with pytest.raises(RuntimeError, match = "layer 2 on disk.*mlp.up_proj.weight"):
+        _utils.check_layers_on_disk(state)
+
+
+@pytest.mark.parametrize("name", list(FORMATS))
+def test_the_ram_forecast_counts_unpacked_layers(tmp_path, monkeypatch, name):
+    if transformers.__version__ < "5":
+        pytest.skip(reason = "Transformers 4 loads a whole file before the first layer leaves")
+    path = _write(tmp_path / "model", "qwen3", name)
+    forecasts = []
+    to_come = block_swap._HostLoad._layers_to_come
+
+    def record(self, size, ref):
+        out = to_come(self, size, ref)
+        forecasts.append(sum(out) / len(out))
+        return out
+
+    monkeypatch.setattr(block_swap._HostLoad, "_layers_to_come", record)
+    model, _ = _offloaded(path)
+    layer = sum(p.nbytes for p in model.model.layers[0].parameters())
+    assert all(0.99 * layer < forecast < 1.2 * layer for forecast in forecasts)
+
+
+def test_a_load_that_fails_while_unpacking_can_be_repeated(tmp_path, monkeypatch):
+    path = _write(tmp_path / "model", "qwen3", "fp8")
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", "1KB")
+    decompress, calls = compressors.decompress_module, []
+
+    def fails_in_the_second_layer(module, *args, **kwargs):
+        calls.append(module)
+        if len(calls) == 10:
+            raise torch.cuda.OutOfMemoryError("no room")
+        return decompress(module, *args, **kwargs)
+
+    monkeypatch.setattr(compressors, "decompress_module", fails_in_the_second_layer)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        _offloaded(path)
+    monkeypatch.setattr(compressors, "decompress_module", decompress)
+    plain = _plain(path)
+    model, state = _offloaded(path)
+    _utils.check_layers_on_disk(state)
+    assert _same_weights(model, plain) == set(range(LAYERS))
 
 
 def test_an_unpacked_nvfp4_layer_is_named_in_the_saved_config(tmp_path, monkeypatch):
