@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""How Unsloth and Studio run llama.cpp's convert_lora_to_gguf.py: python -c LORA_CONVERTER_RUNNER SCRIPT ARGS."""
-
 JOINED_TENSORS = ("attn_qkv_gate", "ssm_beta_alpha", "hc_attn_down_inject", "hc_ffn_down_inject")
 
-# Adds the `ndim` that the script's LoRA tensors lack (the Muse Glimmer mapping reads it). Converters since 2026-12-28
-# join two projections' LoRAs and stop when only one has a LoRA; without the joined names they write them apart.
+# Adds `ndim` (Muse Glimmer reads it); unlists the joined tensors converters merge since 2026-12-28.
 LORA_CONVERTER_RUNNER = (
     f"JOINED = {JOINED_TENSORS!r}\n"
     + """
