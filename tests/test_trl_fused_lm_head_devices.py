@@ -231,7 +231,6 @@ def test_missing_trl_helper_is_a_no_op(monkeypatch):
 
 @pytest.fixture
 def moe(fake_trl, monkeypatch):
-    """(split MoE model with its head on meta, Mixtral's module, router losses TRL's fused forward got)"""
     mixtral = pytest.importorskip("transformers.models.mixtral.modeling_mixtral")
     monkeypatch.setattr(mixtral, "load_balancing_loss_func", mixtral.load_balancing_loss_func)
     utils, _, _ = fake_trl
@@ -258,7 +257,7 @@ def moe(fake_trl, monkeypatch):
     utils.add_fused_lm_head = _moe_fused_lm_head
     _load()["patch_trl_fused_lm_head_devices"]()
     model = _Model({"model.layers.0": 0, "lm_head": 1})
-    model.gates = (torch.randn(10, 4, requires_grad = True),)  # on the first router's device
+    model.gates = (torch.randn(10, 4, requires_grad = True),)
     model.lm_head = torch.nn.Linear(4, 8, device = "meta")
     model.get_output_embeddings = lambda: model.lm_head
     model.config = types.SimpleNamespace(get_text_config = lambda: types.SimpleNamespace())
@@ -278,9 +277,9 @@ def test_the_router_loss_joins_the_loss_on_the_device_of_the_head(moe):
     model, mixtral, seen = moe
     model(labels = IDS, **ROUTER)
     assert seen[-1].device.type == "meta"
-    assert seen[-1].requires_grad  # still reaches the routers
+    assert seen[-1].requires_grad
     assert _router_loss_device(mixtral) == "cpu"
-    model(labels = IDS, output_router_logits = True)  # not the fused head: transformers moves it
+    model(labels = IDS, output_router_logits = True)
     assert seen[-1].device.type == "cpu"
 
 
@@ -330,7 +329,7 @@ def test_the_head_device_stays_in_its_own_thread(moe):
         thread.start()
     running.wait(30)
     during = _router_loss_device(mixtral)
-    for thread, event in zip(threads, leave):  # the first one in leaves first
+    for thread, event in zip(threads, leave):
         event.set()
         thread.join()
     assert during == "cpu"

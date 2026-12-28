@@ -6208,7 +6208,6 @@ def _first_tensor_device(args, kwargs):
     return None
 
 
-# Set only while a split model's fused forward runs, and only in its own thread.
 _ROUTER_LOSS = threading.local()
 
 
@@ -6231,7 +6230,6 @@ def _router_loss_on_head_device():
 
 
 def _router_loss_device(model, kwargs):
-    """The GPU of the head when TRL is about to add a router loss, else None."""
     try:
         text_config = model.config.get_text_config()
         wanted = getattr(text_config, "output_router_logits", False)
