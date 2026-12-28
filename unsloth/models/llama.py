@@ -197,6 +197,7 @@ from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference_ok,
 )
 from ..kernels import fast_lora as _fast_lora
+from ..kernels.input_rounding import prepare_input_rounding
 from ..kernels.fast_lora import arm_mlp_output_unread, disarm_mlp_output_unread
 from . import _decode_graphs
 from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
@@ -6409,6 +6410,7 @@ class FastLlamaModel:
             f"{n_qkv} QKV layers, {n_o} O layers and {n_mlp} MLP layers.{unfused_reason}",
         )
         if n_qkv + n_o + n_mlp > 0:
+            prepare_input_rounding(model)
             # Only layers whose fused kernels were installed (the qwen2 fallback counts unfused QKV).
             set_deepspeed_fused_lora_leaf_modules(
                 _fused_lora_layers(model.model.model.layers, _apply_lora_mlp)

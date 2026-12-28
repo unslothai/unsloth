@@ -26,6 +26,7 @@ from ..bnb_availability import native_kernels_ready
 from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
+from .input_rounding import apply_rounding_straight_through, shared_input_rounding
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
 from .fp8 import _fp8_add_pays, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
@@ -2818,8 +2819,29 @@ def fast_linear_forward(
     ):
         result = proj(X)
         return result if out is None else out.copy_(result)
+    rounding = shared_input_rounding((proj,))
+    if rounding is False:
+        result = proj(X)
+        return result if out is None else out.copy_(result)
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
+    if rounding is not None:
+        flat = X.reshape(-1, in_dim)
+        XA = None if lora_A is None else torch_matmul(flat, lora_A.to(X.dtype).t())
+        result = matmul_lora(
+            apply_rounding_straight_through(rounding, flat),
+            W,
+            W_quant,
+            lora_A,
+            lora_B,
+            lora_S,
+            XA = XA,
+            fused = not _has_lora_dropout_module(proj),
+        )
+        if bias is not None:
+            result += bias
+        result = result.view(bsz, q_len, -1)
+        return result if out is None else out.copy_(result)
     # Forward AD: the decode kernels below drop or reject tangents.
     if q_len != 1 or _forward_ad_active():
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
