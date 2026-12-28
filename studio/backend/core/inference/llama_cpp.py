@@ -18748,8 +18748,7 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 832,
         hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
     ),
-    # With the experts memory-mapped, 544 kept the first long prompt after a return to a saved chat from
-    # running its micro-batches together (2 MiB short, 0.64x). 512 leaves 347 MiB free at the lowest.
+    # Mapped experts: at 544 the first long prompt after a return to a saved chat runs its micro-batches one by one.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
