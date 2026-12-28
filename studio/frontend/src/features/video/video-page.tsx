@@ -50,6 +50,9 @@ import {
   COMPOSER_NOTE,
   COMPOSER_ROW,
   COMPOSER_RUN,
+  NARROW_HIDDEN,
+  RUN_AWAY,
+  PHONE_HIDDEN,
   COMPOSER_STOP,
   keepPlace,
   ComposerChip,
@@ -66,10 +69,9 @@ import {
   WallViewer,
   RatioGlyph,
   RatioTiles,
-  TOOL_RAIL_OVER,
-  TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
+  useToolRailPane,
   WallControls,
   DictateButton,
   RunArrow,
@@ -93,6 +95,7 @@ import {
   loadedModelRef,
   modelSettings,
   sameSettings,
+  showComposer,
   useCreateView,
   usePromptHistory,
   useOverPictures,
@@ -114,6 +117,8 @@ import {
 } from "@/components/media-generate-bar";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { ViewerPill } from "@/components/media-viewer";
+import { useExampleElsewhere } from "@/features/create/library-examples";
+import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { ImageDropzone } from "@/components/image-dropzone";
 import {
@@ -121,6 +126,7 @@ import {
   useImageWorkflowStore,
 } from "@/features/images/stores/image-workflow-store";
 import { type DiffusionLoraInfo, type LoraSpecInput, listDiffusionLoras } from "@/features/images/api";
+import { FIRST_FAMILY } from "@/features/images/train/train-families";
 import { DiffusionTrainPanel } from "@/features/images/train/diffusion-train-panel";
 import {
   TrainBaseSelector,
@@ -337,7 +343,7 @@ import { classifiedAttachmentFile } from "@/lib/video-utils";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
-import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
+import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
@@ -1456,7 +1462,7 @@ function VideoGenerator({
   if (pageMode === "restyle" && !restyleMounted) setRestyleMounted(true);
   const [restyleRecipe, setRestyleRecipe] = useState<RestyleRecipe | null>(null);
   const [trainFamilies, setTrainFamilies] = useState<TrainFamilyOption[]>([]);
-  const [trainFamilyName, setTrainFamilyName] = useState("flux.1");
+  const [trainFamilyName, setTrainFamilyName] = useState(FIRST_FAMILY.video);
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
@@ -1473,6 +1479,7 @@ function VideoGenerator({
   const [savedSeed, setSavedSeed] = useState<number | null>(null);
   const setViewing = useCreateView((s) => s.setViewing);
   const fullWidth = useCreateView((s) => s.fullWidth);
+  const railPane = useToolRailPane(fullWidth);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
   const isMounted = useRef(true);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1628,6 +1635,7 @@ function VideoGenerator({
   const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
   const holdStart = useCallback((start: VideoStart, from: "animate" | "continue" = "animate") => {
     setPageMode("create");
+    showComposer();
     setStartFrom(from);
     setHeldStart(start);
     if (start.prompt) setPrompt((current) => (current.trim() ? current : (start.prompt ?? "")));
@@ -2155,6 +2163,7 @@ function VideoGenerator({
         toast.success("Settings restored. Add the source clip again to reproduce this clip.");
         return;
       }
+      showComposer();
       // A loading pick must not apply defaults or rollback over this restore.
       restoredClip.current = null;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
@@ -3025,7 +3034,7 @@ function VideoGenerator({
     },
     [pickGuard, revertPick, pickToast],
   );
-  const { stage, progress: stagedProgress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       if (!active) {
@@ -3048,7 +3057,6 @@ function VideoGenerator({
       stagedQuantRevert.current = null;
     },
   });
-  usePickToastProgress(pickToast, stagedProgress);
 
   useEffect(() => {
     if (!active || !stagedLoadDeferred.current) return;
@@ -3150,11 +3158,10 @@ function VideoGenerator({
             toastId: pickToastId,
           };
           stagedQuantRevert.current = ownRevert;
-          const staged = stage(entries);
+          stage(entries);
           pickToast.setPhase(
             pickToastId,
             "downloading",
-            staged,
             stagedDownloadRepoId(entries, opts.displayRepoId ?? repoId),
           );
           return true;
@@ -3999,6 +4006,7 @@ function VideoGenerator({
     }
     const provider = hosted?.provider_name ?? null;
     setFollowed({ provider });
+    useCreateView.getState().startRun("video");
     setGenStep(null);
     genVideoId.current = null;
     admitting.current = true;
@@ -4275,8 +4283,13 @@ function VideoGenerator({
       (busy === null &&
         status !== null &&
         (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown))));
+  const opening = busy === "loading" && !hosted && !generating;
   const modelPicker = (
-    <ComposerModel choosing={needsModel}>
+    <ComposerModel
+      choosing={needsModel}
+      loading={opening}
+      className={generating ? NARROW_HIDDEN : undefined}
+    >
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
@@ -4296,7 +4309,7 @@ function VideoGenerator({
           loaded={busy === "unloading" ? false : undefined}
           onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
           variant="ghost"
-          className={needsModel ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+          className={cn(needsModel ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, busy === "loading" && NARROW_HIDDEN)}
           triggerLabel={needsModel ? "Select model" : undefined}
           align="end"
           task={VIDEO_GEN_TASKS}
@@ -4332,7 +4345,7 @@ function VideoGenerator({
               className={COMPOSER_STOP}
               onClick={() => void handleCancelLoad()}
             >
-              Cancel load
+              <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
             </Button>
           </TooltipTrigger>
           <TooltipContent>Stop loading this model</TooltipContent>
@@ -4495,6 +4508,8 @@ function VideoGenerator({
   ].filter((frame) => frame.src || "icon" in frame);
   const recallPrompt = usePromptHistory("video", setPrompt);
   useOverPictures(active);
+  const favoritesOpen = useCreateView((s) => s.favorites);
+  const takeExample = useExampleElsewhere();
   const ideas = usePromptIdeas({
     kind: "video",
     active,
@@ -4513,6 +4528,7 @@ function VideoGenerator({
         describeTarget,
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
+    showComposer();
     const use = (dataUrl: string) => {
       if (target === "describe") void ideas.offer(dataUrl);
       else if (target === "add") addStart(dataUrl);
@@ -4740,6 +4756,7 @@ function VideoGenerator({
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
             active={active && pageMode === "train"}
+            page="video"
             loadedFamily={null}
             loadedBaseRepo={null}
             onTrainingComplete={() => useImageWorkflowStore.getState().noteTrainingComplete()}
@@ -4768,7 +4785,7 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", railPane)}
           >
             <ToolRail {...tools} floating={fullWidth} dataTour="video-tools" />
             <input
@@ -4830,6 +4847,8 @@ function VideoGenerator({
               ratio={shownSize ? shownSize[0] / shownSize[1] : 16 / 9}
               hasAudio={Boolean(status?.has_audio)}
               preview={livePreview}
+              examples={favoritesOpen ? IMAGE_EXAMPLES : undefined}
+              onExample={takeExample}
               action={(item) =>
                 wallMedia(item.id) === "video"
                   ? { label: "Continue", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }
@@ -4883,6 +4902,7 @@ function VideoGenerator({
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
+                    dir="auto"
                     rows={1}
                     aria-label="Prompt"
                     className={COMPOSER_INPUT}
@@ -4939,12 +4959,13 @@ function VideoGenerator({
                       />
                     ) : (
                       <>
-                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" popover={sizeControls}>
+                        <ComposerChip icon={<RatioGlyph ratio={shownSize[0] / shownSize[1]} />} label="Size" short="icon" popover={sizeControls}>
                           {shownSize[0]} × {shownSize[1]}
                         </ComposerChip>
                         <ComposerChip
                           icon={<HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4" />}
                           label="Length"
+                          short="text-narrow"
                           popover={
                             <>
                               {durationField}
@@ -4966,8 +4987,8 @@ function VideoGenerator({
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
                   {modelPicker}
-                  <div className={COMPOSER_RUN}>
-                    <DictateButton active={active && pageMode === "create"} />
+                  <div className={cn(COMPOSER_RUN, opening ? NARROW_HIDDEN : needsModel && !generating && RUN_AWAY)}>
+                    <DictateButton active={active && pageMode === "create"} className={PHONE_HIDDEN} />
                     {generating ? (
                       <>
                         <Button
@@ -4995,13 +5016,14 @@ function VideoGenerator({
                             <TooltipTrigger asChild={true}>
                               <Button
                                 type="button"
+                                aria-label="Reapply"
                                 className={COMPOSER_STOP}
                                 variant="secondary"
                                 disabled={busy !== null || clipHere}
                                 onClick={handleReapply}
                               >
                                 <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
-                                Reapply
+                                <span className={PHONE_HIDDEN}>Reapply</span>
                                 {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
                               </Button>
                             </TooltipTrigger>

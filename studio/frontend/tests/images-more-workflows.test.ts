@@ -26,7 +26,7 @@ test("an unpinned Images row opens its workflows from More", () => {
   const images = block(
     SIDEBAR,
     "function ImagesMoreSubmenu(",
-    "function AudioMoreSubmenu(",
+    "function MediaRailFlyout<",
   );
   assert.match(images, /<MediaMoreSubmenu/);
   assert.match(images, /tabs=\{WORKFLOW_TABS\}/);
@@ -58,5 +58,6 @@ test("an Images workflow picked from a flyout selects it and opens Images", () =
     /useImageWorkflowStore\.getState\(\)\.setWorkflow\(workflowId\);/,
   );
   assert.match(pick, /navigate\(\{ to: "\/images" \}\);/);
+  assert.match(pick, /useCreateView\.getState\(\)\.setFavorites\(false\);/);
   assert.match(pick, /closeMobileIfOpen\(\);/);
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { pausePlayback } from "@/features/library/audio-playback";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
   applyDictationDictionary,
@@ -67,9 +68,12 @@ export async function openDictationMicrophone(
       if (!saved || !isMissingDeviceError(error) || !wanted()) throw error;
       return navigator.mediaDevices.getUserMedia({ audio });
     });
-  if (wanted()) return stream;
-  stopStream(stream);
-  return null;
+  if (!wanted()) {
+    stopStream(stream);
+    return null;
+  }
+  pausePlayback();
+  return stream;
 }
 
 export function onMicrophoneLost(stream: MediaStream, lost: () => void): void {

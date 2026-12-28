@@ -64,15 +64,17 @@ CELLS = {
 def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("drafter_beside")
     cells = list(CELLS.values())
-    new, old = H.plan_variants(
+    new, old, auto = H.plan_variants(
         root,
         [
-            (cells, {}),
+            (cells, {"UNSLOTH_DFLASH_BESIDE_MODEL": "1"}),
             (cells, {"UNSLOTH_DFLASH_BESIDE_MODEL": "0"}),
+            (cells, {}),
         ],
         PROFILES,
     )
-    return lambda name, today = False: (old if today else new)[CELLS[name]][2]
+    # today: True = the plan without the drafter, None = the switch not set.
+    return lambda name, today = False: {True: old, False: new, None: auto}[today][CELLS[name]][2]
 
 
 def _shape(argv):
@@ -89,6 +91,41 @@ def test_a_whole_model_gets_its_drafter_at_the_same_context(plans, card):
     assert H.flag(argv, "--batch-size") == "512"
     assert _shape(argv) == _shape(today)
     assert H.flag(argv, "-ngl") == H.flag(today, "-ngl") == "-1"
+
+
+@linux_only
+def test_an_untimed_card_or_file_keeps_its_plan(plans):
+    names = lambda argv: [Path(arg).name for arg in argv]  # noqa: E731
+    for name in CELLS:
+        assert names(plans(name, None)) == names(plans(name, True)), name
+
+
+@pytest.mark.parametrize(
+    "quant, total, sm, wanted",
+    [
+        ("UD-IQ2_M", 16311, 120, True),
+        ("UD-IQ2_M", 16376, 89, False),
+        ("UD-IQ2_M", 16311, None, False),
+        ("UD-IQ2_M", 24564, 120, False),
+        ("UD-IQ2_M", None, 120, False),
+        ("UD-IQ3_XXS", 16311, 120, False),
+        ("UD-Q4_K_M", 24564, 89, True),
+        ("UD-Q4_K_M", 24576, 86, True),
+        ("UD-Q4_K_M", 20475, 89, False),
+        ("UD-Q4_K_S", 24564, 89, False),
+        ("UD-Q4_K_XL", 32607, 120, False),
+    ],
+)
+def test_the_drafter_goes_only_where_it_was_timed(monkeypatch, quant, total, sm, wanted):
+    import core.inference.llama_cpp as lc
+    args = (f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf", total, lambda: sm)
+    for platform, wsl in (("linux", False), ("linux", True), ("win32", False)):
+        monkeypatch.setattr(lc.sys, "platform", platform)
+        monkeypatch.setattr(lc, "_is_wsl", lambda wsl = wsl: wsl)
+        timed = wanted and platform == "linux" and not wsl
+        for switch, want in (("", timed), ("on", True), ("off", False)):
+            monkeypatch.setenv("UNSLOTH_DFLASH_BESIDE_MODEL", switch)
+            assert lc._dflash_beside_wanted(*args) is want, (platform, wsl, switch)
 
 
 @linux_only

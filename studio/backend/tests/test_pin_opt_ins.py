@@ -33,6 +33,7 @@ ALL = (
     "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
+    "GGML_ALLOC_PLANS_COPIES",
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
@@ -168,6 +169,7 @@ ALL = (
     "LLAMA_INKLING_DENSE_NMAX",
     "LLAMA_INKLING_DENSE_NMAX",
     "GGML_HIP_FA_STEP_SKIP",
+    "GGML_HIP_FA_STEP_SKIP",
     "LLAMA_MOE_BORROW_VISITS",
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
@@ -233,7 +235,7 @@ ALL = (
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
-    *("LLAMA_DFLASH2_P_CUM",) * 3,
+    *("LLAMA_DFLASH2_P_CUM",) * 4,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -1136,6 +1138,88 @@ def test_nucleus_any_model_on_cuda(tmp_path, arch):
 def test_nucleus_only_where_the_device_top_k_runs(tmp_path, backend):
     done, env = _run(_build(tmp_path, NUCLEUS_LIBS), [], arch = "gpt-oss", backend = backend)
     assert done == [] and env == {}
+
+
+def test_qwen4_keeps_its_memory_plans_when_split_over_two_cards(tmp_path, monkeypatch, linux):
+    key = "GGML_ALLOC_PLANS_COPIES"
+    binary = _build(tmp_path, {"libggml-base.so": (key,)})
+    model = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    whole = [*model, "-ngl", "-1", "--fit", "off", *MTP]
+    two = {"arch": "qwen4exp", "n_gpus": 2}
+    on, off = ([key], {key: "1"}), ([], {})
+    assert _run(binary, whole, **two) == on
+    assert _run(binary, whole + ["--split-mode", "layer"], **two) == on
+    for change in (
+        {"n_gpus": 1}, {"n_gpus": None}, {"n_gpus": 3}, {"arch": "qwen35"},
+        {"backend": "rocm"}, {"backend": "vulkan"}, {"backend": "cpu"},
+    ):  # fmt: skip
+        assert _run(binary, whole, **{**two, **change}) == off, change
+    for extra in (
+        ["--split-mode", "tensor"], ["--split-mode", "none"], ["--fit", "on"], ["-ngl", "20"],
+        ["-ot", "exps=CPU"], ["--no-kv-offload"], CACHE,
+        ["-m", "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"], ["-m", "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"],
+    ):  # fmt: skip
+        assert _run(binary, whole + extra, **two) == off, extra
+    assert _run(binary, whole[: -len(MTP)], **two) == off
+    for value in ("0", "1"):
+        assert _run(binary, whole, env = {key: value}, **two) == ([], {key: value})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libggml-base.so": ("GGML_ALLOC_PLANS",)}), whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        assert _run(binary, whole, **two) == off
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "off")
+    assert _run(binary, whole, **two) == off
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
+    assert _run(binary, whole, **{**two, "backend": "rocm", "n_gpus": 3}) == on
+    assert _run(binary, whole, **{**two, "n_gpus": 1}) == off
+
+
+@pytest.mark.parametrize(
+    "names, sms, on",
+    [
+        (["NVIDIA RTX 4000 Ada Generation"] * 2, (89, 89), True),
+        (["NVIDIA RTX A4000"] * 2, (86, 86), True),
+        (["NVIDIA GeForce RTX 5070 Ti"] * 2, (120, 120), False),
+        (["NVIDIA GeForce RTX 2080 Ti"] * 2, (75, 75), False),
+        (["NVIDIA RTX A4000"] * 2, (), False),
+        (["NVIDIA RTX A4000"] * 2, (86,), False),
+        (["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4080"], (89, 89), False),
+        (["NVIDIA GeForce RTX 4090", "NVIDIA GeForce GTX 1660"], (89, 75), False),
+        (["NVIDIA RTX A4000"] * 2 + ["NVIDIA GeForce GT 1030"], (86, 86, 61), True),
+        ([], (89, 89), False),
+    ],
+)
+def test_only_timed_pairs_keep_their_memory_plans(tmp_path, monkeypatch, linux, names, sms, on):
+    from utils.hardware import nvidia
+
+    key = "GGML_ALLOC_PLANS_COPIES"
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _binary: "cuda", raising = False)
+    monkeypatch.setattr(
+        nvidia, "query_rows", lambda *a, **k: [[str(i), name] for i, name in enumerate(names)]
+    )
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: dict(enumerate(sms)))
+    )
+    cmd = [
+        _build(tmp_path, {"libggml-base.so": (key,)}),
+        *("-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-ngl", "-1", "--fit", "off", *MTP),
+    ]
+
+    def value(ids = (0, 1)):
+        return (b._pin_opt_in_spawn_env(cmd, {}, ids, no_gpu = False) or {}).get(key)
+
+    assert value() == ("1" if on else None)
+    assert value(None) is None
+    assert value((0, 2)) is None
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
+    assert value() == "1"
 
 
 def test_nucleus_gates(tmp_path, monkeypatch):
@@ -2097,6 +2181,33 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     assert _run(_build(old, {"libllama.so": (dense,)}), args, **card) == before
     monkeypatch.setenv("UNSLOTH_HIP_FA_STEP_SKIP", "off")
     assert _run(binary, args, **card) == before
+
+
+def test_inkling_strix_halo_skips_masked_cells_only_in_the_timed_launch(tmp_path, monkeypatch, x86):
+    dense, skip = "LLAMA_INKLING_DENSE_NMAX", "GGML_HIP_FA_STEP_SKIP"
+    binary = _build(tmp_path, {"libllama.so": (dense,), "libggml-hip.so": (skip,)})
+    args = [
+        "-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--parallel", "4", "--kv-unified",
+        "--flash-attn", "on", "-ngl", "-1", "--fit", "off", *DSPARK, "--spec-draft-n-max", "2",
+    ]  # fmt: skip
+    pool = dict(arch = "inkling2_loop", hip_arch = "gfx1151", gpu_free_mib = [100418])
+    want = ([dense, skip], {dense: "8", skip: "1"})
+    for backend in ("unified", "rocm"):
+        card = {**pool, "backend": backend}
+        for ubatch in ([], ["--ubatch-size", "512"], ["--ubatch-size", "1024"]):
+            assert _run(binary, args + ubatch, **card) == want
+        alone = args[: args.index(DSPARK[0])]
+        for other in (
+            alone, args + ["--parallel", "2"], args + ["--ubatch-size", "2048"],
+            args + ["-m", "other.gguf"], args + ["--cache-type-v", "q8_0"],
+        ):  # fmt: skip
+            assert skip not in _run(binary, other, **card)[1]
+        for free in ([47843], None):
+            assert skip not in _run(binary, args, **{**card, "gpu_free_mib": free})[1]
+        assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
+    assert skip not in _run(binary, args, **{**pool, "backend": "vulkan"})[1]
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    assert skip not in _run(binary, args, **{**pool, "backend": "unified"})[1]
 
 
 def test_inkling_on_a_16gb_radeon_borrows_once_visited_layers_first(tmp_path, monkeypatch, x86):
@@ -3360,14 +3471,17 @@ def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_s
         return {k: v for k, v in env.items() if k in every}
 
     monkeypatch.setattr(sys, "platform", "win32")
-    for free in (11521, 11700, 12288):
+    for free in (10600, 11700, 12288):
         assert run(gpu_free_mib = (free,)) == every, free
     q4 = ("-m", Q4_GGUF, "--fit-target", "1024", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
-    assert run(q4) == every
+    few = (*q4, "--fit-target", "1280", "--spec-draft-n-ubatch", "256")
+    assert run(q4) == run(few) == every
+    assert run(q4, cuda_sm = 89) == {}
+    assert run((*q4, "--fit-target", "1280")) == run((*few, "--fit-target", "1024")) == {}
     for kw in (
         {"env": {}},
         {"env": {"LLAMA_KV_LEND": "0"}},
-        {"gpu_free_mib": (11520,)},
+        {"gpu_free_mib": (10599,)},
         {"gpu_free_mib": (12289,)},
         {"link_gbps": 7.88},
         {"cuda_sm": 89},
@@ -5309,7 +5423,9 @@ def test_two_cards_on_auto_leave_the_projector_to_the_processor(
 
 
 COPY_DRAFTS = "LLAMA_DFLASH2_P_CUM"
-DFLASH3 = ["--spec-type", "draft-dflash", "--spec-draft-n-max", "3", *CACHE, "--load-mode", "none"]
+Q4_K_XL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+DFLASH3 = ["--spec-type", "draft-dflash", "--spec-draft-n-max", "3", *Q4_K_XL]
+DFLASH3 += [*CACHE, "--load-mode", "none"]
 RTX3090 = {"arch": "qwen4exp", "gpu_free_mib": [24126], "cuda_sm": 86}
 
 
@@ -5337,7 +5453,8 @@ def test_long_drafts_while_the_drafter_is_sure(tmp_path, linux, sm, free):
         (DFLASH3, {"arch": "qwen35moe"}),
         (DFLASH3, {"backend": "rocm"}),
         (DFLASH3, {"backend": "vulkan"}),
-        ([*DFLASH3[:4], *DFLASH3[-2:]], {}),
+        ([*DFLASH3[:6], *DFLASH3[-2:]], {}),
+        ([*DFLASH3, "-m", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"], {}),
         (DFLASH3[:-2], {}),
         ([*DFLASH3[:-1], "mmap"], {}),
         ([*DFLASH3[:3], "2", *DFLASH3[4:]], {}),
@@ -5397,7 +5514,8 @@ def test_the_launch_allows_the_longest_draft_of_the_rule(
         lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: {0: 86, 1: 120})
     )
     monkeypatch.setattr(b, "_is_qwen4_model", lambda path = None: path != "flash-next.gguf")
-    cmd = [_copy_drafts_build(tmp_path), "-m", "m.gguf", *DFLASH3]
+    args = [*DFLASH3[:4], *DFLASH3[6:]]
+    cmd = [_copy_drafts_build(tmp_path), *Q4_K_XL, *args]
 
     def launch(cmd, card):
         env = b._pin_opt_in_spawn_env(
@@ -5408,11 +5526,11 @@ def test_the_launch_allows_the_longest_draft_of_the_rule(
 
     rule, out = launch(cmd, 0)
     assert (rule == lc._DFLASH_COPY_DRAFTS) is on
-    assert out == ([*cmd[:-5], "7", *DFLASH3[4:]] if on else cmd)
+    assert out == ([*cmd[:-5], "7", *args[4:]] if on else cmd)
     # A restart of the same command keeps the rule: 7 drafts without it lose.
     assert launch(out, 0) == (rule, out)
     assert launch(cmd, 1) == (None, cmd)
-    flash_next = [cmd[0], "-m", "flash-next.gguf", *DFLASH3]
+    flash_next = [cmd[0], "-m", "flash-next.gguf", *args]
     assert launch(flash_next, 0) == (None, flash_next)
 
 

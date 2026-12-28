@@ -3515,7 +3515,7 @@ def test_the_forced_floor_filters_candidates_rather_than_deleting_results(conn, 
     forced = conversation_archive.recall(THREAD, "pelican", top_k = 4, forced = True)
 
     assert forced is not None, "the floor deleted the result instead of filtering candidates"
-    assert len(forced[1]) == 4
+    assert len(forced[1]) >= 4
 
 
 def test_a_floor_nothing_clears_still_returns_nothing(conn, monkeypatch):
@@ -5883,6 +5883,373 @@ def test_a_turn_found_only_by_its_meaning_comes_before_matches_on_common_words(c
 
     monkeypatch.setattr(retrieval, "retrieve_dense", no_model)
     assert order(query)
+
+
+def _meaning(monkeypatch, *groups):
+    """Texts that hold a word of the same group get the same vector, all others a vector far from it."""
+    from core.rag import embeddings
+
+    def encode(texts, **_kwargs):
+        out = []
+        for text in texts:
+            vector = [0.0] * 32
+            low = text.lower()
+            at = next((i for i, g in enumerate(groups) if any(w in low for w in g)), 31)
+            vector[at] = 1.0
+            out.append(vector)
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: True)
+    return embeddings
+
+
+def _talk(n):
+    for index in range(n):
+        _archive(
+            _turn(
+                f"What does a bridge cost in town {index}?",
+                f"Town {index} paid a lot for its own, and the paper wrote a long report about it.",
+            )
+        )
+
+
+def test_a_fact_in_other_words_gets_a_place_beside_turns_that_share_a_word(conn, monkeypatch):
+    _meaning(monkeypatch, ("dentist", "teeth"))
+    _archive(_turn("My dentist wants 340 euros for the crown.", "Noted."))
+    _talk(30)
+
+    found = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?", top_k = 4)
+
+    assert "340 euros" in found[0]
+    assert "What does a bridge cost" in found[0]
+
+
+def test_the_later_statement_about_the_same_thing_comes_with_the_older_one(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth", "drill"))
+    real = embeddings.encode
+
+    def encode(texts, **kwargs):
+        out = real(texts, **kwargs)
+        for text, vector in zip(texts, out):
+            # Like the first statement, but further from the question than other turns are.
+            if "drill" in text:
+                vector[:3] = [0.6, 0.8, 0.0]
+            elif "teeth" in text:
+                vector[:3] = [0.9, 0.0, 0.43]
+            elif "gums" in text:
+                vector[:3] = [0.7, 0.0, 0.71]
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    _archive(_turn("My dentist wants 340 euros for the crown.", "Noted."))
+    for index in range(4):
+        _archive(_turn(f"Leaflet {index} about gums.", "Read."))
+    _talk(30)
+    _archive(_turn("The drill man wrote again: 410 euros it is.", "Changed."))
+    asked = "How much does repairing my teeth cost?"
+
+    text, _ = conversation_archive.recall(THREAD, asked, top_k = 4)
+    assert "340 euros" in text and "410 euros" in text
+    # With little room the best match stays.
+    assert "340 euros" in conversation_archive.recall(THREAD, asked, top_k = 2)[0]
+
+
+def test_turns_by_meaning_take_no_more_room_than_the_words_would(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth", "drill", "tool"))
+    real = embeddings.encode
+
+    def encode(texts, **kwargs):
+        out = real(texts, **kwargs)
+        for text, vector in zip(texts, out):
+            if "drill" in text or "tool" in text:
+                vector[:2] = [0.8, 0.6]
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    fact = "My dentist wants 340 euros for the crown."
+    _archive(_turn(fact, "Noted."))
+    _archive(_turn("The drill hums.", "A long story about a drill. " * 40))
+    _talk(30)
+    asked = "How much does repairing my teeth cost in this town?"
+
+    monkeypatch.setattr(conversation_archive, "_asks_by_words", lambda *_a: True)
+    words = conversation_archive.recall(THREAD, asked, top_k = 4, forced = True)
+    monkeypatch.setattr(conversation_archive, "_asks_by_words", lambda *_a: False)
+    found = conversation_archive.recall(THREAD, asked, top_k = 4, forced = True)
+
+    assert fact in found[0] and fact not in words[0]
+    assert "long story" not in found[0]
+    assert len(found[0]) <= len(words[0])
+    # A best match longer than that leaves its place to the words.
+    asked = "How loud is the tool in this town?"
+    for top_k in (2, 4):
+        text = conversation_archive.recall(THREAD, asked, top_k = top_k, forced = True)[0]
+        assert "long story" not in text and "What does a bridge cost" in text
+
+
+def test_a_later_turn_does_not_take_the_place_of_the_best_match(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ())
+    near = {"teeth": (1.0, 0.0), "dentist": (0.6, 0.8), "drill": (0.1, 0.995), "gums": (0.4, 0.0)}
+
+    def encode(texts, **_kwargs):
+        out = []
+        for text in texts:
+            first, second = next((v for word, v in near.items() if word in text), (0.0, 0.0))
+            rest = max(0.0, 1.0 - first**2 - second**2) ** 0.5
+            out.append([first, second, *[0.0] * 29, rest])
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    fact = "My dentist wants 340 euros for the crown."
+    _archive(_turn(fact, "Noted. " + "He explained it. " * 15))
+    for index in range(20):
+        _archive(_turn(f"Leaflet {index} about gums.", "Read it all."))
+    _talk(30)
+    _archive(_turn("The drill man hums.", "He told a story. " * 15))
+
+    found = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?", top_k = 4)
+    assert fact in found[0]
+
+
+def test_the_correction_comes_before_chance_matches_in_a_chat_of_short_turns(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ())
+    near = {
+        "teeth": (1.0, 0.0),
+        "340 euros": (0.8, 0.6),
+        "410 euros": (0.5, 0.8),
+        "lamp": (0.4, 0.86),
+    }
+
+    def encode(texts, **_kwargs):
+        out = []
+        for text in texts:
+            first, second = next((v for word, v in near.items() if word in text), (0.0, 0.0))
+            rest = max(0.0, 1.0 - first**2 - second**2) ** 0.5
+            out.append([first, second, *[0.0] * 29, rest])
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    _archive(_turn("What does the letter say?", "It is the offer of your dentist: 340 euros."))
+    _archive(_turn("How much should I pay for mowing the lawn?", "Ten is common."))
+    _archive(_turn("Can I repair a cracked pot?", "Yes, with epoxy."))
+    _archive(_turn("There is a second letter.", "Dr Brandt now asks 410 euros."))
+    _archive(_turn("What is a fair price for my old lamp?", "Look at three like it."))
+    _talk(30)
+    for index in range(4):
+        _archive(_turn(f"Do I have to pay to park in street {index}?", "Yes."))
+
+    asked = "How much will I have to pay to repair my teeth?"
+    text = conversation_archive.recall(THREAD, asked, top_k = 4)[0]
+    assert "340 euros" in text and "410 euros" in text
+    assert "Turn 4 was said later and may change turn 1." in text
+
+
+def test_room_left_by_short_turns_goes_to_more_later_turns():
+    from types import SimpleNamespace
+
+    hits = [SimpleNamespace(chunk_id = str(n), chars = n, dense_score = 0.5) for n in range(100)]
+    line = 0
+    sizes = lambda some, named = (): sum(hit.chars for hit in some) + line * bool(named)  # noqa: E731
+    keep = conversation_archive._no_longer_than
+    plain, later = [hits[50], hits[48]], hits[5:15]
+
+    def ids(best, others):
+        kept, named = keep(plain, best, later, others, sizes)
+        assert [hit.chars for hit in named] == names
+        return [hit.chars for hit in kept]
+
+    # The best match, the best by words and later turns; room that is left goes to later turns too.
+    names = [5, 6]
+    assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7, 8]
+    # The line that names later turns goes before turns in free room, never before a match.
+    line = 10
+    assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7]
+    line, names = 24, []
+    assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7, 8]
+    line, names = 0, [5, 6]
+    # A best match that is too long leaves its place.
+    assert ids(hits[99], [hits[99], hits[30]]) == [50, 5, 6, 7, 8, 9, 10]
+    # Later turns hardly like the best match do not go before the others, and nothing names them.
+    names = []
+    hits[20].dense_score = 0.6
+    assert ids(hits[20], [hits[20], hits[25]]) == [20, 50, 25]
+    # Where words show two passages, one alone is not enough.
+    later = []
+    assert ids(hits[60], [hits[60], hits[70]]) == [50, 48]
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkeypatch, left):
+    import random
+    import re
+
+    rnd = random.Random(2)
+    embeddings = _meaning(monkeypatch, ())
+    monkeypatch.setattr(
+        embeddings,
+        "encode",
+        lambda texts, **_kwargs: [
+            [
+                random.Random(len(t) % 7 * 100 + n).gauss(0, 1)
+                + random.Random(t + str(n)).gauss(0, 1) / 2
+                for n in range(32)
+            ]
+            for t in texts
+        ],
+    )
+    words = [
+        f"{a}{b}" for a in ("ka", "lo", "mi", "nu", "pe") for b in ("rat", "sol", "tin", "vek")
+    ]
+    weights = [1 / (n + 2) for n in range(len(words))]
+
+    def say(count):
+        return " ".join(rnd.choices(words, weights, k = count))
+
+    chat = [_turn(say(4), say(rnd.choice([3, 8, 20, 60]))) for _ in range(80)]
+    messages = [message for turn in chat for message in turn]
+    _archive(messages)
+    live = messages[:80] if left else messages
+    keep = conversation_archive._no_longer_than
+    lost = []
+
+    def checked(plain, best, later, hits, size):
+        kept, named = keep(plain, best, later, hits, size)
+        lost.append(size([best]) <= size(plain) and best not in kept and kept is not plain)
+        return kept, named
+
+    monkeypatch.setattr(conversation_archive, "_no_longer_than", checked)
+    shown, lines = 0, []
+    for _ in range(12):
+        asked = say(rnd.choice([2, 3, 5]))
+        for top_k in (4, 2):
+            sizes = []
+            for rule in (lambda *_a: True, lambda *_a: False):
+                monkeypatch.setattr(conversation_archive, "_asks_by_words", rule)
+                found = conversation_archive.recall(
+                    THREAD, asked, top_k = top_k, branch_messages = live
+                )
+                sizes.append(found)
+            plain, meant = sizes
+            assert len(meant[0]) <= len(plain[0])
+            assert len(meant[1]) >= min(2, len(plain[1]))
+            shown += meant[0] != plain[0]
+            assert "may change turn" not in plain[0]
+            for one, two, turn in re.findall(
+                r"\nTurns? (\d+)(?: and (\d+))? (?:was|were) said later and may change turn (\d+)\.",
+                meant[0],
+            ):
+                there = {source["turn"] for source in meant[1]}
+                assert {int(n) for n in (one, two or one, turn)} <= there
+                assert int(turn) < min(int(one), int(two or one))
+                lines.append(turn)
+    assert shown and (lines or left) and lost and not any(lost)
+
+
+def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
+    _talk(30)
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda *_a: False)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: pytest.fail("the embedder ran"))
+
+    assert conversation_archive.recall(THREAD, "What does a bridge cost?", top_k = 4) is not None
+
+
+def test_a_question_whose_words_find_the_turn_gets_no_turn_by_meaning(conn, monkeypatch):
+    _meaning(monkeypatch, ("dentist", "teeth"))
+    _archive(_turn("My dentist wants 340 euros for the gold crown.", "Noted."))
+    _archive(_turn("My teeth hurt since Monday.", "Sorry to hear that."))
+    _talk(30)
+
+    asked = "What does my dentist in town want for the gold crown?"
+    by_words = conversation_archive.recall(THREAD, asked)
+    assert "340 euros" in by_words[0] and "since Monday" not in by_words[0]
+    by_meaning = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?")
+    assert "340 euros" in by_meaning[0]
+
+
+def test_a_question_about_several_facts_keeps_every_place_for_its_words(conn, monkeypatch):
+    _meaning(monkeypatch, ("holiday", "remind"))
+    facts = [
+        "The ticket number of the login fault is 4471.",
+        "Our budget for the garden party is 900 euros.",
+        "The caterer wants the guest list by Friday.",
+        "The spare key of the boat shed hangs behind the mirror.",
+    ]
+    for fact in facts:
+        _archive(_turn(fact, "Noted."))
+    for index in range(30):
+        _archive(_turn(f"Holiday idea {index}: a cabin.", f"Idea {index} is lovely."))
+
+    found = conversation_archive.recall(
+        THREAD,
+        "Remind me of the ticket number of the login fault, the budget for the garden party, "
+        "the day the caterer wants the guest list and where the spare key of the boat shed is.",
+        top_k = 4,
+    )
+
+    assert all(fact in found[0] for fact in facts)
+
+
+def test_a_question_whose_words_fill_every_place_is_not_embedded(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
+    _archive(_turn("My dentist wants 340 euros for the gold crown.", "Noted."))
+    _talk(30)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: pytest.fail("the embedder ran"))
+
+    asked = "What does my dentist in town want for the gold crown?"
+    assert "340 euros" in conversation_archive.recall(THREAD, asked)[0]
+
+
+def test_an_edited_question_does_not_find_its_words_in_the_branch_that_was_left(conn, monkeypatch):
+    _meaning(monkeypatch, ("dentist", "teeth"))
+    asked = "How much does repairing my teeth cost?"
+    fact = _turn("My dentist wants 340 euros for the crown.", "Noted.")
+    left = _turn(asked, "No idea.")
+    talk = [
+        message
+        for index in range(30)
+        for message in _turn(f"What does a bridge cost in town {index}?", f"Town {index} paid.")
+    ]
+    for at in range(0, len(talk), 2):
+        _archive(talk[at : at + 2])
+    _archive(fact)
+    _archive(left)
+    _archive(_turn("My teeth cost me sleep.", "Sorry."))
+
+    live = [*talk, *fact, {"role": "user", "content": asked}]
+    found = conversation_archive.recall(THREAD, asked, top_k = 4, branch_messages = live)
+    assert "340 euros" in found[0]
+    assert "No idea" not in found[0] and "me sleep" not in found[0]
+
+
+def test_a_look_up_with_less_room_asks_a_dead_embedder_once(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
+    _talk(30)
+    asked = []
+
+    def dead(texts, **_kwargs):
+        asked.append(texts)
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(embeddings, "encode", dead)
+    with retrieval.query_vector_memo():
+        for top_k in (4, 3, 2, 1):
+            assert conversation_archive.recall(THREAD, "What do my teeth cost?", top_k = top_k)
+    assert len(asked) == 1
+
+
+def test_the_vector_of_a_passage_is_found_in_its_own_chat_only(conn):
+    _archive(_turn("The key is under the mat.", "Noted."))
+    _archive(_turn("The key is in the shed.", "Noted."), "another-chat")
+    scope, other = map(store.conversation_archive_scope, (THREAD, "another-chat"))
+    rows = conn.execute("SELECT scope, chunk_id, embedding FROM chunks_vec").fetchall()
+    assert {row["scope"] for row in rows} == {scope, other}
+    for row in rows:
+        held = store.chunk_vector(conn, row["scope"], row["chunk_id"])
+        assert held.tobytes() == row["embedding"]
+        wrong = other if row["scope"] == scope else scope
+        assert store.chunk_vector(conn, wrong, row["chunk_id"]) is None
 
 
 def _vectors(conn, thread_id):
