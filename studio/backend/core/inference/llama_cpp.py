@@ -18222,6 +18222,10 @@ def _several_chats_whole_on_the_card(cmd: Sequence[str], env: Mapping[str, str])
     )
 
 
+def _several_chats_beside_the_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (_extra_args_n_parallel(cmd, env) or 1) > 1 and _moe_cache_on(cmd, env)
+
+
 def _qwen4_whole_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """The whole model and its drafter on the card: the CUDA graphs of four long chats leave under 256 MiB."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
@@ -21432,6 +21436,16 @@ _PIN_OPT_INS = (
         value = "64",
         single_gpu = False,
         gpu_only = True,
+    ),
+    # RTX 4090, one chat grown to 147K tokens while a second one wrote: 291 instead of 71 MiB stay free.
+    _PinOptIn(
+        "LLAMA_QSA_ALLFIT_MAX_TOKENS",
+        "UNSLOTH_QSA_ALLFIT_LIMIT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _several_chats_beside_the_moe_cache,
+        value = "64",
+        free_mib = _QWEN4_4090_FREE_MIB,
     ),
     # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
     # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
