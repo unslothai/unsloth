@@ -2120,3 +2120,37 @@ def test_a_reimported_chat_is_not_counted_twice(stats_db):
     studio_db.clear_chat_history()
     invalidate_profile_stats_cache()
     assert _usage_view(compute_profile_stats(days = 7)) == _usage_view(before)
+
+
+def test_deleting_a_fork_keeps_its_own_reply_identical_to_a_siblings(stats_db):
+    """Sibling forks can hold independent replies that look alike field for field; the deleted one
+    must not be matched against the survivor's."""
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    older = now - timedelta(hours = 3)
+    later = now - timedelta(hours = 1)
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "root", "m", [(older, _metadata(100, 50))])
+        for fork_id in ("forkA", "forkB"):
+            conn.execute(
+                "INSERT INTO chat_threads (id, title, model_type, model_id, created_at, "
+                "updated_at, forked_from_thread_id, forked_from_message_id) "
+                "VALUES (?, 'fork', 'base', 'm', ?, ?, 'root', 'root-a0')",
+                (fork_id, _ms(now - timedelta(hours = 2)), _ms(now)),
+            )
+            conn.execute(
+                "INSERT INTO chat_messages (id, thread_id, role, content_json, metadata_json, "
+                "created_at) VALUES (?, ?, 'assistant', '[]', ?, ?)",
+                (f"{fork_id}-a1", fork_id, json.dumps(_metadata(70, 30)), _ms(later)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)["totals"]
+
+    studio_db.delete_chat_threads(["forkA"])
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)["totals"]
+
+    assert before["totalTokens"] == after["totalTokens"] == 350
+    assert before["messages"] == after["messages"]

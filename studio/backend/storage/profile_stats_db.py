@@ -590,13 +590,27 @@ def retain_chat_usage(conn, snapshot: tuple) -> None:
     if not before:
         return
     remaining: Counter = Counter()
+    remaining_own: Counter = Counter()
     present: set[str] = set()
-    for _, conversation_id, event in _scan_messages(conn, scope):
+    surviving: set[str] = set()
+    for row, conversation_id, event in _scan_messages(conn, scope):
         present.add(conversation_id)
+        surviving.add(row["thread_id"])
         if event is not None:
             remaining[_event_identity(event)] += 1
+            remaining_own[(event.thread_id, _event_identity(event))] += 1
     rows = []
+    unmatched = []
+    # A surviving thread's events claim their own rows first, so a deleted sibling with an
+    # identical message cannot take one; only what is left can be a clone of deleted history.
     for event in before:
+        own = (event.thread_id, _event_identity(event))
+        if event.thread_id in surviving and remaining_own[own]:
+            remaining_own[own] -= 1
+            remaining[own[1]] -= 1
+        else:
+            unmatched.append(event)
+    for event in unmatched:
         key = _event_identity(event)
         if remaining[key]:
             remaining[key] -= 1
