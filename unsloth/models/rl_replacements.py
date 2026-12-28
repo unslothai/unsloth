@@ -652,6 +652,40 @@ def rloo_trainer_safe_sequence_ratio(function_name, function):
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_safe_sequence_ratio)
 
 
+def _unsloth_rloo_mark_scored(trainer):
+    """Store the scored step on state (None when off or stochastic): a second train() replaces state while buffered answers carry over."""
+    import os
+    from unsloth_zoo.rl_replacements import grpo_policy_is_stochastic
+
+    on = os.environ.get("UNSLOTH_RLOO_ON_POLICY_RATIO", "1") != "0"
+    on = on and not grpo_policy_is_stochastic(trainer.model)
+    trainer.state._unsloth_rloo_scored_at = trainer.state.global_step if on else None
+
+
+def rloo_trainer_on_policy_ratio(function_name, function):
+    """Keep the ratio exactly 1 until the first update: bf16 rounds scoring and training batches differently."""
+    if function_name == "_prepare_inputs":
+        return re.sub(
+            r"^([ \t]*)generation_batch = self\._generate_and_score_completions\(generation_batch\)$",
+            r"\g<0>\n\1_unsloth_rloo_mark_scored(self)",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_compute_loss":
+        return re.sub(
+            r"^([ \t]*)log_ratio = logps - old_logps$",
+            r"\1if self.model.training and getattr(self.state, '_unsloth_rloo_scored_at', None) == self.state.global_step:\n"
+            r"\1    old_logps = logps.detach()\n\g<0>",
+            function,
+            flags = re.MULTILINE,
+        )
+    return function
+
+
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_rloo_mark_scored))
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_on_policy_ratio)
+
+
 def dpo_trainer_fix_columns(call_args, extra_args):
     if "model" in call_args and "train_dataset" in call_args:
         fix_dpo = (
@@ -8599,6 +8633,41 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
         # No chat template, or a template that needs more than a plain user / assistant turn.
         return None
     return token_id if token_id in added else None
+
+
+def _paged_generation_takes_id_lists():
+    try:
+        from transformers.generation.continuous_batching import RequestState
+    except ImportError:
+        return False
+    return "_eos_token_ids" in getattr(RequestState, "__dataclass_fields__", {})
+
+
+def rollout_stop_ids(
+    trainer,
+    tokenizer,
+    model = None,
+):
+    import os
+
+    ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)
+    if ids is None:
+        ids = [tokenizer.eos_token_id]
+        if os.environ.get("UNSLOTH_RL_MODEL_STOPS", "1") != "0":
+            config = getattr(trainer.model if model is None else model, "generation_config", None)
+            own = getattr(config, "eos_token_id", None)
+            ids += own if isinstance(own, (list, tuple)) else [own]
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    ids = list(dict.fromkeys(i for i in ids if i is not None))
+    if model is None:
+        # The loss masks read this on every route, vLLM included.
+        trainer.eos_token_ids = ids
+        return ids
+    if len(ids) < 2:
+        return ids[0] if ids else None
+    if getattr(trainer, "use_transformers_paged", False) and not _paged_generation_takes_id_lists():
+        return tokenizer.eos_token_id
+    return ids
 
 
 def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):

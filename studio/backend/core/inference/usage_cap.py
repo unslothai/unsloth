@@ -25,7 +25,6 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
 
-from auth.hashing import hash_password, verify_password
 from core.scheduled_tasks.schedule import resolve_timezone
 from loggers import get_logger
 from storage import usage_cap_db as db
@@ -262,6 +261,8 @@ def _unlock(conn: sqlite3.Connection, password: Optional[str]) -> None:
     row = db.read(conn)
     if row is None or row["lock_hash"] is None:
         return
+    from auth.hashing import verify_password
+
     if not password or not verify_password(password, row["lock_salt"], row["lock_hash"]):
         raise WrongPassword
 
@@ -293,6 +294,7 @@ def change_plan(changes: dict[str, Any], password: Optional[str] = None) -> Stan
 
 
 def set_password(new: Optional[str], current: Optional[str] = None) -> Standing:
+    from auth.hashing import hash_password
     with connection("BEGIN IMMEDIATE") as conn:
         _unlock(conn, current)
         salt, hashed = hash_password(new) if new else (None, None)

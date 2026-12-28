@@ -205,7 +205,7 @@ test("the load panel shows the picker on pipeline loads, the baked set, and Relo
   const page = readSrc("features/video/video-page.tsx");
   assert.match(
     page,
-    /\{!hosted && loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
+    /\{!hosted && loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*mayStay=\{videoLoraMayStay\(loraSelection, status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
   );
   assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined\)/);
   const field = readSrc("features/video/video-lora-field.tsx");
