@@ -63,7 +63,8 @@ def test_picked_8_bit_kv_keeps_it_on_an_empty_card(keeps):
     assert keeps(24100, picked_q8 = True) and not keeps(24100)
     assert not keeps(23200, picked_q8 = True)
     assert not keeps(24201, picked_q8 = True)
-    assert not keeps(24100, picked_q8 = True, card = "NVIDIA GeForce RTX 3090")
+    assert keeps(24126, picked_q8 = True, card = "NVIDIA GeForce RTX 3090")
+    assert not keeps(24100, picked_q8 = True, card = "NVIDIA RTX A5000")
     assert not keeps(24100, picked_q8 = True, env = {SWITCH: "0"})
 
 
@@ -136,6 +137,15 @@ def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ct
     assert new[0]["env_added"] == fuller[0]["env_added"]
 
 
+def test_picked_8_bit_kv_keeps_the_micro_batch_of_an_rtx_3090(plans):
+    new, old = plans["q8_3090"]
+    assert [H.flag(r[2], "--ubatch-size") for r in (new, old)] == ["2048", "1536"]
+    assert int(H.flag(new[2], "-c")) >= int(H.flag(old[2], "-c"))
+    env = new[0]["env_added"]
+    assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert not any(k.startswith("LLAMA_KV_LEND") for k in env)  # slower prompts with it
+
+
 def test_picked_8_bit_kv_keeps_every_setting_of_the_default_launch(plans):
     (new, old), (auto, _), (typed, _) = (plans[k] for k in ("q8", "auto", "q8_2048"))
     assert [H.flag(r[2], "--ubatch-size") for r in (auto, new, old)] == ["2048", "2048", "1536"]
@@ -151,9 +161,7 @@ def test_picked_8_bit_kv_on_a_fuller_card_is_what_auto_picks_there(plans):
     assert picked[2] == auto[2] and picked[0]["env_added"] == auto[0]["env_added"]
 
 
-@pytest.mark.parametrize(
-    "cell", ["f22900", "r3090", "ada4500", "win", "q8_4chats", "q8_3090", "q4"]
-)
+@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win", "q8_4chats", "q4"])
 def test_other_launches_do_not_move(plans, cell):
     new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
