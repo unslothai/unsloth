@@ -1093,8 +1093,11 @@ class ImageReplicaPool(ReplicaPool):
 
     def _room_is_back(self, lane: Any) -> bool:
         """Compared, not summed: the model's own copy or encoder on that card would be there after a new load too."""
+        limit = replica_card_limit_mib(lane.ordinal) or 0
+        if lane.ordinal in self.started:  # its start moved the model's own parts off the card
+            return limit >= (self.plan.need_mib or 0)
         short, then = self.short.get(lane.ordinal, (0, 0))
-        return not short or (replica_card_limit_mib(lane.ordinal) or 0) - then >= short
+        return not short or limit - then >= short
 
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
         card = f"cuda:{lane.ordinal}"
