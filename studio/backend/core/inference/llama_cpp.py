@@ -20031,6 +20031,17 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
+    # Libraries without a gfx1151 kernel ignore the switch.
+    _PinOptIn(
+        "GGML_HIP_MMVQ_WIDE",
+        "UNSLOTH_HIP_MMVQ_WIDE",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        frozenset({"qwen35"}),
+        backends = frozenset({"rocm", "unified"}),
+        when = _qwen35_27b_with_mtp,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1151"}),
+    ),
     # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
@@ -20113,6 +20124,26 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            globs,
+            _QWEN4_ARCHS,
+            backends = frozenset({"rocm", "unified"}),
+            requires = () if name == "GGML_HIP_STEP_FUSE" else ("GGML_HIP_STEP_FUSE",),
+            when = _qwen4_q4_mtp_on_gpu,
+            host = _x86_64_linux,
+            gpu_only = True,
+            hip_archs = frozenset({"gfx1151"}),
+        )
+        for name, switch, globs in (
+            ("GGML_HIP_STEP_FUSE", "UNSLOTH_HIP_STEP_FUSE", _GGML_GPU_LIB_GLOBS["hip"]),
+            ("LLAMA_RS_PENDING_FIRST", "UNSLOTH_RS_PENDING_FIRST", _LLAMA_LIB_GLOBS),
+            ("GGML_CUDA_GET_ROWS_JOIN", "UNSLOTH_CUDA_GET_ROWS_JOIN", _GGML_GPU_LIB_GLOBS["hip"]),
+            (_CUDA_INPUT_BATCH_ENV, _HIP_INPUT_BATCH_SWITCH, _GGML_GPU_LIB_GLOBS["hip"]),
+        )
     ),
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
