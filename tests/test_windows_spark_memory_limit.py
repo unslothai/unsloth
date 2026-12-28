@@ -103,7 +103,6 @@ def test_unused_blocks_go_back_when_windows_runs_short(
 
 @pytest.mark.parametrize("peak, returned", [(48, False), (60, True)])
 def test_a_larger_step_needs_more_room(pc, monkeypatch, peak, returned):
-    """19 GB left: enough after steps of 24 GB, not after steps of 36 GB."""
     calls, ns = [], pc().__globals__
     ns["_windows_can_allocate"] = lambda device = None: 19 * GB
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: peak * GB)
@@ -147,8 +146,6 @@ def test_windows_answers():
 
 
 class _WSL:
-    """A PC with 64 GB of RAM: CUDA counts 110 GB, Windows can give `windows`, the VM has touched `vm`."""
-
     def __init__(
         self,
         monkeypatch,
@@ -198,7 +195,6 @@ def test_wsl_asks_windows_once_and_counts_on(monkeypatch):
     assert pc.spare() == 26 * GB
     pc.vm += 8 * GB
     assert pc.spare() == 18 * GB
-    # The VM keeps what it has touched; blocks torch gives back go to Windows.
     pc.vm -= 9 * GB
     pc.held -= 20 * GB
     assert pc.spare() == 46 * GB
@@ -220,7 +216,6 @@ def test_wsl_asks_again_later_without_waiting(monkeypatch):
 
 
 def test_a_plan_waits_for_a_new_answer(monkeypatch):
-    """The VM took 8 GB and freed them, but Windows has not got them back."""
     pc = _WSL(monkeypatch)
     assert pc.spare() == 46 * GB
     pc.windows = 42 * GB
@@ -228,7 +223,7 @@ def test_a_plan_waits_for_a_new_answer(monkeypatch):
     pc.tracker.asked -= pc.tracker.FRESH + 1
     assert pc.spare() == 46 * GB
     assert pc.asked == 1
-    assert pc.spare(cached = True) == 39 * GB  # plus 1 GB of unused blocks
+    assert pc.spare(cached = True) == 39 * GB
     assert pc.spare() == 38 * GB
     assert pc.asked == 2
 
@@ -248,7 +243,6 @@ def _refused():
 
 def test_a_wsl_that_cannot_ask_takes_a_careful_share(monkeypatch):
     pc = _WSL(monkeypatch, answer = _refused)
-    # 40% of what CUDA counts, less torch's 6 GB, the VM's 10 GB and the 4 GB for other programs.
     assert pc.spare() == pytest.approx(24 * GB, abs = 2)
     pc.held += 30 * GB
     assert pc.spare() == 0
@@ -259,13 +253,12 @@ def test_a_wsl_that_cannot_ask_takes_a_careful_share(monkeypatch):
 
 @pytest.mark.parametrize("windows, left", [(50, 24), (20, 16)])
 def test_after_a_failed_refresh_the_smaller_count_holds(monkeypatch, windows, left):
-    """What other programs took since the last answer is unknown."""
     pc = _WSL(monkeypatch)
     pc.windows = windows * GB
     assert pc.spare() == (windows - 4) * GB
     pc.tracker.asked -= pc.tracker.REFRESH + 1
     monkeypatch.setattr(pc, "ask", lambda answer: _refused())
-    for cached in (1, 0):  # plus 1 GB of unused blocks for a plan, which also waits for the answer
+    for cached in (1, 0):
         assert pc.spare(cached = bool(cached)) == pytest.approx((left + cached) * GB, abs = 2)
 
 
@@ -277,7 +270,7 @@ def test_a_windows_that_never_answers_does_not_stop_the_run(monkeypatch):
     assert pc.spare() == pytest.approx(24 * GB, abs = 2)
     assert pc.spare() == pytest.approx(24 * GB, abs = 2)
     assert time.monotonic() - start < 5
-    release.set()  # a late answer still counts
+    release.set()
     for _ in range(200):
         if pc.spare() == 46 * GB:
             break
@@ -332,14 +325,12 @@ def test_the_question_to_windows(monkeypatch, text, expected):
     assert len(looks) == 5
     command, options = seen[0]
     assert command[0].endswith("powershell.exe")
-    # It would hide the user's own terminal.
     assert "-WindowStyle" not in command
     # A terminal's input must stay with the training script.
     assert options["stdin"] is subprocess.DEVNULL
 
 
 def test_memory_given_back_during_the_question_counts_once(monkeypatch):
-    """Windows answered 50 GB after torch had given back 20 of its 26 GB, then torch took them again."""
     pc = _WSL(monkeypatch)
     held = iter((26 * GB, 6 * GB, 26 * GB))
 
@@ -416,7 +407,6 @@ if __name__ == "__main__":
 
 
 def test_a_spawned_training_asks_and_real_workers_do_not(tmp_path):
-    """Studio trains in a spawned daemon process, which also has a parent."""
     script = tmp_path / "script.py"
     script.write_text(_PROCESSES, encoding = "utf-8")
     done = subprocess.run(

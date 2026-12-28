@@ -13,8 +13,7 @@ import time
 __all__ = ["ask_windows_early", "on_windows_pc", "return_cached_memory", "spare_gpu_bytes"]
 
 _KEEP_FREE = 4 << 30
-# One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens), and 13.2 without Triton, where a
-# step holds twice as much: half of what the largest step held counts too.
+# Measured on Qwen3.5-4B: a new batch length added 10.6 GiB (13.2 without Triton); half the largest step counts too.
 _ROOM = 12 << 30
 _WORTH_RETURNING = 1 << 30
 _PROCESS = os.getpid()
@@ -26,7 +25,6 @@ def _in_wsl():
 
 
 def on_windows_pc():
-    """Windows itself, or Linux in WSL2."""
     return sys.platform == "win32" or _in_wsl()
 
 
@@ -58,8 +56,7 @@ def _vm_used_bytes():
 
 
 def _is_worker():
-    """A fork, a worker of a data loader or pool, or a spawned process that still imports the script. A spawned process
-    that trains is none of them: Studio starts one for each training."""
+    """Forks, data loader and pool workers, and spawns still importing the script; not Studio's spawned training."""
     if os.getpid() != _PROCESS:
         return True
     loader = getattr(sys.modules.get("torch.utils.data"), "get_worker_info", None)
@@ -74,22 +71,17 @@ def _is_worker():
 
 
 class _WindowsFromWSL:
-    """What Windows can still allocate, seen from WSL2. Only a Windows program can tell, which takes about half a second, so
-    it is asked in the background now and then, and the memory this process and the VM took since then is subtracted.
-    RAM the VM frees does not go back to Windows at once, so a plan for a whole training waits for a new answer."""
-
     WAIT = 10.0
     REFRESH = 20.0
     FRESH = 2.0
     TIMEOUT = 60.0
-    # Of the memory CUDA reports (RAM plus what Windows may share again, 1.7 times the RAM on an RTX Spark).
     SHARE = 0.4
     COMMAND = "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.answered = threading.Event()  # the last question has its answer, or failed
-        self.reading = None  # bytes Windows had, bytes torch held, bytes the VM used
+        self.answered = threading.Event()
+        self.reading = None
         self.asked = None
         self.asking = self.failed = False
         self.lost = (
@@ -119,7 +111,6 @@ class _WindowsFromWSL:
         )
 
     def _ask(self, meanwhile):
-        """The answer in bytes; `meanwhile` is called every 20 ms until it is there."""
         import subprocess
 
         program, deadline = self._start(), time.monotonic() + self.TIMEOUT
@@ -137,8 +128,7 @@ class _WindowsFromWSL:
 
     def _run(self, device):
         try:
-            # Windows answers for some moment in between. The least that was held meanwhile is subtracted: memory
-            # given back during the question would otherwise count twice.
+            # Subtract the least held meanwhile: memory given back during the question would otherwise count twice.
             seen = []
             windows = self._ask(lambda: seen.append((self._held(device), _vm_used_bytes())))
             self.reading = (windows, min(held for held, _ in seen), min(vm for _, vm in seen))
@@ -192,7 +182,6 @@ _FROM_WSL = _WindowsFromWSL()
 
 
 def ask_windows_early(device = None):
-    """At a model's load, so that the first training step finds the answer."""
     try:
         if _in_wsl() and _charged_to_windows(device):
             _FROM_WSL.ask(device)
