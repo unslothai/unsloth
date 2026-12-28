@@ -3,7 +3,7 @@
 import { authFetch } from "@/features/auth";
 import { useEffect, useState } from "react";
 
-type Count = { requests: number; tokens: number };
+type Count = { requests: number; tokens: number; errors: number };
 type History = {
   days: (Count & { day: number })[];
   models: (Count & { model: string })[];
@@ -46,7 +46,7 @@ export function ApiUsageHistory() {
           </select>
         </label>
       </div>
-      <p className="mt-1 text-ui-12 text-muted-foreground">Saved API-key requests with token counts across accounts · UTC</p>
+      <p className="mt-1 text-ui-12 text-muted-foreground">API-key requests with token counts, plus failed requests, across accounts · UTC</p>
       {error ? <p role="alert">Could not read API usage history.</p> : null}
       {!data && !error ? <p role="status">Reading API usage…</p> : null}
       {data ? (
@@ -67,16 +67,18 @@ export function ApiUsageHistory() {
                 <span>{date.format(data.days[data.days.length - 1].day * 86_400_000)}</span>
               </div>
               <table className="mt-4 w-full text-left text-ui-12">
-                <thead><tr><th>Model</th><th className="text-right">Requests</th><th className="text-right">Tokens</th></tr></thead>
+                <thead><tr><th>Model</th><th className="text-right">Requests</th><th className="text-right">Tokens</th><th className="text-right">Errors</th></tr></thead>
                 <tbody>
                   {data.models.map((model) => <tr key={model.model} className="border-t">
                     <td className="break-all py-1">{model.model}</td><td className="text-right tabular-nums">{number.format(model.requests)}</td>
                     <td className="text-right tabular-nums">{number.format(model.tokens)}</td>
+                    <td className="text-right tabular-nums">{number.format(model.errors)}</td>
                   </tr>)}
                   {data.other ? <tr className="border-t text-muted-foreground">
                     <td className="py-1">Other models ({number.format(data.other.models)})</td>
                     <td className="text-right tabular-nums">{number.format(data.other.requests)}</td>
                     <td className="text-right tabular-nums">{number.format(data.other.tokens)}</td>
+                    <td className="text-right tabular-nums">{number.format(data.other.errors)}</td>
                   </tr> : null}
                 </tbody>
               </table>
