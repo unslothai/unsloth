@@ -8625,8 +8625,6 @@ export const ar = {
     toast: {
       chatNotFound: "لم يُعثر على المحادثة",
       chatNotFoundDescription: "تلك المحادثة لم تعد موجودة، لذا فتحنا محادثة جديدة.",
-      connectionsDisabled: "أُوقف مزودو النماذج",
-      connectionsDisabledDescription: "تم الانتقال من النموذج المستضاف إلى نموذج آخر.",
       alreadyLoading: "هذا النموذج قيد التحميل بالفعل",
       alreadyLoadingDescription: "يجري تنزيله ضمن عملية التحميل الجارية.",
       downloadingInBackground: "يجري التنزيل في الخلفية",

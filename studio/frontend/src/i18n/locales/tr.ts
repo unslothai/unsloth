@@ -9035,8 +9035,6 @@ export const tr = {
     toast: {
       chatNotFound: "Sohbet bulunamadı",
       chatNotFoundDescription: "Bu sohbet artık mevcut değil, bu yüzden yeni bir sohbet açtık.",
-      connectionsDisabled: "Model sağlayıcıları devre dışı bırakıldı",
-      connectionsDisabledDescription: "Barındırılan modelden başka bir modele geçildi.",
       alreadyLoading: "Bu model zaten yükleniyor",
       alreadyLoadingDescription: "Süren yüklemenin bir parçası olarak indiriliyor.",
       downloadingInBackground: "Arka planda indiriliyor",

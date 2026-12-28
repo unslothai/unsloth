@@ -8647,8 +8647,6 @@ export const hi = {
     toast: {
       chatNotFound: "चैट नहीं मिली",
       chatNotFoundDescription: "वह चैट अब मौजूद नहीं है, इसलिए हमने नई चैट खोल दी।",
-      connectionsDisabled: "मॉडल प्रदाता बंद किए गए",
-      connectionsDisabledDescription: "होस्ट किए गए मॉडल से हटकर दूसरा मॉडल चुना गया।",
       alreadyLoading: "यह मॉडल पहले से लोड हो रहा है",
       alreadyLoadingDescription: "चल रहे लोड के हिस्से के रूप में यह डाउनलोड हो रहा है।",
       downloadingInBackground: "बैकग्राउंड में डाउनलोड हो रहा है",

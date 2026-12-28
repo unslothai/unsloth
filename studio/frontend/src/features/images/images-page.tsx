@@ -1750,36 +1750,32 @@ export function ImagesPage({
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const connections = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const imageConnections = useImageConnections(active);
   const { models: connectedImageModels, unreachable: unreachableComputers } = imageConnections;
   const externalModels = useMemo<ExternalModelOption[]>(
-    () =>
-      connectionsEnabled
-        ? [
-            ...connectedImageModels.map((m, order) => ({
-              order,
-              id: connectedModelId(m),
-              name: m.label,
-              description: m.remote ? `Runs on ${m.provider_name}` : m.note,
-              providerId: m.provider_id,
-              providerName: m.provider_name,
-              providerType: m.provider_type,
-            })),
-            ...connections
-              .filter((c) => IMAGE_CONNECTION_TYPES.has(c.providerType) && !isDecisionConnection(c))
-              .flatMap((c) =>
-                c.models.map((model) => ({
-                  id: buildExternalModelId(c.id, model),
-                  name: model,
-                  providerId: c.id,
-                  providerName: c.name,
-                  providerType: c.providerType,
-                })),
-              ),
-          ]
-        : [],
-    [connectedImageModels, connections, connectionsEnabled],
+    () => [
+      ...connectedImageModels.map((m, order) => ({
+        order,
+        id: connectedModelId(m),
+        name: m.label,
+        description: m.remote ? `Runs on ${m.provider_name}` : m.note,
+        providerId: m.provider_id,
+        providerName: m.provider_name,
+        providerType: m.provider_type,
+      })),
+      ...connections
+        .filter((c) => IMAGE_CONNECTION_TYPES.has(c.providerType) && !isDecisionConnection(c))
+        .flatMap((c) =>
+          c.models.map((model) => ({
+            id: buildExternalModelId(c.id, model),
+            name: model,
+            providerId: c.id,
+            providerName: c.name,
+            providerType: c.providerType,
+          })),
+        ),
+    ],
+    [connectedImageModels, connections],
   );
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;

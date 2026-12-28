@@ -9097,8 +9097,6 @@ export const pl = {
     toast: {
       chatNotFound: "Nie znaleziono czatu",
       chatNotFoundDescription: "Ten czat już nie istnieje, więc otworzyliśmy nowy.",
-      connectionsDisabled: "Dostawcy modeli wyłączeni",
-      connectionsDisabledDescription: "Przełączono z modelu hostowanego na inny.",
       alreadyLoading: "Ten model jest już wczytywany",
       alreadyLoadingDescription: "Jest pobierany w ramach trwającego wczytywania.",
       downloadingInBackground: "Pobieranie w tle",

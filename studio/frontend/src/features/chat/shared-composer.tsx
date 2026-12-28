@@ -896,11 +896,7 @@ export function SharedComposer({
     return s.models.find((m) => m.id === checkpoint);
   });
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -992,7 +988,7 @@ export function SharedComposer({
     ] as const) {
       const ext = sel ? parseExternalModelId(sel.id) : null;
       const provider = ext
-        ? externalProvidersAll.find((p) => p.id === ext.providerId)
+        ? externalProviders.find((p) => p.id === ext.providerId)
         : undefined;
       if (ext && kimiSearchExcludesThinking(provider?.providerType, ext.modelId)) {
         useCompareReasoningStore.getState().setChoice(pane, { enabled: !searchOn });

@@ -9045,8 +9045,6 @@ export const id = {
     toast: {
       chatNotFound: "Chat tidak ditemukan",
       chatNotFoundDescription: "Percakapan itu sudah tidak ada, jadi kami membuka chat baru.",
-      connectionsDisabled: "Penyedia model dinonaktifkan",
-      connectionsDisabledDescription: "Beralih dari model yang di-host.",
       alreadyLoading: "Model ini sudah sedang dimuat",
       alreadyLoadingDescription:
         "Model sedang diunduh sebagai bagian dari pemuatan yang berlangsung.",
