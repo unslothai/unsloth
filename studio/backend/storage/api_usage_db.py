@@ -29,6 +29,7 @@ _WRITE_BUSY_TIMEOUT_SECONDS = 0.05
 _WRITE_RETRIES = 20
 _WORKER_BUSY_RETRY_SECONDS = 0.25
 _WORKER_DRAIN_TIMEOUT_SECONDS = 5.0
+_HISTORY_MODEL_ROWS = 20
 
 logger = logging.getLogger(__name__)
 
@@ -283,15 +284,16 @@ def release_api_usage_writer(lease: str) -> None:
 
 
 def summarize_api_usage(days: int, now_ms: int, accounts) -> dict:
-    """UTC calendar-day totals across the current installation's account databases."""
+    """UTC calendar-day totals across the current installation's account databases.
+
+    No error count: only requests with token counts are saved, so most failures never reach this table.
+    """
     from storage.studio_db import studio_db_path
 
     day_ms = 86_400_000
     today = now_ms // day_ms
     first = today - days + 1
-    daily = [
-        {"day": day, "requests": 0, "tokens": 0, "errors": 0} for day in range(first, today + 1)
-    ]
+    daily = [{"day": day, "requests": 0, "tokens": 0} for day in range(first, today + 1)]
     models = {}
 
     def read():
@@ -302,8 +304,7 @@ def summarize_api_usage(days: int, now_ms: int, accounts) -> dict:
             return conn.execute(
                 """
                 SELECT created_at / ? AS day, model, COUNT(*) AS requests,
-                       COALESCE(SUM(total_tokens), 0) AS tokens,
-                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors
+                       COALESCE(SUM(total_tokens), 0) AS tokens
                 FROM api_usage_events WHERE created_at >= ? AND created_at <= ?
                 GROUP BY day, model
                 """,
@@ -318,14 +319,17 @@ def summarize_api_usage(days: int, now_ms: int, accounts) -> dict:
             if day_index < 0 or day_index >= days:
                 continue
             model_name = row["model"] or "unknown"
-            model = models.setdefault(
-                model_name, {"model": model_name, "requests": 0, "tokens": 0, "errors": 0}
-            )
-            for key in ("requests", "tokens", "errors"):
+            model = models.setdefault(model_name, {"model": model_name, "requests": 0, "tokens": 0})
+            for key in ("requests", "tokens"):
                 value = row[key] or 0
                 daily[day_index][key] += value
                 model[key] += value
+    ranked = sorted(models.values(), key = lambda row: (-row["tokens"], row["model"]))
+    rest = ranked[_HISTORY_MODEL_ROWS:]
+    other = {key: sum(row[key] for row in rest) for key in ("requests", "tokens")}
     return {
         "days": daily,
-        "models": sorted(models.values(), key = lambda row: (-row["tokens"], row["model"]))[:20],
+        "models": ranked[:_HISTORY_MODEL_ROWS],
+        # Kept apart from `models` so no real model name can collide with the remainder.
+        "other": {"models": len(rest), **other} if rest else None,
     }

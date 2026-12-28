@@ -75,10 +75,46 @@ def test_summarize_api_usage_aggregates_accounts_and_handles_nulls(monkeypatch, 
 
     result = api_usage_db.summarize_api_usage(7, now_ms, ["alice", "bob"])
     assert len(result["days"]) == 7
-    assert result["days"][-1] == {"day": today, "requests": 3, "tokens": 250, "errors": 1}
-    assert result["days"][-3] == {"day": today - 2, "requests": 1, "tokens": 0, "errors": 1}
+    assert result["days"][-1] == {"day": today, "requests": 3, "tokens": 250}
+    assert result["days"][-3] == {"day": today - 2, "requests": 1, "tokens": 0}
     assert result["models"] == [
-        {"model": "model-a", "requests": 2, "tokens": 200, "errors": 0},
-        {"model": "unknown", "requests": 1, "tokens": 50, "errors": 1},
-        {"model": "model-b", "requests": 1, "tokens": 0, "errors": 1},
+        {"model": "model-a", "requests": 2, "tokens": 200},
+        {"model": "unknown", "requests": 1, "tokens": 50},
+        {"model": "model-b", "requests": 1, "tokens": 0},
     ]
+    assert result["other"] is None
+
+
+def test_summarize_api_usage_rolls_models_past_twenty_into_other(monkeypatch, tmp_path):
+    import storage.studio_db as studio_db
+
+    path = tmp_path / "many.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE api_usage_events (created_at INTEGER, model TEXT, total_tokens INTEGER, status TEXT)"
+    )
+    day_ms = 86_400_000
+    conn.executemany(
+        "INSERT INTO api_usage_events VALUES (?, ?, ?, 'completed')",
+        [(20_000 * day_ms, f"model-{index:02d}", 1000 - index) for index in range(30)],
+    )
+    conn.commit()
+    conn.close()
+
+    def connect(*, _manage_keeper = False):
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    monkeypatch.setattr(api_usage_db, "run_as", lambda account, fn: fn())
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
+    monkeypatch.setattr(api_usage_db, "get_connection", connect)
+
+    result = api_usage_db.summarize_api_usage(7, 20_000 * day_ms + 1, ["owner"])
+    assert [row["model"] for row in result["models"]] == [
+        f"model-{index:02d}" for index in range(20)
+    ]
+    assert result["other"] == {"models": 10, "requests": 10, "tokens": sum(range(971, 981))}
+    for key in ("requests", "tokens"):
+        listed = sum(row[key] for row in result["models"]) + result["other"][key]
+        assert listed == sum(day[key] for day in result["days"])
