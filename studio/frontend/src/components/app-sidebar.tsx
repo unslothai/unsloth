@@ -56,7 +56,7 @@ import {
   watchApprovalWaiting,
 } from "@/features/chat/utils/approval-waiting";
 import { keepOpenedChats, touchOpenedChat } from "@/features/chat/utils/opened-chats";
-import { changeSplit, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
+import { changeSplit, mainThreadId, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { focusSplitComposer, useMainThreadId, useSplitPaneStatus } from "@/features/chat/split-pane-status";
 import { liveThreadBranch } from "@/features/chat/utils/live-thread-head";
 import { isAssistantLocalThreadId } from "@/features/chat/utils/thread-ids";
@@ -4411,8 +4411,9 @@ export function AppSidebar() {
     if (item.projectId === projectId) return true;
     try {
       await moveChatItemToProject(item, projectId);
-      if (activeThreadId === item.id) {
-        useChatRuntimeStore.getState().setActiveProjectId(projectId);
+      const runtime = useChatRuntimeStore.getState();
+      if (mainThreadId(runtime.activeThreadId, useChatSplitStore.getState()) === item.id) {
+        runtime.setActiveProjectId(projectId);
       }
       return true;
     } catch (err) {

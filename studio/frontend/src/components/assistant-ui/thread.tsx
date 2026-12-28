@@ -391,6 +391,7 @@ import { PermissionModeComposerPill } from "@/features/chat/permission-mode-sele
 import {
   awaitThreadScopedPairing,
   codeToolsOn,
+  deferWhileThreadSettingsLoad,
   useChatRuntimeStore,
   withChatOwnedSettings,
   withDeepResearchSpent,
@@ -5569,7 +5570,6 @@ const Composer: FC<{
     (
       waitingOn:
         | "files"
-        | "quotes"
         | "indexing"
         | "images"
         | "audio"
@@ -5581,7 +5581,11 @@ const Composer: FC<{
       parkedRun.capture(false);
       pendingSendRef.current = true;
       setPendingSend(true);
-      if (waitingOn === "quotes") return;
+      if (useChatSplitStore.getState().split) {
+        deferWhileThreadSettingsLoad(() => {
+          if (pendingSendRef.current && composerIdentityRef.current === composerIdentity) parkedRun.capture(false);
+        });
+      }
       const title =
         waitingOn === "running"
           ? translate("chatComposer.toast.waitingForResponse")
@@ -5602,7 +5606,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [awaitingTranscript, cancelQueuedSend, parkedRun],
+    [awaitingTranscript, cancelQueuedSend, composerIdentity, parkedRun],
   );
 
   const steerParkedSend = useCallback(
@@ -5825,7 +5829,7 @@ const Composer: FC<{
       chat: true,
       items: quotes.map((quote) => ({ quote: quote.text, request: quote.comment })),
     });
-    enqueueSend("quotes");
+    enqueueSend(indexingActive ? "indexing" : "files");
     setStagingQuotes(true);
     void aui.composer().addAttachment(file).then(
       () => {
@@ -5841,7 +5845,7 @@ const Composer: FC<{
       },
     );
     return true;
-  }, [aui, cancelQueuedSend, enqueueSend, stagingQuotes]);
+  }, [aui, cancelQueuedSend, enqueueSend, indexingActive, stagingQuotes]);
 
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
@@ -6777,11 +6781,11 @@ const Composer: FC<{
       <ThreadDocumentsBar
         threadId={referenceThreadId}
         focused={!inactivePane}
-        besideProjectId={detached || splitOpen ? projectScope : undefined}
+        besideProjectId={detached || savedSplit ? projectScope : undefined}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, inactivePane, detached, splitOpen, projectScope, handleIndexingChange],
+    [referenceThreadId, inactivePane, detached, savedSplit, projectScope, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
