@@ -163,6 +163,7 @@ ALL = (
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_MIB",  # 12 GB Radeon cards, Gemma 4
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_SWA_KV_MAX",
     "LLAMA_SWA_KV_MAX",
@@ -2090,6 +2091,39 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
         monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, [*whole, "-m", moe], **g4) == off
+
+
+GROW = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
+
+
+def test_gemma_prompt_groups_grow_little_on_12gb_radeon_cards(tmp_path, monkeypatch):
+    import platform
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    binary = _build(tmp_path, {"libllama.so": (GROW,), "libggml-hip.so": ()})
+    launch = ["--fit", "on", "--fit-target", "768", *MTP, *CACHE]
+    rocm = {"backend": "rocm", "hip_arch": "gfx1201", "gpu_free_mib": [11891]}
+    on, off = ([GROW], {GROW: "32"}), ([], {})
+    assert _run(binary, launch, **rocm) == on
+    for args in (["--fit", "on", *MTP], ["--fit", "on", *CACHE], [*launch, "--fit", "off"]):
+        assert _run(binary, args, **rocm) == off
+    for change in (
+        {"gpu_free_mib": [15900]},
+        {"gpu_free_mib": [8000]},
+        {"gpu_free_mib": None},
+        {"arch": "qwen4exp"},
+        {"backend": "cuda"},
+        {"backend": "vulkan"},
+        {"n_gpus": 2},
+    ):
+        assert _run(binary, launch, **{**rocm, **change}) == off
+    assert _run(binary, launch, env = {GROW: "0"}, **rocm) == ([], {GROW: "0"})
+    with monkeypatch.context() as m:
+        m.setattr(platform, "machine", lambda: "aarch64")
+        assert _run(binary, launch, **rocm) == off
+    monkeypatch.setenv("UNSLOTH_GEMMA_HIP_GROUP_GROWTH", "0")
+    assert _run(binary, launch, **rocm) == off
 
 
 SWA_MAX = "LLAMA_SWA_KV_MAX"

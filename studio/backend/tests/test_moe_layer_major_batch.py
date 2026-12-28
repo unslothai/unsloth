@@ -222,7 +222,7 @@ def test_gemma_hip_auto_default_on(hip_auto):
         "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
         "LLAMA_MOE_LAYER_MAJOR_BATCH": "8192",
         "LLAMA_LM_HOST_FAST": "1",
-        "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
+        "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "352",
     }
     text = [x for x in _HIP_AUTO_CMD if x not in ("--mmproj", "mmproj-F16.gguf")] + [
         "--no-mmproj-auto"
