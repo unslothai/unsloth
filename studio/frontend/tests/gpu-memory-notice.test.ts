@@ -71,6 +71,23 @@ test("a squeezed model is told once, during the reply that is slow", async (t) =
   assert.equal(chat.seen.told, 1);
 });
 
+test("a squeeze that comes back after the memory was free is told again", async (t) => {
+  let squeezed = true;
+  const chat = setup(t, () => ({ active_model: "m", gpu_memory_squeezed: squeezed }));
+  const reply = async () => {
+    await chat.run(true);
+    await chat.run(false);
+  };
+  await reply();
+  squeezed = false;
+  await reply();
+  assert.equal(chat.seen.told, 1);
+  squeezed = true;
+  await reply();
+  await reply();
+  assert.equal(chat.seen.told, 2);
+});
+
 test("short replies are checked when they end, and another model is told again", async (t) => {
   let model = "m";
   const chat = setup(t, () => ({ active_model: model, gpu_memory_squeezed: true }));

@@ -17,7 +17,7 @@ export type SqueezeStatus = {
   gpu_memory_squeezed?: boolean | null;
 };
 
-/** Asks the backend while a reply runs for more than 30 s and when it ends, and tells once per loaded model. */
+/** Asks the backend while a reply runs for more than 30 s and when it ends, and tells once until the memory is back. */
 export function watchGpuMemory(
   store: RunningStore,
   readStatus: () => Promise<SqueezeStatus>,
@@ -45,6 +45,8 @@ export function watchGpuMemory(
       if (status.gpu_memory_squeezed && toldFor !== model) {
         toldFor = model;
         notify();
+      } else if (status.gpu_memory_squeezed === false) {
+        toldFor = null;
       }
     }
     if (running && watched) schedule(NEXT_CHECK_MS);
