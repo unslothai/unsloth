@@ -1679,7 +1679,6 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
 
 
 def _follow_pinned_scales(pipe: Any, current_copy: bool) -> None:
-    """The denoiser's copy on the second card takes the new scales too; one that cannot is built again."""
     # LoKR keeps its scales in buffers and some LoRAs change norms too: the mirror writes neither.
     follows = (
         current_copy

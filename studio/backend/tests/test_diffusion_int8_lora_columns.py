@@ -704,7 +704,6 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
         before = cols.forward(replica.to_q, x)
         assert torch.equal(before, cols.forward(m.to_q, x))
-        # another strength reaches the copy's own columns in place
         for t in QKV:
             getattr(m, t).scaling["style"].fill_(0.3)
             assert not _mirror_scales(getattr(replica, t).scaling, getattr(m, t).scaling)
@@ -918,4 +917,4 @@ def test_a_raised_strength_reaches_the_columns_on_the_second_card(monkeypatch, r
                 assert torch.equal(
                     cols.forward(getattr(replica, t), x), cols.forward(getattr(m, t), x)
                 )
-    assert router.warm_replica == {1}  # nothing compiles again
+    assert router.warm_replica == {1}

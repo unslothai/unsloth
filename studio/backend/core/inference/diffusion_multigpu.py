@@ -4048,8 +4048,7 @@ def _copy_module(module: Any, device: Any) -> Any:
     if "_unsloth_adaln" in module.__dict__:
         from .diffusion_adaln_precompute import replica_memo
         replica_memo(module, device, memo)
-    # A baked LoRA's pinned scale is in a plain dict, not a buffer. The copy needs its own on ``device``, a normal
-    # tensor although a picture builds it in inference mode: a new strength is written into it later.
+    # The copy's scale tensors must be normal, not inference, tensors: a later strength is written into them in place.
     with torch.inference_mode(False):
         for sub in module.modules():
             scaling = sub.__dict__.get("scaling")
@@ -4868,7 +4867,7 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
-        self.dropped = False  # a copy whose memory on the card may still be held
+        self.dropped = False
         self.lent = False
         self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
@@ -5001,7 +5000,6 @@ class CfgParallelRouter:
         self.b0_leaves = {}
 
     def free_dropped(self) -> None:
-        """Until then a dropped copy holds its memory: to the idle check it looks like another program on the card."""
         from .diffusion_cuda_graph import outside_capture
         with outside_capture(), _device_context(self.secondary):
             if self.dropped:
@@ -5862,7 +5860,7 @@ class CfgParallelRouter:
             tokens = latent_tokens(module, latent)
             need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
-            # Read utilization before our own work on the card, the freeing below included: that itself shows as busy.
+            # Read utilization before our own work, the freeing below included: that itself reads as busy.
             own_mib = int(getattr(self, "own_mib", 0) or 0)
             util = (
                 _settled_util_pct(
@@ -7018,7 +7016,6 @@ def invalidate_cfg_replica(
 
 
 _ADAPTER_SCALE_ATTRS = ("scaling", "_active_adapter", "_disable_adapters")
-# 0: another strength of a LoRA that an INT8 / FP8 load holds builds the second-card copy again
 REPLICA_SCALES_ENV = "UNSLOTH_DIFFUSION_REPLICA_LORA_SCALES"
 
 
@@ -7028,7 +7025,6 @@ def replica_scales_enabled() -> bool:
 
 
 def cfg_replica_is_current(pipe: Any) -> bool:
-    """Whether the second-card copy still is the denoiser as it stands: only such a copy may take just new LoRA scales."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
         module = router.module_ref() if router is not None and router.replica is not None else None
@@ -7038,8 +7034,7 @@ def cfg_replica_is_current(pipe: Any) -> bool:
 
 
 def _mirror_scales(held: dict, wanted: dict) -> bool:
-    """Bring one layer's scales on the copy to ``wanted``, inside the dict and the tensors it already has: its compiled
-    code and kernels read a pinned scale at run time. True when a Python value changed, which is a compile guard."""
+    """Write a layer's scales onto the copy in place (compiled code reads them); True if a Python value changed."""
     torch = _torch()
     changed = False
     for name, value in wanted.items():
@@ -7057,10 +7052,6 @@ def _mirror_scales(held: dict, wanted: dict) -> bool:
 
 
 def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
-    """After a LoRA weight-only change (``set_adapters`` on the same adapter set, or new values in pinned scales), copy
-    each adapter layer's scales and active-adapter state onto the CFG-parallel replica instead of dropping it. True when
-    mirrored (the replica now computes what the source does); False when there was nothing to mirror or the layers do not
-    line up, in which case the caller drops the replica as before."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -7099,12 +7090,12 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
                     elif held != value:
                         copy_layer.__dict__[attr] = copy.copy(value)
                         guards_changed = True
-        # the fingerprint covers adapter scales: record the new ones as the replica's, else the next step rebuilds it
+        # the fingerprint covers adapter scales: record the new ones, else the next step rebuilds the replica
         router.fingerprint = weights_fingerprint(module)
-    except Exception:  # noqa: BLE001 - half written or unverifiable: drop the replica as before
+    except Exception:  # noqa: BLE001 - half written or unverifiable: the caller drops the replica
         return False
     if guards_changed:
-        # Python values are guards of a compiled region: both sides may recompile, so they warm one at a time again
+        # Python values guard compiled regions: both sides may recompile, so warm them one at a time again
         router.warm_primary.clear()
         router.warm_replica.clear()
     router.stats["adapter_scale_mirrors"] = router.stats.get("adapter_scale_mirrors", 0) + 1
