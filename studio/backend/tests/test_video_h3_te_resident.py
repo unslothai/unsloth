@@ -24,7 +24,6 @@ H3_TE_STREAMED = 24064
 def _clean_env(monkeypatch):
     for name in (te.H3_TE_RESIDENT_ENV, sh.ENCODER_RESIDENT_ENV, sh.HOST_RAM_LIMIT_ENV):
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_LOAD_HEAP_TRIM", "0")  # the copy with its old room
 
 
 def _keep(total = L4_TOTAL):

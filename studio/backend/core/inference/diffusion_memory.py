@@ -1360,13 +1360,6 @@ def trim_host_heap_after_pin(
         return False
 
 
-def load_heap_trim_available() -> bool:
-    try:
-        return not _env_off(LOAD_HEAP_TRIM_ENV) and sys.platform.startswith("linux")
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def trim_host_heap_after_load(logger: Any = None) -> bool:
     if _env_off(LOAD_HEAP_TRIM_ENV):
         return False
@@ -1405,6 +1398,17 @@ def trim_host_heap_after_load(logger: Any = None) -> bool:
         return False
 
 
+def trim_host_heap_after_video_load(logger: Any = None) -> int:
+    """MiB returned to the OS; Linux only, where the gain was measured."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    before = _rss_anon_mib()
+    if not trim_host_heap_after_load(logger):
+        return 0
+    after = _rss_anon_mib()
+    return 0 if before is None or after is None else max(0, before - after)
+
+
 _PINS_TRIMMED_ATTR = "_unsloth_heap_trimmed_pins"
 
 
@@ -1418,7 +1422,8 @@ def trim_host_heap_after_pins(pipe: Any, logger: Any = None) -> bool:
         setattr(pipe, _PINS_TRIMMED_ATTR, done)
     except Exception:  # noqa: BLE001 - a trim never fails a render
         return False
-    return trim_host_heap_after_load(logger)
+    trim_host_heap_after_video_load(logger)
+    return True
 
 
 # "=1" re-enables per-request denoiser promotion (video residency, image whole tier) under Low VRAM.

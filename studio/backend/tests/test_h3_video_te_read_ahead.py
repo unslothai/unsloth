@@ -62,11 +62,6 @@ class _CPUBackend:
         return _CPUStream()
 
 
-@pytest.fixture(autouse = True)
-def _old_room(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_LOAD_HEAP_TRIM", "0")  # the copy with its old room
-
-
 def _enable_cpu_stream_offload(monkeypatch) -> None:
     """Allow diffusers leaf group offloading with ``use_stream=True`` to run on CPU without a GPU."""
     from diffusers.hooks import group_offloading as go

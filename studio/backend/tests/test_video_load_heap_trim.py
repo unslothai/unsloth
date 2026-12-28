@@ -7,14 +7,22 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
 import textwrap
 import types
 
 import core.inference.diffusion_memory as dm
 import core.inference.video as video_mod
+import core.inference.video_minimax_h3_te as te
 import pytest
+import torch
 from core.inference.video import VideoBackend
 from test_video_backend import _load_gguf, _load_h3_modular, fake_runtime  # noqa: F401
+
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "a video load trims on Linux only"
+)
 
 
 @pytest.fixture
@@ -54,17 +62,20 @@ class _Pinner:
         return not self.alive
 
 
+@linux_only
 def test_a_load_trims_before_its_background_pins_read_the_free_ram(fake_runtime, events, tmp_path):
     _load_gguf(VideoBackend(), tmp_path)
     assert events.count("trim") == 1
     assert events.index("trim") < events.index("start_background_pins")
 
 
+@linux_only
 def test_a_minimax_h3_load_trims_at_its_end(fake_runtime, events):
     _load_h3_modular(VideoBackend())
     assert events[-1:] == ["trim"]
 
 
+@linux_only
 def test_the_first_clip_trims_what_the_background_pins_freed(fake_runtime, events, tmp_path):
     backend = VideoBackend()
     _load_gguf(backend, tmp_path)
@@ -78,6 +89,7 @@ def test_the_first_clip_trims_what_the_background_pins_freed(fake_runtime, event
     assert "trim" not in events
 
 
+@linux_only
 def test_one_trim_per_finished_set_of_pins(events):
     first, late = _Pinner(), _Pinner(alive = True)
     pipe = types.SimpleNamespace(**{dm._PENDING_PINS_ATTR: [first, late]})
@@ -106,13 +118,13 @@ def test_minimax_h3_sizes_its_encoder_copy_after_a_trim():
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id
-        in ("install_pinned_swap", "trim_host_heap_after_load", "keep_h3_te_resident")
+        in ("install_pinned_swap", "trim_host_heap_after_video_load", "keep_h3_te_resident")
     )
     assert [name for _line, name in calls] == [
         "install_pinned_swap",
-        "trim_host_heap_after_load",
+        "trim_host_heap_after_video_load",
         "keep_h3_te_resident",
-        "trim_host_heap_after_load",
+        "trim_host_heap_after_video_load",
     ]
 
 
@@ -120,35 +132,61 @@ def test_minimax_h3_sizes_its_encoder_copy_after_a_trim():
 PC_TOTAL, PC_AVAILABLE, PC_CLIP, H3_ENCODER = 31_998, 11_999, 4_670, 24_401
 
 
-@pytest.mark.parametrize("trims, floor_mib", [(True, 3_072), (False, 0)])
-def test_the_encoder_copy_leaves_the_room_a_clip_takes(monkeypatch, trims, floor_mib):
-    import core.inference.video_minimax_h3_te as te
-    from core.inference.diffusion_small_host import encoder_resident_share_mib, host_reserve_mib
-
-    monkeypatch.setattr(dm, "load_heap_trim_available", lambda: trims)
-    share, _why = encoder_resident_share_mib(
-        H3_ENCODER,
-        host_total_mib = PC_TOTAL,
-        host_available_mib = PC_AVAILABLE,
-        runtime_mib = te._h3_te_runtime_mib(),
+def _copied(
+    monkeypatch,
+    freed,
+    available,
+    target = None,
+):
+    """MiB copied with ``available`` MiB free after a trim that returned ``freed``."""
+    entries = [(None, None, torch.empty(64 << 20, dtype = torch.uint8, device = "meta"))] * (
+        H3_ENCODER // 64
     )
-    left = PC_AVAILABLE - share
-    assert left - PC_CLIP >= floor_mib
-    # Without the trim the copy keeps its old size.
-    assert trims or left == host_reserve_mib(PC_TOTAL) + 2_560
+    monkeypatch.setattr(te, "_streamed_host_tensors", lambda *_a: entries)
+    monkeypatch.setattr(
+        te, "_copy_host_tensors_", lambda chosen, **_k: sum(e[2].numel() for e in chosen)
+    )
+    encoder = types.SimpleNamespace(model = target or types.SimpleNamespace())
+    return te.keep_h3_te_resident(
+        encoder, host_ram = (PC_TOTAL, available, None), freed_heap_mib = freed
+    )
 
 
-def test_the_encoder_copy_asks_for_that_room():
-    import core.inference.video_minimax_h3_te as te
-    assert "runtime_mib = _h3_te_runtime_mib()" in inspect.getsource(te.keep_h3_te_resident)
+def test_the_encoder_copy_leaves_the_room_a_clip_takes(monkeypatch):
+    left = PC_AVAILABLE - _copied(monkeypatch, 5_000, PC_AVAILABLE)
+    assert left - PC_CLIP >= 3_072
 
 
-def test_the_switch_that_stops_the_trim_keeps_the_old_room(monkeypatch):
+@pytest.mark.parametrize("on_main", [6_000, 6_800, 7_500, 9_300, 12_000, 20_000, 33_000])
+@pytest.mark.parametrize("freed", [0, 300, 1_500, 2_560, 6_100])
+def test_no_pc_keeps_less_of_the_encoder_than_without_the_trim(monkeypatch, on_main, freed):
+    before = _copied(monkeypatch, None, on_main)
+    after = _copied(monkeypatch, freed, on_main + freed)
+    assert after >= before
+    if not freed:
+        assert after == before
+
+
+def test_a_later_top_up_keeps_the_same_room(monkeypatch):
+    target = types.SimpleNamespace()
+    first = _copied(monkeypatch, 5_000, PC_AVAILABLE, target)
+    assert _copied(monkeypatch, None, PC_AVAILABLE, target) == first
+
+
+@pytest.mark.parametrize("case", ["switch", "win32", "darwin", "musl"])
+def test_nothing_is_trimmed_or_counted_elsewhere(monkeypatch, events, case):
+    monkeypatch.setattr(dm, "_rss_anon_mib", iter([9_000, 9_000, 4_000, 4_000]).__next__)
+    monkeypatch.setattr(dm.sys, "platform", "linux" if case in ("switch", "musl") else case)
+    if case == "switch":
+        monkeypatch.setenv(dm.LOAD_HEAP_TRIM_ENV, "0")
+    if case == "musl":
+        monkeypatch.setattr(dm, "_resolve_host_memory_reclaimer", lambda: None)
+    assert dm.trim_host_heap_after_video_load() == 0
+    assert events == []
+
+
+def test_a_trim_reports_what_it_returned(monkeypatch, events):
     monkeypatch.setattr(dm.sys, "platform", "linux")
-    monkeypatch.delenv(dm.LOAD_HEAP_TRIM_ENV, raising = False)
-    assert dm.load_heap_trim_available() is True
-    monkeypatch.setenv(dm.LOAD_HEAP_TRIM_ENV, "0")
-    assert dm.load_heap_trim_available() is False
-    monkeypatch.delenv(dm.LOAD_HEAP_TRIM_ENV)
-    monkeypatch.setattr(dm.sys, "platform", "win32")
-    assert dm.load_heap_trim_available() is False
+    monkeypatch.setattr(dm, "_rss_anon_mib", iter([9_000, 9_000, 4_000, 4_000]).__next__)
+    assert dm.trim_host_heap_after_video_load() == 5_000
+    assert events == ["trim"]

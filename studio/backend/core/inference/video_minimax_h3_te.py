@@ -1287,12 +1287,17 @@ def _streamed_host_tensors(target: Any, groups: Optional[list] = None) -> list:
     return out
 
 
-def _h3_te_runtime_mib() -> int:
-    """The larger room only where the load gives its freed heap back; elsewhere the copy would shrink for nothing."""
-    from .diffusion_memory import load_heap_trim_available
-    from .diffusion_small_host import _ENCODER_RESIDENT_RUNTIME_MIB
+_TE_CLIP_ROOM_ATTR = "_unsloth_te_clip_room_mib"
 
-    return _H3_CLIP_RAM_MIB if load_heap_trim_available() else _ENCODER_RESIDENT_RUNTIME_MIB
+
+def _h3_clip_room_mib(target: Any, freed_heap_mib: Optional[int]) -> int:
+    """The larger room comes only out of heap the load gave back, so the copy never shrinks for it."""
+    from .diffusion_small_host import _ENCODER_RESIDENT_RUNTIME_MIB as base
+
+    if freed_heap_mib is not None:
+        room = min(_H3_CLIP_RAM_MIB, base + max(0, int(freed_heap_mib)))
+        setattr(target, _TE_CLIP_ROOM_ATTR, room)  # later top-ups keep it
+    return getattr(target, _TE_CLIP_ROOM_ATTR, base)
 
 
 def keep_h3_te_resident(
@@ -1302,6 +1307,7 @@ def keep_h3_te_resident(
     groups: Optional[list] = None,
     host_ram: Any = None,
     denoiser: Any = None,
+    freed_heap_mib: Optional[int] = None,
 ) -> int:
     """Run after every load-time host allocation; ``host_ram`` is ``(total, available, commit)`` in MiB.
 
@@ -1353,7 +1359,7 @@ def keep_h3_te_resident(
             host_available_mib = available,
             host_commit_mib = commit,
             min_share_mib = min(need, _H3_TE_RESIDENT_MIN_MIB),
-            runtime_mib = _h3_te_runtime_mib(),
+            runtime_mib = _h3_clip_room_mib(target, freed_heap_mib),
         )
         if share <= 0:
             if logger is not None:

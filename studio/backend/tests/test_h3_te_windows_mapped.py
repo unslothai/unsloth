@@ -34,7 +34,6 @@ def _pc(monkeypatch):
         sh.HOST_RAM_LIMIT_ENV,
     ):
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_LOAD_HEAP_TRIM", "0")  # the copy with its old room
     monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 1)
     monkeypatch.setattr(sh, "host_ram_mib", lambda keep_mib = 0: (TOTAL, AVAILABLE))
     monkeypatch.setattr(sh, "host_commit_mib", lambda: COMMIT)
