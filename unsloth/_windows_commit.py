@@ -119,13 +119,13 @@ class _WindowsFromWSL:
             self.answered.set()
 
     def ask(self, device):
+        if _is_worker():  # before the lock: a fork may have copied it while it was held
+            self.failed = True
+            self.answered.set()
+            return
         with self.lock:
             now = time.monotonic()
             if self.asking or self.failed:
-                return
-            if _is_worker():
-                self.failed = True
-                self.answered.set()
                 return
             if self.asked is not None and now - self.asked < self.REFRESH:
                 return
