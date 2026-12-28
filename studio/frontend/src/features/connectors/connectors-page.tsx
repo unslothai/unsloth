@@ -313,6 +313,10 @@ export function ConnectorsPage() {
   const setTyped = useCallback((next: boolean) => {
     typed.current = next;
   }, []);
+  const pasting = useRef(false);
+  const setPasting = useCallback((next: boolean) => {
+    pasting.current = next;
+  }, []);
   const [discarding, setDiscarding] = useState<(() => void) | null>(null);
   const [skillsView, setSkillsView] = useState<SkillsDialogView | null>(null);
   const [managedApp, setManagedApp] = useState<ManagedAppId | null>(null);
@@ -901,8 +905,8 @@ export function ConnectorsPage() {
     setView(next);
   }
 
-  function leaveForm(leave: () => void) {
-    if (typed.current) setDiscarding(() => leave);
+  function leaveForm(leave: () => void, loses = typed.current) {
+    if (loses) setDiscarding(() => leave);
     else leave();
   }
 
@@ -1231,12 +1235,12 @@ export function ConnectorsPage() {
     const editing = shown.editId ? (servers.find((row) => row.id === shown.editId) ?? null) : null;
     const anotherFrom = shown.anotherOf ? (servers.find((row) => row.id === shown.anotherOf) ?? null) : null;
     const key = editing ? editing.id : `new:${entry?.id ?? "custom"}`;
-    const kindSwitch = entry || editing || draft ? undefined : (name: string) => (
+    const kindSwitch = entry || editing || draft ? undefined : (name: string, more: boolean) => (
       <>
-        <PasteField onPaste={(pasted) => leaveForm(() => pasteConfig(pasted))} />
+        <PasteField onPaste={(pasted) => leaveForm(() => pasteConfig(pasted))} onTyped={setPasting} />
         <ServerKindSwitch
           value={shown.local ? "local" : "remote"}
-          onChange={(kind) => navigate({ kind: "connect", entryId: null, local: kind === "local", name })}
+          onChange={(kind) => leaveForm(() => navigate({ kind: "connect", entryId: null, local: kind === "local", name }), more)}
         />
       </>
     );
@@ -1267,7 +1271,7 @@ export function ConnectorsPage() {
         kindSwitch={kindSwitch}
         footerStart={footerStart}
         onTyped={setTyped}
-        onPasteConfig={pasteConfig}
+        onPasteConfig={(pasted) => leaveForm(() => pasteConfig(pasted))}
         onBack={() => navigate({ kind: "list" })}
         onSaved={(saved) => {
           addServer(saved);
@@ -1546,7 +1550,9 @@ export function ConnectorsPage() {
         onCloseForm={() => leaveForm(() => {
           void signIn.cancel("new:custom");
           navigate({ kind: "list" });
-        })}
+        }, typed.current || pasting.current)}
+        onLeave={leaveForm}
+        onTyped={setTyped}
         apps={gallery}
         onSettings={(server) => {
           setAddMode(null);

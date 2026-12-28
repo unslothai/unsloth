@@ -35,11 +35,12 @@ function AppPicker({ apps, onAddServer }: { apps: Box["apps"]; onAddServer: () =
   );
 }
 
-export function AddDialog({ mode, form, formOpen, onMode, onCloseForm, onByHand, onBackToSkills, ...box }: {
+export function AddDialog({ mode, form, formOpen, onMode, onLeave, onCloseForm, onByHand, onBackToSkills, ...box }: {
   mode: AddMode | null;
   form: ReactNode;
   formOpen: boolean;
   onMode: (mode: AddMode | null) => void;
+  onLeave: (leave: () => void) => void;
   onCloseForm: () => void;
   onByHand: () => void;
   onBackToSkills: () => void;
@@ -65,7 +66,7 @@ export function AddDialog({ mode, form, formOpen, onMode, onCloseForm, onByHand,
       onOpenChange={(open) => {
         if (open) return;
         if (formOpen) onCloseForm();
-        else onMode(null);
+        else onLeave(() => onMode(null));
       }}
     >
       <FlowContent data-add-dialog={onForm ? "form" : kind}>

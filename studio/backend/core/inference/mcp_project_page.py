@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 from core.inference import mcp_paste, mcp_start_help
 from core.inference.mcp_client import parse_stdio_command
-from core.inference.skill_links import SkillLink, parse_skill_link
+from core.inference.skill_links import _MAX_BRANCH_PARTS, SkillLink, parse_skill_link
 from core.inference.skills import SkillError
 
 _PAGE = re.compile(r"(https?://)?(www\.)?github\.com/[^\s/]+/[^\s/]+\S*", re.I)
@@ -83,27 +83,34 @@ def setup_in(readme: str) -> Optional[str]:
     return best and best[1]
 
 
+def _pages(link: SkillLink) -> Iterator[str]:
+    folder = link.folder.split("/") if link.folder else []
+    # A branch name may hold slashes, which its URL runs into the folder.
+    for taken in range(min(len(folder), _MAX_BRANCH_PARTS - 1) + 1):
+        base = [link.owner, link.repository, "/".join([link.ref, *folder[:taken]])]
+        for inside in dict.fromkeys(("/".join(folder[taken:]), "")):
+            for name in ("README.md", "readme.md"):
+                yield quote("/".join(part for part in (*base, inside, name) if part))
+
+
 def _readme(link: SkillLink) -> Optional[str]:
     import httpx
-
-    base = "/".join(quote(part, safe = "") for part in (link.owner, link.repository, link.ref))
-    folders = [link.folder, ""] if link.folder else [""]
     try:
         with httpx.Client(timeout = _TIMEOUT_SECONDS) as client:
-            for folder in folders:
-                for name in ("README.md", "readme.md"):
-                    path = quote(f"{folder}/{name}".lstrip("/"))
-                    with client.stream(
-                        "GET", f"https://raw.githubusercontent.com/{base}/{path}"
-                    ) as response:
-                        if response.status_code != 200:
-                            continue
-                        data = bytearray()
-                        for chunk in response.iter_bytes():
-                            data += chunk
-                            if len(data) >= _MAX_BYTES:
-                                break
-                        return bytes(data[:_MAX_BYTES]).decode("utf-8", "replace")
+            for page in _pages(link):
+                with client.stream("GET", f"https://raw.githubusercontent.com/{page}") as response:
+                    if response.status_code == 404:
+                        continue
+                    if response.status_code != 200:
+                        raise SkillError(
+                            f"GitHub answered with HTTP {response.status_code}. Try again."
+                        )
+                    data = bytearray()
+                    for chunk in response.iter_bytes():
+                        data += chunk
+                        if len(data) >= _MAX_BYTES:
+                            break
+                    return bytes(data[:_MAX_BYTES]).decode("utf-8", "replace")
     except httpx.HTTPError as exc:
         raise SkillError("Could not reach GitHub. Check your internet connection.") from exc
     return None

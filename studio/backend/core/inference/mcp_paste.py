@@ -56,8 +56,15 @@ def _load_toml(text: str) -> Optional[dict]:
     return _codex_servers(config, []) if isinstance(config.get("mcp_servers"), dict) else None
 
 
+def _host(link: str) -> str:
+    try:
+        return urlsplit(link).hostname or ""
+    except ValueError:
+        return ""
+
+
 def _name_from_url(url: str) -> str:
-    host = urlsplit(url).hostname or "App"
+    host = _host(url) or "App"
     if ":" in host or re.fullmatch(r"[\d.]+", host):
         return host
     labels = [label for label in host.split(".") if label not in _NOT_A_NAME]
@@ -149,6 +156,9 @@ _TAKES_VALUE = {
         "--restart --runtime --dns --ulimit --log-driver".split()
     ),
 }
+_OTHER_SOURCE = set(
+    "--registry --index --default-index -i --index-url --extra-index-url -f --find-links".split()
+)
 _ALONE = {
     "npm": set(
         "-y --yes --no-install -q --quiet --silent --prefer-offline --offline --bun".split()
@@ -171,24 +181,26 @@ def package(url: str) -> tuple[Optional[str], Optional[str]]:
     )
     if registry is None:
         return None, None
-    rest = iter(words[length:])
+    rest, source = iter(words[length:]), registry
     for word in rest:
         flag, joined, value = word.partition("=")
         if flag in _NAMES_PACKAGE[registry]:
             word = value if joined else next(rest, "")
         elif word.startswith("-"):
             if not joined and flag in _TAKES_VALUE[registry]:
-                next(rest, None)
+                value = next(rest, "")
             elif not joined and word not in _ALONE[registry]:
                 break
+            if registry != "Docker" and flag in _OTHER_SOURCE:
+                source = _host(value) or source
             continue
-        return re.sub(r"//[^/@]*@", "//", word) or None, registry
-    return None, registry
+        return re.sub(r"//[^/@]*@", "//", word) or None, source
+    return None, source
 
 
 def program(url: str, local: bool) -> str:
     if not local:
-        return urlsplit(url).hostname or url
+        return _host(url) or url
     try:
         argv = parse_stdio_command(url)
     except (ValueError, IndexError):
@@ -196,22 +208,22 @@ def program(url: str, local: bool) -> str:
     name = package(url)[0] or _name_from_command(argv)
     # Shown in lists: a link can hold a key, and a folder is private.
     if "://" in name:
-        name = urlsplit(name).hostname or ""
+        name = _host(name)
     elif re.match(r"[./~\\]|[A-Za-z]:[\\/]|file:", name):
         name = re.split(r"[\\/]", name.rstrip("\\/"))[-1]
     return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, name)))
 
 
 _PACKAGE_PAGES = (
-    (r"(?:www\.)?npmjs\.com/package/((?:@[\w.-]+/)?[\w.-]+)", "npx -y {}"),
-    (r"pypi\.org/(?:project|p)/([\w.-]+)", "uvx {}"),
+    (r"(?:www\.)?npmjs\.com/package/((?:@[\w.-]+/)?[\w.-]+)(?:/v/([\w.+-]+))?", "npx -y ", "@"),
+    (r"pypi\.org/(?:project|p)/([\w.-]+)(?:/([\w.+!-]+))?", "uvx ", "=="),
 )
 
 
 def _package_page(text: str) -> str:
-    for page, command in _PACKAGE_PAGES:
-        if match := re.fullmatch(rf"https?://{page}(?:/v/[\w.-]+)?/?(?:[?#]\S*)?", text, re.I):
-            return command.format(match[1])
+    for page, command, pinned in _PACKAGE_PAGES:
+        if match := re.fullmatch(rf"https?://{page}/?(?:[?#]\S*)?", text, re.I):
+            return command + match[1] + (pinned + match[2] if match[2] else "")
     return text
 
 
@@ -305,12 +317,18 @@ def _blanks_in(text: str) -> list[Blank]:
 
 def blanks(entry: ParsedMcpEntry) -> list[Blank]:
     try:
-        parts = parse_stdio_command(entry.url)[1:] if entry.is_stdio else [entry.url]
+        program, *parts = parse_stdio_command(entry.url) if entry.is_stdio else ["", entry.url]
     except ValueError:
         return []
     own = {f"${{{name}}}" for name in entry.headers or {}} if entry.is_stdio else set()
-    found = dict.fromkeys(blank for part in parts for blank in _blanks_in(part))
-    return [blank for blank in found if blank.text not in own]
+    # The program is a file, never a folder to choose.
+    found = {
+        blank.text: blank._replace(kind = "path") if blank.kind == "folder" else blank
+        for blank in _blanks_in(program)
+    }
+    for blank in (blank for part in parts for blank in _blanks_in(part)):
+        found.setdefault(blank.text, blank)
+    return [blank for text, blank in found.items() if text not in own]
 
 
 def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEntry:
@@ -329,8 +347,7 @@ def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEn
         )
 
     if entry.is_stdio:
-        program, *rest = parse_stdio_command(entry.url)
-        entry.url = join_stdio_command([program, *map(filled, rest)])
+        entry.url = join_stdio_command([*map(filled, parse_stdio_command(entry.url))])
     else:
         entry.url = filled(entry.url, encode = True)
     return entry

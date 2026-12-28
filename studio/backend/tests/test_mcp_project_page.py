@@ -50,6 +50,28 @@ def test_only_a_github_project_is_looked_up(text, name):
     assert (link and f"{link.owner}/{link.repository}") == name
 
 
+def test_a_branch_with_slashes_is_found_and_a_busy_github_is_not_a_missing_project(monkeypatch):
+    import httpx
+
+    asked, real = [], httpx.Client
+
+    def answer(request):
+        asked.append(request.url.path)
+        return httpx.Response(200 if "/feature/x/src/README.md" in asked[-1] else status, text = "hi")
+
+    monkeypatch.setattr(
+        httpx, "Client", lambda **k: real(transport = httpx.MockTransport(answer), **k)
+    )
+    link = mcp_project_page.project("https://github.com/a/b/tree/feature/x/src")
+    status = 404
+    assert mcp_project_page._readme(link) == "hi" and asked[0] == "/a/b/feature/x/src/README.md"
+    link = mcp_project_page.project("https://github.com/a/b/tree/feature/x")
+    assert mcp_project_page._readme(link) is None
+    assert "/a/b/feature/x/README.md" in asked and "/a/b/feature/README.md" in asked
+    status = 429
+    assert "HTTP 429" in mcp_project_page.read(link)[1]
+
+
 def test_the_setup_that_asks_least_of_the_reader_wins(monkeypatch):
     assert "npx" in mcp_project_page.setup_in(README)
     assert "npx" in mcp_project_page.setup_in(README.replace("\n", "\r\n"))

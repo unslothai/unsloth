@@ -128,7 +128,7 @@ async function savedEdit(wasOn: boolean, useOauth: boolean): Promise<Record<stri
     clientId: "", clientSecret: "", callbackHost: "127.0.0.1",
     updateMcpServer: async (_id: string, edit: Record<string, unknown>) => { sent = edit; },
     changedImageMappings: ignore, onSaved: ignore, setSaving: ignore, setError: ignore,
-    errorText: String,
+    errorText: String, closed: { current: false },
   };
   await new Function(...Object.keys(scope), `${save}\nreturn save(false);`)(...Object.values(scope));
   return sent;

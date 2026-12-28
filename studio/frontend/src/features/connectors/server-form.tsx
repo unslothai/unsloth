@@ -81,10 +81,15 @@ export function ServerKindSwitch({ value, onChange }: { value: ServerKind; onCha
   );
 }
 
-export function PasteField({ onPaste }: { onPaste: (config: string) => void }) {
+export function PasteField({ onPaste, onTyped }: { onPaste: (config: string) => void; onTyped: (typed: boolean) => void }) {
   const t = useT();
   const hint = useId();
   const [text, setText] = useState("");
+  const typed = Boolean(text.trim());
+  useLayoutEffect(() => {
+    onTyped(typed);
+    return () => onTyped(false);
+  }, [typed, onTyped]);
   const read = (config: string) => config.trim() && onPaste(config);
   return (
     <div className="flex flex-col gap-4">
@@ -119,10 +124,10 @@ export function PasteField({ onPaste }: { onPaste: (config: string) => void }) {
                 read(text);
               }}
               className="h-11 ps-10 text-sm text-ellipsis"
-              aria-describedby={text.trim() ? hint : undefined}
+              aria-describedby={typed ? hint : undefined}
             />
           </div>
-          {text.trim() && (
+          {typed && (
             <Button
               type="button"
               variant="dark"
@@ -135,7 +140,7 @@ export function PasteField({ onPaste }: { onPaste: (config: string) => void }) {
             </Button>
           )}
         </div>
-        {text.trim() && (
+        {typed && (
           <p id={hint} className="text-xs text-pretty text-muted-foreground">
             {t("settings.connectors.reviewHint", { connect: t("settings.connectors.connect") })}
           </p>
@@ -151,7 +156,7 @@ export function PasteField({ onPaste }: { onPaste: (config: string) => void }) {
 export function ServerForm({ server, startName = "", kindSwitch, footerStart, onTyped, onPasteConfig, onBack, onSaved }: {
   server: McpServerConfig | null;
   startName?: string;
-  kindSwitch?: (name: string) => ReactNode;
+  kindSwitch?: (name: string, more: boolean) => ReactNode;
   footerStart?: ReactNode;
   onTyped?: (typed: boolean) => void;
   onPasteConfig?: (config: string) => void;
@@ -192,7 +197,8 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
     };
   }, []);
 
-  const typed = [name, address, folder, ...args.map((row) => row.value), ...pairs.flatMap((row) => [row.key, row.value])].some((text) => text.trim());
+  const more = [address, folder, ...args.map((row) => row.value), ...pairs.flatMap((row) => [row.key, row.value])].some((text) => text.trim());
+  const typed = more || Boolean(name.trim());
   useLayoutEffect(() => {
     onTyped?.(typed);
     return () => onTyped?.(false);
@@ -228,14 +234,19 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
     ? { label: t("settings.connectors.envVars"), add: t("settings.connectors.addVar"), key: t("settings.connectors.varName"), value: t("settings.connectors.varValue"), remove: t("settings.connectors.removeVar") }
     : { label: t("settings.connectors.headers"), add: t("settings.connectors.addHeader"), key: t("settings.connectors.headerName"), value: t("settings.connectors.headerValue"), remove: t("settings.connectors.removeHeader") };
 
-  // Guides print one line: "npx -y some-server". A path may hold spaces of its own, so only a bare name counts.
+  const latest = useRef({ address, args });
+  useEffect(() => { latest.current = { address, args }; }, [address, args]);
+
+  // Guides print one line: "npx -y some-server". A path may hold spaces of its own, so only a bare or quoted name counts.
   async function splitCommand(): Promise<{ command: string; rest: string[] }> {
     const typed = { command: address.trim(), rest: args.map((row) => row.value) };
-    if (server || args.length > 0 || !/^[\w.-]+\s+\S/.test(typed.command)) return typed;
+    if (server || args.length > 0 || !/^([\w.-]+|"[^"]+")\s+\S/.test(typed.command)) return typed;
     try {
       const { command, arguments: rest } = await decodeMcpStdioCommand(typed.command);
-      setAddress(command);
-      setArgs((rest ?? []).map((value) => newRow("", value)));
+      if (latest.current.address === address && latest.current.args === args) {
+        setAddress(command);
+        setArgs((rest ?? []).map((value) => newRow("", value)));
+      }
       return { command, rest: rest ?? [] };
     } catch {
       return typed;
@@ -261,13 +272,13 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
       const oauth = local ? false : useOauth;
       if ((edited || !server) && !oauth && !untested) {
         const probe = await testMcpServer({ url, headers: headers ?? undefined, serverId: server?.id });
-        if (closed.current) return;
         if (!probe.ok) {
           setFailedTest(true);
           setError(probe.reason ?? probe.error ?? t("settings.connectors.failed"));
           return;
         }
       }
+      if (closed.current) return;
       if (!server) {
         onSaved(await createMcpServer({ displayName: name.trim(), url, headers: headers ?? undefined }));
         return;
@@ -308,7 +319,7 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
         }}
       >
         {!popup && <h1 className="font-heading text-xl font-semibold">{t("settings.connectors.allSettings")}</h1>}
-        {kindSwitch?.(name)}
+        {kindSwitch?.(name, more)}
         <FieldRow stacked id="server-name" label={t("settings.apiKeys.columnName")}>
           <Input id="server-name" value={name} disabled={busy} autoFocus={!server && !startName && focusesFields()} autoComplete="off" placeholder={server ? undefined : t("settings.connectors.namePlaceholder")} onChange={(event) => setName(event.target.value)} className="h-10 text-sm" />
         </FieldRow>

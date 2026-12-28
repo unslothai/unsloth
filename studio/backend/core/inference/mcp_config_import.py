@@ -32,22 +32,25 @@ _EDITOR_VARIABLES = frozenset(
 )
 
 
+def _on_another_computer(path: str) -> bool:
+    """Even checking that such a path exists contacts the host it names."""
+    from utils.datasets.remote_images import is_network_share
+
+    # macOS and autofs mount any host under /net.
+    return is_network_share(path) or bool(re.match(r"/+(net|Network)/", os.path.normpath(path)))
+
+
 def stdio_argv(
     command: str,
     args: list,
     env: Optional[dict] = None,
 ) -> list[str]:
     if not args and len(command.split()) > 1:
-        from utils.datasets.remote_images import is_network_share
-
         env = env or {}
-        # Looking there would sign in to a server the config chose.
-        if any(
-            map(is_network_share, (command, *(env.get(_path_key(env)) or "").split(os.pathsep)))
-        ):
+        path = env.get(_path_key(env))
+        if any(map(_on_another_computer, (command, *(path or "").split(os.pathsep)))):
             return [command]
         try:
-            path = env.get(_path_key(env))
             if not os.path.exists(command) and not shutil.which(command, path = path):
                 return parse_stdio_command(command)
         except ValueError:

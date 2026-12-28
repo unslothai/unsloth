@@ -206,7 +206,7 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, f
   editing: McpServerConfig | null;
   draft?: { name: string; url: string; clientId: string } | null;
   another?: { name: string; from: McpServerConfig } | null;
-  kindSwitch?: (name: string) => ReactNode;
+  kindSwitch?: (name: string, more: boolean) => ReactNode;
   footerStart?: ReactNode;
   onTyped?: (typed: boolean) => void;
   signIn: SignInState | undefined;
@@ -247,7 +247,8 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, f
   const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
   const given = draft?.url ? draft : { name: "", url: "", clientId: "" };
-  const typed = values.name.trim() !== given.name || values.url.trim() !== given.url || values.clientId !== given.clientId || values.token !== "" || values.clientSecret !== "";
+  const more = values.url.trim() !== given.url || values.clientId !== given.clientId || values.token !== "" || values.clientSecret !== "";
+  const typed = more || values.name.trim() !== given.name;
   useLayoutEffect(() => {
     onTyped?.(typed);
     return () => onTyped?.(false);
@@ -375,7 +376,7 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, f
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5"
           >
-            {custom && kindSwitch?.(values.name)}
+            {custom && kindSwitch?.(values.name, more)}
             {named && (
               <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
                 <Input

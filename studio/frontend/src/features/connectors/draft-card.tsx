@@ -15,7 +15,7 @@ import {
   Alert02Icon, ArrowUpRight01Icon, Download04Icon, GithubIcon, Globe02Icon, LaptopIcon, SecurityCheckIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, Suspense, lazy, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, Suspense, lazy, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { fillBlanks, filledHeaders, suggestedConfig, tokenHeader } from "./add-box-model";
 import { type Added, connectDraft, errorText } from "./connect-draft";
 import { ConnectSteps } from "./connect-steps";
@@ -90,7 +90,7 @@ function FolderField({ id, hint, focus, value, onChange }: {
   );
 }
 
-export function DraftCard({ draft, suggested, pick, app, project, skipped = [], onFill, onRecheck, onAdded, onSignIn, onDismiss }: {
+export function DraftCard({ draft, suggested, pick, app, project, skipped = [], onFill, onRecheck, onTyped, onAdded, onSignIn, onDismiss }: {
   draft: McpPasteServer;
   suggested?: boolean;
   pick?: ServerPick | null;
@@ -99,6 +99,7 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
   skipped?: readonly string[];
   onFill?: (values: Record<string, string>) => Promise<McpPasteServer>;
   onRecheck?: () => void;
+  onTyped?: (typed: boolean) => void;
   onAdded: (added: Added) => void;
   onSignIn: (draft: McpPasteServer) => void;
   onDismiss: () => void;
@@ -120,6 +121,11 @@ export function DraftCard({ draft, suggested, pick, app, project, skipped = [], 
   const [askedWhy, setAskedWhy] = useState<{ reason: string | null; log: string | null } | null>(null);
   const run = useRef(0);
   useEffect(() => () => { run.current += 1; }, []);
+  const typed = [token, ...Object.values(fill), ...Object.values(values)].some((text) => text.trim());
+  useLayoutEffect(() => {
+    onTyped?.(typed);
+    return () => onTyped?.(false);
+  }, [typed, onTyped]);
   const busy = step !== null;
   const shownName = name.trim() || draft.name;
   const keys = [...draft.missing, ...asked.filter((key) => !draft.missing.includes(key))];

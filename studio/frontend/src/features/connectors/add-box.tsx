@@ -184,11 +184,12 @@ const SKILL_REPOSITORIES = [
   { id: "anthropics/skills", label: "Anthropic's skills", description: "Documents, slides, spreadsheets, design and more." },
 ];
 
-export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSignIn, onSkillsAdded, onSettings, onBack, onClose }: {
+export function AddBox({ mode, pick: firstPick, pasted = "", apps, onTyped, onAdded, onSignIn, onSkillsAdded, onSettings, onBack, onClose }: {
   mode: AddBoxMode;
   pick?: ServerPick | null;
   pasted?: string;
   apps: Omit<ComponentProps<typeof ConnectorGallery>, "query" | "hasSavedResults">;
+  onTyped: (typed: boolean) => void;
   onAdded: (added: Added) => Promise<boolean | void>;
   onSignIn: (draft: McpPasteServer) => void;
   onSkillsAdded: (skills: SkillRecord[]) => void;
@@ -250,6 +251,17 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
       const skills = await previewSkills(link).catch(() => []);
       return skills.length ? { kind: "skills", source: link, skills } : { kind: "apps", text: link, drafts: [], errors };
     });
+
+  // Keeps what is open and connected: the text is the same, so the servers keep their places.
+  async function recheck(from: Extract<Found, { kind: "apps" }>) {
+    const mine = ++attempt.current;
+    try {
+      const { servers, errors } = await parseMcpPaste(from.text, Boolean(from.project));
+      if (attempt.current === mine && servers.length) setFound({ ...from, drafts: servers, errors });
+    } catch (cause) {
+      if (attempt.current === mine) toast.error(errorText(cause));
+    }
+  }
 
   function submit(typed = text) {
     const config = typed.trim();
@@ -339,10 +351,8 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
           if (!filled) throw new Error(errors.join("\n") || t("settings.connectors.nothingFound"));
           return filled;
         }}
-        onRecheck={() => void read(async () => {
-          const { servers, errors } = await parseMcpPaste(found.text, Boolean(found.project));
-          return { ...found, drafts: servers, errors };
-        })}
+        onRecheck={() => void recheck(found)}
+        onTyped={onTyped}
         onAdded={(added) => {
           const checked = onAdded(added);
           if (open !== null) setDone((current) => new Set(current).add(open));

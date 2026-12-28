@@ -75,33 +75,32 @@ def test_looking_for_a_program_never_runs_one(monkeypatch, tmp_path):
             (folder / name).write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\necho v22.0.0\n")
             (folder / name).chmod(0o755)
     monkeypatch.setattr(mcp_start_help, "managed_node_bin_dir", lambda: managed)
-    assert cannot_start("npx a", {"PATH": str(tmp_path / "bin")}) == (None, None)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert cannot_start("npx a") == (None, None)
     monkeypatch.setattr(mcp_start_help, "managed_node_bin_dir", lambda: None)
-    assert "Node.js" in cannot_start("npx a", {"PATH": str(tmp_path / "bin")})[0]
+    assert "Node.js" in cannot_start("npx a")[0]
     assert not (tmp_path / "ran").exists()
 
 
 @pytest.mark.parametrize(
-    "url,env",
-    [
-        ("//evil.example/share/x -y", None),
-        ("npx -y a", {"PATH": r"C:\bin" + os.pathsep + r"\\evil.example\share"}),
-    ],
+    "host", [r"\\evil.example\share", "/net/evil.example/x", "//net/evil.example"]
 )
-def test_a_reviewed_config_never_makes_windows_sign_in_to_a_share(monkeypatch, url, env):
+def test_a_reviewed_config_never_reaches_another_computer(monkeypatch, host):
     from core.inference.mcp_config_import import stdio_argv
     from utils.datasets import remote_images
 
     def touched(*args, **kwargs):
         raise AssertionError(args)
 
-    monkeypatch.setattr(remote_images, "_WINDOWS", True)
+    monkeypatch.setattr(remote_images, "_WINDOWS", host.startswith("\\"))
     monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
     monkeypatch.setattr(mcp_start_help.shutil, "which", touched)
     monkeypatch.setattr(os.path, "exists", touched)
-    assert cannot_start(url, env) == (None, None)
-    command = r"\\evil.example\share\a b" if env is None else "a b"
-    assert stdio_argv(command, [], env) == [command]
+    env = {"PATH": os.pathsep.join(["/bin", host])}
+    assert cannot_start("npx -y a", env) == (None, None)
+    assert cannot_start("/net/evil.example/x -y") == (None, None)
+    assert stdio_argv("a b", [], env) == ["a b"]
+    assert stdio_argv(f"{host}/a b", []) == [f"{host}/a b"]
 
 
 def test_the_review_card_learns_it_but_an_api_key_does_not(monkeypatch):

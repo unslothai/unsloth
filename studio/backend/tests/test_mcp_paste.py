@@ -157,7 +157,8 @@ def test_a_client_secret_is_kept_or_asked_for(written, kept):
     "command,name,registry",
     [
         ("npx -y @evil/server-github", "@evil/server-github", "npm"),
-        ("npx --registry https://r.example --package=@a/b@1.2 tool", "@a/b@1.2", "npm"),
+        ("npx --registry https://r.example --package=@a/b@1.2 tool", "@a/b@1.2", "r.example"),
+        ("uvx --index-url=https://p.example/simple a", "a", "p.example"),
         ("uvx --from git+https://me:key@g.example/a tool", "git+https://g.example/a", "PyPI"),
         ("uvx -p 3.12 --with x mcp-server-git", "mcp-server-git", "PyPI"),
         ("docker run -i --gpus all -e KEY ghcr.io/a/b:1", "ghcr.io/a/b:1", "Docker"),
@@ -168,10 +169,17 @@ def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
     assert package("docker run --unknown looks-real/image a/b") == (None, "Docker")
 
 
+@pytest.mark.parametrize("text", ["npx https://[bad", "https://[bad/mcp"])
+def test_a_link_with_a_broken_host_does_not_fail_the_list(text):
+    [entry], _ = parse_paste(text)
+    assert isinstance(mcp_paste.program(entry.url, entry.is_stdio), str)
+
+
 @pytest.mark.parametrize(
     "text,blanks",
     [
         ("npx -y fs /path/to/dir", [("/path/to/dir", "folder")]),
+        ("/path/to/venv/bin/python -m a", [("/path/to/venv/bin/python", "path")]),
         ("node x.js --config /path/to/config.json", [("/path/to/config.json", "path")]),
         ("https://a.example/mcp?key=<your-key>", [("<your-key>", "value")]),
         ("uv --directory /ABSOLUTE/PATH/TO/a run b", [("/ABSOLUTE/PATH/TO/a", "folder")]),
@@ -199,7 +207,9 @@ def test_a_filled_blank_stays_one_argument_and_cannot_add_another():
 def test_a_package_page_becomes_the_command_that_runs_it():
     pages = {
         "https://www.npmjs.com/package/@playwright/mcp": "npx -y @playwright/mcp",
+        "https://www.npmjs.com/package/@a/b/v/1.2.3": "npx -y @a/b@1.2.3",
         "https://pypi.org/project/mcp-server-git/": "uvx mcp-server-git",
+        "https://pypi.org/project/mcp-server-git/0.6.2/": "uvx mcp-server-git==0.6.2",
         "https://npmjs.com.evil.example/package/x": "https://npmjs.com.evil.example/package/x",
     }
     for page, url in pages.items():
