@@ -6,6 +6,7 @@ The engine, the router, PEFT and a tiny random Z-Image pipeline are real; both "
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import sys
 import types
@@ -212,15 +213,19 @@ def test_a_copy_that_cannot_follow_is_built_again(monkeypatch, why):
     _equal(got, _sweep(alone, GRID[1:2], batch_size = 2))
 
 
-def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkeypatch):
+def _hold_like_a_real_copy(router):
     """The INT8 kernels point back at their modules, so only a full collection frees a dropped copy."""
-    monkeypatch.setenv(SWITCH, "0")
-    engine, _pipe, router = _engine(monkeypatch, two_cards = True)
-    _sweep(engine, GRID[:1], batch_size = 2)
     block = _lora_layers(router.replica)[0]
     block.kernel = types.MethodType(lambda _self: None, block)
-    first = weakref.ref(block)
-    del block
+    return weakref.ref(block)
+
+
+@pytest.mark.parametrize("why", ["strength", "weights", "announced"])
+def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkeypatch, why):
+    monkeypatch.setenv(SWITCH, "0")
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)
+    first = _hold_like_a_real_copy(router)
     router.automatic_idle_only = True
     held = lambda: 4_129 if first() is not None else 105  # noqa: E731
     monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (14_911 - held(), 14_911))
@@ -228,8 +233,37 @@ def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkey
     gc.collect()
     gc.disable()
     try:
-        _sweep(engine, GRID[1:2], batch_size = 2)
+        if why == "weights":
+            with torch.no_grad():
+                _lora_layers(pipe.transformer)[0].lora_B["style"].weight.mul_(3.0)
+        elif why == "announced":  # what every other LoRA change calls
+            assert mg.invalidate_cfg_replica(pipe, "the LoRA adapters changed")
+        _sweep(engine, GRID[1:2] if why == "strength" else GRID[:1], batch_size = 2)
     finally:
         gc.enable()
     assert router.disabled_reason is None, router.disabled_reason
     assert router.replica is not None and router.stats["replica_rebuilds"] == 1
+
+
+@pytest.mark.parametrize("how", ["compiled", "another model", "failed"])
+def test_a_copy_that_is_given_up_leaves_the_card(monkeypatch, how):
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)
+    first = _hold_like_a_real_copy(router)
+    router.secondary = torch.device("cuda", 1)
+    monkeypatch.setattr(mg, "_empty_cache_synced", lambda: None)
+    monkeypatch.setattr(mg, "_device_context", lambda _card: contextlib.nullcontext())
+    monkeypatch.setattr(mg, "_card_mib", lambda _card: (0, 0, 0))
+    gc.collect()
+    gc.disable()
+    try:
+        if how == "compiled":
+            mg.note_default_request(pipe, guided = False, steps = 2)
+            assert mg.release_sequence_split_replica(pipe, "compiled")
+        elif how == "another model":
+            assert mg.release_idle_copy(pipe, "a chat model", lambda _card: True)
+        else:
+            router.disable("replica call failed: test")
+        assert first() is None
+    finally:
+        gc.enable()

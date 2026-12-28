@@ -4976,9 +4976,7 @@ class CfgParallelRouter:
         if self.stats["replica_failures"] and self.secondary.type == "cuda":
             # a replica that ran out of memory leaves its blocks cached on the borrowed card
             with contextlib.suppress(Exception):
-                from .diffusion_cuda_graph import outside_capture
-                with outside_capture(), _device_context(self.secondary):
-                    _empty_cache_synced()
+                self.free_dropped()
 
     def drop_replica(self) -> None:
         if self.worker is not None:
@@ -5001,16 +4999,14 @@ class CfgParallelRouter:
         self.template = None
         self.b0_leaves = {}
 
-    def _free_dropped(self) -> None:
-        """What is left of an earlier copy looks like another program on the card, and the new one is refused."""
-        if not self.dropped:
-            return
+    def free_dropped(self) -> None:
+        """Until then a dropped copy holds its memory: to the idle check it looks like another program on the card."""
         from .diffusion_cuda_graph import outside_capture
-
         with outside_capture(), _device_context(self.secondary):
-            gc.collect()  # swapped kernels refer back to their modules
+            if self.dropped:
+                gc.collect()  # swapped kernels refer back to their modules
+                self.dropped = False
             _empty_cache_synced()
-        self.dropped = False
 
     def end_render(self) -> None:
         self.short_this_render = None
@@ -5456,10 +5452,10 @@ class CfgParallelRouter:
                 self.drop_replica()
                 with contextlib.suppress(Exception):
                     from .diffusion_cuda_graph import outside_capture
-                    for card in (self.secondary, self.primary):
-                        if card.type == "cuda":
-                            with outside_capture(), _device_context(card):
-                                _empty_cache_synced()
+                    self.free_dropped()
+                    if self.primary.type == "cuda":
+                        with outside_capture(), _device_context(self.primary):
+                            _empty_cache_synced()
             if self.logger is not None:
                 self.logger.warning(
                     "diffusion.multigpu: sequence-parallel step failed (%s); this load runs its single calls on %s",
@@ -5863,7 +5859,8 @@ class CfgParallelRouter:
             tokens = latent_tokens(module, latent)
             need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
-            self._free_dropped()
+            if self.dropped:
+                self.free_dropped()
             # Read utilization before the memory read opens our context, which itself shows as busy.
             own_mib = int(getattr(self, "own_mib", 0) or 0)
             util = (
@@ -6948,12 +6945,8 @@ def release_idle_copy(
     before = _card_mib(router.secondary)
     router.drop_replica()
     router.lent = True
-    gc.collect()  # swapped kernels refer back to their modules
-    if router.secondary.type == "cuda":
-        with contextlib.suppress(Exception):
-            from .diffusion_cuda_graph import outside_capture
-            with outside_capture(), _device_context(router.secondary):
-                _empty_cache_synced()
+    with contextlib.suppress(Exception):
+        router.free_dropped()
     if logger is not None:
         logger.info(
             "diffusion.multigpu: the copy on %s made way for %s (allocated / reserved / free MiB there: %s before, "
@@ -6983,11 +6976,8 @@ def release_sequence_split_replica(
     router.stats["sequence_split_skip"] = reason
     router.stats["sequence_split_released"] = reason
     router.drop_replica()
-    if router.secondary.type == "cuda":
-        with contextlib.suppress(Exception):
-            from .diffusion_cuda_graph import outside_capture
-            with outside_capture(), _device_context(router.secondary):
-                _empty_cache_synced()
+    with contextlib.suppress(Exception):
+        router.free_dropped()
     if logger is not None:
         logger.info(
             "diffusion.multigpu: token-split replica on %s released (%s); one card from here",
