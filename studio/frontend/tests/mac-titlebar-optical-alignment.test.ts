@@ -31,11 +31,10 @@ test("mac titlebar navigation shifts buttons with centered glyphs", async () => 
 });
 
 test("mac chat and media headers share the lowered control row", async () => {
-  const [provider, chat, images, video] = await Promise.all([
+  const [provider, chat, media] = await Promise.all([
     atDefaultUiScale(readSrc("app/provider.tsx")),
     atDefaultUiScale(readSrc("features/chat/chat-page.tsx")),
-    atDefaultUiScale(readSrc("features/images/images-page.tsx")),
-    atDefaultUiScale(readSrc("features/video/video-page.tsx")),
+    atDefaultUiScale(readSrc("features/create/create.css")),
   ]);
 
   const macStyle = provider.match(
@@ -43,9 +42,10 @@ test("mac chat and media headers share the lowered control row", async () => {
   )?.[0];
   assert.ok(macStyle);
   assert.match(macStyle, /"--studio-chat-header-padding-top": "7px"/);
-  for (const page of [chat, images, video]) {
+  for (const page of [chat, media]) {
     assert.match(page, /var\(--studio-chat-header-padding-top,/);
   }
+  assert.match(media, /:has\(\[data-create-header="shared"\]\) \{\s*--create-air: 0px;/);
 });
 
 // Assert the fallback is built from the same constant; retyped values diverge at other zooms.

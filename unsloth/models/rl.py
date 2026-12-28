@@ -6086,6 +6086,9 @@ def patch_trl_rl_trainers(when_asked = False):
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from .._kto_row_order import shuffle_rows_of_trl_kto
+
+    shuffle_rows_of_trl_kto()  # used when Unsloth's trainer cannot be built, and through trl.experimental
     from ._lazy_trainers import build_all, lazy_trainers_enabled
 
     lazy = when_asked and lazy_trainers_enabled()

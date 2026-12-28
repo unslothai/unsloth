@@ -222,6 +222,12 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
+export interface DraftSpec {
+  width: number;
+  height: number;
+  steps: number;
+}
+
 export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
@@ -269,6 +275,7 @@ export interface DiffusionGenerateRequest {
   enhance_prompt?: boolean | null;
   hires?: HiresRequest;
   upscale_model?: string | null;
+  draft?: DraftSpec;
   snapback?: boolean;
   source_image_id?: string;
   provider_id?: string;
@@ -390,6 +397,7 @@ export interface GalleryImage {
   inpaint_padding?: number | null;
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
+  draft?: DraftSpec | null;
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;
@@ -417,7 +425,6 @@ export interface GalleryImage {
     cell_width?: number;
     cell_height?: number;
   } | null;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -758,18 +765,9 @@ export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> 
   ).images;
 }
 
-export async function shelveGalleryImage(id: string): Promise<GalleryImage | null> {
-  const response = await authFetch(`/api/inference/images/gallery/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ archived: true }),
-  });
-  return response.status === 404 ? null : parseJson(response);
-}
-
 export async function setGalleryImageFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch(`/api/inference/images/gallery/${id}`, {

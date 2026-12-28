@@ -217,6 +217,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "unfinished",
         "snapback",
         "xy",
+        "draft",
     }
 )
 

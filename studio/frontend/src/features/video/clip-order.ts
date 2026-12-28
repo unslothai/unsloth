@@ -4,12 +4,6 @@
 import type { ConnectedVideoModel, VideoGenerateRequest, VideoGenerateResponse } from "./api.ts";
 import { type ConnectedVideoSettings, connectedVideoSettings } from "./connected-video.ts";
 
-const DOUBLE_CLICK_MS = 500;
-
-export function isSecondClick(startedAt: number | null, now: number): boolean {
-  return startedAt !== null && now - startedAt < DOUBLE_CLICK_MS;
-}
-
 export function newRequestId(): string {
   // randomUUID needs a secure context, which a plain LAN address is not.
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");

@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as geometry from "../src/features/images/edit-bar/edit-geometry.ts";
-import { editStacks } from "../src/features/images/lib/edit-stacks.ts";
+import * as stacks from "../src/features/images/lib/edit-stacks.ts";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Edit = { key: string; at: number; name: string; from: object; step: object; left?: boolean };
@@ -138,8 +139,20 @@ test("an unfinished picture is never the face of its original's stack", () => {
   const original = { id: "a", sources: null };
   const raw = { id: "b", sources: { init: { id: "a" } }, unfinished: "k" };
   assert.deepEqual(
-    editStacks([raw, original] as never, true).map(({ versions }) => versions.map(({ id }: { id: string }) => id)),
+    stacks.editStacks([raw, original] as never, true).map(({ versions }) => versions.map(({ id }: { id: string }) => id)),
     [["b"], ["a"]],
   );
 });
 
+
+test("the wall shows an unfinished picture as its own tile and says so", () => {
+  const item = (id: string, media: object, more = {}) =>
+    ({ id: `image:${id}`, name: "a.png", source: "generated", createdAt: 1, media, ...more }) as never;
+  const { wallStacks } = loadWithStubs<{ wallStacks: (items: never[], stacked: boolean) => { versions: unknown[] }[] }>(
+    new URL("../src/features/create/wall-items.ts", import.meta.url),
+    { "@/features/images/lib/edit-stacks": stacks, "@/lib/search-match": {} },
+  );
+  const tiles = wallStacks([item("b", { sourceId: "a" }, { unfinished: true }), item("a", {})], true);
+  assert.deepEqual(tiles.map(({ versions }) => versions.length), [1, 1]);
+  assert.match(readSrc("features/create/media-wall.tsx"), /item\.unfinished && \(\s*<span className=\{TILE_NOTE\}>\{t\("imageEdit\.unfinished"\)\}/);
+});
