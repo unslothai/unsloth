@@ -5861,9 +5861,7 @@ class CfgParallelRouter:
             tokens = latent_tokens(module, latent)
             need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
-            if self.dropped:
-                self.free_dropped()
-            # Read utilization before the memory read opens our context, which itself shows as busy.
+            # Read utilization before our own work on the card, the freeing below included: that itself shows as busy.
             own_mib = int(getattr(self, "own_mib", 0) or 0)
             util = (
                 _settled_util_pct(
@@ -5874,6 +5872,8 @@ class CfgParallelRouter:
                 if automatic
                 else None
             )
+            if self.dropped:
+                self.free_dropped()
             free, total = self._secondary_free_total_mib()
             if automatic:
                 probe = DeviceProbe(

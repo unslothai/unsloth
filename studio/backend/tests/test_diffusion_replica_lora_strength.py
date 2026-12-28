@@ -232,10 +232,11 @@ def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkey
     )  # a card has a number
     held = lambda: 4_129 if first() is not None else 105  # noqa: E731
     monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (14_911 - held(), 14_911))
-    # The last picture, which this very copy worked on, is still in the first reading (88% on two T4).
-    readings = [88.0]
-    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: readings.pop() if readings else 0.0)
-    monkeypatch.setattr(mg, "_UTIL_SETTLE_S", 0.0)
+    # Two T4: 0% busy before the dropped copy's memory is given back, 88 to 99% right after it.
+    freed = []
+    free_dropped = router.free_dropped
+    monkeypatch.setattr(router, "free_dropped", lambda: (freed.append(1), free_dropped()))
+    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: 88.0 if freed else 0.0)
     gc.collect()
     gc.disable()
     try:
@@ -251,7 +252,9 @@ def test_a_rebuilt_copy_does_not_count_the_dropped_one_as_another_program(monkey
     assert router.replica is not None and router.stats["replica_rebuilds"] == 1
 
 
-def test_a_card_that_stays_busy_after_the_drop_is_left_alone(monkeypatch):
+@pytest.mark.parametrize("readings", [[88.0, 0.0], [88.0, 88.0]])
+def test_a_busy_card_is_asked_once_more_after_a_drop(monkeypatch, readings):
+    """The first reading may still hold the last picture; a card that stays busy belongs to another program."""
     engine, pipe, router = _engine(monkeypatch, two_cards = True)
     _sweep(engine, GRID[:1], batch_size = 2)
     router.automatic_idle_only, router.secondary = (
@@ -259,11 +262,12 @@ def test_a_card_that_stays_busy_after_the_drop_is_left_alone(monkeypatch):
         torch.device("cpu", 0),
     )  # a card has a number
     monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (14_806, 14_911))
-    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: 88.0)
+    left = list(readings)
+    monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: left.pop(0))
     monkeypatch.setattr(mg, "_UTIL_SETTLE_S", 0.0)
     assert mg.invalidate_cfg_replica(pipe, "the LoRA adapters changed")
     _sweep(engine, GRID[:1], batch_size = 2)
-    assert router.replica is None and "88.0% busy" in router.disabled_reason
+    assert (router.replica is not None) == (readings[-1] == 0.0), router.disabled_reason
 
 
 @pytest.mark.parametrize("how", ["compiled", "another model", "failed"])
