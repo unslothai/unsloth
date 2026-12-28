@@ -91,6 +91,17 @@ def test_an_approved_read_of_a_named_file_grants_exactly_that_file(host, monkeyp
     assert record.os_isolation and f"approved_read:{sales}" in record.limitations
 
 
+def test_an_approved_document_grants_exactly_that_file(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    report = os.path.join(host["data"], "report.pdf")
+    with open(report, "wb") as f:
+        f.write(b"%PDF-1.4")
+    code = f"import fitz\nprint(fitz.open({report!r})[0].get_text())"
+    assert tools._reaches_host_paths("python", code)
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    assert _grants(planned) == [("auto", (report,), ())]
+
+
 def test_an_approved_write_to_a_new_file_grants_its_folder(host, monkeypatch):
     planned = _jailed(monkeypatch, host["workdir"])
     target = os.path.join(host["data"], "out.csv")

@@ -699,7 +699,7 @@ _PATTERN_SUPPLYING_FLAGS = {
 _PY_MODULE_OPEN_RECEIVERS = frozenset(
     """
     io os posix gzip bz2 lzma codecs tokenize dbm shelve wave tarfile builtins __builtin__ PIL
-    Image
+    Image fitz pymupdf pdfplumber pikepdf Pdf av
     """.split()
 )
 
@@ -1831,21 +1831,60 @@ def _lex_keeping_backslashes(text: str) -> "list[str] | None":
 _ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:")
 
 
-# numpy.load takes a filename; other load() calls take a file object.
+# Common words, so they count only in the library named: json.load takes a file object, not a path.
 _PY_QUALIFIED_READ_CALLS = {
-    "numpy": frozenset({"load"}),
-    "np": frozenset({"load"}),
+    library: frozenset(names.split())
+    for library, names in {
+        "numpy": "load",
+        "np": "load",
+        "torch": "load",
+        "joblib": "load",
+        "safetensors": "load_file safe_open",
+        "datasets": "load_dataset load_from_disk",
+        "Dataset": "from_csv from_json from_parquet from_text",
+        "pyarrow": "open_file ParquetFile",
+        "fitz": "Document Pixmap",
+        "pymupdf": "Document Pixmap",
+        "pymupdf4llm": "to_text",
+        "docx": "Document",
+        "docx2txt": "process",
+        "pptx": "Presentation",
+        "pypdf": "PdfReader",
+        "PyPDF2": "PdfReader PdfFileReader",
+        "pypdfium2": "PdfDocument",
+        "pdfminer": "extract_text extract_pages",
+        "soundfile": "read info blocks",
+        "scipy": "read",
+        "wavfile": "read",
+        "AudioSegment": "from_wav from_mp3 from_ogg from_flv",
+        "librosa": "load stream get_duration",
+        "torchaudio": "load info",
+        "torchcodec": "AudioDecoder VideoDecoder",
+        "torchvision": "decode_image read_file read_video",
+        "cv2": "VideoCapture",
+        "whisper": "load_audio",
+        "mlx_whisper": "transcribe",
+        "mailbox": "mbox Maildir MH Babyl MMDF",
+    }.items()
+}
+_PY_QUALIFIED_WRITE_CALLS = {
+    library: frozenset({"write"}) for library in ("soundfile", "scipy", "wavfile")
 }
 _PY_MODULE_OPEN_CTORS = {"FileIO"}
 
 
-_PY_PATH_OPENING_CTORS = frozenset({"ExcelFile", "HDFStore", "File", "Dataset"})
+_PY_PATH_OPENING_CTORS = frozenset({"ExcelFile", "HDFStore", "File", "Dataset", "SoundFile"})
 
 
 _PY_INSTANCE_READ_CTORS = {
     "ConfigParser": frozenset({"read"}),
     "RawConfigParser": frozenset({"read"}),
     "SafeConfigParser": frozenset({"read"}),
+    "load_model": frozenset({"transcribe"}),
+    "WhisperModel": frozenset({"transcribe"}),
+    "PdfWriter": frozenset({"append"}),
+    "PdfMerger": frozenset({"append"}),
+    "MarkItDown": frozenset({"convert"}),
 }
 
 
@@ -1860,7 +1899,9 @@ _PY_PATH_READ_CALLS = frozenset(
     exists lexists isfile isdir islink ismount is_file is_dir is_symlink getsize getmtime
     getctime getatime listdir scandir walk iterdir glob iglob rglob samefile realpath readlink
     load_workbook from_file imageio parse iterparse chdir open_memmap memmap get_data read_image
-    loadmat
+    loadmat open_workbook read_pdf convert_from_path read_epub add_picture insert_image
+    VideoFileClip AudioFileClip scan_csv scan_parquet scan_ndjson scan_ipc read_ndjson read_ipc
+    read_avro
     """.split()
 )
 
@@ -1897,7 +1938,7 @@ _PY_PATH_WRITE_CALLS = frozenset(
 
 
 # Extended with `tools._ARCHIVE_CTOR_NAMES` in `_bind`; mode is the second argument.
-_PY_PATH_ARCHIVE_CTORS = frozenset({"TarFile", "tarfile"})
+_PY_PATH_ARCHIVE_CTORS = frozenset({"TarFile", "tarfile", "SevenZipFile"})
 
 
 # Destination is the second argument for these modules; numpy.save takes the path first.
@@ -2019,7 +2060,7 @@ _PY_PATH_KWARGS_BY_CALL = {
     "read": ("filenames",),
     "open": ("fp",),
     "imread": ("fname",),
-    "load": ("file",),
+    "load": ("file", "uri", "f"),
     "glob": ("pathname", "root_dir"),
     "iglob": ("pathname", "root_dir"),
     "listdir": ("path",),
@@ -2027,6 +2068,13 @@ _PY_PATH_KWARGS_BY_CALL = {
     "walk": ("top",),
     "read_excel": ("io",),
     "make_archive": ("root_dir", "base_dir"),
+    "Document": ("docx",),
+    "Presentation": ("pptx",),
+    "PdfReader": ("stream",),
+    "extract_text": ("pdf_file",),
+    "convert_from_path": ("pdf_path",),
+    "transcribe": ("audio",),
+    "load_dataset": ("data_files", "data_dir"),
 }
 
 
@@ -2101,7 +2149,10 @@ def _python_module_aliases(tree) -> dict:
     for node in _tree_nodes(tree):
         if isinstance(node, ast.ImportFrom):
             for entry in node.names:
-                if entry.asname and entry.name in _PY_MODULE_PATH_RECEIVERS:
+                if entry.asname and (
+                    entry.name in _PY_MODULE_PATH_RECEIVERS
+                    or entry.name in _PY_QUALIFIED_READ_CALLS
+                ):
                     aliases[entry.asname] = entry.name
             continue
         # `stream = io` aliases a module; resolved after the walk since the import may come later.
@@ -2230,19 +2281,25 @@ def _python_instance_reader_names(tree) -> dict:
     return names
 
 
-def _python_qualified_read_aliases(tree) -> "set[str]":
-    aliases: "set[str]" = set()
+def _python_qualified_names(tree) -> "dict[str, tuple[str, str]]":
+    names: "dict[str, tuple[str, str]]" = {}
     for node in _tree_nodes(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
-        module = (node.module or "").split(".")[0]
-        readers = _PY_QUALIFIED_READ_CALLS.get(module)
-        if not readers:
-            continue
+        library = (node.module or "").split(".")[0]
+        reads = _PY_QUALIFIED_READ_CALLS.get(library, ())
+        writes = _PY_QUALIFIED_WRITE_CALLS.get(library, ())
         for entry in node.names:
-            if entry.name in readers:
-                aliases.add(entry.asname or entry.name)
-    return aliases
+            if entry.name in reads or entry.name in writes:
+                names[entry.asname or entry.name] = (library, entry.name)
+    return names
+
+
+def _python_receiver_library(receiver, module_aliases) -> str:
+    while isinstance(receiver, ast.Attribute):
+        receiver = receiver.value
+    root = getattr(receiver, "id", "")
+    return module_aliases.get(root, root)
 
 
 # Filesystem ops only on a path receiver: `text.replace(a, b)` touches no file.
@@ -2405,6 +2462,8 @@ def _sequence_elements(node, containers) -> "list":
         return []
     if isinstance(node, (ast.List, ast.Tuple)):
         return list(node.elts)
+    if isinstance(node, ast.Dict):
+        return [e for value in node.values for e in _sequence_elements(value, containers)]
     if isinstance(node, ast.Name) and node.id in containers:
         return [ast.Constant(value = path) for path in containers[node.id]]
     return [node]
@@ -2506,7 +2565,7 @@ def _exact_indexed_path(target, containers, index: int) -> "str | None":
 
 def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     ctors, joins = _python_path_fold_aliases(tree)
-    qualified_readers = _python_qualified_read_aliases(tree)
+    qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
     bindings = _python_path_bindings(tree, ctors, joins)
     rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
@@ -2609,9 +2668,12 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         func = node.func
         if isinstance(func, ast.Attribute):
             name = func.attr
+            library = _python_receiver_library(func.value, module_aliases)
         elif isinstance(func, ast.Name):
             # `from io import open as fopen` leaves a plain Name in no table; resolve it back.
-            name = function_aliases.get(func.id, func.id)
+            library, name = qualified_names.get(
+                func.id, ("", function_aliases.get(func.id, func.id))
+            )
         else:
             continue
         first = node.args[0] if node.args else None
@@ -2676,6 +2738,9 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             )
         ):
             add(first, False)
+        elif name in _PY_QUALIFIED_WRITE_CALLS.get(library, ()):
+            writing_default = True
+            add(first, True)
         elif name in _PY_PATH_CONTENT_FIRST_CALLS:
             add(func.value if is_method else None, True)
         elif name in _PY_PATH_WRITE_CALLS:
@@ -2688,10 +2753,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         ):
             for element in _sequence_elements(first, containers):
                 add(element, False)
-        elif name in _PY_QUALIFIED_READ_CALLS.get(receiver_name, ()) or (
-            not is_method and name in qualified_readers
-        ):
-            # Qualified: `numpy.load` takes a path, `json/pickle/torch.load` take an open file.
+        elif name in _PY_QUALIFIED_READ_CALLS.get(library, ()):
             add(first, False)
         elif (name in ("input", "FileInput") and is_method and receiver_name == "fileinput") or (
             not is_method and func.id in fileinput_readers
