@@ -515,7 +515,10 @@ FunctionEnd
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
 {{/each}}
-!insertmacro MUI_RESERVEFILE_LANGDLL
+; Packs the unsigned LangDLL.dll, which only the language question calls.
+!if "${DISPLAYLANGUAGESELECTOR}" == "true"
+  !insertmacro MUI_RESERVEFILE_LANGDLL
+!endif
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
@@ -838,7 +841,10 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
+  ; Falls back to the language question, so it packs LangDLL.dll into the uninstaller.
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    !insertmacro MUI_UNGETLANGUAGE
+  !endif
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}

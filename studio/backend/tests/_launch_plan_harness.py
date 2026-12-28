@@ -1069,6 +1069,7 @@ def cells(full = None):
         "inkling2_mini_q4kxl",
         "inkling2_mini_q4kxl_dspark",
         "muse_glimmer_q4kxl",
+        "qwen36_35b_a3b_q4kxl",
     ):
         add("cuda-win", model, 110, 4, 64, "spark_win")
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
@@ -1095,6 +1096,9 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
     for profile in ("gfx1151_hip_pin_oi", "gfx1151_torch_pin_oi"):
         add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, profile)
+    for model in ("qwen38_27b_q4kxl", "qwen4_35b_a3b_q4kxl"):
+        for group in ("rocm-linux", "rocm-win"):
+            add(group, model, 100, 4, 128, "gfx1151_torch_pin_oi")
     for group in ("vulkan-linux", "vulkan-win"):
         add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, "gfx1151_vk_pin_oi")
     for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
@@ -2244,6 +2248,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
+    growth = PROFILES[cell["profile"]].get("pagefile_growth")
+    if growth is not None:
+        L._windows_pagefile_state = lambda: L._WindowsPagefile(
+            "system" if growth else "none", growth
+        )
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
@@ -2650,8 +2659,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
             d, g, m, *a, **k
         )
+    if hasattr(B, "_amd_host_link_gbps"):
+        B._amd_host_link_gbps = staticmethod(lambda *_a, **_k: prof.get("amd_link_gbps", 31.504))
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("rocm_answered"):
+        B._rocm_classification_answered = staticmethod(lambda: True)
+    if prof.get("chat_only"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {})
     if prof.get("rocm_igpu"):
         B._rocm_arch_by_physical_id = staticmethod(
             lambda: {0: prof["rocm_torch"], 1: prof["rocm_igpu"]}
@@ -2721,7 +2736,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     npar = RI._resolve_parallel_slots(request, None)
     if request.n_parallel is None:
-        npar = 4  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
+        npar = prof.get("server_slots", 4)  # mirrors run.py _PARALLEL_DEFAULT_PLAIN
     sig = inspect.signature(RI._resolve_gguf_load_intent).parameters
     kw = dict(
         native_grant_backed = False,
@@ -2773,6 +2788,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
         env_removed = caught.get("env_removed"),
+        droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),

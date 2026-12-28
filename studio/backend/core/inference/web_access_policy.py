@@ -12,6 +12,8 @@ from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
+from utils import network_firewall
+
 _DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _MAX_DOMAINS_PER_LIST = 100
 # Cache keys pin raw strings for process life, so only domain-length entries are cached.
@@ -21,6 +23,12 @@ _SITE_FILTER_LIMIT = 8
 
 
 def normalize_domain(value: Any) -> str:
+    if type(value) is str and len(value) <= _MAX_CACHEABLE_DOMAIN_LEN:
+        return _cached_domain(value)
+    return _normalize_domain(value)
+
+
+def _normalize_domain(value: Any) -> str:
     domain = str(value or "").strip().lower()
     if not domain:
         raise ValueError("Website domains cannot be empty")
@@ -52,6 +60,9 @@ def normalize_domain(value: Any) -> str:
     ):
         raise ValueError(f"Invalid website domain: {value!r}")
     return ascii_domain
+
+
+_cached_domain = lru_cache(maxsize = 256)(_normalize_domain)
 
 
 @lru_cache(maxsize = 256)
@@ -106,11 +117,14 @@ def _matches_domain(hostname: str, domain: str) -> bool:
 def hostname_allowed(hostname: str, policy: dict[str, Any] | None) -> bool:
     try:
         host = normalize_domain(hostname)
+        if network_firewall.blocks(host):
+            return False
+        if policy is None:
+            return True
         normalized = normalize_website_policy(policy)
     except ValueError:
         return False
-    blocked = normalized["blockedDomains"]
-    if any(_matches_domain(host, domain) for domain in blocked):
+    if any(_matches_domain(host, domain) for domain in normalized["blockedDomains"]):
         return False
     allowed = normalized["allowedDomains"]
     return not allowed or any(_matches_domain(host, domain) for domain in allowed)

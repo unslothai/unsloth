@@ -105,14 +105,10 @@ export function useComposerReasoning(
   );
   const preserve = useChatRuntimeStore((s) => s.preserveThinking);
   const setPreserveThinking = useChatRuntimeStore((s) => s.setPreserveThinking);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const providers = useExternalProvidersStore((s) => s.providers);
 
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
 
-  // Recorded so they survive the other pane's load.
   const paneKey = pane?.key;
   const paneId = pane?.id;
   const paneLoaded =
@@ -145,7 +141,7 @@ export function useComposerReasoning(
 
   const externalSelection = parseExternalModelId(checkpoint);
   const provider =
-    externalSelection != null && connectionsEnabled
+    externalSelection != null
       ? providers.find((p) => p.id === externalSelection.providerId)
       : undefined;
   const isKimiExternal = kimiSearchExcludesThinking(
@@ -182,7 +178,6 @@ export function useComposerReasoning(
   const chosenEffort = paneReasoning?.effort ?? reasoningEffort;
   const lockedOn = supports && (alwaysOn || !supportsOff);
   const enabled = lockedOn ? true : chosenEnabled;
-  // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
       ? clampReasoningEffortToLevels(

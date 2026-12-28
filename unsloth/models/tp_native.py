@@ -9948,6 +9948,9 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 
     import torch.distributed as dist
 
+    from ._reference_marker import mark_base_reference
+
+    mark_base_reference(self, output_dir)
     _release_inference_replica(self.model)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(output_dir, rank)
@@ -10119,6 +10122,10 @@ def _tp_load_from_checkpoint(
     resume_from_checkpoint,
     model = None,
 ):
+    from ._reference_marker import refuse_other_reference
+
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        refuse_other_reference(self, resume_from_checkpoint)
     target = model if model is not None else self.model
     _release_inference_replica(self.model, target)
     payload = _tp_resume_payload(self, resume_from_checkpoint)

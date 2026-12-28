@@ -50,6 +50,7 @@ _ATEM_END_OF_TURN = "<|eot|>"
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
 _ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_GENERATED_REPLY_OPENER = f"to={_ATEM_REPLY_RECIPIENT}<|message|>"
 _ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
 NATIVE_THOUGHT_PAIRS = (
     (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
@@ -1915,6 +1916,26 @@ def replays_reasoning_content(
     return markers == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END)
 
 
+def calls_are_plain_json(
+    model_info: dict,
+    tools,
+    mapped = None,
+) -> bool:
+    from core.inference.template_capabilities import calls_in_plain_json, template_supports_tools
+
+    info = model_info.get("chat_template_info") or {}
+    # "template" is the model's own one; a reason means the user's was not installed.
+    own = model_info.get("chat_template_override_requested") or ""
+    if model_info.get("chat_template_override_reason") or not own.strip():
+        own = None
+    used = mapped or own or info.get("mapped_template") or info.get("template")
+    for template in (used, model_info.get("native_chat_template")):
+        for body in _selected_template_strings_from_value(template, tools):
+            if template_supports_tools(body):
+                return calls_in_plain_json(body)
+    return False
+
+
 @dataclass(frozen = True)
 class ChatTemplateRenderResult:
     prompt: str
@@ -2273,7 +2294,10 @@ class RecipientChannelNormalizer:
         self,
         reasoning_recipient: str = "self",
         reply_recipient: str = "user",
+        *,
+        guided: bool = False,
     ):
+        self._guided = guided
         self._reasoning_recipient = reasoning_recipient
         self._reply_recipient = reply_recipient
         self._buffer = ""
@@ -2383,6 +2407,7 @@ class RecipientChannelNormalizer:
                 output.append(self._buffer[: match.start()])
                 self._buffer = self._buffer[match.end() :]
                 self._in_reply = True
+                self._passthrough = self._guided
             else:
                 output.append(self._buffer[: match.start()])
                 self._tool_header = self._buffer[match.start() : match.end()]
@@ -2445,9 +2470,10 @@ def make_reasoning_normalizer(
     *,
     in_reasoning: bool = False,
     continued: bool = False,
+    guided: bool = False,
 ):
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
-        return RecipientChannelNormalizer(*markers)
+        return RecipientChannelNormalizer(*markers, guided = guided)
     if tuple(markers) == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END):
         return InklingMessageNormalizer(*markers, in_reasoning = in_reasoning, continued = continued)
     return ReasoningChannelNormalizer(*markers, in_reasoning = in_reasoning)
@@ -2478,6 +2504,7 @@ def normalize_reasoning_snapshots(
     continued: bool = False,
     ended = None,
     prefix: str = "",
+    guided: bool = False,
 ):
     markers = markers or detect_reasoning_channel_markers(tokenizer, tools = tools)
     if markers is None:
@@ -2488,6 +2515,7 @@ def normalize_reasoning_snapshots(
         markers,
         in_reasoning = prompt_opens_reasoning_channel(prompt, markers, continued),
         continued = continued,
+        guided = guided,
     )
     raw_output = ""
     normalized_output = ""

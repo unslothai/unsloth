@@ -249,14 +249,21 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     tp = status.get("tp_lora") is True
     if baked or (quant in _BAKING_SCHEMES and not tp):
         known = {entry.id: entry for entry in entries}
+        offered: dict[str, float] = {}
+        for i, w in (*_load_specs(status, "load_lora_specs"), *baked) if baked else ():
+            # It may be another account's private file.
+            if i in known or (i != diffusion_lora.HIDDEN_LORA and diffusion_lora.may_use(i)):
+                offered.setdefault(i, w)
         return [
             _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
             if i in known
             else _ChatLora(i, i, w or 1.0)
-            for i, w in baked
+            for i, w in offered.items()
         ]
     offers = _installed_offers(entries, engine = status.get("engine"), tp = tp)
     for lora_id, weight in _load_specs(status, "load_lora_specs"):
+        if lora_id in offers or not diffusion_lora.may_use(lora_id):
+            continue
         offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
     return list(offers.values())
 
@@ -808,17 +815,19 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return ERR_NO_LOOP
-    from core.inference.chat_media_swap import request_image_model
+    from core.inference import chat_media_swap
     from core.inference.hosted_images import parse_generator
 
+    request_image_model = chat_media_swap.request_image_model
     if connected := parse_generator(request_image_model.get()):
         return _run_connected(
             connected, arguments, prompt, workdir, cancel_event, timeout, account, loop
         )
-    status = media_chat_status("text-to-image")
+    batch = chat_media_swap.picture_batch.get()
+    # The image model of a swap under way looks loaded, but the swap holds its gate.
+    away = batch is not None and batch.chat_is_away()
+    status = None if away else media_chat_status("text-to-image")
     if status is None:
-        from core.inference import chat_media_swap
-
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
         if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:

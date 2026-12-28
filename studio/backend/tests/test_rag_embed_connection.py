@@ -61,7 +61,9 @@ def _providers(monkeypatch):
 
     monkeypatch.setattr(providers_db, "list_providers", lambda: [dict(p) for p in _PROVIDERS])
     monkeypatch.setattr(
-        credential_secrets, "get_provider_api_key", lambda pid: "sk-test" if pid == "p-1" else None
+        credential_secrets,
+        "get_provider_api_key",
+        lambda pid, **_: "sk-test" if pid == "p-1" else None,
     )
     embeddings._reset_backend()
     yield
@@ -271,7 +273,7 @@ def test_an_edit_between_reads_never_pairs_the_new_key_with_the_old_url(monkeypa
         return [row]
 
     monkeypatch.setattr(providers_db, "list_providers", _list)
-    monkeypatch.setattr(credential_secrets, "get_provider_api_key", lambda pid: "sk-new")
+    monkeypatch.setattr(credential_secrets, "get_provider_api_key", lambda pid, **_: "sk-new")
     client, _, _ = embed_connection._client_for("connection:Scheduler/bge")
     assert client.base_url == "http://new.local/v1"
     assert rows[:2] == ["http://old.local/v1", "http://new.local/v1"]

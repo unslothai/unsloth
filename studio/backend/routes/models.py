@@ -2764,7 +2764,12 @@ def _variant_names_same_checkpoint(a: Optional[str], b: Optional[str]) -> bool:
     return False
 
 
-def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
+def _delete_gguf_variant_files(
+    root: Path,
+    variant: str,
+    *,
+    exported: bool = False,
+) -> tuple[int, int]:
     deleted_count = 0
     deleted_bytes = 0
     from hub.utils.gguf import remove_appledouble_sidecar
@@ -2793,7 +2798,49 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
         path.unlink()
         deleted_bytes += remove_appledouble_sidecar(path)
         deleted_count += 1
+    if exported and deleted_count and deleted_count == len(weights):
+        deleted_bytes += _delete_orphaned_export_companions(root, weights[0][0])
     return deleted_count, deleted_bytes
+
+
+def _delete_orphaned_export_companions(root: Path, weight: Path) -> int:
+    from hub.utils.gguf import gguf_variant_family, remove_appledouble_sidecar
+
+    if weight.parent != root:
+        return 0
+    model, _, quant = gguf_variant_family(weight.name).rpartition(".")
+    projectors = {
+        stem
+        for precision in ("F16", "BF16", "F32")
+        for stem in (f"mmproj-{model}.{precision}", f"{model}.{precision}-mmproj")
+    }
+    deleted_bytes = 0
+    try:
+        files = list(root.iterdir())
+        if any(_is_main_gguf_filename(p.name) and not is_appledouble_metadata(p) for p in files):
+            return 0
+        for path in files:
+            if not model or not quant or not _is_gguf_filename(path.name):
+                continue
+            if gguf_variant_family(path.name) not in projectors:
+                continue
+            if path.is_symlink() or not path.is_file() or is_appledouble_metadata(path):
+                continue
+            size = path.stat().st_size
+            path.unlink()
+            deleted_bytes += size + remove_appledouble_sidecar(path)
+        rest = list(root.iterdir())
+        if all(
+            p.name in ("export_metadata.json", "Modelfile") and not p.is_symlink() and p.is_file()
+            for p in rest
+        ):
+            for path in rest:
+                size = path.stat().st_size
+                path.unlink()
+                deleted_bytes += size
+    except OSError as e:
+        logger.warning("Could not remove the files left beside a deleted GGUF in %s: %s", root, e)
+    return deleted_bytes
 
 
 @router.delete("/delete-finetuned")
@@ -3014,6 +3061,7 @@ async def delete_finetuned_model(
             deleted_count, deleted_bytes = _delete_gguf_variant_files(
                 target_path,
                 gguf_variant,
+                exported = source == "exported",
             )
             if deleted_count == 0:
                 raise HTTPException(

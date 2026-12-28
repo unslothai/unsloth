@@ -30,6 +30,7 @@ needs_override = pytest.mark.skipif(
 def _installed(monkeypatch):
     # Forced on: numerics hold on every GPU; the default gate is tested apart.
     monkeypatch.setattr(O, "_LINEAR", "1")
+    monkeypatch.setattr(O, "_ROCM_ADDS", {})
     O.uninstall_bnb_nf4_override()
     assert O.install_bnb_nf4_override()
     monkeypatch.setattr(O, "_BNB_FUSED", False)

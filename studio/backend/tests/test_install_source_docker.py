@@ -389,4 +389,6 @@ def test_the_start_log_gets_the_volumes_about_shows(model_volumes, tmp_path, cap
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "argv", ["docker_data"])
         runpy.run_module("utils.docker_data", run_name = "__main__")
-    assert capsys.readouterr().out.splitlines() == shown != []
+    # A background thread of an earlier test may log a line in between.
+    printed = [x for x in capsys.readouterr().out.splitlines() if str(tmp_path) in x]
+    assert printed == shown != []

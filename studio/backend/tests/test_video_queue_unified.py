@@ -257,6 +257,33 @@ def test_the_page_route_never_jumps_a_waiting_video(client, backend, prompts):
     assert [row["prompt"] for row in prompts] == ["running", "waiting", "page"]
 
 
+@pytest.mark.parametrize("picture", ["first_frame", "last_frame"])
+def test_a_queued_h3_clip_shows_the_pictures_canvas(client, backend, monkeypatch, picture):
+    import base64
+    import io
+    import types
+
+    from PIL import Image
+
+    from core.inference.video_families import detect_video_family
+
+    _busy(client, backend)
+    backend._state = types.SimpleNamespace(
+        family = detect_video_family("", override = "minimax-h3"),
+        h3_task = "fl2va",
+        engine = "diffusers",
+        repo_id = "MiniMaxAI/MiniMax-H3",
+    )
+    monkeypatch.setattr(video_routes, "_refuse_page_request_for", lambda *a, **k: None)
+    buf = io.BytesIO()
+    Image.new("RGB", (900, 1200)).save(buf, format = "PNG")
+    frame = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    tall = client.post(PAGE, json = {"prompt": "tall", picture: frame})
+    assert tall.status_code == 200, tall.json()
+    entry = next(e for e in video_routes._ordered_queue() if e.id == tall.json()["video_id"])
+    assert entry.size == "768x1024" and entry.clip_key[1:3] == (768, 1024)
+
+
 def test_a_queued_ltx25_page_clip_with_a_start_frame_takes_the_frames_canvas(
     client, backend, monkeypatch
 ):

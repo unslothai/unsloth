@@ -570,6 +570,7 @@ async function recoverRun(
     // The real store has these; a stand-in missing them would make approval recovery look broken.
     setToolConfirmation(_id: string, approval: string) { approvals.push(approval); },
     clearToolConfirmation() {},
+    setToolNetworkRequest() {},
     setLivePrefill() {},
     setLiveDecode() {},
     setLiveCompacting() {},

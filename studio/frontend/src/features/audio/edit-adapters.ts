@@ -54,11 +54,8 @@ export interface EditRunInput {
 
 export interface EditAdapter {
   family: string;
-  label: string;
   style: "markup" | "sentence" | "instructions";
-  /** Options the adapter sets itself; Advanced leaves them out. */
   claims: readonly string[];
-  maxChanges: number | null;
   /** speed is [min, max, step], raise-only pitchSteps [min, max]; null without delivery control. */
   delivery: {
     speed: readonly [number, number, number];
@@ -148,15 +145,13 @@ const plural = (count: number, word: string) =>
 export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   dots_tts: {
     family: "dots_tts",
-    label: "DotTTS Edit",
     style: "markup",
     claims: STRUCTURAL_CLAIMS,
-    maxChanges: null,
     delivery: null,
     howItEdits: (changes) =>
       changes > 1
-        ? `Redoes the ${plural(changes, "changed word group")} in one pass and keeps the rest of the recording.`
-        : "Redoes only the changed words in one pass and keeps the rest of the recording.",
+        ? `Your ${plural(changes, "change")} are made in one go. The rest of the recording stays as it is.`
+        : "Only the words you change are made again. The rest of the recording stays as it is.",
     validateWords: (original, edited) => {
       const changes = changesBetween(original, edited);
       if (changes === null) return EDIT_TOO_LONG;
@@ -180,13 +175,11 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
   vevo2: {
     family: "vevo2",
-    label: "Vevo2",
     style: "sentence",
     claims: STRUCTURAL_CLAIMS,
-    maxChanges: null,
     delivery: null,
     howItEdits: () =>
-      "Speaks the whole edited sentence again in the recording's voice, in one pass.",
+      "The whole sentence is spoken again, in the same voice.",
     validateWords: (original, edited) =>
       changesBetween(original, edited) === null ? EDIT_TOO_LONG : null,
     // Vevo2 reads the edited `text` itself.
@@ -194,15 +187,13 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
   firered_audio: {
     family: "firered_audio",
-    label: "FireRedAudio",
     style: "instructions",
     claims: ["template_name", "instruction"],
-    maxChanges: FIRERED_MAX_CHANGES,
     delivery: { speed: [0.5, 2, 0.1], pitchSteps: [1, 6] },
     howItEdits: (changes) =>
       changes > 1
-        ? `Applies ${plural(changes, "change")}, one pass each, every pass editing the last one's result.`
-        : "Applies each change in its own pass, every pass editing the last one's result.",
+        ? `Your ${plural(changes, "change")} are made one after the other, so more of them take longer.`
+        : "Changes are made one after the other, so more of them take longer.",
     validateWords: (original, edited) => {
       const changes = changesBetween(original, edited);
       if (changes === null) return EDIT_TOO_LONG;
