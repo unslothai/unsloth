@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 
 import { keptExamples, useLoadedExampleMarks } from "./example-marks";
 import type { WallExample } from "./example-viewer";
+import { ExampleStripTile, ItemStripTile } from "./strip-tile";
 import { usePictures } from "./use-wall-stacks";
 import { wallName } from "./wall-items";
 
@@ -37,7 +38,7 @@ export function useNearThumbnail<T extends HTMLElement>(item: LibraryItem) {
   return { ref, url };
 }
 
-const thumbClass = (current?: boolean) =>
+export const thumbClass = (current?: boolean) =>
   cn(
     "relative aspect-square shrink-0 overflow-hidden rounded-md bg-muted outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
     current
@@ -63,6 +64,7 @@ function Thumb({
       type="button"
       aria-label={wallName(item) || item.name}
       aria-pressed={current}
+      data-current={current || undefined}
       title={wallName(item)}
       onClick={() => onPick(item)}
       className={cn(thumbClass(current), className)}
@@ -198,12 +200,12 @@ export function PictureStrip({
   useEffect(() => {
     if (active && current)
       ref.current
-        ?.querySelector("[aria-pressed=true]")
+        ?.querySelector("[data-current]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
   if (stacks.length === 0 && offered.length === 0) return null;
   return (
-    <div className="create-rail-clear pointer-events-none absolute top-(--create-top) [--tall:637px] right-(--create-edge) z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="create-rail-clear pointer-events-none absolute top-(--create-top) right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] z-20 hidden items-center py-2 beside:flex">
       <div
         ref={ref}
         role="toolbar"
@@ -218,22 +220,24 @@ export function PictureStrip({
       >
         <UploadTile onFile={onFile} />
         {offered.map((example) => (
-          <button
-            key={example.id}
-            type="button"
-            aria-label={example.name}
-            aria-pressed={example.id === current}
-            title={example.name}
-            onClick={() => onExample(example)}
-            className={thumbClass(example.id === current)}
-          >
-            <img
-              src={example.src}
-              alt=""
-              draggable={false}
-              className="size-full object-cover"
-            />
-          </button>
+          <ExampleStripTile key={example.id} example={example} active={active}>
+            <button
+              type="button"
+              aria-label={example.name}
+              aria-pressed={example.id === current}
+              data-current={example.id === current || undefined}
+              title={example.name}
+              onClick={() => onExample(example)}
+              className={thumbClass(example.id === current)}
+            >
+              <img
+                src={example.src}
+                alt=""
+                draggable={false}
+                className="size-full object-cover"
+              />
+            </button>
+          </ExampleStripTile>
         ))}
         {stacks
           .slice(0, Math.max(shown, at + 1))
@@ -245,21 +249,19 @@ export function PictureStrip({
                 className="-mx-1 grid min-w-0 gap-2 rounded-xl bg-muted p-1"
               >
                 {versions.map((version) => (
-                  <Thumb
-                    key={version.id}
-                    item={version}
-                    current={version.id === current}
-                    onPick={onPick}
-                  />
+                  <ItemStripTile key={version.id} item={version} active={active}>
+                    <Thumb
+                      item={version}
+                      current={version.id === current}
+                      onPick={onPick}
+                    />
+                  </ItemStripTile>
                 ))}
               </fieldset>
             ) : (
-              <Thumb
-                key={item.id}
-                item={item}
-                current={index === at}
-                onPick={onPick}
-              />
+              <ItemStripTile key={item.id} item={item} active={active}>
+                <Thumb item={item} current={index === at} onPick={onPick} />
+              </ItemStripTile>
             ),
           )}
       </div>

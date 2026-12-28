@@ -90,13 +90,9 @@ import {
   useImageWorkflowStore,
 } from "@/features/images/stores/image-workflow-store";
 import { WORKFLOW_TABS, type WorkflowId } from "@/features/images/workflows";
-import { useAudioWorkspaceStore } from "@/features/audio/stores/audio-workspace-store";
-import {
-  AUDIO_WORKFLOWS,
-  type AudioWorkflowId,
-} from "@/features/audio/workflows";
 /* eslint-enable no-restricted-imports */
 import { SIDEBAR_SURFACE } from "@/lib/surface-registry";
+import { useCreateView, useOnlyFavorites } from "@/features/create/create-store";
 import { cn } from "@/lib/utils";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
@@ -849,8 +845,6 @@ const INVENTORY_SENSITIVE_REASONS = new Set([
   "detection_failed",
 ]);
 
-const audioWorkflowAlwaysEnabled = () => true;
-
 // Hugeicons' three dots, spread 1.5 units and centred vertically (its own sit half a unit low).
 const MORE_DOTS_ICON: IconSvgElement = [
   ["circle", { cx: "4.5", cy: "12", r: "1", stroke: "currentColor", strokeWidth: "1.5", key: "0" }],
@@ -1038,20 +1032,6 @@ function ImagesMoreSubmenu(props: MediaMoreSubmenuProps<WorkflowId>) {
   );
 }
 
-function AudioMoreSubmenu(props: MediaMoreSubmenuProps<AudioWorkflowId>) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const current = props.active ? (requested ?? workflow) : null;
-  return (
-    <MediaMoreSubmenu
-      {...props}
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-    />
-  );
-}
-
 function MediaRailFlyout<Id extends string>({
   label,
   tabs,
@@ -1184,20 +1164,6 @@ function ImagesRailFlyout(props: RailFlyoutProps<WorkflowId>) {
   );
 }
 
-function AudioRailFlyout(props: RailFlyoutProps<AudioWorkflowId>) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const current = props.active ? (requested ?? workflow) : null;
-  return (
-    <MediaRailFlyout
-      {...props}
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-    />
-  );
-}
-
 const HolidayDialog = lazy(() =>
   import("@/features/holiday/holiday-dialog").then((m) => ({
     default: m.HolidayDialog,
@@ -1236,6 +1202,7 @@ export function AppSidebar() {
     structuralSharing: true,
   });
   // A page can gate its tour, so the route alone is not enough.
+  const onlyFavorites = useOnlyFavorites();
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
@@ -3255,6 +3222,9 @@ export function AppSidebar() {
     ? "sidebar-sticky-label-desktop"
     : null;
 
+  const allFavorites = onlyFavorites && /^\/(images|video|audio)(\/|$)/.test(pathname);
+  const onPage = (id: "images" | "video" | "audio") =>
+    pathname === `/${id}` || pathname.startsWith(`/${id}/`);
   const navRows: Record<SidebarNavItemId, NavRowDef> = {
     projects: {
       icon: ProjectIcon,
@@ -3300,7 +3270,7 @@ export function AppSidebar() {
     library: {
       icon: LibrariesIcon,
       label: t("shell.navigation.library"),
-      active: pathname === "/library",
+      active: pathname === "/library" || allFavorites,
       onClick: () => {
         navigateFromRow({ to: "/library" });
         closeMobileIfOpen();
@@ -3324,9 +3294,11 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.imagesDescription"),
-      active: pathname === "/images" || pathname.startsWith("/images/"),
+      active: onPage("images") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/images" });
         closeMobileIfOpen();
       },
@@ -3368,9 +3340,11 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.videoDescription"),
-      active: pathname === "/video" || pathname.startsWith("/video/"),
+      active: onPage("video") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();
       },
@@ -3381,9 +3355,11 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.audioDescription"),
-      active: pathname === "/audio" || pathname.startsWith("/audio/"),
+      active: onPage("audio") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/audio" });
         closeMobileIfOpen();
       },
@@ -3580,17 +3556,13 @@ export function AppSidebar() {
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
-    (["audio", "images", "video"] as const).find((id) => navRows[id].active) ?? null,
+    (["audio", "images", "video"] as const).find(onPage) ?? null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
+    useCreateView.getState().setFavorites(false);
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });
-    closeMobileIfOpen();
-  };
-  const pickAudioWorkflow = (workflowId: AudioWorkflowId) => {
-    useAudioWorkspaceStore.getState().requestWorkflow(workflowId);
-    navigate({ to: "/audio" });
     closeMobileIfOpen();
   };
 
@@ -6459,17 +6431,7 @@ export function AppSidebar() {
                                 {navRow}
                               </ImagesRailFlyout>
                             )
-                          : id === "audio"
-                            ? (navRow) => (
-                                <AudioRailFlyout
-                                  label={row.label}
-                                  active={row.active}
-                                  onPick={pickAudioWorkflow}
-                                >
-                                  {navRow}
-                                </AudioRailFlyout>
-                              )
-                            : undefined
+                          : undefined
                     }
                   >
                     {row.children}
@@ -6594,7 +6556,7 @@ export function AppSidebar() {
                       {overflowNavIds.map((id) => {
                         const row = navRows[id];
                         const rowState = resolveNavRowState(row);
-                        if (id === "images" || id === "audio") {
+                        if (id === "images") {
                           const submenu = {
                             icon: row.icon,
                             label: row.label,
@@ -6615,17 +6577,11 @@ export function AppSidebar() {
                               ...moreHover.content,
                             },
                           };
-                          return id === "images" ? (
+                          return (
                             <ImagesMoreSubmenu
                               key={id}
                               {...submenu}
                               onPick={pickImagesWorkflow}
-                            />
-                          ) : (
-                            <AudioMoreSubmenu
-                              key={id}
-                              {...submenu}
-                              onPick={pickAudioWorkflow}
                             />
                           );
                         }

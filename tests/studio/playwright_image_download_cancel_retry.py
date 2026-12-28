@@ -41,6 +41,7 @@ if EXPECT == "before" and not CHECKPOINT_CACHED:
     raise ValueError("The before-state requires PW_CHECKPOINT_CACHED=1")
 
 COMPANION_REPO = "black-forest-labs/FLUX.2-klein-4B"
+COMPANION_SIZE = "8.2 GB"
 COMPANION_FILES = [
     "text_encoder/model-00001-of-00002.safetensors",
     "text_encoder/model-00002-of-00002.safetensors",
@@ -485,18 +486,9 @@ def main() -> None:
         if not CHECKPOINT_CACHED:
             assert "Model file" in panel_text
         assert page.get_by_text("Downloading model requirements", exact = False).count() == 0
-        # The picked repo when it downloads itself; with its checkpoint cached, the files it still needs.
-        toast_name = f"required files for {REPO_ID}" if CHECKPOINT_CACHED else REPO_ID
-        pick_toast = page.locator("[data-sonner-toast]").filter(
-            has_text = f"Downloading {toast_name}…"
-        )
-        if DOWNLOAD_ONLY:
-            # Download-only opens no pick toast, under either name.
-            for repo in (REPO_ID, COMPANION_REPO):
-                toast = page.locator("[data-sonner-toast]").filter(has_text = f"Downloading {repo}…")
-                assert toast.count() == 0, repo
-        else:
-            expect(pick_toast).to_contain_text("of 8.2 GB" if CHECKPOINT_CACHED else "of 10.8 GB")
+        # A download shows its size in the Downloads box, and nowhere else on the page.
+        expect(companion_row).to_contain_text(COMPANION_SIZE)
+        expect(page.locator("[data-sonner-toast]").filter(has_text = "Downloading")).to_have_count(0)
         assert page.get_by_text("Loading to GPU…", exact = True).count() == 0
         assert state["load_calls"] == 0, "missing companion bypassed staging"
         page.screenshot(path = str(ART_DIR / "image-companion-download.png"), full_page = True)

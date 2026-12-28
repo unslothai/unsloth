@@ -119,7 +119,6 @@ _MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
 _FOLDED, _FOLDED_LINES = 256, 8192
-_JUDGED = 6
 _RARE_ENOUGH = 0.25
 # A word in this many passages, or this share of them, does not tell them apart.
 _COMMON = 3
@@ -534,13 +533,18 @@ def _read(text: str, body: str, start: int, note: str) -> tuple[list, list, bool
     return read, own, len(set(read)) == len(read), lines
 
 
-def _plain(lead: str, text: str, wanted: frozenset) -> tuple[list, str, frozenset, str]:
-    """Of a passage that is kept whole: its lines, how it is quoted, its features and its shape."""
+def _plain(
+    lead: str,
+    text: str,
+    wanted: frozenset,
+    same: Callable = lambda found, _order: found,
+) -> tuple[str, frozenset, str]:
+    """Of a passage that is kept whole: how it is quoted, its features and its shape."""
     kept = text.split("\n")
     leads = 0 < len(lead) <= _LEAD_CHARS and lead not in kept
     said = f"{lead}\n{text}".strip() if leads else text.strip()
     found = _features(said, wanted) if _LETTER.search(said) else frozenset()
-    return kept, said, found, _numberless(said)
+    return said, same(found, tuple(found)), _numberless(said)
 
 
 def _name(heading: str) -> str:
@@ -618,7 +622,8 @@ def _units(
     seen: set = set()
     for source, where, lead, text in rows:
         own = lead == _OWN
-        kept, said, found, shaped = plain(lead, text, wanted)
+        kept = text.split("\n")
+        said, found, shaped = plain(lead, text, wanted)
         whole = often.isdisjoint(kept) and shown.isdisjoint(kept)
         titled = lead and titles.get(source) == _name(lead)
         if whole and not titled:
@@ -835,9 +840,10 @@ def _gives_value(text: str, asked: frozenset) -> bool:
     )
 
 
-def _plain_words(text: str) -> tuple[str, ...]:
+def _plain_words(text: str, same: Callable = lambda word, _: word) -> tuple[str, ...]:
     words = {word for word, *_ in _words(_URL.sub(" ", text))}
-    return tuple(word for word in words - _FUNCTION_WORDS if word.isalpha())
+    found = [word for word in words - _FUNCTION_WORDS if word.isalpha()]
+    return tuple(map(same, found, found))
 
 
 def _standing_out(units: list[_Unit], plain_words: Callable = _plain_words) -> list[_Unit]:
@@ -1309,11 +1315,9 @@ class TurnRecord:
             for work in (
                 _printed,
                 _read,
-                _plain,
                 _features,
                 _numberless,
                 _content_words,
-                _plain_words,
                 _gives_value,
             )
         }
@@ -1322,7 +1326,14 @@ class TurnRecord:
         for work, size in ((_folded, _FOLDED), (_window, _FOLDED), (_extra_words, _PASSAGES)):
             self.once[work] = lru_cache(maxsize = size)(partial(work, features_of = line))
         self.once[_lines] = lru_cache(maxsize = _FOLDED)(_lines)
-        self.judged: OrderedDict = OrderedDict()
+        # Many passages have the same few words of the request, or none: one set for all.
+        # Not across orders: below Python 3.12 the order of a float sum can change a rank.
+        same = lru_cache(maxsize = _FOLDED_LINES)(lambda found, _order: found)
+        self.once[_plain] = lru_cache(maxsize = _PASSAGES)(partial(_plain, same = same))
+        # Not sys.intern: Python 3.12.0 to 3.12.4 never frees those.
+        words = partial(_plain_words, same = {}.setdefault)
+        self.once[_plain_words] = lru_cache(maxsize = _PASSAGES)(words)
+        self.judged: dict = {}
 
     def preview(self) -> "TurnRecord":
         """Prices a reset that does not happen: knows the stand-ins, leaves this one alone."""
@@ -1533,27 +1544,29 @@ class _Draft:
         kept = self.record.judged
         read = tuple((e.name, str(e.arguments), e.body, e.note) for e in dropped)
         key = read, tuple(source_of), tuple(self.items)
-        if key not in kept:
+        held = kept.get(key)
+        if not held:
+            # Only the last one stays, and it goes first: with long logs it is tens of MB.
+            kept.clear()
             rows, repeated = _rows(dropped, source_of, self.record.once)
-            kept[key] = rows, repeated, {line.strip() for line in repeated}
-        *told, lines = kept[key]
+            edged = {line.strip() for line in repeated if line != line.strip()}
+            held = kept[key] = (rows, repeated), edged, {}
+        told, edged, judged = held
         # Of what the prompt shows, only lines that these results hold matter.
-        shown = {line: count for line, count in visible.items() if line in lines}
-        whole = *key, frozenset(shown.items())
-        if whole not in kept:
-            kept[whole] = self._judge(dropped, source_of, shown, told)
-        for known in (key, whole):
-            kept.move_to_end(known)
-        while len(kept) > _JUDGED:
-            kept.popitem(last = False)
-        return kept[whole]
+        shown = {n: count for n, count in visible.items() if n in told[1] or n in edged}
+        seen = frozenset(shown.items())
+        found = judged.get(seen)
+        if not found:
+            judged.clear()
+            found = judged[seen] = self._judge(dropped, source_of, shown, told)
+        return found
 
     def _judge(
-        self, dropped: list[_Exchange], source_of: list[int], visible: Mapping, told: list
+        self, dropped: list[_Exchange], source_of: list[int], visible: Mapping, told: tuple
     ) -> tuple[list[_Unit], list[_Unit], int, list[_Unit], list[_Unit]]:
         """All passages, the best and how many lead, what stands out, and values that many results have."""
         once = self.record.once
-        units = _units(dropped, source_of, self.wanted, visible, once, tuple(told))
+        units = _units(dropped, source_of, self.wanted, visible, once, told)
         ranked, leads = _ranked(units, self.items, once[_extra_words])
         unusual = _standing_out(units, once[_plain_words])
         common: list[_Unit] = []

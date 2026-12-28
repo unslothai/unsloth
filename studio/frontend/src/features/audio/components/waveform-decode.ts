@@ -6,7 +6,7 @@ import { computePeaks } from "./waveform-peaks";
 export const DECODE_MAX_BYTES = 60 * 1024 * 1024;
 const DECODE_MAX_SECONDS = 10 * 60;
 const PROBE_MIN_BYTES = 1024 * 1024;
-const UNKNOWN_BYTES_PER_SECOND = 16_000;
+export const UNKNOWN_BYTES_PER_SECOND = 16_000;
 
 export interface DecodedAudio {
   peaks: number[] | null;
@@ -30,7 +30,7 @@ function mediaDuration(blob: Blob): Promise<number | null> {
   });
 }
 
-async function secondsOf(blob: Blob): Promise<number | null> {
+export async function secondsOf(blob: Blob): Promise<number | null> {
   const head = new DataView(await blob.slice(0, 32).arrayBuffer());
   const wav =
     head.byteLength === 32 &&
