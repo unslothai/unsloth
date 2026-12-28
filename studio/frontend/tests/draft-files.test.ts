@@ -40,6 +40,7 @@ test("Send waits for a slow restored file until it shows in the composer", async
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+    "../photo-edit": {},
     "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false },
     "../utils/composer-draft": { saveDraftFiles: async () => {} },
     "../utils/pasted-text": { draftPasteOf },
@@ -64,6 +65,29 @@ test("Send waits for a slow restored file until it shows in the composer", async
   assert.equal(gate.at(-1), false, "removing the chip does not lock Send again");
 });
 
+test("a photo a model edited while another chat was open is swapped where it stands", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const [photo, edited, other] = [file("photo.jpg"), file("photo.jpg", "edited"), file("other.jpg")];
+  await keepDraftFiles("left", [photo, other]);
+  await store.replaceDraftFile(photo, edited);
+  const attachments = [{ id: "a", file: photo }, { id: "b", file: other }];
+  const swapped: [string, unknown][] = [];
+  const composer = { getState: () => ({ isEditing: true, attachments }), addAttachment: async (added: File) => assert.fail(added.name) };
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => ({ current: value }) },
+    "../photo-edit": {
+      replacePhoto: async (_: unknown, id: string, __: unknown, { picture }: { picture: () => Promise<unknown> }) => swapped.push([id, await picture()]),
+    },
+    "../utils/draft-files": store,
+    "../utils/composer-draft": { saveDraftFiles: async () => {} },
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  useDraftFiles("left", "scope", "", () => {}, () => {});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(swapped, [["a", edited]]);
+});
+
 test("files the composer refuses when two messages are put back stay in the draft", async () => {
   (globalThis as { window?: unknown }).window = globalThis;
   const [photo, dog, lease] = [file("cat.jpg"), file("dog.jpg"), file("lease.pdf")];
@@ -80,6 +104,7 @@ test("files the composer refuses when two messages are put back stay in the draf
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+    "../photo-edit": {},
     "../utils/draft-files": store,
     "../utils/composer-draft": { saveDraftFiles },
     "../utils/pasted-text": { draftPasteOf },
@@ -120,6 +145,7 @@ for (const key of ["gated chat", null]) {
     const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
       "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
       react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+      "../photo-edit": {},
       "../utils/draft-files": store,
       "../utils/composer-draft": { saveDraftFiles },
       "../utils/pasted-text": { draftPasteOf },

@@ -199,6 +199,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   const { useDraftFiles } = loadWithStubs<{ useDraftFiles: unknown }>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => aui },
     react,
+    "../photo-edit": {},
     "../utils/draft-files": draftFiles,
     "../utils/composer-draft": drafts,
     "../utils/pasted-text": { draftPasteOf },

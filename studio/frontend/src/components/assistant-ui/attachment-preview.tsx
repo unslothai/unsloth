@@ -41,6 +41,7 @@ import {
   countAttachmentTextLines,
   parseAttachmentText,
   readAttachmentText,
+  replacePhoto,
   truncateAttachmentPreviewText,
 } from "@/features/chat";
 import { uploadLibraryFiles } from "@/features/library";
@@ -126,13 +127,15 @@ const ComposerImage: FC<PropsWithChildren<{ source: AttachmentSource; src: strin
   const aui = useAui();
   const id = useAuiState(({ attachment }) => attachment.id);
   const { file } = source;
+  const image = attachmentImage(source, src);
   return (
     <SessionImage
       image={{
-        ...attachmentImage(source, src),
+        ...image,
         key: `composer:${id}`,
         unsent: true,
         libraryId: file ? () => saveComposerImage(file) : undefined,
+        replace: (edit) => replacePhoto(() => aui.composer(), id, image.load, edit),
         remove: {
           label: t("imageViewer.removeFromMessage"),
           run: () => void aui.composer().attachment({ id }).remove(),
