@@ -641,3 +641,43 @@ def test_a_trainable_bias_keeps_fast_linear_forward_off_the_kernel(monkeypatch, 
     assert bool(call()) == (not trainable)
     with torch.no_grad():
         assert call()
+
+
+@pytest.fixture
+def stand_in(card, monkeypatch):
+    monkeypatch.setattr(U, "_SHIM_ROWS", True)
+    monkeypatch.setattr(U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(U, "_SHIM_MOST_ROWS", {})
+    monkeypatch.setattr(U, "_SHIM_T4", set())
+    monkeypatch.setattr(U, "torch_Tensor", _OnCard)
+    monkeypatch.setattr(U, "SHIM_ROWS_STATS", {"mma": 0, "gemv": 0, "one": 0})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    with torch.no_grad():
+        yield card
+
+
+def _nested_layer(N, K):
+    w, state = _layer(N, K)
+    state.nested, state.offset = True, _on_card(1, dtype = torch.float32)
+    state.absmax = _on_card(N * K // 64, dtype = torch.uint8)
+    state.state2 = SimpleNamespace(
+        blocksize = 256,
+        absmax = _on_card(-(N * K // 64 // -256), dtype = torch.float32),
+        code = _on_card(256, dtype = torch.float32),
+    )
+    return w, state
+
+
+def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeypatch):
+    x = _on_card(8, 128)
+    w, state = _nested_layer(128, 128)
+    for card, rows in (((8, 9), 256), ((9, 0), 16), ((10, 0), 16), ((8, 0), 16), ((7, 0), 16)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+        U._SHIM_MOST_ROWS.clear()
+        assert U.shim_most_rows(x) == rows
+        assert (U._shim_one_launch(x, w, state) is None) == (rows == 16)
+    U._SHIM_MOST_ROWS.clear()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)  # with bitsandbytes, or UNSLOTH_SHIM_ROWS=0
+    assert U.shim_most_rows(x) == 16 and U._shim_one_launch(x, w, state) is None
+    assert U.SHIM_ROWS_STATS["one"] == len(stand_in) == 1
