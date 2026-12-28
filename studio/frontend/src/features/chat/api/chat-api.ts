@@ -1844,6 +1844,24 @@ export async function batchListChatSearchMessages(
   return { messages, revisions };
 }
 
+interface TermMatches {
+  userThreadIds: string[];
+  otherThreadIds: string[];
+}
+
+export async function searchChatMessages(
+  terms: string[],
+  signal: AbortSignal,
+): Promise<TermMatches[]> {
+  const response = await authFetch("/api/chat/messages:search", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ terms }),
+    signal,
+  });
+  return (await parseJsonOrThrow<{ matches: TermMatches[] }>(response)).matches;
+}
+
 export async function batchCountChatMessages(
   threadIds: string[],
 ): Promise<Map<string, number> | null> {

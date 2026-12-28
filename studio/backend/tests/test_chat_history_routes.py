@@ -46,12 +46,14 @@ def test_async_delete_handlers_dispatch_sqlite_to_the_threadpool():
         "delete_project",
         "delete_threads",
         "get_memory_context",
+        "search_messages",
     ]
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
         chat_history.delete_threads,
         chat_history.get_memory_context,
+        chat_history.search_messages,
     ):
         assert "run_in_threadpool" in inspect.getsource(handler)
 
