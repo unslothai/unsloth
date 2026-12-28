@@ -322,7 +322,6 @@ HIDDEN_LORA = "another account's LoRA"
 
 
 def may_use(lora_id: str) -> bool:
-    """The rule that a request with this LoRA has to pass, without asking the Hub."""
     from hub.services.models import account_access
 
     if not account_access.managed_account():
@@ -337,7 +336,6 @@ def may_use(lora_id: str) -> bool:
 
 
 def hidden_loras(brought: Any) -> set[str]:
-    """Of (id, account that brought it) the ids whose names this account may not know."""
     from hub.services.models import account_access
     from utils.account_context import current_account_id
 

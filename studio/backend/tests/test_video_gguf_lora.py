@@ -438,7 +438,6 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
         {},
         ["style"] if loras else [],
     )
-    # an account that starts a load of its own reads this status until its model is in
     names = ("baked_loras", "baked_lora_specs", "baked_lora_files", "switchable_loras")
     seen = {
         account.username: run_as(account, backend.status)
@@ -448,7 +447,7 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     hidden = "another account's LoRA"
     assert {k: seen["alice"][k] for k in names} == {
         "baked_loras": [hidden] if loras else [],
-        "baked_lora_specs": [],  # the page would select it for the next load
+        "baked_lora_specs": [],
         "baked_lora_files": {},
         "switchable_loras": [],
     }

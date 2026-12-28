@@ -208,7 +208,6 @@ def test_another_account_never_gets_the_lora_it_may_not_use(engine, monkeypatch)
 
 
 def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, monkeypatch):
-    """Alice loaded the model with "one"; the owner's private "two" goes in for one picture."""
     from core.inference import gpu_arbiter
     from fastapi import HTTPException
     from hub.services.models import account_access
@@ -247,15 +246,12 @@ def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, 
     assert seen(OWNER)[:3] == (["two"], TWO, 1)
     names, specs, slots, text = seen(ALICE)
     assert '"two"' not in text
-    # not the LoRA of the load, and there is still one: the page has to know both
     assert (names, specs, slots) == ([HIDDEN], [(HIDDEN, 1.0)], 1)
-    # switched off it stays part of the build that the recipe records
     assert draw(ALICE) == draw(BOB) == [HIDDEN]
     assert seen(ALICE)[:2] == (names, specs)
     assert draw(ALICE, *ONE) == ["one"]
     assert seen(ALICE)[:3] == before[:3]
 
-    # the one who brought it, and everybody who may use the file, see the name
     assert draw(OWNER, *TWO) == ["two"]
     monkeypatch.setattr(account_access, "require_model_access", lambda *_a, **_k: None)
     assert seen(ALICE)[:2] == (["two"], TWO)
@@ -321,7 +317,6 @@ def test_accounts_in_one_batch_do_not_record_the_leaders_lora_name(engine):
 
 
 def test_a_load_over_another_accounts_model_does_not_name_its_lora(engine, monkeypatch):
-    """Until the new model is in, the status still describes the owner's, which was loaded with "one"."""
     from core.inference import gpu_arbiter
     from fastapi import HTTPException
     from hub.services.models import account_access

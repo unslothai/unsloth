@@ -1434,7 +1434,6 @@ def _mps_glue_status() -> Optional[dict]:
         return None
 
 
-# file -> (id, account that brought it), of the load's LoRAs and of those that a request put in their place
 _LORA_ACCOUNTS_ATTR = "_unsloth_lora_accounts"
 
 
@@ -1450,13 +1449,11 @@ def _lora_accounts(pipe: Any) -> dict:
 
 
 def _names_without(pipe: Any, loras: list, ids: set) -> list:
-    """A hidden LoRA keeps its place."""
     if not ids:
         return [name for name, _file in loras]
     from core.inference.diffusion_lora import HIDDEN_LORA
 
     brought = _lora_accounts(pipe)
-    # an entry without a file is one that a failed change left half written
     return [
         name if file and brought.get(file, ("",))[0] not in ids else HIDDEN_LORA
         for name, file in loras
@@ -1464,7 +1461,6 @@ def _names_without(pipe: Any, loras: list, ids: set) -> list:
 
 
 def _hidden_baked_loras(pipe: Any, loras: list, specs: list) -> set:
-    """Only of the LoRAs in the model now: each check reads the LoRA folders."""
     from core.inference.diffusion_lora import hidden_loras
 
     brought = _lora_accounts(pipe)
@@ -1473,7 +1469,6 @@ def _hidden_baked_loras(pipe: Any, loras: list, specs: list) -> set:
 
 
 def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
-    """Names and specs for this account."""
     from core.inference.diffusion_lora import HIDDEN_LORA
 
     # one read of each: a request may put other LoRAs in meanwhile
@@ -1485,7 +1480,7 @@ def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
 
 
 def _recorded_baked_loras(pipe: Any) -> dict:
-    """For the recipe; accounts that share one batch record only the names of the load's, which they may all use."""
+    """For the recipe: accounts sharing a batch record only the load's names, which all of them may use."""
     loras = _baked_loras(pipe)
     mine = _names_without(pipe, loras, _hidden_baked_loras(pipe, loras, _baked_lora_specs(pipe)))
     load = {spec["id"] for spec in _default_lora_specs(pipe)}
@@ -1499,7 +1494,7 @@ def _baked_lora_names(pipe: Any) -> list:
 
 
 def _baked_loras(pipe: Any) -> list:
-    """(name, file). A baked adapter at scale 0 is not the same pipeline as none, so the recipe must record it."""
+    """(name, file) of each baked adapter, even one at scale 0: that is not the same pipeline as none."""
     if not getattr(pipe, "_unsloth_loras_baked", False):
         return []
     loras = []

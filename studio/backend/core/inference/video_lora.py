@@ -25,7 +25,6 @@ logger = get_logger(__name__)
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
-# id -> account that brought it
 ACCOUNTS_ATTR = "_unsloth_lora_accounts"
 
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
@@ -1574,15 +1573,12 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
-    # A change in place can leave out a LoRA that another account brought; the model still holds it.
     me = current_account_id()
     brought = {i: me for (i, _w) in normalize_specs(specs)}
     setattr(pipe, ACCOUNTS_ATTR, {**getattr(pipe, ACCOUNTS_ATTR, {}), **brought})
 
 
 def visible_loras(pipe: Any) -> dict[str, Any]:
-    """The status fields that name LoRAs, for this account. The model of another account shows them while a load
-    of this account still runs."""
     from .diffusion_lora import HIDDEN_LORA, hidden_loras
 
     specs, files = baked_lora_specs(pipe), baked_lora_files(pipe)
@@ -1593,7 +1589,7 @@ def visible_loras(pipe: Any) -> dict[str, Any]:
     ids = hidden_loras((i, brought.get(i)) for i in held)
     if ids:
         shown = [name for i, name in zip(baked, names) if i not in ids]
-        # Last, so that the others still line up with the specs, which the page selects for the next load.
+        # Last, so the others still line up with the specs the page selects for the next load.
         names = shown + [HIDDEN_LORA] * (len(names) - len(shown))
         specs = [spec for spec in specs if spec["id"] not in ids]
         files = {i: file for i, file in files.items() if i not in ids}

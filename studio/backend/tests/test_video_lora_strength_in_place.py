@@ -301,7 +301,6 @@ def test_a_lora_that_another_account_left_in_the_model_has_no_name(files, ask, m
         [{"id": "id0", "weight": 1.0}],
         ["id0"],
     )
-    # the owner leaves it out, then Alice's own load changes the strength of the other one
     for account in (None, alice):
         weight = 0.6 if account else 0.5
         change = [(files[0], weight)]
