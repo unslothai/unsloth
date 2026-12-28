@@ -1758,18 +1758,16 @@ def test_a_long_run_holds_only_the_last_judgement():
 
 
 def test_passages_share_words_only_where_the_rank_stays_the_same():
-    words = (
-        "harbour fee tariff berth anchor pilot tonnage mooring customs ledger quay crane".split()
-    )
+    words = [f"berth{chr(97 + n % 26)}{chr(97 + n // 26)}" for n in range(60)]
     draw, plain = random.Random(0), turn_record._plain
     once = TurnRecord(lambda: []).once
-    texts = [" the ".join(draw.sample(words, 12)) for _ in range(200)]
+    texts = [" the ".join(draw.sample(words[n % 5 * 10 :][:18], 18)) for n in range(200)]
     alone = [plain("", text, frozenset(words))[1] for text in texts]
     shared = [once[plain]("", text, frozenset(words))[1] for text in texts]
     assert list(map(list, shared)) == list(map(list, alone))
     assert len({id(found) for found in shared}) == len(set(map(tuple, alone))) < 200
     said = [once[turn_record._plain_words](text) for text in texts]
-    assert len({id(word) for own in said for word in own}) == 12
+    assert len({id(word) for own in said for word in own}) == 58
 
 
 def test_logs_that_read_alike_are_split_once_for_a_compaction():
