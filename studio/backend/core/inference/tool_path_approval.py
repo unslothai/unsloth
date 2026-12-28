@@ -41,13 +41,14 @@ _BORROWED = (
 
 def _bind(namespace) -> None:
     globals().update({name: namespace[name] for name in _BORROWED if name in namespace})
-    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS
+    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS, _PY_MODE_CALLS
     _PY_PATH_WRITE_CALLS = _PY_PATH_WRITE_CALLS | frozenset(
         namespace.get("_AUTO_UNSAFE_PY_WRITE_METHODS", ())
     )
     _PY_PATH_ARCHIVE_CTORS = _PY_PATH_ARCHIVE_CTORS | frozenset(
         namespace.get("_ARCHIVE_CTOR_NAMES", ())
     )
+    _PY_MODE_CALLS |= _PY_PATH_ARCHIVE_CTORS
     _PY_ALIASABLE_PATH_CALLS = (
         frozenset({"open", "fdopen"})
         | _PY_PATH_READ_CALLS
@@ -1616,7 +1617,7 @@ def _python_directory_change_targets(tree, operands) -> "list[tuple[str, bool]]"
 
 def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
     try:
-        return _python_path_operands(ast.parse(source))
+        return _python_followed_operands(ast.parse(source))
     except Exception:  # noqa: BLE001 - not python, or not parseable: the token scan still applies
         return []
 
@@ -2146,6 +2147,14 @@ _PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "add"})
 _PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile"})
 
 
+_PY_MODE_CALLS = (
+    frozenset({"open", "fdopen"})
+    | _PY_MODULE_OPEN_CTORS
+    | _PY_PATH_OPENING_CTORS
+    | _PY_ARCHIVE_MEMBER_CTORS
+)
+
+
 def _python_archive_ctor_names(tree) -> "set[str]":
     names: "set[str]" = set()
     for node in _tree_nodes(tree):
@@ -2389,15 +2398,27 @@ def _capped_alternates(values) -> "list[str]":
     if len(values) <= _MAX_REBOUND_ALTERNATES:
         return values
 
-    def rank(value: str) -> int:
-        if _path_needs_approval(value):
-            return 0
-        return 1 if _path_needs_approval(value, writing = True) else 2
-
     ranked: "list[list[str]]" = [[], [], []]
     for value in values:
-        ranked[rank(value)].append(value)
+        ranked[_approval_rank(value)].append(value)
     return (ranked[0] + ranked[1] + ranked[2])[:_MAX_REBOUND_ALTERNATES]
+
+
+def _approval_rank(value: str) -> int:
+    if _path_needs_approval(value):
+        return 0
+    # Writing makes a difference to absolute paths only.
+    return 1 if _looks_absolute(value) and _path_needs_approval(value, writing = True) else 2
+
+
+_WINDOWS_OWN_ROOTS = tuple(
+    root.lower() + "\\" for root in _SYSTEM_READ_SILENT_ROOTS if root.startswith("C:")
+)
+
+
+# A list of font folders names Windows' own on every system, and only Windows can reach them.
+def _windows_folder_elsewhere(text: str) -> bool:
+    return os.sep == "/" and text.replace("/", "\\").lower().startswith(_WINDOWS_OWN_ROOTS)
 
 
 def _sequence_elements(node, containers) -> "list":
@@ -2743,11 +2764,28 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     return operands
 
 
+# The same check with what the script's own functions, loops and classes hand on.
+def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
+    try:
+        handed, unsure = _path_values.calls_with_values(tree, *_python_path_fold_aliases(tree))
+        found = _python_path_operands(ast.Module(body = [tree, *handed]))
+        if unsure:
+            # Which file gets what isn't certain: it asks, but Allow opens none of these for writing.
+            every = _python_path_operands(ast.Module(body = [tree, *handed, *unsure]))
+            more = dict.fromkeys(every).keys() - set(found)
+            found += [(path, False) for path, _writing in sorted(more)]
+            if any(writing and _path_needs_approval(path, writing = True) for path, writing in more):
+                found.append(("/**", False))
+        return found
+    except Exception:  # noqa: BLE001 - the calls as they are written still get checked
+        return _python_path_operands(tree)
+
+
 def _python_reaches_outside_sandbox(tree, code = None) -> bool:
     if isinstance(code, str) and not _ABSOLUTE_HINT_RE.search(code):
         return False
     try:
-        operands = _python_path_operands(tree)
+        operands = _python_followed_operands(tree)
     except Exception:  # noqa: BLE001 - an unexpected AST shape must not crash the classifier
         return False
     return any(_path_needs_approval(path, writing = writing) for path, writing in operands)
@@ -2767,4 +2805,5 @@ def _open_call_writes(node, *, mode_index: int) -> bool:
 
 
 # Placed last so `_bind` finds this module complete whichever module is imported first.
+from . import tool_path_values as _path_values  # noqa: E402
 from . import tools as _tools  # noqa: E402,F401

@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import time
+
+import pytest
+
+from core.inference import tool_path_values
+from core.inference.tools import _host_path_operands, is_high_risk_tool_call
+
+_FILE = "/media/alice/notes.txt"
+_FOLDER = "/media/alice/photos"
+_READ = "def read(p):\n    return open(p).read()\n"
+
+_ASKS = [
+    # Functions
+    _READ + f"print(read('{_FILE}'))",
+    _READ + f"print(read(p = '{_FILE}'))",
+    _READ + f"target = '{_FILE}'\nprint(read(target))",
+    _READ + f"print(read(**{{'p': '{_FILE}'}}))",
+    _READ + f"print(read(*['{_FILE}']))",
+    _READ + f"def main(path):\n    print(read(path))\nmain('{_FILE}')",
+    _READ + f"import sys\nread(sys.argv[1] if len(sys.argv) > 1 else '{_FILE}')",
+    f"def after():\n    return '{_FILE}'\np = 'a.txt'\nwhile p:\n    print(open(p).read())\n    p = after()",
+    f"def read():\n    print(open(p).read())\nfor p in ['{_FILE}']:\n    read()",
+    _READ + f"p = 'a.txt'\nread(p)\nread('b.txt')\nread('{_FILE}')",
+    _READ + "".join(f"read('/usr/share/{i}')\n" for i in range(30)) + f"read('{_FILE}')",
+    f"def read(p = '{_FILE}'):\n    return open(p).read()\nread()",
+    f"def read(*, p = '{_FILE}'):\n    return open(p).read()\nread()",
+    f"def read(p = None):\n    p = p or '{_FILE}'\n    return open(p).read()\nread()",
+    f"def read(*paths):\n    for p in paths:\n        print(open(p).read())\nread('{_FILE}')",
+    f"def main():\n    go('{_FOLDER}')\ndef go(folder):\n    print(open(folder + '/a').read())\nmain()",
+    f"def main(folder):\n    def read(n):\n        return open(f'{{folder}}/{{n}}').read()\n    read('a')\nmain('{_FOLDER}')",
+    f"read = lambda p: open(p).read()\nprint(read('{_FILE}'))",
+    f"import asyncio\nasync def read(p):\n    return open(p).read()\nasyncio.run(read('{_FILE}'))",
+    f"def save(p, text):\n    with open(p, 'w') as f:\n        f.write(text)\nsave('{_FILE}', 'x')",
+    f"from pathlib import Path\ndef move(a, b):\n    a.replace(b)\nmove(Path('{_FILE}'), 'b.txt')",
+    f"from pathlib import Path\ndef read(p):\n    return open(str(p)).read()\nread(Path('{_FOLDER}') / 'a')",
+    f"import subprocess\ndef sh(cmd):\n    return subprocess.run(cmd, shell = True)\nsh('cat {_FILE}')",
+    f"import subprocess\ndef sh(*cmd):\n    return subprocess.run(cmd)\nsh('cat', '{_FILE}')",
+    "import os\ndef files(root):\n    for r, d, names in os.walk(root):\n        print(names)\nfiles('/')",
+    # What a function gives back
+    f"import os\ndef folder():\n    return '{_FOLDER}'\nprint(os.listdir(folder()))",
+    f"import os\ndef full(n):\n    return os.path.join('{_FOLDER}', n)\nprint(open(full('a')).read())",
+    f"def files():\n    yield '{_FILE}'\nfor p in files():\n    print(open(p).read())",
+    # Loops
+    f"for p in ['{_FILE}', 'b.txt']:\n    print(open(p).read())",
+    f"files = ['b.txt', '{_FILE}']\nfor p in files:\n    print(open(p).read())",
+    f"import os\nbase = '{_FOLDER}'\nfor n in ['a', 'b']:\n    print(open(os.path.join(base, n)).read())",
+    f"for i, p in enumerate(['{_FILE}']):\n    print(i, open(p).read())",
+    f"for p, n in zip(['{_FILE}'], names):\n    print(n, open(p).read())",
+    f"files = {{'a': '{_FILE}'}}\nfor name, p in files.items():\n    print(name, open(p).read())",
+    f"import os\nfor old, new in [('{_FILE}', 'b')]:\n    os.rename(old, new)",
+    f"print([open(p).read() for p in ['{_FILE}']])",
+    f"files = ['{_FOLDER}/' + n for n in ['a', 'b']]\nfor p in sorted(files):\n    print(open(p).read())",
+    _READ + f"for p in ['{_FILE}']:\n    print(read(p))",
+    f"def read(paths):\n    for p in paths:\n        print(open(p).read())\nread(['{_FILE}'])",
+    f"def read(paths):\n    first, *rest = paths\n    for p in rest:\n        print(open(p).read())\nread(['a.txt', '{_FILE}'])",
+    f"def read(cfg):\n    return open(cfg.get('path', '{_FILE}')).read()\nread({{'other': 'a.txt'}})",
+    f"paths = []\npaths.append('{_FILE}')\nfor p in paths:\n    print(open(p).read())",
+    f"from operator import add\nadd(1, 2)\nfor p in ['{_FILE}']:\n    print(open(p).read())",
+    f"add(1, 2)\nfor p in ['{_FILE}']:\n    print(open(p).read())\ndef add(a, b):\n    return a + b",
+    f"parts = ['{_FILE}']\nfor p in [*parts, 'a.txt']:\n    print(open(p).read())",
+    # Functions called for us
+    f"from threading import Thread\ndef work():\n    for p in ['{_FILE}']:\n        open(p)\nThread(target = work).start()",
+    f"from threading import Thread\nclass Work(Thread):\n    p = '{_FILE}'\n    def run(self):\n        open(self.p)\nWork().start()",
+    _READ + f"print(list(map(read, ['{_FILE}'])))",
+    _READ + f"import threading\nthreading.Thread(target = read, args = ('{_FILE}',)).start()",
+    _READ + f"from concurrent.futures import ThreadPoolExecutor as T\nT().submit(read, '{_FILE}')",
+    # Objects
+    f"class Notes:\n    def __init__(self, p):\n        self.p = p\n    def read(self):\n        return open(self.p).read()\nNotes('{_FILE}').read()",
+    f"class Notes:\n    def read(self, p):\n        return open(p).read()\nn = Notes()\nn.read('{_FILE}')",
+    f"class Base:\n    def read(self):\n        return open(self.p).read()\nclass Notes(Base):\n    p = '{_FILE}'\nNotes().read()",
+    f"class Notes:\n    class Meta:\n        p = '{_FILE}'\nprint(open(Notes.Meta.p).read())",
+    f"from dataclasses import dataclass\n@dataclass\nclass Config:\n    p: str\ndef main(c):\n    print(open(c.p).read())\nmain(Config('{_FILE}'))",
+    f"import os\ncfg = {{'dir': '{_FOLDER}'}}\nprint(open(os.path.join(cfg['dir'], 'a')).read())",
+]
+
+# These asked before values were followed.
+_ASKED_BEFORE = [
+    f"def read(path):\n    return open(path).read()\npath = '{_FILE}'\nprint(read('a.txt'))",
+    f"import os\nFOLDER = '{_FOLDER}'\ndef main():\n    print(os.listdir(FOLDER))\nmain()",
+    f"def main(folder = 'x'):\n    path = '{_FILE}'\n    print(open(path).read())\nmain()",
+    f"path = '{_FILE}'\npath = path.strip()\nprint(open(path).read())",
+]
+
+_QUIET = [
+    _READ + "print(read('notes.txt'))",
+    _READ + "print(read('/etc/os-release'), read('/proc/meminfo'))",
+    _READ
+    + "def name(p):\n    return p.split('/')[-1]\nprint(name('/v1/users'), read('users.json'))",
+    "def page(path, text):\n    path = path.lstrip('/')\n    with open(path, 'a') as f:\n        print(text)\npage(path = '/index.html', text = 'x')",
+    "def page(path):\n    with lock:\n        path = path[1:]\n    print(open(path).read())\npage('/index.html')",
+    "for path in ['/users', '/posts']:\n    name = path.strip('/') + '.json'\n    print(open(name).read())",
+    "for path, name in [('/index.html', 'a.html'), ('/b.html', 'b.html')]:\n    print(path, open(name).read())",
+    "for path, text in {'/index.html': 'a'}.items():\n    path = 'site' + path\n    print(open(path).read())",
+    "for path in ['/users', '/posts']:\n    print(path)\nfor path in ['a.txt', 'b.txt']:\n    print(open(path).read())",
+    # Only the call that gets the path back opens it
+    f"def same(p):\n    return p\nprint(same('{_FILE}'))\nprint(open(same('a.txt')).read())",
+    f"def read(paths):\n    for p in paths[1:]:\n        print(open(p).read())\nread(['{_FILE}', 'a.txt'])",
+    f"for p, name in zip(['a.txt', '{_FILE}'], ['a']):\n    print(name, open(p).read())",
+    f"def read(p = '{_FILE}'):\n    return open(p).read()\nprint('never called')",
+    f"def read(p = None):\n    p = p or '{_FILE}'\n    return open(p).read()\nprint(read('a.txt'))",
+    "def show(paths, mode):\n    for p in paths:\n        print(mode, p)\nshow(['/users', '/posts'], 'r')\nshow(['/about'], 'w')",
+    "def file(p, mode = 'r'):\n    return open(p, mode)\nprint(file('/usr/share/doc/a').read())\nfile('a.txt', 'a')",
+    "for p in ['/etc/hosts', '/etc/os-release']:\n    for mode in ['r', 'rb']:\n        open(p, mode).read()",
+    # A name used again further down
+    "for path, title in [('index.html', 'Home')]:\n    print(open(path).read())\nfor path, title in {'/about': 'About'}.items():\n    print(path)",
+    "path = input()\nprint(open(path).read())\nfor path in ['/about', '/blog']:\n    print(path)",
+    "def page(path):\n    print(open(path).read())\n    for path in ['/about', '/blog']:\n        print(path)\npage('index.html')",
+    "names = [p.strip('/') for p in ['/a', '/b']]\nprint([open(p).read() for p in names])",
+    "def parse(p):\n    return p.split('/')\ndef show(path):\n    print(parse(path))\nshow('/a/b')",
+    "def walk(p):\n    return [p]\ndef show(p):\n    print(walk(p))\nfor p in ['/a', '/b']:\n    show(p)",
+    "class Cache:\n    def open(self, key):\n        return key\ndef look(cache, key):\n    return cache.open(key)\nlook(Cache(), '/users/1')",
+    "class Api:\n    def __init__(self, path = '/v1'):\n        self.path = path\n    def load(self, name):\n        return open(name).read(), self.path\nApi().load('a.json')",
+    "def slug(p):\n    return p.replace('/', '-')\nfor p in ['/a b', '/c']:\n    print(open(slug(p)).read())",
+    # Whether something is there, as every search for a font or a tool asks.
+    "import os\nfor p in ['/.dockerenv', '/opt/tool', '/home/linuxbrew/bin/tool']:\n    print(p, os.path.exists(p))",
+    "for p in ['/usr/share/fonts/a.ttf', '/Library/Fonts/a.ttc', 'C:/Windows/Fonts/arial.ttf']:\n    print(len(open(p, 'rb').read()))",
+]
+
+
+@pytest.mark.parametrize("code", _ASKS + _ASKED_BEFORE)
+def test_an_outside_path_asks_however_it_gets_there(code):
+    assert is_high_risk_tool_call("python", {"code": code}) is True
+
+
+@pytest.mark.parametrize("code", _QUIET)
+def test_a_harmless_value_stays_quiet(code):
+    assert is_high_risk_tool_call("python", {"code": code}) is False
+
+
+_A, _B = "/media/alice/a", "/media/alice/b"
+_GRANTS = [
+    (
+        f"def f(p, mode):\n    open(p, mode)\nf('{_A}', 'r')\nf('{_A}', 'w')\nf('{_B}', 'r')",
+        {(_A, False), (_A, True), (_B, False)},
+    ),
+    (
+        f"for p, mode in [('{_A}', 'r'), ('{_B}', 'w')]:\n    open(p, mode)",
+        {(_A, False), (_B, True)},
+    ),
+    (
+        f"class F:\n    def __init__(self, p, mode):\n        self.p, self.mode = p, mode\n"
+        f"    def go(self):\n        open(self.p, self.mode)\nF('{_A}', 'w').go()",
+        {(_A, True)},
+    ),
+    # Only what is called
+    (
+        f"class F:\n    def __init__(self, p):\n        self.p = p\n    def read(self):\n        open(self.p)\n"
+        f"    def write(self):\n        open(self.p, 'w')\nF('{_A}').read()",
+        {(_A, False)},
+    ),
+    (
+        f"for p, mode in zip(reversed(['{_A}', '{_B}']), ['r', 'w']):\n    open(p, mode)",
+        {(_A, True), (_B, False)},
+    ),
+    (
+        f"def f(paths, mode):\n    for p in paths:\n        open(p, mode)\nf([], 'w')\nf(['{_A}', '{_B}'], 'r')",
+        {(_A, False), (_B, False), ("/**", False)},
+    ),
+    (f"def f(p, mode):\n    open(p, mode)\nf('{_A}', pick())", {(_A, True)}),
+    (
+        f"modes = ['r', 'rb']\nfor i, p in enumerate(['{_A}', '{_B}']):\n    open(p, modes[i % 2])",
+        {(_A, False), (_B, False)},
+    ),
+    # Which mode goes with which file is lost here: it asks, and opens nothing for writing.
+    (
+        f"class F:\n    def __init__(self, p, mode):\n        self.p, self.mode = p, mode\n"
+        f"    def go(self):\n        open(self.p, self.mode)\nF('{_A}', 'w').go()\nF('{_B}', 'r').go()",
+        {(_A, False), (_B, False), ("/**", False)},
+    ),
+    (
+        f"from zipfile import ZipFile\ndef f(paths, mode):\n    for p in paths:\n        ZipFile(p, mode)\n"
+        f"f(['{_A}', 'x'], 'r')\nf(['{_B}'], 'w')",
+        {(_A, False), (_B, False), ("/**", False)},
+    ),
+    (
+        f"def f(paths, mode):\n    for p in paths:\n        open(p, mode)\nf(['{_A}', 'x'], 'r')\nf(['{_B}'], 'w')",
+        {(_A, False), (_B, False), ("/**", False)},
+    ),
+    (f"for *_, p in [('x', '{_A}', '{_B}')]:\n    open(p)", {(_B, False)}),
+    (f"def f(paths):\n    open(paths[1:][0])\nf(['x', '{_A}', '{_B}'])", {(_A, False)}),
+    (f"from pathlib import Path\nfor p in [Path('{_A}'), other]:\n    p.unlink()", {(_A, True)}),
+]
+
+
+@pytest.mark.parametrize("code, places", _GRANTS)
+def test_allow_opens_what_each_call_opens(code, places):
+    assert set(_host_path_operands("python", code)) == places
+
+
+_ANY_ORDER = [
+    "sorted(both, reverse = True)",
+    "sorted(both, key = len)",
+    "[str(p) for p in sorted(both, key = len)]",
+    "[p for p in both if p.endswith('b')]",
+    "set(both)",
+    f"{{'{_A}', '{_B}'}}",
+    "listed()",
+    "sort",
+    "insert",
+    "append",
+    "sorted(append)",
+]
+
+
+@pytest.mark.parametrize("files", _ANY_ORDER)
+@pytest.mark.parametrize(
+    "use",
+    [
+        "for p, mode in zip({}, ['w', 'r']):\n    open(p, mode)",
+        "first, second = {}\nopen(first, 'w')\nopen(second)",
+        "import os\nos.remove(list({})[0])\nopen(list({})[1])",
+    ],
+)
+def test_a_list_in_an_unknown_order_asks_but_opens_none_for_writing(files, use):
+    before = f"both = ['{_A}', '{_B}']\ndef listed():\n    yield '{_A}'\n    yield '{_B}'\n"
+    if files.strip("()").removeprefix("sorted(") in ("sort", "insert", "append"):
+        before += {
+            "sort": f"sort = ['{_A}', '{_B}']\nsort.sort(reverse = True)\n",
+            "insert": f"insert = ['{_A}', '{_B}']\ninsert.insert(0, 'x')\n",
+            "append": f"append = []\nappend.append('{_A}')\nappend.append('{_B}')\n",
+        }[files.strip("()").removeprefix("sorted(")]
+    code = before + use.replace("{}", files)
+    assert is_high_risk_tool_call("python", {"code": code}) is True
+    assert not any(writing for _path, writing in _host_path_operands("python", code))
+    own = code.replace("/media/alice/", "")
+    assert _host_path_operands("python", own) == []
+
+
+@pytest.mark.parametrize(
+    "change", ["files.remove({})", "files.pop(0)", "del files[0]", "files[0] = 'x'"]
+)
+def test_a_file_taken_off_the_list_is_not_opened_for_writing(change):
+    code = f"import os\nfiles = ['{_A}', 'x']\n{change.replace('{}', repr(_A))}\nfor p in files:\n    os.remove(p)"
+    assert not any(writing for _path, writing in _host_path_operands("python", code))
+
+
+@pytest.mark.parametrize("change", ["files.pop()", "del files[0]", "files.sort()"])
+def test_a_change_after_the_loop_leaves_what_the_loop_did(change):
+    code = f"files = ['{_A}', '{_B}']\nfor p in files:\n    open(p, 'w')\n{change}"
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
+
+
+@pytest.mark.parametrize("files", [f"['{_A}', '{_B}']", f"{{0: '{_A}', 1: '{_B}'}}"])
+@pytest.mark.parametrize("use", ["open(files[i], 'w')", "import os\n    os.remove(files[i])"])
+def test_an_index_nobody_knows_asks_but_opens_none_for_writing(files, use):
+    code = f"def save(files, i):\n    {use}\nsave({files}, 1)"
+    assert is_high_risk_tool_call("python", {"code": code}) is True
+    assert not any(writing for _path, writing in _host_path_operands("python", code))
+
+
+@pytest.mark.parametrize("loop", ["i in range(len(files))", "i, _ in enumerate(files)"])
+def test_every_index_opens_every_item(loop):
+    code = f"def save(files):\n    for {loop}:\n        open(files[i], 'w')\nsave(['{_A}', '{_B}'])"
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
+
+
+def test_every_item_is_written_whatever_the_order():
+    code = f"for p in sorted(['{_A}', '{_B}'], reverse = True):\n    open(p, 'w')"
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
+
+
+@pytest.mark.parametrize("step", ["__init__", "_collect", "_follow", "_values", "_write_out"])
+def test_an_error_leaves_at_least_the_check_of_the_script_as_written(monkeypatch, step):
+    def fail(*_args, **_kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(tool_path_values._Values, step, fail)
+    code = f"open('{_FILE}', 'w')\nfor p in ['a.txt']:\n    open(p)"
+    assert _host_path_operands("python", code) == [(_FILE, True)]
+    assert is_high_risk_tool_call("python", {"code": code}) is True
+
+
+def test_an_error_in_one_line_costs_only_that_line(monkeypatch):
+    follow = tool_path_values._Values._pass_on
+
+    def fail_once(self, node, scope, at):
+        if getattr(node.func, "id", "") == "odd":
+            raise AttributeError
+        follow(self, node, scope, at)
+
+    monkeypatch.setattr(tool_path_values._Values, "_pass_on", fail_once)
+    assert is_high_risk_tool_call("python", {"code": f"odd()\n{_READ}read('{_FILE}')"}) is True
+
+
+def test_python_run_from_the_terminal_asks_too():
+    script = f"for p in ['{_FILE}']: print(open(p).read())"
+    assert is_high_risk_tool_call("terminal", {"command": f'python3 -c "{script}"'}) is True
+
+
+def _functions(count):
+    code = "\n".join(f"def f{i}(p):\n    q = p + '/a'\n    return open(q)" for i in range(count))
+    return code + "\n" + "\n".join(f"f{i}('a{i}')" for i in range(count))
+
+
+def _chain(count):
+    code = "\n".join(f"def f{i}(p):\n    f{i + 1}(p + 'a')" for i in range(count))
+    return code + f"\ndef f{count}(p):\n    open(p)\nf0('a')"
+
+
+def _one_name(count):
+    return "\n".join(f"if x{i}:\n    p = 'a{i}'\nprint(open(p))" for i in range(count))
+
+
+def _lists_in_lists(count):
+    code = "def f(x):\n    return [f(i) for i in x] if isinstance(x, list) else {'a': f(x), 'b': [x]}\n"
+    return code + "\n".join(f"y{i} = f(['a{i}', ['b']])" for i in range(count))
+
+
+def _growing_text(count):
+    lines = "".join(
+        f"    text += '<td>' + name + '{i}'\n    more = text + more\n" for i in range(count)
+    )
+    return f"text = more = ''\nfor name in ['a', 'b', 'c']:\n{lines}print(text)"
+
+
+@pytest.mark.parametrize("write", [_functions, _chain, _one_name, _lists_in_lists, _growing_text])
+def test_long_scripts_stay_cheap(write):
+    def seconds(count):
+        code, best = write(count), float("inf")
+        for _attempt in range(3):
+            start = time.process_time()
+            is_high_risk_tool_call("python", {"code": code})
+            best = min(best, time.process_time() - start)
+        return best
+
+    seconds(20)
+    assert seconds(800) < 16 * max(seconds(200), 0.02)
