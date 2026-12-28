@@ -144,6 +144,7 @@ import {
   SummaryViewAll,
   useChatHasMessages,
 } from "./chat-summary";
+import { useChatTasks } from "./task-controls";
 
 const useChatFiles = create<{ files: ChatFile[] }>(() => ({ files: [] }));
 
@@ -1301,14 +1302,19 @@ export function FilesProjectBridge() {
   }, [projectId]);
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
-    if (!projectId) return;
     window.addEventListener("focus", rereadProject);
-    return () => window.removeEventListener("focus", rereadProject);
-  }, [projectId]);
-  useEffect(() => {
-    if (!projectId || !running) return;
-    return rereadProject;
-  }, [projectId, running]);
+    sandboxUploadListeners.add(rereadProject);
+    return () => {
+      window.removeEventListener("focus", rereadProject);
+      sandboxUploadListeners.delete(rereadProject);
+    };
+  }, []);
+  useEffect(() => (running ? rereadProject : undefined), [running]);
+  const tasks = useChatTasks()
+    .filter(({ state }) => state === "running")
+    .map(({ id }) => id)
+    .join();
+  useEffect(() => (tasks ? rereadProject : undefined), [tasks]);
   return null;
 }
 

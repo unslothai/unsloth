@@ -2633,32 +2633,10 @@ def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monk
     old, new = ([f"{side} {number}" for number in range(5000)] for side in ("old", "new"))
     swapped = [line for pair in zip(old[1::2], old[::2]) for line in pair]
     assert counts(same, edited) == (831, 831)
-    monkeypatch.setattr(project_files, "_DIFF_RUNS_MAX", 830)
-    assert counts(same, edited) == (831, 831)
-    monkeypatch.setattr(project_files, "_DIFF_RUNS_MAX", 829)
-    assert counts(same, edited) is None
     monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 10_000)
     assert counts(old, new) == (5000, 5000)
     assert counts([], new)[0] == 5000
     assert counts(old, swapped) is None
-
-
-def test_a_diff_of_a_very_long_file_does_not_hold_every_unchanged_line(monkeypatch):
-    import tracemalloc
-
-    from core import project_files
-
-    before, after = (b"%s\n" % end + b"0\n" * 100_000 + b"%s\n" % end for end in (b"a", b"A"))
-    tracemalloc.start()
-    try:
-        change = project_files.net_file_diff("a.txt", before, after)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert (change["added"], change["removed"]) == (2, 2)
-    assert peak < 10_000_000
-    monkeypatch.setattr(project_files, "_DIFF_LINES_MAX", 200_000)
-    assert project_files.net_file_diff("a.txt", before, after)["diff"] is None
 
 
 def test_a_cut_off_diff_still_counts_every_line(monkeypatch):
@@ -2668,17 +2646,25 @@ def test_a_cut_off_diff_still_counts_every_line(monkeypatch):
         b"".join(b"%s %d\n" % (side, at) for at in range(500)) for side in (b"a", b"b")
     )
     whole = project_files.net_file_diff("a.txt", before, after)
-    built = []
-    rows = project_files._diff_rows
-    monkeypatch.setattr(
-        project_files,
-        "_diff_rows",
-        lambda *args: (built.append(row) or row for row in rows(*args)),
-    )
     monkeypatch.setattr(project_files, "DIFF_MAX_BYTES", 100)
     cut = project_files.net_file_diff("a.txt", before, after)
     assert (cut["added"], cut["removed"], cut["truncated"]) == (500, 500, True)
-    assert whole["diff"].startswith(cut["diff"]) and len(built) < 30
+    assert whole["diff"].startswith(cut["diff"])
+
+
+def test_a_file_too_large_to_compare_is_left_out_unless_restored(chat, monkeypatch):
+    from core import project_files
+
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\n" * 10, encoding = "utf-8")
+    (workdir / "b.txt").write_text("two\n" + "one\n" * 9, encoding = "utf-8")
+    monkeypatch.setattr(project_files, "_NET_DIFF_FILE_MAX", 20)
+    file_history.set_turn("chat-1", "u1")
+    _edit("b.txt", "two", "three")
+    _edit("a.txt", "one\n" * 10, "two\n" * 10)
+    _edit("a.txt", "two\n" * 10, "one\n" * 10)
+    found = _net(monkeypatch, ("u1", "b.txt"), ("u1", "a.txt"), ("u1", "a.txt"))
+    assert {name: change["status"] for name, change in found.items()} == {"a.txt": "unchanged"}
 
 
 def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):

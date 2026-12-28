@@ -61,12 +61,9 @@ function hooks() {
   };
 }
 
-async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number; upload?: boolean; focus?: boolean; tasks?: { id: string; state: string }[] }[] = [{}], wait = 0) {
+async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number }[] = [{}]) {
   const { start, ...react } = hooks();
   let turns = 0;
-  let tasks: { id: string; state: string }[] = [];
-  globalThis.window = new EventTarget() as unknown as Window & typeof globalThis;
-  const sandboxUploadListeners = new Set<(session: string) => void>();
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
   const asked: { reply: Reply; paths: string[] }[] = [];
   const thread = { messages, isRunning: false };
@@ -81,7 +78,6 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
       "@hugeicons/core-free-icons": {},
       "@hugeicons/react": {},
       "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor: () => "s" },
-      "@/components/assistant-ui/sandbox-upload": { sandboxUploadListeners },
       "@/components/ui/dropdown-menu": {},
       "@/components/ui/tooltip": {},
       "@/i18n": {},
@@ -106,7 +102,6 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
       },
       "../stores/chat-runtime-store": { useChatRuntimeStore: () => null },
       "./chat-file-icon": {},
-      "./task-controls": { useChatTasks: () => tasks },
       "./chat-files-menu": {
         useFilesProjectId: () => null,
         useFilesProjectTurns: () => turns,
@@ -117,12 +112,8 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
   for (const next of renders) {
     thread.messages = next.messages ?? messages;
     turns = next.turns ?? 0;
-    tasks = next.tasks ?? [];
-    if (next.upload) for (const listener of sandboxUploadListeners) listener("s");
-    if (next.focus) window.dispatchEvent(new Event("focus"));
     start();
     EditsBridge();
-    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
   }
   await new Promise((resolve) => setTimeout(resolve, 20));
   const shown = (list: unknown) =>
@@ -188,16 +179,38 @@ test("a later message of the reply made again is compared again, and nothing els
   assert.deepEqual(again.asked.map(({ reply }) => reply.ids).at(-1), ["a1", "a3"]);
 });
 
-test("an upload to the chat folder, a return to Studio or the end of a background task is compared again", async () => {
-  const messages = [prompt("u1"), reply("a1", "a.py")];
-  const task = (state: string) => [{ id: "t1", state }];
-  const asks = async (first: object, then: object) => {
-    const answers = ["modified", "unchanged"];
-    const answer = async () => ({ files: [change("a.py", answers.shift() ?? "too many")], latest: [] });
-    return (await bridge(messages, answer, [first, then], 5)).files;
+test("the side panel reads its files again after a reply, an upload, a background task or a return to Studio, also outside a project", () => {
+  const { start, ...react } = hooks();
+  const sandboxUploadListeners = new Set<() => void>();
+  let read = 0;
+  let isRunning = false;
+  let tasks: { id: string; state: string }[] = [];
+  globalThis.window = new EventTarget() as unknown as Window & typeof globalThis;
+  const known: Record<string, unknown> = {
+    react: { ...react, lazy: () => null, memo: (part: unknown) => part, createContext: () => null },
+    zustand: { create: () => () => null },
+    "@assistant-ui/react": { useAuiState: (pick: (state: object) => unknown) => pick({ thread: { isRunning } }) },
+    "@/components/assistant-ui/math-block-containment": { engineFindsSkippedContent: () => true },
+    "@/components/assistant-ui/sandbox-upload": { sandboxUploadListeners },
+    "../chat-project-scope": { useChatProjectScope: () => null },
+    "../stores/files-project-store": { useFilesProject: { setState: () => {} }, rereadProject: () => read++ },
+    "./task-controls": { useChatTasks: () => tasks },
   };
-  assert.deepEqual(await asks({ tasks: task("running") }, { tasks: task("running") }), [["a.py", "modified", 1]]);
-  assert.deepEqual(await asks({}, { upload: true }), [["a.py", "unchanged", 1]]);
-  assert.deepEqual(await asks({}, { focus: true }), [["a.py", "unchanged", 1]]);
-  assert.deepEqual(await asks({ tasks: task("running") }, { tasks: task("finished") }), [["a.py", "unchanged", 1]]);
+  const { FilesProjectBridge } = loadWithStubs<{ FilesProjectBridge: () => null }>(
+    new URL("../src/features/chat/components/chat-files-menu.tsx", import.meta.url),
+    new Proxy(known, { has: () => true, get: (stubs, name: string) => stubs[name] ?? {} }),
+  );
+  const reads = (act: () => void) => {
+    const before = read;
+    act();
+    start();
+    FilesProjectBridge();
+    return read - before;
+  };
+  assert.equal(reads(() => {}), 0);
+  assert.equal(reads(() => window.dispatchEvent(new Event("focus"))), 1);
+  assert.equal(reads(() => sandboxUploadListeners.forEach((listener) => listener())), 1);
+  assert.equal(reads(() => { isRunning = true; tasks = [{ id: "t1", state: "running" }]; }), 0);
+  assert.equal(reads(() => { isRunning = false; }), 1);
+  assert.equal(reads(() => { tasks = [{ id: "t1", state: "finished" }]; }), 1);
 });

@@ -89,6 +89,7 @@ test("new inventories only build file groups and rows while the popover content 
       "../lib/chat-summary": {
         summaryOutputs: outputs,
       },
+      "./task-controls": {},
       "./chat-summary": {
         ChatSummaryPage: (props: { outputs: React.ReactNode }) => props.outputs,
         SummaryRow: (props: { data?: string }) =>
@@ -284,6 +285,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@/components/ui/touch-click": {},
     "../lib/chat-summary": {},
     "./chat-summary": {},
+    "./task-controls": {},
     "@/components/segmented-control": {},
     "../lib/chat-edits": {},
     "../api/chat-api": {},

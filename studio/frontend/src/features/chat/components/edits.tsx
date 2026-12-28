@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
-import { sandboxUploadListeners } from "@/components/assistant-ui/sandbox-upload";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -36,7 +35,6 @@ import {
   useFilesProjectTurns,
   withCutOffNote,
 } from "./chat-files-menu";
-import { useChatTasks } from "./task-controls";
 
 // The server finishes a comparison even if nobody waits for it, so only one is asked for at a time.
 let comparing: Promise<void> | undefined;
@@ -64,21 +62,6 @@ export function EditsBridge() {
       : 0,
   );
   const turns = useFilesProjectTurns();
-  // The user can put a file back too, with an upload or in another app.
-  const [returns, setReturns] = useState(0);
-  useEffect(() => {
-    const listener = () => setReturns((count) => count + 1);
-    sandboxUploadListeners.add(listener);
-    window.addEventListener("focus", listener);
-    return () => {
-      sandboxUploadListeners.delete(listener);
-      window.removeEventListener("focus", listener);
-    };
-  }, []);
-  const running = useChatTasks()
-    .filter(({ state }) => state === "running")
-    .map(({ id }) => id)
-    .join();
   const files = useMemo(
     () => (shown ? editsByFile(found, session, folder, unmarkedFolder) : []),
     [found, session, shown, folder, unmarkedFolder],
@@ -87,7 +70,7 @@ export function EditsBridge() {
   const reply = useAuiState(({ thread }) =>
     turnId === undefined ? "" : replyIds(thread.messages, turnId).join("\n"),
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: finished, turns, returns and running only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
   useEffect(() => {
     const listed = {
       files,
@@ -120,7 +103,7 @@ export function EditsBridge() {
     return () => {
       current = false;
     };
-  }, [files, turnId, reply, session, threadId, folder, finished, turns, returns, running]);
+  }, [files, turnId, reply, session, threadId, folder, finished, turns]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }

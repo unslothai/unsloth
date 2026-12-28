@@ -15,7 +15,7 @@ import unicodedata
 from array import array
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from utils.account_context import is_owner_context
 from utils.paths.sensitive import is_sensitive_path_component
@@ -502,8 +502,7 @@ def parse_porcelain(data: bytes) -> list[dict]:
 
 _DIFF_CONTEXT = 3
 _DIFF_STEPS_MAX = 2_000_000
-_DIFF_LINES_MAX = 1_000_000
-_DIFF_RUNS_MAX = 50_000
+_NET_DIFF_FILE_MAX = 1024 * 1024
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -750,7 +749,7 @@ def _text_lines(data: Optional[bytes]) -> list[str]:
 
 def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     """The equal (old index, new index, length) runs of a shortest diff, by Myers' algorithm; None
-    when finding it takes too long or there are too many."""
+    when finding it takes too long."""
     # A line only one side has is never in a run, so leaving it out changes nothing but the time.
     shared = set(old).intersection(new)
     left = array("q", (index for index, line in enumerate(old) if line in shared))
@@ -783,15 +782,13 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
             i, j = left[at], right[at - k]
             if runs and runs[-1][:2] == (i + 1, j + 1):
                 runs[-1] = (i, j, runs[-1][2] + 1)
-            elif len(runs) == _DIFF_RUNS_MAX:
-                return None
             else:
                 runs.append((i, j, 1))
         x, y = (start, start - k - 1) if down else (start - 1, start - k)
     return runs[::-1]
 
 
-def _diff_rows(old: list[str], new: list[str], runs: list[tuple]):
+def _diff_rows(old: list[str], new: list[str], runs: list[tuple]) -> Iterator[str]:
     """The rows of a unified diff, from the equal runs of ``old`` and ``new``."""
     matcher = difflib.SequenceMatcher()
     matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
@@ -806,18 +803,18 @@ def _diff_rows(old: list[str], new: list[str], runs: list[tuple]):
                 yield from (f"+{new[at]}\n" for at in range(c, d))
 
 
-def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> dict:
+def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
     """Status, line counts and diff between two contents of a file, None meaning no file. The diff is
     None when there is no line to show, as in a binary or empty file or when only line endings changed,
-    or when the file is too long or too much changed to count it exactly."""
+    or when too much changed to count it exactly. None for a changed file too large to compare."""
     if before == after:
         return {"path": path, "status": "unchanged"}
     status = "added" if before is None else "deleted" if after is None else "modified"
     unclear = {"path": path, "status": status, "diff": None}
     if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
         return unclear
-    if sum((data or b"").count(b"\n") for data in (before, after)) > _DIFF_LINES_MAX:
-        return unclear
+    if max(len(data or b"") for data in (before, after)) > _NET_DIFF_FILE_MAX:
+        return None
     old, new = _text_lines(before), _text_lines(after)
     head = len(os.path.commonprefix([old, new]))
     tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
@@ -830,15 +827,10 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
         *((head + i, head + j, size) for i, j, size in runs),
         (old_end, new_end, tail),
     ]
-    rows, size = [], 0
-    for row in _diff_rows(old, new, runs):
-        rows.append(row)
-        size += len(row)
-        if size > DIFF_MAX_BYTES:
-            break
+    rows = "".join(_diff_rows(old, new, runs))
     if not rows:
         return unclear
-    text, truncated = _capped_text("".join(rows).encode())
+    text, truncated = _capped_text(rows.encode())
     kept = sum(run[2] for run in runs)
     return {
         "path": path,

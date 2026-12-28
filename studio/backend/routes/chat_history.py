@@ -3153,6 +3153,8 @@ def get_thread_net_changes(
         listed, size = [], 0
         for contents in file_history.store().net_changes(thread_id, edits, turn_id):
             change = net_file_diff(*contents)
+            if change is None:
+                continue
             length = len(change.get("diff") or "")
             if size + length > _NET_DIFFS_MAX:
                 change["diff"] = None  # still listed, with its line counts
