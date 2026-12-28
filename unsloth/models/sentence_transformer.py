@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._no_network import loads_without_network
 from .._lora_init_seed import seed_default_lora_init
 import logging
 import copy
@@ -2779,6 +2780,7 @@ class FastSentenceTransformer(FastModel):
         return model
 
     @staticmethod
+    @loads_without_network
     def from_pretrained(
         model_name,
         max_seq_length = None,

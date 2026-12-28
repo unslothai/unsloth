@@ -3,6 +3,7 @@
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
 from .. import _fp8_copies
+from .._no_network import found_no_network, no_network_but_on_disk
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
@@ -7598,7 +7599,11 @@ def _tokenizer_revision(tokenizer):
     return getattr(tokenizer, _LOADED_REVISION_ATTR, None)
 
 
-def _mark_loaded_local_files_only(result, cache_dir = None):
+def _mark_loaded_local_files_only(
+    result,
+    cache_dir = None,
+    asked = True,
+):
     for obj in result if isinstance(result, (tuple, list)) else (result,):
         try:
             # A processor keeps an inner tokenizer, so stamp both; a wrapped model can raise from its own __getattr__.
@@ -7609,7 +7614,7 @@ def _mark_loaded_local_files_only(result, cache_dir = None):
             if target is None:
                 continue
             try:
-                setattr(target, _LOCAL_FILES_ONLY_ATTR, True)
+                setattr(target, _LOCAL_FILES_ONLY_ATTR, asked)
                 if cache_dir:
                     setattr(target, _LOADED_CACHE_DIR_ATTR, str(cache_dir))
             except Exception:
@@ -7937,8 +7942,16 @@ def _offline_aware_load(fn):
             with _force_hf_offline():
                 # Stamp the objects: the env vars are restored on exit, so saving could not see the offline request.
                 return finish(
-                    _mark_loaded_local_files_only(fn(*args, **kwargs), kwargs.get("cache_dir"))
+                    _mark_loaded_local_files_only(
+                        fn(*args, **kwargs), kwargs.get("cache_dir"), asked = not found_no_network()
+                    )
                 )
+        if no_network_but_on_disk(args, kwargs):
+            kwargs["local_files_only"] = True
+            with _force_hf_offline():
+                result = fn(*args, **kwargs)
+            # Nobody asked for offline: the network may be back when the model is saved.
+            return finish(_mark_loaded_local_files_only(result, asked = False))
         _pb_were_disabled = _progress_bars_were_disabled()
         try:
             return finish(fn(*args, **kwargs))

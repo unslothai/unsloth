@@ -544,6 +544,9 @@ if _IS_MLX:
     del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
+    from ._no_network import loads_without_network
+
+    @loads_without_network
     def _mlx_from_pretrained(*args, **kwargs):
         # mlx-lm reads safetensors only: a GGUF request fails loudly here instead of loading something else.
         from ._gguf_load import refuse_gguf_on_mlx

@@ -11,6 +11,7 @@ import threading
 import types
 import torch
 
+from ._no_network import loads_without_network
 from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
 from ._optimizer_groups import (
@@ -625,6 +626,7 @@ class FastLanguageModel(FastCPUModel):
         return _attach_cpu_lora_gguf(model)
 
 
+@loads_without_network
 def _cpu_load(
     *args,
     unsloth_tiled_mlp = False,
