@@ -8130,7 +8130,7 @@ def _pi_compaction(agent_dir: Path, model: dict) -> None:
 
 
 def _pi_thinking_level(options: ServerOptions) -> Optional[str]:
-    """The reasoning flags as a Pi level, which /thinking can still change; None if Pi has none."""
+    """The reasoning flags as a Pi level; None if Pi has none."""
     if options.reasoning == "off":
         return "off"
     effort = options.reasoning_effort
@@ -8138,12 +8138,13 @@ def _pi_thinking_level(options: ServerOptions) -> Optional[str]:
         return "off"
     if effort not in (None, "none"):
         return effort if effort in _STUDIO_REASONING_EFFORTS else None
-    return "medium" if options.reasoning == "on" else None
+    # The server also reads a bare "on" as high.
+    return "high" if options.reasoning == "on" else None
 
 
 def _pi_reasoning(status: dict, options: ServerOptions) -> tuple:
     """The model fields without which Pi turns every level into off, and the level to start at."""
-    # A missing field is an older server, which a flag may still be right about.
+    # None on an older server, where a flag may still be right.
     supported = status.get("supports_reasoning")
     if supported is False or status.get("reasoning_always_on"):
         return {}, None
@@ -8151,11 +8152,20 @@ def _pi_reasoning(status: dict, options: ServerOptions) -> tuple:
     # auto and custom efforts live on the server, where any level Pi sends would override them.
     if level is None and (options.reasoning or options.reasoning_effort or not supported):
         return {}, None
-    # Pi sends nothing for off, and lowers xhigh and max to high, unless the map names them.
-    offered = (*(status.get("reasoning_effort_levels") or ()), level)
-    levels = {"off": "none", **{name: name for name in ("xhigh", "max") if name in offered}}
+    offered = status.get("reasoning_effort_levels") or ()
+    effort_only = status.get("reasoning_style") == "reasoning_effort"
+    if effort_only and not offered:
+        offered = ("low", "medium", "high")
+    # An effort-only model has no off switch unless it lists none.
+    levels = {"off": None if effort_only and "none" not in offered else "none"}
+    if offered:
+        # Pi raises a hidden level to the next one shown; the server would lower medium to low.
+        hidden = {"minimal", "low", "medium", "high"} - {*offered, level}
+        levels.update(dict.fromkeys(sorted(hidden)))
+    # Pi hides these two unless the map names them.
+    levels.update((name, name) for name in ("xhigh", "max") if name in (*offered, level))
     if "max" in levels and not _agent_version_at_least("pi", _PI_MAX_LEVEL_MIN_VERSION):
-        # Older Pi has no max level and rejects --thinking max, so its xhigh sends max instead.
+        # Older Pi rejects --thinking max, so its xhigh sends max instead.
         del levels["max"]
         if level == "max" or "xhigh" not in levels:
             levels["xhigh"] = "max"
@@ -10951,7 +10961,7 @@ def pi(
     if server_options.request_body() and not _agent_version_at_least(
         "pi", _PI_SAMPLING_PARAMS_MIN_VERSION
     ):
-        # A thinking level needs no samplingParams, so every Pi can carry it.
+        # A thinking level needs no samplingParams.
         server_options = server_options._replace(
             carried = _REASONING_FIELDS if _pi_thinking_level(server_options) else frozenset()
         )
@@ -10967,7 +10977,7 @@ def pi(
     reasoning_fields, thinking_level = _pi_reasoning(status, server_options)
     request_body = server_options.request_body()
     if thinking_level:
-        # Left in samplingParams, these would override the level picked later in the session.
+        # samplingParams would override a level picked later with /thinking.
         request_body.pop("enable_thinking", None)
         request_body.pop("reasoning_effort", None)
     model_options = dict(

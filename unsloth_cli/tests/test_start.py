@@ -9370,19 +9370,29 @@ def _serve_reasoning_model(monkeypatch, **status):
 
 @pytest.mark.parametrize("as_subagent", [False, True])
 @pytest.mark.parametrize(
-    "offered, extra",
-    [([], {}), (["low", "medium", "high"], {}), (["high", "max"], {"max": "max"})],
+    "style, offered, levels",
+    [
+        ("enable_thinking", [], {"off": "none"}),
+        (
+            "enable_thinking_effort",
+            ["low", "high", "max"],
+            {"off": "none", "minimal": None, "medium": None, "max": "max"},
+        ),
+        ("reasoning_effort", [], {"off": None, "minimal": None}),
+        ("reasoning_effort", ["low", "high"], {"off": None, "minimal": None, "medium": None}),
+        ("reasoning_effort", ["none", "minimal", "low", "medium", "high"], {"off": "none"}),
+    ],
 )
-def test_pi_offers_thinking_levels_for_a_reasoning_model(
-    offered, extra, as_subagent, fake_studio, tmp_path, monkeypatch
+def test_pi_offers_the_levels_a_reasoning_model_has(
+    style, offered, levels, as_subagent, fake_studio, tmp_path, monkeypatch
 ):
-    _serve_reasoning_model(monkeypatch, reasoning_effort_levels = offered)
+    _serve_reasoning_model(monkeypatch, reasoning_style = style, reasoning_effort_levels = offered)
     args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else [])]
     result = CliRunner().invoke(start.start_app, args)
     assert result.exit_code == 0, result.output
     model = _pi_generated_model(tmp_path, as_subagent)
     assert model["reasoning"] is True
-    assert model["thinkingLevelMap"] == {"off": "none", **extra}
+    assert model["thinkingLevelMap"] == levels
     assert "samplingParams" not in model and "thinkingLevel" not in model
     assert "--thinking" not in result.output
 
@@ -9422,7 +9432,7 @@ def test_pi_sends_no_level_that_would_override_the_server(
         (["--reasoning-effort", "none"], "off"),
         (["--reasoning-effort", "low"], "low"),
         (["--reasoning-effort", "max"], "max"),
-        (["--reasoning", "on"], "medium"),
+        (["--reasoning", "on"], "high"),
         (["--reasoning", "on", "--reasoning-effort", "high"], "high"),
     ],
 )
@@ -9487,7 +9497,8 @@ def test_pi_without_a_max_level_sends_max_as_xhigh(
     result = CliRunner().invoke(start.start_app, args)
     assert result.exit_code == 0, result.output
     model = _pi_generated_model(tmp_path, as_subagent)
-    assert model["thinkingLevelMap"] == {"off": "none", **extra}
+    shown = {name: value for name, value in model["thinkingLevelMap"].items() if value}
+    assert shown == {"off": "none", **extra}
     if as_subagent:
         assert model.get("thinkingLevel") == level
     elif level:
