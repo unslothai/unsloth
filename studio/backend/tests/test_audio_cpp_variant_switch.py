@@ -106,6 +106,22 @@ def test_a_partly_downloaded_folder_keeps_the_resident_the_hub_named(resident, h
     assert [path for path, _key in resident] == [FOLDER]
 
 
+def test_a_file_downloaded_later_is_not_the_resident_that_shares_its_quant(resident, hub):  # noqa: F811
+    # Loaded while it was the only F16 file in the cache, so the worker recorded it as F16.
+    backend = orchestrator.get_inference_backend()
+    backend.models[FOLDER].update(
+        gguf_variant = "F16", gguf_file = "MossFormer2-GGUF/mossformer2-ss-16k-f16.gguf"
+    )
+    for sr in ("/mossformer2-sr-48k-f16.gguf", ":sr-48k/F16"):
+        assert not inf._names_the_resident_standard_model(backend, FOLDER, FOLDER + sr)
+    for ss in ("/mossformer2-ss-16k-f16.gguf", ":ss-16k/F16", ":F16", ""):
+        assert inf._names_the_resident_standard_model(backend, FOLDER, FOLDER + ss)
+    _switch(f"{FOLDER}/mossformer2-ss-16k-f16.gguf")
+    assert resident == []
+    _switch(f"{FOLDER}/mossformer2-sr-48k-f16.gguf")
+    assert resident == [(FOLDER, "sr-48k/F16")]
+
+
 def test_a_kept_file_of_the_folder_is_routed_to_by_its_file_name(resident):
     kept = {}
     for key in ("se-48k/F32", "sr-48k/F16"):  # sr used last

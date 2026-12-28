@@ -13751,7 +13751,8 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
     pin = named or (ref.variant_hint if ref is not None else None)
     if ref is None or not pin:
         return False
-    loaded = ((getattr(backend, "models", None) or {}).get(active) or {}).get("gguf_variant")
+    entry = (getattr(backend, "models", None) or {}).get(active) or {}
+    loaded = entry.get("gguf_variant")
     if loaded and same_variant(pin, loaded):
         return False
     try:
@@ -13761,7 +13762,10 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
     if model is None or model.unsupported:
         return True
     # Keys depend on the files listed: the Hub's sr-48k/F16 is F16 in a partly downloaded folder.
-    resident = match_variant(model.variants, loaded, model.folder)
+    # A file downloaded since can match that key too, so only the loaded file counts.
+    file = entry.get("gguf_file")
+    variants = [v for v in model.variants if not file or v.main_file == file]
+    resident = match_variant(variants, loaded, model.folder)
     return resident is None or resident != match_variant(
         model.variants, model.variant.key, model.folder
     )
