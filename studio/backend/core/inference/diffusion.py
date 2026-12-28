@@ -796,6 +796,7 @@ from .diffusion_transformer_quant import (
     select_transformer_quant_scheme,
     start_probe_table_prewarm,
     stored_denoiser_precision,
+    target_card,
     transformer_is_quantised,
 )
 from .diffusion_native_quant import (
@@ -7637,7 +7638,7 @@ class DiffusionBackend:
                 # Own loader, no torch.compile: the torchao gates below do not apply.
                 from .diffusion_minimax_h3_image import explicit_scheme_refusal
                 reason = explicit_scheme_refusal(
-                    pinned, target.device, repo_id = base_repo, has_lora = has_lora
+                    pinned, _plan_device(target), repo_id = base_repo, has_lora = has_lora
                 )
             elif getattr(fam, "denoiser_attr", "transformer") != "transformer":
                 reason = (
@@ -10717,7 +10718,7 @@ class DiffusionBackend:
                         return None
                     uncompiled_auto = True
                 # Start the probe child early to overlap the diffusers import; join it before free VRAM is read.
-                probe = start_probe_table_prewarm(str(getattr(target, "device", "cuda")))
+                probe = start_probe_table_prewarm(target_card(target))
                 try:
                     if (
                         auto

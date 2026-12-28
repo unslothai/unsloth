@@ -17,6 +17,7 @@ import threading
 import weakref
 from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import CardStore
 
 ATTN_AUTO = "auto"
 ATTN_NATIVE = "native"
@@ -484,7 +485,88 @@ def _mps_sdpa_kernels() -> tuple[str, ...]:
     return (SDPA_FLASH, SDPA_MATH) if mps_prefill_supported() else (SDPA_MATH,)
 
 
-def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
+_CUDA_SDPA_CHILD = """
+import json, sys, torch
+from core.inference import diffusion_attention as attention
+full = []
+try:
+    kernels = attention._probe_sdpa_kernels(sys.argv[1], getattr(torch, sys.argv[2]), full.append)
+except Exception as exc:
+    if not attention._is_out_of_memory(exc):
+        raise
+    kernels, full = (), [exc]
+print("UNSLOTH_SDPA_PROBE " + json.dumps([kernels, not full]))
+"""
+_CUDA_SDPA_STORE = CardStore(
+    "cuda_sdpa", ("diffusion_attention.py", "diffusion_sdpa_pin.py"), quant_sources = False
+)
+_CUDA_SDPA_CHILD_LOCK = threading.Lock()
+_CUDA_SDPA_CHILD_FULL: dict[tuple[str, str], float] = {}
+
+
+def _cuda_sdpa_kernels_from_child(device: str, dtype: Any) -> Optional[tuple[str, ...]]:
+    """Asked in a throwaway child: the CUDA context a probe opens here holds VRAM until Studio exits. Empty when the
+    card had no room for the child, None when no child answered."""
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+    import time
+
+    from utils.child_stdio import utf8_child_env
+    from utils.native_path_leases import child_env_without_native_path_secret
+    from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+
+    name = str(dtype).removeprefix("torch.")
+    index = device.partition(":")[2] or "0"
+    known = (SDPA_FLASH, SDPA_MEM_EFFICIENT, SDPA_CUDNN, SDPA_MATH)
+    # Held while the child runs, so previews asked together share one.
+    with _CUDA_SDPA_CHILD_LOCK:
+        hit = _CUDA_SDPA_STORE.get(index, name)
+        if isinstance(hit, list) and hit and all(kernel in known for kernel in hit):
+            return tuple(hit)
+        full = _CUDA_SDPA_CHILD_FULL.get((index, name))
+        if full is not None and time.monotonic() - full < _ROCM_PROBE_RETRY_S:
+            return ()
+        env = utf8_child_env(child_env_without_native_path_secret())
+        backend = str(Path(__file__).resolve().parents[2])
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (backend, env.get("PYTHONPATH"))))
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", _CUDA_SDPA_CHILD, device, name],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 60,
+                env = env,
+                **windows_hidden_subprocess_kwargs(),
+            )
+            replies = [
+                line.partition(" ")[2]
+                for line in result.stdout.splitlines()
+                if line.startswith("UNSLOTH_SDPA_PROBE ")
+            ]
+            kernels, complete = json.loads(replies[-1])
+        except Exception:  # noqa: BLE001 - the caller probes in-process instead
+            return None
+        if complete:
+            _CUDA_SDPA_STORE.put(index, name, kernels)
+        elif not kernels:
+            _CUDA_SDPA_CHILD_FULL[(index, name)] = time.monotonic()
+        return tuple(kernels)
+
+
+def _is_out_of_memory(exc: BaseException) -> bool:
+    from .diffusion_transformer_quant import _is_out_of_memory as out_of_memory
+    return out_of_memory(exc)
+
+
+def _probe_sdpa_kernels(
+    device: str,
+    dtype: Any,
+    out_of_memory: Optional[Callable[[BaseException], Any]] = None,
+) -> tuple[str, ...]:
     import torch
     from torch.nn.attention import SDPBackend
 
@@ -502,6 +584,14 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
         return _mps_sdpa_kernels()
     if device.split(":")[0] == "cuda" and _module_is_rocm(torch):
         return _probe_rocm_sdpa_kernels(device, dtype)
+    if device.split(":")[0] == "cuda":
+        from .diffusion_device import cuda_image_plan
+
+        # Reserved memory means this process already holds the card's context.
+        if cuda_image_plan() and not torch.cuda.memory_reserved(device):
+            answer = _cuda_sdpa_kernels_from_child(device, dtype)
+            if answer is not None:
+                return answer
     # Fused kernels reject some head_dims that a 1-element probe misses.
     q = torch.zeros((1, 2, 8, 64), device = device, dtype = dtype)
     available: list[str] = []
@@ -513,7 +603,9 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
             # Windows ROCm raises a failed fused launch only at the next checked kernel: take it here.
             out.float().sum().item()
             available.append(name)
-        except Exception:  # noqa: BLE001 - "No available kernel" is the answer, not an error
+        except Exception as exc:  # noqa: BLE001 - "No available kernel" is the answer, not an error
+            if out_of_memory is not None and _is_out_of_memory(exc):
+                out_of_memory(exc)
             continue
     return tuple(available)
 

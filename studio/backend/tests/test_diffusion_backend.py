@@ -9214,6 +9214,42 @@ def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
         assert entered == [1]
 
 
+def test_h3_preview_refuses_fp8_for_the_selected_card(monkeypatch):
+    import torch
+    from core.inference import diffusion_device as dd
+
+    def capability(device = None):
+        return (8, 6) if device is not None and torch.device(device).index == 1 else (8, 9)
+
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", capability)
+    monkeypatch.setattr(
+        "core.inference.diffusion_precision.torchao_quantize_importable", lambda: True
+    )
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda self, fam, ordinal: types.SimpleNamespace(
+            device = "cuda",
+            backend = "cuda",
+            dtype = torch.bfloat16,
+            ordinal = ordinal,
+            torch_device = f"cuda:{ordinal}",
+        ),
+    )
+    request = dict(
+        model_kind = "pipeline",
+        transformer_quant = "fp8",
+        repo_id = "MiniMaxAI/MiniMax-H3-Image",
+    )
+    fam = detect_family("MiniMaxAI/MiniMax-H3-Image")
+    with dd.image_plan_scope():
+        DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 0, **request)
+        with pytest.raises(RuntimeError, match = "this card is 8.6"):
+            DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 1, **request)
+
+
 @pytest.mark.parametrize("no_mirror", [False, True])
 @pytest.mark.parametrize("te_request", [None, "none"])
 def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
