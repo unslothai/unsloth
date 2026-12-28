@@ -75,7 +75,6 @@ function load(
           init: { body: string },
           options?: { beforeRetry?: () => void },
         ) => {
-          // The Unsloth Studio engine first lists the loaded models; it is not a speech request.
           if (input === "/api/inference/loaded-models") {
             return { ok: true, json: async () => ({ data: [] }) };
           }
@@ -91,7 +90,6 @@ function load(
           };
         },
       },
-      // The Unsloth Studio engine's model lookup.
       "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
       "@/lib/padded-reply": paddedReply,
       "../../settings/api/openai-model-catalog": {
@@ -175,7 +173,6 @@ test("read-aloud sends the speech text, not the markdown source (#12547)", async
     toSpeech: (text) => `Spoken ${text.replaceAll("*", "")}`,
   });
   new adapter.StudioSpeechSynthesisAdapter().speak("**Done.**");
-  // The model lookup adds a request before the speech one.
   for (let i = 0; i < 20 && posted.length === 0; i++) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -330,7 +327,6 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
   }
 });
 
-// A failed key migration leaves the connection selectable on the retained key.
 test("custom TTS forwards a retained legacy key when the connection has none saved", async () => {
   const { adapter, posted } = load({
     providers: [
@@ -362,7 +358,6 @@ test("custom TTS sends no key when the connection already has one saved", async 
   assert.equal("encrypted_api_key" in JSON.parse(posted[0]), false);
 });
 
-// A deleted connection must not leave a stale ttsProviderId posted on every read aloud.
 test("the custom TTS selection is dropped when its connection disappears", () => {
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(
@@ -384,7 +379,6 @@ test("a character's own connection, model and style reach the speech request (#2
     providerModel: "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
     providerInstructions: " Warm and slow. ",
   });
-  // The Settings voice (af_sky) belongs to the Settings connection, so it is not sent elsewhere.
   assert.deepEqual(JSON.parse(posted[0]), {
     input: "hello",
     provider_id: "macbook",

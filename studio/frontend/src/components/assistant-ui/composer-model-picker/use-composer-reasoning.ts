@@ -109,7 +109,6 @@ export function useComposerReasoning(
 
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
 
-  // Recorded so they survive the other pane's load.
   const paneKey = pane?.key;
   const paneId = pane?.id;
   const paneLoaded =
@@ -179,7 +178,6 @@ export function useComposerReasoning(
   const chosenEffort = paneReasoning?.effort ?? reasoningEffort;
   const lockedOn = supports && (alwaysOn || !supportsOff);
   const enabled = lockedOn ? true : chosenEnabled;
-  // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
       ? clampReasoningEffortToLevels(

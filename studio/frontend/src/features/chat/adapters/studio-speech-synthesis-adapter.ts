@@ -25,7 +25,6 @@ import { ensureSpeechModel, SpeechModelNotLoadedError } from "../voice/speech-mo
 import { type SpeechVoiceOverride, routeSpeech, speechIsAutomatic } from "../voice/speech-routing";
 import { planTtsChunk } from "../voice/tts-chunk-plan";
 
-/** "default" is the platform's default voice; undefined lets the browser pick. */
 export function findTtsVoice(
   voiceURI: string,
   lang?: string,
@@ -396,7 +395,6 @@ export async function generateStudioTtsAudio(
   const model = speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
-  // Read after the load: a voice picked meanwhile applies.
   const settings = useVoiceSettingsStore.getState();
   if (model && !speechModel && model !== settings.ttsStudioLastModel) {
     settings.setTtsStudioLastModel(model);
@@ -650,7 +648,6 @@ function speakWithBackendAudio(
           next = pendingChunk;
         }
         if (i === 0) markRunning();
-        // A subscriber may cancel on the running notification.
         if (cancelled) {
           releaseTtsAudioUrl(url);
           return;
@@ -688,7 +685,6 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     );
   }
 
-  // The studio engine needs only fetch and Audio, so WebViews without Web Speech still work.
   static isSupported(): boolean {
     return (
       StudioSpeechSynthesisAdapter.systemVoicesSupported() ||
@@ -703,7 +699,6 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
   ): SpeechSynthesisAdapter.Utterance {
     const routed = routeSpeech(spokenText);
     const voice = routed?.voice ?? null;
-    // After routing: the reply picks the voice, the selection is what gets read.
     const selected = takeReadSelection();
     const text = markdownToSpeechText(
       stripSearchImageTokens(selected ?? (routed ? routed.text : spokenText)),

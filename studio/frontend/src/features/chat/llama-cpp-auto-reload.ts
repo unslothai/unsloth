@@ -31,7 +31,6 @@ export function mergeReloadedModels(
     ...models.filter((id) => (!known.has(id) || manual.has(id)) && !live.has(id)),
     ...catalog.filter((id) => selected.has(id) || !known.has(id)),
   ]);
-  // Typed ids that the server unloaded do not count as a runnable pick.
   const runnable = [...next].some((id) => live.has(id) || !known.has(id));
   return runnable ? [...next] : [...new Set([...next, ...catalog])];
 }
@@ -47,7 +46,6 @@ function autoReloadConnections(): ExternalProviderConfig[] {
 }
 
 export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
-  // id -> endpoint + catalog last reloaded (absent: offline).
   const online = new Map<string, string>();
   const inFlight = new Set<string>();
   let stopped = false;

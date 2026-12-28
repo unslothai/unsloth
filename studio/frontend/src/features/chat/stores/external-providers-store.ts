@@ -12,7 +12,6 @@ import {
 
 interface ExternalProvidersState {
   providers: ExternalProviderConfig[];
-  /** Persisted so disabled rows' browser-only options survive. */
   disabledProviders: ExternalProviderConfig[];
   chatModelRequest: { checkpoint: string; newChat: string } | null;
   setChatModelRequest: (request: ExternalProvidersState["chatModelRequest"]) => void;

@@ -29,7 +29,6 @@ export interface SpeakConnection {
   maxSpeed: number;
 }
 
-// One fetch per connection revision, reused for a while so model access granted later shows up.
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const speechCatalogs = new Map<
   string,

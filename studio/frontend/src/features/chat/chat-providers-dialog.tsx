@@ -214,7 +214,6 @@ const CUSTOM_PROVIDER_MISSING_KEY_MESSAGE =
   "No API key found. Add a valid API key for this provider.";
 const HIDDEN_PROVIDER_TYPES = new Set(["qwen", "opencode_go"]);
 
-// Ends the open provider menu just above this item so the rows from it on need a scroll.
 function capProviderMenuAtItem(item: HTMLElement | null) {
   const content = item?.closest<HTMLElement>("[data-slot=select-content]");
   if (!item || !content) return;
@@ -231,7 +230,6 @@ function capProviderMenuAtItem(item: HTMLElement | null) {
   content.style.maxHeight = `min(var(--radix-select-content-available-height), ${top}px)`;
 }
 
-/** Fades the picker's top or bottom edge while more rows lie beyond it. */
 function fadeProviderMenuEdges(content: HTMLElement | null) {
   const viewport = content?.querySelector<HTMLElement>("[data-radix-select-viewport]");
   if (!viewport) return;
@@ -243,7 +241,6 @@ function fadeProviderMenuEdges(content: HTMLElement | null) {
     viewport.style.setProperty("-webkit-mask-image", mask);
   };
   update();
-  // The menu is capped after mount, so measure again once that lands.
   const frame = requestAnimationFrame(update);
   viewport.addEventListener("scroll", update, { passive: true });
   return () => {
@@ -256,7 +253,6 @@ function hasPublicModelCatalog(providerType: string | null | undefined): boolean
   return providerType === "openrouter";
 }
 
-/** Once a provider has listed its models, the registry's suggestions only order that list. */
 export function liveModelSeeds(seeds: string[], live: string[]): string[] {
   if (live.length === 0) return seeds;
   return seeds.filter((id) => live.includes(id));
@@ -280,7 +276,6 @@ export function splitSavedModelIds(
   };
 }
 
-/** A ticked id first, then a typed id the endpoint lists (loaded), then any typed id. */
 export function probeModelId(
   selected: string[],
   manualText: string,
@@ -302,7 +297,6 @@ function parseManualModelIds(text: string): string[] {
   return out;
 }
 
-/** Unticking a listed id that was typed removes it from the manual box too, or it would stay enabled. */
 export function uncheckModelIds(
   selected: string[],
   manualText: string,
@@ -386,17 +380,14 @@ type FormCheck =
   | { state: "ok"; message: string }
   | { state: "error"; message: string; auth: boolean };
 
-// Shorter than this is still being typed, not pasted.
 const MIN_AUTO_CHECK_KEY_LENGTH = 16;
 const AUTO_CHECK_DELAY_MS = 700;
-// Not a model ID any provider uses; Radix Select needs a non-empty value.
 const AUTO_COMPACT_ALL_MODELS = "\u0000all-models";
 const CONNECTION_CHECK_TTL_MS = 10 * 60 * 1000;
 const KEY_REJECTED_PATTERN = /rejected the API key|refused the API key/i;
 // Their /models answers without auth (backend _KEY_CHECKED_PROVIDERS), so listing proves nothing about a key.
 const KEY_CHECKED_SEPARATELY = new Set(["openrouter", "huggingface", "vercel"]);
 
-/** The backend's list order: own connections by age, then the ones the owner shared. */
 function byListOrder(a: ExternalProviderConfig, b: ExternalProviderConfig): number {
   return (
     Number(a.sharedByOwner === true) - Number(b.sharedByOwner === true) || a.createdAt - b.createdAt
@@ -429,7 +420,6 @@ function formatModelSummary(
 interface ChatProvidersSettingsProps {
   providers: ExternalProviderConfig[];
   onProvidersChange: (providers: ExternalProviderConfig[]) => void;
-  /** Open this connection's edit form on arrival; ignored until `providers` has the id. */
   openProviderId?: string | null;
   onOpenProviderConsumed?: () => void;
   onClose?: () => void;
@@ -466,11 +456,9 @@ export function ChatProvidersSettings({
   onClose,
 }: ChatProvidersSettingsProps) {
   const providersRef = useRef(providers);
-  // Re-render when a listing learns model names.
   useModelDisplayNamesVersion();
   const seededProviderTypeRef = useRef<string | null>(null);
   const seededModelsRef = useRef<string[]>([]);
-  // One object per automatic load: a reopened form reuses the key, never the request.
   const autoLoadedCatalogRef = useRef<{ key: string } | null>(null);
   const [page, setPage] = useState<"list" | "form">("list");
   const t = useT();
@@ -486,7 +474,6 @@ export function ChatProvidersSettings({
   const [firstTokenModeDraft, setFirstTokenModeDraft] =
     useState<FirstTokenMode>("settings");
   const [firstTokenMinutesDraft, setFirstTokenMinutesDraft] = useState("");
-  // A pre-percent token limit, kept until a percent replaces it.
   const [legacyAutoCompactTokens, setLegacyAutoCompactTokens] = useState<
     number | null
   >(null);
@@ -494,7 +481,6 @@ export function ChatProvidersSettings({
   const [autoCompactByModelDraft, setAutoCompactByModelDraft] = useState<
     Record<string, string>
   >({});
-  // Which model the slider edits; "" is the setting for all models.
   const [autoCompactScope, setAutoCompactScope] = useState("");
   const [chosenCompactionMode, setCompactionModeDraft] =
     useState<ProviderCompactionMode>("summary");
@@ -526,7 +512,6 @@ export function ChatProvidersSettings({
   const [testingDraft, setTestingDraft] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  // Re-render when a catalog refresh lands, so the freshness line follows it.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   const [pendingDeleteProvider, setPendingDeleteProvider] =
     useState<ExternalProviderConfig | null>(null);
@@ -566,7 +551,6 @@ export function ChatProvidersSettings({
     providerType,
     decisionsOnly: apiType === "systemone",
   });
-  // a connection being created has no stored type yet, so only the UI type can decide
   const supportsMaxOutputTokens = supportsProviderMaxOutputTokens(
     providerType,
     editingProviderId ? editingBackendProviderType : null,
@@ -623,7 +607,6 @@ export function ChatProvidersSettings({
     (!editingProviderId || editingBackendProviderType === "custom");
   const showCustomReasoning =
     isCustomReasoningConnection && apiType === "chat_completions";
-  // Warn here: capable providers get local tools with no opt-in, and results go back to the provider.
   const runsStudioToolsLocally =
     !decisionsOnly &&
     providerModelSupportsStudioTools(
@@ -637,7 +620,6 @@ export function ChatProvidersSettings({
       setApiKey("");
     }
     formCheckRequestRef.current += 1;
-    // The retired load no longer owns the form, so it will not clear this itself.
     setModelsLoading(false);
     checkedKeyRef.current = "";
     setFormCheck(null);
@@ -657,7 +639,6 @@ export function ChatProvidersSettings({
     () => new Map(registry.map((entry) => [entry.provider_type, entry])),
     [registry],
   );
-  // Decision-only connections (TypeSafe, Liquid AI) sit last, below the menu's fold.
   const menuRegistry = useMemo(() => {
     const visible = registry.filter(
       (entry) => !HIDDEN_PROVIDER_TYPES.has(entry.provider_type),
@@ -669,7 +650,6 @@ export function ChatProvidersSettings({
       ...visible.filter(isDecision),
     ];
   }, [registry]);
-  // The form's picker lists what the gallery lists, in the same groups.
   const pickerGroups = useMemo(
     () => buildConnectionGallery(menuRegistry),
     [menuRegistry],
@@ -725,7 +705,6 @@ export function ChatProvidersSettings({
     availableModels.length > 0;
   const missingModelCatalogBaseUrl =
     supportsRemoteModelCatalog(providerType) && baseUrlDraft.trim().length === 0;
-  // A switched-off connection is still editable, so lookups cover both lists.
   const allProviders = useMemo(
     () => [...providers, ...disabledProviders],
     [providers, disabledProviders],
@@ -752,7 +731,6 @@ export function ChatProvidersSettings({
   const selectedProviderLabel = isCustomProviderType(providerType)
     ? customProviderDisplayName(providerType)
     : selectedProviderContract?.display_name;
-  // A saved connection reads as its name; only an unsaved draft is "New".
   const formTitle = editingProviderId
     ? editingProvider?.name || selectedProviderLabel || "Edit"
     : selectedProviderLabel
@@ -798,7 +776,6 @@ export function ChatProvidersSettings({
   const filteredAvailableModels = useMemo(() => {
     const terms = compactSearchTerms(modelSearchQuery);
     if (terms.length > 0) {
-      // A search reaches the folded older models too.
       return availableModels.filter((model) =>
         compactHaystackHasTerms(
           compactSearchHaystack(model, providerModelDisplayName(providerType, model)),
@@ -821,7 +798,6 @@ export function ChatProvidersSettings({
   const keyOptional = isCustomProvider && !isCloudPresetProviderType(providerType);
   const apiKeyUrl =
     customProviderApiKeyUrl(providerType) ?? selectedProviderContract?.api_key_url ?? null;
-  // Without a key field the rejection has nowhere to show but the Models strip.
   const keyRejected = formCheck?.state === "error" && formCheck.auth && showApiKeyField;
   const canTestDraft =
     !usesOAuth &&
@@ -839,7 +815,6 @@ export function ChatProvidersSettings({
     const autoLoad = { key: autoLoadCatalogKey };
     autoLoadedCatalogRef.current = autoLoad;
     void loadModels({ autoLoad });
-    // Leaving the form or unmounting retires the request, so its response cannot write stale state.
     return () => {
       if (autoLoadedCatalogRef.current === autoLoad) autoLoadedCatalogRef.current = null;
     };
@@ -865,7 +840,6 @@ export function ChatProvidersSettings({
     return () => window.clearTimeout(timer);
   }, [apiKey, page, providerType]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The list and the form share one scroller; each opens at its top, not where the other was left.
   const pageTopRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     pageTopRef.current?.scrollIntoView({ block: "start" });
@@ -903,7 +877,6 @@ export function ChatProvidersSettings({
 
   useEffect(() => {
     const entry = registryByType.get(providerType);
-    // A refreshed registry replaces only a list still showing its suggestions.
     if (entry && availableModels === seededModelsRef.current) seedModels(entry);
   }, [registryByType]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1176,7 +1149,6 @@ export function ChatProvidersSettings({
     if (!Number.isSafeInteger(value)) {
       throw new Error("Max Tokens limit must be a safe integer.");
     }
-    // getExternalMaxOutputTokens raises a sub-floor cap anyway, so say so instead of storing it
     const floor = Math.max(
       PROVIDER_MAX_OUTPUT_TOKENS_MIN,
       getExternalMinOutputTokens(providerType),
@@ -1194,7 +1166,6 @@ export function ChatProvidersSettings({
     keepSelection = false,
   }: {
     autoLoad?: { key: string };
-    /** Nobody asked for this load, so it must not untick an id the fresh list happens to lack. */
     keepSelection?: boolean;
   } = {}): Promise<{ listed: string[]; ticked: string[] } | null> {
     const silent = autoLoad !== undefined;
@@ -1215,14 +1186,12 @@ export function ChatProvidersSettings({
         (candidate) => candidate.id === editingProviderId,
       );
       setModelsLoading(true);
-      // Live checkboxes: a reload re-reads the catalog without reverting unsaved edits.
       const applied = await applyCodexSubscriptionModels(
         editingProviderId,
         selectedModelIds,
         provider?.authStatus,
         true,
       ).catch(() => true);
-      // Only the request that still owns the form clears the shared flag.
       if (applied) setModelsLoading(false);
       return null;
     }
@@ -1299,7 +1268,6 @@ export function ChatProvidersSettings({
       });
       if (silent && autoLoadedCatalogRef.current !== autoLoad) return null;
       if (!owned()) return null;
-      // The picker keeps only ids, so per-model capabilities are learned here or lost.
       learnCatalogModelCapabilities(providerType, models, baseUrl);
       learnModelDisplayNames(providerType, models);
       if (editingProviderId) learnServedWindows({ id: editingProviderId, baseUrl }, models);
@@ -1328,7 +1296,6 @@ export function ChatProvidersSettings({
         const kept = keepSelection
           ? selectedModelIds
           : selectedModelIds.filter((id) => modelIds.includes(id));
-        // A new connection starts with the provider's newest models ticked. Gateways list too many to guess.
         if (
           !editingProviderId &&
           kept.length === 0 &&
@@ -1367,7 +1334,6 @@ export function ChatProvidersSettings({
         const record = providersRef.current.find(
           (provider) => provider.id === editingProviderId,
         );
-        // Only the saved key and endpoint list the saved connection.
         const listedSavedConnection =
           silent || (!apiKey.trim() && baseUrlDraft.trim() === (record?.baseUrl ?? ""));
         const fresh =
@@ -1423,7 +1389,6 @@ export function ChatProvidersSettings({
       !apiKey.trim() &&
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
-      // The saved key only goes to the saved server, so the check would answer for that one.
       toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then test it.");
       return;
     }
@@ -1558,7 +1523,6 @@ export function ChatProvidersSettings({
         return;
       }
     } else if (modelsToSave.length === 0) {
-      // Nothing chosen yet: list what the key or server offers and tick the suggestions, so one more click adds it.
       const canList =
         !isCuratedModelList &&
         (!supportsRemoteModelCatalog(providerType) || baseUrlDraft.trim().length > 0);
@@ -1777,7 +1741,6 @@ export function ChatProvidersSettings({
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
-      // null clears the column back to the Settings limit.
       const firstTokenTimeoutMinutes = supportsFirstTokenWait
         ? parseFirstTokenMinutes()
         : undefined;
@@ -1806,7 +1769,6 @@ export function ChatProvidersSettings({
         autoCompactPercent,
         autoCompactPercentByModel,
         ...(autoCompactPercent != null ? { autoCompactTokens: null } : {}),
-        // null clears the column back to the default summary.
         compactionMode: supportsAutoCompactTokens
           ? (compactionModeDraft === "summary" ? null : compactionModeDraft)
           : undefined,
@@ -1869,7 +1831,6 @@ export function ChatProvidersSettings({
         onProvidersChange(withEdit(store.providers));
       }
       void refreshProviderModelCatalogs([editedProvider]);
-      // The key or endpoint may have changed, so the old answer no longer stands.
       useConnectionChecksStore.getState().clearCheck(editingProviderId);
       if (iconDraft !== undefined) {
         useProviderIconsStore.getState().setIcon(editingProviderId, iconDraft);
@@ -1976,7 +1937,6 @@ export function ChatProvidersSettings({
       toast.info("This provider is shared by the owner. Only they can change it.");
       return;
     }
-    // Retire any in-flight catalog request, even on branches that never fetch.
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(provider.id);
@@ -2003,7 +1963,6 @@ export function ChatProvidersSettings({
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
     checkedKeyRef.current = legacyKey.trim();
     setFormCheck(null);
-    // Folded settings that are in use must not hide behind the fold.
     setAdvancedOpen(
       provider.maxOutputTokens != null ||
         provider.firstTokenTimeoutMinutes != null ||
@@ -2135,7 +2094,6 @@ export function ChatProvidersSettings({
     }
   }
 
-  // Wait for backend data before opening a connection's form.
   const openedProviderRef = useRef<string | null>(null);
   useEffect(() => {
     if (!openProviderId) {
@@ -2148,7 +2106,6 @@ export function ChatProvidersSettings({
     if (newType !== null) {
       if (newType && registry.length === 0) return;
       openedProviderRef.current = openProviderId;
-      // No provider named: the list page is where the gallery of them is.
       if (registryByType.has(newType) || isCustomProviderType(newType)) openAddProvider(newType);
       else closeForm();
       onOpenProviderConsumed?.();
@@ -2235,7 +2192,6 @@ export function ChatProvidersSettings({
       }
       const after = useExternalProvidersStore.getState();
       if (existingDisabled) {
-        // A switched-off row stays editable, so it is updated where it lives.
         setDisabledProviders(
           after.disabledProviders.map((provider) =>
             provider.id === saved.id ? saved : provider,
@@ -2857,7 +2813,6 @@ export function ChatProvidersSettings({
                   >
                     <SelectValue placeholder="Choose a provider" />
                   </SelectTrigger>
-                  {/* No scroll chevrons: the list scrolls by wheel, trackpad and keyboard. */}
                   <SelectContent
                     ref={fadeProviderMenuEdges}
                     className="[&_[data-slot=select-scroll-down-button]]:hidden [&_[data-slot=select-scroll-up-button]]:hidden"
@@ -2966,7 +2921,6 @@ export function ChatProvidersSettings({
                     ) : null}
                   </div>
                   <div className="mt-[var(--ui-title-cap-inset)] min-w-0 @max-[520px]:mt-0">
-                    {/* Own box, so the eye stays centred on the input when messages render below it. */}
                     <div className="relative">
                     <Input
                       id="provider-api-key"
@@ -3399,7 +3353,6 @@ export function ChatProvidersSettings({
               onChanged={async () => {
                 const request = ++codexCatalogRequestRef.current;
                 const changedProviderId = editingProviderId;
-                // Save is gated on this, so nothing is saved before the plan's list is read.
                 setModelsLoading(true);
                 let owned = true;
                 try {
@@ -3595,7 +3548,6 @@ export function ChatProvidersSettings({
             </AnimatePresence>
           </section>
 
-          {/* -mb-3 trims the settings pane's p-6 so the gap below the last row matches the gap-3 above. */}
           <div
             className={cn(
               "flex flex-wrap items-center justify-end gap-3",

@@ -62,7 +62,6 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   const kept = useCreateImageStore.getState().generator;
   const stored = isConnectedGenerator(kept) ? null : kept;
   const status = await getDiffusionStatus().catch(() => null);
-  // An Eject during the read wins: this turn must not load the model back.
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
   if (!status?.loaded) {
     if (stored) return stored;
