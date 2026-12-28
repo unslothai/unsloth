@@ -25,7 +25,6 @@ _ENERGY_MAX_WINDOW_S = 30.0
 
 _wanted: contextvars.ContextVar[bool] = contextvars.ContextVar("unsloth_gpu_sensors", default = False)
 _energy_lock = threading.Lock()
-# hwmon path -> (read at, microjoules, watts)
 _energy: dict[str, tuple[float, int, Optional[float]]] = {}
 
 
@@ -89,7 +88,7 @@ def _energy_watts(path: str) -> Optional[float]:
         if before is not None and now - before[0] < _ENERGY_MIN_WINDOW_S:
             return before[2]
         watts = None
-        # Older: an average over a pause.
+        # Watts average since the last read, if that read is recent.
         recent = before is not None and now - before[0] <= _ENERGY_MAX_WINDOW_S
         if recent and joules >= before[1]:
             watts = round((joules - before[1]) / 1e6 / (now - before[0]), 1)
@@ -128,7 +127,6 @@ def linux_card(pci_id: Any) -> dict[str, float]:
 
 
 def _windows_cards(names: list[str]) -> list[dict[str, float]]:
-    """Cards sharing a name get nothing."""
     from . import hardware as hw
 
     luids: dict[str, list[int]] = {}
