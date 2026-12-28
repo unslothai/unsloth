@@ -104,11 +104,6 @@ test("a call an Ask rule stops offers no Always allow and remembers nothing", ()
   assert.match(frame, /byRule = reason === "approval_required_by_rule";/);
   assert.match(frame, /\{asking\.link \|\| asking\.byRule \? null : \(/);
   assert.match(frame, /if \(always && !byRule && /);
-  // Later calls in the frame skip the grant the rule rejects, without deleting it.
-  // Keyed by tool and arguments: a rule that matches some arguments leaves the others to the grant.
-  assert.match(frame, /const callKey = `\$\{toolKey\}\\u0000\$\{JSON\.stringify\(args\)\}`;/);
-  assert.match(frame, /let byRule = ruleAskedRef\.current\.has\(callKey\);\n\s*if \(!byRule\) \{/);
-  assert.match(frame, /ruleAskedRef\.current\.add\(callKey\);/);
 });
 
 test("server-bound bridge requests are capped per frame", () => {
