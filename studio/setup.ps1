@@ -6524,6 +6524,24 @@ function Test-WinArm64Venv {
     return $false
 }
 
+# Smart App Control can refuse any unsigned library, so our signed copies go in before one loads. Else it does nothing.
+function Use-SignedCopies {
+    param([string[]]$Folders, [switch]$Say)
+    $exit = $LASTEXITCODE
+    try {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        $file = Join-Path (Split-Path -Parent $PSScriptRoot) "unsloth\_windows_signed_files.py"
+        $py = Join-Path $VenvDir "Scripts\python.exe"
+        if ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1 -and (Test-Path -LiteralPath $file) -and (Test-Path -LiteralPath $py)) {
+            $all = @(Join-Path $VenvDir "Lib\site-packages") + @($Folders | Where-Object { $_ })
+            $said = & $py -I $file @all 2>$null | Select-Object -Last 1
+            if ($Say -and $said -and $said -notmatch '^0 ') { substep "Smart App Control: $said" }
+        }
+    } catch {}
+    $global:LASTEXITCODE = $exit
+}
+Use-SignedCopies -Say
+
 $installedTorchTag = $null
 $script:PinChangedForceReinstall = $false
 $script:TorchImportDefinitivelyFailed = $false
@@ -7299,21 +7317,6 @@ function Fast-Install {
         }
         foreach ($n in $saved.Keys) { if ($null -ne $saved[$n]) { Set-Item "Env:$n" $saved[$n] } }
     }
-}
-
-# Smart App Control can refuse any unsigned library, so our signed copies go in before one loads. Else it does nothing.
-function Use-SignedCopies {
-    param([string[]]$Folders)
-    $exit = $LASTEXITCODE
-    try {
-        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
-        $file = Join-Path (Split-Path -Parent $PSScriptRoot) "unsloth\_windows_signed_files.py"
-        if ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1 -and (Test-Path -LiteralPath $file)) {
-            $all = @(& python -I -c "import sysconfig; print(sysconfig.get_path('platlib'))") + @($Folders | Where-Object { $_ })
-            & python -I $file @all *> $null
-        }
-    } catch {}
-    $global:LASTEXITCODE = $exit
 }
 
 function Fast-Uninstall {
@@ -9180,7 +9183,7 @@ if ($_NeedT5_510) {
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
 # Also when no package changed: the list of signed copies grows between releases.
-Use-SignedCopies -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
+Use-SignedCopies -Say -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
 $ErrorActionPreference = $script:PrevEAP_T5
 
 # PHASE 3.4: Prefer prebuilt llama.cpp; path was resolved and preflighted before phase 1.

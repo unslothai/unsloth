@@ -10731,16 +10731,6 @@ sys.exit(2 if conflict else (0 if installed else 1))
         }
     }
 
-    # Smart App Control can refuse any unsigned library: our signed copies go in before the setup loads one.
-    $_signedFiles = Join-Path $VenvDir "Lib\site-packages\unsloth\_windows_signed_files.py"
-    if ((Test-SmartAppControlOn) -and (Test-Path -LiteralPath $_signedFiles -PathType Leaf)) {
-        substep "Smart App Control is on: replacing unsigned library files with our signed copies..."
-        try {
-            $_signedSaid = & $VenvPython -I $_signedFiles (Join-Path $VenvDir "Lib\site-packages") 2>$null | Select-Object -Last 1
-            if ($_signedSaid) { substep "$_signedSaid" }
-        } catch {}
-    }
-
     # setup.ps1 may predate ARM64 support, so test by capability.
     if ($script:WoaNativeCudaTorch) {
         $WoaStudioSetup = $null
