@@ -400,6 +400,7 @@ def _inject_local_structured_response_format(
 
 
 _LOCAL_IMAGE_TIMEOUT_S = 600
+_DD_DEFAULT_PARALLEL_REQUESTS = 4
 
 
 # Allowlist: other /v1 fields (tools, permissions, MCP) are control a shared recipe must not set.
@@ -531,7 +532,12 @@ def _inject_local_providers(
 
             mc[DIFFUSION_ROUTE_KEY] = True
             params["extra_body"] = {**extra_body, "response_format": "b64_json"}
-            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
+            # The timeout includes waiting for earlier renders in the same batch.
+            if params.get("timeout") is None:
+                parallel = params.get("max_parallel_requests")
+                if type(parallel) is not int or parallel < 1:
+                    parallel = _DD_DEFAULT_PARALLEL_REQUESTS
+                params["timeout"] = _LOCAL_IMAGE_TIMEOUT_S * parallel
             continue
         if served:
             mc["model"] = served

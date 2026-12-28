@@ -318,23 +318,28 @@ def selection_and_reason(
     if not others:
         return None, ("; ".join(masked) or None) if picked else None
     if _rocm_torch():
+        from .diffusion_device import _ordinals_without_torch_kernels
+        missing = _ordinals_without_torch_kernels()
         # ROCm's capability is the gfx target, which does not order; match the primary's load dtype.
         for o in others:
-            if not _rocm_dtype_parity(int(primary), o):
+            if o in missing:
+                excluded.append(
+                    (o, f"cuda:{o} left out: the installed PyTorch has no kernels for it")
+                )
+            elif not _rocm_dtype_parity(int(primary), o):
                 excluded.append(
                     (
                         o,
                         f"cuda:{o} left out: no native bf16 (this load runs bf16 on cuda:{int(primary)})",
                     )
                 )
-        others = tuple(o for o in others if _rocm_dtype_parity(int(primary), o))
     else:
         for o in others:
             why = _capability_exclusion(int(primary), o)
             if why is not None:
                 excluded.append((o, why))
-        dropped = {o for o, _why in excluded}
-        others = tuple(o for o in others if o not in dropped)
+    dropped = {o for o, _why in excluded}
+    others = tuple(o for o in others if o not in dropped)
     if not others:
         return None, "; ".join(why for _o, why in excluded)
     return (
