@@ -18,6 +18,7 @@ from core.inference import diffusion_int8_fused as int8_fused  # noqa: E402
 from core.inference import diffusion_int8_gemm as gemm  # noqa: E402
 from core.inference import diffusion_int8_lora_columns as cols  # noqa: E402
 from core.inference import diffusion_lora_addmm as addmm  # noqa: E402
+from core.inference.diffusion_multigpu import _mirror_scales  # noqa: E402
 
 BF = torch.bfloat16
 K = 512
@@ -701,7 +702,13 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         )
         assert cols.rebuild_replica(m, replica) == 3
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
-        assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
+        before = cols.forward(replica.to_q, x)
+        assert torch.equal(before, cols.forward(m.to_q, x))
+        for t in QKV:
+            getattr(m, t).scaling["style"].fill_(0.3)
+            assert not _mirror_scales(getattr(replica, t).scaling, getattr(m, t).scaling)
+        after = cols.forward(replica.to_q, x)
+        assert torch.equal(after, cols.forward(m.to_q, x)) and not torch.equal(after, before)
     assert cols.rebuild_replica(_attn(), _attn()) == 0
 
 
@@ -879,3 +886,35 @@ def test_an_eager_load_keeps_its_bit_identical_routes():
         gemm.lora_base(getattr(m, t)).__dict__[gemm._EXACT] = True
     with torch.no_grad():
         assert cols.install(m) == 0
+
+
+@pytest.mark.parametrize("raised", [1.5, 2.0])
+def test_a_raised_strength_reaches_the_columns_on_the_second_card(monkeypatch, raised):
+    from core.inference import diffusion_multigpu as mg
+
+    m, replica = _attn(), _attn()
+    set_strength, x = _pinned(m, monkeypatch), _close_rows(m, 0.45)
+    pipe = types.SimpleNamespace()
+    router = types.SimpleNamespace(
+        replica = replica,
+        module_ref = lambda: m,
+        fingerprint = None,
+        warm_primary = {1},
+        warm_replica = {1},
+        stats = {},
+    )
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", types.SimpleNamespace(get = lambda _pipe: router))
+    with torch.no_grad():
+        cols.install(m)
+        assert cols.rebuild_replica(m, replica) == 3
+        its = replica.to_q.__dict__[cols.REC]
+        for strength in (raised, 0.3, raised):
+            assert set_strength(strength)
+            assert mg.mirror_cfg_replica_adapter_scales(pipe)
+            assert replica.to_q.__dict__[cols.REC] is its
+            assert all(map(torch.equal, its.wide, m.to_q.__dict__[cols.REC].wide))
+            for t in QKV:
+                assert torch.equal(
+                    cols.forward(getattr(replica, t), x), cols.forward(getattr(m, t), x)
+                )
+    assert router.warm_replica == {1}
