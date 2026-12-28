@@ -17402,6 +17402,31 @@ def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launch timed on an R9700: DSpark drafts two tokens, two chats share one cache."""
+    return (
+        env.get("LLAMA_INKLING_DENSE_NMAX") == "8"
+        and Path(last_flag_text(cmd, ("-m", "--model")) or "").name == _INKLING_HIP_W1_MODEL
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _kv_unified_from_args(cmd, env = env)
+        and _extra_args_n_ubatch(cmd, env) in (None, 512)
+        and _accumulated_spec_types(cmd, env) == {"draft-dspark"}
+        and _extra_args_spec_draft_n_max(cmd) == 2
+    )
+
+
+def _inkling2_16gb_prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Prompt groups of 2,048 tokens that upload the experts from pinned RAM, two chats."""
+    return (
+        Path(last_flag_text(cmd, ("-m", "--model")) or "").name == _INKLING_HIP_W1_MODEL
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _extra_args_n_ubatch(cmd, env) == 2048
+        and not _args_run_a_draft_context(cmd, env)
+    )
+
+
 def _inkling2_small_steps_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _inkling2_small_steps([*cmd, "--fit", "off"], env)
 
@@ -20333,6 +20358,31 @@ _PIN_OPT_INS = (
         when = _inkling2_small_steps_fitted,
         value = "8",
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
+    # R9700: 1.05x per step after a 16K prompt, on top of the row above.
+    _PinOptIn(
+        "GGML_HIP_FA_STEP_SKIP",
+        "UNSLOTH_HIP_FA_STEP_SKIP",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _inkling2_step_skip,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (30 * 1024, 32 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    # RX 9060 XT: 8K to 32K prompts 1.07 to 1.11x, writing 1.02x: layers that a prompt visits once lend their cache first.
+    _PinOptIn(
+        "LLAMA_MOE_BORROW_VISITS",
+        "UNSLOTH_MOE_BORROW_VISITS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _inkling2_16gb_prompts_from_ram,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        hip_archs = frozenset({"gfx1200"}),
     ),
     _PinOptIn(
         "GGML_HIP_FA_WMMA_512",
