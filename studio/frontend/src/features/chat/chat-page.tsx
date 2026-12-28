@@ -314,6 +314,7 @@ import {
 } from "@/features/settings";
 import {
   ChatActiveContext,
+  SplitDraftHiddenContext,
   ChatComposerFocusableContext,
   ChatRuntimeProvider,
   useChatActive,
@@ -6160,20 +6161,22 @@ export function ChatPage({
             onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}
           >
             <ChatActiveContext.Provider value={splitFocused}>
-              <ComposerModelPickerContext.Provider value={splitFocused ? focusedPicker : passivePicker}>
-                <SplitChatPane
-                  split={chatSplit}
-                  attachmentTargetKey={splitAttachmentTargetKey}
-                  status={splitStatus}
-                  focused={splitFocused}
-                  onCompactionCountChange={handleCompactionCountChange}
-                >
-                  <>
-                    {splitFocused && contextMeter}
-                    <SplitBrowserHost overlay={showBrowserOverlay} />
-                  </>
-                </SplitChatPane>
-              </ComposerModelPickerContext.Provider>
+              <SplitDraftHiddenContext.Provider value={sameChat}>
+                <ComposerModelPickerContext.Provider value={splitFocused ? focusedPicker : passivePicker}>
+                  <SplitChatPane
+                    split={chatSplit}
+                    attachmentTargetKey={splitAttachmentTargetKey}
+                    status={splitStatus}
+                    focused={splitFocused}
+                    onCompactionCountChange={handleCompactionCountChange}
+                  >
+                    <>
+                      {splitFocused && contextMeter}
+                      <SplitBrowserHost overlay={showBrowserOverlay} />
+                    </>
+                  </SplitChatPane>
+                </ComposerModelPickerContext.Provider>
+              </SplitDraftHiddenContext.Provider>
               {splitResearchRun && (
                 <ResearchActivitySheet
                   runId={splitResearchRun}

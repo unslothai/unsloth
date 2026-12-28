@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import "@/i18n/en/surfaces";
 import { useBoundRun } from "@/features/chat/use-bound-run";
-import { ChatActiveContext, trackBackgroundRun } from "@/features/chat/runtime-provider";
+import { ChatActiveContext, SplitDraftHiddenContext, trackBackgroundRun } from "@/features/chat/runtime-provider";
 import { mainThreadId, queueThreads, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
@@ -4287,6 +4287,7 @@ const Composer: FC<{
 
   const detached = useInDetachedChat();
   const savedSplit = useInSplitPane();
+  const hiddenDraft = useContext(SplitDraftHiddenContext);
   const incognito = useChatRuntimeStore((s) => !savedSplit && s.incognito) || detached;
   // A `?q=` chat keeps its own slot until saved, so it never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
@@ -4331,6 +4332,10 @@ const Composer: FC<{
   // The key flips before the runtime swaps threads; until restore shows, the text is the last chat's.
   const awaitingRestoreRef = useRef<{ scope: string; stale: string; text: string } | null>(null);
   useEffect(() => {
+    if (hiddenDraft) {
+      restoredDraftScopeRef.current = undefined;
+      return;
+    }
     const previous = previousDraftIdentityRef.current;
     previousDraftIdentityRef.current = {
       draftThreadId,
@@ -4411,6 +4416,7 @@ const Composer: FC<{
     composer.setText(draft);
   }, [
     draftScope,
+    hiddenDraft,
     draftKey,
     pasteDraftKey,
     shareDraft,
@@ -4445,7 +4451,7 @@ const Composer: FC<{
   useEffect(() => {
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
-    if (shareDraft && settingsBlocked) {
+    if (hiddenDraft || (shareDraft && settingsBlocked)) {
       restoredPasteScopeRef.current = undefined;
       return;
     }
@@ -4512,12 +4518,12 @@ const Composer: FC<{
         }
       }
     });
-  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, shareDraft, settingsBlocked, aui]);
+  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, shareDraft, hiddenDraft, settingsBlocked, aui]);
   // Keyed on paste ids, not bodies, so typing does not rewrite large pastes to localStorage.
   useEffect(() => {
     if (
       draftScope === INCOGNITO_DRAFT_SCOPE ||
-      (shareDraft && settingsBlocked) ||
+      hiddenDraft || (shareDraft && settingsBlocked) ||
       restoredPasteScopeRef.current !== draftScope
     ) {
       return;
@@ -4532,7 +4538,7 @@ const Composer: FC<{
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);
-  }, [composerAttachmentSignature, draftScope, pasteDraftKey, shareDraft, settingsBlocked, aui]);
+  }, [composerAttachmentSignature, draftScope, pasteDraftKey, shareDraft, hiddenDraft, settingsBlocked, aui]);
   useEffect(() => {
     if (!incognito) return;
     const composer = aui.composer();
@@ -4542,8 +4548,9 @@ const Composer: FC<{
       void composer.attachment({ id }).remove();
     }
   }, [incognito, aui]);
-  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId), settingsBlocked, shareDraft);
+  const restoreDraftFiles = useDraftFiles(hiddenDraft || requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId), settingsBlocked, shareDraft);
   useEffect(() => {
+    if (hiddenDraft) return;
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
       submittedChoice.current = null;
@@ -4580,7 +4587,7 @@ const Composer: FC<{
     }, 300);
     draftSaveTimerRef.current = t;
     return () => clearTimeout(t);
-  }, [composerText, draftScope, draftKey, draftSource, shareDraft, aui, threadListItemId]);
+  }, [composerText, draftScope, draftKey, draftSource, shareDraft, hiddenDraft, aui, threadListItemId]);
   useEffect(() => () => {
     const pending = pendingDraftRef.current;
     if (pending && !sentTextGuardBlocksDraft(justSentRef.current, pending.text, pending.key)) {

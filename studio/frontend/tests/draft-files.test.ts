@@ -87,11 +87,13 @@ test("reopening a cached composer drops files removed in the other pane, not new
     "../utils/composer-draft": { saveDraftFiles },
     "../utils/pasted-text": { draftPasteOf },
   });
-  const mount = () => useDraftFiles("cached", "scope", "old", () => {}, () => {});
+  const mount = (paused = false) => useDraftFiles("cached", "scope", "old", () => {}, () => {}, false, paused);
   mount();
   await new Promise(setImmediate);
   assert.deepEqual(await draftFiles("cached"), [old]);
   await keepDraftFiles("cached", []);
+  mount(true);
+  assert.equal(attachments.length, 0, "an inactive pane must not show the removed file");
   mount();
   attachments.push({ id: "new", file: fresh });
   await new Promise(setImmediate);

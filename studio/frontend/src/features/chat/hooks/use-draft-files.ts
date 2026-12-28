@@ -3,7 +3,7 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { draftFiles, draftFilesRead, hasDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
+import { draftFiles, draftFilesRead, hasDraftFiles, removedDraftFile, sameFile, unsentFiles } from "../utils/draft-files";
 import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
@@ -90,7 +90,9 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     const once = new Set<File>();
     for (const { id, file } of composer.getState().attachments as readonly { id: string; file?: File }[]) {
       if (file && once.has(file)) void composer.attachment({ id }).remove().catch(() => undefined);
-      else if (file) once.add(file);
+      else if (paused && restored.current !== scope && file && draftOwners.get(file) === key && removedDraftFile(key, file)) {
+        void composer.attachment({ id }).remove().catch(() => undefined);
+      } else if (file) once.add(file);
     }
     if (restored.current === scope) {
       if (!refreshShared.current) save(key);

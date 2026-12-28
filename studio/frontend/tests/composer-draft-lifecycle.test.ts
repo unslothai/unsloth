@@ -33,7 +33,8 @@ const code = ts.transpileModule(
   const useChatPreferencesStore = select => select({shareComposerDraft: props.share});
   const NewChatDraftIdContext = null;
   const NewChatNonceContext = null;
-  const useContext = () => props.nonce;
+  const SplitDraftHiddenContext = {};
+  const useContext = context => context === SplitDraftHiddenContext ? props.hidden : props.nonce;
   const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);
   const setIsWritingExpanded = () => {};
   ${source.slice(start, end)}
@@ -52,6 +53,7 @@ type Props = {
   sideChat?: boolean;
   split?: boolean;
   inactive?: boolean;
+  hidden?: boolean;
   share: boolean;
   temporaryThread?: boolean;
   text: string;
@@ -321,6 +323,23 @@ test("closing a split flushes only the current shared draft before its timer fir
     h.close();
     assert.equal(h.drafts.readComposerDraft(key) ?? "", newer ?? "last edit");
   }
+});
+
+test("a hidden split resumes the main pane's latest per-chat text and pastes", async (t) => {
+  const h = await harness({ split: true, threadId: "B", remoteId: "B", runtimeId: "B" });
+  t.after(h.close);
+  await h.type("earlier");
+  await h.paste("removed in main");
+  await h.update({ hidden: true, inactive: true });
+  const key = h.drafts.composerDraftKey("B");
+  h.drafts.stageComposerDraft(key, "updated");
+  h.drafts.writePasteDraft(h.drafts.composerPasteDraftKey("B"), ["added in main"]);
+  h.flush();
+  await h.update({ hidden: false });
+  assert.equal(h.props.text, "updated");
+  assert.deepEqual(h.props.attachments.map(({ file }) => file.paste), ["added in main"]);
+  await h.update({ inactive: false });
+  assert.equal(h.drafts.latestDraft(key), "updated");
 });
 
 test("refocusing a shared draft drops sent pastes and restores new ones once", async () => {

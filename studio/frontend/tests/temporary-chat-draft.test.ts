@@ -92,7 +92,8 @@ const composerCode = compiled(`return function render(props) {
   const useChatRuntimeStore = (select) => select({incognito: props.incognito});
   useChatRuntimeStore.getState = () => ({incognitoKeepsChat: props.keepsChat});
   const useInSplitPane = () => false, settingsBlocked = false;
-  const useInDetachedChat = () => false, useContext = () => props.search.new ?? null, NewChatNonceContext = null;
+  const SplitDraftHiddenContext = {}, NewChatNonceContext = null;
+  const useInDetachedChat = () => false, useContext = context => context === SplitDraftHiddenContext ? false : props.search.new ?? null;
   const useChatPreferencesStore = (select) => select({shareComposerDraft: props.share});
   const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);
   const setIsWritingExpanded = () => {}, setDraftFilesRestoring = () => {}, cancelHeldSend = () => {};

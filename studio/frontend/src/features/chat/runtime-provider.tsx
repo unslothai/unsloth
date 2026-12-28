@@ -4988,6 +4988,7 @@ function ThreadBackendAutosave({
 
 // False while chat tab is hidden: runtime stays mounted, views unmount.
 export const ChatActiveContext = createContext(true);
+export const SplitDraftHiddenContext = createContext(false);
 
 // False while a Run handoff owns the model picker: composer can't take focus.
 export const ChatComposerFocusableContext = createContext(true);
