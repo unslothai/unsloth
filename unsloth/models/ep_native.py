@@ -2031,7 +2031,10 @@ def ep_full_adapter_state_dict(
         )  # another replica group: only FSDP2's gathers span it
         _tp_full_values(model, adapter, dst)
         return None
-    state = dict(model.state_dict()) if receives else None
+    state = None
+    if receives:
+        from .compressed_tensors_int4 import adapter_state_dict
+        state = dict(adapter_state_dict(model) if adapter else model.state_dict())
     shared = _fsdp2_full_values(model, adapter, dst)
     shared.update(_tp_full_values(model, adapter, dst))
     if receives:

@@ -22,6 +22,7 @@ from safetensors.torch import save_file  # noqa: E402
 import core.inference.video as video_mod  # noqa: E402
 from core.inference import video_gguf_lora, video_lora  # noqa: E402
 from core.inference.video_families import detect_video_family  # noqa: E402
+from utils.account_context import OWNER, AccountContext, run_as  # noqa: E402
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -433,6 +434,23 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     assert asked == ([(True, [(path, 0.8)], "ltx-2.5", True)] if loras else [])
     assert status["baked_loras"] == (["style"] if loras else [])
     assert status["lora_strength_in_place"] is bool(loras)
+    assert (status["baked_lora_files"], status["switchable_loras"]) == (
+        {},
+        ["style"] if loras else [],
+    )
+    names = ("baked_loras", "baked_lora_specs", "baked_lora_files", "switchable_loras")
+    seen = {
+        account.username: run_as(account, backend.status)
+        for account in (OWNER, AccountContext("a" * 32, "alice"))
+    }
+    assert {k: seen[OWNER.username][k] for k in names} == {k: status[k] for k in names}
+    hidden = "another account's LoRA"
+    assert {k: seen["alice"][k] for k in names} == {
+        "baked_loras": [hidden] if loras else [],
+        "baked_lora_specs": [],
+        "baked_lora_files": {},
+        "switchable_loras": [],
+    }
     assert video_mod._memory_levers_key(backend._state).get("loras") == ("style" if loras else None)
 
 

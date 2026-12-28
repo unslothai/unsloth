@@ -1191,6 +1191,11 @@ export const sv = {
     showPrompt: "Visa prompt",
     hidePrompt: "Dölj prompt",
   },
+  gpuMemoryNotice: {
+    title: "Modellen har blivit långsammare",
+    description:
+      "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+  },
   chatMenu: {
     more: "Chattalternativ",
     copy: "Kopiera",
