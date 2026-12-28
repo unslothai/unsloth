@@ -28,8 +28,7 @@ CACHE_ENV = {
 _PROFILE_FIXED = {
     # Forces 3p: a 1p choice in claude_desktop_config.json otherwise overrides appliedId.
     "deploymentMode": "3p",
-    # Auto mode has the server judge each command, which a local model can't. The Code tab then stops at
-    # a warning, and denies commands once the check overflows the context. Off, Claude asks the user.
+    # Auto mode needs a server judge for each command, which a local model can't run; keep it off.
     "autoModeEnabled": False,
 }
 _BUNDLE = "com.anthropic.claudefordesktop"
@@ -389,7 +388,7 @@ def quit_app(timeout: float = 30) -> bool:
     if os.name == "nt":
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
     else:
-        # Not AppleScript on macOS: it needs the Automation permission, which Unsloth Desktop can't ask for.
+        # Not AppleScript on macOS: it needs an Automation permission Unsloth Desktop can't request.
         command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
     started = time.monotonic()
     with contextlib.suppress(OSError, subprocess.SubprocessError):

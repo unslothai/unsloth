@@ -116,7 +116,6 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
         {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
     ]
     assert profile["toolSearchEnabled"] is True
-    # Claude asks before a command instead of waiting for a safety check that Unsloth can't give.
     assert profile["autoModeEnabled"] is False
     assert _json(library / "_meta.json")["appliedId"] == desktop.PROFILE_ID
     assert desktop.connected()
@@ -586,7 +585,6 @@ def test_quit_ends_an_app_that_only_hid_in_the_windows_tray(monkeypatch, platfor
     asked = ["taskkill", "/PID", "4242"] if windows else ["kill", "-TERM", "4242"]
     forced = ["taskkill", "/F", "/T", "/PID", "4242"]
     assert commands == ([asked, forced] if windows and not closes else [asked])
-    # An app that closes by itself is never ended, and one that doesn't gets time to.
     assert clock[0] >= (desktop._TRAY_GRACE_S if len(commands) == 2 else 0)
 
 
