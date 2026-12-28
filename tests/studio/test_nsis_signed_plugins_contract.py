@@ -69,7 +69,11 @@ def test_the_unsigned_language_plugin_is_packed_only_with_the_language_question(
 ) -> None:
     lines = [line.strip() for line in template.splitlines()]
     guard = '!if "${DISPLAYLANGUAGESELECTOR}" == "true"'
-    for macro in ("!insertmacro MUI_RESERVEFILE_LANGDLL", "!insertmacro MUI_LANGDLL_DISPLAY"):
+    for macro in (
+        "!insertmacro MUI_RESERVEFILE_LANGDLL",
+        "!insertmacro MUI_LANGDLL_DISPLAY",
+        "!insertmacro MUI_UNGETLANGUAGE",
+    ):
         assert lines.count(macro) == 1
         at = lines.index(macro)
         assert (lines[at - 1], lines[at + 1]) == (guard, "!endif"), macro
