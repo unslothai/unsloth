@@ -755,15 +755,16 @@ def _gap_closed() -> bool:
 
 
 def _requeue(jobs: list) -> None:
+    from utils.account_context import run_as
     with _gap:
-        kept = {
-            (job[0].account_id, job[1]): job
-            for job in jobs
-            if (job[0].account_id, job[1]) not in _noted_branches and not (job[3] and job[3]())
-        }
-        merged = {**kept, **_noted_branches}
+        newer = list(_noted_branches.values())
         _noted_branches.clear()
-        _noted_branches.update(list(merged.items())[-_NOTED_MAX:])
+        _noted_branches.update(
+            ((job[0].account_id, job[1]), job) for job in jobs if not (job[3] and job[3]())
+        )
+        # As if the worker had not taken the jobs: a later step keeps the turns removed before it.
+        for account, *note in newer:
+            run_as(account, note_branch, *note)
 
 
 def _prewarm_jobs(jobs: list) -> None:
@@ -2981,8 +2982,8 @@ def _give_vectors(conn, thread_id: str, scope: str, model: str) -> bool:
     if many and not _has_vectors(conn, scope, model):
         return False
     archive_turns(thread_id, *evicted, job[3], rest_later = True, load = True)
-    if many and not _loaded(model) and not known_degraded():
-        # More turns than a question embeds: the vectors from earlier are searched.
+    if not _loaded(model) and not known_degraded() and _has_vectors(conn, scope, model):
+        # Nothing was embedded here: the vectors from earlier are searched.
         try:
             embeddings.warm(model)
         except Exception as exc:

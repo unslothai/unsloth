@@ -831,3 +831,46 @@ def test_a_resting_embedder_is_not_loaded_for_a_question(conn, cold, monkeypatch
     monkeypatch.setattr(archive, "_resting", lambda: True)
     archive.recall("cold", "Please repeat zebra xylophone.", top_k = 4)
     assert cold == []
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_a_later_step_keeps_the_turns_of_an_interrupted_load(conn, monkeypatch, early):
+    loading, loaded = threading.Event(), threading.Event()
+
+    def load(*_args, **_kwargs):
+        loading.set()
+        loaded.wait(20)
+        return not archive._gap_closed()
+
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: False)
+    monkeypatch.setattr(embeddings, "warm_if_cheap", load)
+    turns = _chat(1600)
+    _save_thread("steps", turns)
+    first, rest = (turns[:8], turns[8:], turns), turns[8:]
+    second = None if early else (rest[:2], rest[2:], turns)
+    with archive.inference_running():
+        archive.note_branch("steps", turns, evicted = first)
+        archive.archive_turns("steps", *first, rest_later = True)
+    assert loading.wait(5)
+    with archive.inference_running():
+        archive.note_branch("steps", rest, early = early, evicted = second)
+        if second:
+            archive.archive_turns("steps", *second, rest_later = True)
+        loaded.set()
+        _end_gap()
+    _end_gap()
+    assert archive.LEXICAL_ONLY_IDENTITY not in store.embedding_models(
+        conn, store.conversation_archive_scope("steps")
+    )
+
+
+def test_vectors_are_searched_when_only_encoding_loads_the_embedder(conn, monkeypatch):
+    turns = [m for n in range(60) for m in _turn(f"point {n} of the plan", f"item{n} " * 70)]
+    _save_thread("server", turns)
+    archive.archive_turns("server", turns)
+    loads = []
+    monkeypatch.setattr(embeddings, "warm", lambda *_args: loads.append(1))
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: bool(loads))
+    archive.note_branch("server", turns, evicted = (turns, None, None))
+    archive.recall("server", "Does the plan mention a zebra xylophone?", top_k = 4)
+    assert loads
