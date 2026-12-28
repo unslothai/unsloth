@@ -796,6 +796,8 @@ type StoredChatMessagesRead = {
   messages: MessageRecord[];
   fromBackend: boolean;
   backendMessages?: MessageRecord[];
+  /** The thread's revision at or before the read; unset when browser copies were merged in. */
+  revision?: number;
 };
 
 export async function readStoredChatMessages(
@@ -808,9 +810,14 @@ export async function readStoredChatMessages(
     () => db.messages.where("threadId").equals(threadId).toArray(),
     [] as MessageRecord[],
   );
+  let revision: number | undefined;
   const [backendThread, backendMessages] = await Promise.all([
     getChatThread(threadId, { share: true }).catch(() => undefined),
-    listChatMessages(threadId).catch((error) => {
+    listChatMessages(threadId, {
+      onRevision: (value) => {
+        revision = value;
+      },
+    }).catch((error) => {
       if (legacyMessages.length > 0) {
         return undefined;
       }
@@ -837,6 +844,7 @@ export async function readStoredChatMessages(
       messages: merged.messages,
       fromBackend: true,
       backendMessages,
+      ...(legacyMessages.length === 0 && revision !== undefined && { revision }),
     };
   }
   if (

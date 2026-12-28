@@ -1763,6 +1763,7 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
 
 export async function listChatMessages(
   threadId: string,
+  options: { onRevision?: (revision: number) => void } = {},
 ): Promise<MessageRecord[]> {
   const response = await authFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
@@ -1770,6 +1771,11 @@ export async function listChatMessages(
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
+  // Absent on an older backend.
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  if (revision && Number.isSafeInteger(Number(revision))) {
+    options.onRevision?.(Number(revision));
+  }
   return data.messages;
 }
 
