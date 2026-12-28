@@ -2943,8 +2943,10 @@ export function useChatModelRuntime() {
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,
                   approved_remote_code_fingerprint:
                     approvedRemoteCodeFingerprints.get(previousCheckpoint) ?? null,
-                  chat_template_override:
+                  chat_template_override: templateOverrideForEngine(
+                    rollbackState.loadedEngine,
                     rollbackState.loadedChatTemplateOverride,
+                  ),
                   cache_type_kv: rollbackState.loadedKvCacheDtype,
                   mlx_kv_quant: rollbackState.loadedMlxKvQuantRequested,
                   mlx_int8_prefill: rollbackState.loadedMlxInt8PrefillRequested,

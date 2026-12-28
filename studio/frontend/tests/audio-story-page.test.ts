@@ -127,21 +127,6 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
   },
 );
 
-const { StorySheet } = loadWithStubs<{ StorySheet: (props: any) => unknown }>(
-  new URL("../src/features/audio/story/story-sheet.tsx", import.meta.url),
-  {
-    react: { ...react, memo: (view: unknown) => view, useContext: () => null },
-    "react/jsx-runtime": jsxRuntime,
-    "@/components/ui/popover": { Popover: "Popover", PopoverAnchor: "PopoverAnchor", PopoverContent: "PopoverContent" },
-    "@/lib/utils": { cn: () => "" },
-    "../simple/look": { colourAt: () => "" },
-    "../simple/popup-list": { PICK: {}, PopupList: "PopupList", popupKeys: () => undefined },
-    "./story-hear": { StoryPane: {} },
-    "./story-text": storyText,
-    "./story-words": storyWords,
-  },
-);
-
 const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: "", tags, saved: null, option: name });
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 

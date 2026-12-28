@@ -228,18 +228,6 @@ test("a clip that is deleted closes, and is not drawn again while it can still b
   assert.ok((await cards([only, gone], only.id)) > 0);
 });
 
-const key = (name: string, more: object = {}) => {
-  const event = {
-    key: name,
-    nativeEvent: { isComposing: false },
-    defaultPrevented: false,
-    preventDefault: () => undefined,
-    stopPropagation: () => undefined,
-    ...more,
-  };
-  return event;
-};
-
 test("a cut clip no longer claims the words that were cut away", async () => {
   const said = item("said", { media: { prompt: "All of these words" } });
   const words = async (settings: object) =>

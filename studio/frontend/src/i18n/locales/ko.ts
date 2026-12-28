@@ -1136,6 +1136,11 @@ export const ko = {
     showPrompt: "프롬프트 보기",
     hidePrompt: "프롬프트 숨기기",
   },
+  gpuMemoryNotice: {
+    title: "모델이 느려졌습니다",
+    description:
+      "다른 프로그램이 그래픽 카드의 메모리를 사용하고 있습니다. 해당 프로그램을 닫으면 원래 속도로 돌아옵니다.",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "채팅 옵션",

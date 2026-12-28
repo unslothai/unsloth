@@ -277,7 +277,8 @@ export async function listTranscripts(
     limit: "50",
   });
   if (before) params.set("before", before);
-  if (search) params.set("search", search);
+  // The server refuses more.
+  if (search) params.set("search", search.slice(0, 200));
   if (sort) {
     params.set("sort", sort.by);
     params.set("ascending", String(sort.ascending));

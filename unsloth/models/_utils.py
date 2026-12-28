@@ -110,6 +110,7 @@ __all__ = [
     "auto_plan_depth",
     "block_swap_load_device",
     "begin_block_swap_load",
+    "check_layers_on_disk",
     "finish_block_swap_load",
     "planned_prefetch_depth",
     "trim_config_for_block_swap",
@@ -229,6 +230,10 @@ try:
     from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
 except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
     _block_swap_wrapper_bytes = None
+try:
+    from unsloth_zoo.block_swap import _stays_in_ram, _swappable
+except ImportError:
+    _stays_in_ram = _swappable = None
 try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
@@ -10910,7 +10915,9 @@ def save_lora_relative_to_original_base(model):
     save_signature = inspect.signature(original_save)
 
     def _converted_state_dict(rows, state_dict):
-        state_dict = dict(model.state_dict() if state_dict is None else state_dict)
+        from .compressed_tensors_int4 import adapter_state_dict
+
+        state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
         for module, k, name in rows:
             key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
             A0, B0, scaling0 = module._unsloth_initial_lora[k]
@@ -11185,15 +11192,14 @@ def _vllm_plain_bnb_or_16bit(model_name):
 
 def save_lora_adapter(model, save_directory, *args, **kwargs):
     """Pass PEFT the whole state dict: filtering to lora_A / lora_B breaks modules_to_save and DoRA."""
-    from .compressed_tensors_int4 import adapter_only_state_dict
+    from .compressed_tensors_int4 import adapter_only_state_dict, adapter_state_dict
 
     def write():
         dtype = model.get_input_embeddings().weight.dtype
-        with adapter_only_state_dict():
-            kwargs["state_dict"] = {
-                key: (value.to(dtype) if "lora_" in key else value)
-                for key, value in model.state_dict().items()
-            }
+        kwargs["state_dict"] = {
+            key: (value.to(dtype) if "lora_" in key else value)
+            for key, value in adapter_state_dict(model).items()
+        }
         return model.save_pretrained(save_directory, *args, **kwargs)
 
     if _is_unsloth_pipeline_parallel(model):
@@ -13659,6 +13665,33 @@ def _block_swap_shaped_fallback(swapper):
         for b, p, e in held:
             if not b.resident:
                 p.data = e
+
+
+def check_layers_on_disk(state):
+    if _swappable is None or not getattr(state, "disk", None):
+        return
+    import sys
+
+    owners = {}
+    for i, layer in enumerate(state.layers):
+        for _, p in _swappable(layer):
+            owners.setdefault(id(p), set()).add(i)
+    for i in sorted(state.disk):
+        for name, p in _swappable(state.layers[i]):
+            if (
+                _stays_in_ram(p)
+                or len(owners[id(p)]) > 1
+                or getattr(p, "_unsloth_disk", None) is not None
+            ):
+                continue
+            compressors = sys.modules.get("compressed_tensors.compressors")
+            old = compressors is not None and not hasattr(compressors, "decompress_module")
+            raise RuntimeError(
+                f"Unsloth: offload_layers put layer {i} on disk while the model loaded, because host RAM is too "
+                f"small for it, and a later load step then replaced its weight {name}. Load this checkpoint without "
+                "offload_layers, or on a machine with more free RAM"
+                + (", or update compressed-tensors to 0.15 or newer." if old else ".")
+            )
 
 
 def finish_block_swap_load(

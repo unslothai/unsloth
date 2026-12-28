@@ -1138,6 +1138,11 @@ export const ru = {
     showPrompt: "Показать промпт",
     hidePrompt: "Скрыть промпт",
   },
+  gpuMemoryNotice: {
+    title: "Модель работает медленнее",
+    description:
+      "Другая программа использует память видеокарты. Закройте её, чтобы вернуть полную скорость.",
+  },
   // The chat header's "…" menu.
   chatMenu: {
     more: "Параметры чата",
