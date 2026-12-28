@@ -13,6 +13,8 @@ from typing import List, Optional
 
 import torch
 
+from ..rocm_build import is_rocm_torch
+
 __all__ = [
     "STATS",
     "vllm_engine_loaded",
@@ -908,7 +910,7 @@ _WINDOW_GGUF_ENABLED = (
     and not os.environ.get("UNSLOTH_GGUF_GEMV_ROWS")
     and _MODE == "auto"
     and not _GGUF_EXPLICIT
-    and not torch.version.hip
+    and not is_rocm_torch()
 )
 
 

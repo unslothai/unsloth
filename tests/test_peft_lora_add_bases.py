@@ -322,7 +322,9 @@ def test_a_layer_moved_to_the_other_card_after_compiling(monkeypatch, tmp_path, 
             peft.LoraConfig(r = 8, target_modules = ["0", "1", "2"]),
         ).train(training)
         step = torch.compile(lambda model, x: model(x), backend = backend)
-        with FakeTensorMode(allow_non_fake_inputs = True), torch.set_grad_enabled(training):
+        # Autograd on a fake card aborts the process where torch is built without CUDA.
+        grad = training and torch.backends.cuda.is_built()
+        with FakeTensorMode(allow_non_fake_inputs = True), torch.set_grad_enabled(grad):
             for device in devices:
                 place(model, device)
                 with torch.autocast("cuda", dtype = BF16):
