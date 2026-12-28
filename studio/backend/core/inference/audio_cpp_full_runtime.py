@@ -18,7 +18,6 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# The slim package's refusal of a weight type or operation; the second one is an operation llama.cpp's GPU backend refuses.
 _REFUSED = re.compile(
     r"shared (?:llama\.cpp )?runtime|contains unsupported backend op", re.IGNORECASE
 )
