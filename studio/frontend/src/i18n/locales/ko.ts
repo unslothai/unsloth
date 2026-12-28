@@ -4802,7 +4802,7 @@ export const ko = {
         automatic: "자동",
         restore: "복원",
         restoreTitle: "이 백업을 복원할까요?",
-        restoreDescription: "다음에 Unsloth를 시작할 때 채팅, 파일, 설정이 이 백업으로 교체됩니다. 파일은 기본 폴더에 복원됩니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 남습니다.",
+        restoreDescription: "다음에 Unsloth를 시작할 때 채팅, 파일, 설정이 이 백업으로 교체됩니다. 파일은 기본 폴더에 복원됩니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 남습니다. 승인이나 웹사이트 접속처럼 이 컴퓨터에서 더 엄격하게 설정한 제한은 그대로 유지됩니다.",
         pending: "{name}을(를) 복원하려면 Unsloth를 다시 시작하세요.",
         cancelRestore: "복원 취소",
         restored: "{name}을(를) 복원했습니다. 이전 데이터는 {folder}에 있습니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 있습니다.",

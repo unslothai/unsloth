@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from core.backup import BackupBusy, BackupError, archive, contents
+from core.backup import BackupBusy, BackupError, archive, contents, limits
 from loggers import get_logger
 from utils.paths.storage_roots import studio_root
 
@@ -242,6 +242,7 @@ def _copy_local_data(conn: sqlite3.Connection, database: Path) -> dict[str, tupl
         if table in tables:
             conn.execute(tables[table])
             conn.execute(f"INSERT INTO main.{table} SELECT * FROM live.{table}")
+    limits.keep_stricter(conn, database, tables)
     if "app_settings" not in tables:
         return {}
     keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)

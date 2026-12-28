@@ -4635,7 +4635,7 @@ export const it = {
         automatic: "Automatico",
         restore: "Ripristina",
         restoreTitle: "Ripristinare questo backup?",
-        restoreDescription: "Sostituirà chat, file e impostazioni al prossimo avvio di Unsloth. I file vengono ripristinati nelle cartelle predefinite. I file nelle cartelle personalizzate rimangono al loro posto.",
+        restoreDescription: "Sostituirà chat, file e impostazioni al prossimo avvio di Unsloth. I file vengono ripristinati nelle cartelle predefinite. I file nelle cartelle personalizzate rimangono al loro posto. I limiti più restrittivi di questo computer, ad esempio per approvazioni e siti web, restano attivi.",
         pending: "Riavvia Unsloth per ripristinare {name}.",
         cancelRestore: "Annulla ripristino",
         restored: "{name} ripristinato. I tuoi dati precedenti sono in {folder}. I file delle cartelle personalizzate sono ancora al loro posto.",

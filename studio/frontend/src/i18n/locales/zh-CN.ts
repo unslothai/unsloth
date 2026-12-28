@@ -4758,7 +4758,7 @@ export const zhCN = {
         automatic: "自动",
         restore: "恢复",
         restoreTitle: "恢复此备份？",
-        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。",
+        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。这台电脑上更严格的限制（例如批准和网站访问）会保留。",
         pending: "重启 Unsloth 以恢复 {name}。",
         cancelRestore: "取消恢复",
         restored: "已恢复 {name}。您之前的数据位于 {folder}。自定义存储文件夹中的原有文件仍在原处。",

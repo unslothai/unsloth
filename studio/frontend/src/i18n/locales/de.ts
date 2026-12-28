@@ -4891,7 +4891,7 @@ export const de = {
         automatic: "Automatisch",
         restore: "Wiederherstellen",
         restoreTitle: "Diese Sicherung wiederherstellen?",
-        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort.",
+        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort. Strengere Einschränkungen auf diesem Computer, etwa bei Genehmigungen und Websites, bleiben bestehen.",
         pending: "Starte Unsloth neu, um {name} wiederherzustellen.",
         cancelRestore: "Wiederherstellung abbrechen",
         restored: "{name} wurde wiederhergestellt. Deine früheren Daten liegen in {folder}. Dateien aus eigenen Ordnern sind weiterhin dort.",

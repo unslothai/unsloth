@@ -5016,7 +5016,7 @@ export const sv = {
         automatic: "Automatisk",
         restore: "Återställ",
         restoreTitle: "Återställa den här säkerhetskopian?",
-        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är.",
+        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är. Strängare gränser på den här datorn, till exempel för godkännanden och webbplatser, ligger kvar.",
         pending: "Starta om Unsloth för att återställa {name}.",
         cancelRestore: "Avbryt återställning",
         restored: "{name} har återställts. Dina tidigare data finns i {folder}. Filer i egna lagringsmappar ligger kvar där.",

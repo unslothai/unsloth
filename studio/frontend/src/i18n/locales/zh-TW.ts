@@ -4905,7 +4905,7 @@ export const zhTW = {
         automatic: "自動",
         restore: "還原",
         restoreTitle: "要還原此備份嗎？",
-        restoreDescription: "下次啟動 Unsloth 時，它會取代您的聊天、檔案和設定。檔案會還原至預設資料夾。自訂儲存資料夾中的原有檔案會保留在原處。",
+        restoreDescription: "下次啟動 Unsloth 時，它會取代您的聊天、檔案和設定。檔案會還原至預設資料夾。自訂儲存資料夾中的原有檔案會保留在原處。這台電腦上更嚴格的限制（例如核准和網站存取）會保留。",
         pending: "重新啟動 Unsloth 以還原 {name}。",
         cancelRestore: "取消還原",
         restored: "已還原 {name}。您先前的資料位於 {folder}。自訂儲存資料夾中的原有檔案仍在原處。",

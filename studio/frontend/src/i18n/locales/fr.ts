@@ -4892,7 +4892,7 @@ export const fr = {
         automatic: "Automatique",
         restore: "Restaurer",
         restoreTitle: "Restaurer cette sauvegarde ?",
-        restoreDescription: "Elle remplacera vos discussions, fichiers et réglages au prochain démarrage d'Unsloth. Les fichiers seront restaurés dans les dossiers par défaut. Les fichiers des dossiers personnalisés resteront à leur emplacement actuel.",
+        restoreDescription: "Elle remplacera vos discussions, fichiers et réglages au prochain démarrage d'Unsloth. Les fichiers seront restaurés dans les dossiers par défaut. Les fichiers des dossiers personnalisés resteront à leur emplacement actuel. Les limites plus strictes de cet ordinateur, par exemple pour les approbations et les sites web, seront conservées.",
         pending: "Redémarrez Unsloth pour restaurer {name}.",
         cancelRestore: "Annuler la restauration",
         restored: "{name} restaurée. Vos données précédentes se trouvent dans {folder}. Les fichiers des dossiers personnalisés s’y trouvent toujours.",

@@ -4855,7 +4855,7 @@ export const en = {
         automatic: "Automatic",
         restore: "Restore",
         restoreTitle: "Restore this backup?",
-        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are.",
+        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are. Stricter limits set on this computer, such as approvals and website access, stay.",
         pending: "Restart Unsloth to restore {name}.",
         cancelRestore: "Cancel restore",
         restored: "Restored {name}. Earlier data from the default folders is in {folder}. Files in custom storage folders stayed in place.",
