@@ -8,6 +8,7 @@ import {
   Download01Icon,
   FilterMailIcon,
   Tick02Icon,
+  ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
@@ -22,6 +23,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ToolbarTip } from "@/features/library";
@@ -72,17 +76,11 @@ export function TileDot({
         event.currentTarget.parentElement?.querySelector<HTMLElement>("[data-open]")?.focus();
       }}
       className={cn(
-        "group/dot absolute right-2 bottom-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
+        "absolute right-2 bottom-2 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white",
         className,
       )}
     >
-      <span className="grid size-4 place-items-center rounded-full bg-black/35 ring-[1.5px] ring-white/85 transition-colors group-hover/dot:bg-black/60">
-        <HugeiconsIcon
-          icon={Tick02Icon}
-          strokeWidth={2.75}
-          className="size-2.5 opacity-0 transition-opacity group-hover/dot:opacity-100"
-        />
-      </span>
+      <span className="size-4 rounded-full bg-black/35 ring-[1.5px] ring-white/85" />
     </button>
   );
 }
@@ -109,9 +107,12 @@ export function StripMenu<T extends string>({
   onSelect,
   onOpenArchive,
   buttonClassName,
+  sort,
+  flat = false,
   children,
 }: {
   active: boolean;
+  flat?: boolean;
   noun: string;
   narrowed: boolean;
   shelf: string;
@@ -120,13 +121,24 @@ export function StripMenu<T extends string>({
   onFilter: (filter: T) => void;
   toggles: readonly { label: string; icon: IconSvgElement; checked: boolean; onChange: (on: boolean) => void }[];
   onSelect?: () => void;
-  onOpenArchive: () => void;
+  onOpenArchive?: () => void;
   buttonClassName: string;
+  sort?: ReactNode;
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const byKeyboard = useRef(false);
   const shown = filter === filters[0]?.value ? null : filters.find((item) => item.value === filter)?.label;
+  const choices = (
+    <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
+      {filters.map((item) => (
+        <DropdownMenuRadioItem key={item.value} value={item.value}>
+          <MenuIcon icon={item.icon} />
+          {item.label}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
   const label = shown ? `Options for ${noun}, showing ${shown.toLowerCase()}` : `Options for ${noun}`;
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
@@ -154,7 +166,28 @@ export function StripMenu<T extends string>({
         className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-64"
       >
         {children}
-        <DropdownMenuSeparator />
+        {children && <DropdownMenuSeparator />}
+        {sort}
+        {flat && (
+          <>
+            <DropdownMenuSeparator />
+            {choices}
+          </>
+        )}
+        {!flat && filters.length > 0 && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <MenuIcon icon={ViewIcon} />
+              Show
+              <span className="min-w-0 flex-1 truncate text-right text-muted-foreground">
+                {(filters.find((item) => item.value === filter) ?? filters[0]).label}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
+              {choices}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
         {onSelect && (
           <DropdownMenuItem onClick={onSelect}>
             <MenuIcon icon={CheckListIcon} />
@@ -167,24 +200,15 @@ export function StripMenu<T extends string>({
             {name}
           </DropdownMenuCheckboxItem>
         ))}
-        {filters.length > 0 && (
+        {onOpenArchive && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
-              {filters.map((item) => (
-                <DropdownMenuRadioItem key={item.value} value={item.value}>
-                  <MenuIcon icon={item.icon} />
-                  {item.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
+            <DropdownMenuItem onClick={onOpenArchive}>
+              <MenuIcon icon={ArchiveIcon} />
+              Archived {shelf}
+            </DropdownMenuItem>
           </>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onOpenArchive}>
-          <MenuIcon icon={ArchiveIcon} />
-          Archived {shelf}
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -232,6 +256,7 @@ export function StripSelectionBar({
   onArchive,
   onDelete,
   onClose,
+  place = "absolute inset-x-2 bottom-24 z-30",
 }: {
   count: number;
   allSelected: boolean;
@@ -240,19 +265,21 @@ export function StripSelectionBar({
   selecting: boolean;
   onSelectAll: () => void;
   onSelectNone: () => void;
-  onFavorite: () => void;
+  onFavorite: (() => void) | null;
   onDownload: () => void;
   onArchive: (() => void) | null;
   onDelete: () => void;
   onClose: () => void;
+  place?: string;
 }) {
   const off = busy || selecting || count === 0;
   return (
-    <div className="pointer-events-none absolute inset-x-2 bottom-24 z-30 flex justify-center @container">
+    <div className={cn("pointer-events-none flex justify-center @container", place)}>
     <div
+      data-bottom-bar=""
       role="toolbar"
       aria-label="Selected items"
-      className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-background p-1 pl-4 shadow-lg ring-1 ring-border"
+      className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-card p-1 pl-4 shadow-[var(--composer-shadow)]"
     >
       <ClearCornerCards of="[role=toolbar]" />
       <span aria-live="polite" className="mr-2 whitespace-nowrap text-sm font-medium tabular-nums">
@@ -266,8 +293,8 @@ export function StripSelectionBar({
       <BarButton
         icon={StarPointedIcon}
         label={allFavorite && count > 0 ? "Unfavorite" : "Favorite"}
-        disabled={off}
-        onClick={onFavorite}
+        disabled={off || !onFavorite}
+        onClick={() => onFavorite?.()}
       />
       <BarButton icon={Download01Icon} label="Download" disabled={off} onClick={onDownload} />
       <BarButton icon={ArchiveIcon} label="Archive" disabled={off || !onArchive} onClick={() => onArchive?.()} />

@@ -760,7 +760,7 @@ def test_ace_step_extend_past_the_song_limit_is_refused(stub):
             {"clip_id": sources["clip_id"]},
             action = "extend",
             ranges = [],
-            edit = {"extend_s": 300},
+            edit = {"extend_s": 600},
         )
     assert response.status_code == 400 and "Add fewer seconds" in response.json()["detail"]
 

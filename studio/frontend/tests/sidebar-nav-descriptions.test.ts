@@ -13,7 +13,7 @@ test("Images, Video, Audio and Export say what they are for", () => {
   for (const id of ["images", "video", "audio", "export"]) {
     assert.match(
       sidebar,
-      new RegExp(`label: t\\("shell\\.navigation\\.${id}"\\),\\s*description: t\\("shell\\.navigation\\.${id}Description"\\),`),
+      new RegExp(`label: t\\("shell\\.navigation\\.${id}"\\),\\s*(?:badge: t\\("shell\\.navigation\\.newBadge"\\),\\s*)?description: t\\("shell\\.navigation\\.${id}Description"\\),`),
       id,
     );
     assert.match(en, new RegExp(`${id}Description: "[^"]+",`), id);

@@ -53,6 +53,7 @@ import {
   collectToolRequest,
   toolValueKey,
 } from "../tools/select";
+import { type TakeFields, eachTake, seedForTake, useSpeechTakes } from "../takes";
 import { type RunGeneration, warnIgnoredOptions } from "./use-generation-run";
 import type { AudioWorkflowId } from "../workflows";
 import type { SpeakConnection } from "./use-speak-connection";
@@ -65,7 +66,7 @@ function ttsWorkflowOf(workflow: AudioWorkflowId): TtsWorkflow {
 }
 
 /** Speak's text keeps the pre-split key so existing drafts survive. */
-function ttsDraftKey(field: TtsDraftField, workflow: TtsWorkflow): string {
+export function ttsDraftKey(field: TtsDraftField, workflow: TtsWorkflow): string {
   const base = workflow === "music" ? "audio:music" : "audio";
   return field === "prompt" ? base : `${base}:instructions`;
 }
@@ -100,8 +101,8 @@ export function useSpeechGeneration({
   const [generationError, setGenerationError] = useState<string | null>(null);
   const prompt = drafts.prompt[workflow];
   const audioInstructions = drafts.instructions[workflow];
-  const setDraft = useCallback((field: TtsDraftField, next: string) => {
-    const page = ttsWorkflowOf(useAudioWorkspaceStore.getState().workflow);
+  const setDraft = useCallback((field: TtsDraftField, next: string, whose?: TtsWorkflow) => {
+    const page = whose ?? ttsWorkflowOf(useAudioWorkspaceStore.getState().workflow);
     saveLastPrompt(ttsDraftKey(field, page), next);
     setDrafts((current) => ({
       ...current,
@@ -109,21 +110,17 @@ export function useSpeechGeneration({
     }));
   }, []);
   const setPrompt = useCallback(
-    (next: string) => setDraft("prompt", next),
+    (next: string, whose?: TtsWorkflow) => setDraft("prompt", next, whose),
     [setDraft],
   );
   const setAudioInstructions = useCallback(
-    (next: string) => setDraft("instructions", next),
+    (next: string, whose?: TtsWorkflow) => setDraft("instructions", next, whose),
     [setDraft],
   );
   const [audioLanguage, setAudioLanguage] = useState("");
   const [temperature, setTemperature] = useState(0.6);
   // Only send temperature once moved: model_fields_set makes it override the per-model recommendation.
   const [temperatureEdited, setTemperatureEdited] = useState(false);
-  const handleTemperatureChange = useCallback((value: number) => {
-    setTemperatureEdited(true);
-    setTemperature(value);
-  }, []);
   const [maxTokens, setMaxTokens] = useState(2048);
   const [mossMaxSeconds, setMossMaxSeconds] = useState(
     MOSS_TTS_DEFAULT_SECONDS,
@@ -138,15 +135,23 @@ export function useSpeechGeneration({
   const mossMaxSecondsLimit =
     (mossFrameLimit ?? MOSS_TTS_MAX_FRAMES) / MOSS_TTS_FRAMES_PER_SECOND;
 
+  const usualTemperature = mossFrameLimit !== null ? 1.7 : 0.6;
+  const handleTemperatureChange = useCallback(
+    (value: number | null) => {
+      setTemperatureEdited(value !== null);
+      setTemperature(value ?? usualTemperature);
+    },
+    [usualTemperature],
+  );
+
   useEffect(() => {
-    setTemperature(mossFrameLimit !== null ? 1.7 : 0.6);
-    setTemperatureEdited(false);
+    handleTemperatureChange(null);
     if (mossFrameLimit !== null) {
       setMossMaxSeconds((current) =>
         Math.min(current, mossFrameLimit / MOSS_TTS_FRAMES_PER_SECOND),
       );
     }
-  }, [mossFrameLimit]);
+  }, [mossFrameLimit, handleTemperatureChange]);
 
   const ttsLoaded = Boolean(
     status?.active_model &&
@@ -305,7 +310,12 @@ export function useSpeechGeneration({
     const text = prompt.trim();
     if (!text && !lyricsOptional) return;
     const instructions = audioInstructions.trim();
+    const { two } = useSpeechTakes.getState();
+    saveLastPrompt(ttsDraftKey("prompt", workflow), prompt);
     await runGeneration({
+      title: text,
+      workflow: workflow,
+      model: connection ? undefined : audioOptionsModel,
       ready: () => {
         const problem = connection
           ? null
@@ -329,11 +339,24 @@ export function useSpeechGeneration({
         };
         const savedVoice =
           workflow === "speak" ? toolRequest.patch.inputs?.reference : undefined;
+        const usual = audioOptionSpecs.find(
+          ({ name }) => name === toolContext.voiceOption,
+        );
+        if (
+          workflow === "speak" &&
+          !savedVoice &&
+          !connection &&
+          usual &&
+          typeof usual.default === "string" &&
+          usual.default !== "" &&
+          requestOptions[usual.name] === undefined
+        )
+          requestOptions[usual.name] = usual.default;
         // MOSS Local's language rides its Style panel; Supertonic's has its own.
         const language = (
           toolRequest.patch.language ?? (mossLocalGeneration ? audioLanguage : "")
         ).trim();
-        saveLastPrompt(ttsDraftKey("prompt", workflow), prompt);
+        const makeOne = async (take: TakeFields, index: number, last: boolean) => {
         if (savedVoice || connection) {
           const response = connection
             ? await runSpeechOnConnection(
@@ -344,6 +367,7 @@ export function useSpeechGeneration({
                   voice: connection.voice.trim() || DEFAULT_VOICE,
                   instructions: instructions || null,
                   speed: connection.speed,
+                  ...take,
                 },
                 signal,
               )
@@ -357,16 +381,18 @@ export function useSpeechGeneration({
                       : null,
                   language: language || null,
                   inputs: { reference: savedVoice },
-                  options: requestOptions,
+                  options: seedForTake(requestOptions, index),
                   speed: toolRequest.patch.speed ?? null,
+                  ...take,
                 },
                 signal,
               );
-          finishing();
+          if (last) finishing();
           await show({ response, text, workflow: "speak" });
           return;
         }
         const generated = await generateAudio(text, {
+          ...take,
           ...(!musicGeneration && samplingControls && temperatureEdited
             ? { temperature }
             : {}),
@@ -380,7 +406,7 @@ export function useSpeechGeneration({
             : {}),
           ...(language ? { audio_language: language } : {}),
           ...(Object.keys(requestOptions).length > 0
-            ? { audio_options: requestOptions }
+            ? { audio_options: seedForTake(requestOptions, index) }
             : {}),
           signal,
         });
@@ -388,10 +414,10 @@ export function useSpeechGeneration({
         if (generated.choices[0]?.finish_reason === "length")
           toast.warning(
             maxTokens < TTS_MAX_TOKENS
-              ? "Speech stopped at the Max tokens limit before the end of the text. Raise Max tokens under Advanced to hear the rest."
+              ? "Speech stopped at the Max tokens limit before the end of the text. Raise Max tokens in the settings to hear the rest."
               : "Speech stopped at the Max tokens limit before the end of the text. Split the text into shorter parts to hear the rest.",
           );
-        finishing();
+        if (last) finishing();
         const refreshed = await refreshGallery();
         const generatedClip = persistedClipForGeneration(
           generated.clip_id,
@@ -421,6 +447,9 @@ export function useSpeechGeneration({
             workflow,
           });
         }
+        };
+        if (musicGeneration) await makeOne({}, 0, true);
+        else await eachTake(makeOne, signal, two);
       },
       failed: "Audio generation failed.",
       setError: setGenerationError,
@@ -435,6 +464,7 @@ export function useSpeechGeneration({
     lyricsOptional,
     advancedOptionSpecs,
     audioOptionValues,
+    audioOptionsModel,
     toolRequest,
     mossLocalGeneration,
     mossFrameLimit,
@@ -451,6 +481,8 @@ export function useSpeechGeneration({
     setFallbackClip,
     setSelectedId,
     connection,
+    audioOptionSpecs,
+    toolContext,
   ]);
 
   return {
