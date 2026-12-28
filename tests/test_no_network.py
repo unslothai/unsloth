@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import errno
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -22,8 +23,17 @@ spec = importlib.util.spec_from_file_location(
 N = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(N)
 
+
+def installed(name):
+    # Not find_spec: on Apple Silicon unsloth_zoo puts a stub in the place of a missing package.
+    try:
+        return bool(importlib.metadata.version(name))
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
 loads_models = pytest.mark.skipif(
-    not all(importlib.util.find_spec(name) for name in ("trl", "peft", "unsloth_zoo")),
+    not all(map(installed, ("trl", "peft", "unsloth_zoo"))),
     reason = "needs trl, peft and unsloth_zoo",
 )
 
