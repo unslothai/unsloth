@@ -6,6 +6,7 @@ import importlib
 import contextlib
 import os
 import sys
+import threading
 import triton
 import ctypes
 
@@ -2316,7 +2317,7 @@ def _shim_autocast_mismatch(X):
     )
 
 
-_functorch_wrapped = getattr(
+_shim_functorch_wrapped = getattr(
     getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
 )
 
@@ -2347,7 +2348,7 @@ def _shim_rows_declined(X, W = None):
         or _jit_tracing()
         or type(X) is not torch_Tensor
         or (cpp_is_fake is not None and cpp_is_fake(X))
-        or (_functorch_wrapped is not None and _functorch_wrapped(X))
+        or (_shim_functorch_wrapped is not None and _shim_functorch_wrapped(X))
         or (W is not None and _shim_weight_declined(W))
     )
 
@@ -2362,7 +2363,7 @@ def _shim_weight_declined(W):
     ):
         return True
     return (cpp_is_fake is not None and cpp_is_fake(W)) or (
-        _functorch_wrapped is not None and _functorch_wrapped(W)
+        _shim_functorch_wrapped is not None and _shim_functorch_wrapped(W)
     )
 
 
@@ -2461,6 +2462,7 @@ def _shim_one_launch(
 
 
 _AGAIN = "_unsloth_one_launch"
+_PLAIN_METHODS = torch._C.DisableTorchFunctionSubclass
 _NOTHING = {}
 
 
@@ -2478,23 +2480,26 @@ def _shim_remember(X, W, quant_state, bias):
         or any(a is not b for a, b in zip(kept["of"][4:9], now[4:]))
     ):
         N, K = (int(n) for n in quant_state.shape)
-        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, _FAILED))
+        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, _FAILED, type(W)))
     if X.numel() not in kept:
         plan = base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
         if plan is not None:
             kept[X.numel()] = plan
 
 
-# A layer of up to 4 million weights waits for Python, not for the card, unless a recorded step replays it. In plain
-# steps two launches with a dequantized weight need less Python than the one launch.
-_PYTHON_DECIDES = 1 << 21  # packed bytes
-_RECORDING = False
+_UNPACK_SMALL = None
 
 
-def recording(on):
-    """The decode loop says when it records a step: asking torch for every layer takes longer than a launch."""
-    global _RECORDING
-    _RECORDING = on
+@contextlib.contextmanager
+def small_layers_unpacked():
+    """Unpacks weights up to 2**22 values in the plain step before a decode graph records.
+    6% faster recorded steps on an RTX 5060 Ti, no change on an RTX 3060; the cause is unknown."""
+    global _UNPACK_SMALL
+    _UNPACK_SMALL = threading.get_ident()
+    try:
+        yield
+    finally:
+        _UNPACK_SMALL = None
 
 
 def shim_one_launch_again(
@@ -2508,11 +2513,31 @@ def shim_one_launch_again(
     Python, not for the card, so this asks only what can have changed."""
     kept = getattr(quant_state, "__dict__", _NOTHING).get(_AGAIN)
     plan = kept.get(X.numel()) if kept else None
-    if plan is None or torch.is_grad_enabled() or _shim_rows_declined(X, W):
+    if plan is None or torch.is_grad_enabled() or _shim_rows_declined(X):
         return None
-    address, bias_address, dtype, device, absmax, code2, absmax2, offset, code, N, K, failed = kept[
-        "of"
-    ]
+    (
+        address,
+        bias_address,
+        dtype,
+        device,
+        absmax,
+        code2,
+        absmax2,
+        offset,
+        code,
+        N,
+        K,
+        failed,
+        cls,
+    ) = kept["of"]
+    if type(W) is cls and cls is not torch_Tensor:
+        # The class was checked when the launch was kept: skip its slow __torch_function__.
+        with _PLAIN_METHODS():
+            at = W.data_ptr()
+    elif _shim_weight_declined(W):
+        return None
+    else:
+        at = W.data_ptr()
     state2, start = quant_state.state2, X.data_ptr()
     if (
         failed
@@ -2522,7 +2547,7 @@ def shim_one_launch_again(
         or start & 15
         or not X.is_contiguous()
         or X.is_neg()
-        or W.data_ptr() != address
+        or at != address
         or (None if bias is None else bias.data_ptr()) != bias_address
         or (bias is not None and bias.dtype is not dtype)
         or quant_state.absmax is not absmax
@@ -2535,13 +2560,13 @@ def shim_one_launch_again(
                 or quant_state.offset is not offset
             )
         )
-        or _shim_autocast_mismatch(X)
+        or (torch.is_autocast_enabled("cuda") and _shim_autocast_mismatch(X))
         or torch.cuda.current_device() != device.index
     ):
         return None
     launch, rows, blocks = plan
     if out is None:
-        out = torch.empty((*X.shape[:-1], N), dtype = dtype, device = device)
+        out = X.new_empty((*X.shape[:-1], N))
     else:
         to, size = out.data_ptr(), dtype.itemsize
         if (
@@ -2853,15 +2878,16 @@ def fast_linear_forward(
             result += bias
         return result
 
-    two_launches = False
+    unpack = False
     if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
-        # The first step takes the one launch, so that a recording finds its kernel ready.
-        two_launches = (
-            not _RECORDING
-            and W.numel() <= _PYTHON_DECIDES
+        # Only where the one launch is ready: a recording must not build its kernel.
+        unpack = (
+            _UNPACK_SMALL is not None
+            and _UNPACK_SMALL == threading.get_ident()
             and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
+            and in_dim * W_quant.shape[0] <= 1 << 22
         )
-        rows = None if two_launches else shim_one_launch_again(X, W, W_quant, bias, out)
+        rows = None if unpack else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
             return rows
 
@@ -3039,7 +3065,7 @@ def fast_linear_forward(
         out = rows
     elif (
         # bitsandbytes would run its fused gemm_4bit here; the stand-in has this kernel instead.
-        not two_launches
+        not unpack
         and _SHIM_ROWS
         and not _is_compiling()
         and not (torch.is_grad_enabled() and X.requires_grad)
