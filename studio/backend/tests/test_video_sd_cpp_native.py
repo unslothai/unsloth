@@ -75,7 +75,8 @@ with av.open(opt("--output"), "w") as out:
 
 _FAKE_SERVER = """#!{python}
 import base64, io, json, os, sys, threading, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 args = sys.argv[1:]
 if "--help" in args or "--version" in args:
     raise SystemExit(0)
@@ -139,7 +140,9 @@ class H(BaseHTTPRequestHandler):
             job["cancel"] = True; return self.out(job)
         req = json.loads(body); note("job", req); job.clear(); job.update(id = "j1", status = "generating")
         threading.Thread(target = run, args = (req,), daemon = True).start(); self.out(job, 202)
-ThreadingHTTPServer(("127.0.0.1", int(opt("--listen-port"))), H).serve_forever()
+# HTTPServer reverse-resolves the bind address before it can accept a readiness probe.
+with ThreadingTCPServer(("127.0.0.1", int(opt("--listen-port"))), H) as server:
+    server.serve_forever()
 """
 
 
