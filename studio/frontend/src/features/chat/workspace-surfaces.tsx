@@ -177,7 +177,7 @@ const MonitorPanel = lazy(() => import("@/features/monitor").then((module) => ({
 
 registerSurface("monitor", {
   icon: ActivityIcon,
-  title: "settings.resources.liveMonitor.title",
+  title: "shell.navigation.monitor",
   description: "settings.resources.description",
   empty: "settings.resources.description",
   useTarget: () => MONITOR,

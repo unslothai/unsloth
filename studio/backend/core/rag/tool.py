@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Callable
+from typing import Callable, Optional
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
@@ -126,6 +126,7 @@ def format_conversation_recall(
     hits,
     *,
     trim_overlap = False,
+    changed_by: Optional[dict] = None,
 ) -> tuple[str, list[dict]]:
     if not hits:
         return "No matching turns were found in this conversation.", []
@@ -152,7 +153,10 @@ def format_conversation_recall(
                 "score": round(float(h.score), 4) if h.score is not None else None,
             }
         )
-    return render_conversation_sources(sources, rows = rows if trim_overlap else None), sources
+    text = render_conversation_sources(
+        sources, rows = rows if trim_overlap else None, changed_by = changed_by
+    )
+    return text, sources
 
 
 def _conversation_overlap(previous, current) -> int:
@@ -186,8 +190,25 @@ def _conversation_overlap(previous, current) -> int:
     return overlap if previous["text"].endswith(text[:overlap]) else 0
 
 
-def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
-    """Trim only the model's copy after final selection. Citations retain the complete chunks."""
+def _may_change(turn, later: list) -> str:
+    if turn is None or not later:
+        return ""
+    if len(later) == 1:
+        return f"\nTurn {later[0]} was said later and may change turn {turn}."
+    named = f"{', '.join(map(str, later[:-1]))} and {later[-1]}"
+    return f"\nTurns {named} were said later and may change turn {turn}."
+
+
+def render_conversation_sources(
+    sources: list[dict],
+    *,
+    rows = None,
+    changed_by: Optional[dict] = None,
+) -> str:
+    """Trim only the model's copy after final selection. Citations retain the complete chunks.
+
+    ``changed_by`` names the later passages that may change one: a correction seldom names its subject."""
+    turns = {s.get("chunkId"): s.get("turn") for s in sources}
     blocks: list[str] = []
     previous = None
     for i, s in enumerate(sources, 1):
@@ -199,9 +220,10 @@ def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
             text = text[_conversation_overlap(previous, current) :]
             previous = current
         turn_attr = f" turn={quoteattr(str(turn))}" if turn is not None else ""
+        later = {turns.get(chunk_id) for chunk_id in (changed_by or {}).get(s.get("chunkId"), ())}
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{_quoted(text)}\n</chunk>'
+            f'{turn_attr}>\n{_quoted(text)}\n</chunk>{_may_change(turn, sorted(later - {None, turn}))}'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body

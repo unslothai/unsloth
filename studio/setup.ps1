@@ -4388,7 +4388,11 @@ $_rocmWheelArches = @(
 $AmdHasGpuWheels = [bool]($script:ROCmGfxArch -and ($_rocmWheelArches -contains $script:ROCmGfxArch))
 if ($script:ProbeAmdBesideNvidia) {
     # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo or WMI must see one.
-    if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
+    $useAmd = $AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)
+    $keepCuda = $useAmd -and -not $nvMaskHidesAll -and $script:ShadowingIntegratedGfx -contains $script:ROCmGfxArch -and
+        -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+        -not (Test-VenvTorchIsRocm -VenvPath $VenvDir)
+    if ($useAmd -and -not $keepCuda) {
         # Treat as an AMD host, so the stale check keeps ROCm torch rather than restoring CUDA.
         $HasNvidiaSmi = $false
         $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
@@ -4400,7 +4404,9 @@ if ($script:ProbeAmdBesideNvidia) {
             Write-CudaMaskHidesAmdWarning
         }
     } else {
-        if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
+        if ($keepCuda -and $env:SKIP_STUDIO_BASE -ne "1") {
+            substep "Keeping CUDA rather than switching to the integrated GPU $script:ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$script:ROCmGfxArch to select it." "Cyan"
+        } elseif ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
             substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
         }
         $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
@@ -5171,11 +5177,14 @@ $PackagedFrontend = Test-PackagedFrontend `
     -LocalInstall "$($env:STUDIO_LOCAL_INSTALL)" `
     -IndexPath (Join-Path $DistDir "index.html") `
     -ProjectFilePath (Join-Path $PackageDir "pyproject.toml")
+# A wheel brings the finished pages and no source: a build there can only fail.
+$NothingToBuild = (Test-Path -LiteralPath (Join-Path $DistDir "index.html") -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $FrontendDir "src") -PathType Container)
 $NeedFrontendBuild = $true
 if ($SkipFrontend) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (Tauri)"
-} elseif ($IsPipInstall -or $PackagedFrontend) {
+} elseif ($IsPipInstall -or $PackagedFrontend -or $NothingToBuild) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (pip install)"
 } elseif (Test-Path $DistDir) {

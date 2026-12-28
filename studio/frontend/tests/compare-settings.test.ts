@@ -638,7 +638,7 @@ test("a copy is refused while the change before it cannot be saved", async () =>
   const page = await startCompare();
   page.makeRows();
   page.type(FRENCH);
-  threadRows.failNext = true;
+  threadRows.failNext = PANES[0];
   await assert.rejects(page.copy(), /could not be saved/);
   await page.copy();
   assert.equal(row().systemPrompt, FRENCH);
@@ -717,7 +717,8 @@ test("a chat forked from either pane has every setting the Compare ran with, Max
   const among = (params: Params) => Object.fromEntries(Object.keys(set).map((key) => [key, params[key as keyof Params]]));
   for (const [key, value] of Object.entries(set)) page.slide(key as keyof Params, value);
   ask(page);
-  await page.copy(PANES[1]);
+  // As the menu does: each pane has a write of its own, and a fork waits only for the one it copies.
+  for (const pane of PANES) await page.copy(pane);
   page.closeCompare();
   for (const pane of PANES) {
     openFork(page, pane);

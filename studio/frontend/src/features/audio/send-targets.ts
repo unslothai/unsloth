@@ -5,7 +5,6 @@ import {
   EDIT_SOURCE_MAX_SECONDS,
   EDIT_SOURCE_SLACK_SECONDS,
 } from "./audio-run-request";
-import type { SendTarget } from "./components/stem-mixer-types";
 import type { TranscriptSource } from "./transcript-model";
 import { type AudioWorkflowId, clipWorkflow } from "./workflows";
 
@@ -43,19 +42,6 @@ export function clipSendTargets(
   }
   return targets.filter((id) => id !== current || id === "edit");
 }
-
-export const STEM_SEND_TARGETS: readonly SendTarget[] = [
-  { id: "clone", workflow: "clone", label: "Clone" },
-  { id: "convert", workflow: "convert", label: "Convert" },
-  { id: "music", workflow: "music", label: "Music" },
-  { id: "transcribe", workflow: "transcribe", label: "Transcribe" },
-];
-
-export const STEM_SAVE_VOICE_TARGET: SendTarget = {
-  id: "voice",
-  workflow: "voice",
-  label: "Save as voice…",
-};
 
 export function transcriptSendTargets({
   text,

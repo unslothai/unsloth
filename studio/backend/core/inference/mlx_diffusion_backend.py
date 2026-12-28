@@ -642,6 +642,52 @@ def adapter_has_lokr(path: str) -> bool:
     return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
 
 
+def _plain_lora_name(name: str) -> str:
+    from core.inference.diffusion_lora import native_lora_key
+    from core.inference.diffusion_lora_files import _strip
+
+    name = _strip(native_lora_key(name, "z-image")).replace(".default.", ".")
+    name = name.replace(".attention.out.", ".attention.to_out.0.")
+    name = re.sub(r"\.lora(?:_A|\.down)(?=\.|$)", ".lora_down", name)
+    name = re.sub(r"\.lora(?:_B|\.up)(?=\.|$)", ".lora_up", name)
+    return re.sub(r"(\.lora_(?:down|up))$", r"\1.weight", name)
+
+
+def with_published_names(targets: list[Any], keys: list[str]) -> list[Any]:
+    """mflux skips a layer spelled in a way it does not list: add the spellings of this file that it lacks."""
+    import dataclasses
+
+    fields = ("possible_up_patterns", "possible_down_patterns", "possible_alpha_patterns")
+    names = {
+        re.sub(r"((?:layers|refiner)[._])\d+", r"\1{block}", key, count = 1): None for key in keys
+    }
+    known, filled = set(), set()
+    for target in targets:
+        for field in fields:
+            for pattern in getattr(target, field):
+                spellings = {pattern, pattern.removesuffix(".weight")}
+                known |= spellings
+                if not names.keys().isdisjoint(spellings):
+                    filled.add((target.model_path, field))
+    missing: dict[str, str] = {}
+    for name in names:
+        if name not in known:
+            missing.setdefault(_plain_lora_name(name.replace("{block}", "0")), name)
+    if not missing:
+        return targets
+    out = []
+    for target in targets:
+        added = {}
+        for field in fields:
+            have = getattr(target, field)
+            if (target.model_path, field) not in filled:
+                plain = dict.fromkeys(_plain_lora_name(p.replace("{block}", "0")) for p in have)
+                have = have + [missing[name] for name in plain if name in missing]
+            added[field] = have
+        out.append(dataclasses.replace(target, **added))
+    return out
+
+
 def _lycoris_names(stem: str) -> list[str]:
     """Includes the lycoris__ spelling, which mflux's Flux mapping reads."""
     if stem.startswith("lora_unet_"):
@@ -945,6 +991,7 @@ class MfluxRuntime:
     def apply_loras(self, model: Any, loras: list[tuple[str, float]]) -> None:
         """LoRAs stay unbaked, since baking requantizes; [] restores the base layers."""
         import mlx.core as mx
+        from core.inference.diffusion_lora import _check_native_lora
         from mflux.models.common.lora.mapping.lora_loader import LoRALoader
         from mflux.models.z_image.weights.z_image_lora_mapping import ZImageLoRAMapping
 
@@ -964,13 +1011,18 @@ class MfluxRuntime:
                     for path, _scale in loras:
                         check_lokr_adapter(path, mapping)
                     stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
-                LoRALoader.load_and_apply_lora(
-                    lora_mapping = mapping,
-                    transformer = model.transformer,
-                    lora_paths = [path for path, _scale in loras],
-                    lora_scales = [float(scale) for _path, scale in loras],
-                    bake_lora = False,
-                )
+                for path, scale in loras:
+                    keys = _adapter_keys(path)
+                    _check_native_lora(
+                        dict.fromkeys(keys, {}), "z-image", Path(path).name, engine = "MLX"
+                    )
+                    LoRALoader.load_and_apply_lora(
+                        lora_mapping = with_published_names(mapping, keys),
+                        transformer = model.transformer,
+                        lora_paths = [path],
+                        lora_scales = [float(scale)],
+                        bake_lora = False,
+                    )
             mx.eval(model.transformer.parameters())
         except BaseException:
             self.strip_loras(model)

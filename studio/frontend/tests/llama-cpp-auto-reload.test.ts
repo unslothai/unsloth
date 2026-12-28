@@ -86,7 +86,6 @@ test("the monitor reloads on first contact and each reconnect only", async () =>
     "/src/features/chat/stores/external-providers-store.ts",
   );
   store.setState({
-    connectionsEnabled: true,
     providers: [{
       id: "p",
       providerType: "llama_cpp",

@@ -165,13 +165,16 @@ del fix_transformers_torchao_checkpoint_message
 from .import_fixes import (
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
+    patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
 
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
+patch_peft_slow_adapter_filter()
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
+del patch_peft_slow_adapter_filter
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -343,15 +346,20 @@ def _patch_cpu_lora_merge():
     if getattr(original, "_unsloth_lora_merge_patched", False):
         return
 
+    tried, lock = False, threading.Lock()
+
     @functools.wraps(original)
     def unload(self, *args, **kwargs):
-        if BaseTuner._unload_and_optionally_merge is not unload:
+        nonlocal tried
+        if tried:  # another patch, as the one for GGUF models, may wrap this one
             return original(self, *args, **kwargs)
-        BaseTuner._unload_and_optionally_merge = original
-        try:
-            _import_without_triton("models.lora_merge").patch_peft_lora_merge()
-        except Exception as error:
-            print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+        with lock:  # a merge in another thread waits for the rounding too
+            if not tried:
+                try:
+                    _import_without_triton("models.lora_merge").patch_peft_lora_merge()
+                except Exception as error:
+                    print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+                tried = True
         return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
 
     unload._unsloth_lora_merge_patched = True
@@ -507,15 +515,15 @@ def _attach_cpu_lora_gguf(model):
                 outtype = save._lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
-        _load_by_file(
-            "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
-        ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
         direct = _cpu_stream_merged_gguf(
             self, save_directory, tokenizer, quantization_method, dict(kwargs)
         )
         if direct is not None:
             return direct
+        _load_by_file(
+            "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
+        ).refuse_merged_deepseek_v41_gguf(self)
         with (
             _gguf_packed_module().gguf_source_tokenizer_for_export(self),
             _text_only_config_for_converter(self),
@@ -1653,6 +1661,11 @@ for _kind in ("GRPO", "RLOO"):
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
 
+
+from ._kto_row_order import shuffle_rows_of_trl_kto
+
+shuffle_rows_of_trl_kto()
+del shuffle_rows_of_trl_kto
 
 # The GPU route checks in the __init__ it generates (models/rl.py).
 from .import_fixes import name_empty_train_dataset

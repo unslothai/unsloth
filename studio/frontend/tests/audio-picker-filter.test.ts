@@ -4,17 +4,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { listsOn } from "./helpers/audio-workspace.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { audioRowMatchesWorkflow } = await import(
-  "../src/features/audio/picker-filter.ts"
-);
 const { audioModelsForTask, isMusicGenerationModel } = await import(
   "../src/features/audio/catalog.ts"
 );
 
-const { AUDIO_CPP_MODELS, audioCppModelSpeaks, audioCppWorkflowsFor } =
+const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } =
   await import("../src/features/audio/audio-cpp-catalog.ts");
 const { searchRowFitsDevice } = await import(
   "../src/features/model-picker/components/model-selector/recommended-fit.ts"
@@ -30,10 +28,10 @@ const WORKFLOWS: Workflow[] = [
   "transcribe",
 ];
 
-type Row = Parameters<typeof audioRowMatchesWorkflow>[0];
+type Row = Parameters<typeof listsOn>[0];
 
 function workflowsFor(row: Row) {
-  return WORKFLOWS.filter((workflow) => audioRowMatchesWorkflow(row, workflow));
+  return WORKFLOWS.filter((workflow) => listsOn(row, workflow));
 }
 
 test("the backend's audio_workflows decides when the row has it", () => {
@@ -103,7 +101,6 @@ test("voice conversion models list on Convert only; Chatterbox and Vevo2 on Clon
       workflows,
       name,
     );
-    assert.equal(audioCppModelSpeaks(id), false, name);
   }
   assert.deepEqual(
     workflowsFor({
@@ -126,7 +123,7 @@ test("voice conversion models list on Convert only; Chatterbox and Vevo2 on Clon
 test("Speak's catalog rows leave out the clone-only models", () => {
   const speakIds = audioModelsForTask("tts")
     .map((model) => model.id)
-    .filter((id) => audioCppModelSpeaks(id));
+    .filter((id) => listsOn({ id }, "speak"));
   assert.ok(speakIds.includes("audio-cpp/audio.cpp-gguf/VoxCPM2-GGUF"));
   assert.ok(speakIds.includes("audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF"));
   for (const cloneOnly of [
@@ -244,9 +241,9 @@ test("typed Hub search results are scoped to the page too", () => {
 
 test("a Hub music model tagged text-to-speech stays on Music", () => {
   const row = { id: "MiniMaxAI/MiniMax-Music3", task: "text-to-speech" };
-  assert.equal(audioRowMatchesWorkflow(row, "speak"), false);
-  assert.equal(audioRowMatchesWorkflow(row, "music"), true);
-  assert.equal(audioRowMatchesWorkflow({ id: "hexgrad/Kokoro-82M", task: "text-to-speech" }, "speak"), true);
+  assert.equal(listsOn(row, "speak"), false);
+  assert.equal(listsOn(row, "music"), true);
+  assert.equal(listsOn({ id: "hexgrad/Kokoro-82M", task: "text-to-speech" }, "speak"), true);
 });
 
 test("Hub search rows for clone-only families outside the catalog list on Clone, not Speak", () => {
@@ -257,11 +254,11 @@ test("Hub search rows for clone-only families outside the catalog list on Clone,
     "audio-cpp/audio.cpp-gguf/IndexTTS2.5-GGUF",
   ]) {
     const row = { id, task: "text-to-speech" };
-    assert.equal(audioRowMatchesWorkflow(row, "clone"), true, id);
-    assert.equal(audioRowMatchesWorkflow(row, "speak"), false, id);
+    assert.equal(listsOn(row, "clone"), true, id);
+    assert.equal(listsOn(row, "speak"), false, id);
   }
   assert.equal(
-    audioRowMatchesWorkflow(
+    listsOn(
       { id: "x/MioTTS-GGUF", task: "text-to-speech", audioWorkflows: ["speak"] },
       "speak",
     ),
@@ -298,30 +295,30 @@ test("Hub search rows for conversion families outside the catalog list on Conver
     "x/Tone-Color-VC-GGUF",
   ]) {
     const row = { id, task: "text-to-speech" };
-    assert.equal(audioRowMatchesWorkflow(row, "convert"), true, id);
-    assert.equal(audioRowMatchesWorkflow(row, "clone"), false, id);
-    assert.equal(audioRowMatchesWorkflow(row, "speak"), false, id);
+    assert.equal(listsOn(row, "convert"), true, id);
+    assert.equal(listsOn(row, "clone"), false, id);
+    assert.equal(listsOn(row, "speak"), false, id);
   }
   for (const id of ["ResembleAI/chatterbox", "x/Vevo2-GGUF"]) {
     const row = { id, task: "text-to-speech" };
-    assert.equal(audioRowMatchesWorkflow(row, "convert"), true, id);
-    assert.equal(audioRowMatchesWorkflow(row, "clone"), true, id);
-    assert.equal(audioRowMatchesWorkflow(row, "speak"), false, id);
+    assert.equal(listsOn(row, "convert"), true, id);
+    assert.equal(listsOn(row, "clone"), true, id);
+    assert.equal(listsOn(row, "speak"), false, id);
   }
   const turbo = { id: "x/Chatterbox-Turbo-GGUF", task: "text-to-speech" };
-  assert.equal(audioRowMatchesWorkflow(turbo, "convert"), false);
-  assert.equal(audioRowMatchesWorkflow(turbo, "speak"), true);
+  assert.equal(listsOn(turbo, "convert"), false);
+  assert.equal(listsOn(turbo, "speak"), true);
   const turboUnderscore = { id: "x/chatterbox_turbo-GGUF", task: "text-to-speech" };
-  assert.equal(audioRowMatchesWorkflow(turboUnderscore, "convert"), false);
+  assert.equal(listsOn(turboUnderscore, "convert"), false);
   const vevoUnderscore = { id: "x/vevo_2-GGUF", task: "text-to-speech" };
-  assert.equal(audioRowMatchesWorkflow(vevoUnderscore, "convert"), true);
+  assert.equal(listsOn(vevoUnderscore, "convert"), true);
 });
 
 test("a Fish Audio Hub row lists on both Speak and Clone before download", () => {
   const row = { id: "fishaudio/fish-speech-1.5-GGUF", task: "text-to-speech" };
-  assert.equal(audioRowMatchesWorkflow(row, "speak"), true);
-  assert.equal(audioRowMatchesWorkflow(row, "clone"), true);
-  assert.equal(audioRowMatchesWorkflow(row, "music"), false);
+  assert.equal(listsOn(row, "speak"), true);
+  assert.equal(listsOn(row, "clone"), true);
+  assert.equal(listsOn(row, "music"), false);
 });
 
 test("every seeded audio GGUF lists on exactly the pages it runs on", () => {
@@ -336,12 +333,11 @@ test("every seeded audio GGUF lists on exactly the pages it runs on", () => {
     const model = AUDIO_CPP_MODELS.find((entry) => entry.id.endsWith(`/${id}`));
     assert.ok(model, id);
     const row = { id: model.id, task: hubTask[model.task] };
-    return pages.filter((page) => audioRowMatchesWorkflow(row, page));
+    return pages.filter((page) => listsOn(row, page));
   };
   for (const model of AUDIO_CPP_MODELS) {
     const workflows = audioCppWorkflowsFor(model);
     assert.deepEqual(listed(model.id.split("/").pop() ?? ""), workflows, model.id);
-    assert.equal(audioCppModelSpeaks(model.id), workflows.includes("speak"), model.id);
   }
   assert.deepEqual(listed("Fish-Audio-S2-Pro-GGUF"), ["speak", "clone"]);
   assert.deepEqual(listed("MioTTS-1.7B-GGUF"), ["clone"]);

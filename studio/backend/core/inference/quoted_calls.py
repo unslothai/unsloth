@@ -37,6 +37,9 @@ _LOOSE = re.compile(
     r"|[\s\"'`\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u00ad\u200b-\u200f\u2060\ufeff\uff02\uff07]"
     r"|<\|\"\|>|</?escape>)+"
 )
+# Must remove the same as _LOOSE from ASCII text.
+_LOOSE_MARKS = re.compile(r"\\+[nrtbf]?|<\|\"\|>|</?escape>")
+_LOOSE_SIGNS = dict.fromkeys(i for i in range(128) if chr(i).isspace() or chr(i) in "\"'`")
 _WORD = re.compile(r"[A-Za-z0-9_.:-]+")
 _SYNTAX = (
     "function",
@@ -96,9 +99,12 @@ def _plain(text: str) -> str:
 
 def _tight(text: str) -> str:
     text = _plain(text)
-    if not text.isascii():
-        for wide, sign in _FULL_WIDTH:
-            text = text.replace(wide, sign)
+    if text.isascii():
+        if "\\" in text or "<" in text:
+            text = _LOOSE_MARKS.sub("", text)
+        return text.translate(_LOOSE_SIGNS).lower()
+    for wide, sign in _FULL_WIDTH:
+        text = text.replace(wide, sign)
     return _LOOSE.sub("", text).lower()
 
 
@@ -118,13 +124,12 @@ def _leaves(
         yield key, value
 
 
-def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
+def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, Mapping, str]]:
     called: dict = {}
     for at, message in enumerate(messages):
         for call in message.get("tool_calls") or ():
             called[call.get("id")] = (call.get("function") or {}).get("name")
-        # Notices list calls the loop did not run, for the model to repeat.
-        if message.get("role") not in ("user", "tool") or is_loop_notice(message):
+        if message.get("role") not in ("user", "tool"):
             continue
         # Repeats messages that are read themselves, and the model's own calls.
         if (message.get("name") or called.get(message.get("tool_call_id"))) == _LOOK_UP:
@@ -134,7 +139,7 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
             parts = [part.get("text") if isinstance(part, Mapping) else part for part in content]
             content = "\n".join(part for part in parts if isinstance(part, str))
         if isinstance(content, str) and content:
-            yield at, content
+            yield at, message, content
 
 
 def _near(text: str, word: str, reach: int) -> Iterator[str]:
@@ -300,12 +305,13 @@ def is_quoted_call(
     }
     reach = 2 * max(2 * sum(map(len, strings)), len(json.dumps(strings))) + 2 * _GAP
     call = None
-    for at, text in _texts(messages):
+    for at, message, text in _texts(messages):
         # The name or word may be escaped.
         if "\\u00" in text or "&#" in text:
             text = _plain(text)
         words = [name for name in written if name in text] if rare in text else []
-        if not words:
+        # Notices list calls the loop did not run, for the model to repeat.
+        if not words or is_loop_notice(message):
             continue
         text = " ".join(text.split())
         call = call or _Call(map(_tight, names), values, keys - {""})
