@@ -14546,6 +14546,8 @@ def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
 
 # The MTP draft shares the target's compute buffers, freeing VRAM for the expert cache.
 _GEMMA_HIP_AUTO_SWITCH = "UNSLOTH_GEMMA_HIP_AUTO"
+# 512 left 184 MiB of a 16 GB card free with two chats of 60K tokens at once.
+_GEMMA_HIP_AUTO_FREE_MIB = 624
 # 16 GB class only: 12 GB and 20/24 GB cards were not measured.
 _GEMMA_HIP_AUTO_VRAM_MIB = (15872, 16896)
 _GEMMA_HIP_AUTO_UBATCH = 2048
@@ -14569,7 +14571,7 @@ _GEMMA_HIP_AUTO_CARD_RE = re.compile(
 
 def _gemma_hip_auto_margin_mib(n_ctx: int) -> int:
     scale = max(1.0, n_ctx / _GEMMA_HIP_AUTO_TRANSIENT_CTX)
-    return 512 + int(math.ceil(_GEMMA_HIP_AUTO_TRANSIENT_MIB * scale))
+    return _GEMMA_HIP_AUTO_FREE_MIB + int(math.ceil(_GEMMA_HIP_AUTO_TRANSIENT_MIB * scale))
 
 
 def _gemma_hip_auto_host_need_mib(n_ctx: int) -> int:
