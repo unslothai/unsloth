@@ -49669,7 +49669,6 @@ class LlamaCppBackend:
                             )
 
                         def _mm_sib_needs_fit(need: int, without: int) -> bool:
-                            """Also priced with an f16 cache: a lighter one keeping the projector here would get less context."""
                             tries: list = [(None, 0)]
                             if (
                                 _mm_need_has_cc
@@ -49860,7 +49859,6 @@ class LlamaCppBackend:
                             )
 
                             def _mm_drafter_ctx(proj: int, kv_type: Optional[str] = None) -> int:
-                                """Context beside a drafter the plan keeps, at the slots it keeps; 0 when it drops it."""
                                 ctx_wo = _mm_max_ctx(proj, False, None, kv_type)
                                 _c = _mm_max_ctx(proj, True, None, kv_type)
                                 if _mmproj_drafter_kept(_mm_df_kind, ctx_wo, _c):
@@ -49930,11 +49928,7 @@ class LlamaCppBackend:
                                 return _mm_small_where(path, proj, lambda b: not _mm_ctx_cost(b))
 
                             def _mm_small_as_f16(path, proj: int) -> Optional[tuple]:
-                                """The smaller file an f16 cache would take, for a drafter or twice the context.
-
-                                Every cache type follows it, the drafter's too: a lighter one keeping the large file
-                                could get less context.
-                                """
+                                """Every cache type follows this file, or a lighter one keeping the large file could get less context."""
 
                                 def _pays(b: int) -> bool:
                                     if _mm_launch_ctx(b) <= _mm_launch_ctx(proj):

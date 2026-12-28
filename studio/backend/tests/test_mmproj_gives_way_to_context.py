@@ -68,13 +68,9 @@ DRAFT_Q8 = ["--cache-type-k-draft", "q8_0", "--cache-type-v-draft", "q8_0"]
 @pytest.mark.parametrize(
     "cell, profile, frees",
     [
-        # Either side of the 65,536 threshold, without (21,000s) and with (23,000s) the drafter.
         (MUSE, CARD, (21200, 21280, 21560, 22040, 22080, 23760, 23800, 24120, 24500)),
         (MUSE.replace("cuda", "rocm"), CARD, (21280, 21560, 22080, 23800, 24120)),
-        # From 23,700 the 1M limit of the model leaves q4_0 less than twice the context.
         (MUSE, {**CARD, "spec": "off"}, (21100, 23600, 23700, 23800, 24500)),
-        # One slot would not double the context here, the four that launch do.
-        # At 15,885 the f16 compute buffer of each card decides.
         (MUSE.replace("v24", "v16"), TWO_CARDS, (13600, 14300, 15300, 15370, 15885, 15887)),
         # On Vulkan the drafter's cache follows the main type. One set by hand must not move the file.
         (VULKAN_32, {}, (26683, 26740, 26801)),
@@ -100,7 +96,6 @@ def test_lighter_cache_never_gets_less_context(tmp_path, cell, profile, frees):
     "profile, frees", [({}, (18200, 18300)), ({"spec": "dflash"}, (20560, 20680, 20800))]
 )
 def test_lighter_cache_follows_f16_to_the_cpu_projector(tmp_path, profile, frees):
-    """Here only a lighter cache fits beside the small projector, at a fraction of Auto's context."""
     profiles = {
         f"{kv}{f}": {**CARD, **profile, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
         for f in frees
