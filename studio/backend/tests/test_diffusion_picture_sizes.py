@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto speed on a U-Net: a new picture size runs uncompiled at once and compiles later, while no picture is made."""
-
 from __future__ import annotations
 
 import logging
@@ -32,7 +30,6 @@ A, B, C = (8, 8), (12, 8), (8, 12)
 
 @pytest.fixture
 def unet(monkeypatch, _restore_dynamo_limits):  # noqa: F811
-    """Per-block compiled as Studio does it; tracing only, no code generation."""
     monkeypatch.delenv(bg.NEW_SIZES_ENV, raising = False)
     torch._dynamo.reset()
     monkeypatch.setattr(
@@ -70,7 +67,6 @@ def _draw(
     learns = False,
     **kwargs,
 ):
-    """One finished picture, as the engine draws it: (output, ran uncompiled, the compile to start after it)."""
     render = rule.render(learns)
     try:
         picture = _call(net, size, **kwargs)
@@ -80,7 +76,6 @@ def _draw(
 
 
 def _finish(job):
-    """Starts the compile that a picture left behind, as the engine does once no render runs."""
     job.idle = False
     assert job.kick() is True
     job.wait()
@@ -88,7 +83,6 @@ def _finish(job):
 
 
 def _compiled_beside_a_picture(net, *sizes):
-    """The real background compile of what an uncompiled picture called."""
     job = bg.arm(net, logger = LOG)
     job.idle = False
     with bg.force_eager():
@@ -111,7 +105,7 @@ def test_a_new_size_compiles_after_its_third_picture_and_never_inside_one(unet):
         assert eager is True and torch.equal(picture, plain[B])
         assert (job is not None) is (number == 3)
     assert _versions() == held
-    assert job.later and not job._handle  # nothing hooks the model while it waits
+    assert job.later and not job._handle
     assert _finish(job).state == "done", job.error
     both = _versions()
     assert both > held
@@ -129,7 +123,7 @@ def test_a_size_drawn_twice_is_never_compiled(unet):
     assert [_draw(rule, unet, s)[1:] for s in (B, C, B, C)] == [(True, None)] * 4
     assert _versions() == held
     _call(unet, B)
-    assert _versions() > held  # without the rule the same call compiles
+    assert _versions() > held
 
 
 def test_while_one_size_compiles_no_picture_waits_and_the_first_size_stays_compiled(unet):
@@ -153,15 +147,12 @@ def test_while_one_size_compiles_no_picture_waits_and_the_first_size_stays_compi
         job._cv.notify_all()
     job.wait()
     assert job.state == "done", job.error
-    # C came three times beside the compile: its next picture asks again.
     assert [_draw(rule, unet, s)[1] for s in (A, B)] == [False, False]
     assert _finish(_draw(rule, unet, C)[2]).state == "done"
     assert _draw(rule, unet, C)[1] is False
 
 
 def test_a_compile_never_stops_inside_a_guard_check():
-    """Dynamo holds a lock of the compiled code there: a picture of a compiled size would wait for it forever."""
-
     def frame_in(module, source, **names):
         space = {"__name__": module, "sys": __import__("sys"), **names}
         exec(source, space)
@@ -176,7 +167,7 @@ def test_a_compile_never_stops_inside_a_guard_check():
 
     fx = "torch.fx._symbolic_trace"
     assert bg._blocks_compiled_calls(frame_in(fx, plain, _is_fx_tracing_flag = False))
-    assert not bg._blocks_compiled_calls(frame_in(fx, plain))  # torch 2.14 and later: per thread
+    assert not bg._blocks_compiled_calls(frame_in(fx, plain))
 
     def stack(*names):
         frame = SimpleNamespace(
@@ -189,12 +180,11 @@ def test_a_compile_never_stops_inside_a_guard_check():
     check = frame_in("torch._dynamo.guards", nested).f_code
     run, other = stack.__code__, ("torch._dynamo.eval_frame", stack.__code__)
     trace = stack(other, ("torch._dynamo.convert_frame", run))
-    lookup = stack(other, ("torch.nn.modules.module", run))  # what a guard calls: no convert_frame
+    lookup = stack(other, ("torch.nn.modules.module", run))
     assert bg._freeze_refusal(trace, None, True) is None
     assert bg._freeze_refusal(lookup, None, True) == "outside the compile"
     inside = stack(other, ("torch._dynamo.convert_frame", run), ("torch._dynamo.guards", check))
     assert bg._freeze_refusal(inside, None, True) == "a guard check"
-    # A first compile has only uncompiled pictures beside it: it stops where it did.
     assert bg._freeze_refusal(lookup) is None and bg._freeze_refusal(inside) is None
 
 
@@ -242,9 +232,8 @@ def test_both_passes_of_a_new_hires_picture_go_into_one_compile(unet):
     rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
     for _ in range(3):
         base = _draw(rule, unet, B)[2]
-        with bg.no_record():  # as diffusion_hires runs the refine pass
+        with bg.no_record():
             refine = _draw(rule, unet, C)[2]
-    # The engine starts nothing between the two passes (defer_bg_kick).
     assert base is refine and len(refine.samples) == 2
     _finish(refine)
     assert [_draw(rule, unet, s)[1] for s in (A, B, C)] == [False] * 3
@@ -289,7 +278,7 @@ def test_an_idle_render_may_compile_a_size_and_users_then_get_it(unet):
 def test_which_loads_follow_the_rule(unet, monkeypatch):
     assert bg.picture_sizes(unet, None, "cuda") is not None
     assert bg.picture_sizes(unet, None, "rocm") is None
-    assert bg.picture_sizes(torch.nn.Linear(2, 2), None, "cuda") is None  # a DiT, or no U-Net
+    assert bg.picture_sizes(torch.nn.Linear(2, 2), None, "cuda") is None
     assert bg.picture_sizes(None, None, "cuda") is None
     monkeypatch.setenv(bg.NEW_SIZES_ENV, "1")
     assert bg.picture_sizes(unet, None, "cuda") is None
@@ -432,13 +421,12 @@ def test_a_session_compiles_every_size_in_use_and_no_picture_waits(unet, monkeyp
         assert torch.equal(draw(768, 512), plain[1])
     later = engine._state.bg_compile
     assert later is not job and later.later
-    draw(512, 512)  # beside or before the compile: still the compiled size
+    draw(512, 512)
     assert _wait(lambda: later.state == "done"), later.error
     both = _versions()
     assert both > held
     assert torch.allclose(draw(768, 512), plain[1], atol = 1e-4)
     assert _versions() == both
-    # Hires fix without a refine pass: the compile starts once the upscaler is done.
     ctx = HiresPass(cancel = threading.Event(), defer_bg_kick = True)
     for _ in range(3):
         draw(512, 768, _hires_pass = ctx)

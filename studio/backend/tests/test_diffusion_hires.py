@@ -16,7 +16,6 @@ from core.inference.diffusion_families import _FAMILIES
 
 @pytest.fixture(autouse = True)
 def _ask_again_for_spandrel():
-    """A test with a stand-in torch may have asked first: its failed import stays cached for the whole process."""
     ups.spandrel_available.cache_clear()
 
 

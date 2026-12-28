@@ -2520,7 +2520,6 @@ class _LoadState:
     generation_count: int = 0
     compile_cache_ctx: Any = None
     bg_compile: Any = None
-    # Auto speed on a U-Net: which picture sizes run compiled (diffusion_bg_compile.PictureSizes).
     picture_sizes: Any = None
     # Holds the DiTs until the first inline compile has kept its float seeds.
     inline_float_seeds: Any = None

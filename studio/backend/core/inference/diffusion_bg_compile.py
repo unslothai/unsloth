@@ -414,8 +414,7 @@ def _holds_lock(frame: Any) -> bool:
 
 # Park only inside the compile: outside it runs eager Studio / diffusers code whose locks no list can name.
 _FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
-# Beside a compile of a later size, compiled pictures run too. A guard check locks the code it checks: frozen in one,
-# every picture of a compiled size would hang. Python that dynamo's cache lookup calls has only eval_frame below it.
+# Beside a later size's compile, compiled pictures run: a guard check frozen there would hang them.
 _FREEZE_INSIDE_LATER = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
 
 
@@ -1119,7 +1118,6 @@ NEW_SIZES_ENV = "UNSLOTH_DIFFUSION_UNET_COMPILE_NEW_SIZES"
 
 
 def size_key(args: tuple, kwargs: dict) -> tuple:
-    """What a U-Net's blocks compile for: the latent, its batch and the text. ControlNet residuals join between blocks."""
     named = dict(zip(("sample", "timestep", "encoder_hidden_states"), args))
     named.update(kwargs)
     return tuple(
@@ -1127,15 +1125,13 @@ def size_key(args: tuple, kwargs: dict) -> tuple:
     )
 
 
-# A size drawn less often than this never earns its compile back.
 _SIZE_PICTURES = 3
 # SDXL adds 13 versions of one block per size; past 256 of them the whole model drops to eager.
 _MAX_SIZES = 16
 
 
 class PictureSizes:
-    """A U-Net compiles 12 to 40 s per picture size. A new size runs uncompiled at once; the picture that makes it
-    a size in use is recorded, and the size compiles after it while no render runs. No render waits for that."""
+    """A new picture size runs uncompiled at once, compiles later while no render runs, and no render waits."""
 
     def __init__(
         self,
@@ -1148,7 +1144,6 @@ class PictureSizes:
         self.module = module
         self.logger = logger
         self.seed_dir = seed_dir
-        # A compile under offload keeps the denoiser on the card, so the next render would have to wait for it.
         self.resident = resident
         self._job = first
         self._compiled: set = set()
@@ -1173,7 +1168,6 @@ class PictureSizes:
     ) -> bool:
         self._collect()
         if (learns and self._room()) or not self._compiled:
-            # An idle render, for which nobody waits, or no background compile succeeded: compile inside this render.
             self._compiled.add(key)
         return key in self._compiled
 
@@ -1186,16 +1180,14 @@ class PictureSizes:
         if not self.resident or key in self._given_up:
             return False
         if self._job is not None and self._job.state != "recording":
-            return False  # one compile at a time: this size's next picture asks again
+            return False
         return self._room() and self._pictures.get(key, 0) + 1 >= _SIZE_PICTURES
 
     def record(self, key: tuple, args: tuple, kwargs: dict) -> None:
         if self._job is None:
             self._job = BackgroundCompile(self.module, logger = self.logger, seed_dir = self.seed_dir)
             self._job.later = True
-        token = _NO_RECORD.set(
-            False
-        )  # Hires fix keeps its refine pass out of the first compile only
+        token = _NO_RECORD.set(False)
         try:
             self._job._record(self.module, args, kwargs)
         finally:
@@ -1205,7 +1197,6 @@ class PictureSizes:
             self._given_up.add(key)
 
     def drawn(self, keys: Any) -> Any:
-        """Counts a finished picture; returns the compile to start, if one is due."""
         for key in keys:
             self._pictures[key] = self._pictures.get(key, 0) + 1
         job = self._job
@@ -1216,8 +1207,6 @@ class PictureSizes:
 
 
 class _SizeRender:
-    """Decides per denoiser call for one render, on its thread; ``close`` puts everything back."""
-
     def __init__(self, sizes: PictureSizes, learns: bool) -> None:
         self.sizes = sizes
         self.learns = learns
@@ -1267,7 +1256,6 @@ def picture_sizes(
     seed_dir: Any = None,
     resident: bool = True,
 ) -> Any:
-    """NVIDIA and per-block U-Nets only: a DiT's blocks serve every size, and Radeon is not measured."""
     raw = (os.environ.get(NEW_SIZES_ENV) or "").strip().lower()
     if raw in ("1", "true", "yes", "on") or backend != "cuda":
         return None
@@ -1482,7 +1470,6 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         # A render that meets this compile waits for its end instead of pausing it.
         self.waits = False
-        # A further picture size of a load that already runs compiled: renders neither wait for it nor turn eager.
         self.later = False
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
