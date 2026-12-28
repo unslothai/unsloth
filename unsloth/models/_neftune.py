@@ -15,7 +15,6 @@ __all__ = ["patch_trl_use_adapter", "wrap_rollout_scoring"]
 
 
 def patch_trl_use_adapter():
-    """TRL scores a frozen "ref" or "teacher" adapter of the student inside use_adapter()."""
     try:
         import trl.trainer.utils as utils
     except ImportError:

@@ -143,7 +143,6 @@ def test_teacher_reads_no_neftune_noise():
         base_logits = reference.lm_head(reference.model(input_ids = x).last_hidden_state)
         with qd.qat_teacher(student):
             teacher = student(input_ids = x).logits
-        # The student keeps its noise.
         assert not torch.equal(student(input_ids = x).logits, student(input_ids = x).logits)
     assert torch.equal(teacher, base_logits)
 

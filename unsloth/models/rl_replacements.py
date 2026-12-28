@@ -8978,7 +8978,7 @@ def _unsloth_grpo_score_micro_batches(
 
 def _unsloth_grpo_old_logps_store(trainer):
     """num_iterations > 1, generation aligned to an optimizer step: the first loss pass of each micro-batch
-    scores the rollout policy (pi_old), so reuse it. Not with dropout, NEFTune or a zoo that cannot return logps."""
+    scores the rollout policy (pi_old), so reuse it."""
     import os
     from unsloth.models._grpo_subclass_loss import grpo_subclass_compute_loss
 

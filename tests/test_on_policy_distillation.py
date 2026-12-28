@@ -420,7 +420,6 @@ def test_adapter_off_teacher_scores_without_dropout():
 
 
 def _neftune_student(**lora):
-    """A tiny Qwen3 LoRA student in train mode, its frozen base, and a switch for transformers' own NEFTune hook."""
     import unsloth  # noqa: F401  (its disable_adapter() switches the noise off)
 
     peft = pytest.importorskip("peft")
@@ -476,14 +475,13 @@ def test_adapter_off_teacher_reads_no_neftune_noise(lora):
     with torch.no_grad():
         want = frozen(input_ids = ids).logits
     assert torch.equal(teacher(input_ids = ids).logits, want)
-    embed = neftune_on()  # after the first teacher call
+    embed = neftune_on()
     flags = [m.training for m in student.modules()]
     assert torch.equal(teacher(input_ids = ids).logits, want)
     greedy = dict(max_new_tokens = 8, do_sample = False, pad_token_id = 0)
     assert torch.equal(teacher.generate(ids, **greedy), frozen.generate(ids, **greedy))
     with pytest.raises(ValueError):
         teacher(input_ids = None)
-    # The student keeps its noise and dropout, also after a teacher forward that failed.
     assert embed.training and [m.training for m in student.modules()] == flags
     with torch.no_grad():
         assert not torch.equal(student(input_ids = ids).logits, student(input_ids = ids).logits)

@@ -30,7 +30,6 @@ def _classes(name):
 
 
 def _watch(model, seen):
-    """Records (adapters read, grad on, noisy) for every train mode forward."""
     import torch
     from peft.tuners.tuners_utils import BaseTunerLayer
 
