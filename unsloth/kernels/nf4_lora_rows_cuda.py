@@ -665,7 +665,10 @@ def nf4_lora_linear(
     ):
         return None
     M = X.shape[0]
-    tensors = _tensors(quant_state)
+    try:
+        tensors = _tensors(quant_state)
+    except AttributeError:  # state2 as a list, from an older bitsandbytes
+        return None
     N, K = (int(n) for n in quant_state.shape)
     rank_tiles = 0 if A is None else -(A.shape[0] // -16)
     arch = C.arch(device.index)

@@ -67,10 +67,11 @@ def _own_kernel(
     rows = x.shape[0]
     one_launch = base_alone and _base_in_one_launch(x)
     least_rows, least_elements = _own_from(x.device)
-    if not one_launch and (
-        not least_rows <= rows <= K._gemv_rows_cap(x.device)
-        or _elements(quant_state) < least_elements
-    ):
+    few_rows = (
+        least_rows <= rows <= K._gemv_rows_cap(x.device)
+        and _elements(quant_state) >= least_elements
+    )
+    if not one_launch and not few_rows:
         return None
     weight, bias = module.weight, module.bias
     if (
@@ -87,9 +88,8 @@ def _own_kernel(
         return None
     if flat:
         x = x.unsqueeze(1)
-    if one_launch:
-        out = K.base_in_one_launch(x, weight, quant_state, bias)
-    else:
+    out = K.base_in_one_launch(x, weight, quant_state, bias) if one_launch else None
+    if out is None and few_rows:  # also a layer the one launch leaves alone, as with a float32 bias
         out = K._gemv_rows(x, weight, quant_state, None)
         if out is not None and bias is not None:
             out += bias

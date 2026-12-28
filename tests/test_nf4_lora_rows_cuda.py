@@ -691,6 +691,13 @@ def _nested_layer(N, K):
     return w, state
 
 
+def test_a_state2_that_is_a_list_is_left_alone(stand_in):
+    w, state = _nested_layer(128, 128)
+    state.state2 = [state.state2.absmax, state.state2.code, 256]
+    assert L.nf4_lora_linear(_on_card(8, 1, 128), w, state, None, None, 0.0, base_only = True) is None
+    assert not L._FAILED and not stand_in
+
+
 def _addresses(x, w, state, bias, y):
     scales = (state.absmax, state.state2.code, state.state2.absmax, state.offset, state.code)
     return [None if t is None else t.data_ptr() for t in (x, w, *scales, bias, None, None, None)][

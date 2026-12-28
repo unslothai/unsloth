@@ -32,6 +32,7 @@ def route(monkeypatch):
     monkeypatch.setattr(D.K, "_gemv_rows_cap", lambda device: 4)
     monkeypatch.setattr(D, "_own_from", lambda device: (3, 0))
     monkeypatch.setattr(D.K, "_gemv_rows", gemv)
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", None)  # also on a card where the one launch is on
     return calls
 
 
@@ -86,6 +87,11 @@ def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, 
     assert _call(torch.zeros(7, 1, IN, dtype = torch.bfloat16), *_module()) is None
     assert _call(torch.zeros(9, 1, IN, dtype = torch.bfloat16), *_module()) is None
     assert route == [("one launch", 1), ("one launch", 8), ("one launch", 7)]
+    # What the one launch leaves alone still meets the kernel for few rows.
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", lambda *args: None)
+    out = _call(torch.zeros(3, 1, IN, dtype = torch.bfloat16), *_module(bias = True))
+    assert route.pop() == ("gemv", 3) and (out == 3).all()
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", one_launch)
     monkeypatch.setattr(D, "_on_cuda", lambda x: True)
     with torch.no_grad():
         mlp = _MLP(_Child("nf4"))
@@ -204,7 +210,6 @@ class _MLP(torch.nn.Module):
 @pytest.fixture
 def aside(route, monkeypatch):
     monkeypatch.setattr(D, "_on_cuda", lambda x: True)
-    monkeypatch.setattr(D.K, "_nf4_lora_linear", None)
     return D._compiled_forward_steps_aside
 
 
