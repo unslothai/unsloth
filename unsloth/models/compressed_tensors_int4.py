@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import os
+import sys
 import types
 
 import torch
@@ -332,6 +333,14 @@ def adapter_only_state_dict():
         yield
     finally:
         _ADAPTER_ONLY_SAVES[0] -= 1
+
+
+def adapter_state_dict(model):
+    """model.state_dict() for an adapter save: the layers that offload_layers keeps on disk stay there."""
+    # Not loaded: no layer is offloaded. Without the function: an older unsloth_zoo.
+    read = getattr(sys.modules.get("unsloth_zoo.block_swap"), "adapter_state_dict", None)
+    with adapter_only_state_dict():
+        return model.state_dict() if read is None else read(model)
 
 
 # PEFT merge on a packed base would write into a throwaway view: densify first, restore after.

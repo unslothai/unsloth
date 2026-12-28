@@ -10910,7 +10910,9 @@ def save_lora_relative_to_original_base(model):
     save_signature = inspect.signature(original_save)
 
     def _converted_state_dict(rows, state_dict):
-        state_dict = dict(model.state_dict() if state_dict is None else state_dict)
+        from .compressed_tensors_int4 import adapter_state_dict
+
+        state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
         for module, k, name in rows:
             key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
             A0, B0, scaling0 = module._unsloth_initial_lora[k]
@@ -11185,15 +11187,14 @@ def _vllm_plain_bnb_or_16bit(model_name):
 
 def save_lora_adapter(model, save_directory, *args, **kwargs):
     """Pass PEFT the whole state dict: filtering to lora_A / lora_B breaks modules_to_save and DoRA."""
-    from .compressed_tensors_int4 import adapter_only_state_dict
+    from .compressed_tensors_int4 import adapter_only_state_dict, adapter_state_dict
 
     def write():
         dtype = model.get_input_embeddings().weight.dtype
-        with adapter_only_state_dict():
-            kwargs["state_dict"] = {
-                key: (value.to(dtype) if "lora_" in key else value)
-                for key, value in model.state_dict().items()
-            }
+        kwargs["state_dict"] = {
+            key: (value.to(dtype) if "lora_" in key else value)
+            for key, value in adapter_state_dict(model).items()
+        }
         return model.save_pretrained(save_directory, *args, **kwargs)
 
     if _is_unsloth_pipeline_parallel(model):
