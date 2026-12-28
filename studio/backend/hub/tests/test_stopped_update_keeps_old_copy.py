@@ -316,7 +316,6 @@ def test_an_older_copy_published_without_all_its_shards_stays_partial(cache, cop
 def test_an_older_copy_without_a_record_is_not_called_whole(cache):
     for name, data in OLD_FILES.items():
         cache.place(name, data)
-    # Studio wrote no manifest for the old revision, so nothing says what it should hold.
     cache.manifest(NEW_FILES, NEW)
 
     assert inventory_scan.whole_recorded_copy(REPO, QUANT, cache.repo) is None

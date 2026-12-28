@@ -3162,8 +3162,7 @@ async def get_gguf_variants_answer(
                 ),
             )
 
-        # All of the above judges the latest attempt. If that was an update that stopped, the copy it was
-        # replacing may still be whole: such a quant is out of date, not partial.
+        # The signals above describe a stopped update; the copy it was replacing may still be whole.
         kept_blobs: dict[str, dict[str, set[str]]] = {}
         for variant in partial_scan_variants:
             key = variant.quant.lower()
