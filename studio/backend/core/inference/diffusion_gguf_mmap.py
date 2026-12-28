@@ -97,7 +97,7 @@ def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False)
         raise
     parsed_parameters = {}
     for tensor, array in zip(reader.tensors, arrays):
-        weights = torch.from_numpy(array)
+        weights = torch.from_numpy(array)  # BF16 stays raw bytes, as in diffusers
         parsed_parameters[tensor.name] = (
             weights
             if tensor.tensor_type in unquantized

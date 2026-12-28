@@ -28,7 +28,7 @@ def read_threads(path: Any) -> int:
         return 0
     if raw.isdecimal():
         return min(_MAX_SET_THREADS, int(raw))
-    from .page_read_ahead import _drive_is_fast
+    from .page_read_ahead import _drive_is_fast  # several threads would make a hard disk seek
 
     return min(_MAX_THREADS, os.cpu_count() or 1) if _drive_is_fast(os.path.realpath(path)) else 1
 
@@ -84,18 +84,14 @@ def _read_on(threads: int, path: str, jobs: list) -> None:
             ended.set()
 
 
-def read_arrays(
-    path: Any,
-    reader: Any,
-    tensors: Optional[list] = None,
-) -> Optional[list]:
+def read_arrays(path: Any, reader: Any) -> Optional[list]:
     import numpy as np
 
     threads = read_threads(path)
     if not threads:
         return None
     path = str(path)
-    tensors = list(reader.tensors if tensors is None else tensors)
+    tensors = list(reader.tensors)
     start = time.perf_counter()
     arrays = [np.empty(tensor.data.shape, dtype = tensor.data.dtype) for tensor in tensors]
     jobs = _jobs(reader, tensors, arrays)
