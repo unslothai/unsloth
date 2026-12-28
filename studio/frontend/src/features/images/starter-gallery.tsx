@@ -34,15 +34,18 @@ const ICONS: Record<StarterIcon, IconSvgElement> = {
   video: Video01Icon,
 };
 
+const PINK = ["#edc4f1", "#e8aae2"] as const;
+const BLUE = ["#9ad5fb", "#86b8f9"] as const;
+const GREEN = ["#a8e4c9", "#8fdcbc"] as const;
 const GLOW: Record<StarterIcon, readonly [string, string]> = {
-  photo: ["#ffb36b", "#ff5c93"],
-  quality: ["#6fb7ff", "#8d6bff"],
-  combine: ["#74e0b2", "#3fa9d9"],
-  fast: ["#ffd66b", "#ff9257"],
-  edit: ["#f59ad0", "#a07bfa"],
-  text: ["#9fb4ff", "#5f7cff"],
-  sound: ["#7fd8ff", "#5f8dff"],
-  video: ["#ff9f8a", "#c46bff"],
+  photo: GREEN,
+  quality: BLUE,
+  combine: PINK,
+  fast: PINK,
+  edit: PINK,
+  text: BLUE,
+  sound: [PINK[1], BLUE[1]],
+  video: PINK,
 };
 
 function sizeLabel(option: StarterOption, planned: number | null | undefined): string {
@@ -76,7 +79,7 @@ function Card({
     >
       <span
         aria-hidden={true}
-        className="absolute -right-8 -top-14 size-44 rounded-full opacity-40 blur-2xl transition-opacity duration-300 group-hover/starter:opacity-65"
+        className="absolute -right-8 -top-14 size-44 rounded-full opacity-75 blur-2xl transition-opacity duration-300 group-hover/starter:opacity-100 dark:opacity-35 dark:group-hover/starter:opacity-55"
         style={{ background: `linear-gradient(140deg, ${one}, ${two})` }}
       />
       <HugeiconsIcon
