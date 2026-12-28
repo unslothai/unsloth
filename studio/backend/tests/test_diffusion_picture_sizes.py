@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,7 @@ from core.inference import diffusion_multigpu as multigpu  # noqa: E402
 from core.inference import diffusion_autoopt as autoopt  # noqa: E402
 from core.inference import diffusion_speed as ds  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
+from core.inference.diffusion_hires import HiresPass, _kick_deferred_bg_compile  # noqa: E402
 
 from .test_diffusion_backend import _loaded_backend, fake_runtime  # noqa: E402, F401
 from .test_diffusion_rocm_third_image import _engine, _wait  # noqa: E402
@@ -215,6 +217,14 @@ def test_the_number_of_compiled_sizes_stays_below_the_version_limit(unet, monkey
         job = _draw(rule, unet, B)[2]
     _finish(job)
     assert [_draw(rule, unet, C)[1:] for _ in range(4)] == [(True, None)] * 4
+    assert _draw(rule, unet, C, learns = True)[1] is True
+
+
+def test_a_failed_size_counts_towards_the_limit(unet, monkeypatch):
+    monkeypatch.setattr(bg, "_MAX_SIZES", 2)
+    rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
+    rule._given_up.add("a size whose compile failed")
+    assert [_draw(rule, unet, B)[1:] for _ in range(4)] == [(True, None)] * 4
 
 
 def test_an_offloaded_model_compiles_no_further_size(unet):
@@ -231,7 +241,9 @@ def _uncompiled(net, size):
 def test_both_passes_of_a_new_hires_picture_go_into_one_compile(unet):
     rule = bg.picture_sizes(unet, _compiled_beside_a_picture(unet, A), "cuda", LOG)
     for _ in range(3):
-        base, refine = _draw(rule, unet, B)[2], _draw(rule, unet, C)[2]
+        base = _draw(rule, unet, B)[2]
+        with bg.no_record():  # as diffusion_hires runs the refine pass
+            refine = _draw(rule, unet, C)[2]
     # The engine starts nothing between the two passes (defer_bg_kick).
     assert base is refine and len(refine.samples) == 2
     _finish(refine)
@@ -380,7 +392,7 @@ class _SdxlPipe:
 
 def test_a_session_compiles_every_size_in_use_and_no_picture_waits(unet, monkeypatch):
     engine, _log = _engine(monkeypatch, "cuda")
-    monkeypatch.setenv(bg.IDLE_ENV, "0.05")
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.05")
     pipe = _SdxlPipe(unet)
     monkeypatch.setattr(
         autoopt,
@@ -400,8 +412,8 @@ def test_a_session_compiles_every_size_in_use_and_no_picture_waits(unet, monkeyp
         resolved = {"speed_mode": {"value": "off", "source": "auto"}},
     )
 
-    def draw(width, height):
-        engine.generate(prompt = "x", width = width, height = height, steps = 1, seed = 1)
+    def draw(width, height, **kwargs):
+        engine.generate(prompt = "x", width = width, height = height, steps = 1, seed = 1, **kwargs)
         return pipe.outputs[-1]
 
     plain = _uncompiled(unet, A), _uncompiled(unet, C)
@@ -426,4 +438,13 @@ def test_a_session_compiles_every_size_in_use_and_no_picture_waits(unet, monkeyp
     assert both > held
     assert torch.allclose(draw(768, 512), plain[1], atol = 1e-4)
     assert _versions() == both
+    # Hires fix without a refine pass: the compile starts once the upscaler is done.
+    ctx = HiresPass(cancel = threading.Event(), defer_bg_kick = True)
+    for _ in range(3):
+        draw(512, 768, _hires_pass = ctx)
+    hires = engine._state.bg_compile
+    assert hires is not later and hires.state == "recording"
+    _kick_deferred_bg_compile(engine)
+    assert _wait(lambda: hires.state == "done"), hires.error
+    assert _versions() > both
     engine.unload()

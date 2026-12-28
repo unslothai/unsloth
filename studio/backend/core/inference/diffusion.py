@@ -23434,10 +23434,10 @@ class DiffusionBackend:
                         pass
                 if size_render is not None:
                     later = size_render.finished()
-                    if later is not None and (_hires_pass is None or not _hires_pass.defer_bg_kick):
+                    if later is not None:
                         bg = later
                         object.__setattr__(state, "bg_compile", later)
-                        kick_bg = True
+                        kick_bg = _hires_pass is None or not _hires_pass.defer_bg_kick
                 report_attention_run(state)
                 # Check and deregister under the lock cancel_generate takes, so a late Stop is never contradicted.
                 with self._generation_cancel_lock:

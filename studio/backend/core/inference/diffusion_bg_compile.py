@@ -1172,26 +1172,34 @@ class PictureSizes:
         learns: bool = False,
     ) -> bool:
         self._collect()
-        if learns or not self._compiled:
+        if (learns and self._room()) or not self._compiled:
             # An idle render, for which nobody waits, or no background compile succeeded: compile inside this render.
             self._compiled.add(key)
         return key in self._compiled
+
+    def _room(self) -> bool:
+        waiting = len(self._job.samples) if self._job is not None else 0
+        # A failed compile may have left versions behind.
+        return len(self._compiled) + len(self._given_up) + waiting < _MAX_SIZES
 
     def due(self, key: tuple) -> bool:
         if not self.resident or key in self._given_up:
             return False
         if self._job is not None and self._job.state != "recording":
             return False  # one compile at a time: this size's next picture asks again
-        waiting = len(self._job.samples) if self._job is not None else 0
-        if len(self._compiled) + waiting >= _MAX_SIZES:
-            return False
-        return self._pictures.get(key, 0) + 1 >= _SIZE_PICTURES
+        return self._room() and self._pictures.get(key, 0) + 1 >= _SIZE_PICTURES
 
     def record(self, key: tuple, args: tuple, kwargs: dict) -> None:
         if self._job is None:
             self._job = BackgroundCompile(self.module, logger = self.logger, seed_dir = self.seed_dir)
             self._job.later = True
-        self._job._record(self.module, args, kwargs)
+        token = _NO_RECORD.set(
+            False
+        )  # Hires fix keeps its refine pass out of the first compile only
+        try:
+            self._job._record(self.module, args, kwargs)
+        finally:
+            _NO_RECORD.reset(token)
         if self._job.state == "failed":
             self._job = None
             self._given_up.add(key)
