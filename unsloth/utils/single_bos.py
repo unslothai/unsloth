@@ -20,7 +20,7 @@ def tokenize_prompts(
     add_special_tokens = None,
     **kwargs,
 ):
-    """Per-row BOS dedup, as SFT does; add_special_tokens is only forwarded with pictures or UNSLOTH_RL_SINGLE_BOS = 0."""
+    """Per-row BOS dedup, as SFT does; a caller's add_special_tokens is honored only with pictures or UNSLOTH_RL_SINGLE_BOS = 0."""
     single = os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") != "0"
     tokenizer = (
         processing_class

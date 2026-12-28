@@ -118,7 +118,6 @@ def test_token_types_follow_the_left_padded_prompts(name, bos_in_template, monke
         assert types.tolist() == _run(generate, namespace, prompts).tolist()
         ids = _run(generate, namespace, prompts, key = "input_ids")
         bos_seen = (ids == BOS).sum(1).tolist()
-        # RLOO keeps TRL's add_special_tokens = False, GRPO adds the BOS that plain text lacks.
         assert bos_seen == [1 if bos_in_template or name == "GRPO" else 0] * 2
         if name == "GRPO":
             assert _run(code, namespace, prompts, True, "input_ids").tolist() == (

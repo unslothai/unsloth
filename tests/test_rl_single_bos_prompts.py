@@ -89,7 +89,6 @@ def test_generated_trainer_has_no_plain_text_call(name):
     assert cls.__name__.startswith("Unsloth"), f"{cls} was not patched"
     source = inspect.getsource(cls.__mro__[1])
     if "_unsloth_tokenize_prompts(" not in source:
-        # TRL 0.22, 0.23 and older RLOO pass add_special_tokens = False for every text prompt.
         assert "self.processing_class(text=prompts)" not in source
         pytest.skip("this TRL adds no BOS to text prompts")
     assert callable(vars(sys.modules[cls.__mro__[1].__module__])["_unsloth_tokenize_prompts"])
@@ -119,7 +118,7 @@ def test_processor_with_only_the_bos_text(monkeypatch):
     from unsloth.utils.single_bos import tokenize_prompts
 
     processor = _Counting(_tokenizer())
-    processor.bos_token = "<s>"  # as MllamaProcessor, which has no bos_token_id
+    processor.bos_token = "<s>"
     prompts, expected = CASES["mixed"]
     assert tokenize_prompts(processor, prompts, padding = False)["input_ids"] == expected
 
@@ -158,7 +157,6 @@ def test_every_trl_spelling_is_per_row(arguments):
         assert scope["ids"] == expected
 
 
-# The generate call of TRL 0.24 (pictures travel in kwargs) and of 0.25, which reads plain strings only there.
 _OLDER_CALLS = {
     "0.24": """
 generate_inputs = self.processing_class(
