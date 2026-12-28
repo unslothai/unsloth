@@ -22,6 +22,7 @@ BY_HAND = {
     "target1500": {"extra_args": ["--fit-target", "1500"]},
     "env900": {"env": {"LLAMA_ARG_FIT_TARGET": "900"}},
     "reserve_off": {"env": {"UNSLOTH_MEASURED_RESERVE": "0"}},
+    "dflash_target600": {"env": {"UNSLOTH_DFLASH_CACHE_FIT_TARGET_MIB": "600"}},
     "ubatch1536": {"extra_args": ["--ubatch-size", "1536"]},
 }
 FREE = (20992, 21504, 22200, 22528, 22600)
@@ -51,6 +52,10 @@ def plans(tmp_path_factory):
         for free in (21504, 22600, 24082):
             for name, given in BY_HAND.items():
                 profiles[f"{n}_{free}_{name}"] = card(n, free, **given)
+    f16 = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+    for target in ("900", "1500"):
+        given = [*f16, "--fit-target", target]
+        profiles[f"4090_short_{target}"] = card("4090", 21504, extra_args = given)
     cell = "cuda-{}|qwen4_35b_a3b_{}|v24|g4|r64|{}"
     ids = {k: cell.format("linux", "q4kxl", k) for k in profiles}
     ids["win"] = cell.format("win", "q4kxl", "4090_22200")
@@ -199,6 +204,15 @@ def test_longer_drafts_need_the_reserve_whatever_was_set_by_hand(plans):
     for name in ("4090_21504_target1500", "4090_24082_target1500", "3090_21504_target1500"):
         # The user's own target leaves enough: it stays, and so do the longer drafts.
         assert name in kept and H.flag(plans[name][2], "--fit-target") == "1500"
-    for name in ("4090_21504_target900", "4090_21504_env900", "4090_21504_reserve_off"):
+    short = ("target900", "env900", "reserve_off", "dflash_target600")
+    for name in (f"4090_21504_{given}" for given in short):
         assert H.flag(plans[name][2], "--spec-draft-n-max") == "3"
         assert not {*STEP, "LLAMA_MOE_PROMPT_CHAIN"} & set(_env(plans[name])), name
+
+
+def test_a_short_context_needs_only_the_usual_target(plans):
+    for target, drafts in (("900", "3"), ("1500", "7")):
+        row = plans[f"4090_short_{target}"]
+        assert int(H.flag(row[2], "-c")) <= 65536 and H.flag(row[2], "--fit-target") == target
+        assert H.flag(row[2], "--spec-draft-n-max") == drafts
+        assert ("GGML_CUDA_HC_STEP_FUSE" in _env(row)) == (drafts == "7")

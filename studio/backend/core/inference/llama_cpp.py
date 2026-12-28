@@ -45896,7 +45896,10 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = fit_target_margin_in(user_args or (), os.environ)
-        reserve = _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+        reserve = (
+            _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+            and not os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        )
         self._card24_sm86 = (
             _arch in _QWEN4_ARCHS
             and reserve
@@ -45918,11 +45921,14 @@ class LlamaCppBackend:
             self._card24_sm86 = self._card24_sm86 and typed_room
         if _arch in _QWEN4_ARCHS and not reserve:
             # Without the reserve the longer drafts and the desktop launch run out of video memory.
+            short = _card24_short_context(cmd)
+            usual = int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+            desktop = short and (_single_device_fit_margin(cmd, _env) or 0) >= usual
             rows = tuple(
                 r
                 for r in rows
-                if r.when not in _QWEN4_24GB_DESKTOP_LAUNCH
-                and (r.env != _DFLASH_COPY_DRAFTS_ENV or _card24_short_context(cmd))
+                if (desktop or r.when not in _QWEN4_24GB_DESKTOP_LAUNCH)
+                and (short or r.env != _DFLASH_COPY_DRAFTS_ENV)
             )
         if (
             margin is not None
