@@ -119,6 +119,7 @@ function images() {
     transformerQuant: "auto",
     textEncoderQuant: "auto",
     restoredFrom: { current: null },
+    usedPrompts: { current: {} },
     ...imageDefaults,
     defaultSizeFor: () => null,
     cancelSeq: { current: 0 },
