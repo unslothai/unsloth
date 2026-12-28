@@ -5867,7 +5867,7 @@ class CfgParallelRouter:
                 _settled_util_pct(
                     self.secondary.index,
                     _smi_util_pct(self.secondary.index),
-                    own_mib or int(self.had_copy),
+                    own_mib or int(self.had_copy and not self.lent),  # lent: asked again below
                 )
                 if automatic
                 else None
