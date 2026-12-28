@@ -13,6 +13,7 @@ import {
   threadSources,
   withNetEdits,
 } from "../src/features/chat/lib/chat-summary.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 test("sources are the user's attachments and cited pages, newest first, each once", () => {
   const source = (url: string) => ({ type: "source", sourceType: "url", url });
@@ -52,4 +53,8 @@ test("a chat file takes its net diff, no edits when it is back, and its own list
   );
   const unclear = { path: "changed", net: { diff: null, status: "modified" } } as EditedFile;
   assert.deepEqual(withNetEdits([file("changed")], [unclear], () => "s")[0]?.edits, [""], "still marked as edited");
+});
+
+test("the summary's chat changes leave out files that are back where they started", () => {
+  assert.match(readSrc("features/chat/components/chat-summary.tsx"), /const edits = stillChanged\(useChatEdits\(\)\);/);
 });

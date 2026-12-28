@@ -2671,6 +2671,21 @@ def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):
     assert next(changes)[0] == "b.txt" and len(read) == 4
 
 
+def test_net_diffs_too_large_together_leave_the_counts(chat, monkeypatch):
+    from routes import chat_history
+
+    workdir, _history = chat
+    file_history.set_turn("chat-1", "u1")
+    names = ("a.txt", "b.txt", "c.txt")
+    for name, new in zip(names, ("two", "two" * 100, "three")):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+        _edit(name, "one", new)
+    monkeypatch.setattr(chat_history, "_NET_DIFFS_MAX", 100)
+    found = _net(monkeypatch, *(("u1", name) for name in names))
+    assert [found[name]["diff"] is None for name in names] == [False, True, False]
+    assert (found["b.txt"]["added"], found["b.txt"]["removed"]) == (1, 1)
+
+
 def test_reading_net_changes_records_nothing(chat, monkeypatch):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")

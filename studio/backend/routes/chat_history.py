@@ -3125,6 +3125,9 @@ class ChatNetChange(BaseModel):
     truncated: bool = False
 
 
+_NET_DIFFS_MAX = 8 * 1024 * 1024
+
+
 class ChatNetChanges(BaseModel):
     files: list[ChatNetChange]
     latest: list[ChatNetChange]
@@ -3146,8 +3149,16 @@ def get_thread_net_changes(
     edits = [(edit.turn_id, edit.path) for edit in payload.edits]
 
     def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
-        found = file_history.store().net_changes(thread_id, edits, turn_id)
-        return [net_file_diff(*change) for change in found]
+        listed, size = [], 0
+        for contents in file_history.store().net_changes(thread_id, edits, turn_id):
+            change = net_file_diff(*contents)
+            length = len(change.get("diff") or "")
+            if size + length > _NET_DIFFS_MAX:
+                change["diff"] = None  # still listed, with its line counts
+            else:
+                size += length
+            listed.append(change)
+        return listed
 
     reply = payload.latest_reply
     latest: list[dict] = []
