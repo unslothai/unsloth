@@ -2760,6 +2760,8 @@ def replace_thread_messages(
     current_subject: str = Depends(get_current_subject),
     response: Response = None,
 ):
+    from core.inference.tools import drop_attachment_copies
+
     mismatched_ids = [message.id for message in payload.messages if message.threadId != thread_id]
     if mismatched_ids:
         preview = ", ".join(mismatched_ids[:5])
@@ -2772,6 +2774,7 @@ def replace_thread_messages(
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     messages = [message.model_dump() for message in payload.messages]
     first_save = not chat_thread_has_messages(thread_id)
+    files = chat_attachment_files([thread_id]) if payload.pruneMissing else set()
     try:
         with chat_revision_probe(thread_id) as probe:
             synced = sync_chat_messages(
@@ -2801,6 +2804,8 @@ def replace_thread_messages(
         ) from exc
     if first_save:
         temporary_media.release(thread_id)
+    if files:
+        drop_attachment_copies(files - chat_attachment_files([thread_id]), [thread_id])
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessageListResponse(messages = [ChatMessage(**m) for m in synced or ()])
