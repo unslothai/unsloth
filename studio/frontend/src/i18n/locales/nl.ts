@@ -1244,6 +1244,11 @@ export const nl = {
     showPrompt: "Prompt tonen",
     hidePrompt: "Prompt verbergen",
   },
+  gpuMemoryNotice: {
+    title: "Het model is vertraagd",
+    description:
+      "Een ander programma gebruikt het geheugen van de grafische kaart. Sluit het om de volle snelheid terug te krijgen.",
+  },
   chatMenu: {
     more: "Chatopties",
     copy: "Kopiëren",

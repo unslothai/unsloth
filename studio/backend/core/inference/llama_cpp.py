@@ -48079,6 +48079,7 @@ class LlamaCppBackend:
                 # (slots set by hand, slots the card surely holds): a part of the model may run from RAM for them.
                 _slots_kept: Optional[tuple[int, int]] = None
                 _kv_step_for_slots = False
+                _mm_as_f16 = False
                 # --no-mmproj-offload gates clip.cpp's whole GPU backend, so a pinned projector uses no VRAM.
                 _mmproj_cpu_pinned = bool(
                     launch_mmproj_path
@@ -49435,17 +49436,24 @@ class LlamaCppBackend:
                         ctx: int,
                         slots: Optional[int] = None,
                         ubatch: Optional[int] = None,
+                        draft_kv_type: Optional[str] = None,
                     ) -> int:
                         if mtp_overhead_fn is None:
                             return 0
                         if _gemma_resident_draft_ub:
                             ubatch = _gemma_resident_draft_ub
+                        types = (
+                            {"_ck": draft_kv_type, "_cv": draft_kv_type} if draft_kv_type else {}
+                        )
                         if slots is None:
                             if ubatch:
-                                return mtp_overhead_fn(ctx, _n_ubatch = ubatch)
-                            return mtp_overhead_fn(ctx)
+                                return mtp_overhead_fn(ctx, _n_ubatch = ubatch, **types)
+                            return mtp_overhead_fn(ctx, **types)
                         return mtp_overhead_fn(
-                            ctx, _np = slots, _n_ubatch = ubatch if ubatch else _effective_ubatch
+                            ctx,
+                            _np = slots,
+                            _n_ubatch = ubatch if ubatch else _effective_ubatch,
+                            **types,
                         )
 
                     def _kv_bytes(
@@ -49779,6 +49787,9 @@ class LlamaCppBackend:
                             _n_ubatch: Optional[int] = _effective_ubatch,
                             _n: int = _mtp_eff_n_max,
                             _rollback: bool = _target_rollback,
+                            # Unused: the drafter's cache is in host RAM.
+                            _ck: Optional[str] = None,
+                            _cv: Optional[str] = None,
                         ) -> int:
                             if _n <= 0:
                                 return 0
@@ -49995,6 +50006,7 @@ class LlamaCppBackend:
                             need: int,
                             devices: list,
                             ctx: Optional[int] = None,
+                            kv_type: Optional[str] = None,
                         ) -> bool:
                             _probe_ctx_at = _mm_floor_ctx if ctx is None else ctx
                             return (
@@ -50004,9 +50016,11 @@ class LlamaCppBackend:
                                     usable_fraction = _mm_frac,
                                     total_by_idx = total_by_idx,
                                     per_device_overhead_bytes = _pipeline_overhead_bytes
-                                    + _cc_bytes(_probe_ctx_at),
+                                    + _cc_bytes(_probe_ctx_at, cache_type = kv_type),
                                     min_gpus = _layer_min_gpus,
-                                    split_extra_bytes = _cc_split_extra(_probe_ctx_at),
+                                    split_extra_bytes = _cc_split_extra(
+                                        _probe_ctx_at, cache_type = kv_type
+                                    ),
                                     shared_gpu_ids = _shared_gpu_ids,
                                 )
                                 if _mm_split_aware
@@ -50040,6 +50054,37 @@ class LlamaCppBackend:
                                 - int(mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)),
                                 _mm_discrete,
                             )
+
+                        def _mm_sib_needs_fit(need: int, without: int) -> bool:
+                            tries: list = [(None, 0)]
+                            if (
+                                _mm_need_has_cc
+                                and not explicit_ctx
+                                and _kv_bytes(_mm_floor_ctx)
+                                < _kv_bytes(_mm_floor_ctx, kv_type = "f16")
+                            ):
+                                _own, _f16 = (
+                                    _kv_bytes(_mm_floor_ctx, kv_type = t)
+                                    + _cc_bytes(_mm_floor_ctx, cache_type = t)
+                                    + _mtp_bytes(_mm_floor_ctx, draft_kv_type = t)
+                                    for t in (None, "f16")
+                                )
+                                # Else a lighter cache stays here with less context than f16 beside a CPU projector.
+                                tries.append(("f16", max(0, _f16 - _own)))
+                            for t, extra in tries:
+                                if _mm_probe_needs_fit(need + extra, _mm_budgeted_gpus, None, t):
+                                    return True
+                                if (
+                                    _mm_discrete
+                                    and _layer_min_gpus <= len(_mm_discrete)
+                                    and _mm_probe_needs_fit(need + extra, _mm_discrete, None, t)
+                                    and not _mm_probe_needs_fit(
+                                        without + extra, _mm_discrete, None, t
+                                    )
+                                ):
+                                    return True
+                            return False
+
                         _mm_small_orig: Optional[tuple] = None
                         if (
                             _mm_needs_fit
@@ -50062,20 +50107,7 @@ class LlamaCppBackend:
                                     + _mm_sib_bytes
                                     + int(_mm_sib_bytes * (self._MMPROJ_VRAM_SAFETY - 1.0))
                                 )
-                                _sib_needs_fit = _mm_probe_needs_fit(
-                                    _mm_need_sib, _mm_budgeted_gpus
-                                )
-                                if (
-                                    not _sib_needs_fit
-                                    and _mm_discrete
-                                    and _layer_min_gpus <= len(_mm_discrete)
-                                ):
-                                    _sib_needs_fit = _mm_probe_needs_fit(
-                                        _mm_need_sib, _mm_discrete
-                                    ) and not _mm_probe_needs_fit(
-                                        _mm_need - _mm_proj_reserve, _mm_discrete
-                                    )
-                                if _sib_needs_fit:
+                                if _mm_sib_needs_fit(_mm_need_sib, _mm_need - _mm_proj_reserve):
                                     continue
                                 logger.info(
                                     "Auto: using the smaller vision projector %s (%.1f GB) instead "
@@ -50130,24 +50162,25 @@ class LlamaCppBackend:
                                 proj: int,
                                 drafter: bool = True,
                                 slots: Optional[int] = None,
+                                kv_type: Optional[str] = None,
                             ) -> bool:
                                 if slots is None:
-                                    kv = _kv_bytes(ctx)
-                                    cc = _cc_bytes(ctx)
-                                    mtp = _mtp_bytes(ctx)
+                                    kv = _kv_bytes(ctx, kv_type = kv_type)
+                                    cc = _cc_bytes(ctx, cache_type = kv_type)
+                                    mtp = _mtp_bytes(ctx, draft_kv_type = kv_type)
                                 else:
                                     _ub = _ubatch_for_slots(slots)
                                     kv = self._estimate_kv_cache_bytes(
                                         ctx,
-                                        _mm_step_type or cache_type_kv,
+                                        kv_type or _mm_step_type or cache_type_kv,
                                         n_parallel = slots,
                                         swa_full = swa_full,
                                         kv_unified = planned_kv_unified,
                                         n_ubatch = _ub,
                                         flash_attn = planned_flash_attn,
                                     )
-                                    cc = _cc_bytes(ctx, 1, slots, _mm_step_type)
-                                    mtp = _mtp_bytes(ctx, slots, _ub)
+                                    cc = _cc_bytes(ctx, 1, slots, kv_type or _mm_step_type)
+                                    mtp = _mtp_bytes(ctx, slots, _ub, kv_type)
                                 need = (
                                     gguf_size
                                     - _host_input_bytes_now(gguf_size)
@@ -50160,12 +50193,15 @@ class LlamaCppBackend:
                                 )
                                 if drafter:
                                     need += self._MTP_DRAFT_COMPUTE_BYTES + mtp
-                                return not _mm_probe_needs_fit(need, _mm_budgeted_gpus, ctx)
+                                return not _mm_probe_needs_fit(
+                                    need, _mm_budgeted_gpus, ctx, kv_type
+                                )
 
                             def _mm_max_ctx(
                                 proj: int,
                                 drafter: bool,
                                 slots: Optional[int] = None,
+                                kv_type: Optional[str] = None,
                             ) -> int:
                                 lo, hi = 0, effective_ctx // 256
                                 drops = self._ctx_price_drops(slots or n_parallel)
@@ -50175,14 +50211,16 @@ class LlamaCppBackend:
                                         self._largest_fitting_ctx(
                                             lo,
                                             hi,
-                                            lambda u: _mm_fits_at(u * 256, proj, drafter, slots),
+                                            lambda u: _mm_fits_at(
+                                                u * 256, proj, drafter, slots, kv_type
+                                            ),
                                             (d // 256 for d in drops),
                                         )
                                         or 0
                                     )
                                 while lo < hi:
                                     mid = (lo + hi + 1) // 2
-                                    if _mm_fits_at(mid * 256, proj, drafter, slots):
+                                    if _mm_fits_at(mid * 256, proj, drafter, slots, kv_type):
                                         lo = mid
                                     else:
                                         hi = mid - 1
@@ -50208,20 +50246,30 @@ class LlamaCppBackend:
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             )
 
-                            def _mm_keeps_drafter(proj: int) -> bool:
-                                ctx_wo = _mm_max_ctx(proj, False)
-                                if _mmproj_drafter_kept(
-                                    _mm_df_kind, ctx_wo, _mm_max_ctx(proj, True)
-                                ):
-                                    return True
+                            def _mm_drafter_ctx(proj: int, kv_type: Optional[str] = None) -> int:
+                                ctx_wo = _mm_max_ctx(proj, False, None, kv_type)
+                                _c = _mm_max_ctx(proj, True, None, kv_type)
+                                if _mmproj_drafter_kept(_mm_df_kind, ctx_wo, _c):
+                                    return _c
                                 if not _mm_slots_reducible:
-                                    return False
+                                    return 0
                                 for _s in range(n_parallel - 1, _slots_floor - 1, -1):
                                     _keep = 1 - (_MTP_SLOT_CTX_TRIM if _s == 1 else 0)
-                                    _c = _mm_max_ctx(proj, True, _s)
+                                    _c = _mm_max_ctx(proj, True, _s, kv_type)
                                     if _c > 0 and _c >= ctx_wo * _keep:
-                                        return True
-                                return False
+                                        return _c
+                                return 0
+
+                            def _mm_keeps_drafter(proj: int) -> bool:
+                                return _mm_drafter_ctx(proj) > 0
+
+                            def _mm_launch_ctx(proj: int, kv_type: Optional[str] = None) -> int:
+                                if _mm_mtp_on_gpu:
+                                    if _mm_df_kind is None:
+                                        return _mm_max_ctx(proj, True, None, kv_type)
+                                    if _kept := _mm_drafter_ctx(proj, kv_type):
+                                        return _kept
+                                return _mm_max_ctx(proj, False, None, kv_type)
 
                             def _mm_plan_ctx(proj: int) -> int:
                                 drafter = _mm_mtp_on_gpu and (
@@ -50250,7 +50298,7 @@ class LlamaCppBackend:
                                     return _pair
                                 return None
 
-                            def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
+                            def _mm_small_where(path, proj: int, ok) -> Optional[tuple]:
                                 if not (
                                     _mmproj_small_sibling_enabled()
                                     and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
@@ -50260,9 +50308,31 @@ class LlamaCppBackend:
                                     path, (_mmproj_small_fetched, _mmproj_q8_fetched)
                                 ):
                                     _bytes = self._mmproj_vram_bytes(_cand)
-                                    if 0 < _bytes < proj and not _mm_ctx_cost(_bytes):
+                                    if 0 < _bytes < proj and ok(_bytes):
                                         return _cand, _bytes
                                 return None
+
+                            def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
+                                return _mm_small_where(path, proj, lambda b: not _mm_ctx_cost(b))
+
+                            def _mm_small_as_f16(path, proj: int) -> Optional[tuple]:
+                                """Every cache type follows this file, or a lighter one keeping the large file could get less context."""
+
+                                def _pays(b: int) -> bool:
+                                    if _mm_launch_ctx(b) <= _mm_launch_ctx(proj):
+                                        return False
+                                    if (
+                                        _mm_df_mode != "off"
+                                        and _mm_df_kind is not None
+                                        and not _mm_drafter_ctx(proj, "f16")
+                                        and _mm_drafter_ctx(b, "f16")
+                                    ):
+                                        return True
+                                    return _mm_launch_ctx(b, "f16") >= 2 * max(
+                                        1, _mm_launch_ctx(proj, "f16")
+                                    )
+
+                                return _mm_small_where(path, proj, _pays)
 
                             if (
                                 _mm_df_mode != "off"
@@ -50327,8 +50397,12 @@ class LlamaCppBackend:
                                         launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
                                     _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                            if not _mmproj_cpu_pinned and (_mm_cost := _mm_ctx_cost(mmproj_size)):
-                                _mm_small = _mm_small_keeping_ctx(launch_mmproj_path, mmproj_size)
+                            _mm_cost = None
+                            if not _mmproj_cpu_pinned:
+                                _mm_cost = _mm_ctx_cost(mmproj_size)
+                                _mm_small = (
+                                    _mm_small_keeping_ctx if _mm_cost else _mm_small_as_f16
+                                )(launch_mmproj_path, mmproj_size)
                                 if _mm_small:
                                     logger.info(
                                         "Auto: using the smaller vision projector %s (%.1f GB) instead of "
@@ -50338,13 +50412,12 @@ class LlamaCppBackend:
                                         _mm_small[1] / 1e9,
                                         Path(launch_mmproj_path).name,
                                         mmproj_size / 1e9,
-                                        _mm_cost[0],
+                                        _mm_cost[0] if _mm_cost else _mm_launch_ctx(mmproj_size),
                                     )
                                     model_size += _mm_small[1] - mmproj_size
                                     launch_mmproj_path, mmproj_size = _mm_small
+                                    _mm_as_f16 = not _mm_cost
                                     _mm_cost = None
-                            else:
-                                _mm_cost = None
                             if _mm_cost and _mm_ctx_cpu_ok:
                                 if _mm_small_orig is not None:
                                     launch_mmproj_path, mmproj_size, model_size = _mm_small_orig
@@ -50384,18 +50457,7 @@ class LlamaCppBackend:
                                         if not 0 < _sb < _sz:
                                             continue
                                         _ns = _need - _reserve + _sb + int(_sb * _safety)
-                                        _snf = _mm_probe_needs_fit(_ns, _mm_budgeted_gpus)
-                                        if (
-                                            not _snf
-                                            and _mm_discrete
-                                            and _layer_min_gpus <= len(_mm_discrete)
-                                        ):
-                                            _snf = _mm_probe_needs_fit(
-                                                _ns, _mm_discrete
-                                            ) and not _mm_probe_needs_fit(
-                                                _need - _reserve, _mm_discrete
-                                            )
-                                        if _snf:
+                                        if _mm_sib_needs_fit(_ns, _need - _reserve):
                                             continue
                                         _orig, _p, _sz, _need, _nf = _p, _sib, _sb, _ns, False
                                         break
@@ -50435,11 +50497,14 @@ class LlamaCppBackend:
                                                 return (_cand, "gpu")
                                         if _spec_canon_requested == "auto":
                                             return (_orig or _p, "cpu")
-                                if _mm_ctx_cost is not None and _mm_ctx_cost(_sz):
-                                    _small = _mm_small_keeping_ctx(_p, _sz)
+                                if _mm_ctx_cost is not None:
+                                    _cost = _mm_ctx_cost(_sz)
+                                    _small = (_mm_small_keeping_ctx if _cost else _mm_small_as_f16)(
+                                        _p, _sz
+                                    )
                                     if _small:
                                         return (_small[0], "gpu")
-                                    if _mm_ctx_cpu_ok:
+                                    if _cost and _mm_ctx_cpu_ok:
                                         return (_orig or _p, "cpu")
                                 return (_p, "gpu")
                             except NameError:
@@ -51110,6 +51175,8 @@ class LlamaCppBackend:
                             and not _both_fit_somewhere
                             and _slots_reducible
                             and not _dflash_keeps_plan
+                            # The large projector would have kept them.
+                            and not (_mm_as_f16 and _qwen4_ctx_shrink)
                         ):
                             _mtp_slots = _mtp_slots_ctx = 0
                             _slot_cands = []
@@ -60965,10 +61032,11 @@ class LlamaCppBackend:
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])
                     logger.info(f"Using mmproj for vision: {launch_mmproj_path}")
-                    _image_tokens = (
-                        _image_detail_tokens(
+
+                    def _detail_tokens(size: int) -> Optional[int]:
+                        return _image_detail_tokens(
                             self._mmproj_projector_type,
-                            mmproj_size,
+                            size,
                             effective_ctx // max(1, n_parallel or 1),
                             reserve_share = self._MMPROJ_VRAM_SAFETY - 1.0,
                             shared_memory = any(
@@ -60982,6 +61050,9 @@ class LlamaCppBackend:
                             ),
                             extra_args = extra_args,
                         )
+
+                    _image_tokens = (
+                        _detail_tokens(mmproj_size)
                         if gpus
                         and not use_fit
                         and not _mmproj_cpu_pinned
@@ -60994,10 +61065,23 @@ class LlamaCppBackend:
                     if _image_tokens and _build_caps_image_tokens(binary):
                         _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
                         cmd.extend(_image_detail_flags)
+                        _detail_cut = ""
+                        if (
+                            mmproj_path
+                            and launch_mmproj_path != mmproj_path
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                        ):
+                            _full = _detail_tokens(self._mmproj_vram_bytes(mmproj_path))
+                            if _full and _full > _image_tokens:
+                                _detail_cut = (
+                                    f" with {Path(launch_mmproj_path).name}, in place of {_full} "
+                                    f"with {Path(mmproj_path).name}"
+                                )
                         logger.info(
-                            "Pictures may take up to %d tokens each, for small print (%s=0 keeps "
+                            "Pictures may take up to %d tokens each%s, for small print (%s=0 keeps "
                             "llama.cpp's lower default).",
                             _image_tokens,
+                            _detail_cut,
                             _IMAGE_DETAIL_ENV,
                         )
                     # Projector ignores --gpu-layers: pin to CPU; emit after extras, last wins.

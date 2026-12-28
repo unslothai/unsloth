@@ -1242,6 +1242,11 @@ export const pl = {
     showPrompt: "Pokaż prompt",
     hidePrompt: "Ukryj prompt",
   },
+  gpuMemoryNotice: {
+    title: "Model działa wolniej",
+    description:
+      "Inny program używa pamięci karty graficznej. Zamknij go, aby przywrócić pełną szybkość.",
+  },
   chatMenu: {
     more: "Opcje czatu",
     copy: "Kopiuj",
