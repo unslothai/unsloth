@@ -2639,6 +2639,24 @@ def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monk
     assert counts(old, swapped) is None
 
 
+def test_a_diff_of_a_very_long_file_does_not_hold_every_unchanged_line(monkeypatch):
+    import tracemalloc
+
+    from core import project_files
+
+    before, after = (b"%s\n" % end + b"0\n" * 100_000 + b"%s\n" % end for end in (b"a", b"A"))
+    tracemalloc.start()
+    try:
+        change = project_files.net_file_diff("a.txt", before, after)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert (change["added"], change["removed"]) == (2, 2)
+    assert peak < 10_000_000
+    monkeypatch.setattr(project_files, "_DIFF_LINES_MAX", 200_000)
+    assert project_files.net_file_diff("a.txt", before, after)["diff"] is None
+
+
 def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")

@@ -502,6 +502,7 @@ def parse_porcelain(data: bytes) -> list[dict]:
 
 _DIFF_CONTEXT = 3
 _DIFF_STEPS_MAX = 2_000_000
+_DIFF_LINES_MAX = 2_000_000
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -751,8 +752,8 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     when finding it takes too long."""
     # A line only one side has is never in a run, so leaving it out changes nothing but the time.
     shared = set(old) & set(new)
-    left = [index for index, line in enumerate(old) if line in shared]
-    right = [index for index, line in enumerate(new) if line in shared]
+    left = array("q", (index for index, line in enumerate(old) if line in shared))
+    right = array("q", (index for index, line in enumerate(new) if line in shared))
     ends, trace, steps = {1: 0}, [], 0
     for depth in range(len(left) + len(right) + 1):
         trace.append(array("q", (ends.get(k, -1) for k in range(-depth - 1, depth + 2))))
@@ -770,32 +771,34 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
                 return None
             continue
         break
-    pairs, x, y = [], len(left), len(right)
+    runs: list[tuple] = []
+    x, y = len(left), len(right)
     for depth in range(len(trace) - 1, -1, -1):
         reached, k = trace[depth], x - y
         before, after = reached[k + depth], reached[k + depth + 2]
         down = k == -depth or (k != depth and before < after)
         start = after if down else before + 1
-        pairs += [(left[at], right[at - k]) for at in range(x - 1, start - 1, -1)]
+        for at in range(x - 1, start - 1, -1):
+            i, j = left[at], right[at - k]
+            if runs and runs[-1][:2] == (i + 1, j + 1):
+                runs[-1] = (i, j, runs[-1][2] + 1)
+            else:
+                runs.append((i, j, 1))
         x, y = (start, start - k - 1) if down else (start - 1, start - k)
-    runs: list[tuple] = []
-    for i, j in reversed(pairs):
-        if runs and (i, j) == (runs[-1][0] + runs[-1][2], runs[-1][1] + runs[-1][2]):
-            runs[-1] = (*runs[-1][:2], runs[-1][2] + 1)
-        else:
-            runs.append((i, j, 1))
-    return runs
+    return runs[::-1]
 
 
 def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> dict:
     """Status, line counts and diff between two contents of a file, None meaning no file. The diff is
     None when there is no line to show, as in a binary or empty file or when only line endings changed,
-    or when too much changed to count it exactly."""
+    or when the file is too long or too much changed to count it exactly."""
     if before == after:
         return {"path": path, "status": "unchanged"}
     status = "added" if before is None else "deleted" if after is None else "modified"
     unclear = {"path": path, "status": status, "diff": None}
     if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
+        return unclear
+    if sum((data or b"").count(b"\n") for data in (before, after)) > _DIFF_LINES_MAX:
         return unclear
     old, new = _text_lines(before), _text_lines(after)
     head = len(os.path.commonprefix([old, new]))
