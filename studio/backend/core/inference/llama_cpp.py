@@ -19585,7 +19585,6 @@ _PIN_OPT_INS = (
         gpu_only = True,
     ),
     *_QWEN4_VULKAN_ROOM_PINS,
-    # R9700: 8K and 16K prompts 1.03x, writing and memory equal. COMPACT keeps the drafter's plans small.
     _PinOptIn(
         "GGML_ALLOC_PLANS",
         "UNSLOTH_ALLOC_PLANS",
