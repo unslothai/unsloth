@@ -260,3 +260,82 @@ def test_rows_after_a_tiled_weight_keep_their_bits(monkeypatch):
     optimizer.param_groups[1]["params"] = views + rows
     optimizer.step()
     assert all(_state_bits(optimizer, p) == 8 for p in rows)
+
+
+def _embedding_lora_model():
+    torch.manual_seed(0)
+    base = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 256,
+            hidden_size = HIDDEN,
+            intermediate_size = 512,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            num_key_value_heads = 2,
+            tie_word_embeddings = False,
+        )
+    )
+    config = peft.LoraConfig(
+        r = ROWS,
+        lora_alpha = ROWS,
+        target_modules = ["q_proj", "v_proj", "embed_tokens"],
+        init_lora_weights = False,
+    )
+    return peft.get_peft_model(base, config)
+
+
+@pytest.mark.parametrize(
+    "optim_args, env, bits",
+    [
+        ("embedding_bits=8", None, 8),
+        ("embedding_bits=32", None, 32),
+        ("embedding_32bit=True", None, 32),
+        (None, "8", 8),
+        ("embedding_bits=4", None, 4),
+        (None, None, 4),  # unasked: LoRA factors keep 4-bit state
+    ],
+)
+def test_input_embedding_lora_factors_take_the_requested_bits(optim_args, env, bits, monkeypatch):
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", env)
+    model = _embedding_lora_model()
+    args = UnslothTrainingArguments(
+        output_dir = "unused",
+        optim = "adamw_4bit_unsloth",
+        optim_args = optim_args,
+        report_to = "none",
+        use_cpu = True,
+    )
+    named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    factors = [p for n, p in named if "lora_embedding_" in n]
+    lora = [p for n, p in named if "lora_" in n and "lora_embedding_" not in n]
+    assert len(factors) == 2 and all(p.numel() == ROWS * HIDDEN for p in factors)
+    assert lora and all(p.numel() == ROWS * HIDDEN for p in lora)
+
+    cls, kwargs = Trainer.get_optimizer_cls_and_kwargs(args, model)
+    groups = [{"params": [p for _, p in named], "weight_decay": 0.0}]
+    optimizer = cls(groups, **kwargs)
+    ids = torch.randint(0, 256, (2, 12))
+    model(input_ids = ids, labels = ids).loss.backward()
+    optimizer.step()
+
+    assert [_state_bits(optimizer, p) for p in factors] == [bits, bits]
+    assert all(_state_bits(optimizer, p) == 4 for p in lora)
+
+    from unsloth.optimizers.state_size import state_bytes_fn
+
+    price = state_bytes_fn("adamw_4bit_unsloth", model, args)
+    for p in factors + lora:
+        actual = sum(
+            v.numel() * v.element_size()
+            for k, v in optimizer.state[p].items()
+            if torch.is_tensor(v) and k != "step"
+        )
+        assert price(p) == actual, (price(p), actual, _state_bits(optimizer, p))
+
+    from unsloth import parallel_auto as P
+
+    per = P._adamw_4bit_row_bytes(args, model, "adamw_4bit_unsloth")
+    assert set(per) == ({id(p) for p in factors} if bits != 4 else set())

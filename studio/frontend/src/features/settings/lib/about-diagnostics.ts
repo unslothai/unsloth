@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { hardwareGpuMemoryGb } from "../../../hooks/gpu-vram.ts";
+import { UNSLOTH_LLAMA_CPP_NAME } from "../../../lib/llama-cpp-name.ts";
 import { npuVersionTag } from "../../npu/runtime-versions.ts";
 import {
   type DesktopAppVersion,
@@ -100,7 +101,7 @@ export function formatAboutDiagnostics(input: AboutDiagnosticsInput): string {
   if (desktop) addLine(lines, "Backend Version", input.studioVersion);
   addLine(
     lines,
-    "llama.cpp",
+    UNSLOTH_LLAMA_CPP_NAME,
     hardware?.llamaCpp ?? llamaStatus?.llama?.installed_tag,
   );
   addLine(lines, "whisper.cpp", llamaStatus?.whisper?.installed_tag);

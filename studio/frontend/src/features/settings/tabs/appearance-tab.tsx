@@ -3,6 +3,7 @@
 
 // Keep the background settings UI in this lazy tab, outside the chat startup barrel.
 // eslint-disable-next-line no-restricted-imports
+import { HolidaySettingsRow } from "@/features/holiday";
 import {
   ChatBackgroundControls,
   GlassControls,
@@ -10,7 +11,7 @@ import {
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useChatRuntimeStore } from "@/features/chat";
+import { ModelPickerSizeSection } from "../components/model-picker-size-controls";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -35,14 +36,18 @@ import {
   UiFontSizeRow,
 } from "../components/appearance-custom-controls";
 import { CodeDisplayPreview } from "../components/code-display-preview";
-import { ColorThemeSelect } from "../components/color-theme-select";
+import {
+  ColorThemeSelect,
+  usePaletteName,
+} from "../components/color-theme-select";
 import { GreetingSettingsRows } from "../components/greeting-controls";
 import { GpuRenderingSegmented } from "../components/gpu-rendering-segmented";
+import { NvidiaVideoMemoryRow } from "../components/nvidia-video-memory-row";
 import { SettingsRow } from "../components/settings-row";
 import { SidebarMenuCustomizer } from "../components/sidebar-menu-customizer";
 import { SidebarNavCustomizer } from "../components/sidebar-nav-customizer";
 import { SettingsSection } from "../components/settings-section";
-import { ThemeFileSection } from "../appearance-theme/theme-file-section";
+import { ThemeCodeActions } from "../appearance-theme/theme-file-section";
 import { ThemeSegmented } from "../components/theme-segmented";
 import { gpuRenderingNotes } from "../gpu-rendering-notes";
 import { useGpuRenderingSetting } from "../hooks/use-gpu-rendering-setting";
@@ -164,12 +169,7 @@ function GpuRenderingRow() {
 
 export function AppearanceTab() {
   const t = useT();
-  const pickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.pickerMonochromeIcons,
-  );
-  const setPickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.setPickerMonochromeIcons,
-  );
+  const paletteName = usePaletteName();
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
   const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
@@ -216,8 +216,12 @@ export function AppearanceTab() {
           <ThemeSegmented />
         </SettingsRow>
         <SettingsRow label={t("settings.appearance.palette.label")}>
-          <ColorThemeSelect />
+          <div className="flex items-center gap-1">
+            <ThemeCodeActions themeName={paletteName} />
+            <ColorThemeSelect />
+          </div>
         </SettingsRow>
+        <HolidaySettingsRow />
         <SettingsRow label={t("settings.appearance.custom.colors.accent")}>
           <ActiveColorControl
             colorKey="accent"
@@ -315,19 +319,9 @@ export function AppearanceTab() {
         <SettingsRow label={t("chatBackground.outline")}>
           <ComposerOutlineSliderRow />
         </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-          description={t(
-            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
-          )}
-        >
-          <Switch
-            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-            checked={pickerMonochromeIcons}
-            onCheckedChange={setPickerMonochromeIcons}
-          />
-        </SettingsRow>
       </SettingsSection>
+
+      <ModelPickerSizeSection />
 
       <SettingsSection title={t("settings.appearance.code.title")}>
         <SettingsRow
@@ -356,11 +350,10 @@ export function AppearanceTab() {
         ))}
       </SettingsSection>
 
-      <ThemeFileSection />
-
       {isTauri ? (
         <SettingsSection title={t("settings.appearance.gpuRendering.sectionTitle")}>
           <GpuRenderingRow />
+          <NvidiaVideoMemoryRow />
         </SettingsSection>
       ) : null}
 

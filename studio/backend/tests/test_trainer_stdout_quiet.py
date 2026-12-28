@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HF progress stdout must stay out of the server log, where it corrupts structlog JSON lines."""
-
 from __future__ import annotations
 
 import sys
@@ -23,7 +21,6 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stubs a dep the backend pytest job lacks, so collection succeeds; real installs are left alone."""
     if name in sys.modules:
         return
     try:
@@ -48,8 +45,7 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
 
-# Drop the stubs once tmod is bound: _shared_policy branches on `"unsloth" in sys.modules`
-# and a stub would make test_dataset_map_num_proc.py skip.
+# A leftover stub skips tests.
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
@@ -117,7 +113,7 @@ def test_a_trainer_that_rejects_removal_does_not_raise():
         def remove_callback(self, cls):
             raise RuntimeError("no callbacks here")
 
-    tmod._drop_hf_stdout_callbacks(_Hostile())  # must not propagate
+    tmod._drop_hf_stdout_callbacks(_Hostile())
 
 
 def test_a_trainer_without_remove_callback_does_not_raise():

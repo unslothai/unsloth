@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's own vLLM engine (fast_inference = False) with a MoE model: vLLM re-lays out unquantized
-expert weights after load (FlashInfer TRTLLM / CUTLASS on Blackwell, ROCm AITER), so the sync must
-go through vLLM's in-place reload, which re-runs that processing, and must send every weight.
-Dense models, older vLLM and the kill switch keep the per-tensor load_weights path."""
+"""vLLM may re-lay out unquantized MoE expert weights, so sync must reload and send every weight."""
 
 import types
 
@@ -21,8 +18,6 @@ from tests.test_vllm_sync_skips_frozen_weights import (
 
 
 class _MoEEngine(torch.nn.Module):
-    """Fake vLLM model: one FusedMoE-like module (w13_weight) plus a recorder."""
-
     def __init__(
         self,
         moe = True,

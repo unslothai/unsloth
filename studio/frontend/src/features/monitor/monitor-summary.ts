@@ -3,6 +3,7 @@
 
 import { formatTemperature } from "../../components/monitor-details.ts";
 import type { GpuDevice, SystemInfoResponse } from "../../hooks/use-system.ts";
+import { UNSLOTH_LLAMA_CPP_NAME } from "../../lib/llama-cpp-name.ts";
 import type { ApiMonitorResponse } from "../chat/types/api.ts";
 import {
   type LiveCounters,
@@ -102,7 +103,9 @@ export function monitorSummary({
   const software = counters?.software;
   const versions = [
     software?.studio ? `Studio ${software.studio}` : null,
-    software?.llama_cpp ? `llama.cpp ${software.llama_cpp}` : null,
+    software?.llama_cpp
+      ? `${UNSLOTH_LLAMA_CPP_NAME} ${software.llama_cpp}`
+      : null,
     software?.nvidia_driver ? `NVIDIA driver ${software.nvidia_driver}` : null,
     software?.cuda ? `CUDA ${software.cuda}` : null,
     software?.rocm ? `ROCm ${software.rocm}` : null,

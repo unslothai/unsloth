@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CSM dataset step loaded its processor by the bare repo id, so transformers fetched and imported
-whatever processor code the repo's main named by then, past the snapshot the consent gate scanned and the
-tokenizer loaded. It must load the same pinned source."""
-
 import importlib
 import sys
 import types
@@ -17,7 +13,6 @@ _STUBBED: list = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stubs a dep the backend pytest job lacks, so collection succeeds; real installs are left alone."""
     if name in sys.modules:
         return
     try:
@@ -42,7 +37,6 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
 
-# Drop the stubs once tmod is bound, so later modules see the real import state.
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
@@ -53,7 +47,7 @@ class _Stop(Exception):
 
 @pytest.fixture(autouse = True)
 def _cuda_trainer(monkeypatch):
-    # On Apple Silicon UnslothTrainer() hands back the MLX adapter, which has no CSM path.
+    # MLX has no CSM path.
     monkeypatch.setattr(tmod, "should_use_mlx_training_backend", lambda: False)
 
 

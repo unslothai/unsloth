@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Safetensors is preferred, but a cached .pt whose sha256 matches the Hub's record is reused rather than
-re-downloading its safetensors twin; an unverified one (mismatch, no record, offline) keeps safetensors first."""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,8 +20,6 @@ NO_EXIST = object()  # stands in for huggingface_hub's recorded-404 sentinel
 
 
 class FakeHub:
-    """A Hub cache keyed by (repo, name) plus a Hub listing; records every download."""
-
     def __init__(
         self,
         tmp_path,
@@ -179,7 +174,7 @@ def test_twin_removed_from_hub_falls_back_to_the_chain(hub):
 
 
 def test_a_cached_different_artifact_does_not_preempt_a_better_one(hub):
-    """INT8-ConvRot is a different artifact than INT8: a cached INT8 pickle must not win."""
+    """INT8-ConvRot and INT8 are different artifacts."""
     hub.cache("Model-INT8.pt")
     src = _dit(
         "Model-INT8-ConvRot.safetensors",
@@ -365,7 +360,6 @@ def test_video_te_prefetch_fetches_the_cached_pickle(hub, monkeypatch):
 
 
 def test_new_user_never_requests_the_pickle_when_the_twin_is_hosted(hub, monkeypatch):
-    """Both containers on the Hub, nothing cached: only the .safetensors is fetched, on every path."""
     import threading
 
     import utils.hf_xet_fallback as xet
@@ -442,7 +436,6 @@ def _convrot_dit(declared = True):
 
 
 def test_cached_int8_is_not_free_when_a_declared_convrot_is_ahead(hub):
-    """A cached INT8 .pt is not free while a declared ConvRot build is ahead of it online."""
     hub.cache("Model-INT8.pt")
     src = _convrot_dit()
     assert pq.cached_checkpoint_path(src, online = True) is None
@@ -459,7 +452,6 @@ def test_offline_the_cached_int8_is_what_loads(hub):
 
 
 def test_an_unpublished_convrot_stops_blocking_once_the_resolver_saw_its_404(hub):
-    """Once the resolver has seen a 404 for an unhosted ConvRot build, the probe must stop blocking."""
     hub.cache("Model-INT8.pt")
     src = _convrot_dit()
     assert pq.cached_checkpoint_path(src, online = True) is None
@@ -472,7 +464,6 @@ def test_an_unpublished_convrot_stops_blocking_once_the_resolver_saw_its_404(hub
 
 
 def test_a_derived_name_is_cleared_by_the_resolvers_own_404(hub):
-    """Same rule for a name derived from the repo id rather than declared by the family."""
     hub.cache("Model-INT8.pt")
     src = _convrot_dit(declared = False)
     assert pq.cached_checkpoint_path(src, online = True) is None
@@ -483,7 +474,6 @@ def test_a_derived_name_is_cleared_by_the_resolvers_own_404(hub):
 
 
 def test_the_cached_pickle_twin_still_counts_online(hub):
-    """The safetensors twin of a cached .pt never blocks it: the resolver opens the .pt."""
     hub.cache("Model-INT8.pt")
     src = _dit()
     assert pq.cached_checkpoint_path(src, online = True) == hub.cached[(REPO, "Model-INT8.pt")]
@@ -519,7 +509,6 @@ def test_video_cached_repo_probe_follows_the_same_rule(hub, monkeypatch):
 
 
 def test_video_cached_repo_probe_ignores_a_cached_unreadable_file(hub, monkeypatch):
-    """Offline, a cached safetensors this install cannot read is not what the loader opens."""
     from core.inference.diffusion import DiffusionBackend
     from core.inference.video import VideoBackend
 
@@ -543,8 +532,6 @@ def test_video_cached_repo_probe_ignores_a_cached_unreadable_file(hub, monkeypat
 
 
 def test_te_pricing_does_not_call_a_cached_fp8_encoder_free(hub, monkeypatch, tmp_path):
-    """The text-encoder size estimate: a cached FP8 encoder is not what loads when an uncached
-    INT8-ConvRot encoder is ahead of it and no 404 for it is recorded, so the size is not exact."""
     import core.inference.diffusion as diffusion
     from core.inference.diffusion import DiffusionBackend
 
@@ -593,7 +580,6 @@ def test_te_pricing_does_not_call_a_cached_fp8_encoder_free(hub, monkeypatch, tm
 
 
 def test_kill_switch_probe_plans_the_safetensors_download(hub, monkeypatch):
-    """With the kill switch the resolver fetches the uncached safetensors, so the probe must not call it free."""
     hub.cache("Model-INT8.pt")
     monkeypatch.setenv(KILL_SWITCH, "1")
     assert pq.cached_checkpoint_path(_dit(), online = True) is None
@@ -601,8 +587,7 @@ def test_kill_switch_probe_plans_the_safetensors_download(hub, monkeypatch):
 
 
 def test_te_pickle_in_the_default_root_is_reused_through_that_root(hub, monkeypatch):
-    """A pickle cached only under huggingface_hub's default root is what the planner and the video
-    prefetch count, so the TE resolver reuses it through that root instead of fetching the twin."""
+    """The planner and video prefetch count a default-root-only pickle, so the TE resolver must reuse it."""
     hub.cache("Model-text_encoder-FP8.pt")
     real = hub.try_to_load_from_cache
     real_dl = hub.hf_hub_download
@@ -633,7 +618,6 @@ def test_te_pickle_in_the_default_root_is_reused_through_that_root(hub, monkeypa
 
 
 def test_local_files_only_reachability_uses_the_cached_fallback(hub, monkeypatch):
-    """local_files_only skips the uncached ConvRot and opens the cached INT8, so the prequant is reachable."""
     import core.inference.diffusion as dmod
 
     hub.cache("Model-INT8.pt")
@@ -644,8 +628,6 @@ def test_local_files_only_reachability_uses_the_cached_fallback(hub, monkeypatch
 
 
 def test_a_local_files_only_load_probes_like_an_offline_one(hub, monkeypatch):
-    """Inside a local_files_only load every default probe (auto policy, retry rung, plan source) opens
-    the cached fallback, as the resolver will; outside it the uncached ConvRot still plans a download."""
     monkeypatch.setattr(pq, "hub_offline", lambda: False)
     hub.cache("Model-INT8.pt")
     seen = {}
@@ -659,8 +641,6 @@ def test_a_local_files_only_load_probes_like_an_offline_one(hub, monkeypatch):
     assert _load(local_files_only = False) is False
     assert pq.prequant_checkpoint_cached(_convrot_dit()) is False
 
-
-# ---- ComfyUI-format twin: the default download, never a re-download of a cached artifact ----
 
 COMFY = "Model-INT8-ComfyUI.safetensors"
 
@@ -702,7 +682,6 @@ def test_cached_own_pickle_offline_never_asks_for_the_twin(hub):
 
 @pytest.mark.parametrize("why", ["sha_mismatch", "no_lfs_record", "reuse_off", "prefer_st"])
 def test_unverified_cached_pickle_does_not_demote_the_hosted_twin(hub, monkeypatch, why):
-    """Only the own safetensors 404s: the hosted twin loads, never the cached pickle the Hub does not vouch for."""
     hub.cache("Model-INT8.pt")
     hub.hosted = {COMFY, "Model-INT8.pt"}
     if why == "sha_mismatch":
@@ -726,14 +705,12 @@ def test_cached_comfy_twin_stays_first(hub):
 
 
 def test_repo_without_the_twin_falls_back_to_the_old_names(hub):
-    """A repo that does not host the twin yet (or an older publish): one 404, then today's artifact."""
     hub.hosted = {"Model-INT8.safetensors", "Model-INT8.pt"}
     assert _resolve(_comfy_dit()) == hub.cached[(REPO, "Model-INT8.safetensors")]
     assert hub.fetched == [COMFY, "Model-INT8.safetensors"]
 
 
 def test_a_cached_other_artifact_does_not_demote_the_twin(hub):
-    """INT8 cached does not stand in for the INT8-ConvRot twin (different weights); only its own twin moves."""
     hub.cache("Model-INT8.safetensors")
     names = (
         "Model-INT8-ConvRot-ComfyUI.safetensors",
@@ -750,7 +727,6 @@ def test_a_cached_other_artifact_does_not_demote_the_twin(hub):
 
 
 def test_cache_probe_reads_a_cached_own_file_as_free_online(hub):
-    """The planner's no-download answer: the cached own file, not 'must fetch the twin'."""
     hub.cache("Model-INT8.safetensors")
     src = _comfy_dit()
     assert pq.cached_checkpoint_path(src) == hub.cached[(REPO, "Model-INT8.safetensors")]
@@ -773,7 +749,6 @@ def test_dit_planner_stages_the_twin_only_when_nothing_is_cached(hub, monkeypatc
         "Model-INT8.safetensors",
         101,
     )
-    # a repo listing without the twin stages today's artifact
     hub.cached.clear()
     api.names = ["Model-INT8.safetensors", "Model-INT8.pt"]
     assert DiffusionBackend._prequant_source_hub_entry(_comfy_dit(), None, scheme = "int8") == (
@@ -784,7 +759,6 @@ def test_dit_planner_stages_the_twin_only_when_nothing_is_cached(hub, monkeypatc
 
 
 def test_a_cached_trailing_fp8_twin_is_used_before_an_uncached_own_file(hub):
-    """fp8 twins trail Studio's own artifact; one that is already cached still wins over downloading the other."""
     fp8 = _dit(
         "Model-FP8.safetensors",
         "Model-FP8.pt",
@@ -794,14 +768,13 @@ def test_a_cached_trailing_fp8_twin_is_used_before_an_uncached_own_file(hub):
     hub.cache("Model-FP8-ComfyUI.safetensors")
     assert _resolve(fp8) == hub.cached[(REPO, "Model-FP8-ComfyUI.safetensors")]
     assert hub.fetched == ["Model-FP8-ComfyUI.safetensors"]
-    # nothing cached: Studio's own per-row fp8 is the download
     hub.cached.clear()
     hub.downloads.clear()
     assert _resolve(fp8) == hub.cached[(REPO, "Model-FP8.safetensors")]
     assert hub.fetched == ["Model-FP8.safetensors"]
 
 
-# nvfp4 is the exception: its hosted repos hold only the .safetensors, and a .pt is never resolved, cached or opened.
+# Hosted nvfp4 repos hold only .safetensors; a .pt is never resolved or opened.
 NV_REPO = "unsloth/Z-Image-Turbo-NVFP4"
 NV_ST, NV_PT = "Z-Image-Turbo-NVFP4.safetensors", "Z-Image-Turbo-NVFP4.pt"
 # Captured before any fixture stubs it: the nvfp4 cases ask the install's real readability question.
@@ -819,14 +792,12 @@ def nv_hub(hub, monkeypatch):
 
 
 def _nv_source():
-    """The chain Studio resolves for Z-Image's hosted NVFP4 repo, not a hand-written one."""
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("Tongyi-MAI/Z-Image-Turbo")
     source = pq.resolve_prequant_source(fam, "nvfp4")
     assert source.location == NV_REPO
     chain = pq.candidate_filenames_of(source)
-    # the hosted safetensors leads; no .pt / .pth name anywhere (a ComfyUI-format twin may trail)
     assert chain[0] == NV_ST and all(n.endswith(".safetensors") for n in chain), chain
     assert source.declared_filenames == (NV_ST,)
     return source
@@ -863,7 +834,6 @@ def test_nvfp4_cached_pickle_offline_is_not_used(nv_hub):
 
 
 def test_nvfp4_cached_pickle_is_not_preferred_even_when_offered(nv_hub):
-    """A stale chain naming the .pt (an older caller) still never moves the cached pickle ahead."""
     nv_hub.cache(NV_PT, NV_REPO)
     names = [NV_ST, NV_PT]
     assert pq.prefer_cached_pickle_twins(NV_REPO, names, readable = None)[0] == NV_PT
@@ -875,7 +845,6 @@ def test_nvfp4_cached_pickle_is_not_preferred_even_when_offered(nv_hub):
 
 
 def test_nvfp4_stale_pickle_chain_is_filtered_at_download(nv_hub):
-    """Even a source that still lists the .pt (built by older code) never downloads it."""
     _needs_nvfp4_safetensors()
     nv_hub.cache(NV_PT, NV_REPO)
     stale = pq.PrequantSource(
@@ -905,7 +874,6 @@ def test_nvfp4_pickle_only_repo_is_not_loaded(nv_hub):
 
 
 def test_nvfp4_torchao_without_nvfp4_unflatten_is_refused(nv_hub, monkeypatch):
-    """torchao 0.16 cannot rebuild the NVFP4 safetensors: a clear refusal, never the hosted .pt."""
     utils = pytest.importorskip("torchao.prototype.safetensors.safetensors_utils")
     monkeypatch.setattr(
         utils,

@@ -43,8 +43,7 @@ def _token_rows(module):
 
 
 def _trainable_token_row_ids(model):
-    # The wrapper's .weight is a merged tensor rebuilt on each read, so the getters' weight identity never matches
-    # the rows the optimizer steps. Tied embeddings share one parameter.
+    # The wrapper's .weight is rebuilt on each read, so its identity never matches the rows the optimizer steps.
     ids = set()
     owners = (
         model,
@@ -65,6 +64,44 @@ def _trainable_token_row_ids(model):
             if rows is not None:
                 ids.update(id(p) for p in rows.values() if p.requires_grad)
     return ids
+
+
+def _lr_group_presence(model):
+    """Pipeline parallel calls this before the split, on every rank alike."""
+    getter_ids = set()
+    owners = (
+        model,
+        getattr(model, "module", None),
+        getattr(getattr(model, "base_model", None), "model", None),
+    )
+    for owner in owners:
+        if owner is None:
+            continue
+        modules = [getattr(owner, "lm_head", None)]
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                modules.append(getattr(owner, getter)())
+            except Exception:
+                continue
+        for module in modules:
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
+            if weight is not None:
+                getter_ids.add(id(weight))
+    embedding_ids = (
+        getter_ids
+        | _embedding_module_weight_ids(model)
+        | _trainable_token_row_ids(model)
+        | _input_embedding_lora_ids(model)
+    )
+    has_lora_b = has_embedding = False
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if id(param) in embedding_ids or name.endswith("modules_to_save.default.weight"):
+            has_embedding = True
+        elif ".lora_B." in name:
+            has_lora_b = True
+    return has_lora_b, has_embedding
 
 
 def _group_layout(groups):
@@ -130,8 +167,6 @@ _EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):
-    """The layout after native TP / FSDP2 split each mixed DTensor / plain group in two (split_param_groups), or
-    None when no group is mixed."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:

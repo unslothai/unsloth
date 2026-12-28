@@ -379,8 +379,6 @@ def test_quant_directory_siblings_share_the_media_default_scope(tmp_path, monkey
 
 
 def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
-    """Edit-only checkpoints are tagged text-to-image but have no txt2img workflow, so the switch
-    and /v1/images/generations refuse them."""
     edit = MediaModelPick("org/qwen-image-edit", "/hf/edit")
     plain = MediaModelPick("org/plain-image", "/hf/plain")
     monkeypatch.setattr(
@@ -392,8 +390,7 @@ def test_edit_only_checkpoints_are_not_offered_for_text_to_image(monkeypatch):
 
 
 def test_the_media_scan_is_reused_across_requests_in_one_catalog_window(monkeypatch):
-    """Each media index runs its own collect_local_models walk on a short TTL, so
-    resolving them per request made a cached /v1/models pay two extra full scans."""
+    """Each media index does its own full model scan on a short TTL."""
     calls = []
 
     def _ids(task):
@@ -517,8 +514,9 @@ def _stt(
     whisper_loaded = None,
     mtmd_loaded = None,
 ):
-    from core.inference import stt_mtmd_sidecar, stt_sidecar
+    from core.inference import stt_ggml_sidecar, stt_mtmd_sidecar, stt_sidecar
 
+    monkeypatch.setattr(stt_ggml_sidecar, "is_available", lambda: False)
     monkeypatch.setattr(stt_sidecar, "is_available", lambda model = None: whisper)
     monkeypatch.setattr(stt_mtmd_sidecar, "is_available", lambda: mtmd)
     monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda m: m in downloaded)
@@ -642,19 +640,28 @@ def test_concurrent_custom_stt_requests_share_one_inventory_scan(monkeypatch):
     assert calls == [True]
 
 
-def test_a_whisper_id_cached_only_for_whisper_cpp_is_not_advertised(monkeypatch):
-    """/v1/audio/transcriptions never picks the GGML engine itself; a whisper.cpp-only id would 409 here."""
+@pytest.mark.parametrize("whisper", [True, False])
+def test_a_whisper_id_cached_only_for_whisper_cpp_is_advertised(monkeypatch, whisper):
+    """/v1/audio/transcriptions serves the whisper.cpp copy, with or without Transformers."""
     from core.inference import stt_ggml_sidecar
 
-    _stt(monkeypatch, downloaded = ())
+    _stt(monkeypatch, whisper = whisper, downloaded = ())
+    monkeypatch.setattr(stt_ggml_sidecar, "is_available", lambda: True)
     monkeypatch.setattr(
-        stt_ggml_sidecar, "_cached_model_path", lambda m: "/x" if m == "large-v3-turbo" else None
+        stt_ggml_sidecar,
+        "_cached_model_path",
+        lambda m: "/x" if m in ("small", "large-v3-turbo") else None,
     )
     monkeypatch.setattr(
         stt_ggml_sidecar,
         "get_ggml_stt_sidecar",
         lambda: SimpleNamespace(loaded_model = "large-v3-turbo"),
     )
+    assert [(o["id"], o["loaded"]) for o in inf._stt_model_objects(3)] == [
+        ("unsloth/whisper-small", False),
+        ("unsloth/whisper-large-v3-turbo", True),
+    ]
+    monkeypatch.setattr(stt_ggml_sidecar, "is_available", lambda: False)
     assert inf._stt_model_objects(3) == []
 
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-expert grouped GEMM dW kernel vs the legacy kernel (UNSLOTH_MOE_DW_KERNEL=legacy) and fp64."""
-
 import sys
 from pathlib import Path
 
@@ -31,7 +29,7 @@ def _routing(T, E, topk, empty, seed):
     for e in empty:
         logits[:, e] = -float("inf")
     if empty:
-        logits[:, (max(empty) + 1) % E] += 4.0  # one hot expert next to the empty ones
+        logits[:, (max(empty) + 1) % E] += 4.0
     idx = torch.topk(logits, topk).indices.view(-1)
     m_sizes = torch.bincount(idx, minlength = E).to(torch.int32)
     gather = torch.argsort(idx, stable = True).to(torch.int32)
@@ -54,7 +52,6 @@ def _ref(X, dY, m_sizes, gather, topk, mode, E, N, K):
     return out
 
 
-# (E, N, K, T, topk): Qwen3-30B-A3B down, Qwen1.5-MoE gate_up (ragged N tail), Mixtral-like few experts.
 SHAPES = [(128, 2048, 768, 256, 8), (60, 2816, 2048, 128, 4), (8, 704, 320, 300, 2)]
 
 
@@ -89,7 +86,7 @@ def test_per_expert_matches_legacy_and_fp64(monkeypatch, shape, mode, dtype, acc
     ref = _ref(X, dY, m_sizes, gather, topk, mode, E, N, K) + (prev.double() if accumulate else 0)
     rel = (outs["auto"].double() - ref).norm() / ref.norm()
     assert rel < (3e-3 if dtype == torch.bfloat16 else 5e-4), rel
-    for e in empty:  # an empty expert is exactly zero, or exactly the previous gradient
+    for e in empty:
         assert torch.equal(outs["auto"][e], prev[e] if accumulate else torch.zeros_like(prev[e]))
 
 
@@ -114,7 +111,6 @@ def test_per_expert_fp32_dw_dtype_and_poisoned_output(monkeypatch):
 
 @pytest.mark.parametrize("accumulate", [False, True])
 def test_per_expert_fp32_activations_bf16_weight(monkeypatch, accumulate):
-    # bf16 full finetune: fp32 RMSNorm output into a bf16 expert weight, dW stored in bf16.
     gg = _gg()
     E, N, K, T, topk = 32, 512, 384, 256, 4
     m_sizes, gather = _routing(T, E, topk, (1, 7), seed = 11)

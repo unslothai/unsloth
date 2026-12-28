@@ -23,7 +23,7 @@ from test_diffusion_qwenimage21 import _inputs, _model, _render  # noqa: E402
 def _clean(monkeypatch):
     monkeypatch.delenv(e.EAGER_FAST_ENV, raising = False)
     monkeypatch.delenv(q.FAST_STEP_ENV, raising = False)
-    # Wiring tests on CPU tensors posing as an NVIDIA host; the ROCm host has its own tests below.
+    # CPU tensors pose as an NVIDIA host here.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(e, "is_rocm_torch", lambda _torch: False)
     q.uninstall()
@@ -50,7 +50,7 @@ def _armed(m):
     "case", [{}, {"cond": (4, 4)}, {"batch": 2, "pad": 3}, {"batch": 2, "cond": (4, 8), "pad": 2}]
 )
 def test_broadcast_modulation_and_the_eager_qkv_are_bit_identical(case, monkeypatch):
-    # Stock lays padded rows out from row 0; the kill switch keeps that layout for the stock comparison.
+    # Stock lays padded rows from row 0; the kill switch keeps that layout for comparison.
     monkeypatch.setenv(q.ROW_LAYOUT_ENV, "0")
     m = _model()
     inp = _valid(_inputs(**case)) if not case.get("pad") else _inputs(**case)
@@ -65,7 +65,7 @@ def test_broadcast_modulation_and_the_eager_qkv_are_bit_identical(case, monkeypa
 
 @pytest.mark.parametrize("case", [{"batch": 2, "pad": 3}, {"batch": 2, "cond": (4, 8), "pad": 2}])
 def test_the_eager_qkv_takes_per_row_rope_bit_identically(case):
-    """Rows padded differently carry per-row RoPE tables, which the fused kernel leaves to the stock pair."""
+    """Per-row RoPE tables make the fused kernel leave rows to the stock pair."""
     m = _model()
     assert q.install()
     ref = _render(m, _inputs(**case))
@@ -191,7 +191,6 @@ def test_the_eager_tier_rmsnorm_patch_still_takes_the_kernel(monkeypatch):
     assert not e._stock_norm(norm)
 
 
-# Which loads arm the eager step: every load whose renders run eager, never an explicit `off`.
 _ROCM = types.SimpleNamespace(backend = "rocm", device = "cuda", ordinal = 0)
 _CUDA = types.SimpleNamespace(backend = "cuda", device = "cuda", ordinal = 0)
 
@@ -199,14 +198,14 @@ _CUDA = types.SimpleNamespace(backend = "cuda", device = "cuda", ordinal = 0)
 @pytest.mark.parametrize(
     "speed_mode, effective, target, deferred, want",
     [
-        (None, "off", _CUDA, True, True),  # the deferred profile's first renders (unchanged)
-        ("eager", "eager", _CUDA, False, True),  # explicit eager tier
+        (None, "off", _CUDA, True, True),
+        ("eager", "eager", _CUDA, False, True),
         ("eager", "eager", _ROCM, False, True),
-        (None, "off", _ROCM, False, True),  # unset speed that never compiles on ROCm (RDNA W8A8)
-        ("off", "off", _ROCM, False, False),  # explicit off stays stock
+        (None, "off", _ROCM, False, True),  # Unset speed never compiles on ROCm (RDNA W8A8).
+        ("off", "off", _ROCM, False, False),
         ("off", "off", _CUDA, False, False),
         (None, "off", _CUDA, False, False),
-        ("default", "default", _ROCM, False, False),  # compiled tiers keep their compiled kernels
+        ("default", "default", _ROCM, False, False),
         (None, "default", _CUDA, False, False),
         ("max", "max", _CUDA, False, False),
     ],
@@ -258,13 +257,13 @@ def test_the_kill_switch_keeps_an_eager_load_stock(monkeypatch):
 
 @pytest.mark.parametrize("rocm", [False, True])
 def test_installs_after_the_eager_tier_compile_safe_patches(rocm, monkeypatch):
-    """STAGE_LOAD_EAGER swaps RMSNorm.forward before this installs; the stock digest is read through it."""
+    """STAGE_LOAD_EAGER swaps RMSNorm.forward first; the stock digest is read through it."""
     from core.inference import diffusion_eager_patches as ep
 
     monkeypatch.setattr(e, "is_rocm_torch", lambda _torch: rocm)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_EAGER_PATCHES", raising = False)
-    stock_forward = qmod.RMSNorm.forward
     ep.uninstall_patches()
+    stock_forward = qmod.RMSNorm.forward
     try:
         assert ep.install_compile_safe_patches() > 0
         patched = qmod.RMSNorm.forward
@@ -277,7 +276,7 @@ def test_installs_after_the_eager_tier_compile_safe_patches(rocm, monkeypatch):
         assert q.install()
         assert e.install_for_pipe(types.SimpleNamespace(transformer = m))
         assert e._STOCK["rmsnorm_forward"] is stock_forward
-        assert qmod.RMSNorm.forward is patched  # the eager tier's patch stays in place
+        assert qmod.RMSNorm.forward is patched
         assert e._stock_norm(m.transformer_blocks[0].attn.norm_q)
         got = _render(m, inp)
         for a, b in zip(ref, got):
@@ -300,7 +299,6 @@ def test_the_qkrope_mark_name_matches():
 
 
 def _bare_helper(monkeypatch):
-    """Start from diffusers' own QKV helper and an empty fused-helper state, whatever earlier tests left wrapped."""
     import inspect
 
     from core.inference import diffusion_qwenimage21_fused as q21f
@@ -315,9 +313,7 @@ def _bare_helper(monkeypatch):
 
 @pytest.mark.parametrize("eager_first", [True, False])
 def test_a_qkrope_claimed_attention_never_stacks_the_eager_prologue(eager_first, monkeypatch):
-    """A deferred load installs this step, its background compile then the Q/K-RoPE fusion; a later eager load in the
-    same process installs this step over it. In either wrapping order an attention the fusion claims runs only its
-    kernel; an unclaimed one keeps this one."""
+    """In either wrap order, a Q/K-RoPE-claimed attention runs only its kernel, never ours too."""
     from core.inference import diffusion_qwenimage21_fused as q21f
     from core.inference import diffusion_qwenimage21_qkrope as qk
 
@@ -328,11 +324,11 @@ def test_a_qkrope_claimed_attention_never_stacks_the_eager_prologue(eager_first,
 
     def eager_kernel(x, norm, freqs):
         took["eager"] += 1
-        return None  # the stock pair runs: same values
+        return None
 
     def qk_kernel(*args):
         took["qkrope"] += 1
-        return None  # the helper's stock body runs: same values
+        return None
 
     monkeypatch.setattr(e, "_norm_rope", eager_kernel)
     monkeypatch.setattr(qk, "prepare", qk_kernel)
@@ -369,8 +365,6 @@ def test_a_qkrope_claimed_attention_never_stacks_the_eager_prologue(eager_first,
 
 
 def test_a_later_load_does_not_rewrap_under_the_fused_qkv_helper(monkeypatch):
-    """The fused-QKV helper wrapped ours (a background compile): the next load's install finds ours in the
-    chain and wraps nothing; uninstall from under the other wrapper leaves both in place."""
     from core.inference import diffusion_qwenimage21_fused as q21f
 
     stock = _bare_helper(monkeypatch)
@@ -393,8 +387,7 @@ def test_a_later_load_does_not_rewrap_under_the_fused_qkv_helper(monkeypatch):
 def test_ours_over_the_fused_qkv_helper_never_poses_as_it_and_unwinds_after_its_teardown(
     monkeypatch,
 ):
-    """Ours wrapping the fused-QKV helper copies none of its markers (else the helper would take ours for itself),
-    and a helper torn down while ours sat on it is dropped with ours, back to the stock helper."""
+    """Ours must copy none of the fused helper's markers, else the helper takes ours for itself."""
     from core.inference import diffusion_qwenimage21_fused as q21f
 
     stock = _bare_helper(monkeypatch)
@@ -418,8 +411,6 @@ def test_ours_over_the_fused_qkv_helper_never_poses_as_it_and_unwinds_after_its_
 
 
 def test_a_second_fused_owner_under_ours_never_rewraps_nor_drops_the_first(monkeypatch):
-    """Fused helper, ours on it, then another fused owner: it finds its helper in the chain, wraps nothing and keeps
-    both owners, so one release leaves the helper live; the last release tears it down and ours stops calling it."""
     from core.inference import diffusion_qwenimage21_fused as q21f
 
     stock = _bare_helper(monkeypatch)
@@ -434,7 +425,7 @@ def test_a_second_fused_owner_under_ours_never_rewraps_nor_drops_the_first(monke
         q21f.release_prepare("qkrope")
         assert q21f._STATE.get("installed") is fused and e._live_stock(fused) is fused
         q21f.release_prepare("fused")
-        assert e._live_stock(fused) is stock  # ours' fallback now skips the torn-down helper
+        assert e._live_stock(fused) is stock
     finally:
         e.uninstall()
         for owner in ("fused", "qkrope"):
@@ -445,8 +436,7 @@ def test_a_second_fused_owner_under_ours_never_rewraps_nor_drops_the_first(monke
 
 
 def test_the_load_site_installs_before_tp2_placement():
-    """Studio's order on an eager TP-2 load: this step at the load site, then TP-2 placement, whose shard copies
-    carry the per-attention state set here (shard_attentions covers a later set_state / demote)."""
+    """TP-2 shard copies must carry the per-attention state, so this installs before placement."""
     import inspect
 
     from core.inference import diffusion

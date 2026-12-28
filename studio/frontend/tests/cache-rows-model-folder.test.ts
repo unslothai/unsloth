@@ -98,6 +98,7 @@ test("the model cache clear does not promise that models are untouched", () => {
     SAFETY,
   ]);
   assert.deepEqual(singleClearDescriptionKeys("unsloth_compiled"), [SAFETY]);
+  assert.deepEqual(singleClearDescriptionKeys("mlx_diffusion"), [SAFETY]);
 });
 
 test("the bulk clear keeps the assurance, because it excludes the model cache", () => {
@@ -110,8 +111,6 @@ test("the cache rows follow the model folder when it moves", () => {
   const source = readFileSync(ROWS_URL, "utf8");
   assert.match(source, /useInventoryVersion\(\)/);
   assert.match(source, /\}, \[refresh, inventoryVersion\]\);/);
-  // The backend memoises sizes for a minute, so a move must force a refresh.
-  assert.match(source, /refresh\(moved \? \{ refresh: true \} : \{\}\)/);
 
   const api = readFileSync(
     new URL(
@@ -210,11 +209,13 @@ function driveRows(options: {
   });
 
   let cleanup: (() => void) | undefined;
+  let cache: { refresh: (options: { refresh?: boolean }) => Promise<void> };
   const render = () => {
     stateCursor = 0;
     refCursor = 0;
     callbackCursor = 0;
-    const tree = rows.CacheStorageRows({ cache: rows.useCacheStorage() });
+    cache = rows.useCacheStorage() as typeof cache;
+    const tree = rows.CacheStorageRows({ cache });
     const effect = pending as (() => (() => void) | undefined) | null;
     pending = null;
     if (effect) {
@@ -223,7 +224,10 @@ function driveRows(options: {
     }
     return tree;
   };
-  return Object.assign(render, { unmount: () => cleanup?.() });
+  return Object.assign(render, {
+    unmount: () => cleanup?.(),
+    cache: () => cache,
+  });
 }
 
 type Element = { type: unknown; props?: Record<string, unknown> };
@@ -426,4 +430,85 @@ test("leaving the page stops a follow-up read still in flight", async (t) => {
   t.mock.timers.tick(10_000);
   await settle();
   assert.equal(pending.length, 2);
+});
+
+test("a changed model re-measures only the model caches, and Recheck measures all", async () => {
+  const asked: unknown[] = [];
+  let version = 0;
+  const render = driveRows({
+    load: async (options) => {
+      asked.push(options);
+      return inventory("/hub");
+    },
+    version: () => version,
+  });
+
+  render();
+  await settle();
+  // The backend memoises sizes for a minute, so a change must force a refresh.
+  version = 1;
+  render();
+  await settle();
+  assert.deepEqual(asked, [{}, { refresh: true, group: "models" }]);
+
+  const tab = readFileSync(
+    new URL(
+      "../src/features/settings/tabs/resources-tab.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(tab, /cache\.refresh\(\{ refresh: true \}\)/);
+});
+
+test("a change during a Recheck does not cut the Recheck down to the model caches", async () => {
+  const asked: unknown[] = [];
+  const pending: ((value: unknown) => void)[] = [];
+  let version = 0;
+  const render = driveRows({
+    load: (options) => {
+      asked.push(options);
+      return new Promise((resolve) => pending.push(resolve));
+    },
+    version: () => version,
+  });
+
+  render();
+  pending[0](inventory("/hub"));
+  await settle();
+  render();
+  void render.cache().refresh({ refresh: true });
+  version = 1;
+  render();
+  assert.deepEqual(asked, [{}, { refresh: true }, { refresh: true }]);
+
+  pending[1](inventory("/hub"));
+  pending[2](inventory("/hub"));
+  await settle();
+  version = 2;
+  render();
+  assert.deepEqual(asked[3], { refresh: true, group: "models" });
+});
+
+test("the narrowed read names the group in the request", async () => {
+  const urls: string[] = [];
+  const api = loadWithStubs<{
+    loadCacheInventory: (options?: unknown) => Promise<unknown>;
+  }>(new URL("../src/features/settings/api/caches.ts", import.meta.url), {
+    "@/features/auth": {
+      authFetch: async (url: string) => {
+        urls.push(url);
+        return { ok: true, json: async () => ({ caches: [] }) };
+      },
+    },
+    "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
+  });
+  await api.loadCacheInventory();
+  await api.loadCacheInventory({ refresh: true });
+  await api.loadCacheInventory({ refresh: true, group: "models" });
+  assert.deepEqual(urls, [
+    "/api/settings/caches",
+    "/api/settings/caches?refresh=true",
+    "/api/settings/caches?refresh=true&group=models",
+  ]);
 });

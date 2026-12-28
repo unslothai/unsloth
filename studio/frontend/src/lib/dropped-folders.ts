@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Browser folder drops and picks, flattened to files (the desktop links folders instead).
-
 export const MAX_FOLDER_FILES = 2000;
 
 const SKIPPED_DIRS = new Set([
@@ -16,7 +14,7 @@ function skippedDir(name: string): boolean {
   return name.startsWith(".") || SKIPPED_DIRS.has(name.toLowerCase());
 }
 
-// Mirrors _is_ignored_scan_file in folder_sync.py: secrets and lockfiles.
+// Mirrors _is_ignored_scan_file in folder_sync.py.
 function skippedFile(name: string): boolean {
   const lower = name.toLowerCase();
   return (
@@ -34,7 +32,6 @@ function skippedFile(name: string): boolean {
 
 export interface FolderFiles {
   files: File[];
-  /** Files left out past MAX_FOLDER_FILES; a dropped folder stops at the first, so reports 1. */
   truncated: number;
   hadFolder: boolean;
 }
@@ -49,7 +46,7 @@ function entryFile(entry: FileSystemFileEntry): Promise<File> {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
 
-/** Call inside the drop handler: the browser empties `items` once the event returns. */
+/** Call inside the drop handler: `items` empties after the event. */
 export function filesFromDrop(
   dataTransfer: DataTransfer,
   keep: (name: string) => boolean = () => true,
@@ -97,7 +94,7 @@ async function walkEntries(
       continue;
     }
     const reader = (entry as FileSystemDirectoryEntry).createReader();
-    // readEntries returns ~100 entries per call; an empty batch ends the folder.
+    // readEntries is batched; an empty batch ends the folder.
     for (;;) {
       let batch: FileSystemEntry[];
       try {
@@ -118,7 +115,6 @@ export function filesFromFolderInput(
 ): FolderFiles {
   const all = Array.from(list).filter((file) => {
     const segments = (file.webkitRelativePath || file.name).split("/");
-    // Segment 0 is the chosen folder itself.
     return (
       file.size > 0 &&
       !segments.slice(1, -1).some(skippedDir) &&
@@ -130,7 +126,7 @@ export function filesFromFolderInput(
   return { files, truncated: all.length - files.length, hadFolder: true };
 }
 
-/** Call from a click handler (needs user activation). */
+/** Needs user activation. */
 export function openFolderPicker(
   onFiles: (folder: FolderFiles) => void,
   keep?: (name: string) => boolean,

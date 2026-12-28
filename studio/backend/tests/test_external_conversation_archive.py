@@ -103,6 +103,124 @@ def test_the_evicting_fit_recalls_the_document_into_the_latest_turn(archive_read
     assert truncation["boundary_anchor"]
 
 
+def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
+    archive_ready, monkeypatch
+):
+    import collections
+
+    from core.inference import llama_cpp
+    from storage import studio_db
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
+    chat = _chat()
+    _persist(THREAD, chat)
+    sent = []
+    for turn in range(8):
+        fitted, truncation, _ = ri._fit_external_context(chat, _payload(THREAD))
+        assert truncation["fits"]
+        sent.append((fitted, truncation["dropped_messages"]))
+        reply = {"role": "assistant", "content": f"answer {turn} " + "word " * 120}
+        ask = {"role": "user", "content": f"And what about the ward on floor {turn}?"}
+        for offset, message in enumerate((reply, ask)):
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{THREAD}-later-{turn}-{offset}",
+                    "threadId": THREAD,
+                    "role": message["role"],
+                    "content": [{"type": "text", "text": message["content"]}],
+                    "metadata": {"custom": {"contextTruncation": truncation}}
+                    if offset == 0
+                    else {},
+                    "createdAt": 100 + 2 * turn + offset,
+                }
+            )
+        chat = [*chat, reply, ask]
+
+    pairs = list(zip(sent, sent[1:]))
+    kept = [(before, after) for (before, cut), (after, later) in pairs if cut == later]
+    assert len(kept) >= 2
+    for before, after in kept:
+        assert "<recalled_conversation>" in json.dumps(before)
+        assert after[: len(before)] == before
+    assert len(kept) < len(pairs)
+
+
+def test_a_later_tool_pass_keeps_the_cut_its_turn_compacted_to(archive_ready, monkeypatch):
+    import collections
+
+    from core.inference import llama_cpp
+    from storage import studio_db
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
+    chat = _chat()
+    _persist(THREAD, chat)
+    call = {"id": "call_1", "type": "function", "function": {"name": "t", "arguments": "{}"}}
+    exchange = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+    ]
+    moved = 0
+    saved = 0
+    for turn in range(8):
+        memory = {}
+        fitted, truncation, _ = ri._fit_external_context(
+            chat, _payload(THREAD), branch = chat, tool_loop = True, refits = memory
+        )
+        later, again, _ = ri._fit_external_context(
+            [*chat, *exchange], _payload(THREAD), branch = chat, tool_loop = True, refits = memory
+        )
+        assert again["dropped_messages"] == truncation["dropped_messages"]
+        assert later[: len(fitted)] == fitted
+        moved += saved and truncation["dropped_messages"] != saved
+        saved = truncation["dropped_messages"]
+        reply = {"role": "assistant", "content": f"answer {turn} " + "word " * 120}
+        ask = {"role": "user", "content": f"And what about the ward on floor {turn}?"}
+        for offset, message in enumerate((reply, ask)):
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{THREAD}-pass-{turn}-{offset}",
+                    "threadId": THREAD,
+                    "role": message["role"],
+                    "content": [{"type": "text", "text": message["content"]}],
+                    "metadata": {"custom": {"contextTruncation": truncation}}
+                    if offset == 0
+                    else {},
+                    "createdAt": 100 + 2 * turn + offset,
+                }
+            )
+        chat = [*chat, reply, ask]
+    assert moved
+
+
+@pytest.mark.parametrize("blocks_left", [True, False])
+def test_a_recall_refit_moves_past_the_rolling_cut_only_while_blocks_remain(
+    monkeypatch, blocks_left
+):
+    from core.inference import llama_cpp
+
+    saved = 8
+
+    def fit(messages, *, sticky_dropped, **kwargs):
+        dropped = sticky_dropped or saved - 2
+        return messages[dropped:], {
+            "fits": True,
+            "dropped_messages": dropped,
+            "prompt_tokens_after": 100,
+        }
+
+    monkeypatch.setattr(llama_cpp, "_fit_with_instruction_pins", fit)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *args, **kwargs: (saved, False, False)
+    )
+    monkeypatch.setattr(ri, "_recall_needs_compaction", lambda *args: True)
+    sent = (100, False, 10) if blocks_left else (0, False, 0)
+    monkeypatch.setattr(ri, "_sent_recall", lambda *args: sent)
+
+    _, truncation, _ = ri._fit_external_context(_chat(), _payload(THREAD))
+
+    assert truncation["dropped_messages"] == (saved + 1 if blocks_left else saved - 2)
+
+
 def test_an_attached_document_from_an_evicted_turn_is_searchable(archive_ready):
     messages = _chat()
     _persist(THREAD, messages)
@@ -603,3 +721,103 @@ def test_the_tool_free_resend_still_recovers_from_an_overflow(archive_ready, mon
 
     assert not sent.get("tools")
     assert not [c for c in chunks if "error" in c]
+
+
+def test_kept_blocks_are_held_to_the_cap_at_their_cached_cost(monkeypatch):
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 8_000)
+    monkeypatch.setattr(ri, "_fresh_recall_floor", lambda: 750)
+    assert not ri._recall_needs_compaction(12_000, 4_000, 19_000, True)
+    assert ri._recall_needs_compaction(12_000, 7_500, 19_000, True)
+
+    def fit(messages, *, sticky_dropped, **kwargs):
+        return messages[sticky_dropped:], {
+            "fits": True,
+            "dropped_messages": sticky_dropped,
+            "prompt_tokens_after": 100,
+        }
+
+    monkeypatch.setattr(llama_cpp, "_fit_with_instruction_pins", fit)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *args, **kwargs: (4, False, False)
+    )
+    monkeypatch.setattr(ri, "_sent_recall", lambda *args: (12_000, False, 4_000))
+    priced = []
+    monkeypatch.setattr(ri, "_recall_needs_compaction", lambda *args: priced.append(args[1]))
+    ri._fit_external_context(_chat(), _payload(THREAD))
+    assert priced == [4_000]
+
+
+def test_a_pass_that_overflows_past_a_remembered_cut_keeps_the_deeper_one(monkeypatch):
+    from core.inference import llama_cpp
+
+    calls = []
+
+    def fit(messages, *, sticky_dropped, **kwargs):
+        calls.append(sticky_dropped)
+        dropped = sticky_dropped + 4 if len(calls) == 1 else sticky_dropped
+        return messages[dropped:], {
+            "fits": True,
+            "dropped_messages": dropped,
+            "prompt_tokens_after": 100,
+        }
+
+    monkeypatch.setattr(llama_cpp, "_fit_with_instruction_pins", fit)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *args, **kwargs: (8, False, False)
+    )
+    monkeypatch.setattr(ri, "_recall_needs_compaction", lambda *args: False)
+    memory = {"sticky": 8, "cut": 10}
+
+    ri._fit_external_context(_chat(), _payload(None), refits = memory)
+    _, later, _ = ri._fit_external_context(_chat(), _payload(None), refits = memory)
+
+    assert calls == [10, 14]
+    assert later["dropped_messages"] == 14
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_a_turn_with_no_text_to_search_looks_nothing_up(monkeypatch, asks):
+    from core.inference import llama_cpp
+
+    def resend(conversation, thread_id):
+        return [
+            {**conversation[0], "content": "[recalled] " + conversation[0]["content"]},
+            *conversation[1:],
+        ], 7
+
+    monkeypatch.setattr(llama_cpp, "_sent_recall_blocks", resend)
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    newest = [{"type": "text", "text": "And this one?"}, image] if asks else [image]
+    chat = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": newest},
+    ]
+
+    assert ri._sent_recall(chat, "t", len) == (3, not asks, 7)
+
+
+def test_a_checkpoint_refit_is_not_remembered_as_a_rolling_cut(monkeypatch):
+    from core.inference import llama_cpp
+
+    def fit(messages, *, sticky_dropped, **kwargs):
+        dropped = sticky_dropped or 9
+        return messages[dropped:], {
+            "fits": True,
+            "dropped_messages": dropped,
+            "prompt_tokens_after": 100,
+        }
+
+    monkeypatch.setattr(llama_cpp, "_fit_with_instruction_pins", fit)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *args, **kwargs: (6, True, False)
+    )
+    monkeypatch.setattr(ri, "_recall_needs_compaction", lambda *args: True)
+    memory: dict = {}
+
+    _, truncation, _ = ri._fit_external_context(_chat(), _payload(THREAD), refits = memory)
+
+    assert truncation["dropped_messages"] == 9
+    assert memory == {}

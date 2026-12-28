@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel checkpoint integrity on gloo CPU ranks with tiny OLMoE."""
 
 import multiprocessing
 import os
@@ -23,7 +22,7 @@ sys.path.insert(0, os.path.join(HERE, "_shared"))
 
 OLMOE = "hf-internal-testing/tiny-random-OlmoeForCausalLM"
 EXPERT_LORA = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
-_TIMEOUT_S = 20  # gloo collective timeout
+_TIMEOUT_S = 20
 
 
 def _modules():
@@ -78,7 +77,7 @@ def _readable(path):
 
 
 def _case_rank_failure(rank, world, tmp):
-    """Overwrite a committed rank state while rank 1 is capped by RLIMIT_FSIZE (simulated full disk)."""
+    """RLIMIT_FSIZE on rank 1 simulates a full disk."""
     import resource
     import signal
 
@@ -119,7 +118,7 @@ def _case_rank_failure(rank, world, tmp):
 
 
 def _case_reordered_mesh(rank, world, tmp):
-    """Saved with ep groups [0, 1] / [2, 3], resumed with [0, 2] / [1, 3]: same sizes and shapes, other experts."""
+    """ep groups change from [0, 1] / [2, 3] to [0, 2] / [1, 3]: same shapes, other experts."""
     from torch.distributed.device_mesh import DeviceMesh, init_device_mesh
 
     build, tpn, epn = _modules()
@@ -186,7 +185,6 @@ def _case_round_trip(rank, world, tmp):
 
 
 def _case_each_node(rank, world, tmp):
-    """save_on_each_node, writers 0 and 2 over one ep group of 4: only writers get the gathered LoRA."""
     import types
 
     import torch.distributed as dist
@@ -247,7 +245,6 @@ def _case_each_node(rank, world, tmp):
 
 
 def _plain_model(build, seed = 0):
-    """The one-process twin of _ep_model (same weights, nothing sharded)."""
     model = build(OLMOE, seed = seed, **EXPERT_LORA).train()
     g = torch.Generator().manual_seed(1234 + seed)
     with torch.no_grad():
@@ -258,8 +255,7 @@ def _plain_model(build, seed = 0):
 
 
 def _utils_save_lora_adapter():
-    """models/_utils.py save_lora_adapter (model.save_lora) and the helpers it calls, without importing
-    _utils (which pulls in the whole package)."""
+    """Lifted with its helpers, because importing _utils pulls in the whole package."""
     import ast
 
     path = os.path.join(os.path.dirname(HERE), "unsloth", "models", "_utils.py")
@@ -279,7 +275,6 @@ def _utils_save_lora_adapter():
 
 
 def _case_save_lora(rank, world, tmp):
-    """model.save_lora (the GRPO notebook idiom) on every rank: one 1-GPU adapter, written by rank 0 only."""
     import json
 
     import torch.distributed as dist
@@ -327,8 +322,6 @@ def _case_save_lora(rank, world, tmp):
 
 
 def _trainer_ns(model, rank, out):
-    """What ep_trainer_setup and the stock Trainer optimizer save / load read, around real optimizer and
-    scheduler objects (the stock methods are transformers' own, bound to this namespace)."""
     import types
 
     import transformers
@@ -375,7 +368,6 @@ def _trainer_ns(model, rank, out):
 
 
 def _case_optimizer_save_failure(rank, world, tmp):
-    """A Trainer checkpoint over a committed one while rank 0 (the stock writer) runs out of disk."""
     import resource
     import signal
 
@@ -428,7 +420,6 @@ def _case_optimizer_save_failure(rank, world, tmp):
 
 
 def _case_optimizer_round_trip(rank, world, tmp):
-    """Trainer checkpoint save then resume: optimizer and scheduler state back bitwise, from the rank state."""
     import torch.distributed as dist
 
     build, tpn, epn = _modules()
@@ -468,7 +459,6 @@ def _case_optimizer_round_trip(rank, world, tmp):
 
 
 def _case_incomplete_checkpoint(rank, world, tmp):
-    """A rank state that lacks a trainable tensor of this model, or holds one it does not: refused before any copy."""
     build, tpn, epn = _modules()
     mesh = _flat_mesh(world)
     directory = os.path.join(tmp, "ckpt")
@@ -539,7 +529,7 @@ def _worker(rank, world, tmp, case):
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
-    # Stay alive until every rank reported; no destroy_process_group: a rank whose peer raised must not wait on it.
+    # Wait for all reports; no destroy_process_group, as a rank whose peer raised must not wait on it.
     deadline = time.monotonic() + 3 * _TIMEOUT_S
     while time.monotonic() < deadline and not all(
         os.path.exists(os.path.join(tmp, f"result_{r}.pt")) for r in range(world)
@@ -674,7 +664,7 @@ def test_save_lora_writes_the_one_process_adapter_from_rank_0():
     assert rank0["experts"], rank0  # the adapter trains the expert stacks
     assert not rank0["missing"] and not rank0["differ"], rank0
     assert rank0["config_same"], rank0
-    assert rank0["writes"] == 1 and rank1["writes"] == 0, results  # only rank 0 wrote
+    assert rank0["writes"] == 1 and rank1["writes"] == 0, results
 
 
 def test_optimizer_save_failure_raises_on_every_rank_and_keeps_the_checkpoint():
@@ -694,7 +684,6 @@ def test_optimizer_checkpoint_round_trip_from_the_rank_state():
     assert all(r is not None and r["error"] is None for r in results), results
     for r in results:
         assert r["optim"] and r["scheduler"], r
-        # rank 0's state lives in its rank file; optimizer.pt is the 1-GPU form (portable_resume.py)
         assert r["portable_names"] == r["trainable_names"], r
 
 
@@ -706,5 +695,5 @@ def test_incomplete_rank_state_is_refused_before_any_copy():
         assert r["missing"]["error"] is not None and "missing" in r["missing"]["error"], r
         assert r["expert"] in r["missing"]["error"], r
         assert r["missing"]["changed"] == [], r
-        # A renamed tensor was refused only after the tensors before it had been overwritten.
+        # A renamed tensor must be refused before any tensor is overwritten.
         assert r["renamed"]["error"] is not None and r["renamed"]["changed"] == [], r

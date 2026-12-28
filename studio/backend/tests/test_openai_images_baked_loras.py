@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /v1/images/generations keeps the LoRAs a quantized load baked in; backend faked, so no GPU."""
-
 from __future__ import annotations
 
 import sys
@@ -22,8 +20,6 @@ BAKED = [{"id": "tarot-lora", "weight": 0.8}]
 
 
 class _BakedBackend(_FakeBackend):
-    """A diffusers status with adapters baked at load; generate records the LoRA set it was given."""
-
     def __init__(
         self,
         baked = BAKED,
@@ -180,7 +176,7 @@ def test_managed_accounts_authorize_explicit_adapters(baked_client, monkeypatch)
     )
     assert resp.status_code == 403 and calls == [["private-hub-lora"]]
     assert baked_client.backend.loras_seen == []
-    # The baked set was authorized by its load; omitting loras does not re-check it.
+    # The load authorized the baked set; omitting loras does not re-check it.
     resp = _post(baked_client, {"prompt": "a sloth", "response_format": "b64_json"})
     assert resp.status_code == 200 and calls == [["private-hub-lora"]]
 
@@ -231,7 +227,7 @@ def _diffusion_functions():
 
 
 def test_every_bake_records_the_specs_v1_reads_back():
-    """Unrecorded baked specs make /v1/images/generations send an empty selection (refused on MiniMax-H3-Image)."""
+    """Unrecorded baked specs make /v1 send an empty selection (refused on MiniMax-H3-Image)."""
     import ast
     for node in _diffusion_functions():
         marks = [

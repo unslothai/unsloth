@@ -29,6 +29,11 @@ export function isStackEngine(value: unknown): boolean {
   return typeof value === "string" && STACK_ENGINES.includes(value);
 }
 
+/** Strata loads GGUF, yet the backend says is_gguf false for it. */
+export function isGgufEngine(value: unknown): boolean {
+  return value === "strata";
+}
+
 type EngineNameRow = { engine: string; name?: string | null };
 let knownEngines: readonly EngineNameRow[] = [];
 
@@ -57,7 +62,6 @@ export function engineLoadsModel(
 
 const STRATA_CATALOG_REPO = "unsloth/qwen4-35b-a3b-gguf";
 
-/** Strata refuses local copies of its Qwen4 catalog builds, so their cached rows load by repo id. */
 export function loadPathForEngine(
   engine: unknown,
   modelId: string,
@@ -68,7 +72,6 @@ export function loadPathForEngine(
     : loadPath;
 }
 
-/** vLLM / SGLang never load GGUF, so a stale pick falls back to Default. */
 export function engineForModel(
   engine: unknown,
   isGguf: boolean,
@@ -81,7 +84,7 @@ export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
   return isGguf && engineForModel(engine, true) !== "auto";
 }
 
-/** A GGUF pick is checked against llama.cpp's cards: a Vulkan build numbers them differently, and a CPU-only build pins none. */
+/** llama.cpp Vulkan numbers cards unlike the system; CPU-only builds pin none. */
 export function engineGpusPickable(
   isGguf: boolean,
   system: {

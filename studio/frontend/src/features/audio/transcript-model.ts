@@ -14,6 +14,7 @@ export interface TranscriptWord {
   start: number;
   end: number;
   word: string;
+  confidence?: number;
 }
 
 export interface TranscriptSpeaker {
@@ -40,21 +41,6 @@ export const EMPTY_TRANSCRIPT_DETAILS = detailsFrom({});
 
 export const SPEAKER_NAME_MAX_LENGTH = 40;
 
-export function activeSegmentIndex(
-  seconds: number,
-  segments: readonly TranscriptSegment[],
-): number {
-  if (segments.length === 0 || !(seconds >= segments[0].start)) return -1;
-  let low = 0;
-  let high = segments.length - 1;
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    if (segments[middle].start <= seconds) low = middle;
-    else high = middle - 1;
-  }
-  return low;
-}
-
 export function speakerLabel(
   id: string,
   speakers: readonly TranscriptSpeaker[],
@@ -74,6 +60,12 @@ export function hasSpeakers({
   );
 }
 
+const CJK =
+  /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
+export const spaceBetween = (before: string, after: string): boolean =>
+  !(CJK.test(before.slice(-1)) && CJK.test(after.charAt(0)));
+
 export function paragraphs(
   segments: readonly TranscriptSegment[],
 ): { speaker?: string; text: string }[] {
@@ -82,7 +74,8 @@ export function paragraphs(
     const text = raw.trim();
     if (!text) continue;
     const last = result[result.length - 1];
-    if (last && last.speaker === speaker) last.text += ` ${text}`;
+    if (last && last.speaker === speaker)
+      last.text += spaceBetween(last.text, text) ? ` ${text}` : text;
     else result.push({ speaker, text });
   }
   return result;
@@ -124,8 +117,14 @@ export function detailsFrom(
       const end = finiteSeconds(item.end);
       if (start === null || end === null || end < start) continue;
       if (typeof item[key] !== "string") continue;
-      if (key === "word") words.push({ start, end, word: item.word });
-      else if (typeof item.speaker === "string" && item.speaker)
+      if (key === "word") {
+        const confidence = finiteSeconds(item.confidence);
+        words.push(
+          confidence && confidence <= 1
+            ? { start, end, word: item.word, confidence }
+            : { start, end, word: item.word },
+        );
+      } else if (typeof item.speaker === "string" && item.speaker)
         segments.push({ start, end, text: item.text, speaker: item.speaker });
       else segments.push({ start, end, text: item.text });
     }

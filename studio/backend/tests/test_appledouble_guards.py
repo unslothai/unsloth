@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real files named ._something must survive, since nothing may be refused for its name alone."""
+"""Real files named ._something must survive; a name alone never justifies refusal."""
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ def test_only_the_magic_bytes_settle_it(tmp_path):
 
 
 def test_a_read_that_fails_settles_nothing(tmp_path):
-    """An unreadable ``._`` file is not proven to be metadata, so it is kept."""
     locked = tmp_path / "._locked.safetensors"
     locked.write_bytes(_AD)
     locked.chmod(0o000)
@@ -57,7 +56,6 @@ def test_a_read_that_fails_settles_nothing(tmp_path):
 
 
 def test_a_listing_with_no_bytes_pairs_by_subject():
-    """Remote listings have no bytes: ._x drops only when its subject is in the same directory."""
     assert drop_shadowed_appledouble_names(["._solo.py"]) == ["._solo.py"]
     assert drop_shadowed_appledouble_names(["._a.py", "a.py"]) == ["a.py"]
     assert drop_shadowed_appledouble_names(["sub/._a.py", "a.py"]) == ["sub/._a.py", "a.py"]
@@ -82,7 +80,6 @@ class _CachedFile:
 
 
 def _cache_repo(tmp_path, entries):
-    """Snapshot entries are symlinks to content-addressed blobs whose names carry no prefix."""
     blobs = tmp_path / "blobs"
     snapshot = tmp_path / "snapshots" / "rev0"
     blobs.mkdir()
@@ -100,9 +97,7 @@ def _cache_repo(tmp_path, entries):
 
 
 def test_cached_repo_files_follows_the_snapshot_entry_to_its_blob(tmp_path):
-    """The ._ name sits on the snapshot link, and one open of it reads the blob's bytes too."""
     from hub.services.models.cache_inventory import cached_repo_files
-
     repo = _cache_repo(
         tmp_path,
         (
@@ -123,7 +118,6 @@ def test_cached_repo_files_follows_the_snapshot_entry_to_its_blob(tmp_path):
 
 
 def test_a_drafter_budget_prices_the_largest_file_of_a_shared_basename(tmp_path, monkeypatch):
-    """Shared basenames across quants: price the largest, not whichever a frozenset yields."""
     import huggingface_hub
 
     from routes.inference import _cached_repo_gguf_bytes
@@ -152,8 +146,6 @@ def test_a_drafter_budget_prices_the_largest_file_of_a_shared_basename(tmp_path,
 
 
 def test_a_dataset_directory_prefers_its_parquet_export(tmp_path):
-    """The GPU, MLX and embedding trainers share this walk: the export outranks the directory's
-    own files, a genuine prefixed file inside it survives, and holding neither is an error."""
     from utils.paths import dataset_files_in_dir
 
     (tmp_path / "train.jsonl").write_bytes(b'{"text": "hi"}\n')
@@ -171,8 +163,6 @@ def test_a_dataset_directory_prefers_its_parquet_export(tmp_path):
 
 
 def test_a_folder_holding_only_metadata_is_not_a_model(tmp_path):
-    """The browse and downloaded-model probes walk the filesystem themselves. A folder whose
-    only weight is the user's own prefixed file is a model; one holding only metadata is not."""
     from routes.models import _dir_has_downloaded_model, _has_direct_model_signal
 
     mine = tmp_path / "mine"
@@ -189,8 +179,7 @@ def test_a_folder_holding_only_metadata_is_not_a_model(tmp_path):
 
 
 def test_consolidated_weights_are_not_hidden_by_their_companion():
-    """The companion does not start with "consolidated", so it answered the weight test and
-    every consolidated* file was then stripped from the download."""
+    """A sidecar must not count as a transformers weight, or consolidated* files get stripped."""
     from hub.utils.snapshot_filters import repo_ships_transformers_weights
 
     assert (
@@ -201,15 +190,13 @@ def test_consolidated_weights_are_not_hidden_by_their_companion():
 
 
 def test_a_sidecar_never_wins_the_mmproj_preference():
-    """ "._mmproj-F16.gguf" satisfies the F16 preference and sorts ahead of the real adapter."""
     from core.inference.llama_cpp import _pick_mmproj
-
     assert _pick_mmproj(["._mmproj-F16.gguf", "mmproj-F16.gguf"]) == "mmproj-F16.gguf"
     assert _pick_mmproj(["._mmproj-F16.gguf"]) == "._mmproj-F16.gguf"
 
 
 def test_a_sidecar_never_wins_the_dspark_preference():
-    """Every GGUF under dspark/ qualifies, so a sidecar ranks equal to its sibling and sorts first."""
+    """Every GGUF under dspark/ qualifies, so a sidecar ties its sibling and sorts first."""
     from core.inference.llama_cpp import _pick_dspark
 
     picked = _pick_dspark(["dspark/._drafter-Q4_K_M.gguf", "dspark/drafter-Q4_K_M.gguf"])
@@ -217,7 +204,6 @@ def test_a_sidecar_never_wins_the_dspark_preference():
 
 
 def test_pick_dspark_stays_reachable_from_module_scope():
-    """_pick_dspark must stay at module scope; nesting it inside the method once went unnoticed."""
     import core.inference.llama_cpp as llama_cpp
     assert callable(getattr(llama_cpp, "_pick_dspark", None))
 

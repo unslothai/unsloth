@@ -9,14 +9,10 @@ import {
 } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { takeSseFrame } from "@/lib/sse-framing";
-
-const DEFAULT_BASE = "/api/data-recipe";
-
-export const DATA_DESIGNER_API_BASE =
-  import.meta.env.VITE_DATA_DESIGNER_API ?? DEFAULT_BASE;
+import { commandGate, postCommandApproval } from "./command-approval";
+import { DATA_DESIGNER_API_BASE, packagesGate } from "./packages";
 
 export type JobCreateResponse = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   job_id: string;
 };
 
@@ -40,30 +36,21 @@ export type SourceProgressResponse = {
   repo?: string | null;
   resource?: string | null;
   page?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   page_items?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   fetched_items?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   estimated_total?: number | null;
   percent?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   rate_remaining?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   retry_after_sec?: number | null;
   message?: string | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   updated_at?: number | null;
 };
 
 export type JobStatusResponse = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   job_id: string;
   status: string;
   stage?: string | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   current_column?: string | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   completed_columns?: string[] | null;
   batch?: {
     idx?: number | null;
@@ -73,39 +60,29 @@ export type JobStatusResponse = {
     done?: number | null;
     total?: number | null;
     percent?: number | null;
-    // biome-ignore lint/style/useNamingConvention: api schema
     eta_sec?: number | null;
     rate?: number | null;
     ok?: number | null;
     failed?: number | null;
   };
-  // biome-ignore lint/style/useNamingConvention: api schema
   column_progress?: {
     done?: number | null;
     total?: number | null;
     percent?: number | null;
-    // biome-ignore lint/style/useNamingConvention: api schema
     eta_sec?: number | null;
     rate?: number | null;
     ok?: number | null;
     failed?: number | null;
   };
-  // biome-ignore lint/style/useNamingConvention: api schema
   source_progress?: SourceProgressResponse | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   model_usage?: Record<string, unknown>;
   rows?: number | null;
   cols?: number | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   has_analysis?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   dataset_rows?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   artifact_path?: string | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   started_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   finished_at?: number | null;
 };
 
@@ -123,49 +100,33 @@ export type JobEvent = {
 };
 
 export type SeedInspectRequest = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   dataset_name: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   hf_token?: string;
   subset?: string;
   split?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   preview_size?: number;
 };
 
 export type SeedInspectUploadRequest = {
   filename?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   content_base64?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   block_id?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   file_ids?: string[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   file_names?: string[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   preview_size?: number;
-  // biome-ignore lint/style/useNamingConvention: api schema
   seed_source_type?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   unstructured_chunk_size?: number;
-  // biome-ignore lint/style/useNamingConvention: api schema
   unstructured_chunk_overlap?: number;
 };
 
 export type SeedInspectResponse = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   dataset_name: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   resolved_path: string;
   columns: string[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   preview_rows: Record<string, unknown>[];
   split?: string | null;
   subset?: string | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   resolved_paths?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: api schema
   total_rows?: number | null;
 };
 
@@ -178,14 +139,11 @@ export type ValidateError = {
 export type ValidateResponse = {
   valid: boolean;
   errors: ValidateError[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   raw_detail?: string | null;
 };
 
 export type McpToolsListRequest = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   mcp_providers: Record<string, unknown>[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   timeout_sec?: number;
 };
 
@@ -197,7 +155,6 @@ export type McpToolsProviderResult = {
 
 export type McpToolsListResponse = {
   providers: McpToolsProviderResult[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   duplicate_tools: Record<string, string[]>;
 };
 
@@ -208,7 +165,6 @@ async function parseErrorResponse(response: Response): Promise<string> {
   }
   try {
     const parsed = JSON.parse(text) as {
-      // biome-ignore lint/style/useNamingConvention: api schema
       raw_detail?: string;
     };
     const formatted = formatApiErrorBody(parsed);
@@ -222,13 +178,17 @@ async function parseErrorResponse(response: Response): Promise<string> {
 }
 
 async function postJson<T>(path: string, payload: unknown): Promise<T> {
-  const response = await authFetch(`${DATA_DESIGNER_API_BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  const response = await commandGate.send(() =>
+    packagesGate.send(() =>
+      authFetch(`${DATA_DESIGNER_API_BASE}${path}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      }),
+    ),
+  );
 
   if (!response.ok) {
     throw new Error(await parseErrorResponse(response));
@@ -303,6 +263,16 @@ export async function getRecipeJobStatus(
   return getJson<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}/status`);
 }
 
+/** The server runs one recipe job at a time, whichever recipe or account started it. */
+export async function isRecipeJobRunning(): Promise<boolean> {
+  const response = await authFetch(`${DATA_DESIGNER_API_BASE}/jobs/current`);
+  if (!response.ok) {
+    return false;
+  }
+  const { status } = (await response.json()) as { status: string };
+  return ["pending", "active", "cancelling", "busy"].includes(status);
+}
+
 export async function getRecipeJobAnalysis(
   jobId: string,
 ): Promise<Record<string, unknown>> {
@@ -344,7 +314,6 @@ export async function downloadRecipeJobDataset(
   const { path, filename } = await getJson<{ path: string; filename: string }>(
     `/jobs/${encodeURIComponent(jobId)}/download-url?${params.toString()}`,
   );
-  // Drop the trailing slash: the native downloader refuses every 3xx redirect.
   const base = DATA_DESIGNER_API_BASE.replace(/\/+$/, "");
   return { url: apiUrl(`${base}${path}`), filename };
 }
@@ -374,7 +343,6 @@ export async function inspectSeedUpload(
   return postJson<SeedInspectResponse>("/seed/inspect-upload", payload);
 }
 
-// biome-ignore lint/style/useNamingConvention: api schema
 export type GithubEnvTokenStatus = { has_token: boolean };
 
 export async function getGithubEnvTokenStatus(): Promise<GithubEnvTokenStatus> {
@@ -385,6 +353,25 @@ export async function listMcpTools(
   payload: McpToolsListRequest,
 ): Promise<McpToolsListResponse> {
   return postJson<McpToolsListResponse>("/mcp/tools", payload);
+}
+
+export async function confirmImportedCommands(
+  // biome-ignore lint/style/useNamingConvention: api schema
+  mcp_providers: Record<string, unknown>[],
+): Promise<boolean> {
+  if (!mcp_providers.some((provider) => provider.imported === true)) {
+    return true;
+  }
+  const response = await commandGate.confirm(() =>
+    postCommandApproval({ mcp_providers }),
+  );
+  if (response === null) {
+    return false;
+  }
+  if (!response.ok) {
+    throw new Error(await parseErrorResponse(response));
+  }
+  return true;
 }
 
 export async function streamRecipeJobEvents(options: {
@@ -454,16 +441,13 @@ export async function streamRecipeJobEvents(options: {
 }
 
 type UnstructuredFileUploadResponse = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   file_id: string;
   filename: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   size_bytes: number;
   status: "ok" | "error";
   error?: string;
 };
 
-/** A desktop drop, redeemed server-side so the bytes never cross the Tauri bridge. */
 export interface NativeUnstructuredUpload {
   nativePathLease: string;
   name: string;

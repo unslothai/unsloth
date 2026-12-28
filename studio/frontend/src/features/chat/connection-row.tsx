@@ -33,8 +33,10 @@ const STATUS_TEXT_CLASS: Record<ConnectionStatusTone, string> = {
 export function ConnectionStatusLine({
   status,
   className,
+  wrapDetail = false,
 }: {
   status: ConnectionStatus;
+  wrapDetail?: boolean;
   className?: string;
 }) {
   const dot = STATUS_DOT_CLASS[status.tone];
@@ -62,7 +64,9 @@ export function ConnectionStatusLine({
         {status.label}
       </span>
       {status.detail ? (
-        <span className="truncate text-muted-foreground">{status.detail}</span>
+        <span className={cn("text-muted-foreground", wrapDetail ? "line-clamp-4" : "truncate")}>
+          {status.detail}
+        </span>
       ) : null}
     </div>
   );
@@ -104,6 +108,7 @@ export function ConnectionRow({
     <>
       <ApiProviderLogo
         providerType={provider.providerType}
+        providerId={provider.id}
         className="size-5"
         title={provider.name}
       />
@@ -182,7 +187,7 @@ export function ConnectionRow({
               className="size-7 hover:text-foreground"
               disabled={busy}
               onClick={onEdit}
-              title="Edit connection"
+              title="Edit provider"
               aria-label={`Edit ${provider.name} settings`}
             >
               <HugeiconsIcon icon={Edit03Icon} className="size-4" />
@@ -194,7 +199,7 @@ export function ConnectionRow({
               className="size-7 hover:text-destructive"
               disabled={busy}
               onClick={onDelete}
-              title="Delete connection"
+              title="Delete provider"
               aria-label={`Delete ${provider.name}`}
             >
               <HugeiconsIcon icon={TrashIcon} className="size-4" />
@@ -206,7 +211,7 @@ export function ConnectionRow({
               onCheckedChange={onEnabledChange}
               aria-label={`${enabled ? "Turn off" : "Turn on"} ${provider.name}`}
               title={
-                enabled ? "Turn this connection off" : "Turn this connection on"
+                enabled ? "Turn this provider off" : "Turn this provider on"
               }
             />
           </>
