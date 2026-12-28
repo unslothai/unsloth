@@ -16,6 +16,7 @@ _KEEP_FREE = 4 << 30
 # One batch of a new length took 10.6 GiB more here (Qwen3.5-4B, 2 x 2048 tokens).
 _RETURN_BELOW = _KEEP_FREE + (12 << 30)
 _WORTH_RETURNING = 1 << 30
+_PROCESS = os.getpid()
 
 
 @functools.lru_cache(maxsize = None)
@@ -55,6 +56,17 @@ def _vm_used_bytes():
     return values["MemTotal"] - values["MemFree"]
 
 
+def _is_worker():
+    """A forked process, or one a pool or data loader started: only the training process asks Windows."""
+    if os.getpid() != _PROCESS:
+        return True
+    for name in ("multiprocessing.process", "multiprocess.process"):
+        parent = getattr(sys.modules.get(name), "parent_process", None)
+        if parent is not None and parent() is not None:
+            return True
+    return False
+
+
 class _WindowsFromWSL:
     """What Windows can still allocate, seen from WSL2. Only a Windows program can tell, which takes about a second, so it is
     asked in the background now and then, and the memory this process and the VM took since then is subtracted."""
@@ -84,6 +96,7 @@ class _WindowsFromWSL:
         program = shutil.which("powershell.exe") or (
             "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
         )
+        # Never -WindowStyle: it would act on the user's own terminal, whose console this call shares.
         done = subprocess.run(
             [program, "-NoProfile", "-NonInteractive", "-Command", self.COMMAND],
             stdin = subprocess.DEVNULL,
@@ -110,6 +123,10 @@ class _WindowsFromWSL:
             now = time.monotonic()
             if self.asking or self.failed:
                 return
+            if _is_worker():
+                self.failed = True
+                self.answered.set()
+                return
             if self.asked is not None and now - self.asked < self.REFRESH:
                 return
             self.asked, self.asking = now, True
@@ -119,7 +136,7 @@ class _WindowsFromWSL:
 
     def available(self, device):
         self.ask(device)
-        if self.reading is None:
+        if self.reading is None and not self.failed:
             left = self.WAIT - (time.monotonic() - self.asked)
             self.answered.wait(max(0.0, left))
         if self.reading is None:

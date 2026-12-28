@@ -281,3 +281,57 @@ def test_the_memory_of_the_vm_is_read():
     with open(SOURCE, encoding = "utf-8") as file:
         exec(compile(file.read(), SOURCE, "exec"), ns)
     assert ns["_vm_used_bytes"]() > 1 << 20
+
+
+def test_a_failed_question_is_never_repeated_and_never_waited_for(monkeypatch):
+    pc = _WSL(monkeypatch, answer = _refused)
+    pc.spare()
+    pc.tracker.asked -= 10 * pc.tracker.REFRESH
+    start = time.monotonic()
+    for _ in range(50):
+        pc.spare()
+    assert time.monotonic() - start < 1
+    assert pc.asked == 1 and not pc.tracker.asking
+
+
+@pytest.mark.parametrize("kind", ["forked", "multiprocessing.process", "multiprocess.process"])
+def test_workers_never_ask(monkeypatch, kind):
+    pc = _WSL(monkeypatch)
+    if kind == "forked":
+        pc.ns["_PROCESS"] = os.getpid() + 1
+    else:
+        module = types.SimpleNamespace(parent_process = lambda: object())
+        monkeypatch.setitem(sys.modules, kind, module)
+    pc.ns["ask_windows_early"]()
+    assert pc.spare() == pytest.approx(24 * GB, abs = 2)
+    assert pc.asked == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason = "needs fork")
+def test_a_fork_keeps_the_answer_it_was_given(monkeypatch):
+    pc = _WSL(monkeypatch)
+    assert pc.spare() == 46 * GB
+    pc.tracker.asked -= pc.tracker.REFRESH + 1
+    child = os.fork()
+    if child == 0:
+        os._exit(0 if pc.spare() == 46 * GB and pc.asked == 1 else 1)
+    assert os.waitpid(child, 0)[1] == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "a shell script stands in for powershell.exe")
+def test_a_program_that_hangs_is_ended(monkeypatch, tmp_path):
+    program = tmp_path / "powershell.exe"
+    program.write_text("#!/bin/sh\nexec sleep 60\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    pc = _WSL(monkeypatch)
+    real, seen = subprocess.run, []
+
+    def run(command, **options):
+        seen.append(command)
+        return real(command, **{**options, "timeout": 0.5})
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        type(pc.tracker)._ask(pc.tracker)
+    assert "-WindowStyle" not in seen[0]
