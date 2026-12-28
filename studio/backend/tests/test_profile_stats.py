@@ -2154,3 +2154,43 @@ def test_deleting_a_fork_keeps_its_own_reply_identical_to_a_siblings(stats_db):
 
     assert before["totalTokens"] == after["totalTokens"] == 350
     assert before["messages"] == after["messages"]
+
+
+def test_deleting_a_source_keeps_the_session_gap_into_its_later_turn(stats_db):
+    """A fork that cloned only the first turn keeps that turn live; the source's later turn is
+    archived, and the gap between them must still count as chat time."""
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    older = now - timedelta(hours = 3)
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(
+            conn,
+            "root",
+            "m",
+            [(older, _metadata(100, 50)), (older + timedelta(minutes = 20), _metadata(60, 20))],
+        )
+        conn.execute(
+            "INSERT INTO chat_threads (id, title, model_type, model_id, created_at, "
+            "updated_at, forked_from_thread_id, forked_from_message_id) "
+            "VALUES ('fork', 'fork', 'base', 'm', ?, ?, 'root', 'root-a0')",
+            (_ms(older + timedelta(minutes = 15)), _ms(now)),
+        )
+        conn.executemany(
+            "INSERT INTO chat_messages (id, thread_id, role, content_json, metadata_json, "
+            "created_at) VALUES (?, 'fork', ?, '[]', ?, ?)",
+            [
+                ("fork-u0", "user", None, _ms(older)),
+                ("fork-a0", "assistant", json.dumps(_metadata(100, 50)), _ms(older + REPLY_DELAY)),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)
+
+    studio_db.delete_chat_threads(["root"])
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)
+
+    assert before["totals"]["chatSeconds"] == 20 * 60 + REPLY_DELAY.seconds
+    assert after["totals"] == before["totals"]

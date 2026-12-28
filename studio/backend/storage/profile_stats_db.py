@@ -485,19 +485,20 @@ def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]
     )
     current_thread: Optional[str] = None
     previous: Optional[int] = None
+    previous_counted = False
     for row in rows:
         event = _ChatEvent(*row)._replace(has_usage = bool(row["has_usage"]))
-        if event.role is None:
-            # A deleted chat whose messages a surviving fork now counts: it stays in the chat total,
-            # while the day's messages and chats are the fork's.
-            fold.threads.add(event.conversation_id)
-            continue
         if event.thread_id != current_thread:
-            current_thread, previous = event.thread_id, None
-        fold.session_seconds += _session_gap(previous, event.created_at)
-        previous = event.created_at
+            current_thread, previous, previous_counted = event.thread_id, None, False
+        # A role-less row marks a deleted chat's message that a surviving fork's clone now counts:
+        # the chat stays in the total, and a gap between two such rows is already the fork's time.
+        counted = event.role is not None
+        if counted or previous_counted:
+            fold.session_seconds += _session_gap(previous, event.created_at)
+        previous, previous_counted = event.created_at, counted
         fold.threads.add(event.conversation_id)
-        _count_event(fold, event, zone, on_usage)
+        if counted:
+            _count_event(fold, event, zone, on_usage)
 
 
 def _fold_messages(
@@ -615,13 +616,13 @@ def retain_chat_usage(conn, snapshot: tuple) -> None:
         if remaining[key]:
             remaining[key] -= 1
             if event.conversation_id not in present:
-                # A fork's clone now counts this message; keep only that the deleted chat existed.
+                # A fork's clone now counts this message; keep its time for the chat total and the
+                # session gap to the deleted chat's own later messages.
                 rows.append(
                     _ChatEvent(
                         event.thread_id, event.conversation_id, None, event.created_at, 0, False
                     )
                 )
-                present.add(event.conversation_id)
         else:
             rows.append(event)
     if rows:
