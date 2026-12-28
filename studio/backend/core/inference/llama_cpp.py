@@ -49671,7 +49671,12 @@ class LlamaCppBackend:
                         def _mm_sib_needs_fit(need: int, without: int) -> bool:
                             """Also priced with an f16 cache: a lighter one keeping the projector here would get less context."""
                             tries: list = [(None, 0)]
-                            if _mm_need_has_cc and not explicit_ctx:
+                            if (
+                                _mm_need_has_cc
+                                and not explicit_ctx
+                                and _kv_bytes(_mm_floor_ctx)
+                                < _kv_bytes(_mm_floor_ctx, kv_type = "f16")
+                            ):
                                 _own, _f16 = (
                                     _kv_bytes(_mm_floor_ctx, kv_type = t)
                                     + _cc_bytes(_mm_floor_ctx, cache_type = t)

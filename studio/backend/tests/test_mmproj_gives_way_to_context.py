@@ -107,7 +107,10 @@ def test_lighter_cache_follows_f16_to_the_cpu_projector(tmp_path, profile, frees
         for kv in KV_TYPES
     }
     profiles["typed_ctx"] = {**CARD, **profile, "free_mib": frees[-1], "kv": "q4_0", "ctx": 32768}
+    fits = {"free_mib": 20800, "spec": "dflash", "kv": "f16", "extra_args": DRAFT_Q8}
+    profiles["f16_draft_q8"] = {**CARD, **fits}
     (got,) = H.plan_variants(tmp_path, [([MUSE + p for p in profiles], {})], profiles = profiles)
+    assert not _plan(got[MUSE + "f16_draft_q8"])["cpu"]
     for f in frees:
         plans = [_plan(got[f"{MUSE}{kv}{f}"]) for kv in KV_TYPES]
         auto, f16, q8, q4 = (p["ctx"] for p in plans)
