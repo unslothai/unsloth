@@ -95,8 +95,8 @@ test("the new-skill form holds back an invalid or incomplete draft", () => {
     DIALOG,
     /hint=\{t\(nameTaken \? "skills\.nameTaken" : nameInvalid \? "skills\.nameInvalid" : "skills\.nameHint"\)\}/,
   );
-  assert.match(DIALOG, /disabled=\{creating \|\| writing \|\| !canCreate\}/);
-  assert.match(DIALOG, /if \(creating \|\| writing \|\| !canCreate\) return;/);
+  assert.match(DIALOG, /disabled=\{creating \|\| !canCreate\}/);
+  assert.match(DIALOG, /if \(creating \|\| !canCreate\) return;/);
   assert.doesNotMatch(DIALOG, /id="skill-edit-name"/);
 });
 

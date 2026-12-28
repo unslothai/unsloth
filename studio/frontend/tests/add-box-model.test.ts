@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { fillBlanks, filledHeaders, githubLink, githubProject, isSearch, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { fillBlanks, filledHeaders, githubLink, githubProject, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -99,11 +99,6 @@ test("a pasted config that signs in keeps its headers and stays off when it says
   assert.match(page, /: values\.headers;\n/);
 });
 
-test("words search the list, anything runnable or pasted is read instead", () => {
-  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool", "github-mcp-server stdio", "my_tool serve"].map(isSearch), [true, false, false, false, false, false, false]);
-  assert.ok(isSearch("I want it to read my emails and look at my calendar please"));
-});
-
 test("a listed app is matched by address or package, never by a lookalike", () => {
   const catalog = [{ id: "github", url: "https://api.githubcopilot.com/mcp/" }, { id: "linear", url: "https://mcp.linear.app/mcp" }];
   const id = (name: string) => listedApp({ url: name, package: name, local: !name.includes("://") }, catalog)?.id;
@@ -111,30 +106,4 @@ test("a listed app is matched by address or package, never by a lookalike", () =
     ["@x/server-github@1.0", "mygithubthing", "https://mcp.linear.app/sse", "https://mcp.linear.app.evil.example/mcp"].map(id),
     ["github", undefined, "linear", undefined],
   );
-});
-
-test("a search finds what something does in the words people use", async () => {
-  const { alsoCalled, wordMatcher } = await import("../src/features/connectors/search-words.ts");
-  const texts = Object.fromEntries(
-    Object.entries({
-      playwright: "Playwright Open and use websites for you.", files: "Files Read and edit files in a folder you choose.",
-      gmail: "Gmail Read mail and draft replies.", "google-calendar": "Google Calendar Check events and availability.",
-      slack: "Slack Search and read public channels.",
-    }).map(([id, text]) => [id, `${text} ${alsoCalled(id)}`.toLowerCase()]),
-  );
-  const found = (query: string) => {
-    const { matches } = wordMatcher(query, Object.values(texts));
-    return Object.keys(texts).filter((id) => matches(texts[id]));
-  };
-  assert.deepEqual(found("browser"), ["playwright"]);
-  assert.deepEqual(found("search the web"), ["playwright"]);
-  assert.deepEqual(found("Can you help me read my emails?"), ["gmail"]);
-  assert.deepEqual(found("I want it to read my emails and look at my calendar please"), ["gmail", "google-calendar"]);
-  assert.deepEqual(found("read"), ["files", "gmail", "slack"]);
-});
-
-test("a server made here is recognised by where it was saved", async () => {
-  const { ownServerFile } = await import("../src/features/connectors/server-picks.ts");
-  assert.equal(ownServerFile("uv run --script '/Users/a b/.agents/mcp/my-server/server.py'"), "/Users/a b/.agents/mcp/my-server/server.py");
-  assert.equal(ownServerFile("uv run --script /Users/a/code/server.py"), null);
 });

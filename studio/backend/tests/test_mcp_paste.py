@@ -182,7 +182,7 @@ def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
         ("https://a.example/mcp?key=<your-key>", [("<your-key>", "value")]),
         ("npx a {folder}", [("{folder}", "folder")]),
         ("uv --directory /ABSOLUTE/PATH/TO/a run b", [("/ABSOLUTE/PATH/TO/a", "folder")]),
-        ("npx a '/Users/username/My Documents'", [("/Users/username/My Documents", "folder")]),
+        ("npx a \"/Users/username/My Documents\"", [("/Users/username/My Documents", "folder")]),
         ("bash -c 'cd /path/to/a && node b'", [("/path/to/a", "folder")]),
         ("https://a.example/path/to/mcp", []),
         ("npx a --json '{\"b\": 1}' /Users/youssef/c /home/user/d", []),

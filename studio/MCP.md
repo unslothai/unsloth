@@ -6,43 +6,29 @@ Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three ta
 **MCP servers** and **Skills**. The MCP servers tab also lists the servers Unsloth sets up for
 you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
-**Add** has three choices: connect an app, add an MCP server, or write a new skill.
+Pick an app on the **Apps** tab to connect it. The **MCP servers** and **Skills** tabs each have a
+button to add your own.
 
-**Add MCP server** has one box. Type to search, or paste any of these:
+**Add MCP** opens a form. For a server on this computer, give it a name and the program that
+starts it, such as `python3 /path/to/server.py`: a whole command line is split into the program and
+its arguments. The folder and environment variables are optional. For a remote server, choose
+**Remote address** and enter its address and sign-in. **Add** connects once and says why if it cannot.
 
-- an app's address, such as `https://mcp.linear.app/mcp`
-- a command, such as `npx -y @playwright/mcp@latest`
-- the config another app's guide shows, as JSON or TOML
-- a GitHub link to skills, or a whole `SKILL.md`
+**Paste a config** reads what a guide gives you instead, or a file you open or drop:
 
-Below the box are servers set up in your other apps and a short list to pick from. You can also drop
-a config file or a skill `.zip` on the dialog. Before a program runs, Studio shows the command and
-the full name of the package it downloads: check it, since a lookalike can use a familiar name. If
-the program needs something this computer lacks, such as Node.js, uv or Docker, it says so there.
+- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex
+- a command, such as `npx -y @playwright/mcp@latest`, or an app's address
+- a GitHub, npm or PyPI link, whose README is read for the setup. It is never filled in from this
+  computer's environment variables
 
-You can type what you want in your own words, such as "read my emails". **Find more on GitHub** opens
-GitHub's MCP directory; paste a project's link back and Studio reads its README for the setup that
-needs the least from you. It never fills that in from this computer's environment variables. Links to
-npm and PyPI packages work too. When a command still has a gap such as `/path/to/folder` or
-`YOUR_API_KEY`, Studio asks you for it.
+Pasting saves and runs nothing. A card shows the command and the full name of the package it
+downloads, and waits for **Connect**: check the name, since a lookalike can use a familiar one. If a
+command has a gap such as `/path/to/folder` or `YOUR_API_KEY`, Studio asks for it. A config with
+several servers opens as a list. Adding an app you already have, under the same name and address,
+replaces its saved key.
 
-A config with several servers opens as a list: connect them all, or review one at a time. When a
-server fails to start, Studio gives the likely reason, keeps the server's own output under
-**Technical details**, and asks for a key the server says is missing.
-
-**New skill** starts from a sentence in your own words or from an example. Your current model turns
-the sentence into a draft, which you can change by asking or edit yourself. You can also import
-skills from GitHub (a link or `owner/repo`) or from a file. Drafts from small models may need more
-editing.
-
-Both end with something to try in a chat.
-
-Pasting saves and runs nothing: a card shows what was found and waits for **Connect**. Unsloth
-Studio then connects once and asks for whatever the app needs: a sign-in, an access token, or a
-value the guide left as a placeholder. Adding an app you already have, under the same name and
-address, replaces its saved key. **Set up by hand** opens the full form: the program, arguments,
-folder and environment variables of a server on this computer, or the address and sign-in of a
-remote one.
+**New skill** opens a form with a name, when to use it, and the instructions. **From GitHub** (a link
+or `owner/repo`) and **From a file** bring in skills that already exist.
 
 You can also ask in a chat: "connect Linear" or a pasted config shows a card with what will
 be added. Nothing is saved or started until you press the button on the card, and a key typed

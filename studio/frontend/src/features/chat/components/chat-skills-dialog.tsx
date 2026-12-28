@@ -33,11 +33,9 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { triggerShortcut } from "@/features/settings/hooks/use-shortcut";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { skillMentionText } from "@/components/assistant-ui/skill-mention-token";
-import { openAppsPage } from "@/features/connectors";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
 import { useRevealLabel } from "@/features/library/reveal";
@@ -53,11 +51,9 @@ import {
   Download01Icon,
   Edit03Icon,
   GithubIcon,
-  MagicWand01Icon,
   MoreHorizontalIcon,
   Scroll01Icon,
   Upload01Icon,
-  ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -79,55 +75,37 @@ import {
   saveSkillSource,
   setSkillEnabled,
   showSkillFile,
+  type SkillDraft,
   type SkillManifest,
   type SkillRecord,
   updateSkill,
   useSkillsCatalog,
 } from "../api/skills-api";
 import { noteRecentSkills } from "../api/recent-skills";
-import { askChatModel } from "../prompt-enhance";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
-import {
-  DRAFT_SYSTEM, type DraftedSkill, draftPrompt, freeSkillName, nameAsTyped, parseSkillDraft, revisePrompt,
-} from "../utils/skill-draft";
-import type { SkillTemplate, TemplateAsk } from "../skill-templates";
-import { ReadyPanel } from "./ready-panel";
-import { SkillPreview } from "./skill-preview";
-import { SkillStart } from "./skill-start";
-
-const DRAFT_LENGTH = 4000;
 
 type EditDraft = { description: string; instructions: string };
-export type SkillsDialogView =
-  | { kind: "new"; template?: SkillTemplate }
-  | { kind: "skill"; key: string }
-  | { kind: "ready"; key: string; example?: string };
+export type SkillsDialogView = { kind: "new" } | { kind: "skill"; key: string };
 
-// Kept while someone leaves to choose a model.
-let unsent: { request: string; mine: DraftedSkill } | null = null;
-const REMINDER_MS = 15 * 60_000;
+const EMPTY_DRAFT: SkillDraft = { name: "", description: "", instructions: "" };
 
-const EMPTY_DRAFT: DraftedSkill = { name: "", description: "", instructions: "", example: "" };
+const nameAsTyped = (text: string) => text.toLowerCase().replace(/[\s_]+/g, "-");
 
-export function SkillIcon({ className, large }: { className?: string; large?: boolean }): ReactElement {
+export function SkillIcon({ className }: { className?: string }): ReactElement {
   return (
     <span
       className={cn(
-        "flex shrink-0 items-center justify-center border border-border/70 bg-background text-muted-foreground dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]",
-        large ? "size-16 rounded-2xl" : "size-10 rounded-[10px]",
+        "flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background text-muted-foreground dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]",
         className,
       )}
     >
-      <HugeiconsIcon icon={Scroll01Icon} strokeWidth={1.75} className={large ? "size-8" : "size-5"} />
+      <HugeiconsIcon icon={Scroll01Icon} strokeWidth={1.75} className="size-5" />
     </span>
   );
 }
 
 // Shadowed rows share a name, so skills are keyed by source too.
 export const skillKey = (skill: SkillRecord) => `${skill.source}:${skill.name}`;
-
-const hasText = ({ name, description, instructions }: DraftedSkill) => `${name}${description}${instructions}`.trim() !== "";
 
 function describe(cause: unknown): string | undefined {
   return cause instanceof Error ? cause.message : undefined;
@@ -149,23 +127,9 @@ export function ChatSkillsDialog({
   const t = useT();
   const navigate = useNavigate();
   const open = target !== null;
-  const canRewrite = useChatRuntimeStore((state) => Boolean(state.params.checkpoint));
   const { skills } = useSkillsCatalog();
   const [view, setView] = useState<SkillsDialogView>(target ?? { kind: "new" });
-  const [newDraft, setNewDraft] = useState<DraftedSkill>(EMPTY_DRAFT);
-  const [starting, setStarting] = useState(false);
-  // What was typed on the blank form, kept while a draft is on screen.
-  const [mine, setMine] = useState<DraftedSkill | null>(null);
-  const drafting = useRef<AbortController | null>(null);
-  const [writing, setWriting] = useState(false);
-  const [writeError, setWriteError] = useState<string | null>(null);
-  const [unchanged, setUnchanged] = useState(false);
-  const [change, setChange] = useState("");
-  const [request, setRequest] = useState("");
-  const [template, setTemplate] = useState<DraftedSkill | null>(null);
-  const [ask, setAsk] = useState<TemplateAsk | null>(null);
-  const [answer, setAnswer] = useState("");
-  const [byHand, setByHand] = useState(true);
+  const [newDraft, setNewDraft] = useState<SkillDraft>(EMPTY_DRAFT);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [manifests, setManifests] = useState<ReadonlyMap<string, SkillManifest>>(
     () => new Map(),
@@ -187,12 +151,7 @@ export function ChatSkillsDialog({
     setSeenTarget(target);
     if (target) {
       setView(target);
-      setWriteError(null);
-      setChange("");
-      setRequest(unsent?.request ?? "");
-      resetNew();
-      if (target.kind === "new" && target.template) startFrom(target.template);
-      else if (target.kind === "new" && unsent) askForHelp(unsent.mine);
+      setNewDraft(EMPTY_DRAFT);
       setDraft(null);
       setEditing(false);
       setSourceDirty(false);
@@ -201,51 +160,9 @@ export function ChatSkillsDialog({
       setConfirmingDiscard(null);
     }
   }
-  function resetNew() {
-    setNewDraft(EMPTY_DRAFT);
-    setTemplate(null);
-    setAsk(null);
-    setAnswer("");
-    setMine(null);
-    setByHand(true);
-    setStarting(false);
-  }
-  function askForHelp(typed: DraftedSkill) {
-    setMine(typed);
-    setNewDraft(EMPTY_DRAFT);
-    setTemplate(null);
-    setAsk(null);
-    setAnswer("");
-    setWriteError(null);
-    setStarting(true);
-  }
-  function backToMine() {
-    setNewDraft(mine ?? EMPTY_DRAFT);
-    setMine(null);
-    setWriteError(null);
-    setByHand(true);
-    setStarting(false);
-  }
-  function startFrom({ name, description, instructions, example, ask: asks }: SkillTemplate) {
-    const drafted = { name: freeSkillName(name, new Set(skills.map((skill) => skill.name))), description, instructions, example };
-    setNewDraft(drafted);
-    setTemplate(drafted);
-    setMine((typed) => typed ?? EMPTY_DRAFT);
-    setAsk(asks ?? null);
-    setAnswer("");
-    setByHand(false);
-    setWriteError(null);
-    setStarting(false);
-  }
   useEffect(() => {
-    if (!open) {
-      drafting.current?.abort();
-      return;
-    }
-    unsent = null;
-    void listSkills(true).catch(() => undefined);
+    if (open) void listSkills(true).catch(() => undefined);
   }, [open]);
-  useEffect(() => () => drafting.current?.abort(), []);
   const sourceLabel = (source: SkillRecord["source"]) =>
     source === "agents"
       ? t("skills.sourceAgents")
@@ -254,7 +171,7 @@ export function ChatSkillsDialog({
         : t("skills.sourceBundled");
 
   const selected =
-    view.kind !== "new" ? (skills.find((skill) => skillKey(skill) === view.key) ?? null) : null;
+    view.kind === "skill" ? (skills.find((skill) => skillKey(skill) === view.key) ?? null) : null;
   const readable = selected !== null && selected.valid && !selected.shadowed;
   const broken =
     selected !== null && !selected.valid && selected.source === "agents" && !selected.linked;
@@ -298,109 +215,15 @@ export function ChatSkillsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the catalog alone
   }, [skills]);
   const editable = selected !== null && isEditable(selected);
-  const reading = view.kind === "skill" && selected !== null && !broken && !editing;
-  const isDraft = mine !== null;
-  const newStarted = answer.trim() !== "" || newDraft !== template && hasText(newDraft);
-  const dirty = view.kind === "new" ? newStarted || isDraft && hasText(mine) : draft !== null || sourceDirty;
+  const reading = selected !== null && !broken && !editing;
+  const newStarted =
+    newDraft.name !== "" || newDraft.description !== "" || newDraft.instructions !== "";
+  const dirty = view.kind === "new" ? newStarted : draft !== null || sourceDirty;
   const busy = pending !== null || creating || exporting;
-
-  async function write(prompt: string, about: string, before: DraftedSkill | null) {
-    const controller = new AbortController();
-    drafting.current?.abort();
-    drafting.current = controller;
-    const taken = new Set(skills.map((skill) => skill.name));
-    const renames = /\b(re)?name|\bcall it\b/i.test(change);
-    let hasSteps = false;
-    const show = (text: string) => {
-      if (drafting.current !== controller) return;
-      const drafted = parseSkillDraft(text, about);
-      // Small models rename a skill while changing it.
-      const shown = { ...drafted, name: before && !renames ? before.name : freeSkillName(drafted.name, taken) };
-      hasSteps = shown.instructions !== "";
-      setNewDraft(shown);
-      return shown;
-    };
-    setStarting(false);
-    setWriting(true);
-    setWriteError(null);
-    setUnchanged(false);
-    try {
-      const answer = await askChatModel(DRAFT_SYSTEM, prompt, DRAFT_LENGTH, controller.signal, show);
-      controller.signal.throwIfAborted();
-      const after = show(answer);
-      const same = before && after && after.instructions === before.instructions && after.description === before.description;
-      if (same) setUnchanged(true);
-      else setChange("");
-    } catch (cause) {
-      if (drafting.current === controller && !controller.signal.aborted) {
-        setWriteError(describe(cause) ?? t("desktopStartup.somethingWrong"));
-      }
-      if (before) setNewDraft(before);
-      // Null after Stop: with no steps yet there is no draft to stay on.
-      else if ((drafting.current === controller || drafting.current === null) && !hasSteps) setStarting(true);
-    } finally {
-      if (drafting.current === controller) {
-        drafting.current = null;
-        setWriting(false);
-      }
-    }
-  }
-
-  function describeSkill() {
-    setNewDraft(EMPTY_DRAFT);
-    setByHand(false);
-    void write(draftPrompt(request), request, null);
-  }
 
   function leaveFor(from: "github" | "file") {
     if (newStarted) setConfirmingDiscard(() => () => onImport(from));
     else onImport(from);
-  }
-
-  function backToStart() {
-    stopWriting();
-    askForHelp(mine ?? EMPTY_DRAFT);
-  }
-
-  function pickModel() {
-    unsent = { request, mine: mine ?? EMPTY_DRAFT };
-    onClose();
-    useSettingsDialogStore.getState().closeDialog();
-    void navigate({ to: "/chat" });
-    // The chat takes a moment to be the top layer again.
-    let tries = 20;
-    const openPicker = () => {
-      if (!triggerShortcut("openModelPicker") && (tries -= 1) > 0) window.setTimeout(openPicker, 120);
-    };
-    window.setTimeout(openPicker, 200);
-    if (!request.trim()) return;
-    const before = useChatRuntimeStore.getState().params.checkpoint;
-    const until = Date.now() + REMINDER_MS;
-    const stop = useChatRuntimeStore.subscribe(({ params, modelLoading }) => {
-      if (Date.now() > until) return stop();
-      if (modelLoading || !params.checkpoint || params.checkpoint === before) return;
-      stop();
-      toast.success(t("skills.waiting"), {
-        action: { label: t("settings.connectors.next"), onClick: () => openAppsPage({ tab: "skills", add: true }) },
-      });
-    });
-  }
-
-  const asksStill = ask !== null && newDraft.instructions.includes(ask.replaces) ? ask : null;
-  const answered = (instructions: string) =>
-    asksStill && answer.trim() ? instructions.replace(asksStill.replaces, () => answer.trim()) : instructions;
-
-  function revise() {
-    if (!change.trim() || writing) return;
-    // The model has to see what was typed, not the line it stands in for.
-    const current = { ...newDraft, instructions: answered(newDraft.instructions) };
-    void write(revisePrompt(current, change), current.description, current);
-  }
-
-  function stopWriting() {
-    drafting.current?.abort();
-    drafting.current = null;
-    setWriting(false);
   }
 
   const trimmedName = newDraft.name.trim();
@@ -410,8 +233,7 @@ export function ChatSkillsDialog({
     trimmedName.length > 0 &&
     !nameInvalid &&
     newDraft.description.trim().length > 0 &&
-    newDraft.instructions.trim().length > 0 &&
-    (asksStill === null || answer.trim().length > 0);
+    newDraft.instructions.trim().length > 0;
   const canSave =
     editable &&
     draft !== null &&
@@ -453,14 +275,14 @@ export function ChatSkillsDialog({
     else toast.error(t("linkMenu.copyFailed"));
   }
 
-  async function tryNow(skill: SkillRecord, prompt = "") {
+  async function tryNow(skill: SkillRecord) {
     if (!skill.enabled && !(await toggle(skill.name, true))) return;
     const skillsSwitch = useSkillsSwitchStore.getState();
     if (skillsSwitch.on === false) skillsSwitch.setOn(true);
     noteRecentSkills([skill.name]);
     onClose();
     useSettingsDialogStore.getState().closeDialog();
-    void navigate({ to: "/chat", search: { q: `${skillMentionText("", skill.name)}${prompt}` } });
+    void navigate({ to: "/chat", search: { q: skillMentionText("", skill.name) } });
   }
 
   const editDraft = (patch: Partial<EditDraft>) => {
@@ -500,16 +322,17 @@ export function ChatSkillsDialog({
   }
 
   async function create() {
-    if (creating || writing || !canCreate) return;
+    if (creating || !canCreate) return;
     setCreating(true);
     try {
       const created = await createSkill({
         name: trimmedName,
         description: newDraft.description.trim(),
-        instructions: answered(newDraft.instructions).trim(),
+        instructions: newDraft.instructions.trim(),
       });
-      setView({ kind: "ready", key: skillKey(created), example: newDraft.example });
-      resetNew();
+      toast.success(t("skills.created", { name: created.name }));
+      setNewDraft(EMPTY_DRAFT);
+      setView({ kind: "skill", key: skillKey(created) });
       readManifest(created);
     } catch (cause) {
       toast.error(t("skills.saveError"), { description: describe(cause) });
@@ -560,139 +383,65 @@ export function ChatSkillsDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      {view.kind !== "skill" ? (
-        <FlowContent data-skill-flow={view.kind}>
-          {view.kind === "ready" ? selected && (
-            <ReadyPanel
-              icon={<SkillIcon large={true} />}
-              name={selected.name}
-              detail={t("skills.readyHint", { name: selected.name })}
-              prompts={[view.example?.trim() || t("settings.connectors.whatCan", { name: selected.name })]}
-              onTry={(prompt) => void tryNow(selected, view.example?.trim() ? view.example : prompt)}
-              onDone={onClose}
-              secondary={{ label: t("skills.openSkill"), run: () => setView({ kind: "skill", key: view.key }) }}
-            />
-          ) : starting ? (
-            <SkillStart
-              request={request}
-              error={writeError}
-              onRequest={setRequest}
-              onDescribe={describeSkill}
-              onPickModel={pickModel}
-              onTemplate={startFrom}
-              onBack={backToMine}
-            />
-          ) : (
-            <>
-              <FlowHead
-                title={t("skills.newSkill")}
-                description={t(writing ? "skills.writing" : isDraft ? "skills.checkDraft" : "settings.connectors.aboutSkills")}
-                onBack={creating || !isDraft ? undefined : () => {
-                  if (newStarted) setConfirmingDiscard(() => backToStart);
-                  else backToStart();
-                }}
-              />
-              {isDraft && (newDraft.instructions.trim() || writing) ? (
-                <div className="flex min-w-0 items-center gap-3.5 pt-1 pb-5">
-                  <SkillIcon />
-                  <span className="min-w-0 flex-1 truncate font-heading text-lg font-medium" data-skill-name="">{trimmedName || t("skills.newSkill")}</span>
-                  {writing ? <Spinner className="size-4 text-muted-foreground" /> : (
-                    <Button type="button" size="sm" variant="ghost" disabled={creating} onClick={() => setByHand(!byHand)} data-skill-edit="">
-                      <HugeiconsIcon icon={byHand ? ViewIcon : Edit03Icon} strokeWidth={1.75} data-icon="inline-start" />
-                      {t(byHand ? "library.preview.preview" : "settings.apiKeys.audioApi.edit")}
-                    </Button>
-                  )}
-                </div>
-              ) : null}
-              {byHand ? (
-                <Editor
-                  fill={true}
-                  formId="skill-new-form"
-                  nameField={
-                    <Field
-                      htmlFor="skill-name"
-                      label={t("skills.nameLabel")}
-                      hint={t(nameTaken ? "skills.nameTaken" : nameInvalid ? "skills.nameInvalid" : "skills.nameHint")}
-                      invalid={nameInvalid}
-                    >
-                      <Input
-                        id="skill-name"
-                        value={newDraft.name}
-                        autoFocus={focusesFields()}
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={64}
-                        disabled={creating || writing}
-                        aria-label={t("skills.nameLabel")}
-                        aria-invalid={nameInvalid || undefined}
-                        placeholder={t("skills.namePlaceholder")}
-                        onChange={(event) =>
-                          setNewDraft((prev) => ({ ...prev, name: nameAsTyped(event.target.value) }))
-                        }
-                      />
-                    </Field>
-                  }
-                  description={newDraft.description}
-                  instructions={newDraft.instructions}
-                  disabled={creating || writing}
-                  onDescription={(value) => setNewDraft((prev) => ({ ...prev, description: value }))}
-                  onInstructions={(value) =>
-                    setNewDraft((prev) => ({ ...prev, instructions: value }))
-                  }
-                  onSubmit={() => void create()}
-                />
-              ) : (
-                <SkillPreview draft={newDraft} writing={writing} ask={asksStill} answer={answer} onAnswer={setAnswer} />
-              )}
-              {writeError ? <p role="alert" className="pt-4 text-sm text-destructive">{writeError}</p> : null}
-              {unchanged ? <p role="status" className="pt-4 text-sm text-muted-foreground" data-skill-unchanged="">{t("skills.noChange")}</p> : null}
-              <FlowActions
-                start={isDraft ? null : (
-                  <div className="-ms-2 flex flex-wrap items-center gap-1">
-                    {([
-                      [MagicWand01Icon, "skills.helpMe", () => askForHelp(newDraft)],
-                      [GithubIcon, "skills.fromGithub", () => leaveFor("github")],
-                      [Upload01Icon, "skills.fromFile", () => leaveFor("file")],
-                    ] as const).map(([icon, label, run]) => (
-                      <Button key={label} type="button" variant="ghost" size="sm" disabled={creating} className="text-muted-foreground max-sm:px-2 max-sm:[&_svg]:hidden" onClick={run} data-skill-from={label}>
-                        <HugeiconsIcon icon={icon} data-icon="inline-start" />
-                        {t(label)}
-                      </Button>
-                    ))}
-                  </div>
-                )}
+      {view.kind === "new" ? (
+        <FlowContent data-skill-flow="">
+          <FlowHead title={t("skills.newSkill")} description={t("settings.connectors.aboutSkills")} />
+          <Editor
+            fill={true}
+            formId="skill-new-form"
+            nameField={
+              <Field
+                htmlFor="skill-name"
+                label={t("skills.nameLabel")}
+                hint={t(nameTaken ? "skills.nameTaken" : nameInvalid ? "skills.nameInvalid" : "skills.nameHint")}
+                invalid={nameInvalid}
               >
-                {isDraft && canRewrite && (newDraft.instructions.trim() || writing) ? (
-                  <Input
-                    value={change}
-                    disabled={creating || writing}
-                    aria-label={t("skills.askChange")}
-                    placeholder={t("skills.askChange")}
-                    onChange={(event) => {
-                      setChange(event.target.value);
-                      setUnchanged(false);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                      event.preventDefault();
-                      revise();
-                    }}
-                    className="me-auto min-w-48 flex-1 rounded-full max-sm:basis-full"
-                    data-skill-change=""
-                  />
-                ) : null}
-                {writing ? (
-                  <Button type="button" variant="outline" onClick={stopWriting}>{t("characters.voice.stop")}</Button>
-                ) : change.trim() ? (
-                  <Button type="button" variant="outline" disabled={creating} onClick={revise}>{t("skills.change")}</Button>
-                ) : null}
-                <Button type="button" variant="primary" disabled={creating || writing || !canCreate} onClick={() => void create()} data-skill-create="">
-                  {creating ? <Spinner /> : null}
-                  {t("skills.create")}
-                </Button>
-              </FlowActions>
-            </>
-          )}
+                <Input
+                  id="skill-name"
+                  value={newDraft.name}
+                  autoFocus={focusesFields()}
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={64}
+                  disabled={creating}
+                  aria-label={t("skills.nameLabel")}
+                  aria-invalid={nameInvalid || undefined}
+                  placeholder={t("skills.namePlaceholder")}
+                  onChange={(event) =>
+                    setNewDraft((prev) => ({ ...prev, name: nameAsTyped(event.target.value) }))
+                  }
+                />
+              </Field>
+            }
+            description={newDraft.description}
+            instructions={newDraft.instructions}
+            disabled={creating}
+            onDescription={(value) => setNewDraft((prev) => ({ ...prev, description: value }))}
+            onInstructions={(value) =>
+              setNewDraft((prev) => ({ ...prev, instructions: value }))
+            }
+            onSubmit={() => void create()}
+          />
+          <FlowActions
+            start={(
+              <div className="-ms-2 flex flex-wrap items-center gap-1">
+                {([
+                  [GithubIcon, "skills.fromGithub", () => leaveFor("github")],
+                  [Upload01Icon, "skills.fromFile", () => leaveFor("file")],
+                ] as const).map(([icon, label, run]) => (
+                  <Button key={label} type="button" variant="ghost" size="sm" disabled={creating} className="text-muted-foreground max-sm:px-2 max-sm:[&_svg]:hidden" onClick={run} data-skill-from={label}>
+                    <HugeiconsIcon icon={icon} data-icon="inline-start" />
+                    {t(label)}
+                  </Button>
+                ))}
+              </div>
+            )}
+          >
+            <Button type="button" variant="primary" disabled={creating || !canCreate} onClick={() => void create()} data-skill-create="">
+              {creating ? <Spinner /> : null}
+              {t("skills.create")}
+            </Button>
+          </FlowActions>
         </FlowContent>
       ) : (
       <DialogContent className="rounded-3xl shadow-border ring-0 max-sm:flex max-sm:flex-col max-sm:overflow-hidden sm:max-w-2xl">

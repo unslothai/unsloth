@@ -269,10 +269,6 @@ class McpPasteRequest(BaseModel):
     fill: dict[str, StrictStr] = Field(default_factory = dict)
 
 
-class McpOwnServerRequest(BaseModel):
-    name: StrictStr = Field(default = "", max_length = 100)
-
-
 class McpPasteBlank(BaseModel):
     text: str
     kind: Literal["folder", "path", "value"]

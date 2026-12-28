@@ -21,11 +21,8 @@ export const focusesFields = (): boolean => window.matchMedia("(pointer: fine)")
 
 let flowsOpen = 0;
 
-function FlowOpened({ onOpen }: { onOpen: (from: Element | null) => void }) {
-  // Read while rendering: autofocus moves it before effects run.
-  const [from] = useState(() => document.activeElement);
-  useEffect(() => onOpen(from), [from, onOpen]);
-  // Hides update notices, which float over a step's buttons.
+// Update notices float over a step's buttons.
+export function useHiddenNotices() {
   useEffect(() => {
     flowsOpen += 1;
     document.documentElement.toggleAttribute("data-flow-open", true);
@@ -34,6 +31,13 @@ function FlowOpened({ onOpen }: { onOpen: (from: Element | null) => void }) {
       document.documentElement.toggleAttribute("data-flow-open", flowsOpen > 0);
     };
   }, []);
+}
+
+function FlowOpened({ onOpen }: { onOpen: (from: Element | null) => void }) {
+  // Read while rendering: autofocus moves it before effects run.
+  const [from] = useState(() => document.activeElement);
+  useEffect(() => onOpen(from), [from, onOpen]);
+  useHiddenNotices();
   return null;
 }
 
@@ -51,11 +55,13 @@ export function FlowContent({ children, className, ...props }: ComponentProps<ty
         className,
       )}
       onOpenAutoFocus={(event) => {
-        if (!focusesFields()) event.preventDefault();
+        const field = event.currentTarget instanceof HTMLElement ? event.currentTarget.querySelector<HTMLElement>("[data-flow-focus]") : null;
+        if (field || !focusesFields()) event.preventDefault();
+        if (focusesFields()) field?.focus();
       }}
       onCloseAutoFocus={(event) => {
         const from = opener.current;
-        const target = from?.isConnected && from !== document.body ? from : document.querySelector("[data-add-menu]");
+        const target = from?.isConnected && from !== document.body ? from : document.querySelector("[data-add-button], [data-connector-search]");
         if (!(target instanceof HTMLElement)) return;
         event.preventDefault();
         target.focus({ preventScroll: true });

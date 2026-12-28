@@ -49,14 +49,6 @@ export function suggestedConfig(draft: { url: string; headers: Record<string, st
   return [draft.url, ...Object.entries(draft.headers).map(([key, value]) => `${key}=${value}`)].join("\n");
 }
 
-const COMMANDS = /^(\$\s*)?(npx|bunx|uvx|uv|npm|pnpm|yarn|bun|deno|docker|podman|node|pipx|python[\d.]*|claude|codex)\s/i;
-
-export function isSearch(text: string): boolean {
-  const typed = text.trim();
-  return typed.length <= 160 && !COMMANDS.test(typed) && !/\bmcp-|-(mcp|server)\b/i.test(typed) && !/[\n/\\{}[\]"=:<>|_]|^[-$]|\s--?\w|\.\w/.test(typed);
-}
-
-
 function hostOf(url: string): string | null {
   try {
     return new URL(url).host;

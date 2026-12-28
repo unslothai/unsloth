@@ -6,7 +6,6 @@ import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import type { McpServerProbeResult, SlackPermission } from "../chat/api/mcp-servers-api";
 import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
-import { alsoCalled } from "./search-words.ts";
 import type {
   ConnectorAuth,
   ConnectorAuthState,
@@ -99,7 +98,7 @@ export function signInKeyFor(
 
 export type ConnectorView =
   | { kind: "list" }
-  | { kind: "connect"; entryId: string | null; editId?: string; anotherOf?: string; local?: boolean }
+  | { kind: "connect"; entryId: string | null; editId?: string; anotherOf?: string; local?: boolean; name?: string }
   | { kind: "settings"; serverId: string }
   | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
@@ -110,6 +109,11 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
     return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null) && (a.anotherOf ?? null) === (b.anotherOf ?? null);
   }
   return a.kind === b.kind;
+}
+
+/** A server set up by hand, shown over the list instead of in its place. */
+export function inPopup(view: ConnectorView): boolean {
+  return view.kind === "connect" && !view.entryId && !view.editId && !view.anotherOf;
 }
 
 // "mcp.example.com/mcp" is what people paste; only a bare host gets a scheme, never a command or another scheme.
@@ -143,14 +147,11 @@ export function isSafeAuthorizationUrl(url: string | null | undefined): url is s
   return protocol === "https:" || protocol === "http:";
 }
 
-export function searchable(entry: ConnectorEntry): string {
-  return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)} ${alsoCalled(entry.id)}`.toLowerCase();
+function searchable(entry: ConnectorEntry): string {
+  return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)}`.toLowerCase();
 }
 
-export type Wanted = string | ((text: string) => boolean);
-
-function hasTerms(haystack: string, query: Wanted): boolean {
-  if (typeof query === "function") return query(haystack);
+function hasTerms(haystack: string, query: string): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
 }
 
@@ -230,7 +231,7 @@ export function menuSuggestedConnectors(
 
 export function googleWorkspaceMatches(
   catalog: readonly ConnectorEntry[],
-  query: Wanted = "",
+  query = "",
 ): boolean {
   const google = catalog.filter((entry) => entry.category === "google");
   return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
@@ -240,7 +241,7 @@ const GOOGLE_TILE_IDS = ["gmail", "google-drive", "google-calendar"];
 
 export function googleAppTiles(
   catalog: readonly ConnectorEntry[],
-  query: Wanted = "",
+  query = "",
 ): ConnectorEntry[] {
   return GOOGLE_TILE_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter((entry) =>
     hasTerms(`google workspace ${searchable(entry)}`, query),
@@ -249,7 +250,7 @@ export function googleAppTiles(
 
 export function buildConnectorGallery(
   catalog: readonly ConnectorEntry[],
-  query: Wanted = "",
+  query = "",
 ): { id: ConnectorCategory; items: ConnectorEntry[] }[] {
   return CATEGORY_ORDER.map((id) => ({
     id,

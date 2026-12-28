@@ -23,7 +23,6 @@ from models.mcp_servers import (
     EditorSetup,
     EditorTest,
     McpBuiltinResponse,
-    McpOwnServerRequest,
     McpPasteRequest,
     McpPasteResult,
     McpPasteServer,
@@ -89,7 +88,6 @@ from core.inference.mcp_client import (
 from core.inference import (
     mcp_connectors,
     mcp_local_configs,
-    mcp_own_server,
     mcp_paste,
     mcp_project_page,
     mcp_start_help,
@@ -1752,21 +1750,6 @@ async def import_local_mcp_servers(
         )
 
 
-@router.post("/own", response_model = McpPasteResult)
-def create_own_server(
-    payload: McpOwnServerRequest,
-    current_subject: str = Depends(get_current_subject),
-    via_api_key: ViaApiKey = False,
-):
-    require_ui_session_for_local_commands(via_api_key)
-    if not stdio_mcp_enabled():
-        raise HTTPException(status_code = 403, detail = stdio_mcp_disabled_reason())
-    try:
-        return McpPasteResult(text = mcp_own_server.create(payload.name))
-    except OSError as exc:
-        raise HTTPException(status_code = 500, detail = "Could not save the new server.") from exc
-
-
 @router.post("/parse", response_model = McpPasteResult)
 def parse_pasted_text(
     payload: McpPasteRequest,
@@ -1784,11 +1767,6 @@ def parse_pasted_text(
             return McpPasteResult(errors = [problem])
         # A stranger's README must not name what to read from this computer's environment.
         text, env = found, {}
-    elif trusted:
-        found, problem = mcp_own_server.config_for(text)
-        if problem:
-            return McpPasteResult(errors = [problem])
-        text = found or text
     drafts, errors = mcp_paste.parse_paste(text, env)
     drafts = [mcp_paste.fill_blanks(draft, payload.fill) for draft in drafts]
     taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}

@@ -4,6 +4,7 @@
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
+import { useInFlow } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -23,7 +24,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
 import { pickForUrl, serverPicks } from "./server-picks";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 export function SetupStep({ n, title, children, link }: {
   n: number;
@@ -109,11 +110,18 @@ export function ConnectorSearch({ value, onChange, label }: {
 }
 
 export function ConnectorError({ children }: { children: ReactNode }) {
+  const inFlow = useInFlow();
+  const box = useRef<HTMLDivElement>(null);
+  // A dialog's buttons stay put, so an error at the end of its form can start out of sight.
+  useEffect(() => {
+    if (inFlow) box.current?.scrollIntoView({ block: "nearest" });
+  }, [inFlow]);
   return (
     <div
+      ref={box}
       role="alert"
       data-connector-error=""
-      className="flex items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
+      className="flex scroll-mb-4 items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
     >
       <HugeiconsIcon icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
       {children}

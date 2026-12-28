@@ -25,12 +25,11 @@ export function useTryInChat() {
 
 const CHIPS = 6;
 
-export function ReadyPanel({ icon, name, detail, chips = [], note, prompts, onTry, onDone, secondary }: {
+export function ReadyPanel({ icon, name, detail, chips = [], prompts, onTry, onDone, secondary }: {
   icon: ReactNode;
   name: string;
   detail: string;
   chips?: readonly string[];
-  note?: ReactNode;
   prompts: readonly string[];
   onTry: (prompt: string) => void;
   onDone: () => void;
@@ -68,7 +67,6 @@ export function ReadyPanel({ icon, name, detail, chips = [], note, prompts, onTr
           </ul>
         </section>
       )}
-      {note}
       <FlowActions
         start={<Button type="button" variant="ghost" className="-ms-3 text-muted-foreground" onClick={secondary.run} data-ready-more="">{secondary.label}</Button>}
       >
