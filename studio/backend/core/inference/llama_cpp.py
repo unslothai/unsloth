@@ -13723,6 +13723,7 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
 # llama.cpp gives up CUDA graphs, and writes slower, when its own process sees under about 180 MiB free (nvidia-smi shows ~500 more).
 _QWEN4_WIN_GRAPH_ROOM_MIB = 256
+_QWEN4_WIN_F16_GRAPH_ROOM_MIB = 200
 _QWEN4_WIN_GRAPH_ROOM_MIN_TOTAL_MIB = 28672
 _QWEN4_WIN_GRAPH_ROOM_ENV = "UNSLOTH_WINDOWS_GRAPH_ROOM"
 # Same PC: Qwen3.6-35B-A3B prompts +24-25%; gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B under 5%.
@@ -19501,11 +19502,11 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
-    # Windows: only UD-Q4_K_XL with 8-bit K/V (16-bit: 0.64x).
+    # 16-bit K/V passes here; the launch plan drops the step kernels unless _qwen4_f16_graph_room is set (0.64x without it).
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if sys.platform == "win32" and (
         not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        or _effective_main_cache_types(cmd, env) not in (("q8_0", "q8_0"), ("f16", "f16"))
     ):
         return False
     return (
@@ -19535,7 +19536,7 @@ def _qwen4_projections_beside_selection(
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return selection(cmd, env) and (
         not {"f32", "f16", "bf16"} & {*_effective_main_cache_types(cmd, env)}
-        or (ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
+        or (sys.platform != "win32" and ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
     )
 
 
@@ -26560,6 +26561,27 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
             logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
             return False
+
+    def _qwen4_windows_f16_step_kernels(
+        self,
+        binary: Optional[str],
+        model_path: Optional[str],
+        gpu: tuple[int, int],
+        cache_type_kv: Optional[str],
+    ) -> bool:
+        low, high = _QWEN4_STEP_RTX50_FREE_MIB
+        model = os.path.basename(model_path or "").lower()
+        return (
+            _x86_64_windows()
+            and (cache_type_kv or "f16").lower() == "f16"
+            and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+            and low < gpu[1] <= high
+            and _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off"
+            and self._single_cuda_gpu_sm(gpu[0]) == 120
+            and _lib_reads_env(
+                _llama_lib_dir(binary), _GGML_CUDA_LIB_GLOBS, "GGML_CUDA_QSA_STEP_SELECT"
+            )
+        )
 
     def _qwen4_windows_lend_card(
         self,
@@ -46280,8 +46302,13 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
             )
-        if getattr(self, "_n_layers", None) and self._partially_offloads_layers(
-            cmd, _env, fit_implies_partial = False
+        if (
+            sys.platform == "win32"
+            and not getattr(self, "_qwen4_f16_graph_room", False)
+            and _effective_main_cache_types(cmd, _env) == ("f16", "f16")
+        ) or (
+            getattr(self, "_n_layers", None)
+            and self._partially_offloads_layers(cmd, _env, fit_implies_partial = False)
         ):
             whole = {*_QWEN4_STEP_RTX50_KERNELS, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV}
             rows = tuple(
@@ -48448,6 +48475,7 @@ class LlamaCppBackend:
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+                self._qwen4_f16_graph_room = False
                 _gemma_pair = False
                 _gemma_resident_draft_ub = None
                 _gemma_ctx_before = 0
@@ -56501,9 +56529,14 @@ class LlamaCppBackend:
                             _QWEN4_WIN_GRAPH_ROOM_MIB
                             if _sysmem_fallback  # Windows CUDA only
                             and _res_arch == "qwen4exp"
-                            and _qwen4_vk_quant(gguf_path or model_path) == "q4"
-                            and (cache_type_kv or "").lower() == "q8_0"
                             and len(_res_on) == 1
+                            and _qwen4_vk_quant(gguf_path or model_path) == "q4"
+                            and (
+                                (cache_type_kv or "").lower() == "q8_0"
+                                or self._qwen4_windows_f16_step_kernels(
+                                    binary, gguf_path or model_path, _res_on[0], cache_type_kv
+                                )
+                            )
                             and not _res_ext_default
                             and not explicit_ctx
                             and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
@@ -56518,6 +56551,11 @@ class LlamaCppBackend:
                             and not _env_switch_off(_QWEN4_WIN_GRAPH_ROOM_ENV)
                             else 0
                         )
+                        _res_f16_room = bool(_res_graph_room_mib) and (
+                            (cache_type_kv or "").lower() != "q8_0"
+                        )
+                        if _res_f16_room:
+                            _res_graph_room_mib = 0
                         _res_before_mib = _res_footprint_mib(0, effective_ctx)
                         if _res_graph_room_mib and (
                             _res_before_mib - _res_footprint_mib(0, int(effective_ctx * 0.95))
@@ -56975,6 +57013,30 @@ class LlamaCppBackend:
                             _res_grows = int(_effective_ubatch or 0) > int(
                                 _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                             )
+                        if _res_f16_room and _res_grows and _res_fits:
+                            _res_full_mib = _res_footprint_mib(0, effective_ctx)
+                            _res_ctx = next(
+                                (
+                                    ctx
+                                    for ctx in range(
+                                        effective_ctx - 256, int(effective_ctx * 0.95), -256
+                                    )
+                                    if _res_full_mib - _res_footprint_mib(0, ctx)
+                                    >= _QWEN4_WIN_F16_GRAPH_ROOM_MIB
+                                ),
+                                None,
+                            )
+                            if _res_ctx is not None:
+                                self._qwen4_f16_graph_room = True
+                                logger.info(
+                                    "Qwen4 on Windows: Auto context %d -> %d leaves room for faster writing "
+                                    "(%s=0 keeps %d).",
+                                    effective_ctx,
+                                    _res_ctx,
+                                    _QWEN4_WIN_GRAPH_ROOM_ENV,
+                                    effective_ctx,
+                                )
+                                effective_ctx = _res_ctx
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
