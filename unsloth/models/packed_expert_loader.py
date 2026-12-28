@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """transformers 5 mis-scales NVFP4 and fails on MXFP8 when fusing experts, so fill packed stacks after loading."""
 
+import functools
 import inspect
 import math
 import os
@@ -698,6 +699,22 @@ def _refuse_random_experts(formats):
         )
 
 
+def _refuse_unscaled_experts(model, checkpoint_files):
+    """Before 5.13 transformers joins the codes of experts that are not read here and drops their scales."""
+    if _transformers_release() >= (5, 13):
+        return
+    scanned = _scan(checkpoint_files)
+    for name, _ in _fused_experts(model):
+        entries = scanned.get(_match_prefix(name, list(scanned)), {})
+        if any(
+            kind == "weight_scale" and (e, proj, "weight") in entries for e, proj, kind in entries
+        ):
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: this transformers release drops the scales of this checkpoint's routed experts, so they "
+                "would be wrong. Update transformers, or load a 16-bit version of this model."
+            )
+
+
 def _checkpoint_formats(checkpoint_files):
     try:
         return {_format_of(entries) for entries in _scan(checkpoint_files).values()}
@@ -707,12 +724,25 @@ def _checkpoint_formats(checkpoint_files):
 
 def _transformers_joins_experts(model, stack) -> bool:
     """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
+    if not _transformers_scales_experts():
+        return False
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
         found = _converter_order(get_model_conversion_mapping(model), stack)
     except Exception:
         return True
     return found is None or found[1] is not None
+
+
+def _transformers_scales_experts() -> bool:
+    """Before 5.13 transformers joins bare FP8 codes without their scales; 5.13 and 5.14 fail without a base prefix."""
+    return _transformers_release() >= (5, 15)
+
+
+def _transformers_release() -> tuple:
+    import transformers
+    from packaging.version import Version
+    return Version(transformers.__version__).release
 
 
 def _before_loading(
@@ -736,6 +766,7 @@ def _before_loading(
     if not plan:
         if _fused_experts(model):
             _refuse_random_experts(_checkpoint_formats(checkpoint_files))
+            _refuse_unscaled_experts(model, checkpoint_files)
         return
     joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
     if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
@@ -746,8 +777,8 @@ def _before_loading(
         if not joins:
             raise _ExpertsWouldBeRandom(
                 "Unsloth: the device_map offloads routed experts, and transformers cannot load this model's experts "
-                "from this checkpoint: they would be random. Use a device_map that keeps the experts on the GPU, or "
-                "load the whole model on the CPU."
+                "from this checkpoint: they would be random, or wrong before transformers 5.15. Use a device_map that "
+                "keeps the experts on the GPU, or load the whole model on the CPU."
             )
         print(
             "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
@@ -880,11 +911,34 @@ def _filter_conversions(quantizer, conversions):
 _INSTALLED = False
 
 
+def _ask_quantizer_for_conversions():
+    from transformers import modeling_utils
+
+    mapping = modeling_utils.get_model_conversion_mapping
+
+    @functools.wraps(mapping)
+    def get_model_conversion_mapping(
+        model,
+        key_mapping = None,
+        hf_quantizer = None,
+        *args,
+        **kwargs,
+    ):
+        conversions = mapping(model, key_mapping, hf_quantizer, *args, **kwargs)
+        ask = getattr(hf_quantizer, "update_weight_conversions", None)
+        return conversions if ask is None else ask(conversions)
+
+    modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
+
+
 def install_packed_expert_loading() -> bool:
     """Patch the compressed-tensors quantizer (transformers 5 weight converters only); idempotent."""
     global _INSTALLED
     if _INSTALLED:
         return True
+    # On 4.x core_model_loading may be the stub import_fixes gives PEFT.
+    if _transformers_release() < (5,):
+        return False
     try:
         from transformers.quantizers.quantizer_compressed_tensors import (
             CompressedTensorsHfQuantizer,
@@ -898,7 +952,9 @@ def install_packed_expert_loading() -> bool:
     after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
     update = getattr(CompressedTensorsHfQuantizer, "update_weight_conversions", None)
     if update is None:
-        return False
+        # transformers before 5.8 never asks the quantizer.
+        update = lambda self, conversions, *args, **kwargs: conversions
+        _ask_quantizer_for_conversions()
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
