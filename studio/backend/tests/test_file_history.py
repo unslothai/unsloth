@@ -2639,6 +2639,20 @@ def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monk
     assert counts(old, swapped) is None
 
 
+def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    for name in ("a.txt", "b.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+        _edit(name, "one", f"two {name}")
+    read = []
+    load = history._get_blob
+    monkeypatch.setattr(history, "_get_blob", lambda blob: read.append(blob) or load(blob))
+    changes = history.net_changes("chat-1", [("u1", "a.txt"), ("u1", "b.txt")])
+    assert next(changes) == ("a.txt", b"one\n", b"two a.txt\n") and len(read) == 2
+    assert next(changes) == ("b.txt", b"one\n", b"two b.txt\n") and len(read) == 4
+
+
 def test_reading_net_changes_records_nothing(chat, monkeypatch):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")

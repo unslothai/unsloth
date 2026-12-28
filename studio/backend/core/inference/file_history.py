@@ -22,7 +22,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import PurePath, PurePosixPath
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -1264,10 +1264,11 @@ class FileHistory:
         chat_id,
         edits,
         turn_id = None,
-    ) -> dict:
+    ) -> "Iterator[tuple[str, Optional[bytes], Optional[bytes]]]":
         """What the chat, or its turn ``turn_id`` alone, did to each file in ``edits``, the (turn, rel)
-        of every edit shown, as rel -> (before, after) contents, None for no file. Equal contents: the
-        file is back where it started. A file is left out when their part in it cannot be told."""
+        of every edit shown, as (rel, before, after) contents, None for no file. Equal contents: the
+        file is back where it started. A file is left out when their part in it cannot be told.
+        One file at a time, as together they can be larger than memory."""
         shown = Counter(edits)
         rels = json.dumps(sorted({rel for _turn, rel in shown}))
         steps: dict = {}
@@ -1291,7 +1292,6 @@ class FileHistory:
                     (chat_id, chat_id),
                 )
             }
-        found: dict = {}
         for rel, own in steps.items():
             recorded = Counter(step[1] for step in own)
             if (
@@ -1318,8 +1318,7 @@ class FileHistory:
                 for one, two in zip(own, own[1:])
             ):
                 continue  # someone else's change is, or may be, among them
-            found[rel] = (before, after)
-        return found
+            yield rel, before, after
 
     def _trim_chat(self, chat_id) -> None:
         with self._lock:

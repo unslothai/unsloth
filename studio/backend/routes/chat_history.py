@@ -3147,7 +3147,7 @@ def get_thread_net_changes(
 
     def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
         found = file_history.store().net_changes(thread_id, edits, turn_id)
-        return [net_file_diff(path, *contents) for path, contents in found.items()]
+        return [net_file_diff(*change) for change in found]
 
     reply = payload.latest_reply
     latest: list[dict] = []
