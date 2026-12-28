@@ -56,7 +56,10 @@ def test_optional_real_prismml_archive_extract_only(tmp_path):
     archive = Path(source).resolve(strict=True)
     artifact = release.artifacts[0]
     with archive.open("rb") as handle:
-        assert hashlib.file_digest(handle, "sha256").hexdigest() == artifact.sha256
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(1024*1024), b""):
+            digest.update(chunk)
+        assert digest.hexdigest() == artifact.sha256
     studio = tmp_path / "isolated-studio"
     studio.mkdir()
     managed = runtime_install.prepare_managed_root(studio, [])
@@ -70,3 +73,36 @@ def test_optional_real_prismml_archive_extract_only(tmp_path):
     from routes import llama_runtime_profiles
     assert not llama_runtime_profiles.RUNTIME_PROFILES_ENABLED
     assert not llama_runtime_profiles.named_launch_ready()
+
+
+def test_standalone_hip_worker_hash_rejects_wrong_driver_without_python311(monkeypatch,tmp_path):
+    import ctypes
+    from types import SimpleNamespace
+    from utils.prebuilt import runtime_hip_host_worker as worker
+    driver=tmp_path/"amdhip64_7.dll"
+    driver.write_bytes(b"synthetic driver")
+    def system_directory(buf,size):
+        buf.value=str(tmp_path)
+        return len(buf.value)
+    monkeypatch.setattr(worker,"sys",SimpleNamespace(platform="win32",argv=["worker","0"*64]))
+    monkeypatch.setattr(ctypes,"windll",SimpleNamespace(kernel32=SimpleNamespace(GetSystemDirectoryW=system_directory)),raising=False)
+    monkeypatch.setattr(ctypes,"WinDLL",lambda *a,**k:pytest.fail("unverified driver executable"),raising=False)
+    monkeypatch.delattr(hashlib,"file_digest",raising=False)
+    with pytest.raises(RuntimeError,match="System driver changed"):
+        worker.main()
+
+def test_fork_candidate_modules_do_not_evaluate_python310_union_annotations():
+    import ast
+    backend=Path(__file__).resolve().parents[1]
+    paths={
+        "hub/services/models/prismml_browser.py":("annotate_prismml_browser_response",),
+        "utils/prebuilt/prismml_windows_host.py":("identify_host","probe_candidate_host"),
+    }
+    for name,functions in paths.items():
+        tree=ast.parse((backend/name).read_text(encoding="utf8"),feature_version=(3,9))
+        for fn in tree.body:
+            if isinstance(fn,ast.FunctionDef) and fn.name in functions:
+                annotations=[a.annotation for a in fn.args.args+fn.args.kwonlyargs if a.annotation is not None]
+                if fn.returns is not None:annotations.append(fn.returns)
+                assert not any(isinstance(n,ast.BinOp) and isinstance(n.op,ast.BitOr)
+                               for ann in annotations for n in ast.walk(ann)), (name,fn.name)

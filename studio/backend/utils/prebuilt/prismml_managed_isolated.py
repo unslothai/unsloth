@@ -23,7 +23,7 @@ _ROOT = Path("private-qualification-not-distributed")
 ROOT = _ROOT / "studio-test"
 CODE_ROOT = _ROOT / "source-test" / "studio"
 _FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "prismml-windows-vulkan-candidate.review.json"
-_FIXTURE_SHA256 = "149ba459e77f0a7d60f5adcb235ee0a42358e66e7da4a828e3c20a10a88d280e"
+_FIXTURE_SHA256 = "f628c8864607ed40011b7351d6af564084c8f979e8d4e4cecd56619e9c3327ca"
 _ARTIFACT_SHA = "fe9bb194abcd7ac9cbaed7e2c35154fa481af5fedd022ecfbf23fc6bb1291009"
 _ARMED = False
 _EXPECTED_HOST = HostCandidate(0x1002,0x747e,"gfx1101","32.0.32031.5009","2.0.416")
@@ -190,7 +190,10 @@ def _verify_model(path,expected,size,digest):
         if actual!=wanted or not actual.is_relative_to(ROOT.resolve(strict=True)) or actual.stat().st_size!=size:
             _fail()
         with actual.open("rb") as handle:
-            if hashlib.file_digest(handle,"sha256").hexdigest()!=digest:
+            sha=hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024*1024), b""):
+                sha.update(chunk)
+            if sha.hexdigest()!=digest:
                 _fail()
     except (OSError,ValueError,TypeError):
         _fail()

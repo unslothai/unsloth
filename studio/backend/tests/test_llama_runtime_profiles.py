@@ -655,6 +655,7 @@ def _reviewed_bundle_fixture(tmp_path,monkeypatch,count=12):
     expected={f.relative_to(root).as_posix():(f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest()) for f in root.iterdir() if f.is_file()}
     monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_FILES",1,raising=False)
     monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_BYTES",1,raising=False)
+    monkeypatch.setattr(p.os,"cpu_count",lambda:4)
     return p,root,binary,expected
 
 
@@ -741,6 +742,10 @@ def test_reviewed_parallel_pool_busy_and_small_use_original_serial(tmp_path,monk
     monkeypatch.setattr(p,"_REVIEWED_PARALLEL_MIN_FILES",1)
     with p._REVIEWED_HASH_POOL_GATE:
         assert p.inspect_reviewed_managed_bundle(str(root),expected)==before
+    # Single-core/unknown CPU hosts must still take the genuine serial path.
+    for cpu_count in (1,None):
+        monkeypatch.setattr(p.os,"cpu_count",lambda:cpu_count)
+        assert p.inspect_reviewed_managed_bundle(str(root),expected)==before
 
 def test_reviewed_parallel_rejects_directory_swap_with_same_content(tmp_path,monkeypatch):
     import hashlib
@@ -766,3 +771,33 @@ def test_reviewed_parallel_preserves_zero_byte_catalog_member_digest(tmp_path,mo
     (root/"empty.co").touch()
     expected["empty.co"]=(0,hashlib.sha256(b"").hexdigest())
     assert p.inspect_reviewed_managed_bundle(str(root),expected)==p.inspect_local_bundle(str(root))
+
+
+def test_bundle_inspection_does_not_require_python310_zip(tmp_path,monkeypatch):
+    import builtins
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    before=p.inspect_local_bundle(str(root))
+    def legacy_zip(*values):
+        return builtins.zip(*values)
+    monkeypatch.setattr(p,"zip",legacy_zip,raising=False)
+    assert p.inspect_local_bundle(str(root))==before
+
+
+@pytest.mark.parametrize("extra",[False,True])
+def test_bundle_scan_rejects_missing_or_extra_hash_results(tmp_path,monkeypatch,extra):
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    original=p._serial_bundle_digests
+    def incomplete(r,ordered):
+        values=list(original(r,ordered))
+        return iter(values+[values[-1]] if extra else values[:-1])
+    monkeypatch.setattr(p,"_serial_bundle_digests",incomplete)
+    with pytest.raises(ValueError):
+        p.inspect_local_bundle(str(root))
+
+
+def test_reviewed_fixture_guarantees_workers_even_on_one_cpu(tmp_path,monkeypatch):
+    from utils import llama_runtime_profiles as p
+    monkeypatch.setattr(p.os,"cpu_count",lambda:1)
+    p,root,binary,expected=_reviewed_bundle_fixture(tmp_path,monkeypatch)
+    assert p._reviewed_parallel_eligible(expected,binary.name)
+    assert p.os.cpu_count()>1

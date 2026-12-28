@@ -7,6 +7,7 @@ bound profile, without choosing it automatically or granting execution authority
 repo, graph, variant, or local file inherits this narrow candidate notice.
 """
 
+from typing import Optional
 from hub.schemas.inventory import GgufRuntimeRequirement, GgufVariantsResponse
 
 from hub.utils.prismml_qualification import (
@@ -15,7 +16,7 @@ from hub.utils.prismml_qualification import (
 )
 
 
-def annotate_prismml_browser_response(repo_id: str, response: GgufVariantsResponse, *, local_path: str | None = None):
+def annotate_prismml_browser_response(repo_id: str, response: GgufVariantsResponse, *, local_path: Optional[str] = None):
     if local_path is not None or repo_id.casefold() != _REPO.casefold() or response.repo_id.casefold() != _REPO.casefold():
         return response
     packed_rows = [row for row in response.variants if row.filename == _PACKED

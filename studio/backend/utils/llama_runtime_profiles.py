@@ -351,7 +351,14 @@ def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
             results = _parallel_reviewed_digests(root, ordered, native)
         else:
             results = _serial_bundle_digests(root, ordered)
-        for file, (resolved, before, digest) in zip(ordered, results, strict=True):
+        # zip(strict=True) is unavailable on Python 3.9. Consume exactly
+        # one digest per ordered file, then reject any surplus explicitly.
+        results = iter(results)
+        for file in ordered:
+            try:
+                resolved, before, digest = next(results)
+            except StopIteration:
+                raise ValueError("Runtime bundle scan was incomplete") from None
             manifest.append([
                 file.relative_to(root).as_posix(),
                 resolved.relative_to(root).as_posix(),
@@ -359,6 +366,12 @@ def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
                 digest,
             ])
             snapshots.append((file, resolved, _stat_key(before)))
+        try:
+            next(results)
+        except StopIteration:
+            pass
+        else:
+            raise ValueError("Runtime bundle scan returned extra results")
         for file, resolved, before in snapshots:
             if _contained(root, file) != resolved or _stat_key(resolved.stat()) != before:
                 raise ValueError("Runtime dependency changed during preview")

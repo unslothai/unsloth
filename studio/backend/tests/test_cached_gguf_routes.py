@@ -6262,3 +6262,24 @@ def test_the_video_page_probe_resolves_the_helper_it_imports():
     """The exact import that broke, asserted at its own call site."""
     from routes.models import _video_family_buildable
     assert callable(_video_family_buildable)
+
+
+def test_models_picker_includes_exact_prismml_requirement_without_mutating_hub_answer(monkeypatch):
+    from hub.schemas.inventory import GgufVariantDetail, GgufVariantsResponse
+    repo="prism-ml/Ternary-Bonsai-2-2B-gguf"
+    listing=GgufVariantsResponse(repo_id=repo,variants=[
+        GgufVariantDetail(filename="Ternary-Bonsai-2-2B-PQ2_0.gguf",quant="PQ2_0",size_bytes=517312992),
+        GgufVariantDetail(filename="Ternary-Bonsai-2-2B-Q2_0.gguf",quant="Q2_0",size_bytes=546689504),
+    ],default_variant="PQ2_0")
+    async def answer(repo_id,**kwargs):
+        return GV.VariantsAnswer(listing,None)
+    monkeypatch.setattr(GV,"get_gguf_variants_answer",answer)
+    monkeypatch.setattr(models_route,"_read_native_context_length",lambda model,*,is_local:2048)
+    result=asyncio.run(models_route.get_gguf_variants(repo_id=repo,hf_token=None,current_subject="test-user",via_api_key=False))
+    assert result.default_variant=="Q2_0"
+    assert result.variants[0].runtime_requirement.distribution_id=="prismml"
+    assert result.variants[0].runtime_requirement.status=="requires_qualified_runtime"
+    assert result.variants[1].runtime_requirement is None
+    assert listing.default_variant=="PQ2_0"
+    assert listing.variants[0].runtime_requirement is None
+    assert result.context_length==2048

@@ -36,3 +36,6 @@ studio/backend/vendor/** -text
 
 # MIOpen db records ship byte-exact (MIOpen parses them line by line; a CRLF checkout would add a stray \r).
 studio/backend/core/inference/rocm_miopen_db/** -text
+
+# This reviewed catalog fixture is SHA256-pinned against its Git LF bytes.
+studio/backend/tests/fixtures/prismml-windows-vulkan-candidate.review.json text eol=lf

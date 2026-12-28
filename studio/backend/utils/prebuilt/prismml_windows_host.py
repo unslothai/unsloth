@@ -11,6 +11,7 @@ AMD PCI ID mapping source:
 https://github.com/ROCm/rocminfo/blob/37edc9c61e0acec80d4028bdc181613314948a02/rocm_agent_enumerator
 """
 
+from typing import Optional
 from dataclasses import dataclass
 import ctypes
 import json
@@ -55,7 +56,7 @@ def _has_override(environment):
     )
 
 
-def identify_host(summary: str, os_rows: list[dict], environment: dict) -> HostCandidate | None:
+def identify_host(summary: str, os_rows: list[dict], environment: dict) -> Optional[HostCandidate]:
     """Reject unknown, duplicate and changed evidence. Never infer a PCI bus."""
     if _has_override(environment) or not isinstance(summary, str) or len(summary) > 512 * 1024:
         return None
@@ -104,7 +105,7 @@ def _bounded(args, cwd, environment):
     return result.stdout
 
 
-def probe_candidate_host() -> HostCandidate | None:
+def probe_candidate_host() -> Optional[HostCandidate]:
     """Read-only signed system Vulkan tool plus CIM; no model or compute submission.
 
     Not invoked by GET or any production route while managed rollout is closed.

@@ -18,7 +18,10 @@ def main():
     driver=system/"amdhip64_7.dll"
     if driver.is_symlink() or driver.resolve(strict=True)!=driver:raise RuntimeError("Invalid system driver path")
     with driver.open("rb") as f:
-        if hashlib.file_digest(f,"sha256").hexdigest()!=sys.argv[1]:raise RuntimeError("System driver changed")
+        sha=hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024*1024), b""):
+            sha.update(chunk)
+        if sha.hexdigest()!=sys.argv[1]:raise RuntimeError("System driver changed")
     # Only the parent-verified exact signed system dependency, no package DLL.
     hip=ctypes.WinDLL(str(driver),winmode=0x800)
     def integer(name):

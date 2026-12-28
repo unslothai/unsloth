@@ -233,7 +233,7 @@ def test_exact_model_and_postplacement_argv_environment_are_verified(tmp_path):
     model=tmp_path/"arbitrary-owner-path.gguf";model.write_bytes(b"exact model")
     projector=tmp_path/"different-cache-location.gguf";projector.write_bytes(b"exact projector")
     bad=tmp_path/"smaller.gguf";bad.write_bytes(b"bad")
-    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.file_digest(path.open("rb"),"sha256").hexdigest())
+    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
     claim=replace(claim,model=blob(model),projector=blob(projector))
     release=replace(release,qualification=replace(release.qualification,native=replace(release.qualification.native,models=(claim,))))
     intent=SimpleNamespace(gguf_path=str(model),mmproj_path=str(projector),disable_vision=False,n_ctx=2048,n_parallel=1,gpu_layers=25,gpu_ids=(0,),gpu_ids_are_vulkan_ordinals=True,expected_gpu_index_kind="vulkan",tensor_split=None,extra_args=None,speculative_type="off")
@@ -331,7 +331,7 @@ def test_cached_browser_profile_ids_require_same_reviewed_repo_snapshot_and_byte
     cache=tmp_path/"models--owner--model";snapshot=cache/"snapshots"/claim.revision;snapshot.mkdir(parents=True)
     model=snapshot/claim.model.filename;model.write_bytes(b"exact model")
     proj=snapshot/claim.projector.filename;proj.write_bytes(b"exact projector")
-    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.file_digest(path.open("rb"),"sha256").hexdigest())
+    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
     claim=replace(claim,model=blob(model),projector=blob(proj));release=replace(release,qualification=replace(release.qualification,native=replace(release.qualification.native,models=(claim,))))
     manifest=replace(manifest,distributions=(replace(manifest.distributions[0],releases=(release,)),))
     monkeypatch.setattr(q.profiles,"read_registry",lambda:{"entries":{"exact":{"kind":"managed"},"local":{"kind":"local"},"wrong":{"kind":"managed"}}})
@@ -371,7 +371,7 @@ def test_qualified_auto_spawn_rejects_remote_rpc_before_and_after_device_binding
     device=release.qualification.native.devices[0]
     model=tmp_path/"model.gguf";model.write_bytes(b"exact model")
     projector=tmp_path/"projector.gguf";projector.write_bytes(b"exact projector")
-    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.file_digest(path.open("rb"),"sha256").hexdigest())
+    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
     claim=replace(claim,model=blob(model),projector=blob(projector))
     release=replace(release,qualification=replace(release.qualification,native=replace(release.qualification.native,models=(claim,))))
     intent=SimpleNamespace(gguf_path=str(model),mmproj_path=str(projector),disable_vision=False,n_ctx=2048,n_parallel=1,gpu_layers=25,gpu_ids=None,gpu_ids_are_vulkan_ordinals=False,expected_gpu_index_kind=None,tensor_split=None,extra_args=None,speculative_type="off")
@@ -407,7 +407,7 @@ def test_qualified_spawn_rejects_external_kernel_paths_and_tensor_placement(tmp_
     claim=release.qualification.native.models[0];device=release.qualification.native.devices[0]
     model=tmp_path/"model.gguf";model.write_bytes(b"exact model")
     projector=tmp_path/"projector.gguf";projector.write_bytes(b"exact projector")
-    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.file_digest(path.open("rb"),"sha256").hexdigest())
+    def blob(path):return catalog.ModelBlob(path.name,path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
     claim=replace(claim,model=blob(model),projector=blob(projector))
     release=replace(release,qualification=replace(release.qualification,native=replace(release.qualification.native,models=(claim,))))
     # HIP's qualified device remains Auto-only in the request contract; explicit
@@ -499,3 +499,16 @@ def test_other_accelerators_never_enter_parallel_catalog_lookup(monkeypatch):
     monkeypatch.setattr(profiles,"read_registry",lambda:registry)
     monkeypatch.setattr(catalog,"load_bundled_catalog",lambda:pytest.fail("Vulkan serial path must not parse the HIP catalog"))
     assert q.inspect_catalog_bound_runtime(key) is None
+
+
+def test_model_blob_hash_without_python311_file_digest(monkeypatch,tmp_path):
+    import hashlib
+    from utils.prebuilt import runtime_qualification as qualification
+    path=tmp_path/"model.gguf"
+    data=b"test model"*200000
+    path.write_bytes(data)
+    sha=hashlib.sha256(data).hexdigest()
+    monkeypatch.delattr(hashlib,"file_digest",raising=False)
+    assert qualification.verify_blob(path,catalog.ModelBlob(path.name,len(data),sha))==path.resolve()
+    with pytest.raises(RuntimeError,match="not qualified"):
+        qualification.verify_blob(path,catalog.ModelBlob(path.name,len(data),"0"*64))

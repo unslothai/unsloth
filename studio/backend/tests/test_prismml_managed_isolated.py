@@ -13,6 +13,8 @@ from utils.prebuilt import runtime_install
 @pytest.fixture
 def gate(tmp_path,monkeypatch):
     from utils.prebuilt import prismml_managed_isolated as q
+    # Only the gate's platform reference is synthetic, never process-wide sys.
+    monkeypatch.setattr(q,"sys",SimpleNamespace(platform="win32"))
     root=tmp_path/"isolated"
     app=tmp_path/"checkout"/"studio"
     (root/"studio").mkdir(parents=True)
@@ -184,3 +186,42 @@ def test_final_guard_is_after_selected_environment_and_before_popen():
     fallback=source.index("if not self._start_llama_process(",popen)
     assert "if selected_named and not self._NAMED_RUNTIME_LAUNCH_READY:" in source[fallback-400:fallback]
     assert "Qualified runtime cannot retry without its verified projector" in source[fallback-400:fallback]
+
+
+def test_fixture_catalog_accepts_exact_git_lf_and_rejects_tamper(gate,monkeypatch,tmp_path):
+    raw=gate._FIXTURE.read_bytes().replace(b"\r\n",b"\n")
+    exact=tmp_path/"exact-lf.json"
+    exact.write_bytes(raw)
+    monkeypatch.setattr(gate,"_FIXTURE",exact)
+    arm(gate)
+    assert gate.active()
+    exact.write_bytes(raw+b" ")
+    with pytest.raises(RuntimeError,match="isolated"):
+        gate.load_catalog()
+
+
+def test_synthetic_gate_fixture_is_win32_without_mutating_process(gate):
+    import sys
+    assert gate.sys is not sys
+    assert gate.sys.platform=="win32"
+    arm(gate)
+    assert gate.active()
+
+
+def test_platform_guard_rejects_non_windows_even_with_matching_paths(gate,monkeypatch):
+    monkeypatch.setattr(gate,"sys",SimpleNamespace(platform="linux"))
+    with pytest.raises(RuntimeError,match="isolated"):
+        arm(gate)
+    assert not gate.active()
+
+
+def test_isolated_model_hash_without_python311_file_digest(gate,monkeypatch):
+    import hashlib
+    model=gate.ROOT/"fixture.gguf"
+    data=b"synthetic model"*10000
+    model.write_bytes(data)
+    expected=hashlib.sha256(data).hexdigest()
+    monkeypatch.delattr(hashlib,"file_digest",raising=False)
+    gate._verify_model(model,model,len(data),expected)
+    with pytest.raises(RuntimeError,match="isolated"):
+        gate._verify_model(model,model,len(data),"0"*64)

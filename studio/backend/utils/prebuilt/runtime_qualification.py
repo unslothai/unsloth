@@ -129,7 +129,10 @@ def _file_identity(path):
         if not stat.S_ISREG(before.st_mode):_fail("Model file is not regular")
         with actual.open("rb") as f:
             opened=os.fstat(f.fileno())
-            digest=hashlib.file_digest(f,"sha256").hexdigest()
+            sha=hashlib.sha256()
+            for chunk in iter(lambda: f.read(1024*1024), b""):
+                sha.update(chunk)
+            digest=sha.hexdigest()
             after=os.fstat(f.fileno())
         def identity(x):return (x.st_dev,x.st_ino,x.st_size,x.st_mtime_ns)
         final=actual.stat()
