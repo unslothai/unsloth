@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import errno
 import hashlib
 import json
 import os
@@ -8,15 +9,21 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import sys
+import types
 import zipfile
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from auth import storage
-from core.backup import BackupBusy, BackupError, archive, contents, restore
-from storage import credential_secrets, providers_db, rag_db, studio_db
+from core import library
+from core.backup import BackupBusy, BackupError, archive, contents, jobs, restore
+from core.inference import tools
+from storage import credential_secrets, library_db, providers_db, rag_db, studio_db
+from utils import backup_settings
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account, run_as
 from utils.paths import relocations
 
@@ -210,7 +217,7 @@ def test_nothing_that_signs_in_is_in_a_backup(root):
     assert credential_secrets.get_hf_token() == "local"
     excluded = (
         "auth mcp-oauth-tokens security outputs exports runs loras controlnets embeddings "
-        "upscale_models cache compiled_cache search_thumbs data-designer logs run sandbox "
+        "upscale_models cache compiled_cache search_thumbs data-designer logs run "
         "orphaned-projects tool-output-records bin share python unsloth_studio llama.cpp "
         "audio.cpp engines backups"
     ).split()
@@ -442,11 +449,12 @@ def _symlink(name):
         _plant("/etc/evil"),
         _plant("auth/auth.db"),
         _plant("accounts/unlisted/AGENTS.md"),
+        _plant("sandbox/chat/../../../../evil"),
         _symlink("library/link"),
         lambda manifest, members: members.update({"library/unlisted": b"x"}),
         lambda manifest, members: members.pop("AGENTS.md"),
         lambda manifest, members: members.update({"AGENTS.md": b"tampered"[:6]}),
-        lambda manifest, members: manifest.update(format_version = 2),
+        lambda manifest, members: manifest.update(format_version = 3),
     ],
 )
 def test_a_bad_backup_is_refused_and_changes_nothing(root, change):
@@ -459,6 +467,275 @@ def test_a_bad_backup_is_refused_and_changes_nothing(root, change):
     assert restore.pending_restore() is None
     assert [p.name for p in (root / ".restore").iterdir()] == []
     assert not (root.parent / "evil").exists()
+
+
+def _chat_makes(chat, files):
+    studio_db.upsert_chat_thread({"id": chat, "modelType": "base", "createdAt": 1, "title": chat})
+    message = dict(id = f"m-{chat}", threadId = chat, role = "user", content = [], createdAt = 1)
+    studio_db.upsert_chat_message(message)
+    folder = Path(tools.get_sandbox_workdir(chat))
+    for name, data in files.items():
+        _write(folder / name, data)
+    library.invalidate_listing()
+    return folder
+
+
+def _in_library():
+    library.invalidate_listing()
+    items = {item["id"]: item for item in library.list_items()}
+    return {
+        name.partition(":")[2]: (item["name"], item["favorite"], item["createdAt"])
+        for name, item in items.items()
+        if name.startswith("sandbox:")
+    }
+
+
+def _chat_files_in(made):
+    names = zipfile.ZipFile(made).namelist()
+    return sorted(name.partition("sandbox/")[2] for name in names if "sandbox/" in name)
+
+
+def _found_in(folder):
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file() and path.name != tools._SANDBOX_MARKER
+    }
+
+
+def _new_computer(tmp_path, monkeypatch):
+    other = (tmp_path / "other").resolve()
+    _use_home(other, monkeypatch)
+    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    return other
+
+
+@pytest.mark.parametrize("chosen_folder_on", ["neither", "old", "new"])
+def test_files_made_in_chat_come_back_on_another_computer(
+    root, tmp_path, monkeypatch, chosen_folder_on
+):
+    chosen = str(tmp_path / "chosen")
+    if chosen_folder_on == "old":
+        monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", chosen)
+    alice = _account("alice")
+    files = {
+        "report.csv": b"a,b\n1,2\n",
+        "site/css/main.css": b"",
+        "\u5bb6\u8ce3 \u0628\u064a\u062a \U0001f3e0.txt": b"home",
+        "run.sh": b"echo",
+    }
+    folder = _chat_makes("chat", files)
+    os.utime(folder / "report.csv", (1_600_000_000, 1_600_000_000))
+    (folder / "run.sh").chmod(0o755)
+    _chat_makes("compare/left id", {"left.txt": b"left"})
+    run_as(alice, _chat_makes, "hers", {"alice.txt": b"hers"})
+    item = "sandbox:chat:report.csv"
+    library_db.update_entry(
+        item, name = "Budget.csv", favorite = True, fingerprint = library.fingerprint(item)
+    )
+    listed = _in_library()
+    assert listed["chat:report.csv"] == ("Budget.csv", True, 1_600_000_000_000)
+    made = _back_up(root)
+
+    other = _new_computer(tmp_path, monkeypatch)
+    monkeypatch.delenv("UNSLOTH_STUDIO_SANDBOX_HOME", raising = False)
+    if chosen_folder_on == "new":
+        monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", chosen)
+    monkeypatch.setattr(contents, "managed_account_ids", lambda: [alice.account_id])
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert _in_library() == listed
+    assert [name for name, *_ in run_as(alice, _in_library).values()] == ["alice.txt"]
+    folder = Path(chosen if chosen_folder_on == "new" else other / "sandbox", "chat")
+    assert _found_in(folder) == files
+    if os.name != "nt":
+        assert os.access(folder / "run.sh", os.X_OK)
+        assert not os.access(folder / "report.csv", os.X_OK)
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert Path(tools.get_sandbox_workdir("chat")) == folder
+
+
+def test_a_backup_holds_only_the_chat_files_the_library_lists(root):
+    video = library.chat_copy_name("video", "video_" + "a1" * 16)
+    folder = _chat_makes("chat", {"generated-image-chart.png": b"chart", video: b"video"})
+    for name in (".env", ".git/config", "unsloth-tmp/x", "studio_exec_0a1b2c3d.py"):
+        _write(folder / name, b"not for a backup")
+    _write(root / "sandbox" / "deleted-chat" / "left.txt", b"left behind")
+    studio_db.upsert_chat_project({"id": "p", "name": "Trip", "createdAt": 1, "updatedAt": 1})
+    project = Path(tools.get_sandbox_workdir("project-p"))
+    _write(project / "route.md", b"a project's")
+    listed = [f"chat/{video}", "chat/generated-image-chart.png"]
+    assert "project-p:route.md" in _in_library()
+    assert _chat_files_in(_back_up(root)) == listed[1:]
+    assert _chat_files_in(_back_up(root, media = True)) == sorted(listed)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "symbolic links")
+def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
+    files = ("gone", "linked", "folder/linked", "locked", "broken", "growing", "still")
+    folder = _chat_makes("chat", dict.fromkeys(files, b"text"))
+    _write(root.parent / "outside" / "linked", b"secret")
+    open_regular = library._open_regular
+
+    def _open(path):
+        _write(root / "file_history" / "objects" / "ab" / "new", b"what the tool did")
+        if path.endswith("locked"):
+            raise LookupError(path)
+        file = open_regular(path)
+        if path.endswith("broken"):
+            read = Mock(side_effect = [b"te", OSError(5, "Input/output error")])
+            return types.SimpleNamespace(read = read, close = file.close)
+        return file
+
+    def at_work(_fraction):
+        if not (folder / "gone").exists():
+            return
+        (folder / "gone").unlink()
+        (folder / "linked").unlink()
+        (folder / "linked").symlink_to(root.parent / "outside" / "linked")
+        shutil.rmtree(folder / "folder")
+        (folder / "folder").symlink_to(root.parent / "outside")
+        _write(folder / "growing", b"text and more")
+        _write(folder / "new", b"new")
+
+    monkeypatch.setattr(library, "_open_regular", _open)
+    made = _back_up(root, progress = at_work)
+    assert _chat_files_in(made) == ["chat/growing", "chat/still"]
+    assert zipfile.ZipFile(made).read("sandbox/chat/growing") == b"text"
+    assert archive.inspect(made)
+
+
+def test_a_restore_only_adds_files_to_a_chats_folder(root):
+    folder = _chat_makes("chat", {"app/page.html": b"old", "gone.txt": b"gone", "out/x": b"x"})
+    outside = root.parent / "outside"
+    outside.mkdir()
+    _write(folder / "app/.git/config", b"kept")
+    _write(folder / ".env", b"kept")
+    _write(root / "sandbox" / "api-client" / "work.txt", b"kept")
+    made = _back_up(root)
+    _write(folder / "app/page.html", b"new")
+    (folder / "gone.txt").unlink()
+    if os.name != "nt":
+        shutil.rmtree(folder / "out")
+        (folder / "out").symlink_to(outside)
+    before = _found_in(root / "sandbox")
+    for _ in range(2):
+        restore.stage(made)
+        result = _restart()
+        assert result["ok"]
+        assert _found_in(root / "sandbox") == {**before, "chat/gone.txt": b"gone"}
+        assert not (Path(result["previous_data"]) / "sandbox").exists()
+        assert not list(outside.iterdir())
+
+
+def test_a_restore_brings_chat_files_to_another_drive(root, tmp_path, monkeypatch):
+    _chat_makes("chat", {"full.txt": b"full", "ok.txt": b"ok"})
+    made = _back_up(root)
+    other = _new_computer(tmp_path, monkeypatch)
+    rename, copy = os.rename, shutil.copy2
+
+    def other_drive(source, target):
+        if ".restore" in str(source) and "sandbox" in str(target):
+            raise OSError(18, "Invalid cross-device link")
+        rename(source, target)
+
+    def fill_disk(source, target):
+        copy(source, target)
+        if str(source).endswith("full.txt"):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "rename", other_drive)
+    monkeypatch.setattr(shutil, "copy2", fill_disk)
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert _found_in(other / "sandbox") == {"chat/ok.txt": b"ok"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "names other systems cannot hold")
+def test_a_chat_file_another_system_cannot_hold_costs_only_that_file(root, tmp_path, monkeypatch):
+    _setting("saved")
+    _chat_makes("chat", {"at 10:30.txt": b"no", "Report.csv": b"first", "report.csv": b"second"})
+    made = _back_up(root)
+    other = _new_computer(tmp_path, monkeypatch)
+    windows = types.SimpleNamespace(**{**vars(os), "name": "nt"})
+    monkeypatch.setattr(contents, "os", windows)
+    taken = set()
+
+    def open_ignoring_case(path, mode):
+        if str(path).lower() in taken:
+            raise FileExistsError(17, "File exists")
+        taken.add(str(path).lower())
+        return open(path, mode)
+
+    monkeypatch.setattr(archive, "open", open_ignoring_case, raising = False)
+    restore.stage(made)
+    assert _restart()["ok"] and _setting() == "saved"
+    assert _found_in(other / "sandbox") == {"chat/Report.csv": b"first"}
+
+
+def test_only_a_backup_with_chat_files_needs_the_new_version(root, monkeypatch):
+    _setting("saved")
+    without = _back_up(root)
+    _chat_makes("chat", {"a.txt": b"a"})
+    made = _back_up(root)
+    monkeypatch.setattr(archive, "FORMAT_VERSION", 1)
+    assert archive.inspect(without)
+    with pytest.raises(BackupError, match = "Update Unsloth"):
+        archive.inspect(made)
+
+
+def _free(monkeypatch, megabytes):
+    usage = shutil.disk_usage(".")
+    free = archive._SPARE_BYTES + int(megabytes * 1024**2)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: usage._replace(free = free))
+
+
+def _run_backup(root, automatic):
+    before = set((root / "backups").glob("*"))
+    if automatic:
+        backup_settings.update(last_automatic_at = None, last_attempt_at = None)
+        jobs.run_if_due()
+    else:
+        jobs.start_backup()
+        assert jobs._idle.wait(60)
+    return [*(set((root / "backups").iterdir()) - before), backup_settings.load()["last_error"]]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("full", ["before", "meanwhile"])
+def test_chat_files_that_do_not_fit_do_not_cost_the_backup(root, monkeypatch, full, automatic):
+    backup_settings.save({"enabled": automatic, "keep": 1})
+    _write(root / "library" / "upload", bytes(5 * 1024**2))
+    film = os.urandom(10 * 1024**2)
+    _chat_makes("chat", {"film.mp4": film, "second.mp4": film})
+    with monkeypatch.context() as patched:
+        if full == "before":
+            _free(patched, 15)
+        else:
+            no_space = OSError(errno.ENOSPC, "No space left on device")
+            patched.setattr(
+                archive._ChatFile, "read", Mock(side_effect = [film, b"", film, no_space])
+            )
+        made, note = _run_backup(root, automatic)
+        assert "did not fit" in note and jobs.status()["error"] is None
+        assert archive.inspect(made) and made.stat().st_size < len(film)
+        assert "library/upload" in zipfile.ZipFile(made).namelist() and not _chat_files_in(made)
+        assert json.loads(zipfile.ZipFile(made).read("manifest.json"))["format_version"] == 1
+        _free(patched, 1)
+        (note,) = _run_backup(root, automatic)
+        assert note.startswith("Not enough free disk space")
+    made, note = _run_backup(root, automatic)
+    assert note is None and _chat_files_in(made) == ["chat/film.mp4", "chat/second.mp4"]
+
+
+def test_chat_files_leave_room_for_the_backups_still_to_come(root, monkeypatch):
+    backup_settings.save({"enabled": True, "keep": 2})
+    _write(root / "library" / "upload", os.urandom(20 * 1024**2))
+    _chat_makes("chat", {"a.txt": b"a"})
+    for room, fits in ((2.5, False), (2.5, True), (1.5, True)):
+        _free(monkeypatch, 20 * room)
+        made, _note = _run_backup(root, True)
+        assert bool(_chat_files_in(made)) == fits, room
 
 
 def _staged(root):

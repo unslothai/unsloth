@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -29,7 +31,7 @@ from storage import sqlite_gate, usage_cap_db
 logger = get_logger(__name__)
 
 FORMAT = "unsloth-backup"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
 # Restoring an older token limit or its counter would undo a cap already reached.
@@ -55,6 +57,9 @@ _STORED_SUFFIXES = frozenset(
 DAMAGED = "This backup is damaged and cannot be used."
 _CHANGED = "Files changed during backup. Try again when idle."
 _FOREIGN = "This file is not an Unsloth backup."
+_NO_ROOM = "The files chat made did not fit on the disk and were left out."
+# EFBIG: the limit of 4 GB for a file on many USB sticks.
+_FULL = (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", None))
 
 Progress = Callable[[float], None]
 
@@ -155,7 +160,7 @@ def _free_name(folder: Path) -> str:
 
 
 def _zip_info(source: contents.Source) -> zipfile.ZipInfo:
-    moment = time.localtime(source.mtime_ns / 1e9)[:6]
+    moment = time.localtime(min(max(source.mtime_ns / 1e9, 0), 2**32))[:6]
     info = zipfile.ZipInfo(
         source.name, min(max(moment, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 58))
     )
@@ -164,6 +169,38 @@ def _zip_info(source: contents.Source) -> zipfile.ZipInfo:
     info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
     info._compresslevel = None if stored else 1
     return info
+
+
+class _Output(io.FileIO):
+    """Unbuffered, so after an error nothing is left that would still be written."""
+
+    def write(self, data: bytes) -> int:
+        rest = memoryview(data)
+        while rest:
+            rest = rest[super().write(rest) :]
+        return len(data)
+
+
+class _ChatFile:
+    """A tool may be writing to it, so it ends at the size it had. Raises LookupError if unreadable."""
+
+    def __init__(self, source: contents.Source):
+        from core.library import _open_regular
+        self._file, self._left = _open_regular(str(source.path)), source.size
+
+    def __enter__(self) -> "_ChatFile":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._file.close()
+
+    def read(self, size: int) -> bytes:
+        try:
+            chunk = self._file.read(min(size, self._left))
+        except OSError as exc:
+            raise LookupError(str(exc)) from exc
+        self._left -= len(chunk)
+        return chunk
 
 
 @dataclass
@@ -208,13 +245,17 @@ def create(
     automatic: bool,
     app_version: str,
     install_id: str,
+    later_backups: int = 1,
+    warn: Callable[[str], None] = lambda _text: None,
     progress: Progress = lambda _fraction: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Path:
+    chat_files = list(contents.chat_files(root, account_ids, include_media))
     sources = sorted(
         contents.sources(root, account_ids, include_media), key = lambda s: not s.database
     )
     total = sum(source.size for source in sources) or 1
+    extra = sum(source.size for source in chat_files)
     largest_copy = max((s.size for s in sources if s.database), default = 0)
     require_free_space([(folder, total), (root, largest_copy)])
 
@@ -223,14 +264,14 @@ def create(
     work = root / WORK_FOLDER / uuid.uuid4().hex
     entries: list[dict] = []
     missing: set[str] = set()
-    transfer = _Transfer(total, progress, cancelled)
+    transfer = _Transfer(total + extra, progress, cancelled)
 
     try:
         work.mkdir(parents = True, mode = 0o700)
         handle = os.open(
             partial, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600
         )
-        with os.fdopen(handle, "w+b") as output:
+        with _Output(handle, "w+b") as output:
             with zipfile.ZipFile(output, "w", allowZip64 = True) as archive:
                 for source in sources:
                     transfer.checkpoint()
@@ -263,9 +304,46 @@ def create(
                 )
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
+                # After that check, so a tool at work in a chat cannot stop the backup.
+                end, count = archive.start_dir, len(entries)
+                try:
+                    if chat_files:
+                        # The next backups must still fit, as they would without these files.
+                        later = total + (later_backups - 1) * end
+                        require_free_space([(folder, extra + later), (root, largest_copy)])
+                    for source in chat_files:
+                        transfer.checkpoint()
+                        info = _zip_info(source)
+                        try:
+                            with _ChatFile(source) as file:
+                                with archive.open(info, "w", force_zip64 = True) as out:
+                                    size, digest = transfer.copy(file, out)
+                        except LookupError:
+                            if archive.NameToInfo.pop(source.name, None):
+                                archive.filelist.remove(info)
+                            logger.warning("backup.file_skipped", name = repr(source.name))
+                            continue
+                        entries.append(
+                            {
+                                "path": source.name,
+                                "size": size,
+                                "sha256": digest,
+                                "mtime_ns": source.mtime_ns,
+                            }
+                        )
+                except (BackupError, OSError) as exc:
+                    if isinstance(exc, OSError) and exc.errno not in _FULL:
+                        raise
+                    logger.warning("backup.chat_files_left_out", error = str(exc))
+                    warn(_NO_ROOM)
+                    output.truncate(end)
+                    archive.start_dir = end
+                    del archive.filelist[count:], entries[count:]
+                    chat_files = []
                 manifest = {
                     "format": FORMAT,
-                    "format_version": FORMAT_VERSION,
+                    # v0.1.943 takes no chat files, and a higher version makes it ask for an update.
+                    "format_version": FORMAT_VERSION if chat_files else 1,
                     "app_version": app_version,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
                     "automatic": automatic,
@@ -427,19 +505,27 @@ def extract(
             destination = nullcontext()
             if place is not None:
                 try:
+                    if not contents.is_plain_name(entry.name):
+                        raise OSError("This computer does not take this name.")
                     place.parent.mkdir(parents = True, exist_ok = True)
                     destination = open(place, "xb")
-                except (FileExistsError, NotADirectoryError, IsADirectoryError):
-                    raise BackupError(
-                        "This backup holds two files whose names are the same on this computer."
-                    ) from None
+                except OSError as exc:
+                    if contents.is_chat_file(entry.name):
+                        logger.warning("restore.chat_file_left_out", error = str(exc))
+                        place = None
+                    elif isinstance(exc, (FileExistsError, NotADirectoryError, IsADirectoryError)):
+                        raise BackupError(
+                            "This backup holds two files whose names are the same on this computer."
+                        ) from None
+                    else:
+                        raise
             with destination as output:
                 with archive.open(member) as handle:
                     if transfer.copy(handle, output, entry.size) != (entry.size, entry.sha256):
                         raise BackupError(DAMAGED)
                 if output is not None:
                     output.flush()
-                    if os.name == "posix" and contents.executable_skill(
+                    if os.name == "posix" and contents.is_executable(
                         inner, member.external_attr >> 16
                     ):
                         os.fchmod(output.fileno(), 0o700)

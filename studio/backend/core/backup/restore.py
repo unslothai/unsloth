@@ -13,13 +13,16 @@ import sqlite3
 import sys
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import unquote
 
 from core.backup import BackupBusy, BackupError, archive, contents
 from loggers import get_logger
+from utils.account_context import run_as
+from utils.paths.path_utils import same_path
 from utils.paths.storage_roots import studio_root
 
 logger = get_logger(__name__)
@@ -276,6 +279,14 @@ def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_med
     )
 
 
+def _forget_inodes(conn: sqlite3.Connection) -> None:
+    # Library drops the name and star of a chat's file whose inode is not the one it knew.
+    if "fingerprint" in [row[1] for row in conn.execute("PRAGMA main.table_info(library_entries)")]:
+        conn.execute(
+            "UPDATE main.library_entries SET fingerprint = NULL WHERE item_id LIKE 'sandbox:%'"
+        )
+
+
 def _fold_log(database: Path) -> None:
     if not database.is_file():
         return
@@ -307,6 +318,42 @@ def _move(source: Path, target: Path) -> None:
             time.sleep(0.5)
 
 
+def _chat_folder(chat: str) -> Path:
+    from core.inference import tools
+
+    folder = tools._ensure_session_dir(tools.sandbox_root(), chat)
+    with suppress(OSError):
+        os.chmod(folder, 0o700)
+    return Path(os.path.realpath(folder))
+
+
+def _add_file(source: Path, target: Path) -> None:
+    if not same_path(os.path.realpath(target.parent), target.parent):
+        raise OSError(f"{target.parent} is a link")
+    target.parent.mkdir(parents = True, exist_ok = True)
+    try:
+        os.rename(source, target)
+    except OSError:
+        # On another drive.
+        copy = target.with_name(f".{uuid.uuid4().hex}.part")
+        try:
+            shutil.copy2(source, copy)
+            os.rename(copy, target)
+        finally:
+            copy.unlink(missing_ok = True)
+
+
+def _add_missing_files(source: Path, target: Path) -> None:
+    for path in sorted(source.rglob("*")):
+        place = target / path.relative_to(source)
+        if path.is_dir() or os.path.lexists(place):
+            continue
+        try:
+            _add_file(path, place)
+        except OSError as exc:
+            logger.warning("restore.chat_file_left_out", error = str(exc))
+
+
 class _Swap:
     def __init__(self, root: Path, marker: dict):
         self.root, self.marker = root, marker
@@ -336,6 +383,7 @@ class _Swap:
             if current.is_file() or staged.is_file():
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     _keep_current_settings(conn, current, media)
+                    _forget_inodes(conn)
                 _fold_log(current)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
@@ -346,6 +394,7 @@ class _Swap:
         self._save(
             state = _SWAPPING,
             kept = kept,
+            accounts = accounts,
             old = [
                 part
                 for name in names
@@ -383,6 +432,17 @@ class _Swap:
                     _move(self.root / name, self.kept / name)
             self._sync()
         self._install(self.staged, self.marker["new"], old_may_remain = False)
+        self._add_chat_files()
+
+    def _add_chat_files(self) -> None:
+        for account_id in (None, *self.marker["accounts"]):
+            account = contents.account_context(account_id)
+            folder = self.staged / contents.account_prefix(account_id) / contents.CHAT_FILES
+            for chat in sorted(folder.glob("*")):
+                try:
+                    _add_missing_files(chat, run_as(account, _chat_folder, unquote(chat.name)))
+                except Exception as exc:  # noqa: BLE001 -- one chat's folder must not undo a restore
+                    logger.warning("restore.chat_files_left_out", error = str(exc))
 
     def _install(self, source: Path, names: list[str], *, old_may_remain: bool) -> None:
         for name in names:
