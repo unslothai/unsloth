@@ -3,6 +3,8 @@
 
 """One-token attention: the kernel reads cached length on GPU, so one CUDA graph fits any length"""
 
+import functools
+
 import torch
 
 from ..rocm_build import is_rocm_torch
@@ -117,22 +119,40 @@ def _precision(dtype):
     return "tf32" if allowed else "ieee"
 
 
-def _parts(rows, bsz):
-    """Long caches need more programs to fill the card, few prompts most of all; short ones only pay for joining them."""
-    if rows <= 2048:
+@functools.lru_cache(maxsize = None)
+def _old_card(device):
+    return torch.cuda.get_device_capability(device)[0] < 8
+
+
+def pays_without_padding(device):
+    """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
+    return not _old_card(device)
+
+
+def parts(cache, padding = False):
+    """Programs per head: long caches need more to fill the card, few prompts most of all; short ones only pay for
+    joining them. Three and more prompts with padding keep PARTS: an RTX 3090 is up to 8% slower with more."""
+    rows, _, bsz, _, _ = cache.shape
+    if rows <= 2048 or (padding and bsz > 2) or _old_card(cache.device):
         return PARTS
     return 4 * PARTS if bsz <= 2 else 2 * PARTS
 
 
-def kernel_key(cache, n_heads):
-    rows, _, bsz, n_kv_heads, head_dim = cache.shape
-    return cache.dtype, n_heads, n_kv_heads, head_dim, _parts(rows, bsz)
+def kernel_key(cache, n_heads, split):
+    _, _, _, n_kv_heads, head_dim = cache.shape
+    return cache.dtype, n_heads, n_kv_heads, head_dim, split
 
 
-def decode_attention(Q, cache, keep, slot, scale):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, row this step wrote"""
-    rows, _, bsz, n_kv_heads, head_dim = cache.shape
-    split = _parts(rows, bsz)
+def decode_attention(
+    Q,
+    cache,
+    keep,
+    slot,
+    scale,
+    split = PARTS,
+):
+    """keep: bool [bsz, rows], False for padding; slot: device tensor, row this step wrote; split: parts()"""
+    _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()
     out = torch.empty_like(q)
@@ -148,5 +168,5 @@ def decode_attention(Q, cache, keep, slot, scale):
     _decode_attention_join_kernel[(bsz * n_heads,)](
         parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = split, num_warps = 1, enable_fp_fusion = True,
     )  # fmt: skip
-    BUILT.add(kernel_key(cache, n_heads))
+    BUILT.add(kernel_key(cache, n_heads, split))
     return out.view(bsz, n_heads, 1, head_dim)

@@ -1187,7 +1187,9 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
     if static.drop is None:
         # A padded batch: the kernel reads the length and the padding on the GPU, one graph for every length.
         from ..kernels.decode_attention import decode_attention
-        return decode_attention(Qn, self.paged_attention, static.keep, static.slot, self.scalar)
+        return decode_attention(
+            Qn, self.paged_attention, static.keep, static.slot, self.scalar, static.split
+        )
     span = static.span
     keep = static.keep[..., :span]
     drop = static.drop[..., :span]

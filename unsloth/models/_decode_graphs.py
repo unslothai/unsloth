@@ -923,6 +923,7 @@ class _StepStatics:
         "keep",
         "drop",
         "embeds",
+        "split",
     )
 
     def __init__(
@@ -945,6 +946,7 @@ class _StepStatics:
         # ~keep, so the graph does not invert it per layer; None: kernels/decode_attention.py attends.
         self.drop = drop
         self.embeds = embeds
+        self.split = None  # parts() of kernels/decode_attention.py
 
 
 def _run_now(fn):
@@ -1695,7 +1697,10 @@ def _padded_step(state, model, paged, attention_mask, kv_len):
     sliding_window = getattr(model.config, "sliding_window", None)
     if sliding_window is not None and rows > sliding_window:
         return False
-    from ..kernels.decode_attention import supported
+    from ..kernels.decode_attention import pays_without_padding, supported
+
+    if (full or bsz == 1) and not pays_without_padding(paged.device):
+        return False
 
     return supported(paged.device, model.config.num_attention_heads, n_kv_heads, head_dim)
 
@@ -1916,10 +1921,16 @@ def decode_step(
     autocast = _autocast_state()
     shape = (bsz, device, autocast, torch.is_inference_mode_enabled())
     padded = _padded_step(state, model, paged, attention_mask, kv_len)
-    if padded and (bsz == 1 or getattr(attention_mask, "_unsloth_full", True)):
-        from ..kernels.decode_attention import kernel_key
-        kernel = kernel_key(paged, config.num_attention_heads)
-        padded = _whole_step_pays(state, kernel, (*shape, cap, True), (*shape, None, False), kv_len)
+    if padded:
+        from ..kernels.decode_attention import kernel_key, parts
+
+        padding = bsz > 1 and not getattr(attention_mask, "_unsloth_full", True)
+        padded = parts(paged, padding)
+        kernel = kernel_key(paged, config.num_attention_heads, padded)
+        if not padding and not _whole_step_pays(
+            state, kernel, (*shape, cap, padded), (*shape, None, False), kv_len
+        ):
+            padded = False
     span = cap if padded else _full_span(model, kv_len, cap, bsz)
     if padded:
         _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device)
@@ -2024,6 +2035,7 @@ def _capture(
         rope_len, s["slot"], span, keep, drop,
         s["embeds"] if state.host_embedding is not None else None,
     )  # fmt: skip
+    st.split = padded
     step = _Step(st)
     stream = state.stream = capture_stream(step.claim)
     st.kv_len = seq_len + 1

@@ -89,7 +89,8 @@ def graphs(monkeypatch):
         log.attended += 1
         if log.fail:
             raise RuntimeError("no kernel here")
-        log.built.add(D.kernel_key(cache, Q.shape[1]))
+        *args, split = args
+        log.built.add(D.kernel_key(cache, Q.shape[1], split))
         return _attend(Q, cache, *args)
 
     def capture(
@@ -100,6 +101,7 @@ def graphs(monkeypatch):
             statics = G._StepStatics(rope_len, s["slot"], span, keep, drop), logits = None
         )
 
+        step.statics.split = padded
         if not padded:
             step.statics.kv_len = seq_len + 1
             step.statics.mask = mask_fn(model, mask, s["ids"].shape[0], 1, s["like"], seq_len)
@@ -112,7 +114,7 @@ def graphs(monkeypatch):
 
         replay()
         step.replay = replay
-        log.captured.append((s["ids"].shape[0], padded))
+        log.captured.append((s["ids"].shape[0], bool(padded)))
         return step
 
     fill = G._padding_on_gpu
@@ -124,6 +126,7 @@ def graphs(monkeypatch):
 
     monkeypatch.setattr(D, "decode_attention", attend)
     monkeypatch.setattr(D, "supported", lambda *args: True)
+    monkeypatch.setattr(D, "_old_card", lambda device: False)
     log.built = set()
     monkeypatch.setattr(D, "BUILT", log.built)
     monkeypatch.setattr(G, "_capture", capture)
@@ -177,7 +180,8 @@ def test_one_graph_for_every_length(name, pads, others, graphs, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "why", ["no padding", "one row", "one padded row", "switched off", "sliding window", "power of two spans"]
+    "why",
+    ["no padding", "one row", "one padded row", "a T4", "switched off", "sliding window", "power of two spans"],
 )  # fmt: skip
 def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     model, _ = _model("llama", monkeypatch)
@@ -185,11 +189,14 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
         "no padding": (0, 0, 0),
         "one row": (0,),
         "one padded row": (3,),
+        "a T4": (0, 0),
         "power of two spans": (0,),
     }
     batch = _batch(*pads.get(why, (0, 4, 2)))
     if why in ("no padding", "one row", "one padded row"):
         monkeypatch.setattr(G, "WHOLE_GRAPH", False)
+    if why == "a T4":
+        monkeypatch.setattr(D, "_old_card", lambda device: True)
     if why == "power of two spans":
         monkeypatch.setattr(G, "FULL", True)
     if why == "switched off":
@@ -201,6 +208,18 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", True)
     assert torch.equal(_generate(model, 20, **batch), eager)
     assert graphs.attended == 0 and graphs.captured and not graphs.captured[0][1], graphs.captured
+
+
+def test_programs_per_head(monkeypatch):
+    def parts(rows, bsz, **padding):
+        return D.parts(torch.empty(rows, 2, bsz, 1, 1, device = "meta"), **padding)
+
+    monkeypatch.setattr(D, "_old_card", lambda device: False)
+    assert [parts(2048, n) for n in (1, 2, 3, 16)] == [4] * 4
+    assert [parts(2304, n) for n in (1, 2, 3, 16)] == [16, 16, 8, 8]
+    assert [parts(2304, n, padding = True) for n in (2, 3, 16)] == [16, 4, 4]
+    monkeypatch.setattr(D, "_old_card", lambda device: True)
+    assert parts(2304, 1) == parts(2304, 8) == 4
 
 
 @pytest.mark.parametrize("pads", [(0,), (0, 0), (3,)])
