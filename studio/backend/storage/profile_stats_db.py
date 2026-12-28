@@ -10,7 +10,8 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import Any, Callable, Optional
+from collections import Counter
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 from loggers import get_logger
 
@@ -28,6 +29,8 @@ MAX_DAILY_DAYS = 366
 # Widest real UTC offset is 14h; anything beyond that is a bad client value.
 MAX_TZ_OFFSET_MINUTES = 14 * 60
 TOP_MODELS = 8
+# Stays under SQLite's bound-parameter limit.
+_IN_CHUNK = 500
 RECENT_RUNS = 5
 # TTL even with an unchanged fingerprint, so a mid-stream chat still refreshes.
 CACHE_TTL_SECONDS = 20.0
@@ -288,26 +291,214 @@ def _surviving_original_keys(conn) -> set[tuple[str, int, str]]:
     return {(row["thread_id"], _as_int(row["created_at"]), row["role"]) for row in rows}
 
 
+class _ChatEvent(NamedTuple):
+    """One counted chat message, everything the fold reads from it."""
+
+    thread_id: str
+    conversation_id: str
+    role: str
+    created_at: int
+    attachments: int
+    has_usage: bool
+    model_id: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    cached_tokens: int = 0
+    tool_calls: int = 0
+    tokens_per_second: Optional[float] = None
+    stream_ms: Optional[float] = None
+    first_token_ms: Optional[float] = None
+
+
+_ARCHIVE_COLUMNS = _ChatEvent._fields
+
+
+def _message_event(
+    row, thread_id: str, conversation_id: str, created_at: int, attachments: int
+) -> _ChatEvent:
+    role = row["role"]
+    metadata: Any = None
+    if role == "assistant" and row["metadata_json"]:
+        try:
+            metadata = json.loads(row["metadata_json"])
+        except (json.JSONDecodeError, TypeError):
+            metadata = None
+    if not isinstance(metadata, dict):
+        return _ChatEvent(thread_id, conversation_id, role, created_at, attachments, False)
+
+    usage = metadata.get("contextUsage")
+    timing = metadata.get("timing")
+    usage = usage if isinstance(usage, dict) else {}
+    timing = timing if isinstance(timing, dict) else {}
+
+    # llama.cpp reports serverTimings when no usage chunk is sent.
+    server = metadata.get("serverTimings")
+    server = server if isinstance(server, dict) else {}
+
+    # prompt_n is only what llama.cpp evaluated; usage promptTokens includes cache hits.
+    prompt_tokens = _as_int(usage.get("promptTokens")) or (
+        _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
+    )
+    completion_tokens = _as_int(usage.get("completionTokens")) or _as_int(server.get("predicted_n"))
+    total_tokens = _as_int(usage.get("totalTokens"))
+    if completion_tokens == 0:
+        # Local engines occasionally omit the usage chunk.
+        completion_tokens = _as_int(timing.get("tokenCount"))
+    if total_tokens == 0:
+        total_tokens = prompt_tokens + completion_tokens
+
+    # responseDetails names the model that actually answered (provider routing/aliases).
+    details = metadata.get("responseDetails")
+    details = details if isinstance(details, dict) else {}
+    model_id = _clean_str(details.get("responseModelId")) or _clean_str(usage.get("modelId"))
+    return _ChatEvent(
+        thread_id,
+        conversation_id,
+        role,
+        created_at,
+        attachments,
+        True,
+        model_id,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n")),
+        _as_int(timing.get("toolCallCount")),
+        _as_float(timing.get("tokensPerSecond")),
+        _as_float(timing.get("totalStreamTime")),
+        # firstTokenTime is already an elapsed duration, not a timestamp.
+        _as_float(timing.get("firstTokenTime")),
+    )
+
+
+def _scan_messages(conn, thread_ids: Optional[set[str]] = None):
+    """Yields (row, conversation_id, event) per message in thread order; event is None for a fork's
+    clone of history that another row already counts."""
+    keepers = _fork_keepers(conn)
+    surviving = _surviving_original_keys(conn)
+    attachments = chat_attachment_counts(conn)
+    query = """
+        SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
+               t.title, t.model_id, t.model_type, t.pair_id,
+               t.created_at AS thread_created_at, t.forked_from_thread_id
+        FROM chat_messages m
+        LEFT JOIN chat_threads t ON t.id = m.thread_id
+        {where}
+        ORDER BY m.thread_id, m.created_at
+    """
+    if thread_ids is None:
+        batches = [conn.execute(query.format(where = ""))]
+    else:
+        ordered = sorted(thread_ids)
+        batches = (
+            conn.execute(
+                query.format(where = f"WHERE m.thread_id IN ({','.join('?' * len(chunk))})"),
+                chunk,
+            )
+            for chunk in (
+                ordered[start : start + _IN_CHUNK] for start in range(0, len(ordered), _IN_CHUNK)
+            )
+        )
+    for rows in batches:
+        for row in rows:
+            thread_id = row["thread_id"]
+            created_at = _as_int(row["created_at"])
+            # Compare-mode panes share a pair_id and show as one conversation.
+            conversation_id = row["pair_id"] or thread_id
+            # Forks clone ancestry with timestamps; skip clones while the original row still counts.
+            source_id = row["forked_from_thread_id"]
+            if source_id and created_at < _as_int(row["thread_created_at"]):
+                original = (source_id, created_at, row["role"])
+                if original in surviving or keepers.get(original) != thread_id:
+                    yield row, conversation_id, None
+                    continue
+            yield (
+                row,
+                conversation_id,
+                _message_event(
+                    row, thread_id, conversation_id, created_at, attachments.get(row["id"], 0)
+                ),
+            )
+
+
+def _count_event(
+    fold: _MessageFold, event: _ChatEvent, zone, on_usage: Optional[UsageSink]
+) -> None:
+    fold.messages += 1
+    if event.role == "user":
+        fold.user_messages += 1
+    elif event.role == "assistant":
+        fold.assistant_messages += 1
+    fold.attachments += event.attachments
+
+    if event.has_usage:
+        fold.prompt_tokens += event.prompt_tokens
+        fold.completion_tokens += event.completion_tokens
+        fold.total_tokens += event.total_tokens
+        fold.cached_tokens += event.cached_tokens
+        fold.tool_calls += event.tool_calls
+        if event.model_id:
+            fold.note_model(event.model_id, event.total_tokens)
+        if on_usage is not None:
+            on_usage(
+                event.created_at,
+                "chat",
+                event.model_id,
+                event.prompt_tokens,
+                event.completion_tokens,
+                event.total_tokens,
+                event.cached_tokens,
+            )
+        speed = event.tokens_per_second
+        # llama.cpp reports absurd rates on no-op turns.
+        if speed is not None and 0 < speed < 100_000:
+            fold.speed_samples.append(speed)
+            if speed > fold.best_speed:
+                fold.best_speed = speed
+                fold.best_speed_model = _model_label(event.model_id) if event.model_id else None
+        if event.stream_ms is not None and event.stream_ms > 0:
+            fold.response_ms.append(event.stream_ms)
+        if event.first_token_ms is not None and event.first_token_ms > 0:
+            fold.first_token_ms.append(event.first_token_ms)
+
+    stamp = _local_stamp(event.created_at, zone)
+    if stamp is not None:
+        tokens = event.total_tokens if event.has_usage else 0
+        fold.note_day(stamp.date(), tokens, event.conversation_id)
+
+
+def _session_gap(previous: Optional[int], created_at: int) -> float:
+    if previous is None:
+        return 0.0
+    gap = (created_at - previous) / 1000
+    return gap if 0 < gap <= SESSION_GAP_SECONDS else 0.0
+
+
+def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]) -> None:
+    """Usage kept from deleted chats; it counts everywhere except the longest-chat card."""
+    rows = conn.execute(
+        f"SELECT {', '.join(_ARCHIVE_COLUMNS)} FROM chat_usage_archive "
+        "ORDER BY thread_id, created_at, id"
+    )
+    current_thread: Optional[str] = None
+    previous: Optional[int] = None
+    for row in rows:
+        event = _ChatEvent(*row)._replace(has_usage = bool(row["has_usage"]))
+        if event.thread_id != current_thread:
+            current_thread, previous = event.thread_id, None
+        fold.session_seconds += _session_gap(previous, event.created_at)
+        previous = event.created_at
+        fold.threads.add(event.conversation_id)
+        _count_event(fold, event, zone, on_usage)
+
+
 def _fold_messages(
     conn,
     zone,
     on_usage: Optional[UsageSink] = None,
 ) -> _MessageFold:
     fold = _MessageFold()
-    keepers = _fork_keepers(conn)
-    surviving = _surviving_original_keys(conn)
-    attachments = chat_attachment_counts(conn)
-    rows = conn.execute(
-        """
-        SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
-               t.title, t.model_id, t.model_type, t.pair_id,
-               t.created_at AS thread_created_at, t.forked_from_thread_id
-        FROM chat_messages m
-        LEFT JOIN chat_threads t ON t.id = m.thread_id
-        ORDER BY m.thread_id, m.created_at
-        """
-    )
-
     current_thread: Optional[str] = None
     thread_title: Optional[str] = None
     thread_seconds = 0.0
@@ -326,9 +517,8 @@ def _fold_messages(
                 "messages": thread_messages,
             }
 
-    for row in rows:
+    for row, conversation_id, event in _scan_messages(conn):
         thread_id = row["thread_id"]
-        created_at = _as_int(row["created_at"])
         if thread_id != current_thread:
             close_thread()
             current_thread = thread_id
@@ -337,118 +527,67 @@ def _fold_messages(
             thread_messages = 0
             previous_created = None
 
-        # Compare-mode panes share a pair_id and show as one conversation.
-        conversation_id = row["pair_id"] or thread_id
-
         # A fork counts toward the chat total as soon as it exists.
         fold.threads.add(conversation_id)
+        if event is None:
+            continue
 
-        # Forks clone ancestry with timestamps; skip clones while the original row still counts.
-        source_id = row["forked_from_thread_id"]
-        if source_id and created_at < _as_int(row["thread_created_at"]):
-            original = (source_id, created_at, row["role"])
-            if original in surviving or keepers.get(original) != thread_id:
-                continue
-
-        fold.messages += 1
         thread_messages += 1
-
-        if previous_created is not None:
-            gap = (created_at - previous_created) / 1000
-            if 0 < gap <= SESSION_GAP_SECONDS:
-                thread_seconds += gap
-        previous_created = created_at
-
-        stamp = _local_stamp(created_at, zone)
-        role = row["role"]
-        if role == "user":
-            fold.user_messages += 1
-
-        fold.attachments += attachments.get(row["id"], 0)
-
-        message_tokens = 0
-        metadata: Any = None
-        if role == "assistant":
-            fold.assistant_messages += 1
-            raw_metadata = row["metadata_json"]
-            if raw_metadata:
-                try:
-                    metadata = json.loads(raw_metadata)
-                except (json.JSONDecodeError, TypeError):
-                    metadata = None
-
-        if isinstance(metadata, dict):
-            usage = metadata.get("contextUsage")
-            timing = metadata.get("timing")
-            usage = usage if isinstance(usage, dict) else {}
-            timing = timing if isinstance(timing, dict) else {}
-
-            # llama.cpp reports serverTimings when no usage chunk is sent.
-            server = metadata.get("serverTimings")
-            server = server if isinstance(server, dict) else {}
-
-            # prompt_n is only what llama.cpp evaluated; usage promptTokens includes cache hits.
-            prompt_tokens = _as_int(usage.get("promptTokens")) or (
-                _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
-            )
-            completion_tokens = _as_int(usage.get("completionTokens")) or _as_int(
-                server.get("predicted_n")
-            )
-            total_tokens = _as_int(usage.get("totalTokens"))
-            if completion_tokens == 0:
-                # Local engines occasionally omit the usage chunk.
-                completion_tokens = _as_int(timing.get("tokenCount"))
-            if total_tokens == 0:
-                total_tokens = prompt_tokens + completion_tokens
-
-            cached_tokens = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
-            fold.prompt_tokens += prompt_tokens
-            fold.completion_tokens += completion_tokens
-            fold.total_tokens += total_tokens
-            fold.cached_tokens += cached_tokens
-            fold.tool_calls += _as_int(timing.get("toolCallCount"))
-            message_tokens = total_tokens
-
-            # responseDetails names the model that actually answered (provider routing/aliases).
-            details = metadata.get("responseDetails")
-            details = details if isinstance(details, dict) else {}
-            model_id = _clean_str(details.get("responseModelId")) or _clean_str(
-                usage.get("modelId")
-            )
-            if model_id:
-                fold.note_model(model_id, message_tokens)
-            if on_usage is not None:
-                on_usage(
-                    created_at,
-                    "chat",
-                    model_id,
-                    prompt_tokens,
-                    completion_tokens,
-                    total_tokens,
-                    cached_tokens,
-                )
-
-            speed = _as_float(timing.get("tokensPerSecond"))
-            # llama.cpp reports absurd rates on no-op turns.
-            if speed is not None and 0 < speed < 100_000:
-                fold.speed_samples.append(speed)
-                if speed > fold.best_speed:
-                    fold.best_speed = speed
-                    fold.best_speed_model = _model_label(model_id) if model_id else None
-
-            stream_ms = _as_float(timing.get("totalStreamTime"))
-            if stream_ms is not None and stream_ms > 0:
-                fold.response_ms.append(stream_ms)
-            # firstTokenTime is already an elapsed duration, not a timestamp.
-            first_token = _as_float(timing.get("firstTokenTime"))
-            if first_token is not None and first_token > 0:
-                fold.first_token_ms.append(first_token)
-
-        if stamp is not None:
-            fold.note_day(stamp.date(), message_tokens, conversation_id)
+        thread_seconds += _session_gap(previous_created, event.created_at)
+        previous_created = event.created_at
+        _count_event(fold, event, zone, on_usage)
 
     close_thread()
+    _fold_archived(conn, fold, zone, on_usage)
     return fold
+
+
+def _usage_scope(conn, thread_ids: Iterable[str]) -> set[str]:
+    """Threads whose counted rows can change when these are deleted: their forks, their sources, and
+    the sources' other forks, which elect a new keeper for shared history."""
+    sources = {
+        row["id"]: row["forked_from_thread_id"]
+        for row in conn.execute("SELECT id, forked_from_thread_id FROM chat_threads")
+    }
+    ids = set(thread_ids)
+    roots = ids | {sources[tid] for tid in ids if sources.get(tid)}
+    return roots | {tid for tid, source in sources.items() if source in roots}
+
+
+def _event_identity(event: _ChatEvent) -> tuple:
+    # A fork's clone carries the same message under another thread id, so match on content.
+    return event[2:]
+
+
+def snapshot_chat_usage(conn, thread_ids: Optional[Iterable[str]]) -> tuple:
+    """Counted usage of the chats about to be deleted (None = every chat), taken in the delete's
+    own transaction before any row changes. Pass it to ``retain_chat_usage`` after the delete."""
+    scope = None if thread_ids is None else _usage_scope(conn, thread_ids)
+    events = [event for _, _, event in _scan_messages(conn, scope) if event is not None]
+    return scope, events
+
+
+def retain_chat_usage(conn, snapshot: tuple) -> None:
+    """Archive the usage the delete removed from the counted rows, so the Profile tab keeps it."""
+    scope, before = snapshot
+    if not before:
+        return
+    remaining = Counter(
+        _event_identity(event) for _, _, event in _scan_messages(conn, scope) if event is not None
+    )
+    lost = []
+    for event in before:
+        key = _event_identity(event)
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            lost.append(event)
+    if lost:
+        conn.executemany(
+            f"INSERT INTO chat_usage_archive ({', '.join(_ARCHIVE_COLUMNS)}) "
+            f"VALUES ({', '.join('?' * len(_ARCHIVE_COLUMNS))})",
+            [(*event[:5], int(event.has_usage), *event[6:]) for event in lost],
+        )
 
 
 def _daily_series(fold: _MessageFold, today: date, days: int) -> list[dict[str, Any]]:
@@ -574,9 +713,11 @@ def _fingerprint(conn, subject: str) -> tuple:
         """,
         (subject,),
     ).fetchone()
+    archived = conn.execute("SELECT COUNT(*) FROM chat_usage_archive").fetchone()[0]
     return (
         message_row[0],
         message_row[1],
+        archived,
         run_row[0],
         run_row[1],
         subject,

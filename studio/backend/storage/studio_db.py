@@ -658,6 +658,29 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         ) WITHOUT ROWID
         """
     )
+    # Usage of deleted chats, so the Profile tab totals outlive the chats themselves.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_usage_archive (
+            id INTEGER PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            role TEXT,
+            created_at INTEGER NOT NULL,
+            attachments INTEGER NOT NULL DEFAULT 0,
+            has_usage INTEGER NOT NULL DEFAULT 0,
+            model_id TEXT NOT NULL DEFAULT '',
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            total_tokens INTEGER NOT NULL DEFAULT 0,
+            cached_tokens INTEGER NOT NULL DEFAULT 0,
+            tool_calls INTEGER NOT NULL DEFAULT 0,
+            tokens_per_second REAL,
+            stream_ms REAL,
+            first_token_ms REAL
+        )
+        """
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_message_tombstones (
@@ -3664,6 +3687,17 @@ def build_chat_history_export(
         conn.close()
 
 
+def _snapshot_chat_usage(conn: sqlite3.Connection, thread_ids):
+    # Deferred: profile_stats_db imports this module.
+    from storage.profile_stats_db import snapshot_chat_usage
+    return snapshot_chat_usage(conn, thread_ids)
+
+
+def _retain_chat_usage(conn: sqlite3.Connection, snapshot) -> None:
+    from storage.profile_stats_db import retain_chat_usage
+    retain_chat_usage(conn, snapshot)
+
+
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
     """Keep fork lineage connected across any thread deletion path."""
     if not deleted_ids:
@@ -3801,6 +3835,7 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     thread_ids = set(ids)
     active_research_run_ids = _active_research_run_ids(conn, thread_ids)
     active_chat_run_ids = _active_chat_generation_run_ids(conn, thread_ids)
+    usage = _snapshot_chat_usage(conn, thread_ids)
     _reparent_surviving_forks(conn, thread_ids)
     # Tombstone even without a row, so a late POST with the same id cannot recreate the thread.
     _tombstone_chat_threads(conn, thread_ids)
@@ -3809,6 +3844,7 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
         [(id,) for id in ids],
     )
     conn.executemany("DELETE FROM chat_threads WHERE id = ?", [(id,) for id in ids])
+    _retain_chat_usage(conn, usage)
     _mark_chat_attachment_inventory_clean(conn)
     return active_research_run_ids, active_chat_run_ids
 
@@ -3966,8 +4002,10 @@ def clear_chat_history_with_replay_status(
         active_chat_runs = _active_chat_generation_run_ids(conn)
         # Fence pending frontend writes and legacy-only ids in the same transaction as the clear.
         _tombstone_chat_threads(conn, sorted(set(additional_thread_ids) | set(removed)))
+        usage = _snapshot_chat_usage(conn, None)
         conn.execute("DELETE FROM chat_attachment_tombstones")
         conn.execute("DELETE FROM chat_threads")
+        _retain_chat_usage(conn, usage)
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         _mark_chat_attachment_inventory_clean(conn)
         if operation_id is not None:
@@ -4482,10 +4520,12 @@ def delete_chat_project(id: str, delete_files: bool = False) -> Optional[dict]:
             else []
         )
         active_chat_runs = _active_chat_generation_run_ids(conn, thread_ids)
+        usage = _snapshot_chat_usage(conn, thread_ids)
         _reparent_surviving_forks(conn, thread_ids)
         # Tombstone this membership so a late writer cannot recreate a member.
         _tombstone_chat_threads(conn, thread_ids)
         conn.execute("DELETE FROM chat_threads WHERE project_id = ?", (id,))
+        _retain_chat_usage(conn, usage)
         conn.execute("DELETE FROM chat_projects WHERE id = ?", (id,))
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         _mark_chat_attachment_inventory_clean(conn)

@@ -1890,3 +1890,187 @@ def test_usage_csv_export_matches_profile_totals_and_scopes_api_rows(stats_db):
 def test_usage_csv_export_is_header_only_without_history(stats_db):
     from storage.profile_stats_db import USAGE_CSV_COLUMNS, export_usage_csv
     assert export_usage_csv(subject = "external-client") == ",".join(USAGE_CSV_COLUMNS) + "\n"
+
+
+def _seed_two_chats(conn, now):
+    _seed_thread(conn, "keep", "m", [(now - timedelta(hours = 3), _metadata(100, 50))])
+    _seed_thread(
+        conn,
+        "drop",
+        "m",
+        [
+            (now - timedelta(days = 1), _metadata(200, 40, tools = 2)),
+            (now - timedelta(hours = 2), _metadata(60, 20)),
+        ],
+    )
+
+
+def _usage_view(stats):
+    totals = dict(stats["totals"])
+    return totals, stats["daily"], stats["models"], stats["streak"], stats["speed"]
+
+
+def test_deleting_a_chat_keeps_its_usage_in_the_stats(stats_db):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    conn = studio_db.get_connection()
+    try:
+        _seed_two_chats(conn, now)
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)
+    csv_before = profile_stats_db.export_usage_csv()
+
+    studio_db.delete_chat_threads(["drop"])
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)
+
+    assert before["totals"]["totalTokens"] == 470
+    assert _usage_view(after) == _usage_view(before)
+    assert profile_stats_db.export_usage_csv() == csv_before
+    # The card links to the chat, so a deleted one cannot be the longest.
+    assert after["longestChat"]["threadId"] == "keep"
+
+
+def test_clearing_all_chats_keeps_their_usage(stats_db):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    conn = studio_db.get_connection()
+    try:
+        _seed_two_chats(conn, now)
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)
+
+    studio_db.clear_chat_history()
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)
+
+    assert _usage_view(after) == _usage_view(before)
+    assert after["longestChat"] is None
+
+
+def test_deleting_a_project_keeps_its_chats_usage(stats_db):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    conn = studio_db.get_connection()
+    try:
+        _seed_two_chats(conn, now)
+        conn.execute(
+            "INSERT INTO chat_projects (id, name, created_at, updated_at) VALUES ('p', 'p', 0, 0)"
+        )
+        conn.execute("UPDATE chat_threads SET project_id = 'p' WHERE id = 'drop'")
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)
+
+    assert studio_db.delete_chat_project("p") is not None
+    invalidate_profile_stats_cache()
+
+    assert _usage_view(compute_profile_stats(days = 7)) == _usage_view(before)
+
+
+def test_deleting_a_forked_source_keeps_one_copy_of_shared_history(stats_db):
+    """The fork's clone takes over the source's rows, so archiving them too would count them twice."""
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    older = now - timedelta(hours = 3)
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "root", "m", [(older, _metadata(100, 50))])
+        for fork_id in ("forkA", "forkB"):
+            conn.execute(
+                "INSERT INTO chat_threads (id, title, model_type, model_id, created_at, "
+                "updated_at, forked_from_thread_id, forked_from_message_id) "
+                "VALUES (?, 'fork', 'base', 'm', ?, ?, 'root', 'root-a0')",
+                (fork_id, _ms(now), _ms(now)),
+            )
+            conn.executemany(
+                "INSERT INTO chat_messages (id, thread_id, role, content_json, "
+                "metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (f"{fork_id}-u0", fork_id, "user", "[]", None, _ms(older)),
+                    (
+                        f"{fork_id}-a0",
+                        fork_id,
+                        "assistant",
+                        "[]",
+                        json.dumps(_metadata(100, 50)),
+                        _ms(older + REPLY_DELAY),
+                    ),
+                ],
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    before = compute_profile_stats(days = 7)["totals"]
+
+    studio_db.delete_chat_threads(["root"])
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)["totals"]
+
+    assert before["totalTokens"] == after["totalTokens"] == 150
+    assert before["messages"] == after["messages"] == 2
+    conn = studio_db.get_connection()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM chat_usage_archive").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_deleting_a_fork_of_untouched_history_archives_nothing(stats_db):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    older = now - timedelta(hours = 3)
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "root", "m", [(older, _metadata(100, 50))])
+        conn.execute(
+            "INSERT INTO chat_threads (id, title, model_type, model_id, created_at, "
+            "updated_at, forked_from_thread_id, forked_from_message_id) "
+            "VALUES ('fork', 'fork', 'base', 'm', ?, ?, 'root', 'root-a0')",
+            (_ms(now), _ms(now)),
+        )
+        conn.execute(
+            "INSERT INTO chat_messages (id, thread_id, role, content_json, metadata_json, "
+            "created_at) VALUES ('fork-a0', 'fork', 'assistant', '[]', ?, ?)",
+            (json.dumps(_metadata(100, 50)), _ms(older + REPLY_DELAY)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    studio_db.delete_chat_threads(["fork"])
+    invalidate_profile_stats_cache()
+    after = compute_profile_stats(days = 7)["totals"]
+
+    assert after["totalTokens"] == 150
+    assert after["threads"] == 1
+
+
+def test_deleting_one_compare_pane_keeps_both_answers(stats_db):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    conn = studio_db.get_connection()
+    try:
+        for pane, model in (("left", "unsloth/a"), ("right", "unsloth/b")):
+            conn.execute(
+                "INSERT INTO chat_threads (id, title, model_type, model_id, pair_id, "
+                "created_at, updated_at) VALUES (?, 'compare', 'base', 'm', 'pair-1', ?, ?)",
+                (pane, _ms(now), _ms(now)),
+            )
+            metadata = _metadata(100, 50)
+            metadata["contextUsage"]["modelId"] = model
+            conn.execute(
+                "INSERT INTO chat_messages (id, thread_id, role, content_json, "
+                "metadata_json, created_at) VALUES (?, ?, 'assistant', '[]', ?, ?)",
+                (f"{pane}-a0", pane, json.dumps(metadata), _ms(now)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    studio_db.delete_chat_threads(["right"])
+    invalidate_profile_stats_cache()
+    stats = compute_profile_stats(days = 7)
+
+    assert stats["totals"]["threads"] == 1
+    assert stats["totals"]["totalTokens"] == 300
+    assert {model["id"] for model in stats["models"]} == {"unsloth/a", "unsloth/b"}
