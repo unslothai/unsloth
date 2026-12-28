@@ -11237,13 +11237,12 @@ def _unsloth_save_compressed_tensors(
             f"{'(llm-compressor-main shadow) ' if _shadow_pythonpath is not None else ''}"
             "(in a separate process)..."
         )
+        error_file = os.path.join(lora_tmp, "error.txt")
+        env["UNSLOTH_EXPORT_ERROR_FILE"] = error_file
         try:
             _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
-            raise RuntimeError(
-                f"Unsloth: {scheme} quantization failed (llm-compressor subprocess exit "
-                f"{e.returncode}). See the output above for details."
-            )
+            raise RuntimeError(_compressed_quantize_error(scheme, e.returncode, error_file))
 
         if tokenizer is not None:
             _restore_source_tokenizer_class(
@@ -11307,6 +11306,22 @@ def _enough_ram_to_quantize(folder):
         return size > 0 and _host_memory_bytes()[1] > 1.5 * size + 2e9
     except Exception:
         return False
+
+
+def _compressed_quantize_error(scheme, returncode, error_file):
+    try:
+        with open(error_file, encoding = "utf-8") as file:
+            why = file.read().strip()
+    except OSError:
+        why = ""
+    if why:
+        return f"Unsloth: the {scheme} export failed: {why.removeprefix('Unsloth: ')}"
+    if returncode < 0:
+        ram = " The usual reason is too little free RAM." if returncode == -9 else ""
+        return f"Unsloth: the {scheme} export was stopped by the system (signal {-returncode}).{ram}"
+    return (
+        f"Unsloth: the {scheme} export failed (exit code {returncode}). See the output above for details."
+    )
 
 
 def _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration):

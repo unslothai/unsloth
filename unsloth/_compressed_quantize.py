@@ -784,6 +784,19 @@ def _say_kept(kept):
         )
 
 
+def _tell_the_caller(error):
+    """The caller shows the reason itself: a notebook can hide what this process prints."""
+    kind = type(error).__name__
+    text = str(error).strip() or kind
+    if kind != "RuntimeError" or not text.startswith("Unsloth"):
+        text = f"{kind}: {text}"
+    try:
+        with open(os.environ["UNSLOTH_EXPORT_ERROR_FILE"], "w", encoding = "utf-8") as file:
+            file.write(text[:2000])
+    except (KeyError, OSError):
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -821,6 +834,7 @@ def main():
     except Exception as e:
         # By name: `_shards` loads its module anew each time.
         if args.cpu or type(e).__name__ == "MergeIsGone" or not _out_of_memory(e):
+            _tell_the_caller(e)
             raise
         if args.or_cpu:
             print(
@@ -838,6 +852,7 @@ def main():
             ),
             flush = True,
         )
+        _tell_the_caller(e)
         raise
 
 
