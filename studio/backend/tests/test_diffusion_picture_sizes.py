@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
+import torch.utils.module_tracker  # noqa: E402
 
 from core.inference import diffusion as dmod  # noqa: E402
 from core.inference import diffusion_bg_compile as bg  # noqa: E402
@@ -186,6 +187,26 @@ def test_a_compile_never_stops_inside_a_guard_check():
     inside = stack(other, ("torch._dynamo.convert_frame", run), ("torch._dynamo.guards", check))
     assert bg._freeze_refusal(inside, None, True) == "a guard check"
     assert bg._freeze_refusal(lookup) is None and bg._freeze_refusal(inside) is None
+
+
+def test_a_compile_never_stops_while_it_hooks_every_module(monkeypatch):
+    """torch counts flops that way: a picture of a compiled size would compile the hook and wait for this compile."""
+    monkeypatch.setattr(bg, "_freeze_refusal", lambda *a: None)
+    job = bg.BackgroundCompile(torch.nn.Linear(2, 2))
+    parked = []
+    job._park = lambda frozen: parked.append(frozen)
+    job._pause_depth, job._freeze_ok, job.later = 1, True, True
+    job._module_hooks = bg._global_module_hooks()
+    here = threading.get_ident()
+    with torch.utils.module_tracker.ModuleTracker():
+        job._maybe_freeze()
+        assert not parked and job._blocks_pictures(here)
+        job.later = False  # a first compile stops where it did
+        job._maybe_freeze()
+        assert parked == [True] and not job._blocks_pictures(here)
+    job.later = True
+    job._maybe_freeze()
+    assert parked == [True, True] and not job._blocks_pictures(here)
 
 
 def test_a_size_whose_compile_failed_stays_uncompiled_and_the_others_compiled(unet):

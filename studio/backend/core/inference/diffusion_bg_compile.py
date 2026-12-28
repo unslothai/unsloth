@@ -429,6 +429,14 @@ def _blocks_compiled_calls(frame: Any) -> Optional[str]:
     return None
 
 
+def _global_module_hooks() -> int:
+    """Inductor's flop counter hooks every module of the process for a moment: a compiled picture would compile the hook."""
+    hooks = sys.modules.get("torch.nn.modules.module")
+    return len(getattr(hooks, "_global_forward_pre_hooks", ())) + len(
+        getattr(hooks, "_global_forward_hooks", ())
+    )
+
+
 FREEZE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_FREEZE"
 
 
@@ -459,6 +467,7 @@ def _freeze_tool() -> Optional[int]:
                 _freeze_refusal,
                 _frame_refusal,
                 _blocks_compiled_calls,
+                _global_module_hooks,
                 _holds_lock,
                 _lock_spans,
                 _compile_lock_owned,
@@ -1476,6 +1485,7 @@ class BackgroundCompile:
         self.waits = False
         # A further size of a compiled load: renders neither wait for it nor turn eager.
         self.later = False
+        self._module_hooks = 0
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
         self.held_s = 0.0
@@ -1583,7 +1593,11 @@ class BackgroundCompile:
                     here = _innermost(thread.ident)
                     if here != last:
                         last, quiet_since = here, now
-                    elif self._freeze_ok and now - quiet_since >= _FREEZE_QUIET_S:
+                    elif (
+                        self._freeze_ok
+                        and now - quiet_since >= _FREEZE_QUIET_S
+                        and not self._blocks_pictures(thread.ident)
+                    ):
                         break
         waited = time.perf_counter() - t0
         self.pause_wait_s += waited
@@ -1703,6 +1717,18 @@ class BackgroundCompile:
                     _set_freeze_events(True)
                 self._cv.notify_all()
 
+    def _blocks_pictures(self, ident: Optional[int]) -> bool:
+        if not self.later:
+            return False
+        if _global_module_hooks() > self._module_hooks:
+            return True
+        frame = sys._current_frames().get(ident)
+        while frame is not None:
+            if _blocks_compiled_calls(frame):
+                return True
+            frame = frame.f_back
+        return False
+
     def _maybe_freeze(self) -> None:
         if not self._pause_depth or self._parked or self._closed.is_set() or not self._freeze_ok:
             return
@@ -1713,7 +1739,10 @@ class BackgroundCompile:
         memo = self._frame_memo
         if len(memo) > 200_000:
             memo.clear()
-        why = _freeze_refusal(frame, memo, self.later)
+        if self.later and _global_module_hooks() > self._module_hooks:
+            why: Optional[str] = "a hook on every module"
+        else:
+            why = _freeze_refusal(frame, memo, self.later)
         if why is not None:
             self._refusals[why] = self._refusals.get(why, 0) + 1
             return
@@ -1935,6 +1964,7 @@ class BackgroundCompile:
             # Before the thread starts: the compiled trace must not contain the hook.
             self._remove_hook()
             self.state = "compiling"
+            self._module_hooks = _global_module_hooks()
             if self.idle:
                 self._release_at = time.perf_counter() + self._idle_grace_s
                 self._lock_proxy = (
