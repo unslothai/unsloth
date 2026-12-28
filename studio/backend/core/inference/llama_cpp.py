@@ -13742,6 +13742,15 @@ _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
 _QWEN4_DRAFTER_UBATCH_MIN_CTX_SHARE = 0.92
+# 2 and 4 chats on a 32 GB RTX 50 card, native Windows: 1024 took 38 to 142 MiB more than 512, and 634 MiB or more
+# stayed free. Linux and other launches have no run.
+_QWEN4_SEVERAL_CHATS_UBATCH = 1024
+_QWEN4_SEVERAL_CHATS_MEASURED = frozenset(
+    {(2, "draft-mtp", "f16"), (4, "draft-mtp", "f16"), (4, "draft-dflash", "q8_0")}
+)
+_QWEN4_SEVERAL_CHATS_CARD_MIB = (30 * 1024, 34 * 1024)
+_QSA_ALLFIT_LIMIT_ENV = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+_QSA_ALLFIT_LIMIT_SWITCH = "UNSLOTH_QSA_ALLFIT_LIMIT"
 # Unified memory the raise leaves unused inside a Mac's budget.
 _METAL_MOE_UBATCH_SPARE_MIB = 1024
 # Flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
@@ -21433,8 +21442,8 @@ _PIN_OPT_INS = (
     ),
     # The mask over the whole chat memory took up to 1.8 GB a step; 64 covers four chats with 7 drafts.
     _PinOptIn(
-        "LLAMA_QSA_ALLFIT_MAX_TOKENS",
-        "UNSLOTH_QSA_ALLFIT_LIMIT",
+        _QSA_ALLFIT_LIMIT_ENV,
+        _QSA_ALLFIT_LIMIT_SWITCH,
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         when = _several_chats_whole_on_the_card,
@@ -39211,6 +39220,28 @@ class LlamaCppBackend:
         ):
             return None
         return self._QWEN4_PINNED_DRAFT_N_UBATCH
+
+    def _qwen4_several_chats_ubatch(
+        self,
+        binary: str,
+        model: Optional[str],
+        card: int,
+        total_mib: Optional[float],
+        launch: tuple[int, str, str],
+    ) -> bool:
+        """launch: slots, drafter, K/V type. Without the mask limit a picture took up to 1.8 GB more."""
+        low, high = _QWEN4_SEVERAL_CHATS_CARD_MIB
+        return (
+            launch in _QWEN4_SEVERAL_CHATS_MEASURED
+            and sys.platform == "win32"
+            and low <= (total_mib or 0) <= high
+            and "35b-a3b-ud-q4_k_xl" in os.path.basename(model or "").lower()
+            and _moe_switch(_QSA_ALLFIT_LIMIT_SWITCH) != "off"
+            and os.environ.get(_QSA_ALLFIT_LIMIT_ENV, "64") == "64"
+            and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _QSA_ALLFIT_LIMIT_ENV)
+            and self._mtp_draft_gpu_backend(binary) == "cuda"
+            and self._single_cuda_gpu_sm(card) == 120
+        )
 
     def _qwen4_wide_prompt_credit_bytes(
         self,
@@ -57217,6 +57248,49 @@ class LlamaCppBackend:
                                     _res_from,
                                     n_ubatch,
                                     _HIP_PROMPT_KERNELS_SWITCH,
+                                    _res_env,
+                                    _res_from,
+                                )
+                            elif (
+                                _res_grows
+                                and _res_arch == "qwen4exp"
+                                and _res_ub_switch == "auto"
+                                and _res_n == 1
+                                and _mtp_will_engage
+                                and mmproj_size
+                                and not _res_by_opt_in
+                                and not explicit_ctx
+                                and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
+                                and not any(
+                                    str(os.environ.get(name) or "").strip()
+                                    for name in _CTX_OVERRIDE_ENVS
+                                )
+                                and int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                                < _QWEN4_SEVERAL_CHATS_UBATCH
+                                and self._qwen4_several_chats_ubatch(
+                                    binary,
+                                    gguf_path or model_path,
+                                    _res_on[0][0],
+                                    total_by_idx.get(_res_on[0][0]),
+                                    (
+                                        int(n_parallel or 1),
+                                        "draft-mtp"
+                                        if _engaged_is_mtp
+                                        else f"draft-{_mtp_effective}",
+                                        (_scratch_cache_type_kv or "f16").lower(),
+                                    ),
+                                )
+                            ):
+                                # The plan keeps the prices of 512.
+                                n_ubatch = _QWEN4_SEVERAL_CHATS_UBATCH
+                                self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                                logger.info(
+                                    "%s on GPU: --ubatch-size %s -> %s for faster prompt processing beside %d "
+                                    "slots at the same context (%s=off keeps %s).",
+                                    _res_label,
+                                    _res_from,
+                                    n_ubatch,
+                                    n_parallel,
                                     _res_env,
                                     _res_from,
                                 )

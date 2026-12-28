@@ -10,6 +10,7 @@ pytestmark = pytest.mark.xdist_group("qwen4_picked_dflash2")
 
 RELEASE = {"LAUNCH_PLAN_RELEASE": "1"}
 OFF = {"UNSLOTH_QWEN4_UBATCH": "0"}
+NO_LIMIT = {"UNSLOTH_QSA_ALLFIT_LIMIT": "0"}
 
 
 @pytest.fixture(scope = "module")
@@ -24,29 +25,46 @@ def plans(tmp_path_factory):
         "disable_vision": True,
         "spec": "dflash",
     }
+    seen = {**big, "disable_vision": False, "spec": "auto"}
+    several = {
+        "auto2": {**seen, "n_parallel": 2},
+        "auto3": {**seen, "n_parallel": 3},
+        "auto4": {**seen, "n_parallel": 4},
+        "auto5": {**seen, "n_parallel": 5},
+        "auto4_ub": {**seen, "n_parallel": 4, "n_ubatch": 512},
+        "auto4_text": {**seen, "n_parallel": 4, "disable_vision": True},
+        "auto4_q8": {**seen, "n_parallel": 4, "kv": "q8_0"},
+        "q8_4": {**seen, "spec": "dflash", "kv": "q8_0", "n_parallel": 4},
+    }
     small = {**big, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "free_mib": 24126}
     profiles = {
         "pick": big,
         "ctx": {**big, "ctx": 243200},
         "ub": {**big, "n_ubatch": 512},
         "mtp4": {**big, "spec": "mtp", "n_parallel": 4},
+        **several,
         "small": small,
         "auto": {"bigub_lib": True},
     }
     cell = "cuda-{}|{}|v{}|g4|r128|{}"
     q4, iq3 = "qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"
-    ids = {k: cell.format("linux", q4, 32, k) for k in profiles if k not in ("small", "auto")}
+    ids = {
+        k: cell.format("linux", q4, 32, k) for k in profiles if k not in ("small", "auto", *several)
+    }
     ids["win"] = cell.format("win", q4, 32, "pick")
+    ids.update({k: cell.format("win", q4, 32, k) for k in several})
+    ids["linux_auto4"] = cell.format("linux", q4, 32, "auto4")
     ids["iq3"] = cell.format("linux", iq3, 32, "pick")
+    ids["iq3_auto4"] = cell.format("win", iq3, 32, "auto4")
     ids["iq3_24"] = cell.format("linux", iq3, 24, "small")
     ids["auto"] = f"cuda-linux|{q4}|v32|g4|r32|auto"
     ids["muse"] = cell.format("linux", "muse_glimmer_q4kxl", 32, "pick")
-    on, off = H.plan_variants(
+    on, off, no_limit = H.plan_variants(
         tmp_path_factory.mktemp("picked"),
-        [(list(ids.values()), {}, RELEASE), (list(ids.values()), OFF, RELEASE)],
+        [(list(ids.values()), env, RELEASE) for env in ({}, OFF, NO_LIMIT)],
         profiles,
     )
-    return {k: (on[i], off[i]) for k, i in ids.items()}
+    return {k: (on[i], off[i], no_limit[i]) for k, i in ids.items()}
 
 
 def _ub(row):
@@ -55,11 +73,39 @@ def _ub(row):
 
 @pytest.mark.parametrize("cell", ["pick", "win", "iq3", "iq3_24", "mtp4"])
 def test_prompts_get_the_larger_micro_batch_beside_four_slots(plans, cell):
-    new, old = plans[cell]
+    new, old, _ = plans[cell]
     assert (_ub(new), _ub(old)) == ("1024", "512")
     assert H.flag(new[2], "--parallel") == H.flag(old[2], "--parallel") == "4"
     ctx = [int(H.flag(r[2], "-c")) for r in (new, old)]
     assert 0.92 * ctx[1] <= ctx[0] < ctx[1]
+
+
+@pytest.mark.parametrize("cell,ctx", [("auto2", 190464), ("auto4", 181248), ("q8_4", 309248)])
+def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
+    new, old, no_limit = plans[cell]
+    assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == str(ctx)
+    more = ["--ubatch-size", "1024"]
+    if cell != "q8_4":
+        more += ["--spec-draft-n-ubatch", "512"]
+    args = list(new[2])
+    for flag, value in zip(more[::2], more[1::2]):
+        at = args.index(flag)
+        assert args[at + 1] == value
+        del args[at : at + 2]
+    assert args == old[2]
+    assert new[0]["env_added"] == old[0]["env_added"]
+    assert new[0]["env_added"]["LLAMA_QSA_ALLFIT_MAX_TOKENS"] == "64"
+    # Without the limit a picture beside a long chat fills the card.
+    assert _ub(no_limit) == "512"
+
+
+@pytest.mark.parametrize(
+    "cell", ["auto3", "auto5", "auto4_ub", "auto4_text", "auto4_q8", "linux_auto4", "iq3_auto4"]
+)
+def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):
+    new, old, _ = plans[cell]
+    assert _ub(new) == _ub(old) == "512"
+    assert H.flag(new[2], "-c") == H.flag(old[2], "-c")
 
 
 @pytest.mark.parametrize("cell", ["pick", "win"])
@@ -77,5 +123,5 @@ def test_what_the_user_set_stays(plans):
 
 @pytest.mark.parametrize("cell", ["muse", "auto"])
 def test_other_models_and_auto_do_not_move(plans, cell):
-    new, old = plans[cell]
+    new, old, _ = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
