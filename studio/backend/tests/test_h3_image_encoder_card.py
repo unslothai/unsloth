@@ -564,3 +564,43 @@ def test_the_prompt_leaves_the_second_card_outside_its_scope(monkeypatch):
     )
     h3i.MiniMaxH3ImagePipeline.encode_prompt(pipe, "a red bicycle")
     assert moved == [(str(CUDA), 0)]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "file mappings use procfs")
+@pytest.mark.parametrize("keep", [False, True])
+def test_mapped_encoder_after_dit_demotion(release, monkeypatch, tmp_path, keep):
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_KEEP_CARD", "1" if keep else "0")
+    pipe, built = _load(release, monkeypatch, card = True)
+    pipe._unsloth_h3_plan.te_mapped = True
+    load = h3i.load_h3_image_text_encoder
+    original = []
+
+    def mapped(*args, **kwargs):
+        encoder, mode = load(*args, **kwargs)
+        layer = encoder.model.language_model.layers[2]
+        weight = layer.self_attn.q_proj.weight
+        path = str(tmp_path / f"layer-{len(built)}")
+        alias = torch.from_file(path, shared = True, size = weight.numel(), dtype = weight.dtype)
+        alias.view_as(weight).copy_(weight.detach())
+        weight.data = alias.view_as(weight)
+        original.append(weight.data_ptr())
+        return encoder, mode
+
+    monkeypatch.setattr(h3i, "load_h3_image_text_encoder", mapped)
+    try:
+        want = _latents(pipe, "a red bicycle")
+        assert pipe._unsloth_h3_te_fill.wait()
+        layers = built[0].model.language_model.layers
+        assert layers[2].self_attn.q_proj.weight.data_ptr() != original[0]
+        assert h3i.demote_dit_blocks(pipe, 0, "a larger canvas")
+        if keep:
+            assert pipe._unsloth_h3_te_kept is built[0]
+            assert layers[2].self_attn.q_proj.weight.data_ptr() == original[0]
+        else:
+            assert pipe._unsloth_h3_te_kept is None
+        got = _latents(pipe, "a red bicycle")
+        assert pipe._unsloth_h3_te_fill.wait()
+        assert len(built) == (1 if keep else 2)
+        assert torch.equal(want, got)
+    finally:
+        pipe.release()
