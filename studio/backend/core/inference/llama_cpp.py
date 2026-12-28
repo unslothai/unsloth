@@ -17968,7 +17968,6 @@ def _qwen4_lending_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> b
 
 
 def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """RTX 3090: timed beside lending with 16-bit K/V, and without it when 8 bit is picked."""
     return _qwen4_lending_prompts_24gb(cmd, env) or (
         _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and _extra_args_requests_dflash(cmd, env)

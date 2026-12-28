@@ -145,7 +145,7 @@ def test_picked_8_bit_kv_keeps_the_micro_batch_of_an_rtx_3090(plans):
     assert int(H.flag(new[2], "-c")) >= int(H.flag(old[2], "-c"))
     env = new[0]["env_added"]
     assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1"
-    assert not any(k.startswith("LLAMA_KV_LEND") for k in env)  # slower prompts with it
+    assert not any(k.startswith("LLAMA_KV_LEND") for k in env)
 
 
 @pytest.mark.parametrize("cell", ["r3090_f22700", "f22700"])
