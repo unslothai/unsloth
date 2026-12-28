@@ -50,6 +50,7 @@ export interface LibraryMedia {
   draft?: boolean;
   orderAt?: number | null;
   edited?: boolean;
+  workflow?: string | null;
   sourceId?: string | null;
 }
 
