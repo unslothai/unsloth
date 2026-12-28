@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TRL hides special tokens from the rewards; some models mark their reasoning with exactly those."""
-
 from __future__ import annotations
 
 import sys
@@ -50,7 +48,6 @@ def _score(
     rewards = REWARDS,
     parsed = None,
 ):
-    """What TRL hands to the reward functions."""
     from core.training.grpo import build_reward_functions
 
     ids = [tokenizer.encode(r, add_special_tokens = False) for r in replies]
@@ -104,7 +101,6 @@ def test_only_a_finished_answer_is_graded(special, right, cut, no_reasoning):
     assert numeric == [1.0, 0.0, 1.0]
     assert exact == [1.0, 0.0, 1.0]
     assert layout[1] < 1.0
-    # "Reasoning, then an answer" is checked with the answer tag switched off: nothing may follow the reasoning.
     tagged = right.replace("42<", "<answer>42</answer><") if right.endswith((">",)) else right
     rewards = [{"type": "xml_format"}]
     assert _score(_tokenizer(special), [tagged], rewards = rewards) == [[1.0]]

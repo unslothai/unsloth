@@ -62,7 +62,6 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
-# Gemma 4, Mistral and Inkling.
 _THINK_TAGS = {
     "<|channel>thought\n": "<think>",
     "<|channel>": "<think>",
@@ -74,7 +73,6 @@ _THINK_TAGS = {
 }
 _HEADER_TOKENS = ("<|start|>", "<|channel|>", "<|message|>")
 _REASONING_TOKENS = {*_THINK_TAGS, "<think>", "</think>", *_HEADER_TOKENS}
-# GPT-OSS answers in the channel "final", Muse Glimmer with "to=user".
 _HEADER = _re.compile(
     r"(?:^|<\|start\|>|(?=<\|channel\|>))([^<]*(?:<\|channel\|>[^<]*)?)(<\|message\|>|$)"
 )
@@ -82,7 +80,6 @@ _ANSWER_HEADER = _re.compile(r"[^<]*<\|channel\|>\s*final\b[^<]*|\w*\s*(?:to=use
 
 
 def _with_think_tags(text: str, opened: bool = False) -> str:
-    """Write every model's reasoning as <think>...</think>, and leave empty reasoning out."""
     if any(token in text for token in _HEADER_TOKENS):
         parts = ["", "<|message|>", *_HEADER.split(text)]
         messages = [
@@ -115,7 +112,7 @@ def _reasoning_reader(tokenizer: Any, opened: bool = False) -> Optional[Callable
     last = [None, None]
 
     def read(completion_ids) -> list[str]:
-        if last[0] is not completion_ids:  # every reward gets the same list: decode it once
+        if last[0] is not completion_ids:
             kept = [[i for i in ids if i not in hidden] for ids in completion_ids]
             texts = tok.batch_decode(kept, skip_special_tokens = False)
             last[:] = completion_ids, [_with_think_tags(text, opened) for text in texts]
@@ -125,7 +122,6 @@ def _reasoning_reader(tokenizer: Any, opened: bool = False) -> Optional[Callable
 
 
 def _prompt_opens_reasoning(tokenizer: Any) -> bool:
-    """The template itself writes <think>, so a reply that never closes it was cut before its answer."""
     try:
         prompt = tokenizer.apply_chat_template(
             [{"role": "user", "content": "x"}], tokenize = False, add_generation_prompt = True
