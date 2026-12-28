@@ -370,3 +370,194 @@ def test_short_completion_between_initial_sensor_and_subscription(tmp_path, monk
     assert view["totals"]["Today"]["tokens"] == 13
     personal = next(row for row in view["host"]["rows"] if row["kind"] == "user")
     assert personal == dict(kind = "user", label = "admin", tokens = 13, seconds = pytest.approx(0.1))
+
+
+def test_usage_periods_follow_the_meter_clock_and_sum_the_daily_unions(tmp_path):
+    from datetime import datetime
+    from utils.energy_store import Conflict
+
+    midnight = int(datetime.fromisoformat("2028-03-01T00:00:00+05:30").timestamp() * 1000)
+    hw, people, srv, reopen = setup(tmp_path, midnight - 2000)
+    srv.configure(OWNER, PLAN, "+05:30", 1)
+    hw.window("x", 0, 1, 7)
+    hw.window("x", 0.5, 2.5, 11)
+    hw.window("y", 1.75, 2, 4)
+    hw.step()
+    srv.tick()
+    previous, today = "2028-02-29", "2028-03-01"
+    february = [
+        dict(kind = "user", label = "Alice", tokens = 7, seconds = 2),
+        dict(kind = "user", label = "Bob", tokens = 0, seconds = 0.25),
+    ]
+    march = [
+        dict(kind = "user", label = "Alice", tokens = 11, seconds = 0.5),
+        dict(kind = "user", label = "Bob", tokens = 4, seconds = 0),
+    ]
+    for service in (srv, reopen()):
+        meta = dict(today = today, timezone = "+05:30", revision = 2)
+        assert service.usage(OWNER, "today", None, None, 2) == dict(meta, rows = march)
+        assert service.usage(OWNER, "month", None, None, 2) == dict(meta, rows = march)
+        assert service.usage(OWNER, "custom", previous, previous, 2) == dict(meta, rows = february)
+        both = service.usage(OWNER, "custom", previous, today, 2)
+        assert (
+            both
+            == service.usage(OWNER, "all", None, None, 2)
+            == dict(meta, **service.view(OWNER)["host"])
+        )
+        for field in ("tokens", "seconds"):
+            assert [r[field] for r in both["rows"]] == [
+                a[field] + b[field] for a, b in zip(february, march)
+            ]
+    # Late correction to a previous date must invalidate a warm range cache.
+    assert srv.usage(OWNER, "custom", previous, today, 2) == both
+    hw.window("x", -2.5, -1.5, 23)
+    hw.step()
+    srv.tick()
+    assert srv.usage(OWNER, "custom", previous, today, 2)["rows"][0] == dict(
+        kind = "user", label = "Alice", tokens = 41, seconds = 2.5
+    )
+    del people["x"]
+    people["z"] = ("Alice", True)
+    assert srv.usage(OWNER, "custom", previous, previous, 2)["rows"] == [
+        february[1],
+        dict(kind = "retired", label = "", tokens = 30, seconds = 2),
+    ]
+    srv.delete(OWNER, previous, previous, 2)
+    with pytest.raises(Conflict):
+        srv.usage(OWNER, "custom", previous, previous, 2)
+    assert srv.usage(OWNER, "custom", previous, previous, 3)["rows"] == []
+    assert reopen().usage(OWNER, "all", None, None, 3)["rows"] == [
+        march[1],
+        dict(kind = "retired", label = "", tokens = 11, seconds = 0.5),
+    ]
+
+
+def test_periods_isolate_incomplete_data_and_refresh_after_midnight_without_a_tick():
+    from utils.energy_usage import report
+
+    people = {"x": ("Alice", True)}
+    book = dict(
+        days = {
+            "2025-12-31": dict(split = {"old": [3, 5, 7]}),
+            "2026-01-01": dict(usage = {"x": [2, 1]}, usageIncomplete = True),
+            "2026-02-01": dict(usage = {"x": [3, 2], "r": [5, 3]}),
+            "2026-02-02": dict(usage = {"s": [7, 4]}),
+        }
+    )
+    cache = {}
+
+    def read(
+        period,
+        first = None,
+        last = None,
+        today = "2026-02-02",
+    ):
+        return report(book, today, cache, people, period, first, last)
+
+    assert read("custom", "2025-01-01", "2025-12-31") == dict(rows = [], incomplete = True)
+    assert read("custom", "2026-01-01", "2026-01-31") == dict(
+        rows = [dict(kind = "user", label = "Alice", tokens = 2, seconds = 1)], incomplete = True
+    )
+    assert read("today") == dict(rows = [dict(kind = "retired", label = "", tokens = 7, seconds = 4)])
+    assert read("month") == dict(
+        rows = [
+            dict(kind = "user", label = "Alice", tokens = 3, seconds = 2),
+            dict(kind = "retired", label = "", tokens = 12, seconds = 7),
+        ]
+    )
+    before = read("all")
+    assert before == read("custom", "0001-01-01", "9999-12-31")
+    assert before["incomplete"] and before["rows"][0]["tokens"] == 5
+    assert read("all", today = "2026-03-01") == before
+    assert read("month", today = "2026-03-01") == read("today", today = "2026-03-01") == dict(rows = [])
+
+
+def test_unpriced_usage_keeps_its_original_day_after_timezone_change(tmp_path):
+    hw, people, srv, reopen = setup(tmp_path)
+    unpriced = dict(PLAN, rates = ["", ""])
+    srv.configure(OWNER, unpriced, "UTC", 1)
+    hw.window("x", 0, 1, 21)
+    hw.step()
+    srv.tick()
+    before = srv.usage(OWNER, "today", None, None, 2)
+    assert before["rows"] == [dict(kind = "user", label = "Alice", tokens = 21, seconds = 1)]
+    changed = srv.configure(OWNER, unpriced, "-04:00", 2)
+    assert changed["today"] != before["today"]
+    assert changed["host"] == {"rows": []}
+    assert reopen().usage(OWNER, "all", None, None, 3)["rows"] == []
+    (archive,) = changed["archives"]
+    assert archive["timezone"] == "UTC" and archive["source"] == "zone" and archive["cost"] == 0
+    page = reopen().store.archive_page(OWNER[0], archive["id"], None, None, 0, 100, people = people)
+    assert page["count"] == 1
+    assert page["days"][0]["day"] == before["today"]
+    assert page["days"][0]["rows"] == before["rows"]
+
+
+@pytest.mark.parametrize(("day", "hours"), [("2026-03-08", 23), ("2026-11-01", 25)])
+def test_usage_counts_real_elapsed_seconds_across_daylight_saving_changes(tmp_path, day, hours):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("America/New_York")
+    start = datetime.fromisoformat(day).replace(tzinfo = tz)
+    midnight = int(start.timestamp() * 1000)
+    tomorrow = (start + timedelta(days = 1)).date().isoformat()
+    seconds = hours * 3600
+    hw, _, srv, reopen = setup(tmp_path, midnight - 1000)
+    srv.configure(OWNER, PLAN, tz.key, 1)
+    hw.window("x", 0, seconds + 2, 55)
+    hw.window("x", 3600, 3 * 3600, 7)
+    hw.step((seconds + 2) * 1000)
+    srv.tick()
+    assert srv.usage(OWNER, "custom", day, day, 2)["rows"] == [
+        dict(kind = "user", label = "Alice", tokens = 7, seconds = seconds)
+    ]
+    assert srv.usage(OWNER, "today", None, None, 2) == dict(
+        timezone = tz.key,
+        today = tomorrow,
+        revision = 2,
+        rows = [dict(kind = "user", label = "Alice", tokens = 55, seconds = 1)],
+    )
+    assert reopen().usage(OWNER, "all", None, None, 2)["rows"] == [
+        dict(kind = "user", label = "Alice", tokens = 62, seconds = seconds + 2)
+    ]
+
+
+def test_usage_polling_reads_current_days_and_names_without_rescanning_the_ledger():
+    from utils.energy_usage import report
+
+    class Days(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    days = Days(
+        {
+            "2025-11-30": dict(usage = {"x": [2, 1]}),
+            "2026-02-01": dict(usage = {"x": [3, 2]}),
+            "2026-02-02": dict(usage = {"x": [5, 3]}),
+        }
+    )
+    today = "2026-02-02"
+    people = {"x": ("Alice", True)}
+    args = (dict(days = days), today, {}, people)
+    assert report(*args, "today")["rows"][0]["tokens"] == 5
+    assert report(*args, "month")["rows"][0]["tokens"] == 8
+    assert not days.scans
+    assert report(*args)["rows"][0]["tokens"] == 10
+    selection = ("custom", "2025-12-01", today)
+    assert report(*args, *selection)["rows"][0]["tokens"] == 8
+    scans = days.scans
+    days[today]["usage"]["x"] = [12, 4]
+    people.clear()
+    assert report(*args)["rows"] == [dict(kind = "retired", label = "", tokens = 17, seconds = 7)]
+    assert report(*args, *selection)["rows"] == [
+        dict(kind = "retired", label = "", tokens = 15, seconds = 6)
+    ]
+    assert days.scans == scans

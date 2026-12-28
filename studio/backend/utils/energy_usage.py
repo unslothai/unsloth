@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Owner-only request totals. Only daily counts by immutable account ID reach disk."""
 
+from calendar import monthrange
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from utils.energy_math import _dated_rows, _day, _deleted
 
@@ -148,23 +149,86 @@ class HostUsage:
                 self.floor = max(self.floor, self.recent.pop(key)[2])
 
 
-def report(book, today, cache, people):
-    if "usage" not in cache:
+def _bounds(period, first, last, today):
+    if period == "custom":
+        for day in (first, last):
+            if (
+                not isinstance(day, str)
+                or len(day) != 10
+                or date.fromisoformat(day).isoformat() != day
+            ):
+                raise ValueError("Invalid usage date")
+        if first > last:
+            raise ValueError("Invalid usage range")
+        return first, last
+    if first is not None or last is not None:
+        raise ValueError("Unexpected usage dates")
+    if period == "today":
+        return today, today
+    if period == "month":
+        local = date.fromisoformat(today)
+        end = monthrange(local.year, local.month)[1]
+        return today[:8] + "01", today[:8] + str(end)
+    if period == "all":
+        return "0001-01-01", "9999-12-31"
+    raise ValueError("Invalid usage period")
+
+
+def _selected_days(days, period, first, last):
+    if period == "all":
+        return days.items()
+    # A month needs at most 31 lookups. For a long or sparse range,
+    # visit only stored dates regardless of the requested calendar span.
+    if first[:7] == last[:7]:
+        dates = (f"{first[:8]}{n:02}" for n in range(int(first[8:]), int(last[8:]) + 1))
+        return ((day, days[day]) for day in dates if day in days)
+    return ((day, row) for day, row in days.items() if first <= day <= last)
+
+
+def report(
+    book,
+    today,
+    cache,
+    people,
+    period = "all",
+    first = None,
+    last = None,
+):
+    """Read the selected daily totals, retaining no labels or unbounded range cache."""
+    first, last = _bounds(period, first, last, today)
+    days = book["days"]
+    if first == last:
+        row = days.get(first, {})
+        return _result(row.get("usage", {}), people, row.get("usageIncomplete") or row.get("split"))
+
+    # Keep the regular snapshot hot while a second request polls a custom period.
+    # The meter invalidates its cache whenever an older day is corrected or erased.
+    slot = "usage" if period == "all" else "usageRange"
+    selection = (today, first, last)
+    cached = cache.get(slot)
+    if not cached or cached[0] != selection or cache.get("day", today) != today:
         past = {}
         incomplete = False
-        for day, row in book["days"].items():
-            if day != today:
-                incomplete |= bool(row.get("usageIncomplete") or row.get("split"))
-                for key, values in row.get("usage", {}).items():
-                    _add(past, key, *values)
-        cache["usage"] = past, incomplete
-    past, incomplete = cache["usage"]
+        for day, row in _selected_days(days, period, first, last):
+            if day == today:
+                continue
+            incomplete |= bool(row.get("usageIncomplete") or row.get("split"))
+            for key, values in row.get("usage", {}).items():
+                _add(past, key, *values)
+        cache[slot] = selection, past, incomplete
+    _, past, incomplete = cache[slot]
     amounts = {key: list(v) for key, v in past.items()}
-    current = book["days"].get(today, {})
-    for key, values in current.get("usage", {}).items():
-        _add(amounts, key, *values)
+    if first <= today <= last:
+        current = days.get(today, {})
+        incomplete |= bool(current.get("usageIncomplete") or current.get("split"))
+        for key, values in current.get("usage", {}).items():
+            _add(amounts, key, *values)
+    return _result(amounts, people, incomplete)
+
+
+def _result(amounts, people, incomplete):
     result = dict(rows = public_rows(amounts, people))
-    if incomplete or current.get("usageIncomplete") or current.get("split"):
+    if incomplete:
         result["incomplete"] = True
     return result
 

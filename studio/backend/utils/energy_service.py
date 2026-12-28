@@ -19,7 +19,16 @@ from datetime import date
 from storage.sqlite_gate import is_busy_error
 from utils import energy_usage
 from utils.account_context import OWNER_ACCOUNT_ID, AccountContext, run_as
-from utils.energy_math import _day, _tariff, empty_sum, erase, new_book, record
+from utils.energy_math import (
+    _CPU_MAX_STEP,
+    _day,
+    _tariff,
+    _trace,
+    empty_sum,
+    erase,
+    new_book,
+    record,
+)
 from utils.energy_store import (
     Conflict,
     LIVE,
@@ -163,6 +172,25 @@ def hardware_sample(
     return point
 
 
+def _buffered(point, mode):
+    for sensor, gap, lag, limit in (("cpu", _CPU_MAX_STEP, 2400, 32), ("gpu", 500, 500, 512)):
+        if point.get(sensor) is None:
+            if mode != "both" and mode != sensor:
+                continue
+            return False
+        trace = _trace(point.get(sensor + "Trace"), limit)
+        if len(trace) < 2:
+            return False
+        end = point["t"]
+        if end - trace[0][0] < 6500 or not 0 <= end - trace[-1][0] <= lag:
+            return False
+        if sensor == "cpu" and point.get("cpuStamp") != trace[-1][0]:
+            return False
+        if any(b[0] - a[0] > gap for a, b in zip(trace, trace[1:])):
+            return False
+    return True
+
+
 def _add(target, part):
     if part.get("seconds") or part.get("missing"):
         source = part.get("meter", "?")
@@ -224,6 +252,7 @@ class _Meter:
     archives: list | None = None
     host: energy_usage.HostUsage | None = None
     retiring: bool = False
+    quiet: int = 0
 
     def totals(self, today, session):
         # Exclude today from the cache. Most ticks only touch this one day.
@@ -271,6 +300,7 @@ class EnergyService:
         self.lock = threading.RLock()
         self.meters = {}
         self.closed = threading.Event()
+        self.wakeup = threading.Event()
         self.thread = threading.Thread(target = self._run, name = "studio-energy", daemon = True)
         self.lease = None
         self.loop = loop
@@ -317,12 +347,29 @@ class EnergyService:
 
     def stop(self):
         self.closed.set()
+        self.wakeup.set()
         if self.thread.is_alive():
             # The lifespan calls stop off the event loop. Wait for the final
             # bounded sensor read, database retries and release of the lease.
             self.thread.join()
 
+    def _can_idle(self):
+        # The background readers keep recording at full speed. Only halve
+        # settlement and SQLite writes where the next poll can reconstruct
+        # the entire interval, with margin for a delayed scheduler.
+        with self.lock:
+            if len(self.active) != 1 or self.settling:
+                return False
+            meter = self.meters.get(next(iter(self.active)))
+            if not meter or meter.error or meter.quiet < 2 or not meter.point:
+                return False
+            if not 0 <= self.now() - meter.point["t"] <= 1000:
+                return False
+            return _buffered(meter.point, meter.disk["plan"]["mode"])
+
     def _run(self):
+        arm = getattr(self.monitor, "arm_energy_idle", None) if self.interval == 3 else None
+        watching = False
         try:
             with self.lock:
                 for scope in self.active:
@@ -333,17 +380,32 @@ class EnergyService:
                     except Exception as exc:
                         _log.warning("Pending electricity subscription (%s)", type(exc).__name__)
             while not self.closed.is_set():
+                # Arm before taking the snapshot. A request racing the read
+                # or commit will cancel the extension, even if it already ended.
+                idle = False
+                if arm and self.active:
+                    idle = arm(self.wakeup)
+                    watching = True
+                elif watching:
+                    self.monitor.release_energy_idle(self.wakeup)
+                    watching = False
                 start = time.monotonic()
                 self.tick()
+                extend = idle and self._can_idle()
                 self.closed.wait(
                     max(
                         0.25 if self.interval >= 1 else 0.005,
                         self.interval - (time.monotonic() - start),
                     )
                 )
+                # Bursts never take extra samples inside the normal interval.
+                if extend and not self.closed.is_set():
+                    self.wakeup.wait(max(0, self.interval * 2 - (time.monotonic() - start)))
             self.tick(finalize = True)
         finally:
             self.closed.set()
+            if watching:
+                self.monitor.release_energy_idle(self.wakeup)
             self.lease.close()
 
     def _get(self, scope):
@@ -465,6 +527,17 @@ class EnergyService:
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
                 meter.cache.clear()
         meter.waiting = not finalize and _waiting_for_group(meter.disk["history"], events, future)
+        quiet = (
+            previous is not None
+            and not uncertain
+            and not events
+            and not future
+            and not meter.waiting
+            and not finalize
+            and not (host_snapshot and (host_snapshot["entries"] or host_snapshot["partial"]))
+            and not (meter.host and (meter.host.running or meter.host.future))
+        )
+        meter.quiet = min(2, meter.quiet + 1) if quiet else 0
         meter.point, meter.cursor, meter.busy, meter.future = (
             sample,
             snapshot["cursor"],
@@ -692,7 +765,11 @@ class EnergyService:
                     priced = any(row["sum"]["cost"] > 0 for row in disk["history"]["days"].values())
                     if different and priced and not archive:
                         raise MeterCurrency()
-                    if priced or (archive and disk["history"]["days"]):
+                    # Day buckets and user durations are already aggregated in the
+                    # previous zone, even when electricity was free or unpriced.
+                    if priced or (
+                        (archive or timezone != disk["timezone"]) and disk["history"]["days"]
+                    ):
                         previous = disk.copy()
                         disk["history"] = new_book()
                         disk["history"]["last"] = meter.point["t"] if meter.point else self.now()
@@ -719,6 +796,8 @@ class EnergyService:
             self._save(
                 scope, meter, expected, replace = imported is not None, dates = dates, archive = previous
             )
+            meter.quiet = 0
+            self.wakeup.set()
             self.meters[scope] = meter
             if disk["plan"]["enabled"]:
                 self.active.add(scope)
@@ -799,6 +878,25 @@ class EnergyService:
             self.store.delete_archive(scope[0], archive_id, first, last, expected)
             self._get(scope).archives = None
             return self.view(scope)
+
+    def usage(self, scope, period, first, last, expected):
+        if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
+            raise PermissionError("Only the owner can read host usage")
+        scope = self._identity(scope)
+        with self.lock:
+            if self.closed.is_set():
+                raise RuntimeError("Electricity service stopped")
+            meter = self._get(scope) if expected is None else self._editable(scope, expected)
+            disk = meter.disk
+            try:
+                people = self.directory() if disk["history"]["days"] else {}
+            except Exception as exc:
+                raise RuntimeError("Account directory unavailable") from exc
+            today = _day(self.now(), get_timezone(disk["timezone"]))
+            result = energy_usage.report(
+                disk["history"], today, meter.cache, people, period, first, last
+            )
+            return dict(result, today = today, revision = disk["revision"], timezone = disk["timezone"])
 
     def view(self, scope):
         scope = self._identity(scope)

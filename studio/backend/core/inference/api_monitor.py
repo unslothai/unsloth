@@ -443,6 +443,7 @@ class ApiMonitor:
         # Shared rows one subject cleared: deleting would erase another caller's history.
         self._hidden_shared: dict[tuple[str, str], set[str]] = {}
         self._energy: dict[tuple[str, str], _EnergyBuffer] = {}
+        self._energy_waiters: set[threading.Event] = set()
         self._expiry_loop: Optional[asyncio.AbstractEventLoop] = None
         self._max_entries = max(0, max_entries)
         self._lock = threading.Lock()
@@ -512,6 +513,9 @@ class ApiMonitor:
         )
         with self._lock:
             self._entries.appendleft(entry)
+            for wakeup in self._energy_waiters:
+                if not wakeup.is_set():
+                    wakeup.set()
             self._trim_terminal_locked()
             remaining = _MAX_PROMPT_BYTES
             for retained in self._entries:
@@ -1062,6 +1066,21 @@ class ApiMonitor:
             if stream is not None and stream.expires > now:
                 stream.sequence += 1
                 stream.rows.append(_energy_row(entry, host = key == _HOST_ENERGY))
+
+    def arm_energy_idle(self, wakeup: threading.Event) -> bool:
+        """Check all running requests and arm the next start atomically."""
+        with self._lock:
+            if not self._enabled:
+                return False
+            self._energy_waiters.add(wakeup)
+            wakeup.clear()
+            return not any(
+                row.kind == "request" and row.status == "running" for row in self._entries
+            )
+
+    def release_energy_idle(self, wakeup: threading.Event) -> None:
+        with self._lock:
+            self._energy_waiters.discard(wakeup)
 
     def schedule_energy_expiry(self, loop: asyncio.AbstractEventLoop) -> None:
         """One sweep per monitor, independent of the number of tabs polling."""

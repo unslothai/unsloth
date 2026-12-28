@@ -7,12 +7,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from auth.authentication import get_current_subject
-from utils.account_context import current_account
+from utils.account_context import OWNER_ACCOUNT_ID, current_account
 from utils.energy_service import EnergyService, MeterCurrency, hardware_sample
 from utils.energy_store import Conflict, EnergyStore
 
@@ -82,10 +82,11 @@ def _response(access, action, *args):
     service, scope, owner = access
     try:
         data = getattr(service, action)(scope, *args)
-        if not owner:
-            data.pop("host", None)
-            data["ownerOnly"] = True
-        data["canImport"] = owner and not data["initialized"]
+        if action != "usage":
+            if not owner:
+                data.pop("host", None)
+                data["ownerOnly"] = True
+            data["canImport"] = owner and not data["initialized"]
         return JSONResponse(data, headers = {"Cache-Control": "no-store"})
     except Conflict as exc:
         raise HTTPException(409, "Reload electricity settings") from exc
@@ -103,6 +104,20 @@ def _response(access, action, *args):
 @router.get("")
 def snapshot(access = Depends(_access)):
     return _response(access, "view")
+
+
+@router.get("/usage")
+def usage(
+    period: str = "all",
+    first: str | None = None,
+    last: str | None = None,
+    expected: int | None = Query(None, ge = 0, le = 2**53 - 1),
+    access = Depends(_access),
+):
+    _, scope, owner = access
+    if not owner or scope[0] != OWNER_ACCOUNT_ID:
+        raise HTTPException(403, "Only the owner can view host usage")
+    return _response(access, "usage", period, first, last, expected)
 
 
 @router.put("/settings")
