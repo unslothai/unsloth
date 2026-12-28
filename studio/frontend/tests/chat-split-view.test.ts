@@ -318,7 +318,7 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   assert.match(pane, /NativeAttachmentTargetContext\.Provider value=\{\{ key: attachmentTargetKey, threadId \}\}/);
   assert.match(
     provider,
-    /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\), \{ fallback: true \}\)[\s\S]*?source\.export\(\)[\s\S]*?local\.import\([\s\S]*?source\.subscribe\(mirror\)/,
+    /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\), \{\s*fallback: true,\s*messageId: source\.getState\(\)\.messages\.at\(-1\)\?\.id,\s*\}\)[\s\S]*?source\.export\(\)[\s\S]*?local\.import\([\s\S]*?source\.subscribe\(mirror\)/,
   );
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /overlayRef\.current\?\.closest\("\.aui-thread-root"\)/);

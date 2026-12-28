@@ -5633,7 +5633,7 @@ const Composer: FC<{
       cancelPreStreamRunForThreadIds(preStreamThreadIds);
       if (!steer.cancelRun) return;
       try {
-        if (!stopRecoveredRun(referenceThreadId)) aui.thread().cancelRun();
+        if (!stopRecoveredRun(referenceThreadId, aui.thread().getState().messages.at(-1)?.id)) aui.thread().cancelRun();
       } catch {
         // Already ended.
       }
@@ -6594,7 +6594,7 @@ const Composer: FC<{
             ?.dispatched)
       ) {
         stopQueue();
-        stopRecoveredRun(threadListItemRemoteId);
+        stopRecoveredRun(threadListItemRemoteId, aui.thread().getState().messages.at(-1)?.id);
       }
     };
     window.addEventListener("keydown", pauseOnEscape, true);
@@ -8431,7 +8431,7 @@ const ComposerRightControls: FC<{
     }
     if (isQueueRunning) onStopClick?.();
     // A reply replayed after a reload has no adapter run for Cancel to abort.
-    stopRecoveredRun(threadRemoteId);
+    stopRecoveredRun(threadRemoteId, aui.thread().getState().messages.at(-1)?.id);
   };
   const aui = useAui();
   const chatActive = useChatActive();
@@ -10511,7 +10511,7 @@ const EditComposer: FC = () => {
     if (active || !ready) {
       if (split) replySettings?.capture(false);
       setResend(itemId);
-      if (active && !stopRecoveredRun(remoteId)) aui.thread().cancelRun();
+      if (active && !stopRecoveredRun(remoteId, aui.thread().getState().messages.at(-1)?.id)) aui.thread().cancelRun();
       return;
     }
     aui.composer().send({ startRun: true });

@@ -1519,7 +1519,7 @@ function scheduleGenerationRecovery(
     };
     const runtime = useChatRuntimeStore.getState();
     runtime.registerThreadServerCancel(threadId, serverCancel);
-    const unregisterStop = registerRecoveredRunStop(threadId, serverCancel);
+    const unregisterStop = registerRecoveredRunStop(threadId, serverCancel, { messageId: storedMessage.id });
     runtime.setThreadRunning(threadId, true, {
       local: true,
       owner: serverCancel,
@@ -4653,7 +4653,10 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       // Local live runs are excluded from backend history recovery.
       queueThreads.set(id, source);
       useChatSplitStore.setState({ mirroredThreadId: id });
-      const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun(), { fallback: true });
+      const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun(), {
+        fallback: true,
+        messageId: source.getState().messages.at(-1)?.id,
+      });
       const releaseIfIdle = () => {
         if (unsubscribeMirror && !source.getState().isRunning) {
           unsubscribeMirror();
@@ -4686,12 +4689,15 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       };
       const unsubscribe = source.subscribe(mirror);
       const unsubscribeLocal = local.subscribe(() => {
-        if (lastSourceHead && local.getState().messages.at(-1)?.id !== lastSourceHead) branched = true;
+        const onSource = local.getState().messages.at(-1)?.id === lastSourceHead;
+        if (lastSourceHead && !onSource) branched = true;
+        queueThreads.set(id, onSource ? source : local);
       });
       unsubscribeMirror = () => {
         unsubscribe();
         unsubscribeLocal();
-        if (queueThreads.get(id) === source) queueThreads.delete(id);
+        const owner = queueThreads.get(id);
+        if (owner === source || owner === local) queueThreads.delete(id);
         if (useChatSplitStore.getState().mirroredThreadId === id) useChatSplitStore.setState({ mirroredThreadId: null });
         unregisterStop();
         unsubscribeMirror = undefined;

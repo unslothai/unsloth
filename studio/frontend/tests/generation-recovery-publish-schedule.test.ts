@@ -67,6 +67,19 @@ test("Stop reaches the run a recovery is replaying, and only while it is", () =>
   assert.equal(stopRecoveredRun("thread-a"), false, "a finished recovery leaves nothing to stop");
 });
 
+test("stopping a different branch falls through to its own runtime", () => {
+  for (const fallback of [false, true]) {
+    let calls = 0;
+    const release = registerRecoveredRunStop("B", () => { calls++; }, { fallback, messageId: "live" });
+    assert.equal(stopRecoveredRun("B", "new"), false);
+    assert.equal(stopRecoveredRun("B"), false);
+    assert.equal(calls, 0);
+    assert.equal(stopRecoveredRun("B", "live"), true);
+    assert.equal(calls, 1);
+    release();
+  }
+});
+
 test("a mirror never replaces the recovered server stop", () => {
   const stopped: string[] = [];
   const server = registerRecoveredRunStop("B", () => stopped.push("server"));
@@ -85,10 +98,10 @@ test("the composer Stop and the recovery are wired to that handle", () => {
     provider.indexOf("function scheduleGenerationRecovery("),
     provider.indexOf("const temporaryThreadCreation"),
   );
-  assert.match(recovery, /registerRecoveredRunStop\(threadId, serverCancel\)/);
+  assert.match(recovery, /registerRecoveredRunStop\(threadId, serverCancel, \{ messageId: storedMessage\.id \}\)/);
   assert.match(recovery, /finally \{[\s\S]*?unregisterStop\(\);/);
 
   const thread = readText("../src/components/assistant-ui/thread.tsx");
   const stop = thread.slice(thread.indexOf("  const stop = () => {"));
-  assert.match(stop.slice(0, stop.indexOf("\n  };")), /stopRecoveredRun\(threadRemoteId\)/);
+  assert.match(stop.slice(0, stop.indexOf("\n  };")), /stopRecoveredRun\(threadRemoteId, aui\.thread\(\)\.getState\(\)\.messages\.at\(-1\)\?\.id\)/);
 });
