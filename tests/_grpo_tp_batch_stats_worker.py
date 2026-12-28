@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import inspect
 import json
 import os
 import sys
@@ -153,6 +154,12 @@ for algo in ("grpo", "rloo"):
         train_dataset = data,
         **({"rollout_func": rollout} if custom and algo == "grpo" else {}),
     )
+    # A reworded TRL line would skip the rewrite without an error.
+    for method, call in (
+        ("_generate_and_score_completions", "_unsloth_keep_shared_rng(self)"),
+        ("_prepare_inputs", "_unsloth_own_rng = _unsloth_shuffle_like_peers(self)"),
+    ):
+        assert call in inspect.getsource(getattr(trainer, method)), (algo, method)
     steps = []
     generate = trainer._generate_and_score_completions
 

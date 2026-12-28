@@ -4900,6 +4900,16 @@ def _unsloth_rollout_share(self, rows):
     return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
 
 
+def _unsloth_keep_shared_rng(self):
+    """Called before the rewards. Context parallel broadcasts its shuffled batch, so it needs no state."""
+    if (
+        self.model.training
+        and getattr(self, "_context_parallel_manager", None) is None
+        and (_unsloth_rollout_copies(self) > 1 or _unsloth_pipeline_peers(self) is not None)
+    ):
+        self._unsloth_shared_rng = torch.get_rng_state()
+
+
 def _unsloth_shuffle_like_peers(self):
     """A reward can draw more random numbers on one peer: go back to the shared state, return the own one for afterwards."""
     shared = self.__dict__.pop("_unsloth_shared_rng", None)
@@ -4924,8 +4934,7 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
     if function_name == "_generate_and_score_completions":
         function = re.sub(
             r"^([ \t]+)rewards_per_func = self\._calculate_rewards\(",
-            r"\1if self.model.training and (_unsloth_rollout_copies(self) > 1 or _unsloth_pipeline_peers(self)):\n"
-            r"\1    self._unsloth_shared_rng = torch.get_rng_state()\n\g<0>",
+            r"\1_unsloth_keep_shared_rng(self)\n\g<0>",
             function,
             flags = re.MULTILINE,
         )
@@ -4960,6 +4969,7 @@ for _trainer in ("grpo_trainer", "rloo_trainer"):
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_pipeline_peers))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_keep_shared_rng))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_shuffle_like_peers))
     RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
 
