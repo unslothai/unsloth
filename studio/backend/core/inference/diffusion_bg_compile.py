@@ -1449,7 +1449,7 @@ class BackgroundCompile:
         self.error: Optional[str] = None
         self.compile_s: Optional[float] = None
         self.eager_generations = 0
-        self.sizes: frozenset = frozenset()
+        self.sizes: set = set()
         self._cv = threading.Condition(threading.Lock())
         self._pause_depth = 0
         self._parked = False
@@ -1851,6 +1851,7 @@ class BackgroundCompile:
             else:
                 clones = [t.detach().clone() for t in live]
             self._keys.add(key)
+            self.sizes.add(size_key(args, kwargs))
             self.samples.append(
                 (
                     spec,
@@ -1925,7 +1926,6 @@ class BackgroundCompile:
                 return False
             # Before the thread starts: the compiled trace must not contain the hook.
             self._remove_hook()
-            self.sizes = frozenset(size_key(*_rebuild_sample(s[0], s[1])) for s in self.samples)
             self.state = "compiling"
             if self.idle:
                 self._release_at = time.perf_counter() + self._idle_grace_s
