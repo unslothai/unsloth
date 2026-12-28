@@ -37,7 +37,28 @@ def calls(monkeypatch):
     return seen
 
 
-def _checkpoint(folder, model_type):
+_TORCHAO = {
+    "quant_method": "torchao",
+    "quant_type": {"default": {"_type": "Float8DynamicActivationFloat8WeightConfig", "_data": {}}},
+}
+_INT4 = {
+    "quant_method": "compressed-tensors",
+    "format": "pack-quantized",
+    "config_groups": {
+        "group_0": {
+            "targets": ["Linear"],
+            "weights": {"num_bits": 4, "type": "int", "strategy": "group", "group_size": 32},
+        }
+    },
+    "ignore": ["lm_head"],
+}
+
+
+def _checkpoint(
+    folder,
+    model_type,
+    quantization = _TORCHAO,
+):
     from transformers import AutoConfig
 
     config = AutoConfig.for_model(
@@ -47,12 +68,7 @@ def _checkpoint(folder, model_type):
         num_attention_heads = 4,
         num_key_value_heads = 2,
     ).to_dict()
-    config["quantization_config"] = {
-        "quant_method": "torchao",
-        "quant_type": {
-            "default": {"_type": "Float8DynamicActivationFloat8WeightConfig", "_data": {}}
-        },
-    }
+    config["quantization_config"] = quantization
     (folder / "config.json").write_text(json.dumps(config))
     return str(folder)
 
@@ -71,9 +87,12 @@ def test_load_in_fp8_goes_to_fastmodel(calls, fp8, layers):
     assert tokenizer == "tokenizer" and model._unsloth_llama_train_padding
 
 
+@pytest.mark.parametrize("quantization", [_TORCHAO, _INT4], ids = ["torchao", "int4"])
 @pytest.mark.parametrize("model_type", ["llama", "mistral", "qwen3"])
-def test_torchao_checkpoint_goes_to_fastmodel_only_when_offloaded(calls, tmp_path, model_type):
-    name = _checkpoint(tmp_path, model_type)
+def test_quantized_checkpoint_goes_to_fastmodel_only_when_offloaded(
+    calls, tmp_path, model_type, quantization
+):
+    name = _checkpoint(tmp_path, model_type, quantization)
     model, _ = _load(name, offload_layers = 1)
     assert [c["offload_layers"] for c in calls] == [1] and model._unsloth_llama_train_padding
     with pytest.raises(_Reached):

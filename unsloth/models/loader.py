@@ -2891,7 +2891,11 @@ class FastLanguageModel(FastLlamaModel):
         if modelscope_pending_download is not None:
             snapshot_download(modelscope_pending_download)
 
-        _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) == "torchao"
+        # Also compressed-tensors: the llama path finds no `weight` in its packed layers.
+        _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) in (
+            "torchao",
+            "compressed-tensors",
+        )
         if _torchao_offload:
             model_type = None
         if model_type == "llama":
@@ -4052,12 +4056,16 @@ class FastModel(FastBaseModel):
                     "all;None;None;"
                     "x = 'gate_up_proj_bias'\n"
                     "dense = type(getattr(module, 'gate_up_proj', None)) is torch.nn.Parameter and module.gate_up_proj.is_floating_point()\n"
-                    "if hasattr(module, x) and not dense: "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and not dense and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x) and not dense: "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     "x = 'down_proj_bias'\n"
-                    "if hasattr(module, x) and not dense: "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and not dense and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x) and not dense: "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     ";"
                 )
