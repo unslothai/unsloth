@@ -412,6 +412,11 @@ test("bulk history updates close an archived pane but stale reads cannot replace
 
 test("opening the second pane never replaces the base wrapper", () => {
   const page = readSrc("features/chat/chat-page.tsx");
+  const sameChat = page.match(/const sameChat = (.*chatSplit.*);/)![1];
+  const duplicate = new Function("active", "baseBackgrounded", "chatSplit", "mainId", "return " + sameChat);
+  assert.equal(duplicate(false, false, chat("A"), "A"), false);
+  assert.equal(duplicate(true, true, chat("A"), "A"), false);
+  assert.equal(duplicate(true, false, chat("A"), "A"), true);
   assert.match(page, /data-chat-split-root=""[\s\S]{0,200}: "contents"/);
   assert.doesNotMatch(
     page,
@@ -483,7 +488,19 @@ test("a pane waiting for focus cannot send with the outgoing settings", () => {
   assert.match(thread, /const showPermissions = !splitOpen \|\| \(chatActive && !pairing\)/);
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
   assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
-  assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^]*?focusSubmit\.current = \{ id: composerIdentity,[^]*?return;/);
+  const submit = thread.slice(thread.indexOf("const handleSubmit = useCallback("));
+  const guard = submit.split("}) => {")[1].split("cancelReplyRef.current =")[0];
+  const reject = new Function("takeAskUserLiteralReply", "focusSubmit",
+    `const inactivePane = true, disabled = false, inputRef = {current: {}}, event = {preventDefault() {}};
+     const document = {activeElement: inputRef.current}, submitIntentRef = {current: "default"};
+     const composerIdentity = "B", composerText = "hello"; ${guard}`);
+  let cancelled = 0;
+  const pending = { current: null };
+  reject(() => () => cancelled++, pending);
+  assert.equal(cancelled, 1);
+  assert.equal(pending.current, null);
+  reject(() => null, pending);
+  assert.deepEqual(pending.current, { id: "B", text: "hello", intent: "default" });
   assert.match(thread, /inactivePane && !parkedRun\.has\(referenceThreadId\)/);
 });
 

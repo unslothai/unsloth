@@ -6246,17 +6246,19 @@ const Composer: FC<{
       preventDefault: () => void;
       stopPropagation?: () => void;
     }) => {
+      const cancelAnswer = takeAskUserLiteralReply();
       if (inactivePane) {
         event.preventDefault();
-        if (inputRef.current === document.activeElement && !disabled) {
+        if (cancelAnswer) {
+          cancelAnswer();
+        } else if (inputRef.current === document.activeElement && !disabled) {
           focusSubmit.current = { id: composerIdentity, text: composerText, intent: submitIntentRef.current };
         }
         submitIntentRef.current = "default";
         return;
       }
-      // An ask_user choice is a reply, even when it reads like a command.
-      cancelReplyRef.current = takeAskUserLiteralReply();
-      const command = !cancelReplyRef.current;
+      cancelReplyRef.current = cancelAnswer;
+      const command = !cancelAnswer;
       const intent = submitIntentRef.current;
       const behavior = composerFollowUpBehavior(
         useChatPreferencesStore.getState().followUpBehavior,

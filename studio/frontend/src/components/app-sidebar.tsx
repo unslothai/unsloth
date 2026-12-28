@@ -5713,7 +5713,12 @@ export function AppSidebar() {
     clearSelection();
     clearChatNotifications(item);
     noteViewed(item.id);
-    if (!isChatRoute || search.compare) navigateFromRow({ to: "/chat" });
+    if (!isChatRoute || search.compare) {
+      navigateFromRow({
+        to: "/chat",
+        search: storeThreadId ? undefined : { new: createNavigationNonce() },
+      });
+    }
   }
 
   function renderChatRowMenuItems(item: SidebarItem, P: RowMenuParts) {

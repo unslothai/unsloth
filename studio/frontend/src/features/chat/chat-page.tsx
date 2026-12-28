@@ -4234,7 +4234,7 @@ export function ChatPage({
   const mainId = baseView?.mode === "single"
     ? baseView.threadId ?? newChatShownId ?? activeThreadId
     : projectChatShownId;
-  const sameChat = chatSplit !== null && chatSplit.threadId === mainId;
+  const sameChat = active && !baseBackgrounded && chatSplit !== null && chatSplit.threadId === mainId;
   const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
     !baseBackgrounded && !sameChat;
   const splitThreadId = splitShown ? chatSplit.threadId : undefined;
