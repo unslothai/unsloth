@@ -116,6 +116,7 @@
     "strip_segment": "b1f0191d733f2d1b360c058a43c1baabd9c00c65b371e8b36e53620ae557f031",
     "strip_tool_markup": "1042b9e1ebfc06805389f71db436160275d63dbd99bb0d85d7308ec827f9de8d",
     "unfinished_thought_progress": "bfbf4640833975d792bc27a54d2a3cd9f42c0a18c950e49bab69996ab2ec41c1",
+    "unread_call": "9b5f18c7edc2b132a06bddb86b9e7c070e5339532fd5b93b17dad04d3bd6516c",
     "without_loop_notice": "caf99fa309e19a148a3fc5e867835520553dd7adb22c43ba4454be5e079a5e9b"
   },
   "core.tool_healing": {
@@ -135,6 +136,7 @@
     "_json_object_body": "d9c589e3320db2a5ab12215c844de640d01b9c333f4b5fc934acba1c31595961",
     "_loads_wrapped_call": "e4ee837c7e5f5ab22653e8ace11f68b70ce5abae25cf806017c675bb6d96631c",
     "_marker_coverage": "825561199229ce1cd789d4bbe0627e32c27c1c470931b355589f5486bd1dc7e7",
+    "_mend_call_tags": "3d7ae9450c0f26a4482005c2f6f37511fd7c9f1f67fcd21f44399434146e7bbd",
     "_normalise_gemma_quoted_strings": "f24656d2f8d3bcddd93eb3a1bdc2fda9d7c0d4b142b330b452a2f51dc26db786",
     "_quote_gemma_array_elements": "5f2e7eb350dbbe18482f54c6125a1099cfb794cd8a0116113b04f940c972980d",
     "_quote_gemma_object_keys": "266327337f8f61a38be983c35a5055bf049bd1378d86a11ec45943fc5456ff4a",

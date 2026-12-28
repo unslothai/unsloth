@@ -6,6 +6,7 @@ import itertools
 import json
 import operator
 import re
+import sys
 
 # Bare calls to these and mcp__* need a wrapper. Must cover _LOCAL_CODE_TOOLS.
 EXECUTION_CLASS_TOOL_NAMES = frozenset(
@@ -204,6 +205,32 @@ _FUNC_CLOSE_TAG = "</function>"
 _FUNC_CLOSE_TAG_RE = re.compile(re.escape(_FUNC_CLOSE_TAG))
 _WRAP_OPEN_RE = re.compile(r"<tool_call>\s*$")
 _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
+_AFTER_VALUE = r"<parameter=[\w-]+>|</function>|</tool_call>|<\|end_message\|>|\Z"
+_AFTER_VALUE_RE = re.compile(rf"\s*(?:{_AFTER_VALUE})")
+_DAMAGED_CALL_RE = re.compile(
+    rf"</parameter>\s*(?!\s|{_AFTER_VALUE})|<function=[\w-]+[ \t]*\n|<function=[\w-]+>\s*(?!\s|\{{|{_AFTER_VALUE})"
+)
+_CALL_OPEN_RE = re.compile(r"(<function=[\w-]+)(?:(>)|[ \t]*\n(?=<parameter=))")
+_VALUE_OPEN_RE = re.compile(r"\s*<parameter=[\w-]+>")
+_VALUE_OR_JSON_RE = re.compile(r"\s*(?:<parameter=[\w-]+>|\{)")
+_VALUE_TAG_RE = re.compile(r"<parameter=[\w-]+>|</parameter>")
+_BROKEN_OPEN_RE = re.compile(
+    r"\s*(?:<parameter[ \t_<=]{0,3}(?=[A-Za-z][\w-]*>)|<?=(?=[A-Za-z][\w-]*>\s*[^<\s][^<\n]*\s*</parameter>)"
+    r"|<parameter=(?=[A-Za-z][\w-]*[ \t]*\n(?!\s*</parameter>)))([\w-]+)[ \t]*[>\n]"
+)
+_REST_RE = re.compile(
+    rf"((?:(?!</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>).){{0,120}})"
+    rf"(?:</parameter>(?=\s*(?:{_AFTER_VALUE}))|(?={_AFTER_VALUE}))",
+    re.DOTALL,
+)
+_CALL_TAG_RE = re.compile(r"</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>")
+_REST_IS_MARKUP_RE = re.compile(
+    r"\s*(?:[^\n<]{0,40}</?(?:param|function|tool|arg_|value|invoke)|</?[<?|=]|</\s|</?[a-z_]*\Z"
+    r"|<?=[\w-]+(?:>|\s*\n)|[\s<>='/]*\Z|[^\n<]{0,40}\w>\W*(?:\n|\Z))"
+)
+_SCRAP_RE = re.compile(r"</?[\w-]+>?|[\w-]+>")
+# The text ends inside the tag that opens the next value: cut, not damaged.
+_CUT_OPEN_RE = re.compile(r"\s*<parameter[= ][^<>\n]*\Z")
 # A comma not followed by a key is part of a bare Gemma value.
 _GEMMA_NEXT_KEY_RE = re.compile(r'\s*(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z_][\w.\-]*)\s*:')
 
@@ -1158,6 +1185,97 @@ def _marker_coverage(content: str, markers) -> list[tuple[int, int]]:
     return coverage
 
 
+def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]]":
+    """Mends tags between a call's values, never a value. Also (new, old) positions where the text goes on, and
+    the calls that hold markup nobody can read: those must not run."""
+    moved: list[tuple[int, int]] = []
+    unread: set[int] = set()
+    if "<function=" not in content or _DAMAGED_CALL_RE.search(content) is None:
+        return content, moved, unread
+    out: list[str] = []
+    done = length = 0
+
+    def put(
+        start: int,
+        end: int,
+        tag: str = "",
+    ) -> int:
+        nonlocal done, length
+        out.extend((content[done:start], tag))
+        length += start - done + len(tag)
+        done = end
+        moved.append((length, end))
+        return end
+
+    # Tags inside the arguments of a JSON or Gemma call are its data.
+    covered = marker_coverage(content)
+    ends = list(itertools.accumulate((end for _start, end in covered), max))
+    pos = 0
+    while (call := _CALL_OPEN_RE.search(content, pos)) is not None:
+        held = bisect.bisect_right(covered, (call.start(), sys.maxsize)) - 1
+        if held >= 0 and call.start() < ends[held]:
+            pos = ends[held]
+            continue
+        at = call.end()
+        opened = length + call.start() - done
+        if not call.group(2):
+            put(call.start(), at, call.group(1) + ">")
+        if not _VALUE_OR_JSON_RE.match(content, at) and not _BROKEN_OPEN_RE.match(content, at):
+            first = _CALL_TAG_RE.search(content, at)
+            if first is not None and first.group() == _PARAM_CLOSE_TAG:
+                unread.add(opened)
+        while True:
+            opener = _VALUE_OPEN_RE.match(content, at)
+            if opener is not None:
+                at = opener.end()
+            elif (opener := _BROKEN_OPEN_RE.match(content, at)) is not None:
+                end = "" if opener.group().endswith(">") else "\n"
+                at = put(at, opener.end(), f"<parameter={opener.group(1)}>{end}")
+            else:
+                break
+            depth = 0
+            closed = quotes = False
+            for tag in _VALUE_TAG_RE.finditer(content, at):
+                # A value that quotes calls keeps every tag it holds.
+                quotes = quotes or content.find("<parameter", at, tag.start()) >= 0
+                at = tag.end()
+                if tag.group() != _PARAM_CLOSE_TAG:
+                    depth += 1
+                    quotes = True
+                elif depth:
+                    depth -= 1
+                elif _AFTER_VALUE_RE.match(content, at):
+                    closed = True
+                elif quotes or not content[max(0, at - 200) : tag.start()].rstrip(" \t").endswith(
+                    "\n"
+                ):
+                    continue
+                elif _BROKEN_OPEN_RE.match(content, at):
+                    closed = True
+                else:
+                    rest = _REST_RE.match(content, at)
+                    words = rest.group(1) if rest else content[at : at + 200]
+                    if not _REST_IS_MARKUP_RE.match(words) or _CUT_OPEN_RE.match(content, at):
+                        continue
+                    if rest is None or re.search(r"\w", _SCRAP_RE.sub("", words)):
+                        unread.add(opened)
+                        break
+                    at = put(at, rest.end())
+                    closed = True
+                if closed:
+                    break
+            if not closed:
+                break
+        pos = max(at, call.end())
+    out.append(content[done:])
+    return "".join(out), moved, unread
+
+
+def _unmoved(moved: list, pos: int) -> int:
+    i = bisect.bisect_right(moved, (pos, sys.maxsize)) - 1
+    return pos if i < 0 else moved[i][1] + pos - moved[i][0]
+
+
 def _build_markers(content: str):
     """brace_end < 0 means unclosed."""
     markers = []
@@ -1265,8 +1383,14 @@ def parse_tool_calls_from_text(
     enabled_tool_names = None,
     with_spans: bool = False,
     client_calls: bool = False,
+    skip_unread: bool = True,
 ):
-    """Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
+    """skip_unread: the caller asks for an unreadable call again; else it is read as well as it can be.
+
+    Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
+    moved, unread = [], ()
+    if allow_incomplete or client_calls:
+        content, moved, unread = _mend_call_tags(content)
     _think_spans = _think_spans_outside_tool_markup(content)
     _think_starts = [s for s, _e in _think_spans]
 
@@ -1599,6 +1723,8 @@ def parse_tool_calls_from_text(
             arguments = _json_object_body(body) or arguments
 
         span_start = fm.start()
+        if skip_unread and span_start in unread:
+            continue
         ws_start = span_start
         while ws_start > 0 and content[ws_start - 1].isspace():
             ws_start -= 1
@@ -1687,6 +1813,8 @@ def parse_tool_calls_from_text(
                 call_spans.append((start, region_end))
 
     if with_spans:
+        if moved:
+            call_spans = [(_unmoved(moved, a), _unmoved(moved, b)) for a, b in call_spans]
         return tool_calls, call_spans
     return tool_calls
 

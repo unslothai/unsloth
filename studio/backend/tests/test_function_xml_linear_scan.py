@@ -138,6 +138,8 @@ def _digest(results):
 
 
 def test_outputs_match_the_per_tag_scan(monkeypatch):
+    # The recording is older than the mending of damaged tags.
+    monkeypatch.setattr(tool_healing, "_mend_call_tags", lambda content: (content, [], set()))
     default = [(_outputs(text), _streamed(text)) for text in CORPUS]
     monkeypatch.setattr(tool_healing, "_OPEN_PARAMETER_SCAN_LIMIT", 0)
     indexed = [(_outputs(text), _streamed(text)) for text in CORPUS]

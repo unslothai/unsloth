@@ -4836,8 +4836,13 @@ def _decompress_like_a_full_load(module, dense = None):
         module.__dict__.pop(attr, None)
     for p in module.parameters(recurse = False):
         p.requires_grad_(False)
-    ct_config = getattr(getattr(module, "_unsloth_ct_config", None), "quantization_config", None)
-    name = getattr(module, "_unsloth_ct_name", None)
+    _ignore_compressed_tensors_module(
+        getattr(module, "_unsloth_ct_config", None), getattr(module, "_unsloth_ct_name", None)
+    )
+
+
+def _ignore_compressed_tensors_module(config, name):
+    ct_config = getattr(config, "quantization_config", None)
     if ct_config is None or name is None:
         return
     if getattr(ct_config, "ignore", None) is None:
@@ -4928,6 +4933,8 @@ def _dequantize_in_place_without_compressed_tensors(module):
 def _tag_compressed_tensors_modules(model):
     config = getattr(getattr(model, "config", None), "quantization_config", None)
     for name, module in model.named_modules():
+        if module.__dict__.pop("_unsloth_ct_ignore_on_save", False):
+            _ignore_compressed_tensors_module(config, name)
         if getattr(module, "quantization_scheme", None) is not None:
             module._unsloth_ct_name = name
             module._unsloth_ct_config = config
@@ -5806,8 +5813,12 @@ def _compressed_tensors_input_forward(original_forward, module):
         (None, None),
     )
 
+    from_class = type(module).forward is original_forward
+
     @wraps(original_forward)
     def forward(module, *args, **kwargs):
+        # Resolve the class forward per call: block compile swaps it in after load.
+        run = type(module).forward if from_class else original_forward
         if (
             mapping_name is not None
             and len(args) == 1
@@ -5819,11 +5830,11 @@ def _compressed_tensors_input_forward(original_forward, module):
                 value = args[0]
                 if value.device != reference.device:
                     value = value.to(device = reference.device)
-                return original_forward(module, value)
+                return run(module, value)
         aligned = _align_compressed_tensors_inputs(module, args, kwargs)
         if aligned is not None:
             args, kwargs = aligned
-        return original_forward(module, *args, **kwargs)
+        return run(module, *args, **kwargs)
 
     return forward
 
@@ -5858,6 +5869,78 @@ def _remove_same_device_compressed_tensors_offload(model):
     return len(same_device)
 
 
+def _is_compressed(module):
+    status = module.__dict__.get("quantization_status")
+    return str(getattr(status, "value", "")) == "compressed"
+
+
+def _compressed_tensors_unpacker(model):
+    if not any(_is_compressed(module) for module in model.modules()) or any(
+        getattr(module, "_unsloth_mxfp4_packed_linear", False) for module in model.modules()
+    ):
+        return None
+    try:
+        from compressed_tensors.compressors import decompress_module
+    except ImportError:
+        return None
+    if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") != "0" and any(
+        _nvfp4_scheme_supported(module.__dict__.get("quantization_scheme"))
+        for module in model.modules()
+    ):
+        # Routable NVFP4 layers stay packed on disk; the saved config must list the unpacked ones as ignored.
+        def unpack(module):
+            if not (
+                _nvfp4_scheme_supported(module.quantization_scheme)
+                and _nvfp4_module_routable(module)
+            ):
+                _decompress_like_a_full_load(module)
+                module._unsloth_ct_ignore_on_save = True
+
+        return unpack
+    return decompress_module
+
+
+def _count_unpacked_weights(state, i):
+    owned = getattr(state, "owned_names", {}).get(i)
+    declared = getattr(state, "decl", {}).get(i)
+    for name, _ in state.layers[i].named_parameters():
+        packed = f"{name}_packed"
+        if owned is not None and packed in owned:
+            owned.add(name)
+        if declared is not None and packed in declared:
+            declared[name] = declared.pop(packed)
+
+
+def unpack_compressed_tensors_while_loading(state):
+    """Unpack each layer before it leaves the card: on disk it has no values left to unpack."""
+    evict = state.evict
+    unpacker = []
+
+    def unpack_and_evict(i, force = False):
+        layer = state.layers[i]
+        if i not in state.done and all(p.device.type != "meta" for p in layer.parameters()):
+            if not unpacker:
+                unpacker.append(_compressed_tensors_unpacker(state.model_ref()))
+            if unpacker[0] is None:
+                state.evict = evict
+            else:
+                with torch.inference_mode(False), torch.no_grad():
+                    for module in [m for m in layer.modules() if _is_compressed(m)]:
+                        unpacker[0](module)
+                        if _is_compressed(module):
+                            continue
+                        _remove_same_device_compressed_tensors_offload(module)
+                        module._unsloth_ct_unpacked = True
+                        # Else Transformers fills the new weight with random values.
+                        for p in module.parameters(recurse = False):
+                            p._is_hf_initialized = True
+                _count_unpacked_weights(state, i)
+        return evict(i, force = force)
+
+    if hasattr(state, "model_ref"):
+        state.evict = unpack_and_evict
+
+
 def _decompress_compressed_tensors_model(model):
     """Decompress at load: PEFT skips the first-forward hook, and in `generate` it yields inference tensors."""
     if getattr(model, "_unsloth_compressed_tensors_fp8", 0) or getattr(
@@ -5874,7 +5957,8 @@ def _decompress_compressed_tensors_model(model):
     # MXFP4 kept packed on purpose (all-or-nothing plan): decompress_model would drop weight_packed.
     if any(getattr(module, "_unsloth_mxfp4_packed_linear", False) for module in model.modules()):
         return False
-    if not any(
+    unpacked = [m for m in model.modules() if m.__dict__.pop("_unsloth_ct_unpacked", False)]
+    if not unpacked and not any(
         str(getattr(getattr(module, "quantization_status", None), "value", "")) == "compressed"
         for module in model.modules()
     ):
@@ -5905,8 +5989,15 @@ def _decompress_compressed_tensors_model(model):
     def _decompress(module, *args):
         for embedding in [m for m in module.modules() if _is_packed_int8_embedding(m)]:
             _decompress_like_a_full_load(embedding)
-        with torch.inference_mode(False), torch.no_grad():
-            compressor.decompress_model(module)
+        # compressed-tensors < 0.21 also decodes already-unpacked layers.
+        schemes = [(m, m.__dict__.pop("quantization_scheme", None)) for m in unpacked]
+        try:
+            with torch.inference_mode(False), torch.no_grad():
+                compressor.decompress_model(module)
+        finally:
+            for m, scheme in schemes:
+                if scheme is not None:
+                    m.quantization_scheme = scheme
         _remove_same_device_compressed_tensors_offload(module)
         # Some compressed-tensors releases (0.19.0) leave the hook in place: drop it, also after a retry.
         hook = getattr(model, "ct_decompress_hook", None)

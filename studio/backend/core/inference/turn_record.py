@@ -14,7 +14,7 @@ from bisect import bisect_right
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from heapq import heapify, heappop, heappush, heapreplace
 from itertools import accumulate, chain, groupby, islice, takewhile, zip_longest
 from typing import NamedTuple, Optional
@@ -118,6 +118,8 @@ _FURTHER = re.compile(r"^\[character (\d{1,12})\] ", re.MULTILINE)
 _MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
+_FOLDED, _FOLDED_LINES = 256, 8192
+_JUDGED = 6
 _RARE_ENOUGH = 0.25
 # A word in this many passages, or this share of them, does not tell them apart.
 _COMMON = 3
@@ -307,10 +309,10 @@ def _headed(quote: str) -> tuple[str, str]:
     return "", quote
 
 
-def _further(exchange: _Exchange) -> list[tuple[int, str, str]]:
+def _further(body: str) -> list[tuple[int, str, str]]:
     from core.inference.tools import _PAGE_READ_ON_RE
 
-    notice = _PAGE_READ_ON_RE.search(exchange.body)
+    notice = _PAGE_READ_ON_RE.search(body)
     quotes = (notice.group("matches") or "").partition("\n" + _MORE)[0] if notice else ""
     parts = _FURTHER.split(quotes)[1:]
     found = []
@@ -465,7 +467,7 @@ def _words(text: str) -> list[tuple[str, int, int]]:
     words = []
     for match in _TOKEN.finditer(text):
         word = match.group().casefold()
-        if _UNSPACED_RUN.fullmatch(word):
+        if not word.isascii() and _UNSPACED_RUN.fullmatch(word):
             pairs = [word[i : i + 2] for i in range(len(word) - 1)] or [word]
             words += [(pair, match.start(), match.start()) for pair in pairs]
             continue
@@ -517,26 +519,43 @@ def _blocks(body: str):
             offset += len(line) + 1
 
 
-def _passages(text: str) -> list[tuple[int, str, str]]:
-    return list(_blocks(text))
+def _numberless(text: str) -> str:
+    return _DIGITS.sub("0", text)
+
+
+def _read(text: str, body: str, start: int, note: str) -> tuple[list, list, bool, list]:
+    """Of one result: its passages, the model's own, whether all differ, and each passage's lines."""
+    read = [(start + offset, lead, passage) for offset, lead, passage in _blocks(text)]
+    if body:
+        read += _further(body)
+    own = [passage for _, _, passage in _blocks(note)] if note else []
+    lines = [line for *_, passage in read for line in set(passage.split("\n"))]
+    lines += [line for passage in own for line in set(passage.split("\n"))]
+    return read, own, len(set(read)) == len(read), lines
+
+
+def _plain(lead: str, text: str, wanted: frozenset) -> tuple[list, str, frozenset, str]:
+    """Of a passage that is kept whole: its lines, how it is quoted, its features and its shape."""
+    kept = text.split("\n")
+    leads = 0 < len(lead) <= _LEAD_CHARS and lead not in kept
+    said = f"{lead}\n{text}".strip() if leads else text.strip()
+    found = _features(said, wanted) if _LETTER.search(said) else frozenset()
+    return kept, said, found, _numberless(said)
 
 
 def _name(heading: str) -> str:
     return heading.strip().lstrip("#").strip()
 
 
-def _units(
-    dropped: list[_Exchange],
-    source_of: list[int],
-    wanted: frozenset,
-    visible: Mapping[str, int] = {},
-    once: Mapping[Callable, Callable] = {},
-) -> list[_Unit]:
-    """``visible``: lines in the prompt already, with how often each occurs."""
-    features, blocks = (once.get(work, work) for work in (_features, _passages))
+def _rows(
+    dropped: list[_Exchange], source_of: list[int], once: Mapping[Callable, Callable]
+) -> tuple[list[tuple], Counter]:
+    """All passages as (result, place, heading, text), and in how many of them each line is."""
+    read_of = once.get(_read, _read)
     rows: list[tuple[int, Optional[int], str, str]] = []
     # What a call returned again is still one passage.
-    told: set = set()
+    told: dict = {}
+    said_lines: list[str] = []
     scanned = 0
     for exchange, source in reversed(list(zip(dropped, source_of))):
         scanned += len(exchange.text)
@@ -546,24 +565,38 @@ def _units(
         long = start or end != math.inf or len(exchange.text) > _SHORT_PAGE_CHARS
         placed = exchange.url and long
         call = exchange.url or (exchange.name, str(exchange.arguments))
-        read = [(start + offset, lead, text) for offset, lead, text in blocks(exchange.text)]
-        if exchange.url:
-            read += _further(exchange)
-        found = []
-        for where, lead, text in read:
-            # A read from further on lacks the heading above it.
-            if (call, where, lead, text) not in told:
-                told.add((call, where, lead, text))
-                found.append((source, where if placed else None, lead, text))
-        if exchange.note:
-            found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
-        rows[:0] = found
-    repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
+        body = exchange.body if exchange.url else ""
+        read, own, differ, lines = read_of(exchange.text, body, start, exchange.note)
+        if call in told or not differ:
+            known = set(chain.from_iterable(told.get(call, ())))
+            read = [row for row in dict.fromkeys(read) if row not in known]
+            texts = chain((text for *_, text in read), own)
+            lines = [line for text in texts for line in set(text.split("\n"))]
+        told.setdefault(call, []).append(read)
+        said_lines += lines
+        found = [(source, where if placed else None, lead, text) for where, lead, text in read]
+        rows[:0] = [*found, *((source, None, _OWN, text) for text in own)]
+    return rows, Counter(said_lines)
+
+
+def _units(
+    dropped: list[_Exchange],
+    source_of: list[int],
+    wanted: frozenset,
+    visible: Mapping[str, int] = {},
+    once: Mapping[Callable, Callable] = {},
+    read: Optional[tuple] = None,
+) -> list[_Unit]:
+    """``visible``: lines in the prompt already, with how often each occurs."""
+    works = (_features, _plain, _numberless, _gives_value)
+    features, plain, shape, gives_value = (once.get(work, work) for work in works)
+    rows, repeated = read or _rows(dropped, source_of, once)
     often = {line for line, count in repeated.items() if count > 2 and len(line) >= 24}
     shown = {line for line in repeated if line.strip() in visible} if visible else often
 
     # The title of a page stands above all its passages.
-    under = Counter((source, _name(lead)) for source, _, lead, _ in rows if _HEADING.match(lead))
+    leads = {lead: _name(lead) for lead in {lead for _, _, lead, _ in rows} if _HEADING.match(lead)}
+    under = Counter((source, leads[lead]) for source, _, lead, _ in rows if lead in leads)
     passages = Counter(source for source, *_ in rows)
     titles = {
         source: name
@@ -571,19 +604,31 @@ def _units(
         if name and count > max(_TITLE_PASSAGES, passages[source] / 2)
     }
     # Where only a few passages say it themselves, those are about it.
-    echoes = Counter(source for source, *_, text in rows if titles.get(source, "\n") in text)
+    echoes = Counter(
+        source for source, *_, text in rows if source in titles and titles[source] in text
+    )
 
     def few_say(line: str) -> bool:
         """Two pages can give the same value; what more of them say is no value."""
         said = repeated[line] + visible.get(line.strip(), 0)
-        return said < _COMMON and _gives_value(line, wanted)
+        return said < _COMMON and gives_value(line, wanted)
 
     units: list[tuple] = []
+    shapes: list[str] = []
     seen: set = set()
     for source, where, lead, text in rows:
         own = lead == _OWN
-        kept = text.split("\n")
-        if not (often.isdisjoint(kept) and shown.isdisjoint(kept)):
+        kept, said, found, shaped = plain(lead, text, wanted)
+        whole = often.isdisjoint(kept) and shown.isdisjoint(kept)
+        titled = lead and titles.get(source) == _name(lead)
+        if whole and not titled:
+            if (said, source) in seen or said in seen and (own or not any(map(few_say, kept))):
+                continue
+            seen.update((said, (said, source)))
+            units.append((source, len(units), where, said, found, own))
+            shapes.append(shaped)
+            continue
+        if not whole:
             kept = [
                 line
                 for line in kept
@@ -598,14 +643,14 @@ def _units(
             continue
         seen.update((text, (text, source)))
         # A number alone does not say what it counts.
-        if not lead or titles.get(source) != _name(lead):
+        if not titled:
             said = text
         elif echoes[source] > passages[source] / 2:
             title = re.escape(titles[source])
             said = re.sub(rf"(?<!{_WORD_CHAR}){title}(?!{_WORD_CHAR})", " ", said)
         found = features(said, wanted) if _LETTER.search(text) else frozenset()
         units.append((source, len(units), where, text, found, own))
-    shapes = [_DIGITS.sub("0", unit[3]) for unit in units]
+        shapes.append(shape(text))
     most = math.log(1 + len(units))
     rare = {
         shape: math.log(1 + len(units) / count) / most for shape, count in Counter(shapes).items()
@@ -620,9 +665,15 @@ def _lines(texts) -> frozenset:
 
 
 def _recent(
-    dropped: list[_Exchange], source_of: list[int], chars: float, focus: frozenset, seen: frozenset
+    dropped: list[_Exchange],
+    source_of: list[int],
+    chars: float,
+    focus: frozenset,
+    seen: frozenset,
+    once: Mapping[Callable, Callable] = {},
 ) -> list[_Recent]:
     """Newest dropped results as they were, since a run's next step needs the last few."""
+    folded, window, lines = (once.get(work, work) for work in (_folded, _window, _lines))
     found: list[_Recent] = []
     for exchange, source in reversed(list(zip(dropped, source_of))):
         chars -= 24
@@ -631,22 +682,27 @@ def _recent(
         body = exchange.text.strip("\n")
         if not body.strip() or exchange.url or not _reply_shows_execution(body):
             continue
-        own = _lines([body])
+        own = lines((body,))
         if own and len(own & seen) > 0.6 * len(own):
             continue
-        text = body if len(body) <= chars else _folded(body, focus)
-        text = _window(text, int(chars), focus, last = _status(exchange).startswith("failed"))
+        text = body if len(body) <= chars else folded(body, focus)
+        failed = _status(exchange).startswith("failed")
+        text = window(text, int(chars), focus, last = failed)
         found.append(_Recent(source, text, text != body, text == body and not exchange.cut))
         seen = seen | own
         chars -= len(text)
     return found
 
 
-def _folded(body: str, focus: frozenset) -> str:
+def _folded(
+    body: str,
+    focus: frozenset,
+    features_of: Callable = _features,
+) -> str:
     lines = body.split("\n")
     # A bare number of the request ("logs 0 to 19") is somewhere in every log.
     telling = frozenset(f for f in focus if type(f) is tuple or not f.isdecimal())
-    matched = [_features(line, telling) for line in lines]
+    matched = [features_of(line) & telling for line in lines]
     counts = Counter(feature for features in matched for feature in features)
     out: list[str] = []
     for shape, group in groupby(range(len(lines)), key = lambda i: _DIGITS.sub("0", lines[i])):
@@ -660,16 +716,23 @@ def _folded(body: str, focus: frozenset) -> str:
     return "\n".join(out)
 
 
-def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
+def _window(
+    body: str,
+    size: int,
+    focus: frozenset,
+    *,
+    last: bool,
+    features_of: Callable = _features,
+) -> str:
     if len(body) <= size:
         return body
     lines = body.splitlines(keepends = True)
     if max(map(len, lines)) > size:
         return body[-size:] if last else body[:size]
-    matched = [_features(line, focus) for line in lines]
-    counts = Counter(feature for features in matched for feature in features)
+    matched = [features_of(line) & focus for line in lines]
+    counts = Counter(chain.from_iterable(matched))
     offsets = [0, *accumulate(map(len, lines))]
-    worth = [0, *accumulate(sum(1 / counts[f] for f in features) for features in matched)]
+    worth = [0, *accumulate(sum(1 / counts[f] for f in found) for found in matched)]
     ends = [bisect_right(offsets, offset + size) - 1 for offset in offsets]
     starts = range(ends.index(len(lines)) + 1)
     start = max(starts, key = lambda i: (round(worth[ends[i]] - worth[i], 9), i if last else -i))
@@ -713,9 +776,13 @@ def _telling(units: list[_Unit]) -> frozenset:
     return frozenset(telling)
 
 
-def _extra_words(text: str, item: frozenset) -> int:
-    best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
-    return sum(type(feature) is str for feature in _features(best) - item)
+def _extra_words(
+    text: str,
+    item: frozenset,
+    features_of: Callable = _features,
+) -> int:
+    best = max(map(features_of, text.split("\n")), key = lambda found: len(found & item))
+    return sum(type(feature) is str for feature in best - item)
 
 
 def _ranked(
@@ -736,13 +803,18 @@ def _ranked(
     if len(items) < 2:
         return covering, len(items)
     telling = _telling(units)
+    having = defaultdict(list)
+    for unit in asked:
+        if unit.rare >= _RARE_ENOUGH:
+            for feature in unit.features:
+                having[feature].append(unit)
     columns = []
     for item in items:
         whole = sum(weight.get(feature, 0) for feature in item)
         scored = []
-        for unit in asked:
+        for unit in {u.order: u for feature in item for u in having.get(feature, ())}.values():
             value = sum(weight[feature] for feature in item & unit.features)
-            if value and value >= whole * 0.5 and unit.rare >= _RARE_ENOUGH:
+            if value and value >= whole * 0.5:
                 extra = extra_words(unit.text, item)
                 scored.append((unit.own, -value, extra, unit.order, unit))
         best = [row[-1] for row in sorted(scored)[:8]]
@@ -809,25 +881,27 @@ def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
     ranked: list[_Unit] = []
     floor = 0.0
 
-    def worth(unit: _Unit, feature) -> float:
-        if feature not in covered:
-            return weight[feature]
-        return weight[feature] * (0.1 if (unit.source, feature) in by_source else 0.6)
+    def priced(unit: _Unit) -> float:
+        """Below zero, so that a heap has the best first."""
+        source = unit.source
+        worth = [
+            weight[feature]
+            if feature not in covered
+            else weight[feature] * (0.1 if (source, feature) in by_source else 0.6)
+            for feature in unit.features
+        ]
+        return -((0.5 if unit.own else 1.0) * unit.rare * sum(worth))
 
-    def row(unit: _Unit) -> tuple:
-        own = 0.5 if unit.own else 1.0
-        value = own * unit.rare * sum(worth(unit, feature) for feature in unit.features)
-        return -value, len(unit.text), unit.order, unit
-
-    left = [row(unit) for unit in units if unit.features]
+    left = [(priced(unit), len(unit.text), unit.order, unit) for unit in units if unit.features]
     heapify(left)
     while left and len(ranked) < 64:
         # A pick only lowers the others' worth: the first is best once its own still holds.
-        now = row(left[0][-1])
-        if now != left[0]:
-            heapreplace(left, now)
+        now, *place = left[0]
+        price = priced(place[-1])
+        if price != now:
+            heapreplace(left, (price, *place))
             continue
-        value, best = -now[0], now[-1]
+        value, best = -price, place[-1]
         if not ranked:
             floor = value * 0.35
         if value < floor or value <= 0:
@@ -925,14 +999,20 @@ def _call_lines(
     return out
 
 
-def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Unit]:
+def _content_words(text: str) -> list[str]:
+    return [w for w, *_ in _words(text) if w not in _FUNCTION_WORDS and not w.isdecimal()]
+
+
+def _overview(
+    units: list[_Unit],
+    picked: list[_Unit],
+    chars: float,
+    content_words: Callable = _content_words,
+) -> list[_Unit]:
     """For a vague request: how results begin, then passages with recurring words."""
     held = {id(unit) for unit in picked}
     left = [unit for unit in units if id(unit) not in held]
-    words = [
-        [w for w, *_ in _words(unit.text) if w not in _FUNCTION_WORDS and not w.isdecimal()]
-        for unit in left
-    ]
+    words = [content_words(unit.text) for unit in left]
     said = Counter(word for found in words for word in found)
     spread = Counter(word for found in words for word in set(found))
     weight = {word: said[word] * math.log(len(left) / spread[word]) for word in said}
@@ -1226,13 +1306,28 @@ class TurnRecord:
         # Each compaction reads all removed results again; what they say stays.
         self.once = {
             work: lru_cache(maxsize = _PASSAGES)(work)
-            for work in (_printed, _passages, _features, _extra_words, _plain_words)
+            for work in (
+                _printed,
+                _read,
+                _plain,
+                _features,
+                _numberless,
+                _content_words,
+                _plain_words,
+                _gives_value,
+            )
         }
+        # Asked again for another last call or item: the words of a line stay.
+        line = lru_cache(maxsize = _FOLDED_LINES)(_features)
+        for work, size in ((_folded, _FOLDED), (_window, _FOLDED), (_extra_words, _PASSAGES)):
+            self.once[work] = lru_cache(maxsize = size)(partial(work, features_of = line))
+        self.once[_lines] = lru_cache(maxsize = _FOLDED)(_lines)
+        self.judged: OrderedDict = OrderedDict()
 
     def preview(self) -> "TurnRecord":
         """Prices a reset that does not happen: knows the stand-ins, leaves this one alone."""
         copy = TurnRecord(self._branch)
-        copy._made, copy.once = dict(self._made), self.once
+        copy._made, copy.once, copy.judged = dict(self._made), self.once, self.judged
         return copy
 
     def owns(self, message: dict) -> bool:
@@ -1433,6 +1528,49 @@ class _Draft:
             parts[(exchange.call["id"], exchange.body[:200]) in shown].append(exchange)
         return parts
 
+    def _judged(self, dropped: list[_Exchange], source_of: list[int], visible: Mapping) -> tuple:
+        """A compaction is priced before it is made: what both judge alike is judged once."""
+        kept = self.record.judged
+        read = tuple((e.name, str(e.arguments), e.body, e.note) for e in dropped)
+        key = read, tuple(source_of), tuple(self.items)
+        if key not in kept:
+            rows, repeated = _rows(dropped, source_of, self.record.once)
+            kept[key] = rows, repeated, {line.strip() for line in repeated}
+        *told, lines = kept[key]
+        # Of what the prompt shows, only lines that these results hold matter.
+        shown = {line: count for line, count in visible.items() if line in lines}
+        whole = *key, frozenset(shown.items())
+        if whole not in kept:
+            kept[whole] = self._judge(dropped, source_of, shown, told)
+        for known in (key, whole):
+            kept.move_to_end(known)
+        while len(kept) > _JUDGED:
+            kept.popitem(last = False)
+        return kept[whole]
+
+    def _judge(
+        self, dropped: list[_Exchange], source_of: list[int], visible: Mapping, told: list
+    ) -> tuple[list[_Unit], list[_Unit], int, list[_Unit], list[_Unit]]:
+        """All passages, the best and how many lead, what stands out, and values that many results have."""
+        once = self.record.once
+        units = _units(dropped, source_of, self.wanted, visible, once, tuple(told))
+        ranked, leads = _ranked(units, self.items, once[_extra_words])
+        unusual = _standing_out(units, once[_plain_words])
+        common: list[_Unit] = []
+        if unusual:
+            telling = _telling(units)
+            said = Counter(unit.text for unit in units)
+            asked = (unit for unit in units if unit.features)
+            common = [
+                unit
+                for unit in sorted(asked, key = lambda unit: (unit.own, unit.order))
+                if not unit.features & telling
+                and said[unit.text] < _COMMON
+                and once[_gives_value](unit.text, unit.features)
+            ]
+            ranked = [unit for unit in ranked if unit.features & telling]
+        return units, ranked, leads, unusual, common
+
     def reserve(self, kept: list[dict], prompt_target: int) -> int:
         """Tokens to keep free: a large window gives up history only for a record's content."""
         if not self._split(kept)[0]:
@@ -1485,22 +1623,7 @@ class _Draft:
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
         # The model's kept messages are in the prompt too; its notes are counted above.
         visible |= Counter(_lines(_text_of(m) for m in kept if m.get("role") == "assistant"))
-        units = _units(dropped, source_of, self.wanted, visible, once)
-        ranked, leads = _ranked(units, self.items, once[_extra_words])
-        unusual = _standing_out(units, once[_plain_words])
-        common: list[_Unit] = []
-        if unusual:
-            telling = _telling(units)
-            said = Counter(unit.text for unit in units)
-            asked = (unit for unit in units if unit.features)
-            common = [
-                unit
-                for unit in sorted(asked, key = lambda unit: (unit.own, unit.order))
-                if not unit.features & telling
-                and said[unit.text] < _COMMON
-                and _gives_value(unit.text, unit.features)
-            ]
-            ranked = [unit for unit in ranked if unit.features & telling]
+        units, ranked, leads, unusual, common = self._judged(dropped, source_of, visible)
         last = live[-1:]
         doing = " ".join(
             text for e in last for text in (e.note, *(str(v)[:2000] for v in e.arguments.values()))
@@ -1529,7 +1652,7 @@ class _Draft:
             shown = _lines(unit.text for unit in picked).union(visible)
             # A brief one names every call and quotes; it holds no other text.
             text = 0 if brief else spare - used - 40
-            recent = _recent(dropped, source_of, text, focus, shown)
+            recent = _recent(dropped, source_of, text, focus, shown, once)
             most = spare - sum(len(part.text) + 24 for part in recent) - (40 if recent else 0)
             held = _lines(part.text for part in recent)
             rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
@@ -1556,7 +1679,9 @@ class _Draft:
             parts = _Parts(picked, recent, unusual = others)
             left = chars - _size(notes.texts(listed, parts)) - len(_OVERVIEW) - 1
             if not brief and not recent and not unusual and left >= _RECENT_MIN_CHARS:
-                parts = parts._replace(overview = _overview(units, picked, left))
+                parts = parts._replace(
+                    overview = _overview(units, picked, left, once[_content_words])
+                )
             # Not while a quote has no room: names can take more tokens than guessed.
             if not missing:
                 left = chars - _size(notes.texts(listed, parts))

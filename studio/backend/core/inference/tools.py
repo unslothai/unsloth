@@ -30,7 +30,7 @@ os.environ["UNSLOTH_IS_PRESENT"] = "1"
 import asyncio
 import contextvars
 import queue
-import random
+import secrets
 import re
 import sqlite3
 import shlex
@@ -19690,7 +19690,8 @@ def _fetch_url_raw(
         max_bytes = _MAX_FETCH_BYTES
         current_url = url
         current_host = canonical_host
-        ua = random.choice(_USER_AGENTS)
+        # Not random.choice: training runs fetch too, and their seed must not move.
+        ua = secrets.choice(_USER_AGENTS)
         pending_post = post_data
         pending_method = method
         http_error = None
@@ -19765,6 +19766,7 @@ def _fetch_url_raw(
             except _HTTPError as e:
                 if e.code not in (301, 302, 303, 307, 308):
                     if meta_out is not None:
+                        meta_out["status"] = e.code
                         meta_out["bot_check"] = _is_bot_check(e.code, e.headers)
                     http_error = f"Failed to fetch URL: HTTP {e.code} {getattr(e, 'reason', '')}"
                     declared = e.headers.get("Content-Type") and e.headers.get_content_type()
