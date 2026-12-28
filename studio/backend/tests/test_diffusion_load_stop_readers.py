@@ -350,3 +350,103 @@ def test_the_library_steps_are_wrapped_once_and_only_ask_a_running_load(monkeypa
     run = _diffusers_from_pretrained(monkeypatch, tmp_path, cancel)
     run()  # no load is running, so nobody is asked
     assert cancel.seen > TENSORS
+
+
+def _te_prequant(monkeypatch):
+    from core.inference import diffusion_te_prequant as te
+    monkeypatch.setattr(te, "te_prequant_sources_for_base", _cancelled)
+    return (
+        lambda: te._te_prequant_pipe_kwargs(
+            None, "base", te_quant_mode = "fp8", target = None, dtype = torch.bfloat16
+        ),
+        {},
+    )
+
+
+def _dense_twin(monkeypatch):
+    from core.inference import diffusion_dense_twins as twins
+
+    monkeypatch.setattr(twins, "dense_twin_folder", lambda *_a: "folder")
+    monkeypatch.setattr(twins, "_class_spec", lambda *_a: ("transformers", "Qwen3Model"))
+    monkeypatch.setattr(twins, "load_twin_component", _cancelled)
+    return lambda: twins.dense_twin_pipe_kwargs("base", dtype = torch.bfloat16), {}
+
+
+def _hosted_h3_video(monkeypatch):
+    from core.inference import diffusion_rocm_hosted_int8, video_minimax_h3_rdna
+    monkeypatch.setattr(diffusion_rocm_hosted_int8, "rocm_convrot_source", _cancelled)
+    return (
+        lambda: video_minimax_h3_rdna.load_h3_video_rdna_transformer(
+            None,
+            "base",
+            None,
+            config_source = "base",
+            subfolder = "transformer",
+            device = "cpu",
+            hf_token = None,
+            cache_dir = None,
+            local_files_only = True,
+        ),
+        None,
+    )
+
+
+def _hosted_h3_image(monkeypatch):
+    from core.inference import diffusion_minimax_h3_image_rdna as rdna
+    monkeypatch.setattr(rdna, "_resolve_hosted_path", _cancelled)
+    return (
+        lambda: rdna.load_h3_image_rdna_transformer(
+            "base", device = "cpu", hf_token = None, cache_dir = None, local_files_only = True
+        ),
+        None,
+    )
+
+
+def _lora_merge(monkeypatch):
+    from core.inference import diffusion_lora_files
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    layer = merge._Layer(None, 0, "layer")
+    monkeypatch.setattr(merge, "enabled", lambda: True)
+    monkeypatch.setattr(merge, "merged", lambda *_a: False)
+    monkeypatch.setattr(merge, "plan", lambda *_a: [layer])
+    monkeypatch.setattr(merge, "_host_room", lambda *_a: True)
+    monkeypatch.setattr(merge, "_back_up", lambda entry: entry.backup.update(old = 1))
+    monkeypatch.setattr(merge, "_live", lambda *_a: {})
+    monkeypatch.setattr(merge, "_apply", _cancelled)
+    monkeypatch.setattr(merge, "_restore", lambda layers: [e.backup.clear() for e in layers])
+    monkeypatch.setattr(diffusion_lora_files, "set_adapter_weights", lambda *_a: None)
+
+    def run():
+        try:
+            return merge.merge(None, [], {"a": 1.0}, "cpu")
+        finally:
+            assert not layer.backup, "the weights were not put back"
+
+    return run, False
+
+
+@pytest.mark.parametrize(
+    "fallback", [_te_prequant, _dense_twin, _hosted_h3_video, _hosted_h3_image, _lora_merge]
+)
+def test_a_cancel_is_not_taken_for_an_unusable_file(monkeypatch, fallback):
+    run, replacement = fallback(monkeypatch)
+    assert run() == replacement, "outside a load it falls back as before"
+    with stop.load_stop_scope(_cancelled), pytest.raises(_Stop):
+        run()
+
+
+def test_tensor_by_tensor_gives_the_same_shard_as_one_call(tmp_path):
+    from core.inference import safetensors_pread as pread
+
+    path = tmp_path / "model.safetensors"
+    sizes = {"b": torch.float32, "a": torch.float16, "c.10": torch.int64, "c.2": torch.uint8}
+    save_file({k: torch.arange(6).to(d).reshape(2, 3) for k, d in sizes.items()}, str(path))
+    with safetensors.safe_open(str(path), framework = "pt") as handle:
+        if not hasattr(handle, "get_tensors"):
+            pytest.skip("this safetensors has no get_tensors")
+        whole = handle.get_tensors()
+        single = {k: pread._stoppable_tensor(handle, k) for k in pread._file_order(handle)}
+    assert list(single) == list(whole)
+    for key, value in whole.items():
+        assert single[key].dtype == value.dtype and torch.equal(single[key], value)
