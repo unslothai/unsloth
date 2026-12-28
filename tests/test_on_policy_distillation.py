@@ -490,6 +490,20 @@ def test_adapter_off_teacher_reads_no_neftune_noise(lora):
     assert not embed.training
 
 
+def test_adapter_off_teacher_decoder_keeps_the_adapter_off():
+    # TRL's Liger GKD loss runs teacher.get_decoder() and the heads itself.
+    student, frozen, _ = _neftune_student(target_modules = ["q_proj"], lora_dropout = 0.5)
+    teacher, ids = opd.AdapterOffTeacher(student), torch.randint(1, 64, (2, 8))
+    hidden = teacher.get_decoder()(input_ids = ids, use_cache = False).last_hidden_state
+    with torch.no_grad():
+        want = frozen.model(input_ids = ids, use_cache = False).last_hidden_state
+        assert torch.equal(hidden, want) and not hidden.requires_grad
+        assert not torch.equal(student.get_decoder()(input_ids = ids).last_hidden_state, want)
+    with pytest.raises(ValueError):
+        teacher.get_decoder()(input_ids = None)
+    assert not student.base_model.model.model.layers[0].self_attn.q_proj.disable_adapters
+
+
 @pytest.mark.parametrize("targets", (["q_proj"], ["q_proj", "embed_tokens"]))
 def test_grpo_distillation_scores_without_neftune_noise(monkeypatch, targets):
     # Without sampling logprobs the student is scored too: log q is the sampler's, which drew the tokens in eval mode.

@@ -160,6 +160,20 @@ class AdapterOffTeacher(torch.nn.Module):
     def get_input_embeddings(self):
         return _base_module(self._unsloth_adapter_off_student_model.get_input_embeddings())
 
+    def get_decoder(self):
+        # TRL's Liger loss runs the decoder itself, past __call__: the teacher was the student, so the loss was 0.
+        decoder = self._unsloth_adapter_off_student_model.get_decoder()
+
+        def adapter_off_decoder(*args, **kwargs):
+            with (
+                torch.no_grad(),
+                _adapter_off(self._unsloth_student),
+                _dropout_off(self._dropouts()),
+            ):
+                return decoder(*args, **kwargs)
+
+        return adapter_off_decoder
+
     def generate(self, *args, **kwargs):
         with (
             torch.no_grad(),
