@@ -82,10 +82,8 @@ def _on_disk(
     path = Path(reference).expanduser()
     if path.exists():
         folder, picked = (path, filename) if path.is_dir() else (path.parent, path.name)
-        if picked:
-            files = [folder / name for name in (picked, *_video_companions(family, picked))]
-        else:
-            files = sorted(path.glob("*")) + sorted(path.glob("*/*"))
+        files = [folder / picked] if picked else sorted(path.glob("*")) + sorted(path.glob("*/*"))
+        files += [folder / name for name in _video_companions(family, picked or "")]
         return tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.is_file())
     if reference.count("/") != 1:
         return None

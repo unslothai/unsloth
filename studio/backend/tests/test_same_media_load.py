@@ -22,7 +22,7 @@ from core.inference.diffusion_families import detect_family
 from core.inference.video_families import detect_video_family
 from core.inference.video_ltx25 import LTX25_SINGLE_COMPANIONS, LTX25_SINGLE_DIT
 from core.inference.video_minimax_h3 import H3_AUDIO_VAE, H3_VIDEO_VAE
-from models.inference import DiffusionLoadRequest
+from models.inference import DiffusionLoadRequest, VideoLoadRequest
 from studio.backend.tests.test_diffusion_routes import (  # noqa: F401
     _FakeBackend,
     _post_generate,
@@ -291,6 +291,22 @@ def test_a_changed_file_of_a_base_folder_that_holds_the_checkpoint_loads(tmp_pat
     assert same_media_load.same_load(then, same_media_load.load_key(request, None), state)
     (tmp_path / "vae/vae.safetensors").write_bytes(b"three")
     assert not same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+
+
+@pytest.mark.parametrize("companion", [H3_VIDEO_VAE, H3_AUDIO_VAE])
+def test_a_changed_vae_of_a_video_folder_without_a_picked_file_loads(tmp_path, companion):
+    for name in ("minimax_h3_fl2va-Q4_K_M.gguf", companion):
+        (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
+        (tmp_path / name).write_bytes(b"one")
+    request = VideoLoadRequest(model_path = str(tmp_path))
+    family = detect_video_family("", "minimax-h3")
+    state = types.SimpleNamespace(offload_policy = "none")
+    then = same_media_load.load_key(request, None, None, family)
+    again = same_media_load.load_key(request, None, None, family)
+    assert same_media_load.same_load(then, again, state)
+    (tmp_path / companion).write_bytes(b"three")
+    changed = same_media_load.load_key(request, None, None, family)
+    assert not same_media_load.same_load(then, changed, state)
 
 
 def test_a_component_file_on_the_hub_is_looked_up_in_its_repo(monkeypatch):
