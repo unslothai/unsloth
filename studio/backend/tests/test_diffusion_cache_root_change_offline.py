@@ -600,7 +600,10 @@ def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
 def video_backend(monkeypatch):
     from core.inference import diffusion_content
     from core.inference import video as v
+    from core.inference.diffusion_device import DiffusionDeviceTarget
 
+    cpu = DiffusionDeviceTarget("cpu", torch.float32, "cpu", None, False, False, False)
+    monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: cpu)
     monkeypatch.setattr(v, "refuse_video_cpu_host_ram", lambda *a, **k: None)
     monkeypatch.setattr(diffusion_content, "assert_local_pick_is_dit", lambda *a, **k: None)
     return v.VideoBackend()
