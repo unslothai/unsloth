@@ -3345,6 +3345,8 @@ export const sv = {
         searchPlaceholder: "Sök efter valfri modell på HF",
         reindexWarning:
           "Påverkar endast nyindexerade dokument. Bädda in befintliga dokument på nytt efter att du har bytt modell.",
+        largeCollections:
+          "Mycket stora dokumentsamlingar laddar ner ett litet sökbibliotek en gång, högst 13 MB.",
         reembed: {
           label: "Bädda in dokument på nytt",
           staleOne:
@@ -10268,7 +10270,7 @@ export const sv = {
   },
   recipePackages: {
     title: "Förbereder Data Recipes",
-    body: "Data Recipes behöver några paket till. Det händer bara en gång och tar ungefär en halv minut, sedan fortsätter ditt recept.",
+    body: "Data Recipes behöver några paket till (cirka 100 MB). Det händer bara en gång och tar ungefär en halv minut, sedan fortsätter ditt recept.",
     preparing: "Förbereder...",
     waiting: "Väntar på att en annan installation ska bli klar...",
     downloading: "Laddar ner {packages}...",
