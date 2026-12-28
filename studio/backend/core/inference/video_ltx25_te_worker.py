@@ -161,6 +161,8 @@ def _load(config: dict) -> tuple[Any, Any]:
     }
     if config.get("single_file"):
         import shutil
+
+        _wait_for_server(config)
         folder = _single_file_folder(config)
         try:
             tokenizer = transformers.AutoTokenizer.from_pretrained(folder)
@@ -178,6 +180,7 @@ def _load(config: dict) -> tuple[Any, Any]:
             tokenizer = transformers.AutoTokenizer.from_pretrained(
                 repo, subfolder = "tokenizer", **common
             )
+        _wait_for_server(config)
         model = None
         if config.get("te_quant") == TE_QUANT_INT8_CONVROT and config.get("te_prequant"):
             try:
@@ -215,15 +218,22 @@ def _load(config: dict) -> tuple[Any, Any]:
     elif config.get("te_quant"):
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
-        from core.inference.diffusion_fast_load import mapped_upload
+        import contextlib
 
+        from core.inference.diffusion_fast_load import mapped_upload
+        from core.inference.mapped_file_read import read_only_file_views
+
+        views = config.get("read_only_views")
         # A plain .to() reads mapped weights on one thread on a Radeon that shares the PC's memory.
-        with mapped_upload(
-            [model],
-            config["device"],
-            logger = _StderrLog(),
-            shared_radeon = _room_beside_the_server(config, model),
-        ) as staged:
+        with (
+            read_only_file_views([model]) if views else contextlib.nullcontext(),
+            mapped_upload(
+                [model],
+                config["device"],
+                logger = _StderrLog(),
+                shared_radeon = _room_beside_the_server(config, model),
+            ) as staged,
+        ):
             model.to(config["device"])
         config["_staged_tensors"] = staged
     else:
@@ -231,6 +241,17 @@ def _load(config: dict) -> tuple[Any, Any]:
         from core.inference.rocm_shared_mapping import share_mapped_weights
         share_mapped_weights([model], _StderrLog(), "video.ltx25_te")
     return tokenizer, model
+
+
+def _wait_for_server(config: dict) -> None:
+    commands = config.pop("_wait_on", None)
+    if commands is None:
+        return
+    if (commands.get() or {}).get("type") != "load":
+        raise RuntimeError("stopped before its weights were read")
+    from core.inference.windows_free_pages import _memory_status_mib
+
+    config.update(windows_free_mib = _memory_status_mib()[1], server_takes_mib = 0)
 
 
 def _room_beside_the_server(config: dict, model: Any) -> bool:
@@ -243,8 +264,9 @@ def _room_beside_the_server(config: dict, model: Any) -> bool:
     from core.inference.video_ltx25 import _WORKER_START_MIB
     from core.inference.windows_free_pages import _RESERVE_MIB
 
-    # Windows promises the mapped file and its copy on the GPU.
-    return free - 2 * (weights >> 20) - _WORKER_START_MIB >= _RESERVE_MIB
+    # Read-only views release the file's promise before the copy: one weight's worth, not two.
+    times = 1 if config.get("read_only_views") else 2
+    return free - times * (weights >> 20) - _WORKER_START_MIB >= _RESERVE_MIB
 
 
 class _StderrLog:
@@ -2536,6 +2558,8 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
         install_rocm_wide_head_sdpa_guard()
+        if config.get("wait_for_server"):
+            config["_wait_on"] = cmd_queue
         tokenizer, model = _load(config)
         import transformers
 

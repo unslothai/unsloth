@@ -106,6 +106,7 @@ def prepare(
     """Checks all, returns the function that writes; LoRA layers stay off until that one has returned."""
     import torch
 
+    from .diffusion_memory import trim_host_heap_after_load
     from .diffusion_offload_prefetch import module_prefetcher
     from .diffusion_small_host import host_ram_mib
     from .video_minimax_h3_residency import (
@@ -142,6 +143,7 @@ def prepare(
             torch.cuda.synchronize()
         _refresh_sizes(module, residency)
         _host_empty_cache()
+        trim_host_heap_after_load(logger)
         setattr(module, video_lora.SIDE_BRANCH_ATTR, len(deltas))
         video_lora.skip_side_branch_(module, off = False)
         return len(deltas)

@@ -197,6 +197,13 @@ def test_ram_the_unpinned_blocks_are_read_through_is_not_free(
     room = (L4_TOTAL, _keep() + 3, None)
     copy = te.keep_h3_te_resident(encoder, groups = groups, host_ram = room, denoiser = denoiser)
     assert copy == copied * LEAF_MIB
+    if small_radeon:
+        # RAM the load gave back raises the reserve too: both come off, and nothing is left to copy
+        encoder, groups = _fake_encoder(tensors)
+        room = (L4_TOTAL, _keep() + 3, None)
+        assert not te.keep_h3_te_resident(
+            encoder, groups = groups, host_ram = room, denoiser = denoiser, freed_heap_mib = 1
+        )
 
 
 def test_kill_switch_changes_nothing(tmp_path, monkeypatch):

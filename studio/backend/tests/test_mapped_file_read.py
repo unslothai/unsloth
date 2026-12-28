@@ -672,6 +672,120 @@ def test_the_ltx25_encoder_process_takes_the_ring_on_a_radeon_that_shares_the_ra
     assert ready.get("staged_tensors", 0) == (len(spark[0]) if through_the_ring else 0)
 
 
+class _Holder(torch.nn.Module):
+    def __init__(self, tensors):
+        super().__init__()
+        self.a = torch.nn.Parameter(tensors[0], requires_grad = False)
+        self.register_buffer("b", tensors[1])
+
+
+def _promised_mib():
+    from core.inference.windows_free_pages import _memory_status_mib
+    return -_memory_status_mib()[1]
+
+
+def test_read_only_views_hold_the_same_bytes_and_free_the_private_view(tmp_path, mapped):
+    path, tensors, _written = mapped
+    want = [t.clone() for t in tensors]
+    private = weakref.ref(tensors[1].untyped_storage())
+    first = tensors[0].data_ptr()
+    holder = _Holder(tensors)
+    del tensors[:]
+    with mf.read_only_file_views([holder, None]) as swapped:
+        assert swapped == 2 and _same([holder.a, holder.b], want)
+        assert holder.a.data_ptr() != first and private() is None
+        copied = holder.b.data = holder.b.clone()
+    assert holder.b.data_ptr() == copied.data_ptr()
+    holder.a.zero_()
+    assert _same(
+        [torch.frombuffer(bytearray(path.read_bytes()[256 : 2 * MIB + 256]), dtype = torch.bfloat16)],
+        want[:1],
+    )
+
+
+def test_weights_that_start_at_the_same_byte_keep_their_own_shapes(mapped):
+    _path, tensors, _written = mapped
+    whole = tensors[0].reshape(-1)
+    part = whole[: whole.numel() // 2]
+    want = [whole.clone(), part.clone()]
+    holder = _Holder([whole, part])
+    holder.register_buffer("sparse", torch.eye(2).to_sparse())
+    with mf.read_only_file_views([holder]) as swapped:
+        assert swapped == 1 and _same([holder.a, holder.b], want)
+    assert holder.b.shape == part.shape and _same([holder.a, holder.b], want)
+
+
+def test_a_weight_changed_since_it_was_read_keeps_its_private_view(mapped):
+    _path, tensors, written = mapped
+    tensors[0][:8] = 1.0
+    if not WINDOWS:
+        written.append((tensors[0].data_ptr(), tensors[0].data_ptr() + mf._PAGE))
+    want = [t.clone() for t in tensors]
+    holder = _Holder(tensors)
+    with mf.read_only_file_views([holder]) as swapped:
+        assert swapped == 1 and _same([holder.a, holder.b], want)
+
+
+@pytest.mark.skipif(not WINDOWS, reason = "reads what Windows has promised")
+def test_windows_promises_nothing_for_a_read_only_view(tmp_path):
+    size = 2048 * MIB
+    path = tmp_path / "big.bin"
+    with open(path, "wb") as handle:
+        extend_sparse(handle, size)
+    before = _promised_mib()
+    tensors = _open(path, size)
+    holder = _Holder(tensors)
+    del tensors
+    private = _promised_mib() - before
+    with mf.read_only_file_views([holder]):
+        shared = _promised_mib() - before
+    assert private > 1500 and shared < 500, (private, shared)
+
+
+@pytest.mark.parametrize("own_mib, swaps", [(100_000, True), (1, False), (None, False)])
+def test_the_upload_swaps_the_views_where_the_gpu_has_its_own_memory(
+    mapped, spark, shared_radeon, monkeypatch, own_mib, swaps
+):
+    own = None if own_mib is None else own_mib * MIB
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: own)
+    holder = _Holder(mapped[1])
+    first = holder.a.data_ptr()
+    seen = []
+    real = fl._upload_candidates
+
+    def candidates(modules, device):
+        seen.append(holder.a.data_ptr())
+        return real(modules, device)
+
+    monkeypatch.setattr(fl, "_upload_candidates", candidates)
+    with fl.fast_upload([holder], "cuda") as staged:
+        assert staged
+    assert (seen[-1] != first) == swaps
+
+
+def test_the_encoder_process_waits_until_the_server_has_its_weights(monkeypatch):
+    import queue
+    import threading
+
+    from core.inference import video_ltx25_te_worker as worker
+    from core.inference import windows_free_pages
+
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (1, 30_000))
+    commands, done = queue.Queue(), []
+    config = {"_wait_on": commands, "windows_free_mib": 9, "server_takes_mib": 9}
+    thread = threading.Thread(target = lambda: done.append(worker._wait_for_server(config)))
+    thread.start()
+    thread.join(0.2)
+    assert thread.is_alive() and not done
+    commands.put({"type": "load"})
+    thread.join(10)
+    assert done == [None] and config == {"windows_free_mib": 30_000, "server_takes_mib": 0}
+    worker._wait_for_server(config)
+    commands.put({"type": "shutdown"})
+    with pytest.raises(RuntimeError, match = "stopped before"):
+        worker._wait_for_server({"_wait_on": commands})
+
+
 @pytest.mark.parametrize("commit_mib, staged_tensors", [(200_000, 2), (4_000, 0)])
 def test_the_h3_video_placement_takes_the_ring_on_a_radeon_that_shares_the_ram(
     mapped, spark, monkeypatch, commit_mib, staged_tensors

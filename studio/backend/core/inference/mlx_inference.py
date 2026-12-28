@@ -42,6 +42,7 @@ from core.inference.runtime_context import (
 )
 from core.inference.chat_template_helpers import (
     _ATEM_CLOSE,
+    _ATEM_GENERATED_REPLY_OPENER,
     _ATEM_GENERATED_THOUGHT_OPENER,
     _ATEM_REASONING_RECIPIENT,
     alternating_turns,
@@ -2881,7 +2882,13 @@ def _mlx_reply_thought(
 
 
 def _mlx_guided_thought(constraint, *reply):
-    return None if constraint and not constraint.allows_reasoning else _mlx_reply_thought(*reply)
+    if constraint and not constraint.allows_reasoning:
+        return None
+    thought = _mlx_reply_thought(*reply)
+    if constraint and thought[0] == _ATEM_GENERATED_THOUGHT_OPENER:
+        # Stops must not match the reply's own header either.
+        return thought[0], _ATEM_GENERATED_REPLY_OPENER, True
+    return thought
 
 
 def _mlx_answer_start(text: str, stops) -> Optional[int]:
@@ -9492,6 +9499,7 @@ class MLXInferenceBackend:
                     prompt, reasoning_channel_markers, _resumed_partial
                 ),
                 continued = _resumed_partial,
+                guided = constraint is not None,
             )
             if preserve_native_channels
             else None
@@ -9838,6 +9846,7 @@ class MLXInferenceBackend:
                     prompt, reasoning_channel_markers, _resumed_partial
                 ),
                 continued = _resumed_partial,
+                guided = constraint is not None,
             )
             if preserve_native_channels
             else None
@@ -10293,6 +10302,7 @@ class MLXInferenceBackend:
                 markers,
                 in_reasoning = prompt_opens_reasoning_channel(prompt, markers, _continued),
                 continued = _continued,
+                guided = constraint is not None,
             )
             # The normalizer would rewrite marker text inside the document.
             if markers is not None and (constraint is None or constraint.allows_reasoning)
@@ -10543,8 +10553,8 @@ class MLXInferenceBackend:
             # The grammar lets a kept </think> close the block: re-emit the opener or it all reads as content.
             prefill = detect_think_prefill(prompt, preserves_think_close = True)
         if not document_only:
-            sequences.thought = _mlx_reply_thought(
-                prefill, vlm_reasoning_markers, prompt, vlm_continued
+            sequences.thought = _mlx_guided_thought(
+                constraint, prefill, vlm_reasoning_markers, prompt, vlm_continued
             )
         if constraint is not None and _vlm_generation_is_diffusion(self._model):
             from core.inference.grammar_constraint import ResponseFormatError
@@ -10917,6 +10927,7 @@ class MLXInferenceBackend:
                 continued = vlm_continued,
                 ended = lambda: stopped,
                 prefix = prefill,
+                guided = constraint is not None,
             )
         if stopped:
             self._mark_stopped(stopped_on)

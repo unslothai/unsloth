@@ -7554,6 +7554,25 @@ def _data_url(width, height):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+@pytest.mark.parametrize(
+    "frames, canvas",
+    [
+        (((1200, 1600), None), (768, 1024)),
+        (((1200, 1600), (1920, 1080)), (768, 1024)),
+        ((None, (1200, 1600)), (768, 1024)),
+    ],
+)
+def test_h3_native_clip_without_a_size_takes_the_pictures_shape(monkeypatch, frames, canvas):
+    calls: list = []
+    backend = _h3_native_backend(monkeypatch, calls)
+    first, last = (_data_url(*size) if size else None for size in frames)
+    backend.generate(prompt = "a statue in the rain", first_frame = first, last_frame = last)
+    params = calls[0]["params"]
+    assert (params.width, params.height) == canvas
+    assert calls[0]["init_size"] == (canvas if first else None)
+    assert calls[0]["end_size"] == (canvas if last else None)
+
+
 def test_h3_native_generate_stages_both_keyframes_on_the_canvas(monkeypatch):
     pytest.importorskip("PIL.Image")
     calls: list = []
@@ -7644,15 +7663,15 @@ def test_h3_native_generate_names_each_keyframe_combination(monkeypatch):
     assert calls[-1]["params"].init_img is None
 
 
-def test_h3_omitted_size_keeps_the_reference_canvas(monkeypatch):
+def test_h3_omitted_size_keeps_the_reference_canvas_when_switched_off(monkeypatch):
     pytest.importorskip("PIL.Image")
+    monkeypatch.setenv("UNSLOTH_H3_START_SHAPE", "0")
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
 
     backend.generate(prompt = "p", first_frame = _data_url(1920, 1080))
     assert (calls[-1]["params"].width, calls[-1]["params"].height) == (1344, 768)
 
-    # The reference keyframe node keeps 1344x768 whatever the keyframe's aspect.
     backend.generate(prompt = "p", last_frame = _data_url(1080, 1920))
     assert (calls[-1]["params"].width, calls[-1]["params"].height) == (1344, 768)
     assert calls[-1]["end_size"] == (1344, 768)
