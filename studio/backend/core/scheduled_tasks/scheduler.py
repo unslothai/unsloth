@@ -215,12 +215,15 @@ def _run_instructions(
     character_system: Optional[str] = None,
 ) -> str:
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
-    instructions = project["instructions"].strip() if project and not project["archived"] else ""
+    instructions = project_instructions_text(project)
+    if "{{" in instructions:
+        instructions = _resolve_prompt_variables(instructions, None, task, now_ms).strip()
     chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")

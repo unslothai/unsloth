@@ -3770,6 +3770,8 @@ def _gives_back(
 @pytest.mark.parametrize("free", [10600, 11705, 12800])
 def test_a_12_gb_card_gives_the_expert_cache_its_memory_back(tmp_path, linux, free, sm):
     assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm) == GIVES_BACK
+    for ctx in ("65536", "98304"):
+        assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm, ctx = ctx) == GIVES_BACK
 
 
 def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, linux):
@@ -3784,7 +3786,8 @@ def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, l
 @pytest.mark.parametrize(
     "case",
     [
-        {"ctx": "65536"},
+        {"ctx": "65280"},
+        {"ctx": "131328"},
         {"kv": "f16"},
         {"env": {"LLAMA_SHARE_COMPUTE_BUFFERS": "2"}},
         {"reads": KEEP_READS[:2]},

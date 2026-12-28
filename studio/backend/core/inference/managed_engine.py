@@ -152,11 +152,11 @@ def _windows_amd_adapter_names() -> list[str] | None:
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
-def _windows_rows_matching_hip() -> dict[int, bool] | None:
-    """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
+def _windows_amd_selection() -> tuple[dict[int, bool] | None, int | None]:
+    """Matching rows for multi-card picks, or the HIP id of a sole renumbered discrete card."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
-        return None
+        return None, None
     from utils.hardware import hardware
 
     def key(name):
@@ -164,23 +164,23 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
-        usable = {
-            int(device["index"])
-            for device in devices
-            if not 0 <= int(device["index"]) < len(names)
-            or key(names[int(device["index"])]) == key(device.get("name"))
+        rows = [key(name) for name in names]
+        hip = {int(d["index"]): key(d.get("name")) for d in devices}
+        discrete = {
+            int(d["index"])
+            for d in devices
+            if not d.get("unified_memory") and not d.get("shared_memory")
         }
     except Exception:
-        return None
-    discrete = {
-        int(d["index"])
-        for d in devices
-        if not d.get("unified_memory") and not d.get("shared_memory")
-    }
-    # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
-    if not usable & discrete or len(usable) == len(devices):
-        return None
-    return {gpu_id: gpu_id in discrete for gpu_id in usable}
+        return None, None
+    usable = {i for i, name in hip.items() if not 0 <= i < len(rows) or rows[i] == name}
+    if usable & discrete and len(usable) < len(devices):
+        return {i: i in discrete for i in usable}, None
+    if len(discrete) == 1 and not hardware._rocm_visibility_mask_active():
+        gpu = next(iter(discrete))
+        if gpu not in usable and hip[gpu] and rows.count(hip[gpu]) == 1:
+            return None, gpu
+    return None, None
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
@@ -236,8 +236,10 @@ def validate_load(engine: str, request) -> list[int]:
     server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
         # Before the support checks below, so they read the card the engine will run on.
-        usable = _windows_rows_matching_hip()
-        if usable and not request.gpu_ids:
+        usable, sole = _windows_amd_selection()
+        if sole is not None and not request.gpu_ids and sole in resolve_requested_gpu_ids(None):
+            gpu_ids = [sole]
+        elif usable and not request.gpu_ids:
             picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
             gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
         elif usable and not usable.keys() >= set(gpu_ids):
@@ -1383,8 +1385,11 @@ class ManagedEngine:
         # Studio's mask renumbers the selection from zero.
         picked = list(gpu_ids or [0])
         launch_gpus = list(range(len(picked)))
+        by_hip_index = False
         if own_mask:
             launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
+            if info.get("platform") == "rocm" and len(picked) == 1:
+                by_hip_index = _windows_amd_selection()[1] == picked[0]
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
@@ -1400,6 +1405,7 @@ class ManagedEngine:
                 model_data_dir = model_data_dir,
                 cancelled = lambda: self._cancel.is_set()
                 or bool(cancel_event and cancel_event.is_set()),
+                by_hip_index = by_hip_index,
             )
         )
         child_env.update(command.env)
