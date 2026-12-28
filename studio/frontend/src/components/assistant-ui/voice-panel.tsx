@@ -275,7 +275,6 @@ export const VoicePanel: FC<VoicePanelProps> = ({
           <VoicePresetPanel
             preset={preset}
             labels={{
-              modelsOwn: t("voicePanel.modelsOwnVoice"),
               builtin: t("voicePanel.builtinSpeakers"),
               saved: t("voicePanel.savedVoices"),
             }}
