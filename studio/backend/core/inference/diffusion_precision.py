@@ -217,6 +217,8 @@ def te_quant_needs_resident_weights(mode: Optional[str]) -> bool:
 def torchao_quantize_importable() -> bool:
     """Rejects the Windows ROCm stub, whose quantize_ is a no-op."""
     try:
+        from utils.torch_warmup import gate_torchao_import
+        gate_torchao_import()
         from torchao.quantization import quantize_  # noqa: F401
     except Exception:  # noqa: BLE001 -- absent, broken build, missing native symbol
         return False
@@ -241,8 +243,12 @@ def te_quant_unsupported_reason(mode: str) -> str:
 @lru_cache(maxsize = 1)
 def nvfp4_weight_only_importable() -> bool:
     try:
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.prototype.mx_formats import NVFP4WeightOnlyConfig
         from .diffusion_transformer_quant import _quiet_config
+
         _quiet_config(NVFP4WeightOnlyConfig)
     except Exception:  # noqa: BLE001
         return False

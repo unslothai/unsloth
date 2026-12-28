@@ -9805,7 +9805,9 @@ class DiffusionBackend:
                 )
                 if not offline:
                     import_beside_download(
-                        self.load_progress, lambda: _engage_imports(kwargs.get("speed_mode"))
+                        self.load_progress,
+                        lambda: _engage_imports(kwargs.get("speed_mode")),
+                        cancel_event = cancel_event,
                     )
                 try:
                     staged = self._prefetch_files(
@@ -9886,6 +9888,7 @@ class DiffusionBackend:
                 # A cancelled or superseded load must not stamp its error onto the current load.
                 if self._load_token != token:
                     return
+                exc = getattr(cancel_event, "import_error", None) or exc
                 # A console that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
                 try:
                     logger.error("diffusion.load_failed: %s", exc, exc_info = True)

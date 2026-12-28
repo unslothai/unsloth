@@ -1067,6 +1067,8 @@ def torchao_unavailable_reason() -> Optional[str]:
         reason = "this platform ships a torchao stub whose quantize_ is a no-op"
     else:
         try:
+            from utils.torch_warmup import gate_torchao_import
+            gate_torchao_import()
             from torchao.quantization import quantize_  # noqa: F401
         except Exception as exc:  # noqa: BLE001 - any import failure means the same thing here
             import logging
@@ -2555,6 +2557,9 @@ def _smoke_probe(
 def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
     try:
         import torch
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.quantization import quantize_
 
         lin = torch.nn.Linear(512, 512, bias = False).to(device = device, dtype = torch.bfloat16)

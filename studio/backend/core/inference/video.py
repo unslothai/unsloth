@@ -10293,7 +10293,7 @@ class VideoBackend:
             from utils.torch_warmup import import_beside_download, wait_for_media_imports
 
             if not local_files_only:
-                import_beside_download(self.load_progress)
+                import_beside_download(self.load_progress, cancel_event = cancel_event)
             # Outside the lock so an unload can preempt the multi-GB pull.
             checkpoint_local: Optional[Path] = None
             if kwargs.get("gguf_filename") and not Path(kwargs["repo_id"]).expanduser().exists():
@@ -10756,6 +10756,7 @@ class VideoBackend:
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
                 return  # stopped: _leave_load_assembly frees it once these frames are gone
+            exc = getattr(cancel_event, "import_error", None) or exc
             # The error's frames hold the half-loaded pipeline, which clear_gpu_cache() below must free.
             from .diffusion_failed_load_cleanup import forget_exception_frames
 
