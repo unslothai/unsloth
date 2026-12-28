@@ -7093,11 +7093,7 @@ const WebSearchToggle: FC = () => {
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null
@@ -7354,11 +7350,7 @@ const ComposerToolsMenu: FC<{
   );
   const [skillsSwitchOn] = useSkillsSwitch();
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null

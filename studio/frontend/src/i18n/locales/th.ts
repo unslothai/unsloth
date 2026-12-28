@@ -8741,8 +8741,6 @@ export const th = {
     toast: {
       chatNotFound: "ไม่พบแชท",
       chatNotFoundDescription: "แชทนั้นไม่มีอยู่แล้ว เราจึงเปิดแชทใหม่ให้",
-      connectionsDisabled: "ปิดใช้ผู้ให้บริการโมเดลแล้ว",
-      connectionsDisabledDescription: "สลับออกจากโมเดลที่โฮสต์แล้ว",
       alreadyLoading: "โมเดลนี้กำลังโหลดอยู่แล้ว",
       alreadyLoadingDescription: "กำลังดาวน์โหลดเป็นส่วนหนึ่งของการโหลดที่ดำเนินอยู่",
       downloadingInBackground: "กำลังดาวน์โหลดในเบื้องหลัง",

@@ -9084,8 +9084,6 @@ export const uk = {
     toast: {
       chatNotFound: "Чат не знайдено",
       chatNotFoundDescription: "Цього чату більше не існує, тому ми відкрили новий.",
-      connectionsDisabled: "Постачальників моделей вимкнено",
-      connectionsDisabledDescription: "Виконано перехід із хмарної моделі на іншу.",
       alreadyLoading: "Ця модель уже завантажується",
       alreadyLoadingDescription: "Вона завантажується з мережі в межах поточного завантаження.",
       downloadingInBackground: "Завантаження у фоновому режимі",
