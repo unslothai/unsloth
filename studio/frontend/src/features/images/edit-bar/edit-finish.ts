@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { translate } from "@/i18n";
-import { notifyGalleryChanged } from "@/lib/gallery-flags";
 import { toast } from "@/lib/toast";
 import { type GalleryImage, deleteGalleryImage, fetchGalleryBlob, getUnfinishedImages } from "../api";
 import { cutKeyBackground, erasedFrom, extendedFrom, openPicture, originalUrl, toPng } from "./edit-canvas";
@@ -61,7 +60,6 @@ async function finishLater(edit: UnfinishedEdit): Promise<void> {
       if ((await getUnfinishedImages(edit.key)).length === 0) throw new Error("gone");
     },
   );
-  notifyGalleryChanged("images");
   deliver(`image:${galleryId}`, kept);
 }
 

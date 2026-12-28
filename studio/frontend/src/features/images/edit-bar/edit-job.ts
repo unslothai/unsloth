@@ -80,6 +80,7 @@ export function galleryViewerImage(image: GalleryImage): ViewerImage {
 }
 
 export function deliver(key: string, image: GalleryImage): void {
+  notifyGalleryChanged("images");
   const shown = host?.key === key;
   host?.onEdited(image, shown, key);
   if (shown) return;
