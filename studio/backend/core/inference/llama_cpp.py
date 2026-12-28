@@ -13830,8 +13830,7 @@ _VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
 _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
 
-# While the screen is off, Windows moves an idle model out of the graphics memory of an AMD integrated GPU, because
-# llama.cpp takes memory there that the CPU sees too. "2" takes memory only the GPU sees, for the same large buffers.
+# "2" takes GPU-only memory; otherwise llama.cpp takes CPU-visible memory, which Windows moves out while the screen is off.
 _VULKAN_APU_GPU_MEMORY_ENV = "GGML_VK_UMA_DEVICE_LOCAL"
 _VULKAN_APU_GPU_MEMORY_SWITCH_ENV = "UNSLOTH_VULKAN_APU_GPU_MEMORY"
 # Measured with 96 GiB of fixed graphics memory; less than this was not measured.
@@ -44976,8 +44975,6 @@ class LlamaCppBackend:
     def _windows_apu_gpu_memory(
         self, env: Mapping[str, str], binary: Optional[str], model_path: Optional[str]
     ) -> bool:
-        """Whether this Vulkan launch asks for memory that only the GPU sees: Windows, an AMD APU whose
-        fixed graphics memory holds the weights, and a build that has the switch."""
         if (
             sys.platform != "win32"
             or not (binary and model_path)
@@ -44994,7 +44991,7 @@ class LlamaCppBackend:
             return fixed_mib >= _VULKAN_APU_GPU_MEMORY_MIN_MIB and fixed_mib > (
                 self._gguf_read_bytes(model_path) / 1024**2
             )
-        except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
+        except Exception as e:  # noqa: BLE001
             logger.debug("Vulkan APU memory: could not read this PC: %s", e)
             return False
 

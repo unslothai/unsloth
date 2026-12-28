@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""While the screen is off, Windows moves an idle Vulkan model out of the graphics memory of an AMD
-integrated GPU. Studio turns on llama.cpp's switch against it, on a build that has the switch."""
-
 from __future__ import annotations
 
 import shutil
@@ -13,7 +10,7 @@ import pytest
 import core.inference.llama_cpp as llama_cpp_module
 from core.inference.llama_cpp import LlamaCppBackend
 
-from .test_llama_cpp_placement import (  # noqa: F401 -- fixtures by name
+from .test_llama_cpp_placement import (  # noqa: F401
     _backend,
     _launch,
     _pinned_host_available_ram,
@@ -118,7 +115,6 @@ def _asked(
     platform = "win32",
     amd_apu = lambda *_a, **_kw: True,
 ):
-    """The rule alone, so a Windows runner can fake Linux too."""
     lib_dir = _build(tmp_path)
     fakes = {
         "_vulkan_targets_are_amd_igpus": amd_apu,
