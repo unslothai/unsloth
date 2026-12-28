@@ -385,7 +385,7 @@ export function useTranscription({
       });
   }, []);
 
-  // A listed row carries no times; saving over it before they load would lose them.
+  // A listed row has no times yet: saving it would lose them.
   const timesPending = Boolean(
     transcriptRecord &&
       (transcriptRecord.segment_count || transcriptRecord.has_words) &&

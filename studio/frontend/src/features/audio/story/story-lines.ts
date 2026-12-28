@@ -23,7 +23,6 @@ export interface StoryPart {
 export type StoryKind = "story" | "talk" | "long";
 
 const MOST = 400;
-/** About an hour and a half: a longer clip is hard to find a place in. */
 const MOST_LINES = 1000;
 const GAP = { inside: 0.1, split: 0.15, line: 0.35, paragraph: 0.5, heading: 0.9, scene: 1.3 };
 const SECONDS_A_LETTER = 1 / 15;
@@ -104,7 +103,6 @@ function chapterLines(
     const units: { spans: string[]; text: string; speaker: string }[] = [];
     for (const { id, text, speaker } of read) {
       const last = units.at(-1);
-      // One voice reads a paragraph in one breath, not stopping at the quotes.
       if (last && (single || last.speaker === speaker)) {
         last.spans.push(id);
         last.text += text;

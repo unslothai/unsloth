@@ -25,7 +25,6 @@ interface OpenModel {
   audio_required_inputs?: readonly string[] | null;
 }
 
-// VoxCPM2 and Maya1 read a description too, but do not ask for one.
 const DESIGNS = /Qwen3-TTS.*VoiceDesign|MOSS-VoiceGenerator|Maya1|VoxCPM2/i;
 
 const NEEDS_DESCRIPTION = /VoiceDesign|MOSS-VoiceGenerator|Maya1/i;

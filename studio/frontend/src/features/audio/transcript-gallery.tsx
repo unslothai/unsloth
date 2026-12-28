@@ -307,7 +307,7 @@ export function TranscriptGallery({
     });
   };
   const recordMenu = (record: TranscriptRecord, open: boolean) => (
-    // On its own page the menu can take the page away with it: a modal one would leave the app unclickable.
+    // Modal, it would leave the app unclickable.
     <DropdownMenu modal={!open} onOpenChange={(shown) => {
         setMenuOf(shown ? record.id : null);
         if (shown) setCopyLoad(preloadCopy(record));

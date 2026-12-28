@@ -14,7 +14,7 @@ import {
 } from "../transcribe-capabilities";
 import { transcribeLanguageFor } from "../transcribe-languages";
 
-// A select cannot hold an empty value, so "detect" travels as this.
+// A select cannot hold an empty value.
 const AUTO = "__auto__";
 
 function Toggle({

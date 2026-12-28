@@ -73,7 +73,6 @@ function labelsIn(lines: readonly string[]): Set<string> {
   );
 }
 
-/** Lines cut at a fixed width, as in plain-text books and PDFs, so a line end is no paragraph end. */
 function isWrapped(groups: readonly string[][]): boolean {
   const inside = groups.flatMap((lines) => lines.slice(0, -1)).filter((line) => line.trim() !== "");
   if (inside.length < 2) return false;
@@ -165,7 +164,7 @@ export function blocksOf(
   return { ...chaptersOf(blocks), script: names.size > 0 };
 }
 
-/** "1. The Storm" is a chapter only when "2." follows and there is text under each, not the next line of a list. */
+/** "1. The Storm" is a chapter only when "2." follows. */
 function nameNumbered(blocks: (Block & { head?: Head })[]) {
   const found = blocks.flatMap((block, i) => {
     const match = block.kind === "text" && !block.label && titleLike(block.text) ? NUMBERED.exec(block.text) : null;

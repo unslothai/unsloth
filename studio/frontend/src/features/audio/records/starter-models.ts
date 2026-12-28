@@ -135,7 +135,6 @@ export function readStarterSizesAgain() {
 
 export const starterSizeKnown = (id: string) => sizes.has(id) || asked.has(id);
 
-/** The exact download of the variant that would be fetched; the catalog's own figure can be of another. */
 export function useStarterSizes(starters: readonly Starter[], wanted: boolean) {
   const [, redraw] = useState(0);
   const reading = useReadings(({ n }) => n);

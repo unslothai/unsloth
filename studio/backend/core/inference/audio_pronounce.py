@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How this account wants words said: only the model sees the respelling, never the history."""
+"""Only the model sees the respelling, never the history."""
 
 from __future__ import annotations
 
@@ -18,19 +18,18 @@ MAX_ENTRIES = 200
 WORD_MAX = 80
 SAY_MAX = 200
 
-# Han, kana, Thai, Lao, Burmese and Khmer put no spaces between words: a word there has no edge.
+# Scripts with no spaces between words.
 _UNSPACED = re.compile(
     "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
     "\uf900-\ufaff\U00020000-\U0003ffff]"
 )
 _HANGUL = re.compile("[\uac00-\ud7a3]")
-# Korean writes these onto the end of a name, with no space.
+# Korean particles, attached to a name.
 _PARTICLES = re.compile(
     "(?:께서|에게서|에서|에게|에는|한테|으로서|으로써|으로|로서|로써|이랑|하고|부터|까지|보다|처럼|마다|"
     "조차|이라는|라는|이라고|라고|이라|이란|란|이나|이며|이고|이다|입니다|은|는|이|가|을|를|에|의|와|과|"
     "도|로|만|랑|나|야|아){1,2}(?![\uac00-\ud7a3])"
 )
-# Marks for the model, such as [laugh] or <sigh>, and links.
 _LEFT_ALONE = re.compile(
     r"(<[^<>\s][^<>\n]*>|\[[^\[\]\n]*\]|(?:https?://|www\.)[!-~]+)", re.IGNORECASE
 )
@@ -41,12 +40,10 @@ def _path() -> Path:
 
 
 def _exact(word: str) -> bool:
-    """IT and WHO are not "it" and "who"."""
     return word.isupper() and sum(map(str.isalpha, word)) > 1
 
 
 def _clean(entries: Iterable[Any]) -> list[dict[str, str]]:
-    """Trimmed and one per word, the last one winning; an entry with a blank side is dropped."""
     kept: dict[str, dict[str, str]] = {}
     for entry in entries:
         if not isinstance(entry, dict):
@@ -91,7 +88,7 @@ def _joins(inside: str, outside: str) -> bool:
 
 
 def _in_number(around: str) -> bool:
-    """The 5 of 2.5, 1,500 or 10:35, not of "in 2025, 5 came"."""
+    """The 5 of 2.5, not of "in 2025, 5 came"."""
     return len(around) == 3 and around[1] in ".,:" and around[0].isdigit() and around[2].isdigit()
 
 
@@ -145,7 +142,6 @@ def spoken(
     overrides: Optional[list[dict[str, str]]] = None,
     enabled: bool = True,
 ) -> str:
-    """The text for the model: saved entries, with this run's own on top."""
     if not enabled:
         return text
     return apply(text, [*load(), *(overrides or ())])

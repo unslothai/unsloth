@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the Audio page does to clips already made: download, change, join, and how to say words."""
+"""Audio page routes for clips already made."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ router = APIRouter()
 DOWNLOAD_FORMATS = ("wav", "mp3", "flac", "opus", "aac")
 _JOIN_GAP_SECONDS = {"story": 0.35, "talk": 0.25, "long": 0.15}
 _NOT_FOUND = "Audio not found."
-# Two at a time: each holds a processor core, and an encode the whole clip.
 _slots = CapacityLimiter(2)
 
 _T = TypeVar("_T")
@@ -56,12 +55,11 @@ async def _run(work: Callable[[], _T], limiter: Optional[CapacityLimiter] = None
 
 
 class _Left(Exception):
-    """The client went away, and nothing else wants the answer."""
+    pass
 
 
 @contextlib.asynccontextmanager
 async def _while_connected(request: Request) -> AsyncIterator[Callable[[], None]]:
-    """A check for the worker, so work nobody waits for gives its slot back."""
     from routes.inference import (
         _await_disconnect_then_cancel,
         _stop_local_disconnect_cancel_watcher,
@@ -91,7 +89,6 @@ def _owned(clip_id: str, missing: str = _NOT_FOUND) -> tuple[Path, dict[str, Any
 
 
 def _scratch() -> Path:
-    # inputs_dir's sweep removes a .tmp a crash left behind.
     return audio_inputs.inputs_dir() / f".{uuid.uuid4().hex}.clip.tmp"
 
 
@@ -149,7 +146,7 @@ async def get_audio_model_options(
     fields = None
 
     def _read() -> Optional[dict[str, Any]]:
-        # Only models the runtime names itself: any other name could be a path on this computer.
+        # Any other name could be a path on this computer.
         known = is_umbrella_id(model) or is_spec_vouched_id(model)
         return _model_options(model) if known else None
 
@@ -339,7 +336,6 @@ _SHARED_SETTINGS = ("language", "instructions", "voice", "options", "speed", "te
 
 
 def _shared(records: list[dict], names: tuple[str, ...]) -> dict[str, Any]:
-    """What every part agrees on; the parts themselves are about to be deleted."""
     first = records[0]
     return {
         name: first[name]
@@ -370,7 +366,6 @@ async def join_gallery_audio(
                 line.clip_id, f"The audio for line {number} is no longer in your history."
             )
             if audio_gallery._is_part(line.clip_id):
-                # Young again, so no other save drops it as an old part meanwhile.
                 os.utime(path)
             gap = _JOIN_GAP_SECONDS[body.kind] if line.gap_s is None else line.gap_s
             parts.append(audio_process.JoinPart(path, gap))

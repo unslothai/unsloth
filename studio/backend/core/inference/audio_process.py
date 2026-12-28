@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Trim, effects, background noise, fades and joining for gallery clips.
-
-NumPy only: Studio installs no SciPy on Windows. Minimum-phase filters keep a clip in time."""
+"""Trims, effects and joins for gallery clips. NumPy only: Studio installs no SciPy on Windows."""
 
 from __future__ import annotations
 
@@ -35,13 +33,12 @@ TAIL_SECONDS = {"room": 0.4, "hall": 1.8}
 _UNREADABLE = "This clip could not be read."
 _SPOOL_BYTES = 64 * 1024 * 1024
 _HOPS_PER_BLOCK = 256
-# Effects run with speech at -20 dBFS, so a quiet clip is driven as hard as a loud one.
 _WORK_RMS = 0.1
 _CEILING = 0.97
 _GATE = 1e-5
 _LOOP_SECONDS = 20
 _RAMP_SECONDS = 0.008
-# A WAV names its size in 32 bits.
+# WAV sizes are 32-bit.
 _WAV_MAX_BYTES = (1 << 32) - (1 << 16)
 
 Effect = Callable[[np.ndarray], np.ndarray]
@@ -61,8 +58,6 @@ class _Wave:
 
 
 class _Spool:
-    """Float samples, in memory while short and on disk when long."""
-
     def __init__(self, handle: Any, rate: int, channels: int):
         self._handle = handle
         self.rate = rate
@@ -111,7 +106,7 @@ def _samples(path: Path, near: Path) -> Iterator[Any]:
         with reader:
             yield _Wave(reader)
         return
-    # A separated stem is a float WAV, which wave cannot read.
+    # Stems are float WAVs, which wave cannot read.
     import av
 
     with _spool_file(near) as handle:
@@ -140,8 +135,6 @@ def _hop_power(block: np.ndarray, rate: int) -> np.ndarray:
 
 
 class _Loudness:
-    """RMS of the parts that are not silence, so pauses do not make speech read as quiet."""
-
     def __init__(self) -> None:
         self._sum = 0.0
         self._count = 0
@@ -159,8 +152,6 @@ class _Loudness:
 
 
 class _Fir:
-    """Streaming overlap-add convolution; the output is as long as the input."""
-
     def __init__(self, ir: np.ndarray, rate: int):
         ir = ir.reshape(len(ir), -1)
         self._over = len(ir) - 1
@@ -192,7 +183,7 @@ def _shelf(freqs: np.ndarray, corner: float, low_db: float, high_db: float) -> n
 
 
 def _fir(rate: int, gain: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
-    """Minimum-phase impulse response of a magnitude curve, through its cepstrum."""
+    """Minimum phase, so clips stay in time."""
     size, taps = 32768, 8192
     magnitude = np.maximum(gain(np.fft.rfftfreq(size, 1 / rate)), 1e-5)
     cepstrum = np.fft.irfft(np.log(magnitude), size)
@@ -256,8 +247,6 @@ def _saturated(block: np.ndarray, drive: float) -> np.ndarray:
 
 
 class _Loop:
-    """A seamless stretch of noise, repeated for as long as the clip lasts."""
-
     def __init__(self, tile: np.ndarray):
         self._tile = tile.astype(np.float32)
 
@@ -360,7 +349,7 @@ _BACKGROUND_MAKERS = {"rain": _rain, "cafe": _cafe, "hum": _hum}
 
 
 def _background(kind: str, rate: int, channels: int) -> _Loop:
-    # A fixed seed: the saved clip sounds exactly as its preview did.
+    # Fixed, so the saved clip matches its preview.
     rng = np.random.default_rng(20)
     return _Loop(_level(_BACKGROUND_MAKERS[kind](rng, rate, channels)))
 
@@ -372,7 +361,6 @@ def _mixed(blocks: Effect, amount: float) -> Effect:
 
 def _phone(rate: int, channels: int, amount: float) -> Effect:
     band = _fir(rate, lambda freqs: _high_pass(freqs, 300, 5) * _low_pass(freqs, 3400, 6))
-    # Filtered again afterwards: saturation puts harmonics back outside the band.
     before, after = _Fir(band, rate), _Fir(band, rate)
     return _mixed(lambda block: after(_saturated(before(block), 1 + 4 * amount)), amount)
 
@@ -471,9 +459,7 @@ def process(
     spec: dict[str, Any],
     check: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
-    """Trim, effect, background, fades, in that order, to 16-bit WAV at the clip's own rate.
-
-    ``check`` runs before each block and may raise to stop."""
+    """``check`` runs before each block and may raise to stop."""
     effect = spec.get("effect")
     amount = float(DEFAULT_AMOUNT if spec.get("amount") is None else spec["amount"])
     background = spec.get("background")
@@ -553,7 +539,6 @@ def process(
 
 
 def shifted_lines(lines: Any, start_s: float, end_s: float) -> Any:
-    """A joined clip's line times after a trim; lines cut away entirely are dropped."""
     if not isinstance(lines, list):
         return lines
     kept = []
@@ -591,7 +576,7 @@ def _shape(path: Path) -> tuple[int, int, bool]:
 
 
 def join(parts: list[JoinPart], dst: Path) -> tuple[dict[str, Any], list[tuple[float, float]]]:
-    """In order, with silence after each part but the last; returns each part's times too."""
+    """Returns each part's times too."""
     shapes = {path: _shape(path) for path in {part.path for part in parts}}
     rate = min(MAX_RATE, max(shape[0] for shape in shapes.values()))
     channels = min(2, max(shape[1] for shape in shapes.values()))
@@ -623,7 +608,7 @@ def join(parts: list[JoinPart], dst: Path) -> tuple[dict[str, Any], list[tuple[f
                         raise AudioInputError(
                             400, "Together these lines are too long for one file. Join fewer."
                         )
-                    # FFmpeg would make a mono part 3 dB quieter than the stereo ones.
+                    # FFmpeg makes mono parts 3 dB quieter.
                     doubled = reader.getnchannels() < channels
                     while data := reader.readframes(1 << 18):
                         if doubled:

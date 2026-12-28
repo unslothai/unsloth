@@ -100,7 +100,7 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
     color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
-/* Not the composer's own height: it grows with what is typed, and the tools must not move. */
+/* Not the composer's own height, which grows while typing. */
 .create-rail-clear {
   --dock: calc(142px * var(--ui-space-scale, 1));
   bottom: var(--dock);

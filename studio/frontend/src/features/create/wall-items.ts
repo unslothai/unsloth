@@ -195,7 +195,6 @@ export const tileMembers = (
     : [item];
 };
 
-/** What goes with an open clip: a split song as a whole, but one take alone, with the next one to show. */
 export function leaving(item: LibraryItem, items: readonly LibraryItem[]) {
   const members = tileMembers(item, items);
   if (item.audio?.workflow === "separate") return { gone: members, next: null };

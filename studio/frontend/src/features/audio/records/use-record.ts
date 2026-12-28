@@ -52,7 +52,6 @@ export function recordTitle(
 ): string {
   const own = item.fileName ?? item.name;
   if (item.name !== own) return baseName(item.name);
-  // A story's file is named after its title; its prompt is the whole text.
   if (ROLES[item.audio?.role ?? ""] && item.audio?.role !== "effect")
     return baseName(own);
   const prompt = item.media?.prompt ?? "";

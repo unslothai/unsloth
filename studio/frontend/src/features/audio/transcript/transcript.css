@@ -1,14 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* Hours of talk stay light: turns out of sight are not laid out. */
 .transcript-turn {
   margin-inline: -0.4em;
   padding-inline: 0.4em;
   content-visibility: auto;
   contain-intrinsic-size: auto 6rem;
 }
-/* The padding is taken back by the margin, so a lit word never moves its neighbours. */
 .transcript-word {
   margin: -0.03em -0.2em -0.08em;
   border-radius: 0.24em;

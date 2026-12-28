@@ -1010,7 +1010,6 @@ function Clock() {
   );
 }
 
-/** "Chapter 1" may come back in every part of a book, and a chapter may have no title. */
 const chapterKeys = ({ chapters }: Story) => {
   const seen = new Map<string, number>();
   return chapters.map(({ title }) => {

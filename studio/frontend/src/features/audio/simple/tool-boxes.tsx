@@ -920,7 +920,6 @@ export function MoodsChip({ onPress }: { onPress: () => void }) {
       type="button"
       aria-label="Moods"
       title="Laugh, whisper, sigh. Or type [ anywhere in the text"
-      // The text keeps its place while this is pressed.
       onPointerDown={(event) => event.preventDefault()}
       onClick={onPress}
       className={cn(SOFT, BARE.narrow)}

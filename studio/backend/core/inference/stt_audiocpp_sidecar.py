@@ -81,7 +81,7 @@ QWEN3_ALIGNER = CompanionModel(
 )
 _ALIGNED_FAMILIES = frozenset({"qwen3_asr"})
 _SELF_TIMED_FAMILIES = frozenset({"cohere_asr2"})
-# model_specs/cohere_asr2.json "languages"; any other fails the request instead of being guessed.
+# model_specs/cohere_asr2.json; any other language fails the request.
 _COHERE_ASR2_LANGUAGES = frozenset("en fr de es it pt nl pl el ar ja zh vi ko".split())
 # Without preserve_punctuation the runtime rebuilds text from aligned words, losing punctuation.
 _TIMESTAMP_OPTIONS = {

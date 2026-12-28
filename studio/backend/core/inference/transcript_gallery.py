@@ -36,7 +36,7 @@ _SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 class TranscriptPatchError(ValueError):
-    """A rename or a correction the record cannot take (an unknown id, a name too long)."""
+    pass
 
 
 def gallery_dir() -> Path:
@@ -316,7 +316,6 @@ _ORDERS = {
 
 
 def _in_order(rows: list, sort: str, ascending: bool, limit: int, before: str | None) -> tuple:
-    """A page of the newest-first ``rows`` in another order, and where the next one starts."""
     rows = sorted(rows, key = _ORDERS[sort], reverse = not ascending)
     start = int(before) if before and before.isdecimal() else 0
     end = start + limit
@@ -331,7 +330,6 @@ def list_transcripts(
     sort: str = "updated",
     ascending: bool = False,
 ) -> dict:
-    """``search`` keeps the transcripts whose title or text holds every word of it."""
     newest_first = sort == "updated" and not ascending
     words = (search or "").casefold().split()
     directory = gallery_dir()
@@ -395,7 +393,7 @@ def set_content(
     words: list | None,
     names: dict | None = None,
 ) -> dict | None:
-    """The corrected transcript; spans the caller leaves out stay as they were."""
+    """Spans left out stay as they were."""
     directory = gallery_dir()
     with gallery_flags.exclusive(directory):
         record = _read(directory, transcript_id)

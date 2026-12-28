@@ -12,7 +12,6 @@ import {
 
 import { cn } from "@/lib/utils";
 
-/** Draws its own bar in the popup's padding: a browser's covers the rows or takes their width. */
 export function PopupList({
   between = true,
   className,
@@ -94,7 +93,6 @@ export function popupKeys(event: KeyboardEvent<HTMLElement>) {
   next?.scrollIntoView({ block: "nearest" });
 }
 
-/** On a touch screen the search field would bring up the keyboard over the list. */
 export function popupFocus(event: Event) {
   if (!window.matchMedia("(pointer: coarse)").matches) return;
   event.preventDefault();

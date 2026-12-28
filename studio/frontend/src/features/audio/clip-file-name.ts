@@ -4,7 +4,7 @@
 import { AUDIO_WORKFLOWS, clipWorkflow } from "./workflows";
 
 const INVALID_CHARS = new Set('<>:"/\\|?*');
-// ext4, APFS and NTFS cap one path component at 255 bytes.
+// Filesystems cap a path component at 255 bytes.
 const MAX_NAME_BYTES = 255;
 const MAX_CLIP_TITLE_CHARS = 60;
 

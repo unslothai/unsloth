@@ -131,7 +131,7 @@ const isNoun = (token: Token | undefined) =>
 
 const nameHint = (name: string): Hint => ({ name });
 
-/** Ella is a name, but "Ella dijo" is she. */
+/** "Ella dijo" is she, not Ella. */
 const isPronoun = (tokens: readonly Token[], at: number) =>
   tokens[at].lower in PRONOUNS &&
   !(tokens[at].cap && WOMEN.has(tokens[at].lower) && !tokens.some(({ lower }) => /ó$|^(?:dijo|dice|pregunta)$/.test(lower)));
@@ -200,7 +200,7 @@ function subjectBefore(tokens: readonly Token[], verb: number): Hint | null {
   return found && found.end > at ? found.hint : from(0);
 }
 
-/** Polish leaves the pronoun out: "powiedziała" is she said. */
+/** Polish drops the pronoun: "powiedziała" is "she said". */
 const unnamed = (verb: string): Hint | null => (/ła$/.test(verb) ? { pronoun: "f" } : /ł$/.test(verb) ? { pronoun: "m" } : null);
 
 function hintAfter(text: string, open = false): Hint | null {
@@ -211,7 +211,6 @@ function hintAfter(text: string, open = false): Hint | null {
   const tokens = tokensOf(clause);
   let from = 0;
   if (!SPEECH_VERBS.has(tokens[0]?.lower) && LETTER.test(clause) && open) {
-    // "Well," Iris beamed. A quote that ends in a comma goes on into who says it, whatever the verb.
     const named = phraseAt(tokens, 0);
     if (named?.hint && tokens[named.end] && !tokens[named.end].cap && !STOPS.has(tokens[named.end].lower)) return named.hint;
     if (tokens[0] && !tokens[0].cap && !STOPS.has(tokens[0].lower)) {
@@ -235,7 +234,7 @@ function hintAfter(text: string, open = false): Hint | null {
   return null;
 }
 
-/** The dog "was called Rex", they "called it Rex": a name, not a call. */
+/** "called it Rex" names, it does not call. */
 function isNaming(tokens: readonly Token[], verb: number, text: string): boolean {
   if (!/^call(?:s|ed)$/.test(tokens[verb].lower) || /[,:]$/.test(text)) return false;
   const before = tokens.slice(0, verb).filter(({ lower }) => !isAdverb(lower)).at(-1)?.lower ?? "";
@@ -266,7 +265,7 @@ const BEFORE_OPEN = /[\s([{—–\-/“‘>*_]/;
 
 interface Marks {
   single: boolean;
-  /** German and Danish books turn the guillemets round. */
+  /** German and Danish guillemets point inward. */
   turned: boolean;
   hyphen: boolean;
 }
@@ -415,7 +414,6 @@ interface Known {
 const calm = (word: string) =>
   word.length > 1 && word === word.toUpperCase() && /\p{L}{2}/u.test(word) ? word.charAt(0) + word.slice(1).toLowerCase() : word;
 
-/** "Mr Walter", "Walter Finch" and "Walter" are one speaker. */
 class People {
   readonly all: Known[] = [];
   late = false;
@@ -726,7 +724,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
       piece.key = `${words}#${times}`;
       if (piece.hint && "name" in piece.hint) people.find(piece.hint.name);
     }
-  // After every name in the text: found first, "Walter" would take the place of "Walter Finch".
+  // After the names, or "Walter" would hide "Walter Finch".
   for (const { pieces } of paras)
     for (const piece of pieces) {
       const chosen = piece.key && choices[piece.key];

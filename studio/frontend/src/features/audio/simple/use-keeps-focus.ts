@@ -3,7 +3,6 @@
 
 import { type RefObject, useEffect } from "react";
 
-/** When the pressed button goes away its box takes focus, or the keyboard restarts at the top. */
 export function useKeepsFocus(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const box = ref.current;

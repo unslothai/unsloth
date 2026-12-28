@@ -71,7 +71,6 @@ export function useAudioSource({
   onChange: (next: AudioSourceSelection | null) => void;
   maxRecordSeconds?: number;
   active?: boolean;
-  /** Another tool was picked: what is being recorded or added is finished, not thrown away. */
   keep?: boolean;
 }) {
   const [state, dispatch] = useReducer(

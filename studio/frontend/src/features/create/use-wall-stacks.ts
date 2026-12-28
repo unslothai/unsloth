@@ -34,7 +34,7 @@ export function useWallStacks(active: boolean, page: WallMedia): WallStack[] {
   return useMemo(
     () =>
       active
-        ? // After stacking, or an older version could be the face of its stack.
+        ?
           inOrder(
             wallStacks(
               wallItems(items, {

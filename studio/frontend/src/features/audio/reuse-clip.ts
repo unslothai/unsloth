@@ -9,7 +9,7 @@ export interface ClipRecipe {
   instructions: string;
   language: string;
   temperature: number | null;
-  /** The model's own settings, without the voice and the seed: the same seed would make the same clip. */
+  /** Without the seed, which would repeat the clip. */
   options: Record<string, Scalar>;
 }
 

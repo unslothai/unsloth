@@ -30,7 +30,6 @@ export const SPEECH_VERBS = set(`
   stwierdził stwierdziła
 `);
 
-/** Speech verbs that also tell of something else, so they need the quote right beside them. */
 export const LOOSE_VERBS = set(
   "smiled grinned nodded shrugged went goes began begins tried finished pressed ordered called calls thought thinks decided sang read",
 );

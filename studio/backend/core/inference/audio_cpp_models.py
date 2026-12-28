@@ -278,7 +278,7 @@ def _stable_audio_music(names: Iterable[str]) -> MusicSpec:
     if re.search(r"(^|[-_ /.])sfx([-_ /.]|$)", text):
         return replace(spec, modes = (_STABLE_AUDIO_SFX,), edit_rate = None)
     if "medium" in text:
-        # 6 min 20 s: arXiv 2605.17991, table 1.
+        # arXiv 2605.17991, table 1.
         return replace(
             spec,
             modes = (
@@ -2185,7 +2185,7 @@ _VOICE_FILE_RE = re.compile(r"(?:^|/)embeddings/([A-Za-z0-9][A-Za-z0-9_-]*)\.saf
 
 
 def _voices_beside(model: "AudioCppModel", variant: AudioCppVariant) -> dict[str, Any]:
-    """PocketTTS ships each voice as a file beside its GGUF and lists none in its spec."""
+    """PocketTTS lists no voices in its spec."""
     voices = sorted(m[1] for f in variant.files if (m := _VOICE_FILE_RE.search(f.path)))
     rest = tuple(o for o in model.spec_options if o["name"] != "voice")
     if len(voices) < 2:

@@ -358,7 +358,6 @@ export function useAudioModelSlot({
       ttsLoadInFlight.current = true;
       busyRef.current = "loading";
       setBusy("loading");
-      // Not before it is busy: a clip that waits for this model would start with the old one.
       setTtsNext(null);
       setTtsOpening(repoId);
       const replacesChat =

@@ -28066,7 +28066,7 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
             raise RequestValidationError(exc.errors()) from None
 
     tts_stats: dict = {}
-    # Read now: the generation fills in the model's recommended values.
+    # Before the generation fills in recommended values.
     sampling = {
         name: value for name, value in _client_sampling(payload).items() if value is not None
     }
@@ -28189,8 +28189,7 @@ def _pronunciation_settings(body) -> dict[str, Any]:
 
 
 def _audio_generate_settings(payload, sampling: dict, seed: Optional[int]) -> dict[str, Any]:
-    """What the request sent, so history can restore it; call after the generation, which adds the
-    built-in voice to audio_options only when the model has it."""
+    """Call after the generation, which adds the built-in voice."""
     from models.inference import _names_a_file
 
     options = {
@@ -29056,7 +29055,6 @@ async def _dispatch_audio_workflow(
 
 
 def _mark_role(extra_meta: dict[str, Any], body) -> None:
-    """A take is saved as a music variation is, so history and the Library read one take number."""
     if body.part:
         extra_meta["role"] = "part"
     elif body.take is not None:

@@ -7,7 +7,7 @@ export type NewsKind = "images" | "video" | "audio";
 
 const KINDS: readonly NewsKind[] = ["images", "video", "audio"];
 const SEEN_PREFIX = "unsloth_create_news_seen:";
-/** Goes up with the cards, so who saw the last ones sees the new ones once. */
+/** Raise it with the cards to show them once more. */
 const EDITION = "@2";
 
 export const newsOrder = (first: NewsKind): NewsKind[] => [

@@ -18,7 +18,7 @@ import {
 export type { RecordSound } from "./sound-shape";
 
 const MAX_BYTES = 60 * 1024 * 1024;
-/** An upload does not say how long it is, and a small file can hold hours. */
+/** A small upload can hold hours and does not say so. */
 const MAX_UNKNOWN_BYTES = 12 * 1024 * 1024;
 const MAX_SECONDS = 10 * 60;
 const AT_ONCE = 3;
@@ -56,7 +56,6 @@ export async function soundOfBlob(blob: Blob): Promise<RecordSound> {
   );
 }
 
-/** Decoded here when it is short; otherwise the server sends its outline. */
 export async function readItemSound(item: LibraryItem): Promise<RecordSound> {
   let seconds = item.audio?.durationS ?? item.media?.durationS ?? null;
   const most =

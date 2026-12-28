@@ -52,7 +52,7 @@ function instructionsPanel(
     workflows,
     title,
     summary: (value) => value.instructions.trim() || null,
-    // Request fields, not spec options, so the settings keep every option.
+    // Request fields, not spec options.
     claims: [],
     appliesTo: (ctx) =>
       instructionsKindFor(ctx) === kind &&

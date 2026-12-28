@@ -36,7 +36,6 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
     const generation = ++refreshGeneration.current;
     try {
       const { audio } = await listAudioGallery(0, PAGE_SIZE, null);
-      // Return the caller's fetch: a persisted generation must not be told otherwise.
       if (generation !== refreshGeneration.current) return audio;
       galleryCache.clips = audio;
       setClips(audio);
@@ -72,7 +71,7 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
     galleryCache.selectedId = id;
     setSelectedId(id);
     const clip = galleryCache.clips.find((candidate) => candidate.id === id);
-    // Keep another page's unsaved clip: it may be the only copy.
+    // May be the only copy.
     const otherPage =
       clip !== undefined &&
       fallbackClipRef.current !== null &&

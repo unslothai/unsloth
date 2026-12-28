@@ -26,7 +26,7 @@ interface Line {
 }
 type Measure = (text: string, size: number, bold: boolean) => number;
 
-/** Adobe's widths for the two built-in fonts, characters 32 to 126. */
+/** Adobe widths, characters 32 to 126. */
 const widths = (list: string) => list.split(" ").map(Number);
 const REGULAR = widths(
   "278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 278 278 584 584 584 556 1015 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 278 278 278 469 556 333 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 334 260 334 584",
@@ -271,7 +271,7 @@ export function textPdf(page: TranscriptPage): Uint8Array<ArrayBuffer> {
   );
 }
 
-/** The built-in PDF fonts only write Latin, so other scripts are drawn with the computer's own. */
+/** Built-in PDF fonts are Latin only. */
 async function picturePdf(
   page: TranscriptPage,
 ): Promise<Uint8Array<ArrayBuffer>> {

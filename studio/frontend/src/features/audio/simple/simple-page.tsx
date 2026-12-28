@@ -90,7 +90,6 @@ const HEADS: Record<
   },
 };
 
-/** Beside a roomy page the scrollbar counts as the edge; otherwise both sides keep its width, so the page stays centered. */
 const GUTTER = "[scrollbar-gutter:stable_both-edges]";
 const GUTTER_ROOMY = "@min-[56rem]/simple:[scrollbar-gutter:stable]";
 
@@ -129,7 +128,6 @@ export function SimplePage({
 }) {
   const { title, line, list } = HEADS[changing ? "change" : tool];
   const all = useLibraryStore((state) => state.items);
-  // Before it is ready, clips on their way would look like none.
   const status = useLibraryStore((state) => state.status);
   const place = pairOf(tool) ? tabOf(tool) : tool;
   const listed = tool !== "voices" && tool !== "transcribe";

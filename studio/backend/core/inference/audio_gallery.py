@@ -31,13 +31,11 @@ logger = get_logger(__name__)
 # ids are file stems; restrict to safe chars so a crafted id cannot escape the directory
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
-# One line of a story until it is joined: reachable by id, but never listed, counted or capped.
-# The id says so too, so a save can tell parts from clips without opening every sidecar.
 PART_ROLE = "part"
 _PART_ID_RE = re.compile(r"part-[0-9a-f]{32}")
 _PART_KEEP_SECONDS = 7 * 24 * 3600
 _PART_MAX_BYTES = 2 * 1024 * 1024 * 1024
-# The size cap spares parts this new: their story may still be in the making.
+# Not parts this new: their story may still be in the making.
 _PART_SPARE_SECONDS = 3600
 
 
@@ -197,7 +195,6 @@ def _after_save(audio_id: str) -> None:
 
 
 def _drop_old_parts(directory: Path) -> None:
-    """The parts of a story nobody finished, and the oldest ones over the size cap."""
     try:
         parts = []
         for path in _clip_wavs(directory, parts = True):

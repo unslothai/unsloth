@@ -162,7 +162,7 @@ export function Wave({
     >
       {width > 0 && (
         <>
-          {/* Out of the flow: at its box's width it would stop the box from getting narrower. */}
+          {/* Absolute, or the box could never shrink. */}
           <div className={cn("absolute inset-y-0 left-0", !pick && "opacity-25 dark:opacity-40")}>{bars("")}</div>
           {pick ? (
             <>

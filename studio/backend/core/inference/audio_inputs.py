@@ -142,8 +142,7 @@ def _expired(meta: dict[str, Any], now: Optional[float] = None) -> bool:
 
 
 def hold(input_id: str, kept: bool) -> None:
-    """A saved transcript plays its recording, so that one outlives the day an upload gets; the
-    byte cap still applies."""
+    """The byte cap still applies."""
     if not _valid_id(input_id):
         return
     path = _sidecar(inputs_dir(), input_id)
@@ -345,7 +344,7 @@ def encode_file(
     to_keep: bool = False,
     check: Callable[[], None] = lambda: None,
 ) -> str:
-    """The media type; ``check`` runs before each frame and may raise to stop."""
+    """``check`` runs before each frame and may raise to stop."""
     import av
 
     container_format, codec, media_type, fixed_rate = _SPEECH_ENCODINGS[fmt]
@@ -664,7 +663,6 @@ def sweep(
         live.sort(reverse = True)
         running = {True: 0, False: 0}
         for kept, touched, input_id, size in live:
-            # Only inputs that stay count toward the cap, so one eviction does not doom every older one.
             alone = kept or now - touched < _IN_USE_SECONDS
             used = running[kept] if alone else sum(running.values())
             if running[kept] and used + size > byte_cap and input_id != keep:

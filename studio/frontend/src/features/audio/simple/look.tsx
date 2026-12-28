@@ -38,7 +38,6 @@ export const CHOICE =
 export const LINK =
   "cursor-pointer rounded-sm font-medium text-foreground underline decoration-foreground/25 underline-offset-4 outline-none hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
 
-/** Only the list inside scrolls: a bar on the box would square its corners. */
 export const POPUP = "flex-col gap-2 overflow-hidden! rounded-[24px] p-2.5";
 export const POPUP_ROOM = 12;
 

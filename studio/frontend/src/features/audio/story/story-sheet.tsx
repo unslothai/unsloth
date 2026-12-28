@@ -230,7 +230,7 @@ const Paragraph = memo(function Paragraph({
         const first = pieces.findIndex(acts);
         const words = pieces.map((piece, i) =>
           !locked && (piece.odd || piece.known) ? (
-            // A real button cannot break across lines with the text.
+            // A button cannot break across lines.
             <span
               key={i}
               role="button"

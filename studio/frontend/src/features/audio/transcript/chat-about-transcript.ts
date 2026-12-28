@@ -16,7 +16,6 @@ export function chatAboutTranscript(
   runtime.setActiveThreadId(null);
   runtime.setActiveProjectId(null);
   runtime.setIncognito(newChatsStartTemporary());
-  // Stage after navigating: a new chat empties the box.
   void navigate({ to: "/chat", search: { new: crypto.randomUUID() } }).then(
     () =>
       useChatArtifactsStore

@@ -402,7 +402,6 @@ function LibraryView({
     status === "ready" && !folderId && !filtersActive(filters),
     (example) => nameMatches(example, terms),
   );
-  // The list is made anew on every draw; its names are not.
   const exampleKeys = examples.map(({ id }) => exampleSelectKey(id)).join();
   const orderedKeys = useMemo(
     () => [

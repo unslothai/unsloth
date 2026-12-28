@@ -13,7 +13,6 @@ ALWAYS_TIMESTAMPED = frozenset(
     {"moss_transcribe_diarize", "vibevoice_asr", "parakeet_tdt", "kroko_asr"}
 )
 ON_REQUEST_TIMESTAMPS = frozenset({"qwen3_asr", "cohere_asr2"})
-# Its text is whole, while a word it could not place is missing from the timed ones.
 _WHOLE_TEXT_FAMILIES = frozenset({"cohere_asr2"})
 _SUB_WORD_FAMILIES = frozenset({"nemotron_asr"})
 _SPAN_KEYS = ("words", "segments", "speaker_turns")
@@ -228,7 +227,6 @@ def punctuate_words(words: list[dict], text: str) -> list[dict]:
 
 
 def _with_untimed(words: list[dict], text: str) -> list[dict]:
-    """Words the aligner gave no time stand in the gap they were said in, so none go missing."""
     tokens = [unit for token in text.split() for unit in _split_cjk(token) if _letters(unit)]
     units = [(i, unit) for i, word in enumerate(words) for unit in _split_cjk(word["word"])]
     if len(tokens) <= len(units):
@@ -247,7 +245,6 @@ def _with_untimed(words: list[dict], text: str) -> list[dict]:
         count = a_end - a
         if tag not in ("insert", "replace") or b_end - b <= count:
             continue
-        # The same words spelled another way are not missing: they are at one end of these.
         if count and alike(a, b_end - count, count) > alike(a, b, count):
             missing, before = tokens[b : b_end - count], a
         else:

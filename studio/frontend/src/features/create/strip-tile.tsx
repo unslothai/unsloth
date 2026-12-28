@@ -45,7 +45,7 @@ function StripTile({
   const label = favorite ? "Remove from favorites" : "Add to favorites";
   return (
     <div
-      // Out of the flow, or a large picture would stretch its tile.
+      // Absolute, or a large picture stretches its tile.
       className="group group/thumb relative aspect-square shrink-0 [&>button:first-child]:absolute [&>button:first-child]:inset-0"
       onContextMenu={(event) => {
         event.preventDefault();

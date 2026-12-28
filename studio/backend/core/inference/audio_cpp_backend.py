@@ -183,7 +183,7 @@ def _reread_after_download(model: AudioCppModel, hf_token: Optional[str]) -> Aud
 _READS_TOP_LEVEL_LANGUAGE = frozenset({"voxcpm1", "audio8_tts", "supertonic"})
 # voxcpm2 takes no instruct option; it reads a leading (description) on the text.
 _DESCRIPTION_IN_TEXT = frozenset({"voxcpm2"})
-# Its spec takes any option, but src/models/pocket_tts/session.cpp reads neither of these.
+# session.cpp ignores both, whatever the spec accepts.
 _READS_NO_DESCRIPTION = frozenset({"pocket_tts"})
 # Supertonic's tokenizer refuses anything but a bare ISO code.
 _LANGUAGE_CODE_FAMILIES = frozenset({"supertonic"})
@@ -999,8 +999,7 @@ class AudioCppBackend:
             body["voice"] = voice
         described = bool(instructions and str(instructions).strip())
         if model.family == "ming3_tts":
-            # It reads neither the top-level voice nor voice_id without its template
-            # (ming3_tts/session.cpp), and a description takes the place of a voice.
+            # ming3_tts/session.cpp: no voice without its template, and a description replaces it.
             named = body.pop("voice", None)
             if described:
                 default_options["template_name"] = "voice_design"

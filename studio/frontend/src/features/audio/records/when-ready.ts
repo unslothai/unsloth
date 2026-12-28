@@ -26,7 +26,6 @@ export const usePlayWhenReady = create<{
 
 const LISTED_WITHIN_MS = 8000;
 
-/** A refresh that another overtakes ends early, so this waits for the item itself. */
 function listed(id: string): Promise<LibraryItem | null> {
   const find = () =>
     useLibraryStore.getState().items.find((item) => item.id === id) ?? null;

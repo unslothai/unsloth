@@ -54,7 +54,7 @@ export const useStoryRun = create<StoryRun>()(
       joined: [],
       made: {},
     }),
-    // Only ids: a reload picks the lines up again, and the text is not left on this computer.
+    // Ids only: the text is not kept on this computer.
     { name: "unsloth_audio_story_parts", version: 1, partialize: ({ made }) => ({ made }) },
   ),
 );
@@ -65,7 +65,6 @@ const message = (error: unknown) => (error instanceof Error && error.message ? e
 
 let turn = 0;
 let loaded: string | null = null;
-/** The page says which model is loaded: another one stops the reading, or its voices would change half way. */
 export function storyModelIs(model: string | null) {
   loaded = model;
 }
@@ -99,7 +98,7 @@ async function speak(voice: VoiceCard, text: string, voiceOption: string | null)
 
 const keyOf = (line: StoryLine, job: StoryJob) => lineKey(line, job.model, job.sayings);
 
-/** Kept even when the run was stopped meanwhile, so going on does not make it twice. */
+/** Kept though stopped, so it is not made twice. */
 function make(line: StoryLine, job: StoryJob): Promise<string> {
   const key = keyOf(line, job);
   const busy = inFlight.get(key);
@@ -168,7 +167,6 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
       else void greetNewClip(clip.id, () => false);
       return true;
     } catch (error) {
-      // The server drops a part after a week; it is made again.
       const lost = /line (\d+) is no longer/i.exec(message(error));
       const line = lost && again < lines.length ? lines[Number(lost[1]) - 1] : undefined;
       if (!line || mine !== turn) throw error;
@@ -210,7 +208,6 @@ async function work(job: StoryJob, mine: number, without: boolean) {
       streak += 1;
       set(({ failed }) => ({ failed: { ...failed, [line.id]: message(problem) } }));
       if (streak >= GIVE_UP) {
-        // The model is gone, not the words: the lines are not to blame.
         set({ phase: "stopped", now: null, error: message(problem), failed: {}, ...pauseClock() });
         return;
       }

@@ -148,7 +148,6 @@ export function Box({
           {run.making?.onStop ? (
             <button
               type="button"
-              // The second half of a double press on the button that was here.
               onClick={(event) => event.detail > 1 || run.making?.onStop?.()}
               className={SOFT}
             >

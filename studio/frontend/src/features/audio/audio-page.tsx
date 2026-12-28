@@ -720,7 +720,6 @@ export function AudioPage({
     setFallbackClip,
     setSelectedId,
     pendingTranscribeRelease,
-    // Waiting clips were asked of this model, so a new one loads after them.
     replayQueuedTtsPick: useCallback(() => {
       if (useRunQueueStore.getState().waiting.length === 0) replayQueuedTtsPick();
     }, [replayQueuedTtsPick]),
@@ -1060,7 +1059,6 @@ export function AudioPage({
     },
     [transitionWorkflow, runBusy, setPrompt],
   );
-  // The model a clip was made with has to be loaded before its settings mean anything.
   const restoreRecipe = useRef<((clip: AudioGalleryClip) => void) | null>(null);
   const [remaking, setRemaking] = useState<AudioGalleryClip | null>(null);
   const handleUseTextAgain = useCallback(
@@ -1107,7 +1105,6 @@ export function AudioPage({
     },
     [transitionWorkflow, runBusy, ttsWorkflow, setPrompt, setAudioInstructions],
   );
-  // Once its page is the one on screen, so the settings land on that page's model.
   useEffect(() => {
     if (!remaking || clipWorkflow(remaking) !== ttsWorkflow || busy === "loading") return;
     if (status?.active_model === remaking.model) {
@@ -1123,7 +1120,6 @@ export function AudioPage({
           label: "Load it",
           onClick: () => {
             setRemaking({ ...clip, settings: { ...clip.settings, asked: true } });
-            // It turns busy a moment later; idle after that means it did not open.
             void Promise.resolve(pickRecommendedModel(clip.model)).finally(() =>
               window.setTimeout(
                 () =>
@@ -1413,7 +1409,6 @@ export function AudioPage({
   const voicesOpen = useVoicesPage(({ open }) => open);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
-  // Asking with no model waits for one, per tool.
   const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
   const setAsk = useCallback(
     (tool: SimpleTool, how: "choose" | "run" | null) =>
@@ -1513,7 +1508,6 @@ export function AudioPage({
   const speaksSaved = [status?.audio_workflows].some(
     (can) => can?.includes("speak") && can.includes("clone"),
   );
-  // Set once Speech is the page on screen, so it lands on that page's model.
   const [voiceToUse, setVoiceToUse] = useState<SpeakVoiceValue | null>(null);
   const needsCopy =
     toolKey === "speak" && connection === null && voiceToUse?.source === "saved" && !speaksSaved;

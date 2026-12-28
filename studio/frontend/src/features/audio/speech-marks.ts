@@ -28,9 +28,9 @@ const square = (tag: string) => `[${tag}]`;
 const angle = (tag: string) => `<${tag}>`;
 const higgs = (kind: string) => (tag: string) => `<|${kind}:${tag}|>`;
 
-/** Only marks the model's own page names; a family left out reads them aloud as words. */
+/** A family left out reads marks aloud. */
 const MARKS: Record<string, readonly SpeechMark[]> = {
-  // huggingface.co/ResembleAI/chatterbox-turbo names these three.
+  // huggingface.co/ResembleAI/chatterbox-turbo
   chatterbox_turbo: marks("Sounds", square, "laugh, chuckle, cough"),
   // huggingface.co/fishaudio/s2-pro
   fish_audio: [
@@ -50,7 +50,7 @@ const MARKS: Record<string, readonly SpeechMark[]> = {
       "whisper, low voice, loud, shouting, screaming, singing, emphasis, short pause, pause",
     ),
   ],
-  // huggingface.co/k2-fsa/OmniVoice names this one.
+  // huggingface.co/k2-fsa/OmniVoice
   omnivoice: marks("Sounds", square, "laughter"),
   // huggingface.co/maya-research/maya1
   maya1: [

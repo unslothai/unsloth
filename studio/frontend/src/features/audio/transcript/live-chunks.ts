@@ -104,7 +104,6 @@ function softest(levels: readonly number[], from: number): number {
 
 const LATELY = 3;
 
-// Averaged, so one slow answer does not stop live words. The first also warms the model up.
 export function fallsBehind(runs: readonly LiveRun[]): boolean {
   const from = Math.max(0, runs.length - LATELY);
   const late = runs

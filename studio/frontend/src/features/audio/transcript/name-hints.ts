@@ -15,7 +15,6 @@ export interface NameHint {
 
 const NAME = "(\\p{Lu}[\\p{L}\\p{M}'’-]+(?: \\p{Lu}[\\p{L}\\p{M}'’-]+)?)";
 const any = (words: string) => `(?:${words})`;
-// Only the lead-in ignores case; the name must be capitalised.
 const eitherCase = (phrase: string) =>
   phrase.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
 

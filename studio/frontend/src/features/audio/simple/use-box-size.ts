@@ -3,7 +3,7 @@
 
 import { useLayoutEffect, useState } from "react";
 
-/** The node is state, not a ref: a dialog's content mounts a render later than its page. */
+/** State, not a ref: a dialog mounts its content a render later. */
 export function useBoxSize<T extends HTMLElement>() {
   const [box, setBox] = useState<T | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });

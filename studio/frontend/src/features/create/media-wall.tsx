@@ -1023,7 +1023,7 @@ export function MediaWall({
   const navigate = useNavigate();
   const page = useRef({ action, onEnhance, menuItems });
   page.current = { action, onEnhance, menuItems };
-  // One function for good, or every tile would draw again with each progress tick.
+  // Stable, or every tile redraws on each progress tick.
   const tileMenu = useCallback(
     (item: LibraryItem) => page.current.menuItems?.(item),
     [],

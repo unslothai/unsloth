@@ -13,7 +13,6 @@ type Pause = readonly [from: number, to: number];
 const TAG = /^\[[^\]]*\]$|^<[^>]*>$/;
 const STOPS = /[.!?…]["”’')\]]*$/;
 const BREAKS = /[,;:—–]["”’')\]]*$/;
-/** A pause this far, as a share of the clip, from where a sentence should end is some other pause. */
 const REACH = 0.16;
 
 const weight = (word: string) => {

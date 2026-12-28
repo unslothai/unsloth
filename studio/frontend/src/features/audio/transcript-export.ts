@@ -140,7 +140,7 @@ export function toJson(input: TranscriptExport): string {
   )}\n`;
 }
 
-/** A dot in a title may be a time or "Dr. Smith", so only these are cut off. */
+/** Not at every dot: "Dr. Smith". */
 export const AUDIO_ENDING = /\.(wav|mp3|flac|ogg|oga|opus|m4a|aac|webm|mp4)$/i;
 
 export function exportFileName(title: string, ext: string): string {

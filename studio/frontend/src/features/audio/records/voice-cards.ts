@@ -98,7 +98,7 @@ async function hearVoice(
     const made = await generateAudio(
       line || `Hello, I'm ${voice.name}. This is how I sound.`,
       {
-        // Kept out of the history, even if the tab closes before it is deleted.
+        // Kept out of the history even if the tab closes first.
         part: true,
         audio_options:
           host.voiceOption && voice.option

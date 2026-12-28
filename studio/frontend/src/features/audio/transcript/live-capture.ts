@@ -27,7 +27,7 @@ function wavOf(parts: readonly Int16Array<ArrayBuffer>[], rate: number): Blob {
   return new Blob([header, ...parts], { type: "audio/wav" });
 }
 
-/** Older Firefox refuses a microphone at another rate than its own, so that is tried next. */
+/** Older Firefox rejects other sample rates. */
 function listenTo(stream: MediaStream) {
   let problem: unknown;
   for (const options of [{ sampleRate: RATE }, undefined]) {
@@ -73,7 +73,7 @@ export async function openLiveCapture({
     parts.push(kept);
     onSamples(samples);
   };
-  // The tap only runs while it reaches a destination.
+  // Runs only while connected to a destination.
   sink.gain.value = 0;
   source.connect(tap).connect(sink).connect(context.destination);
   void context.resume().catch(() => undefined);

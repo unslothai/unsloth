@@ -154,7 +154,6 @@ export function PartsPick({
         if (Math.abs(event.clientX - current.startX) < DRAG_THRESHOLD_PX)
           return;
         current.active = true;
-        // Captured only once it is a drag, so a plain click still seeks.
         event.currentTarget.setPointerCapture(event.pointerId);
       }
       const range = dragToRange(current.anchorS, at, limits);
@@ -178,7 +177,7 @@ export function PartsPick({
     drag.current = null;
     const moved = current.kind === "edge" || current.active;
     if (moved) {
-      // The click ending a drag must not seek; a touch drag may send none, so it lapses.
+      // The click that ends a drag must not seek.
       suppressClick.current = true;
       window.setTimeout(() => {
         suppressClick.current = false;

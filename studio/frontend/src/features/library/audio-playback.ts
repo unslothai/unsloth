@@ -56,7 +56,6 @@ function set(next: Partial<Playback>): void {
 }
 
 let releaseFile: (() => void) | null = null;
-/** A recording sent in a chat has no link to stream from. */
 function wholeFile(item: LibraryItem): Promise<string> {
   releaseFile?.();
   const file = acquireObjectUrl(`sound:${itemVersion(item)}`, () =>
@@ -172,7 +171,7 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
     set({ playing: false, ended: true });
   };
   audio.onerror = () => {
-    // A stream link expires; one that already played gets a new one, once.
+    // Links expire: renew once.
     const reached = audio.currentTime;
     if (mine === generation && reached > 0 && !again) void load(track, reached, true);
     else failed(track, audio.error?.message ?? "", mine);
@@ -224,7 +223,7 @@ function start(track: Track, mine: number): void {
   player?.play().catch((error: unknown) => {
     const refused = error instanceof Error ? error.name : "";
     if (refused === "AbortError") return;
-    // Safari wants a press before the first sound: leave it ready to be pressed.
+    // Safari needs a press first.
     if (refused === "NotAllowedError") return void (mine === generation && set({ playing: false }));
     failed(track, error, mine);
   });
@@ -257,7 +256,6 @@ export function pausePlayback(): void {
 }
 
 export function resumePlayback(): void {
-  // While it loads, the player still holds the clip before it.
   if (!(state.track && player) || state.playing) return;
   if (state.ended) player.currentTime = 0;
   start(state.track, generation);
@@ -308,7 +306,7 @@ export function useLibraryAudioPlaying(id: string): boolean {
 }
 
 if (typeof document !== "undefined")
-  // Capture: media events do not bubble, and the app's own player is not in the document.
+  // Capture: media events do not bubble.
   document.addEventListener(
     "play",
     ({ target }) =>
