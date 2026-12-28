@@ -700,7 +700,6 @@ def _refuse_random_experts(formats):
 
 
 def _refuse_unscaled_experts(model, checkpoint_files):
-    """Before 5.13 transformers joins the codes of experts that are not read here and drops their scales."""
     if _transformers_release() >= (5, 13):
         return
     scanned = _scan(checkpoint_files)
