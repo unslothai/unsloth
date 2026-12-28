@@ -29,9 +29,8 @@ _INT8_POOL_MAX = {_LTX25: 78.5}
 _INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 
 
-# Radeon chips whose 16 GB cards run MiniMax-H3 video in a 32 GB PC: the RX 9060 XT was run, the RX 9070 (XT) loads alike.
+# 16 GB cards only: a 32 GB R9700 is refused in a 32 GB PC.
 _RADEON_H3_VIDEO = frozenset({"gfx1200", "gfx1201"})
-# A 32 GB card (R9700) is refused in such a PC.
 _RADEON_H3_VIDEO_MAX_GIB = 17.0
 
 

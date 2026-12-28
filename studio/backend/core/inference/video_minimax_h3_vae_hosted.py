@@ -129,8 +129,7 @@ def h3_native_vae_parts(state: dict[str, Any], heads: int) -> dict[str, list]:
 
 
 def _pin_while_reading() -> bool:
-    """A small PC with a Radeon pins the VAE at the end of the load. Until then the converted weights would be 5 GB of
-    private RAM, which Linux writes to swap while the blocks are read and pinned."""
+    """Pinned only at the end of the load, 5 GB of converted weights went to swap on a small Radeon PC."""
     from .video_minimax_h3_residency import H3_VAE_PINNED_SWAP_ENV, _small_radeon_pc
     from .video_minimax_h3_te import h3_te_pin_allowed
 

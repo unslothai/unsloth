@@ -1286,8 +1286,7 @@ def _streamed_host_tensors(target: Any, groups: Optional[list] = None) -> list:
 
 
 def _unlocked_blocks_mib(denoiser: Any) -> int:
-    """Blocks a Radeon reads from the file in every step. A conditioner copy in their place sent 13 to 16 GB to swap
-    (RX 9060 XT, 31 GB of RAM). 0 elsewhere, where that is unmeasured."""
+    """Blocks a small Radeon PC reads from the file in every step: a conditioner copy in their place sent 13 GB to swap."""
     from .video_minimax_h3_residency import _small_radeon_pc, h3_offload_groups
 
     if denoiser is None or not _small_radeon_pc():
@@ -1520,7 +1519,7 @@ class _MappedLayerReadAhead:
 
 
 def install_h3_te_read_ahead(text_encoder: Any, *, logger: Any = None) -> None:
-    """For a "stream_lazy" conditioner on Linux with an NVIDIA card or in a 32 GB PC with a 16 GB Radeon, when mapped layers outgrow the page cache."""
+    """For a "stream_lazy" conditioner whose mapped layers outgrow the page cache. Linux: NVIDIA, or ``_small_radeon_pc``."""
     import os
 
     target = getattr(text_encoder, "model", None)

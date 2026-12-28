@@ -225,8 +225,7 @@ def read_ahead(
     *,
     rocm: bool = False,
 ) -> Optional[EncoderReadAhead]:
-    """``hosts`` as in ``EncoderReadAhead``; ``owner`` keeps the measured disk speed for the next prompts; ``rocm`` as in
-    ``pinned_file_reader``."""
+    """``hosts`` as in ``EncoderReadAhead``; ``owner`` keeps the measured disk speed for the next prompts."""
     from .pinned_file_read import _Pace, pinned_file_reader
 
     if not wanted(device):

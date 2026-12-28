@@ -1112,15 +1112,13 @@ def _unchanged_pages(pagemap: Any, leaf: Any) -> bool:
     raw = pagemap.read((last - first + 1) * 8)
     if len(raw) != (last - first + 1) * 8:
         return False
-    # bit 63 in RAM, 62 in swap, 61 a page of the file
+    # bits 63 in RAM, 62 in swap, 61 of the file
     state = np.frombuffer(raw, dtype = np.uint64) >> np.uint64(61)
     return bool(((state == 0) | (state == 5)).all())
 
 
 def cool_mapped_blocks(transformer: Any) -> int:
-    """Before the decode: marks the file pages of the streamed blocks as the first to go when RAM is needed.
-
-    An RX 9060 XT PC with 31 GB of RAM kept 15 GB of them and wrote 3 GB of page-locked RAM to swap instead."""
+    """Before the decode, the blocks' file pages may go first: Linux kept them and swapped page-locked RAM out instead."""
     if transformer is None or not _small_radeon_pc():
         return 0
     from .video_minimax_h3_te import _file_mappings, _mapped_page_release
