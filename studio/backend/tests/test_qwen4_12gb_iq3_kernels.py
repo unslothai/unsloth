@@ -25,6 +25,7 @@ PROFILES = {
     "rtx50": dict(CARD, cuda_card = ("NVIDIA GeForce RTX 5070", "12.0")),
     "q8": dict(RTX30, extra_args = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]),
     "ub1024": dict(RTX30, extra_args = ["--ubatch-size", "1024"]),
+    "wsl": dict(RTX30, wsl = True),
     "off": dict(RTX30, env = {"UNSLOTH_CUDA_QWEN4_STEP_KERNELS": "0"}),
 }
 CELLS = {
@@ -55,6 +56,8 @@ def test_q4_keeps_both(plans):
     assert KERNELS | SHARE <= plans["q4_rtx30"]
 
 
-@pytest.mark.parametrize("name", ["iq3_rtx50", "iq3_q8", "iq3_ub1024", "iq3_off", "iq3_win"])
+@pytest.mark.parametrize(
+    "name", ["iq3_rtx50", "iq3_q8", "iq3_ub1024", "iq3_wsl", "iq3_off", "iq3_win"]
+)
 def test_untimed_launches_get_neither(plans, name):
     assert not (KERNELS | SHARE) & plans[name]
