@@ -108,3 +108,28 @@ def test_production_browser_uses_exact_cache_qualified_profile_ids(monkeypatch):
     assert checked==[(REPO,PQ,517312992,"verified-cache")]
     assert result.variants[0].runtime_requirement.qualified_runtime_ids==["vulkan-profile","hip-profile"]
     assert result.default_variant=="Q2_0"
+
+
+def test_no_downloaded_prismml_candidate_does_not_submit_hash_work(monkeypatch):
+    from hub.services.models import prismml_browser as browser
+    row=GgufVariantDetail(filename=PQ,quant="PQ2_0",size_bytes=517312992,downloaded=False)
+    response=GgufVariantsResponse(repo_id=REPO,variants=[row],default_variant="PQ2_0")
+    monkeypatch.setattr(browser._QUALIFICATION_POOL,"submit",lambda *a,**k:pytest.fail("unmeasured row submitted hash work"))
+    result=asyncio.run(browser.annotate_prismml_browser_response_async(REPO,response))
+    assert result.variants[0].runtime_requirement.qualified_runtime_ids==[]
+    row.downloaded=True
+    assert asyncio.run(browser.annotate_prismml_browser_response_async("another/repo",response)) is response
+
+
+def test_qualification_submission_failure_releases_slot(monkeypatch):
+    from hub.services.models import prismml_browser as browser
+    response=GgufVariantsResponse(repo_id=REPO,variants=[
+        GgufVariantDetail(filename=PQ,quant="PQ2_0",size_bytes=517312992,downloaded=True)
+    ])
+    def reject(*args,**kwargs):
+        raise RuntimeError("test executor refused work")
+    monkeypatch.setattr(browser._QUALIFICATION_POOL,"submit",reject)
+    with pytest.raises(RuntimeError,match="test executor refused"):
+        asyncio.run(browser.annotate_prismml_browser_response_async(REPO,response))
+    assert browser._QUALIFICATION_SLOT.acquire(blocking=False)
+    browser._QUALIFICATION_SLOT.release()

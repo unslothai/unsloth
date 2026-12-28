@@ -4172,9 +4172,9 @@ async def get_gguf_variants(
         )
         context_lengths = dict(zip(read_models, context_values))
 
-        from hub.services.models.prismml_browser import annotate_prismml_browser_response
+        from hub.services.models.prismml_browser import annotate_prismml_browser_response_async
 
-        projected = annotate_prismml_browser_response(
+        projected = await annotate_prismml_browser_response_async(
             repo_id, answer.response, local_path = local_path,
         )
         response = GgufVariantsResponse.model_validate(projected, from_attributes = True)
