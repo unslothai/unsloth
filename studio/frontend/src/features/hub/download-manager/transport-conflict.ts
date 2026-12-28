@@ -114,9 +114,9 @@ function engramTableDiffers(job: ManagedDownload, req: DownloadRequest): boolean
 }
 
 // Jobs without a file list are adoptable only by unscoped requests.
-function scopedFileSetDiffers(
+export function scopedFileSetDiffers(
   job: ManagedDownload,
-  req: DownloadRequest,
+  req: Pick<DownloadRequest, "files">,
 ): boolean {
   if (!req.files || req.files.length === 0) return false;
   if (!job.scopedFiles) return true;

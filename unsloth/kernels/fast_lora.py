@@ -18,6 +18,7 @@ from .utils import (
     get_lora_parameters,
     get_lora_parameters_bias,
     get_lora_master_parameters_bias,
+    Float8Tensor,
     _lora_fused_ok,
     matmul_lora,
     torch_amp_custom_fwd,
@@ -26,7 +27,7 @@ from .utils import (
 from . import rms_layernorm as _rms_layernorm
 from . import dequant_cache as _dq
 from .fp8_lora import has_fp8_dgrad
-from ..rocm_build import is_rocm_torch
+from ..rocm_build import is_rocm_torch, rocm_version
 
 _is_compiling = torch.compiler.is_compiling
 
@@ -132,6 +133,16 @@ def _lora_dropout_p(
     if p == 0:
         return 0.0
     return p if p < 1 else None
+
+
+def has_silu_activation(mlp):
+    """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
+    from transformers.activations import ACT2FN
+
+    activation = getattr(mlp, "act_fn", None)
+    return type(activation) in (type(ACT2FN["silu"]), torch.nn.SiLU) and (
+        getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
+    )
 
 
 def lora_bias_blocks_fused(proj):
@@ -406,16 +417,27 @@ def _t(x):
     return None if x is None else x.t()
 
 
-# gfx12 bf16 GEMMs can read past operands when the inner dim is not a multiple of 64 (#22051).
-_KTAIL = 64
+# gfx12 16-bit GEMMs can read past operands when the inner dim is not a multiple of 128 (#22051),
+# except past an operand whose width is a multiple of 512.
+_KTAIL = 128
+_KWIDTH = 512
 _KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
 _KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
 _KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
 
 
+def _rocm_repaired(version):
+    """AMD repaired it in ROCm 10.1 (HIP 7.16; ROCm 10.0 is HIP 7.15). A wheel without a HIP version names ROCm's own."""
+    try:
+        version = tuple(int(part) for part in str(version).split(".")[:2])
+    except ValueError:
+        return False
+    return (7, 16) <= version < (10, 0) or version >= (10, 1)
+
+
 def _ktail_device_indices():
     """Read once at import: a lazy fill in the traced backward is a graph break."""
-    if _KTAIL_OFF or not is_rocm_torch(torch):
+    if _KTAIL_OFF or not is_rocm_torch(torch) or _rocm_repaired(rocm_version(torch)):
         return frozenset()
     try:
         count = torch.cuda.device_count()
@@ -461,6 +483,24 @@ def _ktail_keep(t, device):
     return keep
 
 
+def tokens_mm(a, b):
+    if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
+        return torch.mm(a, b)
+    if torch.is_autocast_enabled(a.device.type):  # mm would cast the copies to new, tight ones
+        dtype = torch.get_autocast_dtype(a.device.type)
+        a, b = a.to(dtype), b.to(dtype)
+    return torch.mm(_spare_rows(a.t()).t(), _spare_rows(b))
+
+
+def _spare_rows(x):
+    # The width limit needs whole rows in memory: mm clones an expanded or stepped x, maybe along the tokens.
+    if x.shape[1] % _KWIDTH == 0 and x.stride(1) == 1 and x.stride(0) >= x.shape[1]:
+        return x
+    # Not a no-op: the kernel reads on to the end of its tile, at most 512 values (1 KB) past x.
+    rows = max(_KTAIL, -(-512 // x.shape[1]))
+    return torch.cat((x, x.new_zeros((rows, x.shape[1]))))[: x.shape[0]]
+
+
 def _tokens_addmm_(out, a, b, alpha):
     # Device first: off-ROCm, a traced backward must not guard on the token count.
     if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
@@ -468,7 +508,7 @@ def _tokens_addmm_(out, a, b, alpha):
     K = a.shape[1]
     K0 = K - K % _KTAIL
     if K0 and not _is_compiling():
-        # Tail GEMM reads the last 64 tokens in place, overlap masked to 0; the view must be 16-byte aligned.
+        # Tail GEMM reads the last 128 tokens in place, overlap masked to 0; the view must be 16-byte aligned.
         tail_a, tail_b = a[:, K - _KTAIL :], b[K - _KTAIL :]
         copy_a = a.shape[0] <= b.shape[1]
         if (tail_b if copy_a else tail_a).data_ptr() % 16 == 0:
@@ -596,12 +636,13 @@ def _mlp_fused_ok(
     downW_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
     # All or none: the forward and backward of one module use one order.
     return (
-        _lora_fused_ok(gateW, gateW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(upW, upW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(downW, downW_quant, dtype, allow_fp16)
+        _lora_fused_ok(gateW, gateW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(upW, upW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(downW, downW_quant, dtype, allow_fp16, fp8)
     )
 
 
@@ -614,12 +655,17 @@ def _qkv_fused_ok(
     VW_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
     return (
-        _lora_fused_ok(QW, QW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(KW, KW_quant, dtype, allow_fp16)
-        and _lora_fused_ok(VW, VW_quant, dtype, allow_fp16)
+        _lora_fused_ok(QW, QW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(KW, KW_quant, dtype, allow_fp16, fp8)
+        and _lora_fused_ok(VW, VW_quant, dtype, allow_fp16, fp8)
     )
+
+
+def _has_fp8_weight(*weights):
+    return any(isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn for W in weights)
 
 
 def _record_fused(ctx, fused_dtype):
@@ -1027,7 +1073,7 @@ class LoRA_MLP(torch.autograd.Function):
         plain = dropout_p is None and gateBias is None and upBias is None and downBias is None
         if plain:
             fused = _mlp_fused_ok(
-                gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype, dora_fp16
+                gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype, dora_fp16, fp8 = True
             ) and _lora_traced_ok(gateA, gateB, upA, upB, downA, downB, X = X)
             gateXA = upXA = None
             # Eager only: traced, the shared intermediate fails the block compile (saved output aliasing).
@@ -1116,7 +1162,8 @@ class LoRA_MLP(torch.autograd.Function):
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
         ctx.biases = (gateBias is not None, upBias is not None, downBias is not None)
-        ctx.fused = fused
+        # FP8 keeps its backward: fused, it would pass torchao's FP8 weight to addmm_, which refuses it.
+        ctx.fused = fused = fused and not _has_fp8_weight(gateW, upW, downW)
         _record_fused(ctx, dtype if fused else None)
         ctx.global_buffer = plain
         ctx.dora_glu = dora_glu
@@ -1771,7 +1818,7 @@ class LoRA_QKV(torch.autograd.Function):
             X_for_matmul = X.reshape(-1, X.shape[-1])  # a sliced X cannot be viewed flat
         if dropout_p is None and QBias is None and KBias is None and VBias is None:
             fused = _qkv_fused_ok(
-                QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16
+                QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16, fp8 = True
             ) and _lora_traced_ok(QA, QB, KA, KB, VA, VB, X = X)
             QXA = KXA = VXA = None
             # Eager only, as in LoRA_MLP.
@@ -1837,7 +1884,7 @@ class LoRA_QKV(torch.autograd.Function):
         ctx.inplace = inplace and (not _rms_layernorm._SAVE_OUTPUT or _may_overwrite_input(X))
         ctx.dropout_p = dropout_p or (0.0, 0.0, 0.0)
         ctx.biases = (QBias is not None, KBias is not None, VBias is not None)
-        ctx.fused = fused
+        ctx.fused = fused = fused and not _has_fp8_weight(QW, KW, VW)
         _record_fused(ctx, dtype if fused else None)
         return Q, K, V
 
@@ -2113,7 +2160,7 @@ class LoRA_W(torch.autograd.Function):
         fused = fused_w = False
         if dropout_p is None and bias is None:
             fused = _lora_traced_ok(A, B, X = X)
-            fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16)
+            fused_w = fused and _lora_fused_ok(W, W_quant, dtype, dora_fp16, fp8 = True)
             XW = matmul_lora(
                 X, W, W_quant, A, B, S, fused = fused_w, fused_checked = dtype if fused_w else None
             )
@@ -2130,8 +2177,8 @@ class LoRA_W(torch.autograd.Function):
         ctx.save_for_backward(A, B, X, mask)
         ctx.dropout_p = dropout_p
         ctx.has_bias = bias is not None
-        ctx.fused = fused
-        _record_fused(ctx, dtype if fused_w else None)
+        ctx.fused = fused = fused and not _has_fp8_weight(W)
+        _record_fused(ctx, dtype if fused and fused_w else None)
         return XW
 
     @staticmethod

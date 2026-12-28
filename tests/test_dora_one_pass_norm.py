@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA's one pass row norm (unsloth/kernels/dora_norm.py) against float64, on the CPU through Triton's interpreter:
-packed NF4 (flat and double quantized) and dense 16-bit weights, split and unsplit sums, sizes that do not fill a
-tile, and shapes it has to leave to the factored norm. TRITON_INTERPRET must be set before triton imports, so the
-check runs in a subprocess."""
+"""DoRA one pass row norm vs float64; subprocess since TRITON_INTERPRET must precede triton."""
 
 import importlib.util
 import os

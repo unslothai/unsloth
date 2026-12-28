@@ -423,7 +423,7 @@ def test_preference_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatc
     )
     assert len(base_losses) == len(pg_losses) == 3
     assert e0 == 0 and e1 >= 3, (e0, e1)
-    # All decoder calls except the one verify forward must run on the shared stream.
+    # All decoder calls but the one verify forward must use the shared stream.
     assert min(base_seen) >= 2 * B * (P // 2), base_seen
     assert sum(n > min(base_seen) - B * (P // 2) for n in pg_seen) <= 1, (pg_seen, base_seen)
     if kind == "dpo" and not rounded:

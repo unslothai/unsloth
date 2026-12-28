@@ -25,6 +25,12 @@ CACHE_ENV = {
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
     "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
 }
+_PROFILE_FIXED = {
+    # Forces 3p: a 1p choice in claude_desktop_config.json otherwise overrides appliedId.
+    "deploymentMode": "3p",
+    # Auto mode needs a server judge for each command, which a local model can't run; keep it off.
+    "autoModeEnabled": False,
+}
 _BUNDLE = "com.anthropic.claudefordesktop"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _APP_BEHAVIOR_KEYS = {
@@ -182,6 +188,7 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
+            **_PROFILE_FIXED,
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
@@ -217,7 +224,7 @@ def set_model(expected: dict, label: str, window: int) -> None:
     except FileNotFoundError:
         raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**current, "inferenceModels": models})
+    _write(profile, {**current, **_PROFILE_FIXED, "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 
@@ -369,22 +376,34 @@ def _linux_main_pid(running: list) -> Optional[int]:
     return None
 
 
+_TRAY_GRACE_S = 5
+
+
 def quit_app(timeout: float = 30) -> bool:
+    """Call only after the user agrees to lose unsent work."""
     running = pids()
     if not running:
         return True
-    if sys.platform == "darwin":
-        command = ["osascript", "-e", f'quit app id "{_BUNDLE}"']
-    elif os.name == "nt":
+    if os.name == "nt":
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
     else:
-        command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
-    deadline = time.monotonic() + timeout
+        # Not AppleScript on macOS: it needs an Automation permission Unsloth Desktop can't request.
+        main = _linux_main_pid(running) if sys.platform != "darwin" else None
+        command = ["kill", "-TERM", str(main or running[0])]
+    started = time.monotonic()
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         _run(command, timeout)
-    while time.monotonic() < deadline:
-        if not pids():
+    pending = set(running) if os.name == "nt" else set()
+    while time.monotonic() < started + timeout:
+        running = pids()
+        if not running:
             return True
+        pending.intersection_update(running)
+        if pending and time.monotonic() >= started + min(_TRAY_GRACE_S, timeout / 2):
+            command = ["taskkill", "/F", "/T", *(a for pid in pending for a in ("/PID", str(pid)))]
+            pending.clear()
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _run(command, timeout)
         time.sleep(0.3)
     return False
 

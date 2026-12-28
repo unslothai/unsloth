@@ -17,7 +17,7 @@ def join_when_started(thread: threading.Thread, timeout: float = 5.0) -> bool:
             thread.join(timeout = max(remaining, 0.0))
         except RuntimeError:
             if remaining <= 0:
-                # is_alive() is False before start.
+                # is_alive() False before start.
                 return False
             time.sleep(0.005)
             continue

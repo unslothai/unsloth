@@ -15,7 +15,7 @@ const PRESETS = readSrc(
 test("preset menu actions use Hugeicons' upload and clipboard-paste", () => {
   assert.match(
     PRESETS,
-    /<HugeiconsIcon icon=\{Upload01Icon\}[^>]*\/>\s*Load settings from an image/,
+    /<HugeiconsIcon icon=\{Upload01Icon\}[^>]*\/>\s*\{importLabel\}/,
   );
   assert.match(
     PRESETS,
@@ -49,6 +49,6 @@ test("component file fields are the selects' 36px", () => {
   );
   assert.match(
     page,
-    /onChange=\{\(e\) => onValueChange\(e\.target\.value\)\}\s*className="h-9 font-mono text-xs"/,
+    /onChange=\{\(e\) => setVaeFile\(e\.target\.value\)\}\s*className="h-9 font-mono text-xs"/,
   );
 });

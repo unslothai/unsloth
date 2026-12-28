@@ -77,7 +77,6 @@ PAYLOADS = {
         "has_more": True,
         "next_before_mtime": 1760000000.5,
         "next_before_id": "clip-1",
-        "next_before_pin": None,
     },
     ("GET", TRANSCRIPTS): {
         "transcripts": [
@@ -107,7 +106,6 @@ KINDS = [
             "height": 512,
             "seed": 7,
             "created_at": 1.5,
-            "pinned": False,
         },
         "image:1",
     ),
@@ -121,7 +119,7 @@ KINDS = [
         "audio",
         "audio",
         {"url": f"{BASE}/v1/audio/gallery/clip-1/file", "workflow": "clone", "voice_id": "voice-1"},
-        "audio:|1760000000.5|clip-1",
+        "audio:1760000000.5|clip-1",
     ),
     (
         "transcript",
@@ -148,16 +146,10 @@ PAGES = [
     ("image:20", IMAGES, {"limit": "2", "offset": "20"}, "image:21"),
     ("video:4", VIDEOS, {"limit": "2", "offset": "4"}, None),
     (
-        "audio:3.0|1760000001.25|clip-9",
-        AUDIO,
-        {"limit": "2", "before_pin": "3.0", "before_mtime": "1760000001.25", "before_id": "clip-9"},
-        "audio:|1760000000.5|clip-1",
-    ),
-    (
-        "audio:|1760000001.25|clip-9",
+        "audio:1760000001.25|clip-9",
         AUDIO,
         {"limit": "2", "before_mtime": "1760000001.25", "before_id": "clip-9"},
-        "audio:|1760000000.5|clip-1",
+        "audio:1760000000.5|clip-1",
     ),
     (
         f"transcript:{WHEN}|tr-0",
@@ -193,16 +185,16 @@ def test_a_failed_mint_leaves_download_url_empty(monkeypatch):
 @pytest.mark.parametrize(
     "args,message",
     [
-        ({"kind": "image", "cursor": "audio:|1.0|clip-1"}, "not from list_media(kind='image')"),
+        ({"kind": "image", "cursor": "audio:1.0|clip-1"}, "not from list_media(kind='image')"),
         ({"kind": "audio", "cursor": "image:5"}, "not from list_media(kind='audio')"),
         ({"kind": "image", "cursor": "image:-1"}, "malformed"),
-        ({"kind": "audio", "cursor": "audio:1.0|clip-1"}, "malformed"),
-        ({"kind": "audio", "cursor": "audio:|1.0|../x"}, "malformed"),
+        ({"kind": "audio", "cursor": "audio:|1.0|clip-1"}, "malformed"),
+        ({"kind": "audio", "cursor": "audio:1.0|../x"}, "malformed"),
         ({"kind": "transcript", "cursor": "transcript:"}, "malformed"),
-        ({"kind": "audio", "cursor": "audio:|e|clip-1"}, "malformed"),
-        ({"kind": "audio", "cursor": "audio:|1e999|clip-1"}, "malformed"),
+        ({"kind": "audio", "cursor": "audio:e|clip-1"}, "malformed"),
+        ({"kind": "audio", "cursor": "audio:1e999|clip-1"}, "malformed"),
         ({"kind": "audio", "cursor": "audio:..|1.0|clip-1"}, "malformed"),
-        ({"kind": "audio", "cursor": "audio:|1.0|clip-1\n"}, "malformed"),
+        ({"kind": "audio", "cursor": "audio:1.0|clip-1\n"}, "malformed"),
         ({"kind": "image", "cursor": "image:5\n"}, "malformed"),
         ({"kind": "image", "limit": 0}, None),
         ({"kind": "image", "limit": 51}, None),

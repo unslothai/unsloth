@@ -12,6 +12,7 @@ from typing import Iterator, Optional
 
 __all__ = [
     "AUTO_NUM_PROC_CAP",
+    "AutoWorkers",
     "MEMORY_BUDGET_FRACTION",
     "NUM_PROC_ENV_VAR",
     "WORKER_MEMORY_BUDGET_GB",
@@ -22,6 +23,7 @@ __all__ = [
     "multiprocessing_start_method",
     "reset_warning_state",
     "resolve_responses_only_num_proc",
+    "workers_that_pay",
 ]
 
 # A positive integer forces that count, with no cap or start-method veto; "0"/"none" forces in-process.
@@ -39,6 +41,29 @@ MEMORY_BUDGET_FRACTION = 0.5
 ZOO_MIN_ROWS_FOR_MULTIPROC = 5_000
 
 _WARNED: set = set()
+
+
+class AutoWorkers(int):
+    """A worker count that nobody asked for: a map() may do without it."""
+
+    automatic = True
+
+    def __reduce__(self):
+        return int, (int(self),)
+
+
+def workers_that_pay(
+    num_proc,
+    dataset,
+    min_rows: int = ZOO_MIN_ROWS_FOR_MULTIPROC,
+):
+    """An automatic count only from min_rows rows on: starting workers takes seconds and copies the tokenizer into each."""
+    if not getattr(num_proc, "automatic", False):
+        return num_proc
+    try:
+        return num_proc if len(dataset) >= min_rows else None
+    except TypeError:
+        return num_proc
 
 
 def reset_warning_state() -> None:
@@ -414,8 +439,15 @@ def get_dataset_num_proc(
     if isinstance(desired, int) and not isinstance(desired, bool) and desired <= 1:
         return _serial(serial_as_none)
 
-    if desired is None or not isinstance(desired, int) or isinstance(desired, bool):
+    if (
+        desired is None
+        or not isinstance(desired, int)
+        or isinstance(desired, bool)
+        or getattr(desired, "automatic", False)
+    ):
         num_proc = _auto_num_proc()
+        if num_proc is not None:
+            num_proc = AutoWorkers(num_proc)
     else:
         num_proc = _clamp_by_memory(desired)
 
@@ -488,7 +520,6 @@ def _zoo_auto_sizer_forks() -> bool:
 
 
 def _serial_for_the_zoo(value: Optional[int]) -> Optional[int]:
-    """Pass 1 when train_on_responses_only would auto-size None; otherwise keep the value."""
     if value is not None or not _zoo_auto_sizer_forks():
         return value
     _warn_once(

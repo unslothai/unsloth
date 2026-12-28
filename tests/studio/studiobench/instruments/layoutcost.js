@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Off by default as it perturbs; maxMs 0 means below clockGranularityMs, not free. */
+/* Off by default: perturbs. maxMs 0: under clockGranularityMs, not free. */
 
 (function () {
   "use strict";
@@ -10,30 +10,30 @@
     return;
   }
 
-  const W = window;
+  var W = window;
 
   if (W.__sbLayoutCostInstalled) {
     return;
   }
   W.__sbLayoutCostInstalled = true;
 
-  const VIEWPORT_CLASS = "aui-stream-viewport";
-  const STABILIZER_PROP = "--aui-scroll-stabilizer";
-  const MAX_KEYS = 24;
-  const OTHER_KEY = "__other__";
+  var VIEWPORT_CLASS = "aui-stream-viewport";
+  var STABILIZER_PROP = "--aui-scroll-stabilizer";
+  var MAX_KEYS = 24;
+  var OTHER_KEY = "__other__";
 
-  // Capture before the app can replace performance.now.
-  const perf = W.performance;
-  const rawNow =
+  // Capture before app can swap performance.now.
+  var perf = W.performance;
+  var rawNow =
     perf && typeof perf.now === "function" ? perf.now.bind(perf) : null;
-  const now =
+  var now =
     rawNow ||
     function () {
       return Date.now();
     };
-  const hasHiResClock = !!rawNow;
+  var hasHiResClock = !!rawNow;
 
-  const doc = W.document || null;
+  var doc = W.document || null;
 
   function nowStamp() {
     try {
@@ -42,6 +42,7 @@
       return null;
     }
   }
+
 
   function freshTiming() {
     return { totalMs: 0, maxMs: 0, samples: 0 };
@@ -59,7 +60,7 @@
       moCallbacks: 0,
       moRecords: 0,
       customPropSets: 0,
-      stabilizerPropSets: 0,
+      stabilizerPropSets: 0
     };
   }
 
@@ -67,7 +68,7 @@
     return {
       scrollHeightRead: freshTiming(),
       scrollTo: freshTiming(),
-      moCallback: freshTiming(),
+      moCallback: freshTiming()
     };
   }
 
@@ -78,11 +79,11 @@
       observersWithAriaExpandedFilter: 0,
       observeCalls: 0,
       viewportObserver: freshMoBucket(),
-      other: freshMoBucket(),
+      other: freshMoBucket()
     };
   }
 
-  const state = {
+  var state = {
     active: false,
     counters: freshCounters(),
     timings: freshTimings(),
@@ -95,28 +96,28 @@
       scrollTop: false,
       scrollTo: false,
       mutationObserver: false,
-      customProps: false,
+      customProps: false
     },
     unavailable: [],
     selfCost: null,
     clockGranularityMs: null,
-    // Sink so the discarded read cannot be optimised out.
-    sink: 0,
+    // Stops the unused read being optimised out.
+    sink: 0
   };
 
-  const originals = {
+  var originals = {
     scrollHeightDesc: null,
     scrollTopDesc: null,
     scrollToDesc: null,
     setPropertyDesc: null,
-    MutationObserver: null,
+    MutationObserver: null
   };
 
   function markUnavailable(name, reason) {
     try {
       state.unavailable.push({ name: name, reason: reason });
     } catch (e) {
-      /* throwing here would take the app with it */
+      /* a throw kills the app */
     }
   }
 
@@ -128,23 +129,23 @@
     }
   }
 
-  // Keyed by descriptor, not element, so detached DOM is not pinned; keys are capped.
+  // Key by descriptor, not element: no pinned detached DOM; capped keys.
 
   function keyFor(el) {
     try {
       if (!el || typeof el !== "object") {
         return "unknown";
       }
-      let tag = "";
+      var tag = "";
       try {
         tag = String(el.tagName || el.nodeName || "?").toLowerCase();
       } catch (e) {
         tag = "?";
       }
-      let cls = "";
-      let isViewport = false;
+      var cls = "";
+      var isViewport = false;
       try {
-        const list = el.classList;
+        var list = el.classList;
         if (list) {
           if (list.length > 0) {
             cls = String(list[0] || "");
@@ -152,7 +153,7 @@
           isViewport = !!list.contains && list.contains(VIEWPORT_CLASS);
         }
       } catch (e) {
-        /* SVG and exotic hosts: fall through with what we have */
+        /* SVG, exotic hosts: use what we have */
       }
       return tag + (cls ? "." + cls : "") + (isViewport ? "[vp]" : "");
     } catch (e) {
@@ -161,12 +162,12 @@
   }
 
   function bucketFor(el) {
-    let key = keyFor(el);
-    let b = state.breakdown[key];
+    var key = keyFor(el);
+    var b = state.breakdown[key];
     if (b) {
       return b;
     }
-    let isOther = false;
+    var isOther = false;
     if (state.breakdownKeyCount >= MAX_KEYS) {
       state.breakdownCapped = true;
       key = OTHER_KEY;
@@ -183,7 +184,7 @@
       scrollTopWrites: 0,
       scrollToCalls: 0,
       scrollToMs: 0,
-      scrollToMaxMs: 0,
+      scrollToMaxMs: 0
     };
     state.breakdown[key] = b;
     if (!isOther) {
@@ -192,7 +193,8 @@
     return b;
   }
 
-  const ElementProto =
+
+  var ElementProto =
     typeof W.Element === "function" && W.Element.prototype
       ? W.Element.prototype
       : null;
@@ -202,7 +204,7 @@
       markUnavailable(name, "Element.prototype is not available");
       return null;
     }
-    let d = null;
+    var d = null;
     try {
       d = Object.getOwnPropertyDescriptor(proto, name);
     } catch (e) {
@@ -221,7 +223,7 @@
   }
 
   function installScrollHeight() {
-    const d = grabDescriptor(ElementProto, "scrollHeight");
+    var d = grabDescriptor(ElementProto, "scrollHeight");
     if (!d || typeof d.get !== "function") {
       if (d) {
         markUnavailable("scrollHeight", "descriptor has no getter");
@@ -229,7 +231,7 @@
       return;
     }
     originals.scrollHeightDesc = d;
-    const origGet = d.get;
+    var origGet = d.get;
     try {
       Object.defineProperty(ElementProto, "scrollHeight", {
         configurable: true,
@@ -238,25 +240,25 @@
           if (!state.active) {
             return origGet.call(this);
           }
-          const t0 = now();
-          // Outside try/catch: a throwing native getter must reach the app unchanged.
-          const value = origGet.call(this);
+          var t0 = now();
+          // No try/catch: native getter throws must reach app unchanged.
+          var value = origGet.call(this);
           try {
-            const dt = now() - t0;
+            var dt = now() - t0;
             state.counters.scrollHeightReads += 1;
             record(state.timings.scrollHeightRead, dt);
-            const b = bucketFor(this);
+            var b = bucketFor(this);
             b.scrollHeightReads += 1;
             b.scrollHeightMs += dt;
             if (dt > b.scrollHeightMaxMs) {
               b.scrollHeightMaxMs = dt;
             }
           } catch (e) {
-            /* bookkeeping is never allowed to break a property read */
+            /* bookkeeping never breaks a read */
           }
           return value;
         },
-        set: d.set,
+        set: d.set
       });
       state.attempted.scrollHeight = true;
     } catch (e) {
@@ -266,7 +268,7 @@
   }
 
   function installScrollTop() {
-    const d = grabDescriptor(ElementProto, "scrollTop");
+    var d = grabDescriptor(ElementProto, "scrollTop");
     if (!d || typeof d.set !== "function") {
       if (d) {
         markUnavailable("scrollTop", "descriptor has no setter");
@@ -274,7 +276,7 @@
       return;
     }
     originals.scrollTopDesc = d;
-    const origSet = d.set;
+    var origSet = d.set;
     try {
       Object.defineProperty(ElementProto, "scrollTop", {
         configurable: true,
@@ -285,7 +287,7 @@
             origSet.call(this, v);
             return;
           }
-          // Writes are counted, not timed; the cost lands in the next layout.
+          // Count writes, untimed: next layout pays.
           try {
             state.counters.scrollTopWrites += 1;
             bucketFor(this).scrollTopWrites += 1;
@@ -293,7 +295,7 @@
             /* fall through to the real setter regardless */
           }
           origSet.call(this, v);
-        },
+        }
       });
       state.attempted.scrollTop = true;
     } catch (e) {
@@ -303,7 +305,7 @@
   }
 
   function installScrollTo() {
-    const d = grabDescriptor(ElementProto, "scrollTo");
+    var d = grabDescriptor(ElementProto, "scrollTo");
     if (!d || typeof d.value !== "function") {
       if (d) {
         markUnavailable("scrollTo", "descriptor is not a method");
@@ -315,7 +317,7 @@
       return;
     }
     originals.scrollToDesc = d;
-    const orig = d.value;
+    var orig = d.value;
     try {
       Object.defineProperty(ElementProto, "scrollTo", {
         configurable: true,
@@ -325,23 +327,23 @@
           if (!state.active) {
             return orig.apply(this, arguments);
           }
-          const t0 = now();
-          const out = orig.apply(this, arguments);
+          var t0 = now();
+          var out = orig.apply(this, arguments);
           try {
-            const dt = now() - t0;
+            var dt = now() - t0;
             state.counters.scrollToCalls += 1;
             record(state.timings.scrollTo, dt);
-            const b = bucketFor(this);
+            var b = bucketFor(this);
             b.scrollToCalls += 1;
             b.scrollToMs += dt;
             if (dt > b.scrollToMaxMs) {
               b.scrollToMaxMs = dt;
             }
           } catch (e) {
-            /* never turn a scroll into an exception */
+            /* no scroll may throw */
           }
           return out;
-        },
+        }
       });
       state.attempted.scrollTo = true;
     } catch (e) {
@@ -350,8 +352,9 @@
     }
   }
 
+
   function installSetProperty() {
-    const proto =
+    var proto =
       typeof W.CSSStyleDeclaration === "function" &&
       W.CSSStyleDeclaration.prototype
         ? W.CSSStyleDeclaration.prototype
@@ -360,7 +363,7 @@
       markUnavailable("setProperty", "CSSStyleDeclaration is not available");
       return;
     }
-    let d = null;
+    var d = null;
     try {
       d = Object.getOwnPropertyDescriptor(proto, "setProperty");
     } catch (e) {
@@ -376,7 +379,7 @@
       return;
     }
     originals.setPropertyDesc = d;
-    const orig = d.value;
+    var orig = d.value;
     try {
       Object.defineProperty(proto, "setProperty", {
         configurable: true,
@@ -385,11 +388,7 @@
         value: function (name) {
           if (state.active) {
             try {
-              if (
-                typeof name === "string" &&
-                name.charCodeAt(0) === 45 &&
-                name.charCodeAt(1) === 45
-              ) {
+              if (typeof name === "string" && name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) {
                 state.counters.customPropSets += 1;
                 if (name === STABILIZER_PROP) {
                   state.counters.stabilizerPropSets += 1;
@@ -400,7 +399,7 @@
             }
           }
           return orig.apply(this, arguments);
-        },
+        }
       });
       state.attempted.customProps = true;
     } catch (e) {
@@ -409,17 +408,18 @@
     }
   }
 
-  // A subclass, not a Proxy, so instanceof and native methods keep working.
+  // Subclass, not Proxy, so instanceof and native methods work.
 
   function installMutationObserver() {
-    const Native = W.MutationObserver;
+    var Native = W.MutationObserver;
     if (typeof Native !== "function") {
       markUnavailable("MutationObserver", "constructor is not available");
       return;
     }
     originals.MutationObserver = Native;
 
-    const moStates = typeof W.WeakMap === "function" ? new W.WeakMap() : null;
+    var moStates =
+      typeof W.WeakMap === "function" ? new W.WeakMap() : null;
 
     function bucketOf(obsState) {
       return obsState && (obsState.matchedViewport || obsState.hasAriaExpanded)
@@ -427,7 +427,7 @@
         : state.mo.other;
     }
 
-    let Wrapped;
+    var Wrapped;
     try {
       Wrapped = class extends Native {
         constructor(callback) {
@@ -435,30 +435,27 @@
             super(callback);
             return;
           }
-          const obsState = { matchedViewport: false, hasAriaExpanded: false };
+          var obsState = { matchedViewport: false, hasAriaExpanded: false };
           super(function (records, observer) {
             if (!state.active) {
               return callback.call(this, records, observer);
             }
-            let n = 0;
+            var n = 0;
             try {
-              n =
-                records && typeof records.length === "number"
-                  ? records.length
-                  : 0;
+              n = records && typeof records.length === "number" ? records.length : 0;
             } catch (e) {
               n = 0;
             }
-            const t0 = now();
+            var t0 = now();
             try {
               return callback.call(this, records, observer);
             } finally {
               try {
-                const dt = now() - t0;
+                var dt = now() - t0;
                 state.counters.moCallbacks += 1;
                 state.counters.moRecords += n;
                 record(state.timings.moCallback, dt);
-                const b = bucketOf(obsState);
+                var b = bucketOf(obsState);
                 b.callbacks += 1;
                 b.records += n;
                 b.totalMs += dt;
@@ -476,14 +473,14 @@
               moStates.set(this, obsState);
             }
           } catch (e) {
-            /* an uncounted observer is better than a failed construction */
+            /* better uncounted than unconstructed */
           }
         }
 
         observe(target, init) {
           try {
             state.mo.observeCalls += 1;
-            const obsState = moStates ? moStates.get(this) : null;
+            var obsState = moStates ? moStates.get(this) : null;
             if (obsState) {
               if (
                 !obsState.matchedViewport &&
@@ -497,8 +494,8 @@
                 state.mo.observersMatchedViewport += 1;
               }
               if (!obsState.hasAriaExpanded && init && init.attributeFilter) {
-                const f = init.attributeFilter;
-                for (let i = 0; i < f.length; i++) {
+                var f = init.attributeFilter;
+                for (var i = 0; i < f.length; i++) {
                   if (f[i] === "aria-expanded") {
                     obsState.hasAriaExpanded = true;
                     state.mo.observersWithAriaExpandedFilter += 1;
@@ -508,7 +505,7 @@
               }
             }
           } catch (e) {
-            /* classification is optional, observing is not */
+            /* classifying is optional, observing is not */
           }
           // apply(arguments): observe() with no options has its own spec behaviour.
           return super.observe.apply(this, arguments);
@@ -523,10 +520,10 @@
     try {
       Object.defineProperty(Wrapped, "name", {
         value: "MutationObserver",
-        configurable: true,
+        configurable: true
       });
     } catch (e) {
-      /* cosmetic only: some feature detection sniffs constructor names */
+      /* cosmetic: some feature detection reads constructor names */
     }
 
     try {
@@ -538,18 +535,19 @@
     }
   }
 
+
   function measureClockGranularityMs() {
-    let best = null;
-    for (let trial = 0; trial < 5; trial++) {
-      const a = now();
-      let b = a;
-      let guard = 0;
+    var best = null;
+    for (var trial = 0; trial < 5; trial++) {
+      var a = now();
+      var b = a;
+      var guard = 0;
       while (b === a && guard < 2000000) {
         b = now();
         guard++;
       }
       if (b !== a) {
-        const d = b - a;
+        var d = b - a;
         if (best === null || d < best) {
           best = d;
         }
@@ -565,7 +563,7 @@
       mo: copyPlain(state.mo),
       breakdown: copyPlain(state.breakdown),
       breakdownKeyCount: state.breakdownKeyCount,
-      breakdownCapped: state.breakdownCapped,
+      breakdownCapped: state.breakdownCapped
     };
   }
 
@@ -576,14 +574,14 @@
     state.breakdown = saved.breakdown;
     state.breakdownKeyCount = saved.breakdownKeyCount;
     state.breakdownCapped = saved.breakdownCapped;
-    // Rebind the aliases or readers of __sbLayoutCost.counters see a detached copy.
+    // Rebind, or __sbLayoutCost.counters is stale.
     api.counters = state.counters;
     api.timings = state.timings;
     api.mo = state.mo;
   }
 
   function selfCostEstimate(sampleCount) {
-    const n =
+    var n =
       typeof sampleCount === "number" && sampleCount > 0
         ? Math.floor(sampleCount)
         : 200;
@@ -591,10 +589,9 @@
     if (!state.attempted.scrollHeight || !originals.scrollHeightDesc) {
       return {
         attempted: false,
-        reason:
-          "scrollHeight getter was not patched, so there is no overhead to measure",
+        reason: "scrollHeight getter was not patched, so there is no overhead to measure",
         samples: 0,
-        hasHiResClock: hasHiResClock,
+        hasHiResClock: hasHiResClock
       };
     }
     if (!doc || typeof doc.createElement !== "function") {
@@ -602,18 +599,18 @@
         attempted: false,
         reason: "no document to build a probe element in",
         samples: 0,
-        hasHiResClock: hasHiResClock,
+        hasHiResClock: hasHiResClock
       };
     }
 
-    const origGet = originals.scrollHeightDesc.get;
-    let result;
-    const saved = copyRawState();
+    var origGet = originals.scrollHeightDesc.get;
+    var result;
+    var saved = copyRawState();
     try {
-      const probe = doc.createElement("div");
+      var probe = doc.createElement("div");
       probe.className = "sb-selfcost-probe";
-      let i;
-      let sink = 0;
+      var i;
+      var sink = 0;
 
       for (i = 0; i < n; i++) {
         sink += probe.scrollHeight;
@@ -622,27 +619,27 @@
         sink += origGet.call(probe);
       }
 
-      const w0 = now();
+      var w0 = now();
       for (i = 0; i < n; i++) {
         sink += probe.scrollHeight;
       }
-      const wrappedMs = now() - w0;
+      var wrappedMs = now() - w0;
 
-      const r0 = now();
+      var r0 = now();
       for (i = 0; i < n; i++) {
         sink += origGet.call(probe);
       }
-      const rawMs = now() - r0;
+      var rawMs = now() - r0;
 
       state.sink = sink;
 
-      let granularity = state.clockGranularityMs;
+      var granularity = state.clockGranularityMs;
       if (granularity === null || granularity === undefined) {
         granularity = measureClockGranularityMs();
       }
 
-      const perWrapped = wrappedMs / n;
-      const perRaw = rawMs / n;
+      var perWrapped = wrappedMs / n;
+      var perRaw = rawMs / n;
       result = {
         attempted: true,
         samples: n,
@@ -658,7 +655,7 @@
           "dirty attached element would force. Multiply overheadMsPerCall by " +
           "counters.scrollHeightReads to bound how much of the reported scrollHeight total " +
           "belongs to the instrument. Cross-check against the driver's paired run with the " +
-          "instrument absent.",
+          "instrument absent."
       };
       state.clockGranularityMs = granularity;
     } catch (e) {
@@ -666,13 +663,13 @@
         attempted: false,
         reason: "probe threw: " + e,
         samples: 0,
-        hasHiResClock: hasHiResClock,
+        hasHiResClock: hasHiResClock
       };
     } finally {
       try {
         restoreRawState(saved);
       } catch (e2) {
-        /* Leaving inflated counters would be worse than an empty catch; there is nothing further to try. */
+        /* Empty catch beats inflated counters; no other option. */
       }
     }
 
@@ -680,13 +677,14 @@
     return copyPlain(result);
   }
 
+
   function copyPlain(v) {
-    // Hand written: JSON turns non-finite into null and drops undefined.
+    // Not JSON: it nulls non-finite, drops undefined.
     if (v === null || typeof v !== "object") {
       return v;
     }
-    let out;
-    let k;
+    var out;
+    var k;
     if (Object.prototype.toString.call(v) === "[object Array]") {
       out = [];
       for (k = 0; k < v.length; k++) {
@@ -704,7 +702,7 @@
   }
 
   function snapshot() {
-    let out;
+    var out;
     try {
       out = {
         enabled: !!state.active,
@@ -723,7 +721,7 @@
         otherKey: OTHER_KEY,
         clockGranularityMs: state.clockGranularityMs,
         hasHiResClock: hasHiResClock,
-        selfCost: copyPlain(state.selfCost),
+        selfCost: copyPlain(state.selfCost)
       };
     } catch (e) {
       out = { enabled: false, error: String(e) };
@@ -744,7 +742,7 @@
       api.timings = state.timings;
       api.mo = state.mo;
     } catch (e) {
-      /* reset failing loudly mid run would lose the run */
+      /* a reset throw loses the run */
     }
     return true;
   }
@@ -753,56 +751,47 @@
     state.active = false;
     try {
       if (originals.scrollHeightDesc && ElementProto) {
-        Object.defineProperty(
-          ElementProto,
-          "scrollHeight",
-          originals.scrollHeightDesc,
-        );
+        Object.defineProperty(ElementProto, "scrollHeight", originals.scrollHeightDesc);
       }
     } catch (e) {
-      /* leave it wrapped rather than throw */
+      /* stay wrapped, no throw */
     }
     try {
       if (originals.scrollTopDesc && ElementProto) {
-        Object.defineProperty(
-          ElementProto,
-          "scrollTop",
-          originals.scrollTopDesc,
-        );
+        Object.defineProperty(ElementProto, "scrollTop", originals.scrollTopDesc);
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     try {
       if (originals.scrollToDesc && ElementProto) {
         Object.defineProperty(ElementProto, "scrollTo", originals.scrollToDesc);
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     try {
       if (originals.setPropertyDesc && W.CSSStyleDeclaration) {
         Object.defineProperty(
           W.CSSStyleDeclaration.prototype,
           "setProperty",
-          originals.setPropertyDesc,
+          originals.setPropertyDesc
         );
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     try {
       if (originals.MutationObserver) {
         W.MutationObserver = originals.MutationObserver;
       }
     } catch (e) {
-      /* as above */
+      /* ditto */
     }
     api.enabled = false;
     return true;
   }
 
-  // eslint-disable-next-line no-var -- hoisted functions above reference this object after initialization.
   var api = {
     version: 1,
     enabled: false,
@@ -818,7 +807,7 @@
     snapshot: snapshot,
     reset: reset,
     uninstall: uninstall,
-    selfCostEstimate: selfCostEstimate,
+    selfCostEstimate: selfCostEstimate
   };
 
   W.__sbLayoutCost = api;

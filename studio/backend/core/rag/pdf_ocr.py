@@ -7,6 +7,7 @@ import logging
 import os
 
 from . import config, pdf_worker
+from .page_text import merge_page_text
 from .parsers import fitting_dpi, mupdf_isolated
 
 logger = logging.getLogger(__name__)
@@ -18,17 +19,17 @@ class PDFOCRError(ValueError):
     """An incomplete PDF extraction that should be shown to the uploader."""
 
 
-def unreadable_pages_error(page_numbers) -> PDFOCRError:
+def unreadable_pages_error(page_numbers, reason: str | None = None) -> PDFOCRError:
     numbers = sorted(page_numbers)
     label = ", ".join(map(str, numbers[:20]))
     if len(numbers) > 20:
         label += f" (and {len(numbers) - 20} more)"
-    return PDFOCRError(
-        f"{_UNREADABLE_PAGES}{label}. "
+    remedy = reason or (
         "Enable OCR and configure Tesseract language data (TESSDATA_PREFIX), "
         "or upload a PDF with a searchable text layer. "
         f"OCR is limited to {config.OCR_MAX_PAGES} scanned pages per upload."
     )
+    return PDFOCRError(f"{_UNREADABLE_PAGES}{label}. {remedy}")
 
 
 def is_unreadable_pages_error(error: object) -> bool:
@@ -138,13 +139,6 @@ def extract_text(path: str, ocr: bool, max_pages: int) -> str:
     texts = ocr_pages(path, scanned[:max_pages]) if ocr else {}
     if set(scanned) - texts.keys():
         raise unreadable_pages_error(set(scanned) - texts.keys())
-    parts = []
-    for page in pages:
-        original = page.text.strip()
-        text = texts.get(page.page_number, "")
-        parts.append(
-            text
-            if not original or original in text
-            else "\n\n".join(filter(None, [original, text]))
-        )
-    return "\n\n".join(parts)
+    return "\n\n".join(
+        merge_page_text(page.text.strip(), texts.get(page.page_number, "")) for page in pages
+    )

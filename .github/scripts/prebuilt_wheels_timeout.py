@@ -2,11 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Run a build under a deadline and, when it passes, stop the WHOLE process tree.
-
-Git Bash's `timeout` only ends the one native process it started; the orphaned ninja/nvcc tree
-keeps the step alive into the six-hour limit, so the warm slice's partial ccache is never saved.
-Windows uses `taskkill /T /F`; POSIX sends SIGINT to the group, then SIGKILL. Exits 124 on timeout.
+"""Stops the WHOLE process tree at a deadline. Exits 124.
 
 Usage: prebuilt_wheels_timeout.py <duration, e.g. 300m, 90s, 2h> -- <command> [args...]
 """
@@ -39,7 +35,6 @@ def parse_duration(text: str) -> float:
 
 def kill_tree(process: subprocess.Popen) -> None:
     if os.name == "nt":
-        # /T takes every descendant, /F because nvcc ignores a polite close.
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(process.pid)],
             stdout = subprocess.DEVNULL,

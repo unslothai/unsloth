@@ -30,12 +30,14 @@ const {
   incompleteNoticeKey,
   incompleteRemedyKey,
   isContinuableContent,
+  splitInterruptedToolTurn,
   isProviderReportedReason,
   isRestart,
   joinContinuation,
   modeAllowsContinuation,
   noteRunStartedThisSession,
   providerCompactionContinuationFields,
+  CONTINUATION_RUN_CONFIG_KEY,
   readContinuationRequest,
   readIncompleteInfo,
   readTextThoughtSignature,
@@ -212,6 +214,7 @@ test("the bar shows each stop reason as the label the model is sent, as a senten
     "empty",
     "quote_cut",
     "repeating",
+    "token_limit",
   ] as const) {
     assert.equal(enText(incompleteNoticeKey(reason)), `${incompleteLabel(reason)}.`);
   }
@@ -287,6 +290,17 @@ test("a reply cut mid-quote is reported, and offers a retry rather than a resume
   );
 });
 
+test("a reply stopped at the token limit keeps its reason, and never goes on by itself", () => {
+  const metadata = { custom: { incomplete: { reason: "token_limit" as const } } };
+  assert.deepEqual(readIncompleteInfo(metadata), { reason: "token_limit" });
+  assert.equal(incompleteRemedy("token_limit"), null);
+  assert.equal(shouldAutoContinue("token_limit", "parent-1"), false);
+  assert.deepEqual(restoredAssistantStatus(metadata), {
+    type: "incomplete",
+    reason: "length",
+  });
+});
+
 test("a reply ended because it went in circles says so, and never goes on by itself", () => {
   assert.equal(
     incompleteLabel("repeating"),
@@ -306,7 +320,7 @@ test("a reply ended because it went in circles says so, and never goes on by its
   // It arrives beside finish_reason "length", so it has to win.
   assert.match(
     CHAT_ADAPTER,
-    /const finalIncompleteReason =\s*\(repeating \? "repeating" : null\) \?\?\s*resolveIncompleteReason/,
+    /const finalIncompleteReason =\s*\(tokenLimit \? "token_limit" : null\) \?\?\s*\(repeating \? "repeating" : null\) \?\?\s*resolveIncompleteReason/,
   );
 });
 
@@ -456,7 +470,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /if \(!reason \|\| \(!remedy && !resumable\)\) \{\n\s*return null;/,
+    /if \(!reason \|\| \(!remedy && !resumable && !atTokenLimit\)\) \{\n\s*return null;/,
     "the way out is gated on the turn being resumable again",
   );
   assert.match(
@@ -471,7 +485,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{remedy && !\(reason === "repeating" && resumable\) \? null : \([\s\S]{0,700}<span>\{t\("messageActions\.resume"\)\}<\/span>\n\s*<\/Button>/,
+    /\{\(resumable \|\| retryable\) && !refused && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
     "the resume button is offered again for a cut it cannot help",
   );
 });
@@ -2721,4 +2735,38 @@ test("the exact-resume list matches the providers the backend sends the flags to
   for (const name of declared[1].match(/"([^"]+)"/g) ?? []) {
     assert.equal(resumesExactly(name.slice(1, -1)), true, name);
   }
+});
+
+test("an interrupted tool turn resumes after its last finished call", () => {
+  const thought = { type: "reasoning", text: "Look it up." };
+  const read = { type: "tool-call", toolCallId: "a", toolName: "web_search", result: "page" };
+  const cutCall = { type: "tool-call", toolCallId: "b", toolName: "web_search" };
+  const source = { type: "source", url: "https://example.com" };
+  const text = { type: "text", text: "The page says" };
+
+  assert.equal(splitInterruptedToolTurn([thought, text]), null);
+  assert.equal(splitInterruptedToolTurn(undefined), null);
+  assert.deepEqual(splitInterruptedToolTurn([thought, read, source, thought, text]), {
+    finished: [thought, read],
+    tail: [thought, text],
+  });
+  assert.deepEqual(splitInterruptedToolTurn([thought, read, text, cutCall]), {
+    finished: [thought, read],
+    tail: [text],
+  });
+  assert.deepEqual(splitInterruptedToolTurn([thought, cutCall]), {
+    finished: [],
+    tail: [thought],
+  });
+});
+
+test("a resumed tool turn needs no trailing text", () => {
+  const carried = {
+    content: [{ type: "tool-call", toolCallId: "a", toolName: "web_search", result: "page" }],
+    metadata: { custom: {} },
+  };
+  const read = (request: unknown) =>
+    readContinuationRequest({ custom: { [CONTINUATION_RUN_CONFIG_KEY]: request } });
+  assert.deepEqual(read({ partial: "", carried }), { partial: "", carried });
+  assert.equal(read({ partial: "", carried: { content: [] } }), null);
 });

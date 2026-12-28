@@ -104,6 +104,7 @@ import {
 import { subscribeResidentStatusRefresh } from "@/features/hub/lib/resident-status-refresh";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
@@ -386,8 +387,6 @@ const MODEL_LOAD_TOAST_CLASSNAMES = {
   content: "gap-0.5 flex-1 min-w-0",
   title: "leading-5",
   description: "mt-0 w-full",
-  cancelButton:
-    "!h-auto !rounded-none !border-0 !bg-transparent !px-1 !text-ui-11 !font-normal !text-muted-foreground hover:!bg-transparent hover:!text-destructive focus-visible:!text-destructive",
 } as const;
 
 const LORA_SUFFIX_RE = /_(\d{9,})$/;
@@ -2764,12 +2763,19 @@ export function useChatModelRuntime() {
             const clampedReasoningEffort =
               reasoningStyle === "enable_thinking_effort" ||
               reasoningStyle === "reasoning_effort"
-                ? reasoningEffortOnLoad(
+                ? ((reloadingSameModel
+                    ? null
+                    : localReasoningEffort(
+                        [loadPath, modelId],
+                        reasoningEffortLevels,
+                        loadResponse.reasoning_effort_default,
+                      )) ??
+                  reasoningEffortOnLoad(
                     existingReasoningEffort,
                     reasoningEffortLevels,
                     loadResponse.reasoning_effort_default,
                     !reloadingSameModel,
-                  )
+                  ))
                 : clampLocalReasoningEffort(existingReasoningEffort);
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({
               reasoningAlwaysOn,
@@ -2937,8 +2943,10 @@ export function useChatModelRuntime() {
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,
                   approved_remote_code_fingerprint:
                     approvedRemoteCodeFingerprints.get(previousCheckpoint) ?? null,
-                  chat_template_override:
+                  chat_template_override: templateOverrideForEngine(
+                    rollbackState.loadedEngine,
                     rollbackState.loadedChatTemplateOverride,
+                  ),
                   cache_type_kv: rollbackState.loadedKvCacheDtype,
                   mlx_kv_quant: rollbackState.loadedMlxKvQuantRequested,
                   mlx_int8_prefill: rollbackState.loadedMlxInt8PrefillRequested,

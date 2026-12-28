@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
-from core import project_files, project_git, project_pulls
+from core import github_sign_in, project_files, project_git, project_pulls
 from loggers import get_logger
 from utils.account_context import is_owner_context, via_api_key_context
 
@@ -209,6 +209,29 @@ def undo_commit(project_id: str, body: HeadRequest):
 def push(project_id: str, body: PushRequest):
     with _writing(project_id, files = False) as repo:
         return project_git.push(repo, body.branch, body.head, body.url)
+
+
+@router.get("/account")
+def account(project_id: str, read: bool = False):
+    _owner_only()
+    with _refusals():
+        return github_sign_in.account(_root(project_id), read)
+
+
+@router.post("/sign-in")
+def sign_in(project_id: str, read: bool = False):
+    _owner_only()
+    with _refusals():
+        return github_sign_in.sign_in(_root(project_id), read)
+
+
+@router.delete("/sign-in")
+def cancel_sign_in(project_id: str, read: bool = False):
+    _owner_only()
+    with _refusals():
+        root = _root(project_id)
+        github_sign_in.cancel(root)
+        return github_sign_in.account(root, read)
 
 
 @router.post("/fetch")

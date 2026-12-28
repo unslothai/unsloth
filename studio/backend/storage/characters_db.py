@@ -382,10 +382,26 @@ def create_persona(
     name: str,
     description: str = "",
     is_default: bool = False,
+    character_id: Optional[str] = None,
 ) -> dict:
     persona_id = uuid.uuid4().hex
     now = now_ms()
     with _connect("BEGIN IMMEDIATE") as conn:
+        made = conn.execute(
+            "SELECT id FROM personas WHERE character_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (character_id,),
+        ).fetchone()
+        if made:
+            if is_default:
+                conn.execute("UPDATE personas SET is_default = 0")
+            conn.execute(
+                "UPDATE personas SET name = ?, description = ?, character_id = ?,"
+                " is_default = MAX(is_default, ?), updated_at = ? WHERE id = ?",
+                (name, description, character_id, int(is_default), now, made["id"]),
+            )
+            return _persona_from_row(
+                conn.execute("SELECT * FROM personas WHERE id = ?", (made["id"],)).fetchone()
+            )
         (count,) = conn.execute("SELECT COUNT(*) FROM personas").fetchone()
         if count >= MAX_PERSONAS:
             raise CharacterLimitReached(f"An account can hold up to {MAX_PERSONAS} personas.")
@@ -395,9 +411,10 @@ def create_persona(
         if is_default:
             conn.execute("UPDATE personas SET is_default = 0")
         conn.execute(
-            "INSERT INTO personas (id, name, description, is_default, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (persona_id, name, description, 1 if is_default else 0, now, now),
+            "INSERT INTO personas"
+            " (id, name, description, is_default, character_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (persona_id, name, description, 1 if is_default else 0, character_id, now, now),
         )
     return get_persona(persona_id)  # type: ignore[return-value]
 

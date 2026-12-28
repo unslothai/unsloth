@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import sys
 import types
@@ -452,3 +453,111 @@ def test_a_loader_module_imported_inside_a_scope_is_put_back(monkeypatch, nested
             with sp.pread_safetensors(integrated_cuda = True):
                 assert late.load_state_dict.__wrapped__ is stock
     assert first.load_state_dict is stock and late.load_state_dict is stock
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_every_image_trainer_reads_its_shards_into_memory_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.training import diffusion_lora_trainer as trainers
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    shard = tmp_path / "model.safetensors"
+    save_file({"w": torch.ones(4, 4, dtype = torch.bfloat16)}, str(shard))
+    seen = _spy_backends(monkeypatch)
+
+    def trainer(cfg, *, on_event, should_stop):
+        with modeling_utils.safe_open(str(shard), framework = "pt", device = "cpu") as handle:
+            assert torch.equal(handle.get_tensor("w"), torch.ones(4, 4, dtype = torch.bfloat16))
+        assert mlu.load_state_dict(str(shard))["w"].shape == (4, 4)
+
+    monkeypatch.setattr(trainers, "get_trainer", lambda family: trainer)
+    events: list = []
+    trainers.run_diffusion_training_process(
+        event_queue = types.SimpleNamespace(put = events.append),
+        stop_queue = None,
+        config = {"base_model": "x/y", "data_dir": str(tmp_path), "output_dir": str(tmp_path / "o")},
+    )
+    assert not [e for e in events if e.get("type") == "error"], events
+    libraries = [library for library, backend in seen if backend == "pread"]
+    assert libraries == (["transformers", "diffusers"] if integrated else [])
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.inference import diffusion_ideogram4, diffusion_lora_files, diffusion_minimax_h3_image
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    seen = _spy_backends(monkeypatch)
+    path = tmp_path / "model.safetensors"
+    save_file({"w": torch.ones(2, 2)}, str(path))
+    want = "pread" if integrated else "mmap"
+
+    assert torch.equal(diffusion_lora_files.read_lora_file(str(path))["w"], torch.ones(2, 2))
+    assert (seen.pop()[1] or "mmap") == want
+    with contextlib.ExitStack() as stack:
+        diffusion_ideogram4._open_shards(stack, [str(path)], lambda: None)
+    assert (seen.pop()[1] or "mmap") == want
+    stem = "blocks.0.attn.o_proj.lora_"
+    lora = {f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}
+    save_file(lora, str(path))
+    seen.clear()
+    deltas = diffusion_minimax_h3_image.read_lora_deltas([(str(path), 1.0)])
+    assert torch.equal(deltas["blocks.0.attn.o_proj"][0][0], torch.ones(2, 4))
+    assert (seen[0][1] or "mmap") == want
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_a_lora_loaded_by_path_leaves_its_mapped_file_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.inference import diffusion_lora_files as lora_files
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    path = tmp_path / "plain.safetensors"
+    stem = "transformer.blocks.0.to_q.lora_"
+    save_file({f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}, str(path))
+
+    class Pipe:
+        def lora_state_dict(self, source, **_kwargs):
+            self.mapped = safetensors.torch.load_file(source)
+            return dict(self.mapped), {"r": 2}
+
+        def load_lora_weights(self, source, adapter_name):
+            self.state, self.metadata = self.lora_state_dict(source)
+
+    pipe = Pipe()
+    lora_files._load_lora_weights(pipe, str(path), "a")
+    assert pipe.metadata == {"r": 2} and "lora_state_dict" not in vars(pipe)
+    for key, tensor in pipe.mapped.items():
+        assert torch.equal(pipe.state[key], tensor)
+        assert (pipe.state[key].data_ptr() != tensor.data_ptr()) is integrated
+
+
+def test_audio_models_and_assembled_pipelines_use_the_mapped_upload(monkeypatch):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference.native_audio import NativeAudioBackend
+
+    seen = []
+
+    def upload(
+        modules,
+        device,
+        logger = None,
+    ):
+        seen.append((list(modules), device))
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(fast_load, "mapped_upload", upload)
+    model = torch.nn.Linear(2, 2)
+    backend = types.SimpleNamespace(device = "cpu")
+    backend._to_device = functools.partial(NativeAudioBackend._to_device, backend)
+    assert NativeAudioBackend._move(backend, model) is model
+    pipe = types.SimpleNamespace(components = {"vae": model, "x": None}, to = lambda device: None)
+    fast_load.move_pipeline(pipe, "cpu")
+    assert seen == [([model], "cpu"), ([model, None], "cpu")]

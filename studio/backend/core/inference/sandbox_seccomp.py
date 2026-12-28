@@ -78,7 +78,7 @@ def program(machine: str, *, block_userns: bool = False) -> tuple[tuple[int, int
             (_LOAD, 0, 0, 0),
         ]
     if key in ("x86_64", "amd64"):
-        # x32 numbers alias the 64-bit table, so an unfiltered x32 call would bypass this filter.
+        # x32 numbers alias the 64-bit table, so unfiltered x32 calls bypass this filter.
         code += [(_JSET, 0, 1, _X32_SYSCALL_BIT), (_RET, 0, 0, _KILL)]
     for number in (*_IO_URING, *_KEYRING_SYSCALLS[key]):
         code += [(_JEQ, 0, 1, number), (_RET, 0, 0, _EPERM)]

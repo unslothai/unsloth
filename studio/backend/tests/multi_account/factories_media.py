@@ -46,6 +46,28 @@ def seed_image(account) -> dict[str, str]:
     return {"image_id": record["id"]}
 
 
+@seeder("media-image-edit")
+def seed_image_edit(account) -> dict[str, str]:
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_sources
+    from utils.account_context import run_as
+
+    def save() -> str:
+        image = Image.new("RGB", (8, 8), (10, 20, 30))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        sources = image_sources.record(
+            image_gallery.gallery_dir(), init_image = base64.b64encode(buf.getvalue()).decode()
+        )
+        return image_gallery.save(image, {**_image_meta(), "sources": sources})["id"]
+
+    return {"image_id": run_as(account, save), "slot": "init"}
+
+
 # Seeded in both accounts so only the item lookup can refuse, not a missing project.
 MEDIA_PROJECT_ID = "media-project"
 
@@ -387,6 +409,17 @@ FACTORIES = {
     "routes.inference:GET:/images/gallery/{image_id}/file": Factory(
         "media-image", fragment = SENTINEL
     ),
+    "routes.inference:GET:/images/gallery/{image_id}/source/{slot}": Factory(
+        "media-image-edit", fragment = "PNG"
+    ),
+    "routes.inference:GET:/images/gallery/{image_id}/versions": Factory(
+        "media-image",
+        fragment = SENTINEL,
+        absent = SENTINEL,
+        owner = (200,),
+        wrong = (200,),
+        reason = "an id outside the account's gallery answers with an empty list",
+    ),
     "routes.inference:GET:/images/gallery/{image_id}/file-signed": Factory(
         "media-image",
         fragment = SENTINEL,
@@ -414,6 +447,14 @@ FACTORIES = {
     ),
     "routes.inference:POST:/images/gallery/{image_id}/project": Factory(
         "media-image-project", {"project_id": MEDIA_PROJECT_ID}, fragment = "sandbox"
+    ),
+    "routes.audio_tools:GET:/audio/gallery/{audio_id}": Factory("media-audio", fragment = SENTINEL),
+    "routes.audio_tools:GET:/audio/gallery/{audio_id}/download": Factory("media-audio"),
+    "routes.audio_tools:POST:/audio/gallery/{audio_id}/process/preview": Factory(
+        "media-audio", {"effect": "phone"}
+    ),
+    "routes.audio_tools:POST:/audio/gallery/{audio_id}/process": Factory(
+        "media-audio", {"effect": "phone"}, fragment = SENTINEL
     ),
     "routes.inference:GET:/audio/gallery/{audio_id}/file": Factory("media-audio"),
     "routes.inference:GET:/audio/gallery/{audio_id}/signed-url": Factory(
