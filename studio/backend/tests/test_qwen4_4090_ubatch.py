@@ -105,6 +105,8 @@ def plans(tmp_path_factory):
         "f23200": _card("GeForce RTX 4090", "8.9", 24564, 23200),
         "f23500": _card("GeForce RTX 4090", "8.9", 24564, 23500),
         "r3090": _card("GeForce RTX 3090", "8.6", 24576, 23200),
+        "r3090_f22700": _card("GeForce RTX 3090", "8.6", 24576, 22700),
+        "f22700": _card("GeForce RTX 4090", "8.9", 24564, 22700),
         "ada4500": _card("RTX 4500 Ada Generation", "8.9", 24570, 23200),
         "q8": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0"),
         "q8_4chats": _card("GeForce RTX 4090", "8.9", 24564, 24180, kv = "q8_0"),
@@ -144,6 +146,14 @@ def test_picked_8_bit_kv_keeps_the_micro_batch_of_an_rtx_3090(plans):
     env = new[0]["env_added"]
     assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1"
     assert not any(k.startswith("LLAMA_KV_LEND") for k in env)  # slower prompts with it
+
+
+@pytest.mark.parametrize("cell", ["r3090_f22700", "f22700"])
+def test_8_bit_kv_that_auto_takes_keeps_the_prompt_chain_without_lending(plans, cell):
+    row = plans[cell][0]
+    assert [H.flag(row[2], f) for f in ("--cache-type-k", "--ubatch-size")] == ["q8_0", "2048"]
+    env = row[0]["env_added"]
+    assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1" and "LLAMA_KV_LEND" not in env
 
 
 def test_picked_8_bit_kv_keeps_every_setting_of_the_default_launch(plans):
