@@ -6717,7 +6717,8 @@ def check_and_disable_bitsandbytes_loading(
     if quant_method is None:
         # Also under vLLM: it reads the file itself, but the bitsandbytes flags must still drop.
         from .modelopt_fp8 import attach_hf_quant_config
-        if attach_hf_quant_config(
+        from .modelopt_nvfp4 import name_modelopt_config
+        if name_modelopt_config(model_config) or attach_hf_quant_config(
             model_config,
             token = token,
             model_name = model_name,
