@@ -6606,6 +6606,7 @@ class _AsAutoTry(NamedTuple):
     own_settings: bool = False
     all_auto: bool = False
     only_load: bool = False
+    studio_slots: bool = False
 
 
 class _AsAutoPlan(Exception):
@@ -6660,6 +6661,18 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
+    def _picks_autos_drafter(self, auto: _LaunchFacts, same: bool) -> bool:
+        return (
+            same
+            and self.now.auto_draft
+            and self.now.all_auto
+            and self.now.studio_slots
+            and not self.now.ubatch_cap
+            and not self.now.extra_args
+            and (auto.ubatch > self.own.ubatch or auto.ctx > self.own.ctx)
+            and self._set_values_kept(auto)
+        )
+
     def _only_repeats(self, auto: _LaunchFacts) -> bool:
         if self.now.extra_args and not args_are_server_defaults(
             self.now.extra_args, _server_thread_count(), auto.load_mode
@@ -6675,6 +6688,7 @@ class _AsAutoPlan(Exception):
             and self._set_values_kept(auto)
             and (
                 self._only_repeats(auto)
+                or self._picks_autos_drafter(auto, True)
                 or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
             )
         )
@@ -6740,6 +6754,7 @@ class _AsAutoPlan(Exception):
         repeats = self._repeats_auto(auto, same and same_kv)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
             self._only_repeats(auto)
+            or self._picks_autos_drafter(auto, same and same_kv)
             or (repeats and auto.costs_nothing(own, True) and auto.keeps_switches(own))
             or auto.gives_back(own, repeats)
         )
@@ -6854,6 +6869,8 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
                 all_auto = (d, n, b, m) == set_now,
+                studio_slots = asked.n_parallel_from_default
+                and asked.n_parallel == _AS_AUTO_DEFAULT_SLOTS,
                 only_load = m
                 and not (d or n or b or both or asked.n_ctx)
                 and not _requested_kv_type(asked.cache_type_kv),
