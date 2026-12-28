@@ -26,7 +26,6 @@ export interface CardUsage {
 }
 
 const VENDOR_PREFIX = /^(?:AMD\s+Radeon(?:\(TM\))?|NVIDIA(?:\s+GeForce)?|Intel(?:\(R\))?\s+Arc(?:\(TM\))?)\s+/i;
-// "(RADV NAVI31)", "(NVK AD102)": the driver, not the card.
 const MESA_SUFFIX = /\s+\((?:RADV|NVK|AMD open-source driver)\b[^)]*\)$/i;
 const APPLE_NAME = /^Apple Silicon \((Apple M[^)]*)\)$/;
 
