@@ -8588,7 +8588,6 @@ export function createOpenAIStreamAdapter(
                     request?.kind === "website" &&
                     userNamedHost(request.host, userTexts(survivingMessages).join("\n"))
                   ) {
-                    // The user wrote this address: only a website the model chose itself asks.
                     void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
                       () => undefined,
                     );

@@ -557,7 +557,6 @@ def _start_egress(
     empty_proc: bool,
     gate = None,
 ) -> "tuple[str, sandbox_egress.EgressProxy] | None":
-    """None leaves the launch unproxied, which tools.py refuses for the calls that asked."""
     if not _private_network_works(bwrap, empty_proc):
         return None
     # /tmp keeps the socket path under the AF_UNIX length limit.

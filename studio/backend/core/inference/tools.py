@@ -863,7 +863,6 @@ def _network_gate(
 
 
 def _watched_network(gate, env):
-    """Loopback egress checkpoint for calls the OS cannot confine; returns (child env, stopper)."""
     from . import sandbox_egress
 
     rc_dir = tempfile.mkdtemp(prefix = "us-egress-rc-")

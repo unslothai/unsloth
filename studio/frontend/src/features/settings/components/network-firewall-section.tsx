@@ -206,7 +206,6 @@ export function NetworkFirewallSection() {
         t("settings.sandbox.network.saveError"),
       ),
     );
-  // The mode applies as it is picked; drafts typed into the lists stay until Save.
   const pickMode = (next: NetworkMode) => {
     if (!saved || next === saved.mode) return;
     setMode(next);

@@ -4,7 +4,6 @@
 export type NetworkRequest = {
   id: string;
   sessionId: string;
-  /** "website": may it be reached at all; "upload": may more than the budget be sent to it. */
   kind: "website" | "upload";
   host: string;
   port: number;
@@ -13,7 +12,6 @@ export type NetworkRequest = {
   canAlways: boolean;
 };
 
-/** The question a `network_request` event carries, null once it is answered, undefined if malformed. */
 export function parseNetworkRequest(raw: unknown): NetworkRequest | null | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const event = raw as Record<string, unknown>;
@@ -35,7 +33,6 @@ export function parseNetworkRequest(raw: unknown): NetworkRequest | null | undef
 export function userNamedHost(host: string, text: string): boolean {
   const bare = host.toLowerCase().replace(/^www\./, "");
   const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // A whole name: not e.com inside example.com, and not example.com.evil.test.
   return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${escaped}($|[^a-z0-9.-]|\\.(?![a-z0-9-]))`).test(
     text.toLowerCase(),
   );

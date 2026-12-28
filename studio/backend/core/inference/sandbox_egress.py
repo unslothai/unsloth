@@ -160,7 +160,6 @@ def _splice(
     second: socket.socket,
     may_send = None,
 ) -> dict[socket.socket, int]:
-    """may_send(n) is asked before each n bytes read from `first` go on; False ends the splice."""
     peers = {first: second, second: first}
     read = {first: 0, second: 0}
     selector = selectors.DefaultSelector()

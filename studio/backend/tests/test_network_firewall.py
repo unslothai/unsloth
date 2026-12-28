@@ -892,7 +892,6 @@ def test_the_windows_mxc_workload_starts_with_the_checkpoint_in_its_environment(
         workload_env = dict(plan.env)
 
         def launch(_prepared, popen_kwargs):
-            # Only launch planning is Windows-specific. Supervise the real child on its host.
             monkeypatch.setattr(tools, "sys", sys)
             popen_kwargs["env"] = workload_env
             popen_kwargs.pop("creationflags", None)

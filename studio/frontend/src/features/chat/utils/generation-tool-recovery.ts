@@ -144,7 +144,6 @@ export type RecoveredToolConfirmations = {
     quoted?: boolean,
   ) => void;
   resolve: (partId: string) => void;
-  /** A running call's question about a website; null once it is answered or the call ends. */
   network?: (partId: string, request: NetworkRequest | null, requestId?: string) => void;
 };
 

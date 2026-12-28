@@ -227,7 +227,6 @@ test("the tool group and the header share one exemption rule", () => {
     reasoning,
     /countFoldedToolParts\(message\.parts, endIndex, \(start, end\) =>\n\s*toolRunIsExempt\(message\.parts, start, end, awaitingAnswer\),/,
   );
-  // A pending network question counts as awaiting an answer in both places.
   for (const source of [toolGroup, reasoning]) {
     assert.match(source, /\{ \.\.\.toolConfirmations, \.\.\.toolNetworkRequests \}/);
   }

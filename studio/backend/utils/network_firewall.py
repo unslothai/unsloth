@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The owner's network rules: which websites the web tools, Python and Terminal may reach."""
 
 from __future__ import annotations
 
@@ -17,7 +16,6 @@ logger = get_logger(__name__)
 SETTING_KEY = "network_firewall"
 MODES = ("open", "ask", "allowlist")
 MAX_SITES = 200
-# Entries cover subdomains, so hosts serving anyone's content (github.io, readthedocs) stay out.
 DEFAULT_ALLOWED_SITES = (
     "pypi.org",
     "files.pythonhosted.org",
@@ -138,7 +136,6 @@ def set_network_firewall(
     allowed_sites: Any = None,
     blocked_sites: Any = None,
 ) -> dict[str, Any]:
-    """Fields left as None keep their stored value."""
     from storage.studio_db import upsert_app_settings
     from utils.account_context import OWNER, run_as
 
@@ -222,7 +219,6 @@ def blocked_domains() -> tuple[str, ...]:
 
 
 def panel_allowed_domains(chat_domains) -> list[str]:
-    """The browser panel takes an empty list as allow-all, so Allowed only narrows the chat's list to ours."""
     mode, allowed, _ = _policy()
     if mode != "allowlist":
         return list(chat_domains)

@@ -122,7 +122,6 @@ test("Save stays disabled until the stored settings have loaded", () => {
     new URL("../src/features/settings/components/network-firewall-section.tsx", import.meta.url),
     "utf8",
   );
-  // A failed load leaves `saved` null; an enabled Save would send empty lists over the stored ones.
   assert.match(section, /const unsaveable =\s*saved === null \|\|/);
   assert.match(section, /disabled=\{saving \|\| unsaveable\}/);
 });

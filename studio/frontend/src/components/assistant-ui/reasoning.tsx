@@ -825,7 +825,6 @@ const ReasoningGroupBlock = ({
   const roundKey = reasoningRoundKey(messageId, endIndex);
   const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
   const toolNetworkRequests = useChatRuntimeStore((s) => s.toolNetworkRequests);
-  // A network question waits on the same card, so it unfolds the group too.
   const awaitingAnswer = useMemo(
     () => ({ ...toolConfirmations, ...toolNetworkRequests }),
     [toolConfirmations, toolNetworkRequests],

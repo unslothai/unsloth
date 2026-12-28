@@ -18,7 +18,6 @@ export type NetworkFirewallLists = {
 };
 
 export type NetworkFirewall = NetworkFirewallLists & {
-  /** "locked": the OS holds Python and Terminal to the checkpoint; "watched": they are only pointed at it. */
   level: "locked" | "watched";
 };
 
@@ -87,7 +86,6 @@ export function updateNetworkFirewall(
   );
 }
 
-/** The mode alone, so lists edited elsewhere since this page loaded are kept. */
 export function setNetworkMode(mode: NetworkMode, fallbackMessage: string): Promise<NetworkFirewall> {
   return send(ROUTE, "PUT", { mode }, fallbackMessage);
 }

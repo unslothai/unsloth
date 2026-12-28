@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Connections Python and Terminal asked for: the pending questions, each chat's answers, and a recent log."""
 
 import secrets
 import threading
@@ -46,7 +45,6 @@ def wait_request(
     timeout: float,
     remind = None,
 ) -> str:
-    """remind() runs every few seconds while the question is open, for a chat tab that joined late."""
     try:
         started = time.monotonic()
         reminded = started
@@ -72,7 +70,6 @@ def discard_request(request_id: str) -> None:
 def pending_question(
     request_id: str, session_id: Optional[str], account_id: str
 ) -> Optional[tuple[str, str]]:
-    """(host, kind) of a question this caller may still answer."""
     with _lock:
         slot = _pending.get(request_id)
         if (
@@ -116,7 +113,6 @@ def grant(
     host: str,
     kind: str = "hosts",
 ) -> None:
-    """kind "hosts" lets the chat reach the website; "uploads" lets it send past the budget."""
     with _lock:
         _chat(account_id, chat)[kind].add(host)
 

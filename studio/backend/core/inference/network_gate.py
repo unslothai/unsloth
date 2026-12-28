@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One Python or Terminal call's network verdicts: the owner's lists first, then a question in the chat."""
 
 from __future__ import annotations
 
@@ -96,7 +95,6 @@ class NetworkGate:
         if self._output is None:
             return f"{host} is not an allowed website and nobody is in the chat to approve it"
         with self._one_question:
-            # The lists changed, or the chat answered, while this connection waited its turn.
             verdict = network_firewall.decide(host)
             if verdict != "ask":
                 return None if verdict == "allow" else _refusal(host)
@@ -136,7 +134,6 @@ class NetworkGate:
         return refusal
 
     def sending(self, host: str, port: int, sent: int) -> bool:
-        """False stops the connection: the chat has sent this website its budget and may send no more."""
         host = host.lower().rstrip(".")
         megabytes = network_firewall.UPLOAD_BUDGET_BYTES // 1_000_000
         refusal = f"sending more than {megabytes} MB to {host} was not approved in the chat"
@@ -162,7 +159,6 @@ class NetworkGate:
         return True
 
     def note(self) -> str:
-        """For the end of the tool's output: most clients show a refused tunnel as a bare 403."""
         if not self.refusals:
             return ""
         return "\n[Unsloth network] Refused: " + "; ".join(self.refusals[:10]) + "\n"

@@ -3791,7 +3791,6 @@ type ChatRuntimeStore = {
     quoted?: boolean,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
-  /** null clears it, but only while `requestId` (when given) is still the one shown. */
   setToolNetworkRequest: (
     toolCallId: string,
     request: NetworkRequest | null,
