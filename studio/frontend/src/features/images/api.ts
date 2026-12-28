@@ -76,6 +76,7 @@ export interface DiffusionStatus {
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
   baked_lora_specs?: LoraSpecInput[] | null;
+  lora_slots?: number;
   tp_lora?: boolean;
   lora_fuse?: string | null;
   multi_gpu?: MultiGpuStatus | null;

@@ -1548,6 +1548,10 @@ function scheduleGenerationRecovery(
                     metadata: {
                       ...item.message.metadata,
                       custom: nextMetadata,
+                      // As in the tab that streamed it: a stopped reply shows no time until reopened.
+                      ...(nextMetadata.timing && nextMetadata.generationStatus !== "cancelled"
+                        ? { timing: nextMetadata.timing }
+                        : {}),
                     },
                   } as ThreadMessage,
                 }
@@ -2748,6 +2752,7 @@ function useStudioRuntimeAdapters(
         return item.remoteId === threadId || item.id === threadId;
       },
       recoverCurrentThread,
+      () => ownsVisibleThread() && aui.thread().getState().isLoading,
     );
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
@@ -3225,6 +3230,11 @@ function useStudioRuntimeAdapters(
               });
             }
           }
+          const thread =
+            message.role === "user"
+              ? ensureStoredChatThread(remoteId)
+              : undefined;
+          thread?.catch(() => undefined);
           const existingMessage = await getStoredChatMessage(
             remoteId,
             message.id,
@@ -3273,16 +3283,19 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          await saveStoredChatMessage({
-            id: message.id,
-            threadId: remoteId,
-            parentId: parentId ?? null,
-            role: message.role,
-            content,
-            ...(attachments.length > 0 && { attachments }),
-            ...(incomingMetadata && { metadata: incomingMetadata }),
-            createdAt,
-          });
+          await saveStoredChatMessage(
+            {
+              id: message.id,
+              threadId: remoteId,
+              parentId: parentId ?? null,
+              role: message.role,
+              content,
+              ...(attachments.length > 0 && { attachments }),
+              ...(incomingMetadata && { metadata: incomingMetadata }),
+              createdAt,
+            },
+            thread,
+          );
           await throwIfHistoryWasCleared(remoteId);
         })();
         return trackHistoryAppend(message.id, write);

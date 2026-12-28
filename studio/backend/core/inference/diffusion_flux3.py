@@ -609,24 +609,29 @@ def reference_match_disabled() -> bool:
     )
 
 
-def match_reference(image: Any, width: Optional[int], height: Optional[int]) -> Any:
-    """Fits a reference within one token of the output onto its grid, as BFL and diffusers size the output from it."""
+def reference_matches(source: tuple, width: Optional[int], height: Optional[int]) -> bool:
     import math
 
+    source_w, source_h = source
+    if not width or not height or not source_w or not source_h or reference_match_disabled():
+        return False
+    scale = math.sqrt(int(width) * int(height) / float(source_w * source_h))
+    return (
+        width % REFERENCE_GRID == 0
+        and height % REFERENCE_GRID == 0
+        and abs(source_w * scale - width) <= REFERENCE_GRID
+        and abs(source_h * scale - height) <= REFERENCE_GRID
+    )
+
+
+def match_reference(image: Any, width: Optional[int], height: Optional[int]) -> Any:
+    """Fits a reference of the output's shape onto its grid, as BFL and diffusers size the output from it."""
     from PIL import Image
 
+    if not reference_matches(image.size, width, height):
+        return prepare_reference(image)
     source_w, source_h = image.size
-    if not width or not height or not source_w or not source_h or reference_match_disabled():
-        return prepare_reference(image)
     width, height = int(width), int(height)
-    scale = math.sqrt(REFERENCE_AREA / float(source_w * source_h))
-    if (
-        width % REFERENCE_GRID
-        or height % REFERENCE_GRID
-        or abs(source_w * scale - width) > REFERENCE_GRID
-        or abs(source_h * scale - height) > REFERENCE_GRID
-    ):
-        return prepare_reference(image)
     if (source_w, source_h) == (width, height):
         image = image.copy()
     else:

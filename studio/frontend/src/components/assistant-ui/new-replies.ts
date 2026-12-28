@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ASK_USER_TOOL_NAME } from "../../features/chat/utils/ask-user.ts";
+import { ASK_USER_TOOL_NAME, askUserShown } from "../../features/chat/utils/ask-user.ts";
 
 interface ReplyMessage {
   readonly id: string;
@@ -30,7 +30,7 @@ export function answerStarts(message: ReplyMessage): number[] {
   message.content.forEach((part, index) => {
     if (part.type === "reasoning" || part.type === "tool-call") {
       inAnswer = false;
-      if (part.toolName === ASK_USER_TOOL_NAME && part.result !== undefined) {
+      if (part.toolName === ASK_USER_TOOL_NAME && askUserShown(part.result)) {
         starts.push(index);
       }
     } else if (

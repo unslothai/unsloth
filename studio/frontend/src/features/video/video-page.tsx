@@ -408,6 +408,7 @@ import {
   videoLoraCapable,
   videoLoraKind,
   videoLoraReloadNeeded,
+  videoLoraMayStay,
   videoLoraStrengthOnly,
   videoLoraSpecs,
 } from "./video-lora";
@@ -6256,6 +6257,7 @@ function VideoGenerator({
               baked={bakedVideoLoraLabels(status)}
               reloadNeeded={loraReloadNeeded}
               strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
+              mayStay={videoLoraMayStay(loraSelection, status)}
               reloadDisabled={busy !== null || clipHere || !canReapply}
               onReload={handleReapply}
             />
