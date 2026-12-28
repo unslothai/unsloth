@@ -363,7 +363,7 @@ class _Arguments:
         ]
 
     def __call__(self, stream):
-        code = self.launch(
+        arguments = (
             self.function,
             self.blocks,
             self.rows,
@@ -376,7 +376,9 @@ class _Arguments:
             self.pointers,
             None,
         )
-        C.check(code, "cuLaunchKernel")
+        code = self.launch(*arguments)
+        if code:
+            C.launch_failed(code, self.launch, arguments)
 
 
 class _Launch:
@@ -719,6 +721,26 @@ def nf4_base_linear(
 ):
     """X [M, K] @ dequant(W).T for M <= MAX_ROWS, or None; vLLM adds the LoRA, so it decides where it pays."""
     return nf4_lora_linear(X, W, quant_state, None, None, 0.0, out = out, base_only = True)
+
+
+def base_plan(M, quant_state, device, dtype, address, bias_address, tensors):
+    """(launch, M, blocks) of the last nf4_base_linear with M rows, for calls that change only X; or None.
+    Another thread may have put its own launch there since."""
+    N, K = (int(n) for n in quant_state.shape)
+    arch = C.arch(device.index)
+    if M == 1 and arch >= 80:
+        config, blocks = _one_row(N, K), 1
+    else:
+        config, blocks = _layout(M, N, K, 0, arch, C.processors(device.index))
+    plan = quant_state.__dict__.get("_unsloth_lora_rows", {}).get((config, 0))
+    if (
+        plan is None
+        or plan[2] is None
+        or plan[0] != (dtype, address, None, None, bias_address, 0.0, 0)
+        or any(a is not b for a, b in zip(plan[1], tensors))
+    ):
+        return None
+    return plan[2], M, blocks
 
 
 def _failed(error):
