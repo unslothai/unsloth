@@ -20031,7 +20031,7 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # Radeon 8060S (Strix Halo). Libraries without its kernel for gfx1151 ignore the switch.
+    # Libraries without a gfx1151 kernel ignore the switch.
     _PinOptIn(
         "GGML_HIP_MMVQ_WIDE",
         "UNSLOTH_HIP_MMVQ_WIDE",
@@ -20125,7 +20125,6 @@ _PIN_OPT_INS = (
         free_mib = (28 * 1024, 33 * 1024),
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # Radeon 8060S (Strix Halo): the same three with the joined input copies, measured together on Linux.
     *(
         _PinOptIn(
             name,
