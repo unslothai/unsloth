@@ -10451,14 +10451,15 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
 
 
 def _rocm_torch_preferred() -> bool:
-    if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
+    installed = _installed_torch_is_rocm()
+    if installed is not None:
+        return installed
+    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
-    ):
-        return True
-    return _installed_torch_is_rocm() is True
+    )
 
 
 def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:
@@ -11174,8 +11175,8 @@ def parse_args() -> argparse.Namespace:
         action = "store_true",
         help = (
             "Exit 0 when Automatic selection follows ROCm torch on a mixed NVIDIA+AMD "
-            "host (UNSLOTH_FORCE_ROCM_TORCH set or the installed torch is a ROCm build, "
-            "and no backend named), else 1. Lets setup.sh build llama.cpp by the same rule."
+            "host: no explicit backend and a ROCm build of torch, or "
+            "UNSLOTH_FORCE_ROCM_TORCH if torch is absent. Otherwise exit 1."
         ),
     )
     resolve_group.add_argument(

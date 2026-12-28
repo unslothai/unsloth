@@ -800,6 +800,26 @@ def test_preview_errors(routes, monkeypatch):
     assert r.status_code == 501
 
 
+def test_the_token_limit_is_named_and_the_image_still_runs(routes, runnable, monkeypatch):
+    import time
+
+    from core.inference.usage_cap import Meter, Plan, Standing, TokenLimitReached
+
+    standing = Standing(Plan(), *Plan().window(time.time()), (), "available", False)
+
+    def refused(*_args, **_kwargs):
+        raise TokenLimitReached(standing, Meter("all", 5, 5))
+
+    monkeypatch.setattr(pup, "upsample", refused)
+    outcome = pup.enhance_for_generation(
+        ["a cat", "a dog"], family_name = "flux.3-klein", enhance_prompt = True
+    )
+    assert outcome.status == "token_limit" and not outcome.captions
+    client, _backend, _saved = routes
+    r = client.post("/api/inference/images/prompt-upsampler/preview", json = {"prompt": "a"})
+    assert r.status_code == 429 and "Token limit reached" in r.text
+
+
 def test_images_status_route_carries_the_capabilities(routes, monkeypatch):
     client, backend, saved = routes
     from core.inference import diffusion_engine_router as engine_router

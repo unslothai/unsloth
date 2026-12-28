@@ -4,6 +4,7 @@
 """Unload runs one full garbage collection, however many recorded step graphs the model holds."""
 
 import gc
+import threading
 import types
 import weakref
 
@@ -64,8 +65,15 @@ def seen(monkeypatch):
     monkeypatch.setattr(cg, "_torch", lambda: card)
     monkeypatch.setattr(cg, "_RETIRED_POOLS", [0, 0])
     monkeypatch.setattr(cg, "_CUBLAS_CLEAR_DUE", [False])
-    real = gc.collect
-    monkeypatch.setattr(gc, "collect", lambda *a: (log.append(("collect", None)), real(*a))[1])
+    real, here = gc.collect, threading.get_ident()
+
+    def collect(*a):
+        # Not those of a background thread that an earlier test left running.
+        if threading.get_ident() == here:
+            log.append(("collect", None))
+        return real(*a)
+
+    monkeypatch.setattr(gc, "collect", collect)
     return types.SimpleNamespace(log = log, alive = alive)
 
 

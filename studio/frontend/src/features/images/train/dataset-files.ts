@@ -217,10 +217,13 @@ export function isDatasetContinuation(name: string, continuationName: string | n
   return continuationName !== null && name.trim() === continuationName;
 }
 
-export function freeDatasetName(datasets: { name: string }[]): string {
-  let name = "my-images";
+export function freeDatasetName(
+  datasets: { name: string }[],
+  things: "images" | "clips" = "images",
+): string {
+  let name = `my-${things}`;
   for (let i = 2; existingDatasetName(name, datasets); i += 1) {
-    name = `my-images-${i}`;
+    name = `my-${things}-${i}`;
   }
   return name;
 }

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -33,6 +34,7 @@ from core.inference.context_window import (
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
 from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
+from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
@@ -63,6 +65,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
@@ -1356,6 +1359,8 @@ def _web_fetch_host(tool_name: str, arguments: Any) -> str | None:
         return None
     if UNPARSED_ARGUMENTS_KEY in arguments:
         return None
+    if tools_module.network_firewall.confines_code():
+        return None
     url = arguments.get("url")
     if not isinstance(url, str) or not url.strip():
         return None
@@ -1711,6 +1716,7 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        limit_reached: TokenLimitReached | None = None
         try:
             async for line in generator:
                 if _is_done_sentinel(line):
@@ -1891,6 +1897,10 @@ async def _stream_with_studio_tools(
                     yield held_final
                     held_final = None
 
+        except TokenLimitReached as reached:
+            if provider_turns == 1:
+                raise
+            limit_reached = reached
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
             aclose = getattr(generator, "aclose", None)
@@ -1899,6 +1909,12 @@ async def _stream_with_studio_tools(
                     await aclose()
                 except (RuntimeError, GeneratorExit):
                     pass
+
+        if limit_reached is not None:
+            notice = {"index": 0, "delta": {"content": limit_reached.event()["text"]}}
+            yield _sse({"choices": [notice], "token_limit": True})
+            yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]})
+            break
 
         anchor = getattr(transport, "prompt_usage", None)
         if anchor is not None:
@@ -2322,6 +2338,7 @@ async def _stream_with_studio_tools(
                 sent_tools = active_tools,
                 analyses = python_analyses,
             ) -> str:
+                controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
                     "timeout": None if tool_call_timeout >= 9999 else tool_call_timeout,
@@ -2529,6 +2546,9 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
+        with contextlib.suppress(LlamaStreamError):
+            while not await asyncio.to_thread(controller.end_batch):
+                yield _SSE_KEEPALIVE
 
         yield _status_sse("")
 

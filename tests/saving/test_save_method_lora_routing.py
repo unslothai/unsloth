@@ -56,6 +56,7 @@ def _load(*names, **env):
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
+        "_refuse_offloaded_gguf_experts": lambda model: None,
         "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         "_move_aside_lora_adapter": _no_adapter_to_move_aside,
         "_refuse_merged_4bit_on_quantized_base": lambda model: None,

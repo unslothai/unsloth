@@ -446,6 +446,18 @@ def reply_lends(
     return (context_length - target) // 4 - max(0, prompt_tokens - target)
 
 
+def prompt_ceiling(
+    context_length: int,
+    max_tokens: Optional[int],
+    asked: Optional[tuple[int, Optional[int]]] = None,
+) -> int:
+    """The budget with what the reply lends; a caller's limit that had its whole room keeps it."""
+    target = prompt_budget(context_length, max_tokens)
+    window, limit = asked or (context_length, max_tokens)
+    kept = limit if limit and 0 < limit <= window // 4 else 0
+    return max(target, min(target + reply_lends(context_length, max_tokens), window - kept))
+
+
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
 MAX_PROMPT_SHARE_PERCENT = 90
 

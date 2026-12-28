@@ -948,10 +948,9 @@ def _densify(module, stash_packed = True):
     weight = module.dequantize_weight()
     packed = module._parameters.pop("weight_packed")
     scale = module._parameters.pop("weight_scale")
+    module.__dict__.pop("_unsloth_packed_state", None)
     if stash_packed:
         module.__dict__[_PACKED_STATE] = (packed, scale, module.compute_dtype)
-    else:
-        module.__dict__.pop("_unsloth_packed_state", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 
@@ -992,14 +991,28 @@ def patch_peft_merge_for_mxfp4_packed_linears() -> bool:
     def unmerge(self, *args, **kwargs):
         result = original_unmerge(self, *args, **kwargs)
         base = self.get_base_layer()
-        if _PACKED_STATE in base.__dict__ and not self.merged_adapters:
+        if base.__dict__.get(_PACKED_STATE) and not self.merged_adapters:
             _restore_packed(base)
         return result
+
+    from peft.tuners.tuners_utils import BaseTuner
+
+    original_unload = BaseTuner._unload_and_optionally_merge
+
+    @functools.wraps(original_unload)
+    def _unload_and_optionally_merge(self, *args, **kwargs):
+        model = original_unload(self, *args, **kwargs)
+        # Drop the stash (else a second LoRA's unmerge restores it); keep the key as None: the save writes it dense.
+        for module in model.modules():
+            if _PACKED_STATE in module.__dict__:
+                module.__dict__[_PACKED_STATE] = None
+        return model
 
     merge._unsloth_mxfp4_patched = True
     unmerge._unsloth_mxfp4_patched = True
     LoraLinear.merge = merge
     LoraLinear.unmerge = unmerge
+    BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     return True
 
 

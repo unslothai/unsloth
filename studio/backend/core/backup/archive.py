@@ -24,7 +24,7 @@ from typing import BinaryIO, Callable, Iterable, Optional
 
 from core.backup import BackupCancelled, BackupError, contents
 from loggers import get_logger
-from storage import sqlite_gate
+from storage import sqlite_gate, usage_cap_db
 
 logger = get_logger(__name__)
 
@@ -32,7 +32,14 @@ FORMAT = "unsloth-backup"
 FORMAT_VERSION = 1
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
-LOCAL_TABLES = ("credential_secrets", "llm_providers", "mcp_servers", "mcp_saved_tools")
+# Restoring an older token limit or its counter would undo a cap already reached.
+LOCAL_TABLES = (
+    "credential_secrets",
+    "llm_providers",
+    "mcp_servers",
+    "mcp_saved_tools",
+    *usage_cap_db.TABLES,
+)
 
 _NAME = re.compile(r"unsloth-backup-[A-Za-z0-9 ()_-]{1,80}\.zip")
 _OWN_NAME = re.compile(r"unsloth-backup-\d{8}-\d{6}\.zip")

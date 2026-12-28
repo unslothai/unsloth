@@ -20,7 +20,7 @@ _HEADER = r"""
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <vector>
+#include <memory>
 using std::max; using std::min;
 typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8;
 struct uint2 { u32 x, y; }; struct alignas(16) uint4 { u32 x, y, z, w; };
@@ -77,7 +77,8 @@ template <class F> static void enter(u32 high, u32 low) {
   swapcontext(&fibers[current], &home);
 }
 template <class F> static void run(int blocks_x, int blocks_y, int n, F body) {
-  static std::vector<char> stacks(1024 * 65536);
+  // Freed after each launch: a loaded library is never unloaded, and there is one per kernel.
+  const std::unique_ptr<char[]> stacks(new char[(size_t)n * 65536]);
   threads = n;
   for (int y = 0; y < blocks_y; y++) for (int x = 0; x < blocks_x; x++) {
     blockIdx = {x, y, 0};
