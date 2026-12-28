@@ -187,7 +187,6 @@ export function editRequest(
     seed_is_random: true,
     ...sourceFields(ask.from),
     live_preview: true,
-    // A rewrite could lose the colours and marks the prompt names.
     ...(ask.exact && model.kind === "loaded" && model.status.supports_prompt_upsampler ? { enhance_prompt: false } : {}),
     ...(remote ? { steps: remote.defaults.steps, guidance: remote.defaults.guidance } : {}),
     ...(model.kind === "connected" ? { provider_id: model.source.provider_id, model: model.source.id } : {}),

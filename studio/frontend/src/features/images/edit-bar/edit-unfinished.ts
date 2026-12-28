@@ -10,7 +10,6 @@ export interface UnfinishedEdit {
   name: string;
   from: Pick<EditSource, "galleryId" | "temporaryChat">;
   step: { tool: "erase"; strokes: readonly Stroke[] } | { tool: "extend"; box: Box } | { tool: "cutout"; color: number };
-  /** Set as the page goes: a duplicated tab copies the list while its own page still works on it. */
   left?: boolean;
 }
 
@@ -22,7 +21,6 @@ function write(edits: UnfinishedEdit[]): void {
     if (edits.length > 0) sessionStorage.setItem(UNFINISHED_EDITS_KEY, JSON.stringify(edits));
     else sessionStorage.removeItem(UNFINISHED_EDITS_KEY);
   } catch {
-    // Full or blocked storage: the picture is then listed as not finished.
   }
 }
 
@@ -37,7 +35,6 @@ function read(): UnfinishedEdit[] {
 
 export const hasUnfinishedEdits = (): boolean => read().length > 0;
 
-// Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
 export const unfinishedKey = (): string =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2).padEnd(8, "0")}`;
 
@@ -47,7 +44,6 @@ export function rememberEdit(edit: UnfinishedEdit): void {
   write([...read(), edit]);
 }
 
-/** Not while the page goes: a request it breaks off must not look like the end of the edit. */
 export function forgetEdit(key: string): void {
   if (!leaving) write(read().filter((edit) => edit.key !== key));
 }

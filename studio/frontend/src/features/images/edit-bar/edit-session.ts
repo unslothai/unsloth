@@ -45,7 +45,6 @@ export const useEditSession = create<EditSession>((set) => ({
   color: "#ff2020",
   thickness: 0.012,
   set: (patch) => set(patch),
-  // The picture's layer owns the scale: a clear after it was set would show an extended canvas too large.
   clear: () => set(({ shrink }) => ({ ...EMPTY, shrink })),
   leaveTool: () =>
     set(({ pins }) => ({

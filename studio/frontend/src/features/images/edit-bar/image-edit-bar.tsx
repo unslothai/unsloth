@@ -379,7 +379,6 @@ export default function ImageEditBar({
     setModelsOpen(false);
     waiting.run(chosen);
   });
-  // Asked before the list of models was read.
   useEffect(() => {
     if (model && model.kind !== "arriving") runWaiting(model);
   }, [model]);

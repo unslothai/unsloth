@@ -272,7 +272,6 @@ function spread(sums: Float32Array, w: number, h: number, least: number, usual: 
   return out;
 }
 
-/** `seen` is the picture as coarse as the model's: fine grain alone must not count as a difference. */
 export function patchIn(
   own: Uint8ClampedArray,
   made: Uint8ClampedArray,
@@ -301,7 +300,6 @@ export function patchIn(
   return true;
 }
 
-/** The first pixels inside the edges run over into the new part, so no line shows where they meet. */
 export function grownArea(
   width: number,
   height: number,
@@ -361,7 +359,6 @@ export function describePrompt(text: string, marks: { drawn: boolean; pins: read
 }
 
 export const ERASE_COLOR = "#ff2020";
-/** Gaps between strokes make the model draw the thing back. */
 export const ERASE_SPREAD = 1.3;
 
 export function isLoop({ points }: Stroke): boolean {
@@ -395,7 +392,6 @@ const fillShare = (data: Uint8ClampedArray, width: number, { left, top, width: w
   return w * h > 0 ? filled / (w * h) : 0;
 };
 
-/** The model handed a new side back in the fill colour. Not so where the picture itself is that gray at this side. */
 export function sideNotDrawn(
   made: Uint8ClampedArray,
   own: Uint8ClampedArray,
