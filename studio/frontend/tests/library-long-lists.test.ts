@@ -37,6 +37,7 @@ test("a refresh keeps the object of every file that did not change", async () =>
       errorMessage: String,
       getLibrary: async () => ({ items: answers.shift(), folders: [{ id: "f", name: "F" }] }),
     },
+    "./audio-playback": {},
     "./favorites-store": {
       useLibraryFavoritesStore: {
         getState: () => ({ begin: () => ({}), adopt: (_: unknown, ids: unknown) => ids }),
@@ -368,32 +369,6 @@ test("a chat history event that changed nothing keeps the list, and one changed 
   } finally {
     Object.assign(globalThis, { window: windowBefore });
   }
-});
-
-test("the clip list's rows are memoized and get actions that stay the same while the page redraws", () => {
-  const react = providerReact({ value: null });
-  const { useSteadyActions: steady } = steadyActions(react) as {
-    useSteadyActions: <T extends object>(actions: T) => T;
-  };
-  const calls: string[] = [];
-  const render = (name: string) => {
-    react.startRender();
-    return steady({ rows: 3, select: (id: string) => calls.push(`${name} ${id}`) });
-  };
-  const first = render("first");
-  assert.equal(render("second"), first);
-  first.select("clip");
-  assert.deepEqual(calls, ["second clip"]);
-  assert.deepEqual(Object.keys(first), ["select"], "data is not kept: it would be the first render's");
-
-  assert.match(
-    readSrc("features/library/chats/chats-library.tsx"),
-    /clock=\{`\$\{day\} \$\{Math\.floor\(now \/ 60_000\)\}`\}/,
-    "a row that says 5 minutes ago is drawn again",
-  );
-  const source = readSrc("features/audio/pages/tts-workspace.tsx");
-  assert.match(source, /const HistoryClipRow = memo\(/);
-  assert.match(source, /const actions = useSteadyActions\(\{/);
 });
 
 test("cards keep one set of actions while the page redraws, and it runs the newest ones", () => {

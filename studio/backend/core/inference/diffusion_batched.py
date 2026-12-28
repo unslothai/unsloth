@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextvars
 import errno
+import sys
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
@@ -142,6 +143,31 @@ def is_host_memory_error(exc: BaseException) -> bool:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
+
+
+HOST_MEMORY_DETAIL = (
+    "The computer ran out of memory (RAM plus page file), not the graphics card. Close other programs, or enlarge the "
+    "page file on Windows, then try again."
+)
+# Below this Windows also refuses the card's driver memory, which answers with these marks.
+_COMMIT_EXHAUSTED_MIB = 2048
+_COMMIT_EXHAUSTED_MARKS = ("out of memory", "resource already mapped", "cuda error: unknown error")
+
+
+def ran_out_of_host_memory(exc: BaseException) -> bool:
+    if is_host_memory_error(exc):
+        return True
+    text = str(exc).lower()
+    if "cumemhostalloc" in text:
+        return True
+    if sys.platform != "win32" or not any(mark in text for mark in _COMMIT_EXHAUSTED_MARKS):
+        return False
+    try:
+        from .diffusion_fast_load import _commit_room_mib
+        room = _commit_room_mib()
+    except Exception:  # noqa: BLE001
+        return False
+    return room is not None and room < _COMMIT_EXHAUSTED_MIB
 
 
 class HostMemoryLoadError(RuntimeError):

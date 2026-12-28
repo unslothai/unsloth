@@ -249,14 +249,21 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     tp = status.get("tp_lora") is True
     if baked or (quant in _BAKING_SCHEMES and not tp):
         known = {entry.id: entry for entry in entries}
+        offered: dict[str, float] = {}
+        for i, w in (*_load_specs(status, "load_lora_specs"), *baked) if baked else ():
+            # It may be another account's private file.
+            if i in known or (i != diffusion_lora.HIDDEN_LORA and diffusion_lora.may_use(i)):
+                offered.setdefault(i, w)
         return [
             _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
             if i in known
             else _ChatLora(i, i, w or 1.0)
-            for i, w in baked
+            for i, w in offered.items()
         ]
     offers = _installed_offers(entries, engine = status.get("engine"), tp = tp)
     for lora_id, weight in _load_specs(status, "load_lora_specs"):
+        if lora_id in offers or not diffusion_lora.may_use(lora_id):
+            continue
         offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
     return list(offers.values())
 

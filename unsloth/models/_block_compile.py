@@ -772,6 +772,27 @@ def _install_cpp_wrapper_param_fix():
     return True
 
 
+def _softcapped_attention(layer):
+    cached = layer.__dict__.get("_unsloth_softcapped")
+    if cached is not None:
+        return cached
+    attn = getattr(layer, "self_attn", None)
+    cap = _config_get(attn, "attn_logit_softcapping")
+    if cap is None:
+        config = getattr(attn, "config", None)
+        if config is None:
+            config = getattr(layer, "config", None)
+        cap = _config_get(config, "attn_logit_softcapping")
+    if cap is not None:
+        _rank0_note(
+            "cpp_wrapper_softcap",
+            "Unsloth: keeping Inductor's Python wrapper for softcapped attention "
+            "to avoid memory growth during training.",
+        )
+    layer.__dict__["_unsloth_softcapped"] = cap is not None
+    return cap is not None
+
+
 def _as_checkpoint_replay():
     """Set the replay state in a checkpoint's first pass: MoE / packed GGUF layers guard on it, else recompile."""
     zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
@@ -6819,7 +6840,7 @@ def _wrap(
         "marked": False,
     }
 
-    def cpp_wanted(kwargs):
+    def cpp_wanted(self, kwargs):
         return (
             cpp["on"]
             and not _CPP_WRAPPER_BROKEN
@@ -6829,10 +6850,11 @@ def _wrap(
                 or _CUDAGRAPH_STATE["auto"]["phase"] == "off"
                 or (_packed_kwargs(kwargs) and not _packed_graphable(kwargs))
             )
+            and not _softcapped_attention(self)
         )
 
     def cpp_in_use(self, hidden_states, args, kwargs, mode):
-        if not cpp_wanted(kwargs):
+        if not cpp_wanted(self, kwargs):
             return False
         if cpp["region"] is None:
             if cpp["warm"] is None:
@@ -6916,8 +6938,8 @@ def _wrap(
                     grad_fn.register_hook(mark)
         return out
 
-    def fast(kwargs):
-        if cpp["region"] is None or not cpp_wanted(kwargs):
+    def fast(self, kwargs):
+        if cpp["region"] is None or not cpp_wanted(self, kwargs):
             return compiled
         return cpp["region"] if cpp["marked"] else cpp_marked
 
@@ -7052,7 +7074,7 @@ def _wrap(
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
-                    region = fast(kwargs) if plain is compiled else plain
+                    region = fast(self, kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
@@ -7062,7 +7084,7 @@ def _wrap(
                                 self,
                                 hidden_states,
                                 # What the run uses without graphs: nothing extra compiles for the timing.
-                                lambda: (fast(kwargs) if _quiet_probe() else compiled)(
+                                lambda: (fast(self, kwargs) if _quiet_probe() else compiled)(
                                     self, hidden_states, *args, **kwargs
                                 ),
                             ),
@@ -7117,7 +7139,7 @@ def _wrap(
                     or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
                 ):
                     _after_graphs_off(self)
-                    region = fast(kwargs) if plain is compiled else plain
+                    region = fast(self, kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
                 if ddp_run:
                     # DDP: a veto can leave every later call plain; release the pool on those too.
@@ -7153,9 +7175,9 @@ def _wrap(
                     return _measure_saved(
                         self,
                         hidden_states,
-                        lambda: fast(kwargs)(self, hidden_states, *args, **kwargs),
+                        lambda: fast(self, kwargs)(self, hidden_states, *args, **kwargs),
                     )
-                return fast(kwargs)(self, hidden_states, *args, **kwargs)
+                return fast(self, kwargs)(self, hidden_states, *args, **kwargs)
         finally:
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF

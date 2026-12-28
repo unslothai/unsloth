@@ -69,6 +69,7 @@ interface ModelRates {
 
 export interface MonitorSample {
   t: number;
+  gap?: boolean;
   cpu: number | null;
   cpuTempC: number | null;
   ramUsedGb: number | null;
@@ -80,13 +81,6 @@ export interface MonitorSample {
   diskWrite: number | null;
   netRecv: number | null;
   netSent: number | null;
-}
-
-export function gpuLabel(
-  device: { visible_ordinal?: number; index?: number },
-  position: number,
-): string {
-  return `GPU ${device.visible_ordinal ?? device.index ?? position}`;
 }
 
 export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
@@ -113,16 +107,12 @@ export function samplesInWindow(
   return samples.filter((sample) => sample.t >= now - windowMs);
 }
 
-/** Steps over 3x the median are a pause or hidden tab: charts break the line there. */
-export function chartGapMs(times: readonly number[]): number {
-  if (times.length < 3) {
-    return Number.POSITIVE_INFINITY;
-  }
-  const steps = times
-    .slice(1)
-    .map((t, index) => t - times[index])
-    .sort((a, b) => a - b);
-  return 3 * steps[Math.floor(steps.length / 2)];
+export function isPollingGap(
+  waitedMs: number,
+  intervalMs: number,
+  previousIntervalMs: number,
+): boolean {
+  return waitedMs > 3 * Math.max(intervalMs, previousIntervalMs);
 }
 
 function maxOf(values: readonly (number | null)[]): number | null {
@@ -187,6 +177,7 @@ export function thinSamples(
     thinned.push({
       ...last,
       byModel,
+      gap: bucket.some((sample) => sample.gap),
       decode: maxOf(bucket.map((sample) => sample.decode)),
       prefill: maxOf(bucket.map((sample) => sample.prefill)),
     });
@@ -535,6 +526,42 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   return response.active_model || response.additional_models?.length
     ? { kind: "ready" }
     : { kind: "offline" };
+}
+
+export interface ModelNow {
+  name: string;
+  phase: ModelPhase;
+  lastRate: number | null;
+}
+
+// The loaded model may add its quant (":Q4_K_M"); requests do not.
+function withoutQuant(model: string): string {
+  return model.replace(/:[^/\\:]*$/, "");
+}
+
+export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
+  const phase = modelPhase(response);
+  const requests = recentRequests(response, Number.POSITIVE_INFINITY);
+  const running = new Set(
+    requests.filter((entry) => entry.status === "running").map((entry) => entry.model),
+  );
+  const [only] = running.size === 1 ? running : [];
+  const name = phase.kind === "loading" ? phase.label : only || response?.active_model;
+  if (!name) {
+    return null;
+  }
+  const model = withoutQuant(name);
+  return {
+    name: model.split(/[/\\]/).pop() || name,
+    phase,
+    lastRate:
+      requests.find(
+        (entry) =>
+          entry.status === "completed" &&
+          withoutQuant(entry.model) === model &&
+          entry.tok_per_sec != null,
+      )?.tok_per_sec ?? null,
+  };
 }
 
 export function recentRequests(

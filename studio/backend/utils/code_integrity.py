@@ -157,7 +157,12 @@ def code_integrity_user_message(binary: str, reason: str) -> str:
     )
 
 
-def refused_library_message(error: BaseException, feature: str) -> str | None:
+def refused_library_message(
+    error: BaseException,
+    feature: str,
+    *,
+    rest_works: bool = True,
+) -> str | None:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
@@ -176,7 +181,8 @@ def refused_library_message(error: BaseException, feature: str) -> str | None:
             return (
                 f"{feature} is not available: Windows blocked {library} that it needs. This comes from Smart App "
                 "Control or another Application Control policy, not from a broken install. Windows can allow a file "
-                "after it has checked it, so try again in a few minutes. The rest of Unsloth still works."
+                "after it has checked it, so try again in a few minutes."
+                + (" The rest of Unsloth still works." if rest_works else "")
             )
         current = current.__cause__ or current.__context__
     return None

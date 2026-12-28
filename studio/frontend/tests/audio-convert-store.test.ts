@@ -21,7 +21,6 @@ const SAVED = {
     pitchAuto: false,
     pitch: 3,
     sourceText: "La la la.",
-    compareSide: "source",
   },
   version: 1,
 };
@@ -54,7 +53,6 @@ test("every draft field is written through, and no action is", () => {
   state.setPitchAuto(true);
   state.setPitch(-5);
   state.setSourceText("Hello.");
-  state.setCompareSide("converted");
   const saved = JSON.parse(store.get(AUDIO_CONVERT_STORAGE_KEY) ?? "{}");
   assert.equal(saved.version, 1);
   assert.deepEqual(saved.state, {
@@ -71,7 +69,6 @@ test("every draft field is written through, and no action is", () => {
     pitchAuto: true,
     pitch: -5,
     sourceText: "Hello.",
-    compareSide: "converted",
   });
 });
 

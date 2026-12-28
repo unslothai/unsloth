@@ -13,8 +13,10 @@ from typing import Any
 
 
 def _pil_to_preview_payload(image: Any) -> dict[str, Any]:
+    from core.inference.mcp_images import flattened_rgb
+
     buffer = io.BytesIO()
-    image.convert("RGB").save(buffer, format = "JPEG", quality = 85)
+    flattened_rgb(image, background = (255, 255, 255)).save(buffer, format = "JPEG", quality = 85)
     return {
         "type": "image",
         "mime": "image/jpeg",

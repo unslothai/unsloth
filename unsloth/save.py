@@ -109,7 +109,7 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .models.nemochonk import raise_if_merging_nemochonk
+from .models.nemochonk import is_nemochonk, nemochonk_merge_base, raise_if_merging_nemochonk
 from .ollama_template_mappers import (
     OLLAMA_TEMPLATES,
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
@@ -1898,7 +1898,9 @@ def unsloth_save_model(
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
     raise_if_merging_nemochonk(model, save_method)
-    if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    if save_method == "merged_16bit" and (
+        is_nemochonk(model) or is_inkling2_config(getattr(model, "config", None))
+    ):
         if not _inkling2_writer_saves(model):
             return unsloth_generic_save(
                 model,
@@ -3236,6 +3238,7 @@ def save_to_gguf(
     merge_is_disposable: bool = False,
     preexisting_weights = None,
     gemma_linear_rope = None,
+    already_made = None,
 ):
     """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short."""
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
@@ -3385,9 +3388,11 @@ def save_to_gguf(
     if not is_gpt_oss:
         base_gguf = initial_files[0]
 
-        methods_to_quantize = [
+        already_made = already_made or {}
+        second_pass_methods = [
             m for m in dict.fromkeys(quantization_method) if m != first_conversion
         ]
+        methods_to_quantize = [m for m in second_pass_methods if m not in already_made]
 
         # The merge is not read again, and on a tight disk its bytes are what run the export out. Nemotron-3-Nano-30B-A3B on 132GB: 63GB merge + 60GB GGUF + 18GB Q4_K_M = 141GB, and llama-quantize died mid-write. Only fires when the room is not there.
         _free_merge_if_disk_is_tight(
@@ -3573,6 +3578,8 @@ def save_to_gguf(
                 )
                 quantized_files.append(_quantize_one(quant_method))
 
+        made = {**already_made, **dict(zip(methods_to_quantize, quantized_files))}
+        quantized_files = [made[m] for m in second_pass_methods]
         all_saved_locations.extend(quantized_files)
         quants_created = len(quantized_files) > 0
         print("Unsloth: Model files cleanup...")
@@ -3908,7 +3915,6 @@ tags:
 - unsloth
 - {model_type}
 - {extra}
-license: apache-2.0
 language:
 - en
 ---
@@ -3916,7 +3922,6 @@ language:
 # Uploaded {method} model
 
 - **Developed by:** {username}
-- **License:** apache-2.0
 - **Finetuned from model :** {base_model}
 
 This {model_type} model was trained 2x faster with [Unsloth](https://github.com/unslothai/unsloth)
@@ -6081,6 +6086,35 @@ def unsloth_save_pretrained_gguf(
     # Computed before save_directory may be replaced by a staged checkpoint; must match the preflight's path.
     gguf_directory = _gguf_output_directory(save_directory)
 
+    already_made = {}
+    rounded, exact = _split_requant_methods(self, quantization_method)
+    if rounded and (exact or not merge_is_disposable) and not is_gpt_oss:
+        # The coarse files first, so the exact merge is what stays. Never both merges on the disk.
+        print(_gguf_requant_split_note(rounded, exact))
+        before = _checkpoint_files(save_directory)
+        try:
+            coarse = unsloth_save_pretrained_gguf(
+                self,
+                save_directory,
+                tokenizer = tokenizer,
+                quantization_method = rounded,
+                token = token,
+                state_dict = state_dict,
+                max_shard_size = max_shard_size,
+                maximum_memory_usage = maximum_memory_usage,
+                imatrix_file = imatrix_file,
+            )
+        finally:
+            for path, written in _checkpoint_files(save_directory).items():
+                if before.get(path) != written:
+                    with suppress(OSError):  # open on Windows: the exact merge replaces it
+                        os.remove(path)
+        for method in rounded:
+            name = f"{model_name}.{method.upper()}.gguf"
+            already_made[method] = next(
+                f for f in coarse["gguf_files"] if os.path.basename(f) == name
+            )
+
     # save_pretrained writes the processor's own chat_template.jinja, so dedupe and restore both.
     from .tokenizer_utils import _tokenizer_objects
 
@@ -6111,8 +6145,24 @@ def unsloth_save_pretrained_gguf(
             print(
                 f"Unsloth: Merging model weights to {'mxfp4' if is_gpt_oss else '16-bit'} format..."
             )
+            from unsloth.models.gguf_packed import lora_survives_requant
+            from unsloth.models.gguf_stream_merge import _normalized_methods
+
+            _methods = _normalized_methods(quantization_method or ())
+            _methods = [m for m in _methods if m not in already_made]
+            _step = None if is_gpt_oss or already_made else _gguf_requant_step(self, _methods)
+            _note = (
+                _gguf_requant_kept_note(_methods)
+                if _step
+                else _packed_gguf_requant_note(self, _methods)
+            )
+            if _note:
+                print(_note)
             try:
-                with _hub_cache_prewarm_disabled(not _gguf_prewarm_ok):
+                with (
+                    _hub_cache_prewarm_disabled(not _gguf_prewarm_ok),
+                    lora_survives_requant(_step),
+                ):
                     unsloth_generic_save(**arguments)
 
             except Exception as e:
@@ -6301,6 +6351,7 @@ def unsloth_save_pretrained_gguf(
                 preexisting_weights = preexisting_weights,
                 # From the live rotary: a reused checkpoint's staged config.json is the base's, unscaled.
                 gemma_linear_rope = _gemma_live_linear_rope(self),
+                already_made = already_made,
             )
     except Exception as e:
         if _gguf_child_was_oom_killed(e):
@@ -6376,10 +6427,6 @@ def unsloth_save_pretrained_gguf(
         print(
             f"Unsloth: convert model to ollama format by running - ollama create model_name -f {modelfile_location}"
         )
-
-    note = _packed_gguf_requant_note(self, quantization_methods)
-    if note:
-        print(note)
 
     return {
         "save_directory": save_directory,
@@ -6580,6 +6627,20 @@ def _stream_merge_note(model, plan):
     )
 
 
+def _checkpoint_files(directory):
+    """path -> identity of the model weights and their index, which every merge into `directory` replaces."""
+    import glob
+    from unsloth.models.gguf_packed import _CHECKPOINT_FILES
+
+    found = {}
+    for pattern in _CHECKPOINT_FILES:
+        for path in glob.glob(os.path.join(glob.escape(str(directory)), pattern)):
+            with suppress(OSError):
+                stat = os.stat(path)
+                found[path] = stat.st_ino, stat.st_size, stat.st_mtime_ns
+    return found
+
+
 def _remove_if_exists(path):
     try:
         os.remove(path)
@@ -6587,8 +6648,54 @@ def _remove_if_exists(path):
         pass
 
 
+_GGUF_16BIT = ("bf16", "f16", "f32")
 # Quantizations coarse enough to lose a LoRA whatever the type of the base.
 _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
+
+
+def _gguf_requant_step(model, quantization_methods):
+    if not getattr(model, "peft_config", None):
+        return None
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+    from unsloth.models.lora_rounding import keep_lora_enabled
+
+    if not keep_lora_enabled() or not (is_gguf_packed_model(model) or is_gguf_dense_load(model)):
+        return None
+    if any(_COARSE_GGUF_QUANT.match(m) for m in quantization_methods):
+        return math.inf
+    if any(m in _GGUF_16BIT for m in quantization_methods):
+        return None
+    # Mean step as a share of the RMS: Q8_0 0.03, Q6_K 0.07, Q5 0.15, Q4 0.28. Finer formats keep coarser grids.
+    return max((0.2 if m == "q6_k" else 0.04 for m in quantization_methods), default = None)
+
+
+def _split_requant_methods(model, quantization_method):
+    from unsloth.models.gguf_stream_merge import _normalized_methods
+
+    methods = _normalized_methods(quantization_method)
+    if _gguf_requant_step(model, methods) != math.inf:
+        return [], methods
+    exact = [m for m in methods if m in _GGUF_16BIT or m == "q8_0"]
+    return [m for m in methods if m not in exact], exact
+
+
+def _gguf_requant_kept_note(quantization_methods):
+    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+    if not coarse:
+        return None
+    return (
+        "Unsloth: this model was trained on GGUF weights, and quantizing those again would round the LoRA away. "
+        f"Unsloth rounds it by chance onto their grid first, so {', '.join(coarse)} keeps it "
+        "(UNSLOTH_MERGE_ROUNDING=nearest turns this off)."
+    )
+
+
+def _gguf_requant_split_note(rounded, exact):
+    return (
+        f"Unsloth: {', '.join(exact) or 'the 16-bit merge'} comes from the exact merge and {', '.join(rounded)} from "
+        "one with the LoRA rounded onto the grid of the GGUF, so this export merges and converts twice. Its peak of "
+        f"disk use grows by the size of the {', '.join(rounded)} files."
+    )
 
 
 def _packed_gguf_requant_note(
@@ -6599,13 +6706,22 @@ def _packed_gguf_requant_note(
     """Warns when a nearest-rounding export of a packed-GGUF LoRA may round small updates back to the base weight."""
     if not getattr(model, "peft_config", None):
         return None
-    from unsloth.models.gguf_packed import is_gguf_packed_model
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
-    if not is_gguf_packed_model(model):
+    if not is_gguf_packed_model(model) and not is_gguf_dense_load(model):
         return None
     of_the_base = {"q8_0": 8, "fast_quantized": 8, "q6_k": 14}
-    adapted = [getattr(m, "base_layer", None) for m in model.modules()]
-    base_types = {getattr(m, "ggml_type", None) for m in adapted}
+    base_types = set()
+    for m in model.modules():
+        base = (
+            m.get_base_layer() if hasattr(m, "get_base_layer") else getattr(m, "base_layer", None)
+        )
+        if getattr(base, "ggml_type", None) is not None:
+            base_types.add(base.ggml_type)
+        param = getattr(base, getattr(m, "parameter_name", "") or "", None)
+        if getattr(param, "packed_format", None) == "gguf":
+            from unsloth.models.gguf_packed import _stack_types
+            base_types.update(_stack_types(param.ggml_type))
 
     def loses(method):
         if same_types:
@@ -6617,7 +6733,7 @@ def _packed_gguf_requant_note(
         return None
     keeps = '"bf16"' if same_types or loses("q8_0") else '"q8_0" or "bf16"'
     return (
-        f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(lossy)} can "
+        f"Unsloth: this model was trained on GGUF weights. Quantizing its merge to {', '.join(lossy)} can "
         "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
         'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
         f"--lora <that file>, or use quantization_method = {keeps}."
@@ -9564,7 +9680,8 @@ def unsloth_generic_save(
                     )
                 )
             )
-            if _gguf_resolver is None:
+            _converted_base = None if in_place else nemochonk_merge_base(model, token)
+            if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
                     save_method = save_method,
@@ -9596,7 +9713,7 @@ def unsloth_generic_save(
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
-                    _gguf_resolver or _merge_base_resolver(in_place),
+                    _gguf_resolver or _converted_base or _merge_base_resolver(in_place),
                     model = model,
                     tokenizer = tokenizer,
                     save_directory = merge_directory,
@@ -11007,6 +11124,8 @@ def _unsloth_save_compressed_tensors(
     """Export an FP8/FP4 compressed-tensors checkpoint; the 16-bit merge in `save_directory` is kept."""
     import tempfile
 
+    raise_if_merging_nemochonk(model, suffix)
+
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)
     token = _clean_save_token(token)
@@ -11217,6 +11336,12 @@ def _unsloth_save_compressed_tensors(
         env = os.environ.copy()
         _apply_token_to_child_env(env, token, explicit = token_is_explicit)
 
+        # Transformers 5.25+ loads Hub kernels by default; disable unless the model uses them (older versions warn).
+        if not getattr(model, "use_kernels", False) and (
+            _shadow_pythonpath is not None or Version(_tf_ver) >= Version("5.25.0")
+        ):
+            env.setdefault("USE_HUB_KERNELS", "0")
+
         # Set PYTHONPATH to the shadow dir only: dropping the inherited one removes any parent transformers sidecar.
         if _shadow_pythonpath is not None:
             env["PYTHONPATH"] = _shadow_pythonpath
@@ -11228,13 +11353,12 @@ def _unsloth_save_compressed_tensors(
             f"{'(llm-compressor-main shadow) ' if _shadow_pythonpath is not None else ''}"
             "(in a separate process)..."
         )
+        error_file = os.path.join(lora_tmp, "error.txt")
+        env["UNSLOTH_EXPORT_ERROR_FILE"] = error_file
         try:
             _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
-            raise RuntimeError(
-                f"Unsloth: {scheme} quantization failed (llm-compressor subprocess exit "
-                f"{e.returncode}). See the output above for details."
-            )
+            raise RuntimeError(_compressed_quantize_error(scheme, e.returncode, error_file))
 
         if tokenizer is not None:
             _restore_source_tokenizer_class(
@@ -11300,6 +11424,22 @@ def _enough_ram_to_quantize(folder):
         return False
 
 
+def _compressed_quantize_error(scheme, returncode, error_file):
+    try:
+        with open(error_file, encoding = "utf-8") as file:
+            why = file.read().strip()
+    except OSError:
+        why = ""
+    if why:
+        return f"Unsloth: the {scheme} export failed: {why.removeprefix('Unsloth: ')}"
+    if returncode < 0:
+        ram = " The usual reason is too little free RAM." if returncode == -9 else ""
+        return (
+            f"Unsloth: the {scheme} export was stopped by the system (signal {-returncode}).{ram}"
+        )
+    return f"Unsloth: the {scheme} export failed (exit code {returncode}). See the output above for details."
+
+
 def _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration):
     """If the card is too full, retry once on the CPU given enough RAM; never with calibration, too slow there."""
     from unsloth._compressed_quantize import NO_ROOM_ON_THE_CARD
@@ -11336,6 +11476,8 @@ def _unsloth_save_torchao(
 ):
     """Export a torchao FP8 (safetensors) or INT8 (.bin) checkpoint to `save_directory + "-" + suffix`."""
     import tempfile
+
+    raise_if_merging_nemochonk(model, suffix)
 
     from .import_fixes import require_torchao
 

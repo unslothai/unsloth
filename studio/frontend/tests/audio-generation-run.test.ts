@@ -19,7 +19,7 @@ async function page({ released, showing = "speak" }: { released?: boolean; showi
     setBusy: call("busy"),
     updateGenerationPhase: call("phase"),
     setMode: call("mode"),
-    setAdvancedOpen: call("advanced"),
+    setSettingsOpen: call("settings"),
     refreshStatus: async () => call("status")(),
     activeRef: { current: true },
     modeRef: { current: showing },
@@ -59,7 +59,6 @@ const ENDED = ["phase null", "busy null"];
 test("a run goes through its phases and frees the page before the queued pick loads", async () => {
   const { calls, host, press } = await page();
   await press({
-    onStart: () => calls.push("start"),
     run: async ({ finishing }) => {
       calls.push("run");
       await press({ run: async () => void calls.push("second") });
@@ -68,7 +67,7 @@ test("a run goes through its phases and frees the page before the queued pick lo
     onEnd: () => calls.push("end"),
   });
   assert.deepEqual(calls, [
-    "busy generating", "start", "phase preparing", "phase generating", "run", "phase finishing", "end", ...ENDED, "replay",
+    "busy generating", "phase preparing", "phase generating", "run", "phase finishing", "end", ...ENDED, "replay",
   ]);
   assert.equal(host.busyRef.current, null);
   assert.equal(host.generateAbort.current, null);
@@ -87,7 +86,7 @@ test("nothing is sent when Transcribe keeps its model, a check fails or an optio
     run,
     requiredOptions: { specs: [{ name: "steps" }] as never, values: {}, before: "converting" },
   });
-  assert.deepEqual(missing.calls, [...STARTED, ...ENDED, "advanced true", "toast Set steps in Advanced before converting."]);
+  assert.deepEqual(missing.calls, [...STARTED, ...ENDED, "settings true", "toast Set steps in the settings before converting."]);
 });
 
 test("a failure says why and reads the status again; an expired upload has its own card and no toast", async () => {

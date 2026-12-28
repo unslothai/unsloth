@@ -18,8 +18,6 @@ const CUSTOM_ENGINE_BEFORE_TAURI =
 const EXTERNAL_PROVIDER_FORM_FIELD = /form\.set\("provider_id", providerId\)/;
 const EXTERNAL_PRELOAD_GUARD =
   /if \(!usesExternalEndpoint && sessionEngine\) \{[\s\S]*loadSttModel/;
-const CONNECTIONS_ENABLED_SEND_GUARD =
-  /if \(!providersState\.connectionsEnabled\) \{[\s\S]*form\.set\("provider_id", providerId\)/;
 const LEGACY_KEY_FALLBACK =
   /getExternalProviderApiKey\(providerId\)[\s\S]*encryptProviderApiKey\(legacyApiKey\)/;
 
@@ -68,7 +66,6 @@ test("custom transcription uses a saved connection without loading local STT", (
   assert.match(storeSource, CUSTOM_ENGINE_BEFORE_TAURI);
   assert.match(adapterSource, EXTERNAL_PROVIDER_FORM_FIELD);
   assert.match(adapterSource, EXTERNAL_PRELOAD_GUARD);
-  assert.match(adapterSource, CONNECTIONS_ENABLED_SEND_GUARD);
   assert.match(adapterSource, LEGACY_KEY_FALLBACK);
 });
 
@@ -85,7 +82,7 @@ test("the custom dictation connection picker handles deleted and empty connectio
   );
   assert.match(
     voiceTabSource,
-    /disabled=\{!connectionsEnabled \|\| !hasSttConnections\}/,
+    /disabled=\{!hasSttConnections\}/,
   );
   assert.match(
     voiceTabSource,

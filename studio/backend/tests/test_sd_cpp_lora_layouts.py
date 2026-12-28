@@ -339,6 +339,12 @@ def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, scal
             k: {"mode_blocks.image.0.attn.to_q": 6} if k == "alpha_pattern" else v
             for k, v in fields.items()
         }
+    elif family == "flux.1":
+        key = "transformer.transformer_blocks.0.attn.to_out.0"
+        fields = {
+            k: {"transformer_blocks.0.attn.to_out.0": 6} if k == "alpha_pattern" else v
+            for k, v in fields.items()
+        }
     linked, tensors = _staged(tmp_path, _pair(key), family, _config(**fields))
     if scale is None:
         assert linked
@@ -408,7 +414,133 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     assert _staged(
         tmp_path, {**_pair(good), "transformer.crepa_projector.0.weight": np.ones(H)}, family
     )
-    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.1")[0]
+    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "sdxl")[0]
+
+
+@pytest.mark.parametrize("family", ["flux.1", "flux.1-kontext"])
+def test_xlabs_names_reach_sdcpp(tmp_path, family):
+    want = {
+        "qkv_lora1": "img_attn.qkv",
+        "qkv_lora2": "txt_attn.qkv",
+        "proj_lora1": "img_attn.proj",
+        "proj_lora2": "txt_attn.proj",
+    }
+    rng, original, names = np.random.default_rng(0), {}, {}
+    for block in (0, 18):
+        for old, new in want.items():
+            rows = 3 * H if old.startswith("qkv") else H
+            for part, shape in (("down", (RANK, H)), ("up", (rows, RANK))):
+                key = f"double_blocks.{block}.processor.{old}.{part}.weight"
+                original[key] = rng.random(shape)
+                names[key] = f"transformer.double_blocks.{block}.{new}.lora_{part}.weight"
+    linked, tensors = _staged(tmp_path, original, family)
+    assert not linked and set(tensors) == set(names.values())
+    for key, name in names.items():
+        assert np.array_equal(tensors[name], original[key].astype(np.float32)), key
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "transformer.transformer_blocks.0.attn.to_q",
+        "transformer.single_transformer_blocks.0.attn.to_k",
+        "diffusion_model.double_blocks.0.img_attn.qkv",
+        "lora_unet_double_blocks_0_img_attn_qkv",
+        "lora_unet_single_blocks_0_linear1",
+        "lora_te3_encoder_block_0_layer_0_SelfAttention_k",
+        "text_encoder.text_model.encoder.layers.0.self_attn.q_proj",
+    ],
+)
+def test_a_flux1_file_the_engine_reads_keeps_its_names(key):
+    for part in ("lora_A.weight", "lora_down.weight", "alpha", "lokr_w1"):
+        assert dl.native_lora_key(f"{key}.{part}", "flux.1") == f"{key}.{part}"
+    dl._check_native_lora({f"{key}.lora_down.weight": {"shape": [RANK, H]}}, "flux.1", "a")
+
+
+def test_a_flux1_file_with_bare_or_peft_names_reaches_sdcpp():
+    for prefix in ("", "base_model.model."):
+        key = "double_blocks.0.img_attn.qkv.lora_A.weight"
+        assert dl.native_lora_key(prefix + key, "flux.1-kontext") == f"transformer.{key}"
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("lora_unet_final_layer_linear", "final_layer.linear"),
+        ("lora_unet_final_layer_adaLN_modulation_1", "final_layer.adaLN_modulation.1"),
+        ("lora_unet_guidance_in_in_layer", "guidance_in.in_layer"),
+        ("lora_unet_time_in_out_layer", "time_in.out_layer"),
+        ("lora_unet_img_in", "img_in"),
+        ("unet.double_blocks.0.img_attn.qkv", "double_blocks.0.img_attn.qkv"),
+    ],
+)
+def test_a_flux1_layer_the_engine_skipped_reaches_it(tmp_path, old, new):
+    pair = _pair(old, "lora_down.weight", "lora_up.weight")
+    tensors = _staged(tmp_path, {**pair, f"{old}.alpha": np.ones(())}, "flux.1-kontext")[1]
+    assert set(tensors) == {
+        f"transformer.{new}.{part}" for part in ("lora_down.weight", "lora_up.weight", "alpha")
+    }
+    for part in ("lora_down.weight", "lora_up.weight"):
+        assert np.array_equal(
+            tensors[f"transformer.{new}.{part}"], pair[f"{old}.{part}"].astype(np.float32)
+        )
+
+
+@pytest.mark.parametrize(
+    "layer, width",
+    [
+        ("transformer_blocks.19.attn.to_q", H),
+        ("lora_unet_transformer_blocks_59_attn_to_q", H),
+        ("double_blocks.19.img_attn.qkv", H),
+        ("single_blocks.38.linear1", H),
+        ("transformer_blocks.0.attn.to_q", H // 2),
+        ("diffusion_model.double_blocks.0.txt_attn.qkv", 2 * H),
+        ("single_transformer_blocks.0.attn.to_qkv_mlp_proj", H),
+        ("single_blocks.0.linear2", 4 * H),
+    ],
+)
+def test_a_file_of_another_model_with_flux1_block_names_is_refused(tmp_path, layer, width):
+    down = f"{layer}.{'lora_down' if layer.startswith('lora_') else 'lora_A'}.weight"
+    other = {**_pair("transformer.transformer_blocks.0.attn.to_k"), down: np.ones((RANK, width))}
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        _staged(tmp_path, other, "flux.1")
+
+
+def test_flux1s_last_blocks_and_widths_are_accepted():
+    for layer, width in (
+        ("transformer_blocks.18.attn.to_q", H),
+        ("single_transformer_blocks.37.attn.to_v", H),
+        ("single_transformer_blocks.37.proj_out", 5 * H),
+        ("lora_unet_single_blocks_37_linear2", 5 * H),
+        ("double_blocks.18.img_mlp.0", H),
+        ("img_in", 64),
+    ):
+        header = {f"{layer}.lora_down.weight": {"shape": [RANK, width]}}
+        dl._check_native_lora(header, "flux.1", "a")
+
+
+@pytest.mark.parametrize(
+    "keys, width, reason",
+    [
+        (["lora_unet_down_blocks_0_attentions_0_proj_in", "lora_te_text_model_encoder_layers_0_mlp_fc1"], H, "no LoRA weights"),
+        (["unet.input_blocks.4.1.transformer_blocks.0.attn1.to_q"], H, "no LoRA weights"),
+        (["diffusion_model.layers.0.attention.to_q"], H, "no LoRA weights"),
+        (["img_in", "double_blocks.0.img_mod.lin"], 128, "needs a depth or edge picture"),
+        (["x_embedder", "single_transformer_blocks.0.attn.to_k"], 128, "needs a depth or edge picture"),
+        (["base_model.model.img_in", "base_model.model.double_blocks.0.img_attn.proj"], 128, "another model"),
+        (["double_blocks.0.processor.proj_lora1", "single_blocks.1.processor.qkv_lora"], H, "single blocks as XLabs"),
+    ],
+)  # fmt: skip
+def test_a_flux1_file_that_cannot_work_is_refused(tmp_path, keys, width, reason):
+    down, up = (
+        ("down.weight", "up.weight")
+        if "processor" in keys[0]
+        else ("lora_A.weight", "lora_B.weight")
+    )
+    tensors = {f"{k}.{down}": np.ones((RANK, H if ".attn." in k else width)) for k in keys}
+    tensors |= {f"{k}.{up}": np.ones((H, RANK)) for k in keys}
+    with pytest.raises(dl.LoraSelectionError, match = reason):
+        _staged(tmp_path, tensors, "flux.1")
 
 
 @pytest.mark.parametrize(
@@ -660,7 +792,8 @@ def test_a_full_disk_is_reported_instead_of_using_the_uncorrected_file(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     src = tmp_path / "a.safetensors"
-    key = "transformer.mode_blocks.image.0.attn.to_q"
+    key = "mode_blocks.image" if family == "flux.3-klein" else "transformer_blocks"
+    key = f"transformer.{key}.0.attn.to_add_out"
     _write_safetensors(src, _pair(key), _config(lora_alpha = 8, r = RANK))
     monkeypatch.setattr(dl.os, "replace", full)
     with pytest.raises(dl.LoraSelectionError, match = "No space left on device"):
@@ -899,23 +1032,21 @@ def test_a_silent_hub_does_not_hold_up_the_load(monkeypatch):
 
     release = threading.Event()
 
-    async def ask():
+    async def ask(refuse):
         try:
-            await inference._refuse_sd_cpp_loras_in_time(None, None)
+            await inference._refuse_loras_in_time(refuse, None, None)
         finally:
             release.set()
 
     monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 0.05)
-    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", lambda *_a: release.wait(30))
-    asyncio.run(ask())
+    asyncio.run(ask(lambda *_a: release.wait(30)))
 
     def refuse(*_a):
         raise HTTPException(status_code = 400, detail = "no")
 
     monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 30)
-    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", refuse)
     with pytest.raises(HTTPException, match = "no"):
-        asyncio.run(ask())
+        asyncio.run(ask(refuse))
 
 
 def test_the_size_of_the_loaded_model_reaches_the_check(tmp_path):
