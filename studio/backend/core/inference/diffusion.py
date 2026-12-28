@@ -184,6 +184,9 @@ from .diffusion_conditioning import (
     fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
+    qwen_edit_first_photo_size,
+    qwen_edit_photo,
+    qwen_edit_reads_at_output,
 )
 from .diffusion_ideogram4 import (
     IDEOGRAM4_COMPONENT_FOLDERS,
@@ -21788,11 +21791,18 @@ class DiffusionBackend:
                         kwargs["image"] = diffusion_hires.upscale_latents(
                             pipe, _hires_pass.latent_from, init_pil.size
                         )
+                qwen_photo_size = None
                 if not source_sized:
                     kwargs["width"] = width
                     kwargs["height"] = height
                     if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
                         kwargs.update(_kontext_size_kwargs(init_pil, width, height))
+                    if init_pil is not None and qwen_edit_reads_at_output(
+                        fam, init_pil.size, width, height
+                    ):
+                        qwen_photo_size = (int(width), int(height))
+                        photo = qwen_edit_photo(init_pil, *qwen_photo_size)
+                        kwargs["image"] = [photo, *ref_extra] if ref_extra else photo
                 elif init_pil is not None:
                     iw, ih = init_pil.size
                     if "width" in call_params:
@@ -22782,6 +22792,7 @@ class DiffusionBackend:
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
                         edit_row_seeds(pipe, chunk_kwargs),
+                        qwen_edit_first_photo_size(pipe, qwen_photo_size),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
