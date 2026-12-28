@@ -20360,7 +20360,7 @@ _PIN_OPT_INS = (
         value = "8",
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
-    # R9700: 1.05x per step after a 16K prompt, on top of the row above.
+    # R9700: 1.05x per step after a 16K prompt.
     _PinOptIn(
         "GGML_HIP_FA_STEP_SKIP",
         "UNSLOTH_HIP_FA_STEP_SKIP",
@@ -20373,7 +20373,7 @@ _PIN_OPT_INS = (
         free_mib = (30 * 1024, 32 * 1024),
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # RX 9060 XT: 8K to 32K prompts 1.07 to 1.11x, writing 1.02x: layers that a prompt visits once lend their cache first.
+    # RX 9060 XT: 8K to 32K prompts 1.07 to 1.11x; layers visited once lend their cache first.
     _PinOptIn(
         "LLAMA_MOE_BORROW_VISITS",
         "UNSLOTH_MOE_BORROW_VISITS",
