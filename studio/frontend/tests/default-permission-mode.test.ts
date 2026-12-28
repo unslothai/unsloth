@@ -27,6 +27,11 @@ type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts"
 
 const MODE_KEY = "unsloth_chat_permission_mode";
 const FULL_KEY = "unsloth_chat_full_access_saved";
+const ALWAYS_PREFIX = "unsloth_chat_always_allow:";
+const savedKeys = () => [...browser.store.keys()].filter(key => key.startsWith(ALWAYS_PREFIX));
+test.beforeEach(() => {
+  for (const key of savedKeys()) browser.store.delete(key);
+});
 const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
@@ -217,6 +222,7 @@ test("Reset preferences forgets a saved Full access and its banner choice", asyn
     list.includes(`"${FULL_ACCESS_BANNER_HIDDEN_KEY}"`),
     "banner choice survives a reset",
   );
+  assert.match(source, /forgetAlwaysAllowed\(\)/);
 });
 
 test("Settings shows the saved default, and can save the open chat's own level as the default", async () => {
@@ -407,4 +413,123 @@ test("picking Ask while already on Ask reaches the store", async () => {
     await readSrcAsync("features/chat/permission-mode-select.tsx"),
     /if \(option\.value === permissionMode && option\.value !== "ask"\) return;/,
   );
+});
+
+test("Always allow for a built-in tool holds in its chat after a restart, and Ask still takes it back", async () => {
+  const state = await load("always-allow-saved");
+  state().allowToolAlways("project:chat-a", "read_file");
+  state().allowToolAlways("_default:chat-b", "terminal");
+
+  const restarted = await load("always-allow-restarted");
+  assert.deepEqual(
+    [...restarted().alwaysAllowToolsBySession].map(([scope, tools]) => [scope, [...tools]]),
+    [["project:chat-a", [["read_file", ""]]], ["_default:chat-b", [["terminal", ""]]]],
+  );
+  open(restarted, "chat-a");
+  restarted().setPermissionMode("ask");
+  restarted.module.forgetChatPermissions("chat-b");
+  assert.deepEqual(savedKeys(), []);
+  assert.equal((await load("always-allow-taken-back"))().alwaysAllowToolsBySession.size, 0);
+});
+
+test("app tools, chats with no id yet and temporary chats are allowed only until Studio closes", async () => {
+  const state = await load("always-allow-unsaved");
+  state().allowToolAlways("_default:saved", "read_file");
+  state().setActiveThreadId("temp");
+  state().applyThreadScopedSettings("temp", null, { temporary: true });
+  state().allowToolAlways("_default:temp", "terminal");
+  state().allowToolAlways("_default", "terminal");
+  state().allowToolAlways("project-1", "terminal");
+  state().allowToolAlways("_default:chat-a", "mcp__cafe__send", "conn-a");
+  state().allowToolAlways("_default:chat-a", "mcp__cafe__list");
+  assert.equal(state().alwaysAllowToolsBySession.size, 5);
+  assert.deepEqual([...(await load("saved-only"))().alwaysAllowToolsBySession.keys()], ["_default:saved"]);
+});
+
+test("an overlapping write in a second window cannot restore a revoked choice", async () => {
+  const first = await load("revoke-during-write");
+  first().allowToolAlways("_default:a", "read_file");
+  const second = await load("concurrent-write");
+  const write = browser.storage.setItem;
+  browser.storage.setItem = (key, value) => {
+    browser.storage.setItem = write;
+    first.module.forgetChatPermissions("a");
+    write(key, value);
+  };
+  try {
+    second().allowToolAlways("_default:b", "read_file");
+  } finally {
+    browser.storage.setItem = write;
+  }
+  assert.deepEqual([...(await load("after-overlap"))().alwaysAllowToolsBySession.keys()], ["_default:b"]);
+});
+
+test("a window editing before the storage event keeps the other window's choices", async () => {
+  const first = await load("first-window");
+  first().allowToolAlways("_default:a", "read_file");
+  const second = await load("second-window");
+  first.module.forgetChatPermissions("a");
+  first().allowToolAlways("_default:b", "read_file");
+  second().allowToolAlways("_default:c", "read_file");
+  const restarted = await load("after-window-edits");
+  assert.deepEqual([...restarted().alwaysAllowToolsBySession.keys()], ["_default:b", "_default:c"]);
+});
+
+test("a grant taken back in another window is not written back, and unreadable storage allows nothing", async () => {
+  const state = await load("always-allow-windows");
+  state().allowToolAlways("_default:chat-a", "terminal");
+  state().allowToolAlways("_default:chat-a", "mcp__cafe__send", "conn-a");
+  const [key] = savedKeys();
+  assert.ok(key);
+  browser.store.delete(key);
+  browser.fireWindowEvent("storage", { key, newValue: null });
+  assert.deepEqual(
+    [...(state().alwaysAllowToolsBySession.get("_default:chat-a") ?? [])],
+    [["mcp__cafe__send", "conn-a"]],
+  );
+  state().allowToolAlways("_default:chat-b", "python");
+  assert.deepEqual([...(await load("reopened-b"))().alwaysAllowToolsBySession.keys()], ["_default:chat-b"]);
+});
+
+test("invalid saved choices allow nothing", async () => {
+  for (const bad of ["{", "{}", '["_default","terminal"]', '["a:b",1]', '["a:b","mcp__x__y"]']) {
+    browser.store.set(ALWAYS_PREFIX + bad, "1");
+  }
+  browser.store.set(ALWAYS_PREFIX + '["a:b","terminal"]', "broken");
+  browser.store.set(ALWAYS_PREFIX + '["a:b","python"]', "Infinity");
+  browser.store.set(ALWAYS_PREFIX + '["a:b","read_file"]', "1.5");
+  assert.equal((await load("always-allow-bad"))().alwaysAllowToolsBySession.size, 0);
+});
+
+test("a delayed storage event neither revives a revoked tool nor rescans an already synced window", async () => {
+  const state = await load("approval-events");
+  state().allowToolAlways("_default:a", "terminal");
+  state().allowToolAlways("_default:b", "terminal");
+  const [a, b] = savedKeys();
+  browser.store.delete(a);
+  browser.store.delete(b);
+  browser.fireWindowEvent("storage", { key: a, newValue: null });
+  const cleared = state().alwaysAllowToolsBySession;
+  assert.equal(cleared.size, 0);
+  browser.fireWindowEvent("storage", { key: b, newValue: "1" });
+  assert.equal(state().alwaysAllowToolsBySession, cleared);
+  browser.store.set(b, "2");
+  browser.fireWindowEvent("storage", { key: b, newValue: null });
+  assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:b"]);
+});
+
+test("the saving window drops evicted grants but keeps memory-only choices", async () => {
+  for (let i = 0; i < 500; i++) {
+    browser.store.set(ALWAYS_PREFIX + JSON.stringify([`p:${i}`, "terminal"]), String(i + 1));
+  }
+  const state = await load("approval-limit");
+  state().allowToolAlways("p:0", "mcp__app__send", "conn");
+  state().allowToolAlways("p:500", "terminal");
+  assert.equal(savedKeys().length, 500);
+  assert.deepEqual([...state().alwaysAllowToolsBySession.get("p:0")!], [["mcp__app__send", "conn"]]);
+  assert.equal(state().alwaysAllowToolsBySession.get("p:500")?.get("terminal"), "");
+  browser.store.set(ALWAYS_PREFIX + '["p:0","terminal"]', "1");
+  const reopened = (await load("approval-limit-on-open"))().alwaysAllowToolsBySession;
+  assert.equal(reopened.size, 500);
+  assert.equal(reopened.has("p:0"), false);
 });

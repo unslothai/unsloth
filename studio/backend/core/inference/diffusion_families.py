@@ -137,6 +137,7 @@ class DiffusionFamily:
     # Never infer from reference: a reference family is not necessarily trained to edit.
     unified_edit: bool = False
     reference_edit: bool = False
+    edit_output_size: bool = False
     layer_count: int = 0
     layer_resolution: int = 640
     # Includes the init image; overflow is refused, never sliced.
@@ -215,6 +216,7 @@ class DiffusionFamily:
     # The arch marker proves text-to-image only; this literal marks a build that can EDIT.
     sd_cpp_edit_marker: Optional[str] = None
     sd_cpp_reference: bool = False
+    sd_cpp_init_image: bool = False
     trainable: bool = False
     train_base_repos: tuple[str, ...] = field(default_factory = tuple)
     deploy_base_repo: Optional[str] = None
@@ -729,6 +731,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         sd_cpp_sampling_method = "euler",
         sd_cpp_flow_shift = 16.0,
         sd_cpp_arch_marker = _FLUX3_SD_CPP_ARCH_MARKER,
+        sd_cpp_init_image = True,
         sd_cpp_reference = True,
     ),
     # FLUX.2-dev: gated base, text-to-image only.
@@ -786,7 +789,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "fp8",
         aliases = ("flux.1-kontext-dev", "flux1-kontext", "flux-kontext", "kontext"),
         edit = True,
+        edit_output_size = True,
         max_condition_images = 1,
+        # Measured on a Radeon 8060S: 0.03 at 2048x1536, 0.08 at 1920x1088.
+        condition_pixel_weight = 0.08,
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,
@@ -832,6 +838,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "qwenimageedit",
         ),
         edit = True,
+        # QwenImageEditPlusPipeline renders at calculate_dimensions(1024 * 1024) on a 32 px grid.
+        edit_output_size = True,
+        dimension_multiple = 32,
         max_condition_images = 3,
         # The original Qwen-Image-Edit was trained on the source alone.
         max_condition_images_variants = (

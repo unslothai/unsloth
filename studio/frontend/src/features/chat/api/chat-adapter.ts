@@ -121,6 +121,7 @@ import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
   IMAGE_SENTINEL_TOOLS,
+  PICTURE_CHAT_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
@@ -358,8 +359,10 @@ import { connectAppTool } from "../utils/connect-app";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import { useCreateImageStore } from "../stores/create-image-store";
 import {
+  connectedGeneratorForTurn,
   createImageGeneratorForTurn,
   createImageModelReady,
   localCreateImageSwapAllowed,
@@ -577,6 +580,7 @@ import {
   agentsMdEditCount,
   composeChatInstructions,
   EMPTY_AGENTS_MD,
+  waitForProjectInstructions,
 } from "../utils/agents-md";
 import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
@@ -601,6 +605,7 @@ import { mergeGoogleNativeParts } from "../utils/google-native-parts";
 import { cancelResearchHandoff, cancelResearchRun, createResearchRun } from "./research-api";
 import type { CreateResearchRunInput, ResearchMessageMetadata } from "../types/research";
 import {
+  askChatGenerationSupport,
   cancelChatGenerationRun,
   ChatGenerationStalledError,
   chatGenerationStopPlan,
@@ -630,14 +635,20 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = true): string[] {
-  if (!interactive || !useChatPreferencesStore.getState().followUpQuestions) return [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role !== "user") continue;
-    if (askUserSkipped(messageText(messages[i].content), translate("askUser.skipMessage"))) return [];
-    break;
-  }
-  return [ASK_USER_TOOL_NAME];
+function askUserTool(interactive = true): string[] {
+  return interactive && useChatPreferencesStore.getState().followUpQuestions ? [ASK_USER_TOOL_NAME] : [];
+}
+
+// The tool stays listed: without it the server would read the whole chat again.
+function noQuestionsField(
+  messages: Parameters<typeof userTexts>[0],
+  queued: boolean,
+  interactive: boolean,
+): { no_questions?: "skipped" | "queued" } {
+  if (!askUserTool(interactive).length) return {};
+  const last = [...messages].reverse().find((message) => message.role === "user");
+  if (last && askUserSkipped(messageText(last.content), translate("askUser.skipMessage"))) return { no_questions: "skipped" };
+  return queued ? { no_questions: "queued" } : {};
 }
 
 if (typeof window !== "undefined") {
@@ -2642,7 +2653,6 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
-  rawMessages = messages,
 ): Promise<Record<string, unknown>> {
   const state = withChatMaxTokens(useChatRuntimeStore.getState(), threadId);
   const {
@@ -2735,7 +2745,7 @@ export async function buildLocalTokenCountExtras(
       ...computerTools,
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-      ...askUserTool(rawMessages),
+      ...askUserTool(),
       ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
@@ -2822,21 +2832,19 @@ async function resolveProjectInstructions(
 }
 
 const AGENTS_MD_TTL_MS = 2_000;
-const agentsMdByProject = new Map<
-  string,
-  { at: number; edits: number; value: Promise<AgentsMdRecord> }
->();
+let globalAgentsMd: { at: number; edits: number; value: Promise<AgentsMdRecord> } | null = null;
 
 function resolveAgentsMd(projectId: string | null): Promise<AgentsMdRecord> {
-  const key = projectId ?? "";
+  // Project instructions can change on disk between the token count and the send.
+  if (projectId) return getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
   const now = Date.now();
   const edits = agentsMdEditCount();
-  const hit = agentsMdByProject.get(key);
+  const hit = globalAgentsMd;
   if (hit && hit.edits === edits && now - hit.at < AGENTS_MD_TTL_MS) {
     return hit.value;
   }
-  const value = getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
-  agentsMdByProject.set(key, { at: now, edits, value });
+  const value = getChatAgentsMd(null).catch(() => EMPTY_AGENTS_MD);
+  globalAgentsMd = { at: now, edits, value };
   return value;
 }
 
@@ -2906,17 +2914,22 @@ async function instructionParts(
   opts?: { agentsMd?: boolean; clock?: Date },
 ): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
+  if (projectId && opts?.agentsMd) await waitForProjectInstructions(projectId);
   const [projectInstructions, agentsMd] = await Promise.all([
     // Copies and exports need saved instructions even if the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
+  if (!agentsMd) return { projectInstructions, globalSystemPrompt: "" };
+  const clock = opts?.clock ?? systemPromptClock(threadId);
   return {
     agentsMd,
-    projectInstructions,
-    globalSystemPrompt: opts?.agentsMd
-      ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
-      : "",
+    projectInstructions: resolveSystemPromptVariables(
+      agentsMd.projectInstructions ?? projectInstructions,
+      "",
+      clock,
+    ).trim(),
+    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
   };
 }
 
@@ -5223,7 +5236,7 @@ export function createOpenAIStreamAdapter(
       const releaseCurrentPreStreamRun = () =>
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
-      const interactive = !options.pairId && (!queuedRunSettings || queuedRunSettings.interactive === true);
+      const unattended = !!queuedRunSettings && !queuedRunSettings.interactive;
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
       const runModelIntent =
         queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
@@ -5740,6 +5753,14 @@ export function createOpenAIStreamAdapter(
       ) {
         throw new Error("The loaded LoRA changed. Reload the adapter saved with this comparison.");
       }
+      const chatRunsSupported =
+        resolvedThreadId &&
+        unstable_assistantMessageId &&
+        !isThreadIncognito(resolvedThreadId)
+          ? askChatGenerationSupport(resolvedThreadId)
+          : undefined;
+      // Fills the cache the instructions read below.
+      void resolveAgentsMd(composerProjectIdAtSend);
       const sandboxSessionId = await resolveSandboxSessionId(
         resolvedThreadId,
         readThreadRecord,
@@ -5845,7 +5866,10 @@ export function createOpenAIStreamAdapter(
           description: "This reply is text only. Pick one from + > Create image.",
         });
       };
-      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
+      const connectedGenerator = createImageOn ? connectedGeneratorForTurn() : null;
+      if (connectedGenerator) {
+        createImageGenerator = connectedGenerator;
+      } else if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
         // An Eject during the read wins.
         if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
@@ -6773,6 +6797,7 @@ export function createOpenAIStreamAdapter(
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
+        queued: unattended ? true : undefined,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -6842,6 +6867,7 @@ export function createOpenAIStreamAdapter(
         toolApprovalId?: string;
         mcpConnection?: string;
         quotedCall?: boolean;
+        paidPicture?: PaidPicture;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -7397,6 +7423,18 @@ export function createOpenAIStreamAdapter(
         for (const { toolCallId, toolApprovalId } of toolCallParts) {
           if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
         }
+        if (
+          isExternalModelId(createImageGenerator) &&
+          toolCallParts.some((part) => PICTURE_CHAT_TOOLS.has(part.toolName) && part.result === undefined)
+        ) {
+          const temporary = !!resolvedThreadId && isThreadIncognito(resolvedThreadId);
+          void import("@/features/images/connection-run")
+            .then(async ({ chatStillOrderedNotice, ORDERED_NOTICE }) => {
+              const notice = await chatStillOrderedNotice(temporary);
+              if (notice) toast.info(notice, ORDERED_NOTICE);
+            })
+            .catch(() => {});
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -7699,7 +7737,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(messages, interactive),
+                      ...askUserTool(!options.pairId),
                       ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
@@ -7716,6 +7754,7 @@ export function createOpenAIStreamAdapter(
                         ? 9999
                         : runtime.toolCallTimeout * 60,
                     background_tool_calls: offersBackgroundTasks(resolvedThreadId),
+                    ...noQuestionsField(messages, unattended, !options.pairId),
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
@@ -7931,7 +7970,7 @@ export function createOpenAIStreamAdapter(
                     ...computerTools,
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-                    ...askUserTool(messages, interactive),
+                    ...askUserTool(!options.pairId),
                     ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,
@@ -7975,6 +8014,7 @@ export function createOpenAIStreamAdapter(
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
+                  ...noQuestionsField(messages, unattended, !options.pairId),
                 }
               : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),
@@ -7991,7 +8031,7 @@ export function createOpenAIStreamAdapter(
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
-                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, useCreateImageStore.getState().askBeforePaid);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
@@ -8028,9 +8068,9 @@ export function createOpenAIStreamAdapter(
                 generationDecision = "legacy";
               } else {
                 const admission = explicitStopSignal(runSignal);
-                const supported = await supportsChatGenerationRuns(
-                  resolvedThreadId!,
-                  admission.signal,
+                const supported = await (
+                  chatRunsSupported?.(admission.signal) ??
+                  supportsChatGenerationRuns(resolvedThreadId!, admission.signal)
                 ).finally(admission.dispose);
                 if (!supported) {
                   generationDecision = "legacy";
@@ -8245,7 +8285,9 @@ export function createOpenAIStreamAdapter(
                     threadKey,
                     admissionStatus.reason === "context_capacity"
                       ? translate("settings.chat.admissionContextCapacity")
-                      : translate("settings.chat.admissionServingSlot"),
+                      : admissionStatus.reason === "context_full"
+                        ? translate("settings.chat.admissionContextFull")
+                        : translate("settings.chat.admissionServingSlot"),
                     serverCancel,
                   );
                 } else {
@@ -8732,6 +8774,7 @@ export function createOpenAIStreamAdapter(
                     toolEvent.arguments_text,
                     toolArgs,
                   );
+                  const paidPicture = paidPictureFrom(toolEvent.paid_picture);
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
                   const quotedCall = toolEvent.quoted_call === true;
@@ -8742,7 +8785,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, ...(quotedCall ? { quotedCall } : {}) } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, paidPicture, ...(quotedCall ? { quotedCall } : {}) } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8791,6 +8834,7 @@ export function createOpenAIStreamAdapter(
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
                         quotedCall,
+                        paidPicture,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);
@@ -9672,7 +9716,10 @@ export function createOpenAIStreamAdapter(
         if (savedReply) {
           yield {
             content: savedReply.content as ChatModelRunResult["content"],
-            metadata: { custom: savedReply.metadata },
+            metadata: {
+              custom: savedReply.metadata,
+              timing: savedReply.metadata?.timing as MessageTiming | undefined,
+            },
           };
           return;
         }

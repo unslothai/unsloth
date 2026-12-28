@@ -871,6 +871,72 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
+@pytest.mark.parametrize("keyword", [False, True])
+def test_an_export_after_a_generate_reads_whole_layers(monkeypatch, keyword):
+    from unsloth import save
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    sw, seen = _ExpertSwapper(layers = 12), []
+    sw.lift_experts({})
+    model = _Model(sw)
+    export = save._model_parallel_refuses_save("save_pretrained_merged")(
+        lambda model: seen.append(sw._experts)
+    )
+    export(model = model) if keyword else export(model)
+    assert seen == [None]
+
+
+def _tiny_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from unsloth.save import patch_saving_functions
+
+    config = LlamaConfig(
+        vocab_size = 8,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+    )
+    return patch_saving_functions(LlamaForCausalLM(config))
+
+
+def test_save_pretrained_of_a_whole_model_after_a_generate_reads_whole_layers(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model = _tiny_llama()
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    model.save_pretrained(tmp_path)
+    assert sw._experts is None
+
+
+@pytest.mark.parametrize("method", ["save_pretrained", "push_to_hub"])
+def test_a_tensor_parallel_save_has_whole_layers_before_the_gather(monkeypatch, method):
+    from unsloth import save
+    from unsloth.models import tp_replica
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model, seen = _tiny_llama(), []
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    monkeypatch.setattr(save, "_is_unsloth_tensor_parallel", lambda model: True)
+    monkeypatch.setattr(tp_replica, "collective_applies", lambda model: True)
+    monkeypatch.setattr(tp_replica, "tp_collective", lambda *a, **k: seen.append(sw._experts))
+    getattr(model, method)("name")
+    assert seen == [None]
+
+
+def test_save_pretrained_says_what_to_do_with_offloaded_gguf_experts(tmp_path):
+    model = _tiny_llama()
+    weight = torch.nn.Parameter(torch.empty(0), requires_grad = False)
+    weight.packed_format = "gguf"
+    model.experts = weight
+    with pytest.raises(ValueError, match = "Use save_pretrained_merged"):
+        model.save_pretrained(tmp_path)
+    assert not any(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize(
     "platform, hip, value, on",
     [
@@ -924,6 +990,109 @@ def test_a_larger_generate_takes_the_cache_first(mod, monkeypatch):
     monkeypatch.setattr(mod, "_usable_bytes", lambda *a: usable(*a) if dropped else 0)
     gen(model, input_ids = ids, max_new_tokens = 32)
     assert dropped == [1] and sw._experts is reader
+
+
+@pytest.mark.parametrize("free, back", [(3, True), (2, False)])
+def test_all_layers_return_when_a_smaller_generate_follows_a_large_one(
+    mod, monkeypatch, free, back
+):
+    sw = _ExpertSwapper(layers = 12)
+    model, usable = _Model(sw), mod._usable_bytes
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    reader = sw._experts
+    rows = types.SimpleNamespace(numel = lambda: GIB // 4, itemsize = 1)
+    layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
+    reader.layers, reader.scratch_stacks = [[layer]] * 12, {"cuda": 1}
+    need = int(mod._floor_bytes(sw) * mod._MARGIN)
+    monkeypatch.setattr(
+        mod,
+        "_usable_bytes",
+        lambda *a: usable(*a) + 2 * GIB if sw._experts is None else free * GIB + need,
+    )
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    assert sw.lifted is back and sw._experts is (None if back else reader)
+
+
+class _CountingSwapper(_ExpertSwapper):
+    fragmented = False
+
+    def __init__(self):
+        super().__init__(layers = 12)
+        self.copied = 0
+
+    def lift(self, budgets):
+        if self.fragmented:
+            self.copied += self.per
+            return 0, 0
+        host, nbytes = super().lift(budgets)
+        self.copied += nbytes
+        return host, nbytes
+
+    def lift_experts(self, budgets):
+        made = super().lift_experts(budgets)
+        if made:
+            rows = types.SimpleNamespace(numel = lambda: 5 * GIB // 24, itemsize = 1)
+            layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
+            self._experts.layers, self._experts.scratch_stacks = [[layer]] * 12, {"cuda": 1}
+        return made
+
+    def usable(self, *args):
+        return int((2 if self.lifted else 5 if self._experts else 7) * GIB)
+
+
+@pytest.fixture
+def alternating(mod, monkeypatch):
+    sw, clock = _CountingSwapper(), [0.0]
+    monkeypatch.setattr(mod, "_usable_bytes", sw.usable)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda model, rows, tokens: rows * GIB)
+    now = lambda: clock[0] + sw.copied / (6 * GIB)
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = now))
+    model, lasts = _Model(sw), [0.0]
+
+    def generate(self, *args, **kwargs):
+        clock[0] += lasts[0]
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+
+    def run(rows, seconds = 0.5):
+        lasts[0] = seconds
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 32)
+        return sw.lifted and all(sw.card)
+
+    run.sw, run.model = sw, model
+    return run
+
+
+def test_alternating_large_and_small_generates_copy_the_layers_once(alternating):
+    assert [alternating(rows) for rows in (4, 1) * 5] == [False, True] + [False] * 8
+    assert alternating.sw.copied == 6 * GIB
+
+
+def test_all_layers_stay_for_the_small_generates_after_a_return(alternating):
+    assert [alternating(rows) for rows in (4, 1, 1, 1, 1)] == [False] + [True] * 4
+    assert alternating.sw.copied == 6 * GIB
+
+
+def test_layers_return_again_once_small_generates_pay_for_the_copy(alternating):
+    for rows in (4, 1, 4):
+        alternating(rows)
+    assert [alternating(1, 3.0), alternating(4), alternating(1, 3.0)] == [False] * 3
+    assert [alternating(1, 3.0), alternating(1), alternating(1)] == [False, True, True]
+    assert alternating.sw.copied == 12 * GIB
+
+
+def test_a_return_that_fails_is_not_tried_at_every_generate(alternating):
+    alternating(4)
+    alternating.sw.fragmented = True
+    first = alternating.sw._experts
+    alternating(1)
+    second = alternating.sw._experts
+    assert second is not None and second is not first
+    alternating(1)
+    assert alternating.sw._experts is second
 
 
 def test_a_generate_that_runs_out_of_memory_beside_the_experts_runs_again_without_them(mod):

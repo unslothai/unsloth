@@ -89,21 +89,27 @@ test("only interactive chats can opt into follow-up questions", () => {
     "utf8",
   );
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(rawMessages\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(\),/g)?.length,
     1,
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(messages, interactive\),/g,
+      /\.\.\.askUserTool\(!options\.pairId\),/g,
     )?.length,
     2,
   );
   assert.match(
     adapter,
-    /!interactive \|\| !useChatPreferencesStore\.getState\(\)\.followUpQuestions/,
+    /interactive && useChatPreferencesStore\.getState\(\)\.followUpQuestions \?/,
   );
-  assert.match(adapter, /const interactive = !options\.pairId && \(!queuedRunSettings \|\| queuedRunSettings\.interactive === true\);/);
+  assert.match(adapter, /const unattended = !!queuedRunSettings && !queuedRunSettings\.interactive;/);
+  assert.match(adapter, /queued: unattended \? true : undefined/);
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
+  assert.match(adapter, /if \(!askUserTool\(interactive\)\.length\) return \{\};/);
+  assert.equal(
+    adapter.match(/\.\.\.noQuestionsField\(messages, unattended, !options\.pairId\),/g)?.length,
+    2,
+  );
 });
 
 test("only a question that was shown takes an answer", () => {

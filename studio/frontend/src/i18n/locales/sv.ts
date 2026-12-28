@@ -110,6 +110,17 @@ export const sv = {
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },
+  paidPicture: {
+    ask: "Skapa bilder med {model}? {provider} tar betalt för varje bild. Ditt val gäller hela det här svaret (högst {count} bilder).",
+    setting: "Fråga före betalbilder",
+    settingDescription: "En chatt frågar innan den beställer bilder från en leverantör som tar betalt.",
+  },
+  imageStop: {
+    oneOrdered: "Stoppat. En bild var redan beställd och sparas ändå.",
+    manyOrdered: "Stoppat. {count} bilder var redan beställda och sparas ändå.",
+    temporaryOrdered: "Stoppat. En bild var redan beställd. Den behålls bara om du sparar chatten.",
+    failed: "Bilden du stoppade kunde inte skapas: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description:
@@ -1245,6 +1256,7 @@ export const sv = {
     error: "Fel",
     export: "Exportera",
     help: "Hjälp",
+    hide: "Dölj",
     todayAt: "I dag, {time}",
     yesterdayAt: "I går, {time}",
     loading: "Läser in …",
@@ -1759,6 +1771,16 @@ export const sv = {
       modelAccessHint: "En modell per rad, till exempel unsloth/Qwen3-4B-GGUF, eller unsloth/* för en hel organisation. Lämna tomt för att tillåta alla modeller.",
       modelAccessSave: "Spara",
       modelAccessLimited: "Begränsad modellåtkomst",
+      permissions: "Behörigheter",
+      permissionsTitle: "Behörigheter för {username}",
+      permissionsDescription: "Behörigheterna gäller i appen och för kontots API-nycklar.",
+      permissionsLimited: "Begränsade behörigheter",
+      permissionMcp: "MCP-servrar och verktyg",
+      permissionMcpHint: "Lägga till eller ändra MCP-servrar och använda deras verktyg i chattar.",
+      permissionTraining: "Träning",
+      permissionTrainingHint: "Starta finjusteringskörningar.",
+      permissionExport: "Export",
+      permissionExportHint: "Exportera eller konvertera tränade modeller.",
       rename: "Byt namn",
       renameTitle: "Byt namn på {username}",
       renameDescription: "Välj namnet som det här kontot loggar in med. Chattar, filer och API-nycklar stannar kvar i kontot. Personen loggas ut och loggar in igen med det nya namnet och sitt nuvarande lösenord.",
@@ -4220,6 +4242,8 @@ export const sv = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Väntar på minne: de andra pågående chattarna fyller den delade kontexten. Den här chatten fortsätter av sig själv.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Svar" },
@@ -7786,6 +7810,7 @@ export const sv = {
     mustDiffer: "Det nya lösenordet måste skilja sig från ditt nuvarande lösenord.",
     pleaseWait: "Vänta...",
     continueAsOwner: "Fortsätt som ägare",
+    continueAsProxyUser: "Fortsätt som {name}",
     signInWithUsername: "Logga in med ditt användarnamn och lösenord.",
     bootstrapping: "Autentiseringen håller fortfarande på att skapa standardadministratörskontot.",
     signInToChange:
@@ -10240,6 +10265,10 @@ export const sv = {
       instructions: "Instruktioner",
       instructionsHint: "Skickas med varje chatt i det här projektet, före konversationen.",
       instructionsPlaceholder: "Hur ska modellen svara i det här projektet?",
+      instructionsFile: "Läs instruktioner från en fil",
+      instructionsPath: "Ange en sökväg relativt projektmappen.",
+      instructionsReady: "Varje meddelande använder filens senaste innehåll.",
+      instructionsFallback: "Filen saknas, är tom eller kan inte läsas. Chattarna använder texten ovan.",
       sandboxLabel: "Håll sandlådan på i den här mappen",
       sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas. När detta är av körs de utanför operativsystemets sandlåda, med enbart programvaruskydd.",
       mcpLoadFailed: "Det gick inte att läsa in MCP-servrar.",

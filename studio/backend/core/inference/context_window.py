@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import operator
 import os
 import bisect
 import re
@@ -22,16 +23,24 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
+def _priced_as_reported(part: Any) -> Any:
+    if not (isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part):
+        return part
+    if part["tokens"]:
+        return _image_stand_in(part["tokens"])
+    return {"type": "text", "text": part.get("content") or ""}
+
+
 def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
-        part
+        _priced_as_reported(part)
         for part in content
         if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
-    if len(countable) == len(content):
+    if len(countable) == len(content) and all(map(operator.is_, countable, content)):
         return message
     copy = dict(message)
     copy["content"] = countable or ""
@@ -435,6 +444,18 @@ def reply_lends(
     """What a prompt may still borrow of the room kept for the reply."""
     target = prompt_budget(context_length, max_tokens)
     return (context_length - target) // 4 - max(0, prompt_tokens - target)
+
+
+def prompt_ceiling(
+    context_length: int,
+    max_tokens: Optional[int],
+    asked: Optional[tuple[int, Optional[int]]] = None,
+) -> int:
+    """The budget with what the reply lends; a caller's limit that had its whole room keeps it."""
+    target = prompt_budget(context_length, max_tokens)
+    window, limit = asked or (context_length, max_tokens)
+    kept = limit if limit and 0 < limit <= window // 4 else 0
+    return max(target, min(target + reply_lends(context_length, max_tokens), window - kept))
 
 
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.

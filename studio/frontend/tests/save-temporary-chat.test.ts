@@ -12,7 +12,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { orderParentsFirst } from "../src/features/chat/utils/message-order.ts";
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
-const storage = readSrc("features/chat/utils/chat-history-storage.ts");
+const storage = readSrc("features/chat/utils/incognito-threads.ts");
 const button = readSrc("features/chat/components/temporary-chat-save.tsx");
 const page = readSrc("features/chat/chat-page.tsx");
 

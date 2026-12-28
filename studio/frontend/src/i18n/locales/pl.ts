@@ -112,6 +112,17 @@ export const pl = {
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
+  paidPicture: {
+    ask: "Utworzyć obrazy za pomocą {model}? {provider} pobiera opłatę za każdy obraz. Twój wybór dotyczy całej tej odpowiedzi (maksymalna liczba obrazów: {count}).",
+    setting: "Pytaj przed płatnymi obrazami",
+    settingDescription: "Czat pyta, zanim zamówi obrazy u dostawcy, który pobiera za nie opłatę.",
+  },
+  imageStop: {
+    oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",
+    temporaryOrdered: "Zatrzymano. Obraz był już zamówiony. Zostanie zachowany tylko wtedy, gdy zapiszesz ten czat.",
+    failed: "Nie udało się utworzyć zatrzymanego obrazu: {reason}",
+  },
   imageViewer: {
     title: "Obraz",
     description:
@@ -1300,6 +1311,7 @@ export const pl = {
     error: "Błąd",
     export: "Eksportuj",
     help: "Pomoc",
+    hide: "Ukryj",
     todayAt: "Dzisiaj, {time}",
     yesterdayAt: "Wczoraj, {time}",
     loading: "Wczytywanie...",
@@ -1820,6 +1832,16 @@ export const pl = {
         "Jeden model w wierszu, np. unsloth/Qwen3-4B-GGUF, lub unsloth/* dla całej organizacji. Pozostaw puste, aby zezwolić na każdy model.",
       modelAccessSave: "Zapisz",
       modelAccessLimited: "Ograniczony dostęp do modeli",
+      permissions: "Uprawnienia",
+      permissionsTitle: "Uprawnienia konta {username}",
+      permissionsDescription: "Te uprawnienia obowiązują w aplikacji i dotyczą kluczy API tego konta.",
+      permissionsLimited: "Ograniczone uprawnienia",
+      permissionMcp: "Serwery i narzędzia MCP",
+      permissionMcpHint: "Dodawanie lub zmiana serwerów MCP i korzystanie z ich narzędzi w czatach.",
+      permissionTraining: "Trenowanie",
+      permissionTrainingHint: "Uruchamianie dostrajania.",
+      permissionExport: "Eksport",
+      permissionExportHint: "Eksportowanie lub konwertowanie wytrenowanych modeli.",
       rename: "Zmień nazwę",
       renameTitle: "Zmień nazwę {username}",
       renameDescription: "Wybierz nazwę, której to konto używa do logowania. Czaty, pliki i klucze API pozostają na koncie. Użytkownik zostanie wylogowany i zaloguje się ponownie nową nazwą oraz obecnym hasłem.",
@@ -4341,6 +4363,8 @@ export const pl = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Oczekiwanie na pamięć: inne trwające czaty wypełniają wspólny kontekst. Ten czat będzie kontynuowany automatycznie.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpowiedzi" },
@@ -7994,6 +8018,7 @@ export const pl = {
     mustDiffer: "Nowe hasło musi być inne niż bieżące.",
     pleaseWait: "Proszę czekać...",
     continueAsOwner: "Kontynuuj jako właściciel",
+    continueAsProxyUser: "Kontynuuj jako {name}",
     signInWithUsername: "Zaloguj się za pomocą nazwy użytkownika i hasła.",
     bootstrapping:
       "Uwierzytelnianie nadal tworzy domyślne konto administratora.",
@@ -10452,6 +10477,10 @@ export const pl = {
       instructions: "Instrukcje",
       instructionsHint: "Wysyłane z każdym czatem w tym projekcie, przed rozmową.",
       instructionsPlaceholder: "Jak model ma odpowiadać w tym projekcie?",
+      instructionsFile: "Wczytaj instrukcje z pliku",
+      instructionsPath: "Podaj ścieżkę względem folderu projektu.",
+      instructionsReady: "Każda wiadomość korzysta z bieżącej zawartości pliku.",
+      instructionsFallback: "Plik nie istnieje, jest pusty lub nieczytelny. Czaty korzystają z tekstu powyżej.",
       sandboxLabel: "Utrzymuj piaskownicę włączoną w tym folderze",
       sandboxHint: "Gdy piaskownica ma poziom Wysoki, Python i Terminal mogą zmieniać pliki tylko w tym folderze i nie mogą odczytywać innych Twoich plików. Kompilacje wymagające folderów spoza niego mogą się nie powieść. Gdy to jest wyłączone, działają poza piaskownicą systemu, tylko z zabezpieczeniami programowymi.",
       mcpLoadFailed: "Nie udało się wczytać serwerów MCP.",

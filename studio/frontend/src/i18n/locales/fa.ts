@@ -112,6 +112,17 @@ export const fa = {
     openFailed: "باز کردن {name} انجام نشد.",
     revealFailed: "نمایش {name} در پوشه‌اش انجام نشد.",
   },
+  paidPicture: {
+    ask: "با {model} تصویر ساخته شود؟ {provider} برای هر تصویر از شما هزینه می‌گیرد. انتخاب شما برای کل این پاسخ است (حداکثر {count} تصویر).",
+    setting: "پرسیدن پیش از تصاویر پولی",
+    settingDescription: "گفتگو پیش از سفارش تصویر از ارائه‌دهنده‌ای که هزینه می‌گیرد می‌پرسد.",
+  },
+  imageStop: {
+    oneOrdered: "متوقف شد. یک تصویر از قبل سفارش داده شده بود و همچنان ذخیره می‌شود.",
+    manyOrdered: "متوقف شد. {count} تصویر از قبل سفارش داده شده بودند و همچنان ذخیره می‌شوند.",
+    temporaryOrdered: "متوقف شد. یک تصویر از قبل سفارش داده شده بود. فقط اگر این گفتگو را ذخیره کنید نگه داشته می‌شود.",
+    failed: "تصویری که متوقف کردید ساخته نشد: {reason}",
+  },
   imageViewer: {
     title: "تصویر",
     description:
@@ -1285,6 +1296,7 @@ export const fa = {
     error: "خطا",
     export: "خروجی گرفتن",
     help: "راهنما",
+    hide: "پنهان کردن",
     todayAt: "امروز، {time}",
     yesterdayAt: "دیروز، {time}",
     loading: "در حال بارگذاری...",
@@ -1802,6 +1814,16 @@ export const fa = {
         "در هر خط یک مدل، برای مثال unsloth/Qwen3-4B-GGUF، یا unsloth/* برای یک سازمان کامل. برای مجاز کردن همهٔ مدل‌ها، خالی بگذارید.",
       modelAccessSave: "ذخیره",
       modelAccessLimited: "دسترسی محدود به مدل",
+      permissions: "مجوزها",
+      permissionsTitle: "مجوزهای {username}",
+      permissionsDescription: "این مجوزها در برنامه و برای کلیدهای API این حساب اعمال می‌شوند.",
+      permissionsLimited: "مجوزهای محدود",
+      permissionMcp: "سرورها و ابزارهای MCP",
+      permissionMcpHint: "افزودن یا تغییر سرورهای MCP و استفاده از ابزارهای آن‌ها در گفتگوها.",
+      permissionTraining: "آموزش",
+      permissionTrainingHint: "شروع اجراهای تنظیم دقیق.",
+      permissionExport: "خروجی گرفتن",
+      permissionExportHint: "خروجی گرفتن یا تبدیل مدل‌های آموزش‌دیده.",
       rename: "تغییر نام",
       renameTitle: "تغییر نام {username}",
       renameDescription: "نامی را که این حساب با آن وارد می‌شود انتخاب کنید. گفتگوها، فایل‌ها و کلیدهای API در همین حساب می‌مانند. کاربر از حساب خارج می‌شود و با نام جدید و گذرواژهٔ فعلی دوباره وارد می‌شود.",
@@ -4286,6 +4308,8 @@ export const fa = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "در انتظار حافظه: گفتگوهای در حال اجرای دیگر زمینهٔ مشترک را پر کرده‌اند. این گفتگو خودبه‌خود ادامه می‌یابد.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "پاسخ‌ها" },
@@ -7911,6 +7935,7 @@ export const fa = {
     mustDiffer: "گذرواژهٔ جدید باید با گذرواژهٔ فعلی شما متفاوت باشد.",
     pleaseWait: "لطفاً صبر کنید...",
     continueAsOwner: "ادامه به‌عنوان مالک",
+    continueAsProxyUser: "ادامه به عنوان {name}",
     signInWithUsername: "با نام کاربری و گذرواژهٔ خود وارد شوید.",
     bootstrapping:
       "احراز هویت هنوز در حال راه‌اندازی اولیهٔ حساب مدیر پیش‌فرض است.",
@@ -10361,6 +10386,10 @@ export const fa = {
       instructions: "دستورالعمل‌ها",
       instructionsHint: "با هر گفتگو در این پروژه، پیش از مکالمه فرستاده می‌شود.",
       instructionsPlaceholder: "مدل در این پروژه چگونه پاسخ دهد؟",
+      instructionsFile: "خواندن دستورالعمل‌ها از فایل",
+      instructionsPath: "مسیر را نسبت به پوشهٔ پروژه وارد کنید.",
+      instructionsReady: "هر پیام از آخرین محتوای فایل استفاده می‌کند.",
+      instructionsFallback: "فایل وجود ندارد، خالی است یا خوانده نمی‌شود. گفتگوها از متن بالا استفاده می‌کنند.",
       sandboxLabel: "سندباکس در این پوشه روشن بماند",
       sandboxHint: "وقتی سندباکس روی «بالا» است، Python و Terminal فقط می‌توانند فایل‌های این پوشه را تغییر دهند و نمی‌توانند فایل‌های دیگر شما را بخوانند. ساخت‌هایی که به پوشه‌های بیرون از آن نیاز دارند ممکن است ناموفق شوند. وقتی این گزینه خاموش است، آن‌ها بیرون از سندباکس سیستم‌عامل و فقط با محافظت نرم‌افزاری اجرا می‌شوند.",
       mcpLoadFailed: "بارگیری سرورهای MCP انجام نشد.",

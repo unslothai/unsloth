@@ -112,6 +112,17 @@ export const nl = {
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
+  paidPicture: {
+    ask: "Afbeeldingen maken met {model}? {provider} brengt je elke afbeelding in rekening. Je keuze geldt voor dit hele antwoord (hoogstens {count} afbeeldingen).",
+    setting: "Vragen vóór betaalde afbeeldingen",
+    settingDescription: "Een chat vraagt het voordat die afbeeldingen bestelt bij een aanbieder die ervoor geld vraagt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestopt. Eén afbeelding was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} afbeeldingen waren al besteld en worden toch opgeslagen.",
+    temporaryOrdered: "Gestopt. Er was al een afbeelding besteld. Die blijft alleen bewaard als je deze chat opslaat.",
+    failed: "De gestopte afbeelding kon niet worden gemaakt: {reason}",
+  },
   imageViewer: {
     title: "Afbeelding",
     description:
@@ -1304,6 +1315,7 @@ export const nl = {
     error: "Fout",
     export: "Exporteren",
     help: "Help",
+    hide: "Verbergen",
     todayAt: "Vandaag, {time}",
     yesterdayAt: "Gisteren, {time}",
     loading: "Laden...",
@@ -1824,6 +1836,16 @@ export const nl = {
         "Eén model per regel, bijvoorbeeld unsloth/Qwen3-4B-GGUF, of unsloth/* voor een hele organisatie. Laat leeg om elk model toe te staan.",
       modelAccessSave: "Opslaan",
       modelAccessLimited: "Beperkte toegang tot modellen",
+      permissions: "Machtigingen",
+      permissionsTitle: "Machtigingen voor {username}",
+      permissionsDescription: "Deze rechten gelden in de app en voor de API-sleutels van dit account.",
+      permissionsLimited: "Beperkte machtigingen",
+      permissionMcp: "MCP-servers en -tools",
+      permissionMcpHint: "MCP-servers toevoegen of wijzigen en hun tools in chats gebruiken.",
+      permissionTraining: "Training",
+      permissionTrainingHint: "Fine-tuningruns starten.",
+      permissionExport: "Exporteren",
+      permissionExportHint: "Getrainde modellen exporteren of converteren.",
       rename: "Naam wijzigen",
       renameTitle: "Naam van {username} wijzigen",
       renameDescription: "Kies de naam waarmee dit account zich aanmeldt. Chats, bestanden en API-sleutels blijven bij het account. De gebruiker wordt afgemeld en meldt zich opnieuw aan met de nieuwe naam en het huidige wachtwoord.",
@@ -4344,6 +4366,8 @@ export const nl = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Wacht op geheugen: de andere lopende chats vullen de gedeelde context. Deze chat gaat vanzelf verder.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antwoorden" },
@@ -7996,6 +8020,7 @@ export const nl = {
     mustDiffer: "Nieuw wachtwoord moet verschillen van je huidige wachtwoord.",
     pleaseWait: "Even geduld...",
     continueAsOwner: "Doorgaan als eigenaar",
+    continueAsProxyUser: "Doorgaan als {name}",
     signInWithUsername: "Log in met je gebruikersnaam en wachtwoord.",
     bootstrapping:
       "De verificatie is het standaard beheerdersaccount nog aan het aanmaken.",
@@ -10468,6 +10493,10 @@ export const nl = {
       instructions: "Instructies",
       instructionsHint: "Meegestuurd met elke chat in dit project, vóór het gesprek.",
       instructionsPlaceholder: "Hoe moet het model antwoorden in dit project?",
+      instructionsFile: "Instructies uit een bestand lezen",
+      instructionsPath: "Voer een pad in ten opzichte van de projectmap.",
+      instructionsReady: "Elk bericht gebruikt de actuele bestandsinhoud.",
+      instructionsFallback: "Het bestand ontbreekt, is leeg of onleesbaar. Chats gebruiken de tekst hierboven.",
       sandboxLabel: "Sandbox aan laten in deze map",
       sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken. Als dit uit staat, draaien ze buiten de OS-sandbox, met alleen softwarebescherming.",
       mcpLoadFailed: "Kan MCP-servers niet laden.",

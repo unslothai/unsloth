@@ -67,6 +67,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .tool_facts import ASK_USER_SHOWN
 from .web_documents import document_text, may_be_document
 from . import file_history
 from . import self_kill_guard
@@ -14965,7 +14966,25 @@ def ask_user_options(raw) -> list[str]:
     return options[:ASK_USER_MAX_OPTIONS]
 
 
+# Why this message cannot ask. The tool stays listed: a list that changes makes the server read the whole chat again.
+_NO_QUESTION_NOW: ContextVar[str | None] = ContextVar("no_question_now", default = None)
+_NO_QUESTION_WHY = {
+    "skipped": "the user skipped the last one and leaves the decision to you",
+    "queued": "the user sent this message while you were still working and may be away",
+    "asked": "you have already asked in your last replies",
+}
+
+
+def set_no_question_now(why: str | None) -> None:
+    _NO_QUESTION_NOW.set(why)
+
+
 def _ask_user_result(arguments: dict) -> str:
+    if why := _NO_QUESTION_WHY.get(_NO_QUESTION_NOW.get()):
+        return (
+            f"This question was not shown: {why}. Choose what fits best yourself, go on with "
+            "the work, and say in your answer what you chose."
+        )
     asked = _well_formed(str(arguments.get("question") or "")).strip()
     question = " ".join(asked.split())
     options = ask_user_options(arguments.get("options"))
@@ -14989,7 +15008,7 @@ def _ask_user_result(arguments: dict) -> str:
         )
     listed = "; ".join(options)
     return (
-        f"Asked the user: {question} Options: {listed}. Your "
+        f"{ASK_USER_SHOWN} {question} Options: {listed}. Your "
         "response ended here; the user's answer is their next message. Continue from it."
     )
 
@@ -16136,8 +16155,11 @@ async def set_mcp_project_scope(session_id: str | None) -> None:
 
 
 def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
+    from auth.policy import permission_granted
     from core.inference.studio_tools_mcp import keyless_caller
 
+    if not servers or not permission_granted("mcp"):
+        return []
     keyless = keyless_caller(current_account())
     selected = _MCP_SERVER_IDS.get()
     enabled = [
@@ -16441,7 +16463,7 @@ async def mcp_search_tools(
     if get_tool_policy() is False:
         return []
     await get_enabled_mcp_tools(include_stdio = include_stdio, server_ids = server_ids)
-    servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))
+    servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
     servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
@@ -16850,6 +16872,10 @@ def execute_tool(
         allow_disabled = _mcp_run_selects(server)
         if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
+        from auth.policy import permission_granted
+
+        if not permission_granted("mcp"):
+            return "Error: this account is not allowed to use MCP tools"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
         selected = _MCP_SERVER_IDS.get()
@@ -16924,6 +16950,7 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
+                and permission_granted("mcp")
                 and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
@@ -17125,6 +17152,8 @@ def execute_tool(
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
+        elif name == "edit_picture":
+            from .generate_image_tool import run_edit_picture as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated

@@ -111,6 +111,22 @@ def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -
     return w, h
 
 
+def fit_photo_to_output(
+    image: Any,
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> Any:
+    from PIL import Image, ImageOps
+
+    sw, sh = image.size
+    scale = math.sqrt(width * height / float(sw * sh))
+    size = (int(width), int(height))
+    if max(abs(sw * scale - width), abs(sh * scale - height)) > multiple:
+        size = tuple(max(multiple, round(side * scale / multiple) * multiple) for side in (sw, sh))
+    return image if image.size == size else ImageOps.fit(image, size, Image.LANCZOS)
+
+
 def omitted_txt2img_size(family_name: Optional[str]) -> Optional[tuple[int, int]]:
     if family_name == "minimax-h3-image":
         from .diffusion_minimax_h3_image import H3_IMAGE_DEFAULT_SIZE
@@ -280,7 +296,10 @@ def edit_takes_extra_images(fam: Any) -> bool:
 
 def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, Any]:
     localized = bool(getattr(fam, "unified_edit", False)) and "edit" in workflows
-    unified = localized or (bool(getattr(fam, "reference_edit", False)) and "edit" in workflows)
+    unified = localized or (
+        bool(getattr(fam, "reference_edit", False) or getattr(fam, "edit_output_size", False))
+        and "edit" in workflows
+    )
     return {
         "max_condition_images": min(
             MAX_REQUEST_IMAGES, int(getattr(fam, "max_condition_images", 4) or 4)

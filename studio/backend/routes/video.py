@@ -415,7 +415,7 @@ async def load_video_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request)
+    await _refuse_disabled_nvfp4_checkpoint(request, user_initiated)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
@@ -3478,12 +3478,8 @@ def _queued_job_display(
     body: VideoJobCreateRequest, reference: Optional[str], inputs: _VideoCreateInputs
 ) -> tuple[str, str, str]:
     from core.inference.gpu_arbiter import VIDEO
-    from core.inference.media_auto_switch import resident_answers_media_request
-    from core.inference.media_model_index import (
-        VIDEO_TASK,
-        expected_partition,
-        resolve_local_media_model,
-    )
+    from core.inference.media_auto_switch import _resolve_pick, resident_answers_media_request
+    from core.inference.media_model_index import VIDEO_TASK, expected_partition
     from core.inference.video import (
         _detect_load_family,
         _family_shape_defaults,
@@ -3509,7 +3505,7 @@ def _queued_job_display(
         if state is not None:
             target = _resident_identity(snapshot, state)
     else:
-        pick = resolve_local_media_model(body.model.strip(), task = VIDEO_TASK)
+        pick = _resolve_pick(VIDEO, body.model.strip(), VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
         h3_task = expected_partition(pick) if fam else None
         if fam:
