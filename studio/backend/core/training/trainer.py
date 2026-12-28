@@ -5954,7 +5954,9 @@ class UnslothTrainer:
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
             self._use_training_template("GRPO")
-            reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
+            reward_funcs, reward_weights = build_reward_functions(
+                grpo.get("rewards") or [], self.tokenizer
+            )
             config_args = self._rl_training_args(
                 training_args,
                 "GRPO",
