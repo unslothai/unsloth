@@ -646,15 +646,18 @@ def _h3_gguf_state(encoder: Any, path: str, dtype: Any) -> tuple[dict, set, set]
     from utils.gguf_dims import read_padded_ggufs
 
     from .diffusion_weight_only_quant import gguf_tensor, gguf_weight_only_linear
+    from .gguf_threaded_read import read_arrays
 
     read_padded_ggufs()
     reader = gguf.GGUFReader(path)
+    arrays = read_arrays(path, reader) or [None] * len(reader.tensors)
     state: dict = {}
     quantized: set = set()
     swapped: set = set()
-    for t in reader.tensors:
+    for i, t in enumerate(reader.tensors):
         target = h3_te_remap_key(t.name)
-        tensor, qtype = gguf_tensor(t)
+        tensor, qtype = gguf_tensor(t, arrays[i])
+        arrays[i] = None
         if qtype is None:
             if tensor.is_floating_point() and dtype is not None:
                 tensor = tensor.to(dtype)
