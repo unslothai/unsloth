@@ -153,7 +153,6 @@
     "_tool_call_markup_spans": "6513be48032ae3fe62c9cb313e918b7c4c7da91e59fb36d0deb96be1e25cf6f4",
     "_trim_param_value": "4504a59e48c27d93fc39964837259c434f601efda3ee46ccac2d84c998aee344",
     "apply_tool_strip_patterns": "ef0ce63c96c81563f2c3b2cb2a6dcfd1ef0a4920bafffe19f19445f7976d1808",
-    "has_unread_call": "216556902afcc43b56e6063aef6f6b4cebc3e455b1b1777352baf55109b1d2cc",
     "marker_coverage": "825561199229ce1cd789d4bbe0627e32c27c1c470931b355589f5486bd1dc7e7",
     "parse_tool_calls_from_text": "7d8856f70744d5052501b39cb229d21abe29f4aa0f587b2e3c34a55e36f66de0",
     "strip_outside_think": "caf99fa309e19a148a3fc5e867835520553dd7adb22c43ba4454be5e079a5e9b",

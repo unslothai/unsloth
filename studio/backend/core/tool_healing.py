@@ -1266,10 +1266,6 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]
     return "".join(out), moved, unread
 
 
-def has_unread_call(content: str) -> bool:
-    return bool(_mend_call_tags(content)[2])
-
-
 def _unmoved(moved: list, pos: int) -> int:
     i = bisect.bisect_right(moved, (pos, sys.maxsize)) - 1
     return pos if i < 0 else moved[i][1] + pos - moved[i][0]

@@ -2704,7 +2704,7 @@ def parse_tool_calls_from_text(
     if calls:
         return calls
 
-    if allow_incomplete and _tool_healing.has_unread_call(content):
+    if allow_incomplete and _tool_healing._mend_call_tags(content)[2]:
         return []
 
     # Only when tool_healing found nothing, so a strict-rejected call is not re-healed.
