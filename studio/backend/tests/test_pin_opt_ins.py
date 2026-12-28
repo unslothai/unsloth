@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
     "LLAMA_Q35_ORDER",
-    *("GGML_ALLOC_PLANS",) * 4,
+    *("GGML_ALLOC_PLANS",) * 5,
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_KV_LEND",
@@ -2060,19 +2060,27 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     want = ([dense, skip], {dense: "8", skip: "1"})
     assert _run(binary, args, **card) == want
     assert _run(binary, args + ["--ubatch-size", "512"], **card) == want
+    assert _run(binary, args + ["--parallel", "4"], **card) == want
+    alone = args[: args.index(DSPARK[0])]
+    assert _run(binary, alone + ["--parallel", "4", "--spec-default"], **card) == want
+    assert skip not in _run(binary, alone, **card)[1]
     for change in (
         dict(hip_arch = "gfx1200"), dict(gpu_free_mib = [16000]), dict(backend = "cuda"),
         dict(arch = "gemma4"), dict(n_gpus = 2), dict(weights_on_cpu = True),
     ):  # fmt: skip
         assert skip not in _run(binary, args, **{**card, **change})[1]
     for extra in (
-        ["--parallel", "4"], ["--fit", "on"], ["--no-kv-unified"], ["--ubatch-size", "1024"],
+        ["--parallel", "3"], ["--fit", "on"], ["--no-kv-unified"], ["--ubatch-size", "1024"],
         ["--spec-draft-n-max", "4"], ["-m", "other.gguf"], ["--cache-type-v", "q8_0"],
         ["--flash-attn", "off"], CACHE, MTP,
     ):  # fmt: skip
         assert skip not in _run(binary, args + extra, **card)[1]
     assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
     for extra in (["--cache-type-v", "q8_0"], ["--fit", "on"], ["--flash-attn", "off"]):
+        for four in (args, alone):
+            timed = [*four, "--parallel", "4"]
+            assert skip in _run(binary, timed, env = {dense: "8"}, **card)[1]
+            assert skip not in _run(binary, timed + extra, env = {dense: "8"}, **card)[1]
         assert skip not in _run(binary, args + extra, env = {dense: "8"}, **card)[1]
     assert _run(binary, args, env = {skip: "0"}, **card)[1][skip] == "0"
     old = tmp_path / "old"
@@ -2111,6 +2119,35 @@ def test_inkling_on_a_16gb_radeon_borrows_once_visited_layers_first(tmp_path, mo
     assert _run(binary, args, **card) == ([], {})
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setenv("UNSLOTH_MOE_BORROW_VISITS", "off")
+    assert _run(binary, args, **card) == ([], {})
+
+
+def test_gemma4_26b_with_its_drafter_keeps_buffer_plans_on_an_r9700(tmp_path, monkeypatch, x86):
+    plans, compact = "GGML_ALLOC_PLANS", "GGML_ALLOC_PLANS_COMPACT"
+    binary = _build(tmp_path, {"libggml-base.so": (plans, compact)})
+    args = [
+        "-m", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "--parallel", "4", "--kv-unified",
+        "--flash-attn", "on", "--ubatch-size", "1120", "-ngl", "-1", "--fit", "off", *MTP,
+    ]  # fmt: skip
+    card = dict(backend = "rocm", hip_arch = "gfx1201", gpu_free_mib = [32558])
+    assert _run(binary, args, **card) == ([plans], {plans: "1", compact: "64"})
+    for change in (
+        dict(hip_arch = "gfx1200"), dict(hip_arch = "gfx1151"), dict(gpu_free_mib = [16000]),
+        dict(backend = "vulkan"), dict(backend = "cuda", hip_arch = None, cuda_sm = 120),
+        dict(arch = "qwen4exp"), dict(n_gpus = 2), dict(weights_on_cpu = True),
+    ):  # fmt: skip
+        assert _run(binary, args, **{**card, **change}) == ([], {})
+    for extra in (
+        ["--parallel", "2"], ["--ubatch-size", "512"], ["--fit", "on"], CACHE,
+        ["--cache-type-k", "q8_0"], ["-m", "other.gguf"], ["-ngl", "20"],
+    ):  # fmt: skip
+        assert _run(binary, args + extra, **card) == ([], {})
+    assert _run(binary, args[: -len(MTP)], **card) == ([], {})
+    assert _run(binary, args, env = {plans: "0"}, **card) == ([], {plans: "0"})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libggml-base.so": (plans,)}), args, **card) == ([], {})
+    monkeypatch.setenv("UNSLOTH_ALLOC_PLANS", "off")
     assert _run(binary, args, **card) == ([], {})
 
 
