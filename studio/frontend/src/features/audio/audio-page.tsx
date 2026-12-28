@@ -2474,17 +2474,6 @@ export function AudioPage({
       ),
     tools: simpleTools,
   };
-  const singThis = () => {
-    const words = prompt.trim();
-    const before = readLastPrompt(ttsDraftKey("prompt", "music"));
-    openTool("music");
-    if (useAudioWorkspaceStore.getState().workflow !== "music") return;
-    songWords.sing(words);
-    if (words && before.trim() && before.trim() !== words)
-      toast("Your words are the lyrics now", {
-        action: { label: "Undo", onClick: () => setPrompt(before, "music") },
-      });
-  };
   const changingSong = pageTool === "music" && music.rule?.id === "edit";
   const nameOf = (title: string) => clipTitle(title, isLyrics(title));
 
@@ -3010,7 +2999,6 @@ export function AudioPage({
               tight={marks.toggle !== null || saysHow || longName}
               onStory={() => setStoryOpen("story")}
               onPodcast={() => setStoryOpen("podcast")}
-              onSong={singThis}
             />
             {marks.toggle && <MoodsChip onPress={marks.toggle} />}
             {saysHow && <MannerChip says={says} onClear={() => setAudioInstructions("")} />}
@@ -3216,7 +3204,7 @@ export function AudioPage({
                 railPane,
               )}
             >
-              <ToolRail {...tools} docked={false} dataTour="audio-mode" />
+              <ToolRail {...tools} menuKey="audioToolMenu" docked={false} dataTour="audio-mode" />
               {wallOpen && (
                 <div className="flex min-h-0 flex-1 flex-col [--create-dock-height:4rem]">
                   <MediaWall

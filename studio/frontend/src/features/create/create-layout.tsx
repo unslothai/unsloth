@@ -304,10 +304,11 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "closed", label: "Always collapsed" },
 ];
 
-export function ToolMenuChoice() {
+export function ToolMenuChoice({
+  menuKey = "toolMenu",
+}: { menuKey?: "toolMenu" | "audioToolMenu" }) {
   const { isMobile } = useSidebar();
-  const toolMenu = useCreateView((s) => s.toolMenu);
-  const setToolMenu = useCreateView((s) => s.setToolMenu);
+  const toolMenu = useCreateView((s) => s[menuKey]);
   if (isMobile || !matchMedia(TOOL_MENU_SHOWN).matches) return null;
   return (
     <DropdownMenuSub>
@@ -318,7 +319,9 @@ export function ToolMenuChoice() {
       <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
         <DropdownMenuRadioGroup
           value={toolMenu}
-          onValueChange={(value) => setToolMenu(value as ToolMenu)}
+          onValueChange={(value) =>
+            useCreateView.setState({ [menuKey]: value as ToolMenu })
+          }
         >
           {TOOL_MENUS.map(({ value, label }) => (
             <DropdownMenuRadioItem key={value} value={value}>

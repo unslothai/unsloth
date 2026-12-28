@@ -91,7 +91,7 @@ export function SimpleFilterMenu({
         toggles={[plain]}
         buttonClassName={className}
       >
-        <ToolMenuChoice />
+        <ToolMenuChoice menuKey="audioToolMenu" />
       </StripMenu>
     );
   if (tool === "transcribe")
@@ -111,7 +111,7 @@ export function SimpleFilterMenu({
         toggles={[plain]}
         buttonClassName={className}
       >
-        <ToolMenuChoice />
+        <ToolMenuChoice menuKey="audioToolMenu" />
       </StripMenu>
     );
   return (
@@ -147,7 +147,7 @@ export function SimpleFilterMenu({
       }
       buttonClassName={className}
     >
-      <ToolMenuChoice />
+      <ToolMenuChoice menuKey="audioToolMenu" />
     </StripMenu>
   );
 }

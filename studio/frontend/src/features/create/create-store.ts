@@ -39,7 +39,7 @@ interface CreateView {
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
   toolMenu: ToolMenu;
-  setToolMenu: (toolMenu: ToolMenu) => void;
+  audioToolMenu: ToolMenu;
   sorts: Record<WallMedia, MediaSort>;
   setSort: (kind: WallMedia, sort: MediaSort) => void;
   single: Record<SingleKind, boolean>;
@@ -88,7 +88,7 @@ export const useCreateView = create<CreateView>()(
       fullWidth: false,
       setFullWidth: (fullWidth) => set({ fullWidth }),
       toolMenu: "hover",
-      setToolMenu: (toolMenu) => set({ toolMenu }),
+      audioToolMenu: "open",
       sorts: { image: NEWEST_FIRST, video: NEWEST_FIRST, audio: NEWEST_FIRST },
       setSort: (kind, sort) =>
         set(({ sorts }) => ({ sorts: { ...sorts, [kind]: sort } })),
@@ -136,6 +136,7 @@ export const useCreateView = create<CreateView>()(
         stacked,
         fullWidth,
         toolMenu,
+        audioToolMenu,
         sorts,
         single,
       }) => ({
@@ -145,6 +146,7 @@ export const useCreateView = create<CreateView>()(
         stacked,
         fullWidth,
         toolMenu,
+        audioToolMenu,
         sorts,
         single,
       }),

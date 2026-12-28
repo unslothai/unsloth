@@ -13,8 +13,8 @@ const store = readSrc("features/create/create-store.ts");
 test("the side menu can stay expanded or collapsed", () => {
   for (const value of ["hover", "open", "closed"])
     assert.match(layout, new RegExp(`value: "${value}", label:`));
-  assert.match(store, /toolMenu: "hover",/);
-  assert.match(store.slice(store.indexOf("partialize")), /toolMenu,[\s\S]*toolMenu,/);
+  assert.match(store, /toolMenu: "hover",\s*audioToolMenu: "open",/);
+  assert.match(store.slice(store.indexOf("partialize")), /audioToolMenu,[\s\S]*audioToolMenu,/);
 });
 
 test("a collapsed side menu never shows a name, but says it", () => {

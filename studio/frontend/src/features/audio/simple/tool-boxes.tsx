@@ -5,7 +5,6 @@ import {
   BookOpen02Icon,
   Clock01Icon,
   EarIcon,
-  MusicNote03Icon,
   PodcastIcon,
   QuoteUpIcon,
   SmileIcon,
@@ -72,7 +71,7 @@ import { useAudioEditStore } from "../stores/audio-edit-store";
 import { useAudioMusicStore } from "../stores/audio-music-store";
 import { useAudioSeparateStore } from "../stores/audio-separate-store";
 import { formatSeconds } from "../components/waveform-peaks";
-import { Chip, MAIN_FIELD, WriteField } from "./box";
+import { Chip, WriteField } from "./box";
 import { LINK, Pick, SOFT, Voice } from "./look";
 import { SongChange } from "./song-change";
 import { type SourceAsk, SourceBox } from "./source-box";
@@ -714,14 +713,6 @@ export function useLyrics({
     shown,
     needed,
     write,
-    sing: (words: string) => {
-      if (words) write(words);
-      else setWriting(true);
-      setTimeout(
-        () => document.getElementById(words ? MAIN_FIELD : LYRICS_FIELD)?.focus(),
-        60,
-      );
-    },
     toggle: () => {
       if (shown) {
         saveLastPrompt(PUT_AWAY, lyrics);
@@ -829,13 +820,11 @@ export function StartChips({
   tight,
   onStory,
   onPodcast,
-  onSong,
 }: {
   hint: { label: string; title: string; voice: string | null; run: () => void } | null;
   tight: boolean;
   onStory: () => void;
   onPodcast: () => void;
-  onSong: () => void;
 }) {
   if (hint)
     return (
@@ -870,13 +859,6 @@ export function StartChips({
       title: "Two or more people talking to each other",
       icon: PodcastIcon,
       run: onPodcast,
-      also: true,
-    },
-    {
-      label: "Song",
-      title: "Sing these words",
-      icon: MusicNote03Icon,
-      run: onSong,
       also: true,
     },
   ].map(({ label, title, icon, run, also }) => (

@@ -232,7 +232,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     "components/mark-menu.tsx": { useMarkMenu: () => ({ toggle: null, menu: null, field: {} }) },
     "simple/tool-boxes.tsx": withPlain({
       BARE: {},
-      useLyrics: ({ lyrics, onLyrics }: any) => ({ text: lyrics, shown: lyrics !== "", needed: false, write: onLyrics, sing: onLyrics, toggle: () => onLyrics("") }),
+      useLyrics: ({ lyrics, onLyrics }: any) => ({ text: lyrics, shown: lyrics !== "", needed: false, write: onLyrics, toggle: () => onLyrics("") }),
     }),
   };
   const modules = new Map<string, any>();

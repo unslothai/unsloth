@@ -179,12 +179,14 @@ export function ToolRail({
   dataTour,
   floating = false,
   docked = true,
+  menuKey = "toolMenu",
   ...list
 }: ToolList & {
   floating?: boolean;
   docked?: boolean;
+  menuKey?: "toolMenu" | "audioToolMenu";
 }) {
-  const menu = useCreateView((s) => s.toolMenu);
+  const menu = useCreateView((s) => s[menuKey]);
   const none = useOnlyFavorites();
   if (none) return null;
   return (
