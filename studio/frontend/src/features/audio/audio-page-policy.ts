@@ -6,6 +6,7 @@ import type { LoadModelRequest } from "@/features/chat/types/api";
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import { nativeAudioCheckpointIsLoadable } from "../model-picker/components/model-selector/audio-picker-policy.ts";
 import {
+  AUDIO_CPP_AUDIO_TYPES,
   AUDIO_CPP_MUSIC_AUDIO_TYPE,
   AUDIO_CPP_MUSIC_MAX_SECONDS,
   AUDIO_CPP_MUSIC_MIN_SECONDS,
@@ -796,13 +797,31 @@ export async function describeAudioSlot(
   };
 }
 
+/** One audio.cpp file is F16 in a partly downloaded folder and sr-48k/F16 in the Hub's listing. */
+function sameAudioCppVariant(a: string, b: string): boolean {
+  const [x, y] = [`/${a}`.toLowerCase(), `/${b}`.toLowerCase()];
+  return x.endsWith(y) || y.endsWith(x);
+}
+
 export function audioModelToReplace(
   status: InferenceStatusResponse | null | undefined,
   target: string,
+  targetVariant?: string | null,
 ): string | null {
   if (!status?.is_audio || !status.active_model) return null;
   const current = status.model_identifier || status.active_model;
-  return current !== target && status.active_model !== target ? current : null;
+  if (current !== target && status.active_model !== target) return current;
+  const loaded = AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "") ? status.gguf_variant : null;
+  return loaded && targetVariant && !sameAudioCppVariant(loaded, targetVariant)
+    ? current
+    : null;
+}
+
+/** Status names an audio.cpp model folder:variant when another file of its folder is loaded too. */
+export function audioEjectId(status: InferenceStatusResponse): string | null {
+  return AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "") && status.model_identifier
+    ? status.model_identifier
+    : status.active_model;
 }
 
 export function audioRestoreRequest(
@@ -813,19 +832,30 @@ export function audioRestoreRequest(
     LoadModelRequest,
     "hf_token" | "max_seq_length" | "audio_device"
   >,
+  lastLoadVariant?: string | null,
 ): LoadModelRequest {
-  const ids = [modelPath, status.model_identifier, status.active_model];
+  const variant = status.gguf_variant;
+  const audioCpp = AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "");
+  // Status may name an audio.cpp model folder:variant; /load takes the two as separate fields.
+  const barePath =
+    audioCpp && variant && modelPath.endsWith(`:${variant}`)
+      ? modelPath.slice(0, -variant.length - 1)
+      : modelPath;
+  const ids = [barePath, status.model_identifier, status.active_model];
+  const swapped =
+    audioCpp &&
+    Boolean(lastLoadVariant && variant && !sameAudioCppVariant(lastLoadVariant, variant));
   const base =
-    lastLoad && ids.includes(lastLoad.model_path)
+    lastLoad && ids.includes(lastLoad.model_path) && !swapped
       ? lastLoad
       : {
           ...defaults,
           max_seq_length:
             status.requested_context_length || defaults.max_seq_length,
-          model_path: modelPath,
+          model_path: barePath,
           load_in_4bit: false,
           is_lora: false,
-          gguf_variant: status.gguf_variant ?? null,
+          gguf_variant: variant ?? null,
           trust_remote_code: status.inference?.trust_remote_code === true,
           alongside: true,
           // GGUF ignores audio_device: RAM placement is manual zero layers.

@@ -11,6 +11,7 @@ import {
   MINIMAX_MUSIC_MAX_SECONDS,
   audioEjectAvailable,
   audioGenerationPresentation,
+  audioEjectId,
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
@@ -1508,4 +1509,52 @@ test("Speak routes to the selected chat decoder even when the primary also speak
   assert.equal(switchedBack.status, primary);
   const gone = await describeAudioSlot(primary, async () => primary, omni.model_identifier);
   assert.equal(gone.slotModel, null);
+});
+
+test("picking another variant of an audio.cpp folder replaces the resident variant", () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const single = { ...kokoroSlot, active_model: moss, model_identifier: moss, audio_type: "audiocpp_sep", gguf_variant: "sr-48k/F16" };
+  assert.equal(audioModelToReplace(single, moss, "se-48k/F32"), moss);
+  assert.equal(audioModelToReplace(single, moss, "sr-48k/F16"), null);
+  assert.equal(audioModelToReplace(single, moss, "F16"), null);
+  assert.equal(audioModelToReplace({ ...single, gguf_variant: "F16" }, moss, "SR-48K/f16"), null);
+  assert.equal(audioModelToReplace(single, moss, "ss-16k/F16"), moss);
+  assert.equal(audioModelToReplace({ ...single, gguf_variant: "BF16" }, moss, "F16"), moss);
+  const twin = { ...single, model_identifier: `${moss}:sr-48k/F16` };
+  assert.equal(audioModelToReplace(twin, moss, "se-48k/F32"), `${moss}:sr-48k/F16`);
+  assert.equal(audioModelToReplace(twin, moss, "sr-48k/F16"), null);
+  assert.equal(audioModelToReplace({ ...single, audio_type: "snac", gguf_variant: "Q4_K_M" }, moss, "Q8_0"), null);
+});
+
+test("Eject names the audio.cpp variant shown, and any other model as before", () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const twin = { ...kokoroSlot, active_model: moss, model_identifier: `${moss}:sr-48k/F16`, audio_type: "audiocpp_sep" };
+  assert.equal(audioEjectId(twin), `${moss}:sr-48k/F16`);
+  const local = { ...twin, active_model: "Orpheus", model_identifier: "/models/Orpheus:Q4_K_M", audio_type: "snac" };
+  assert.equal(audioEjectId(local), "Orpheus");
+});
+
+test("audio.cpp rollback restores the resident variant with a bare model_path", () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const resident = { ...kokoroSlot, active_model: moss, model_identifier: `${moss}:se-48k/F32`, audio_type: "audiocpp_sep", gguf_variant: "se-48k/F32" };
+  const otherLoad = { model_path: moss, hf_token: "hf_x", max_seq_length: 2048, load_in_4bit: false, is_lora: false, gguf_variant: "mossformer2-sr-48k-f16.gguf" };
+  const req = audioRestoreRequest(resident, `${moss}:se-48k/F32`, otherLoad, restoreDefaults, "sr-48k/F16");
+  assert.equal(req.model_path, moss);
+  assert.equal(req.gguf_variant, "se-48k/F32");
+  const sameLoad = { ...otherLoad, gguf_variant: "mossformer2-se-48k-f32.gguf" };
+  const reused = audioRestoreRequest(resident, `${moss}:se-48k/F32`, sameLoad, restoreDefaults, "se-48k/F32");
+  assert.equal(reused.model_path, moss);
+  assert.equal(reused.gguf_variant, "mossformer2-se-48k-f32.gguf");
+  assert.equal(reused.max_seq_length, 2048);
+
+  const standalone = { ...kokoroSlot, active_model: "Zyphra/ZONOS3-Mini", model_identifier: "Zyphra/ZONOS3-Mini:Q8_0", audio_type: "audiocpp_tts", gguf_variant: "Q8_0" };
+  const restored = audioRestoreRequest(standalone, "Zyphra/ZONOS3-Mini:Q8_0", null, restoreDefaults);
+  assert.equal(restored.model_path, "Zyphra/ZONOS3-Mini");
+  assert.equal(restored.gguf_variant, "Q8_0");
+  const local = { ...standalone, active_model: "Orpheus", model_identifier: "/m/orpheus:Q4_K_M", audio_type: "snac", gguf_variant: "Q4_K_M" };
+  const kept = audioRestoreRequest(local, "/m/orpheus:Q4_K_M", { ...otherLoad, model_path: "/m/orpheus", gguf_variant: "Q8_0" }, restoreDefaults, "Q8_0");
+  assert.deepEqual([kept.model_path, kept.gguf_variant], ["/m/orpheus:Q4_K_M", "Q4_K_M"]);
+  const hub = { ...local, active_model: "org/Orpheus", model_identifier: "org/Orpheus" };
+  const last = { ...otherLoad, model_path: "org/Orpheus", gguf_variant: "Q8_0" };
+  assert.equal(audioRestoreRequest(hub, "org/Orpheus", last, restoreDefaults, "Q8_0").gguf_variant, "Q8_0");
 });
