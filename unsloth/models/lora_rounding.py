@@ -16,6 +16,7 @@ __all__ = [
     "keep_lora_enabled",
     "merge_bnb_4bit",
     "merge_bnb_8bit",
+    "keep_lora_for_requant",
     "merge_gguf_rows",
     "nearest_keeps_16bit",
     "nearest_keeps_gguf",
@@ -552,6 +553,52 @@ def _gguf_steps(blocks, ggml_type, shape):
     put(beside, torch.where(top, codes - 1, codes + 1))
     step = dequantize_gguf(beside, ggml_type, shape) - values
     return values, codes.reshape(shape), torch.where(top.reshape(shape), -step, step)
+
+
+def _grid_steps(values):
+    """Step of each run of 16 decoded weights, which share one scale in every GGUF type: the smallest gap in it."""
+    runs = values.reshape(-1, 16).sort(dim = 1).values
+    gaps = runs.diff(dim = 1)
+    step = gaps.masked_fill_(gaps <= 0, math.inf).amin(dim = 1, keepdim = True)
+    return step.nan_to_num_(posinf = 0.0).expand(-1, 16).reshape(values.shape)
+
+
+@torch.no_grad()
+def keep_lora_for_requant(
+    weight,
+    delta_rows,
+    key,
+    largest_step = math.inf,
+):
+    """Decoded GGUF weights, moved so that they and the LoRA land on their own grid again, rounded by chance.
+
+    A second nearest quantization finds the old grid and would drop the LoRA. `delta_rows` None: the grid is only
+    blurred. `largest_step`: a grid with larger steps, as a share of the weights' RMS, stays.
+    """
+    cols = weight.shape[-1]
+    rows = weight.numel() // max(1, cols)
+    if cols % 16 or not rows:
+        return weight
+    flat = weight.reshape(rows, cols)
+    # The first rows decide for the tensor.
+    part = flat[:64].float()
+    step = _grid_steps(part)
+    if step.mean() > largest_step * part.square().mean().sqrt():
+        return weight
+    if delta_rows is not None and _nearest_keeps(step, delta_rows(0, len(part))):
+        return weight
+    out = torch.empty_like(flat)
+    chunk = max(1, (_CHUNK_ELEMENTS >> 2) // cols)
+    for start in range(0, rows, chunk):
+        part = flat[start : start + chunk].float()
+        step, chance = _grid_steps(part), _chance(key, start, *part.shape, part.device)
+        if delta_rows is None:
+            move = chance.sub(0.5).mul_(step)
+        else:
+            delta = delta_rows(start, start + len(part))
+            move = _round_steps(0, step, delta, chance).mul_(step).sub_(delta)
+        out[start : start + chunk] = move.add_(part)
+    return out.view_as(weight)
 
 
 def merge_gguf_rows(
