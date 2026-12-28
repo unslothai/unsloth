@@ -6042,24 +6042,36 @@ def test_the_correction_comes_before_chance_matches_in_a_chat_of_short_turns(con
     asked = "How much will I have to pay to repair my teeth?"
     text = conversation_archive.recall(THREAD, asked, top_k = 4)[0]
     assert "340 euros" in text and "410 euros" in text
+    assert "Turn 4 was said later and may change turn 1." in text
 
 
 def test_room_left_by_short_turns_goes_to_more_later_turns():
     from types import SimpleNamespace
 
     hits = [SimpleNamespace(chunk_id = str(n), chars = n, dense_score = 0.5) for n in range(100)]
-    sizes = lambda some: sum(hit.chars for hit in some)  # noqa: E731
+    line = 0
+    sizes = lambda some, named = (): sum(hit.chars for hit in some) + line * bool(named)  # noqa: E731
     keep = conversation_archive._no_longer_than
     plain, later = [hits[50], hits[48]], hits[5:15]
 
     def ids(best, others):
-        return [hit.chars for hit in keep(plain, best, later, others, sizes)]
+        kept, named = keep(plain, best, later, others, sizes)
+        assert [hit.chars for hit in named] == names
+        return [hit.chars for hit in kept]
 
     # The best match, the best by words and later turns; room that is left goes to later turns too.
+    names = [5, 6]
     assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7, 8]
+    # The line that names later turns goes before turns in free room, never before a match.
+    line = 10
+    assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7]
+    line, names = 24, []
+    assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7, 8]
+    line, names = 0, [5, 6]
     # A best match that is too long leaves its place.
     assert ids(hits[99], [hits[99], hits[30]]) == [50, 5, 6, 7, 8, 9, 10]
-    # Later turns hardly like the best match do not go before the others.
+    # Later turns hardly like the best match do not go before the others, and nothing names them.
+    names = []
     hits[20].dense_score = 0.6
     assert ids(hits[20], [hits[20], hits[25]]) == [20, 50, 25]
     # Where words show two passages, one alone is not enough.
@@ -6070,6 +6082,7 @@ def test_room_left_by_short_turns_goes_to_more_later_turns():
 @pytest.mark.parametrize("left", [False, True])
 def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkeypatch, left):
     import random
+    import re
 
     rnd = random.Random(2)
     embeddings = _meaning(monkeypatch, ())
@@ -6101,12 +6114,12 @@ def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkey
     lost = []
 
     def checked(plain, best, later, hits, size):
-        kept = keep(plain, best, later, hits, size)
+        kept, named = keep(plain, best, later, hits, size)
         lost.append(size([best]) <= size(plain) and best not in kept and kept is not plain)
-        return kept
+        return kept, named
 
     monkeypatch.setattr(conversation_archive, "_no_longer_than", checked)
-    shown = 0
+    shown, lines = 0, []
     for _ in range(12):
         asked = say(rnd.choice([2, 3, 5]))
         for top_k in (4, 2):
@@ -6121,7 +6134,16 @@ def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkey
             assert len(meant[0]) <= len(plain[0])
             assert len(meant[1]) >= min(2, len(plain[1]))
             shown += meant[0] != plain[0]
-    assert shown and lost and not any(lost)
+            assert "may change turn" not in plain[0]
+            for one, two, turn in re.findall(
+                r"\nTurns? (\d+)(?: and (\d+))? (?:was|were) said later and may change turn (\d+)\.",
+                meant[0],
+            ):
+                there = {source["turn"] for source in meant[1]}
+                assert {int(n) for n in (one, two or one, turn)} <= there
+                assert int(turn) < min(int(one), int(two or one))
+                lines.append(turn)
+    assert shown and (lines or left) and lost and not any(lost)
 
 
 def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(conn, monkeypatch):

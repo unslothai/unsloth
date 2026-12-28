@@ -3011,25 +3011,33 @@ def _what_came_after(conn, scope: str, query: str, best, model, on_branch) -> di
     return found
 
 
-def _no_longer_than(plain: list, best, later: list, hits: list, size) -> list:
+def _no_longer_than(plain: list, best, later: list, hits: list, size) -> tuple[list, list]:
     """What fits where words alone would show ``plain``: the best match by meaning and the best by words,
-    then the later turns, then the others. Room that is left goes to more later turns: most are short."""
+    then the later turns, then the others. Room that is left goes to more later turns: most are short.
+
+    Also the later turns that the best match names, where that room holds a line for them."""
     room = size(plain)
     kept: dict = {}
 
-    def keep(some: list, most: int) -> None:
+    def keep(
+        some: list,
+        most: int,
+        named = (),
+    ) -> None:
         for hit in some:
             if len(kept) == most:
                 return
-            if hit.chunk_id not in kept and size([*kept.values(), hit]) <= room:
+            if hit.chunk_id not in kept and size([*kept.values(), hit], named) <= room:
                 kept[hit.chunk_id] = hit
 
     # Less like the best match than that is like the question: no more than a chance match.
     near = [hit for hit in later[:_LATER_TURNS] if hit.dense_score >= (best.dense_score or 0.0)]
     keep([best, plain[0], *near, *hits, *plain], len(plain) + 1)
-    keep(later, len(plain) + 1 + len(later))
+    if size(list(kept.values()), near) > room:
+        near = []
+    keep(later, len(plain) + 1 + len(later), near)
     # One passage alone may be the old statement, and a later question drops it.
-    return plain if len(kept) < min(2, len(plain)) else list(kept.values())
+    return (plain, []) if len(kept) < min(2, len(plain)) else (list(kept.values()), near)
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
@@ -3617,6 +3625,8 @@ def _recall(
                     return hits[:limit]
                 fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
 
+        changed_by: dict = {}
+
         def shown(hits: list) -> tuple[str, list[dict]]:
             if config.CONVERSATION_RECALL_ORDER != "chronological":
                 return tool._format(rows, hits)
@@ -3625,7 +3635,12 @@ def _recall(
                 rows,
                 sorted(hits, key = lambda hit: _conversation_order(rows.get(hit.chunk_id))),
                 trim_overlap = forced and merge_rows is None,
+                changed_by = changed_by,
             )
+
+        def size(hits: list, named = ()) -> int:
+            changed_by[best.chunk_id] = [hit.chunk_id for hit in named]
+            return len(without_image_names(shown(hits)[0]))
 
         hits = search(by_words)
         plain = None if by_words or merge_rows is not None else search(True)
@@ -3647,13 +3662,10 @@ def _recall(
                     later = _what_came_after(conn, scope, query, best, model, on_branch)
                     known[asked] = later
                 rows.update((chunk_id, row) for chunk_id, (_, row) in later.items())
-            hits = _no_longer_than(
-                plain,
-                best,
-                [hit for hit, _ in later.values()],
-                hits,
-                lambda some: len(without_image_names(shown(some)[0])),
+            hits, named = _no_longer_than(
+                plain, best, [hit for hit, _ in later.values()], hits, size
             )
+            changed_by[best.chunk_id] = [hit.chunk_id for hit in named]
         if not hits:
             return None
         text, sources = shown(hits)
