@@ -19,7 +19,6 @@ from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from pydantic import (
     AfterValidator,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -47,6 +46,7 @@ from core.inference.llama_server_args import (
     PARALLEL_MIN,
 )
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
 from utils.account_context import current_account_id, is_owner_context, via_api_key_context

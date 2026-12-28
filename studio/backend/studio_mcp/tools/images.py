@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, Optional
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from studio_mcp import loading
 from studio_mcp.caller import Caller, current_caller
@@ -35,6 +35,7 @@ from studio_mcp.media import (
 from studio_mcp.outputs import ImageItem, ImageResult
 from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
 from studio_mcp.tools.status import LORAS_ROUTE, loaded_loras
+from utils.lazy_model import BaseModel
 
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 
