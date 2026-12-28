@@ -1659,6 +1659,11 @@ for _kind in ("GRPO", "RLOO"):
 del _kind, _module
 
 
+from ._kto_row_order import shuffle_rows_of_trl_kto
+
+shuffle_rows_of_trl_kto()
+del shuffle_rows_of_trl_kto
+
 # The GPU route checks in the __init__ it generates (models/rl.py).
 from .import_fixes import name_empty_train_dataset
 

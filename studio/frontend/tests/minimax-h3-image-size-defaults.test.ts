@@ -18,6 +18,9 @@ import {
 import { sizeLimitsFrom } from "../src/features/images/image-size.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 const H3_LIMITS = sizeLimitsFrom({
   dimension_multiple: 32,
