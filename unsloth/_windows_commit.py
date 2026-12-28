@@ -75,6 +75,9 @@ class _WindowsFromWSL:
     WAIT = 10.0
     REFRESH = 20.0
     FRESH = 2.0
+    TIMEOUT = 60.0
+    # On top of _KEEP_FREE: the VM takes RAM of its own between two questions.
+    KEEP_MORE = 2 << 30
     # Of the memory CUDA reports (RAM plus what Windows may share again, 1.7 times the RAM on an RTX Spark).
     SHARE = 0.4
     COMMAND = "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"
@@ -91,7 +94,8 @@ class _WindowsFromWSL:
         import torch
         return int(torch.cuda.memory_reserved(device))
 
-    def _ask(self):
+    @staticmethod
+    def _start():
         import shutil
         import subprocess
 
@@ -99,21 +103,38 @@ class _WindowsFromWSL:
             "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
         )
         # Never -WindowStyle: it would act on the user's own terminal, whose console this call shares.
-        done = subprocess.run(
-            [program, "-NoProfile", "-NonInteractive", "-Command", self.COMMAND],
+        return subprocess.Popen(
+            [program, "-NoProfile", "-NonInteractive", "-Command", _WindowsFromWSL.COMMAND],
             stdin = subprocess.DEVNULL,
             stdout = subprocess.PIPE,
             stderr = subprocess.DEVNULL,
             cwd = "/mnt/c" if os.path.isdir("/mnt/c") else "/",
-            timeout = 60,
         )
-        return int(done.stdout.split()[0]) * 1024
+
+    def _ask(self, meanwhile):
+        """The answer in bytes; `meanwhile` is called every 20 ms until it is there."""
+        import subprocess
+
+        program, deadline = self._start(), time.monotonic() + self.TIMEOUT
+        while True:
+            meanwhile()
+            try:
+                answer, _ = program.communicate(timeout = 0.02)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() > deadline:
+                    program.kill()
+                    raise
+        meanwhile()
+        return int(answer.split()[0]) * 1024
 
     def _run(self, device):
         try:
-            # Read before the question: what is taken meanwhile may count twice, never not at all.
-            before = self._held(device), _vm_used_bytes()
-            self.reading = (self._ask(), *before)
+            # Windows answers for some moment in between. The least that was held meanwhile is subtracted: memory
+            # given back during the question would otherwise count twice.
+            seen = []
+            windows = self._ask(lambda: seen.append((self._held(device), _vm_used_bytes())))
+            self.reading = (windows, min(held for held, _ in seen), min(vm for _, vm in seen))
         except Exception:
             self.failed = True
         finally:
@@ -153,9 +174,10 @@ class _WindowsFromWSL:
         if self.reading is None:
             import torch
             free, total = torch.cuda.mem_get_info(device)
-            return int(self.SHARE * total) - (total - free) - _vm_used_bytes()
+            return int(self.SHARE * total) - (total - free) - _vm_used_bytes() - self.KEEP_MORE
         windows, held, vm = self.reading
-        return windows - (self._held(device) - held) - max(0, _vm_used_bytes() - vm)
+        taken = self._held(device) - held + max(0, _vm_used_bytes() - vm)
+        return windows - taken - self.KEEP_MORE
 
 
 _FROM_WSL = _WindowsFromWSL()

@@ -161,7 +161,13 @@ class _WSL:
             monkeypatch.setattr(torch.cuda, name, value)
         self.ns["_vm_used_bytes"] = lambda: self.vm
         self.tracker = self.ns["_FROM_WSL"]
-        monkeypatch.setattr(self.tracker, "_ask", lambda: self.ask(answer), raising = False)
+        self.tracker.KEEP_MORE = 0
+        monkeypatch.setattr(
+            self.tracker,
+            "_ask",
+            lambda meanwhile: (meanwhile(), self.ask(answer))[1],
+            raising = False,
+        )
 
     def ask(self, answer):
         self.asked += 1
@@ -266,27 +272,65 @@ def test_other_wsl_pcs_never_ask(monkeypatch, why):
     assert pc.asked == 0 and pc.tracker.asked is None
 
 
+class _Program:
+    def __init__(
+        self,
+        text,
+        polls = 3,
+    ):
+        self.text, self.polls, self.killed = text, polls, False
+
+    def communicate(self, timeout):
+        self.polls -= 1
+        if self.polls >= 0:
+            raise subprocess.TimeoutExpired("powershell.exe", timeout)
+        return self.text, None
+
+    def kill(self):
+        self.killed = True
+
+
 @pytest.mark.parametrize(
     "text, expected", [(b"51234567\r\n", 51234567 << 10), (b"\r\n", None), (b"Fehler", None)]
 )
 def test_the_question_to_windows(monkeypatch, text, expected):
     pc, seen = _WSL(monkeypatch), []
-
-    def run(command, **options):
-        seen.append((command, options))
-        return types.SimpleNamespace(stdout = text)
-
-    monkeypatch.setattr(subprocess, "run", run)
-    ask = type(pc.tracker)._ask
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda command, **more: seen.append((command, more)) or _Program(text)
+    )
+    ask, looks = type(pc.tracker)._ask, []
     if expected is None:
         with pytest.raises((IndexError, ValueError)):
-            ask(pc.tracker)
+            ask(pc.tracker, lambda: looks.append(1))
     else:
-        assert ask(pc.tracker) == expected
+        assert ask(pc.tracker, lambda: looks.append(1)) == expected
+    assert len(looks) == 5
     command, options = seen[0]
     assert command[0].endswith("powershell.exe")
+    # It would hide the user's own terminal.
+    assert "-WindowStyle" not in command
     # A terminal's input must stay with the training script.
-    assert options["stdin"] is subprocess.DEVNULL and options["timeout"]
+    assert options["stdin"] is subprocess.DEVNULL
+
+
+def test_memory_given_back_during_the_question_counts_once(monkeypatch):
+    """Windows answered 50 GB after torch had given back 20 of its 26 GB, then torch took them again."""
+    pc = _WSL(monkeypatch)
+    held = iter((26 * GB, 6 * GB, 26 * GB))
+
+    def ask(meanwhile):
+        for pc.held in held:
+            meanwhile()
+        return 50 * GB
+
+    monkeypatch.setattr(pc.tracker, "_ask", ask, raising = False)
+    assert pc.spare() == 26 * GB
+
+
+def test_the_vm_leaves_two_gigabytes_more(monkeypatch):
+    pc = _WSL(monkeypatch)
+    pc.tracker.KEEP_MORE = type(pc.tracker).KEEP_MORE
+    assert pc.spare() == 44 * GB
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/meminfo"), reason = "Linux")
@@ -339,13 +383,8 @@ def test_a_program_that_hangs_is_ended(monkeypatch, tmp_path):
     program.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     pc = _WSL(monkeypatch)
-    real, seen = subprocess.run, []
-
-    def run(command, **options):
-        seen.append(command)
-        return real(command, **{**options, "timeout": 0.5})
-
-    monkeypatch.setattr(subprocess, "run", run)
+    pc.tracker.TIMEOUT = 0.3
+    start = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        type(pc.tracker)._ask(pc.tracker)
-    assert "-WindowStyle" not in seen[0]
+        type(pc.tracker)._ask(pc.tracker, lambda: None)
+    assert time.monotonic() - start < 10
