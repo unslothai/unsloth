@@ -1292,6 +1292,8 @@ _TE_CLIP_ROOM_ATTR = "_unsloth_te_clip_room_mib"
 
 def _h3_clip_room_mib(target: Any, freed_heap_mib: Optional[int]) -> int:
     from .diffusion_small_host import _ENCODER_RESIDENT_RUNTIME_MIB as base
+
+    # Capped by the freed heap: a fixed larger room would shrink the copy, on some PCs to nothing.
     if freed_heap_mib is not None:
         room = min(_H3_CLIP_RAM_MIB, base + max(0, int(freed_heap_mib)))
         setattr(target, _TE_CLIP_ROOM_ATTR, room)  # later top-ups keep it
