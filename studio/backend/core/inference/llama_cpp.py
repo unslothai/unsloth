@@ -19272,14 +19272,18 @@ _QWEN4_STEP_CARDS = (
 )
 
 
+# The block selection past 2,048 tokens of chat, and the projections beside it.
+_QWEN4_BLOCK_SELECTION = (
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
 # Timed only with the whole model on a 32 GB card. GGML_CUDA_HC_STEP_FUSE stays off: "1" does nothing there, "2" is slower.
 _QWEN4_STEP_RTX50_KERNELS = (
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
-    "GGML_CUDA_QSA_INDEX_STEP",
-    "GGML_CUDA_QSA_STEP_SELECT",
-    "GGML_CUDA_MIXER_STREAM_PAD",
+    *_QWEN4_BLOCK_SELECTION,
 )
 _QWEN4_PROJECTIONS_CTX = 300_000
 _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
@@ -19300,6 +19304,16 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and not _moe_cache_on(cmd, env)
         and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))
+        and _qwen4_step_kernels(cmd, env)
+    )
+
+
+def _qwen4_block_selection_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed with UD-Q4_K_XL only; WSL2 has no run.
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and not _is_wsl()
         and _qwen4_step_kernels(cmd, env)
     )
 
@@ -20900,6 +20914,17 @@ _PIN_OPT_INS = (
                     None,
                 )
                 for name in _QWEN4_STEP_EXPERT_KERNELS
+            ),
+            *(
+                (
+                    name,
+                    _GGML_CUDA_LIB_GLOBS,
+                    (),
+                    _qwen4_block_selection_24gb,
+                    frozenset({89}),
+                    _KV_LEND_FREE_MIB_24,
+                )
+                for name in _QWEN4_BLOCK_SELECTION
             ),
             *(
                 (

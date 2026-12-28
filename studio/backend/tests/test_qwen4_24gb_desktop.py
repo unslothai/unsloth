@@ -10,6 +10,12 @@ from core.inference import llama_cpp as lc
 pytestmark = pytest.mark.xdist_group("qwen4_24gb_desktop")
 
 STEP = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE", "GGML_CUDA_MOE_STEP_TAIL")
+# Not timed on a card that a desktop uses, nor under WSL2.
+FREE_LINUX_ONLY = (
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
 CARDS = {"4090": "8.9", "3090": "8.6"}
 FREE = (20992, 21504, 22200, 22528, 22600)
 
@@ -50,7 +56,8 @@ def test_a_desktop_card_starts_like_a_free_one(plans, free):
     row, full = plans[f"4090_{free}"], plans["4090_22600"]
     grows = {H.flag(r[2], f) for r in (row, full) for f in ("-c", "--preempt-ram")}
     assert [a for a in row[2] if a not in grows] == [a for a in full[2] if a not in grows]
-    assert _env(row) == _env(full)
+    assert _env(full) == {**_env(row), **dict.fromkeys(FREE_LINUX_ONLY, "1")}
+    assert not any(k in _env(row) for k in FREE_LINUX_ONLY)
     assert H.flag(row[2], "--fit-target") == "1344" and H.flag(row[2], "--spec-draft-n-max") == "7"
     assert _env(row)["LLAMA_MOE_PROMPT_CHAIN"] == "1"
     assert all(k in _env(row) for k in STEP)
@@ -78,7 +85,9 @@ def test_what_the_user_set_stays(plans):
 
 
 def test_wsl2_keeps_the_settings_of_a_free_card(plans):
-    assert _env(plans["4090_wsl_free"]) == _env(plans["4090_22600"])
+    wsl, full = _env(plans["4090_wsl_free"]), _env(plans["4090_22600"])
+    assert full == {**wsl, **dict.fromkeys(FREE_LINUX_ONLY, "1")}
+    assert not any(k in wsl for k in FREE_LINUX_ONLY)
 
 
 @pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
