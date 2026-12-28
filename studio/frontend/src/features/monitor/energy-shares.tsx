@@ -25,8 +25,8 @@ export const symbols: Record<string, string> = {
   GBP: "£",
   CNY: "¥",
 };
-export const amount = (n: number | null, c: string) =>
-  n == null ? "—" : `${fmt(n)} ${symbols[c] ?? c}`;
+export const amount = (n: number | null, c: string, estimated = false) =>
+  n == null ? "—" : `${estimated ? "≈ " : ""}${fmt(n)} ${symbols[c] ?? c}`;
 export const energy = (k: number) =>
   k < 1 ? `${fmt(k * 1000)} Wh` : `${fmt(k)} kWh`;
 

@@ -59,7 +59,7 @@ test("period changes require a real baseline and separately validated prices", (
   assert.equal(comparison({ ...current, unpriced: 1 }, prior).now.cost, null);
   for (const patch of [
     { missing: 1 },
-    { estimated: true },
+    { estimated: true, missing: 1 },
     { meter: "*" },
     { meter: "cpu/0/100" },
   ]) {
@@ -68,6 +68,33 @@ test("period changes require a real baseline and separately validated prices", (
     assert.equal(partial.before.cost, null);
     assert.equal(partial.kwh, null);
   }
+});
+
+test("priced interpolation keeps the amount but cannot establish a trend", () => {
+  const interpolated = { ...prior, estimated: true };
+  for (const [a, b] of [
+    [current, interpolated],
+    [interpolated, current],
+  ]) {
+    const pair = comparison(a, b);
+    assert.equal(pair.now.cost, a.cost);
+    assert.equal(pair.before.cost, b.cost);
+    assert.equal(pair.kwh, null);
+    assert.equal(pair.cost, null);
+  }
+  assert.equal(comparison({ ...interpolated, cost: 0 }, null).now.cost, 0);
+  assert.equal(
+    comparison(current, { ...interpolated, unpriced: 1 }).before.cost,
+    null,
+  );
+  assert.equal(
+    comparison(current, { ...interpolated, meter: "cpu/0/100" }).before.cost,
+    null,
+  );
+  assert.equal(
+    comparison(current, { ...interpolated, seconds: 0 }).before.cost,
+    null,
+  );
 });
 
 test("gap details are bounded, dated and checked against the selected ledger", () => {
@@ -84,6 +111,7 @@ test("gap details are bounded, dated and checked against the selected ledger", (
   const read = (patch: Partial<GapReport>) =>
     checkGaps({ ...report, ...patch }, report.day, 1, "UTC");
   assert.ok(!missingDetails(read({})));
+  assert.equal(read({ estimated: true }).estimated, true);
   assert.ok(!missingDetails(read({ missing: 0.5000000001 })));
   assert.ok(missingDetails(read({ rows: [] })));
   assert.ok(missingDetails(read({ missing: 15, truncated: true })));
@@ -92,6 +120,7 @@ test("gap details are bounded, dated and checked against the selected ledger", (
     128,
   );
   for (const bad of [
+    { estimated: "false" as unknown as boolean },
     { rows: new Array(129).fill(row) },
     { day: "2024-02-28" },
     { revision: 2 },

@@ -19,13 +19,13 @@ if (output) mkdirSync(output, { recursive: true });
 const activityTests = String.raw`
   const diagnosticCapture=location.search.includes("diagnostics");
   const gapCalls=[];
-  let gapHold=false, releaseGap, gapFault, dailyMissing=36, dailySeconds=3600;
+  let gapHold=false, releaseGap, gapFault, estimatedReply=false, interpolated=false, dailyMissing=36, dailySeconds=3600;
   const measured=(kwh,cost,missing=0)=>({...empty(),meter:"gpu/0/100",seconds:3600,kwh,cost,missing});
   const healthSnapshot=()=>capture&&!diagnosticCapture?{}:{
     health:{
       savedAt:Date.parse(today+"T10:27:30Z"), delayed:true,
       yesterday:new Date(Date.parse(today)-86400000).toISOString().slice(0,10),
-      previousMonth:"2026-02",dayBefore:measured(1.16,4.64),monthBefore:measured(24,96)
+      previousMonth:"2026-02",dayBefore:{...measured(1.16,4.64),estimated:true},monthBefore:measured(24,96)
     }
   };
   function gapResponse(url,init) {
@@ -37,7 +37,7 @@ const activityTests = String.raw`
       return {start,end:start+(i+1)*1000,seconds:i+1,reason};
     });
     const data={day:query.day,timezone:"Europe/Moscow",revision,missing:dailyMissing,
-      measured:3600,truncated:!capture,rows,...gapFault};
+      measured:3600,estimated:interpolated,truncated:!capture,rows,...gapFault};
     if(gapHold)return new Promise(resolve=>{releaseGap=()=>resolve(Response.json(data))});
     return Response.json(data);
   }
@@ -62,6 +62,15 @@ const activityTests = String.raw`
     check(area.innerText.includes("13:27:30")&&area.innerText.includes(msg("lastSaved"))&&
       area.querySelector("[role=alert]")?.innerText===msg("saveDelayed"),"last save or delay");
     check(!gapCalls.length,"eager gap query");
+    estimatedReply=true;tick();
+    const cardText=()=>container.innerText.replaceAll(",",".");
+    await until(()=>cardText().includes("≈ 0.20 $"),"interpolated price per thousand");
+    check(cardText().split("≈ 0.03 $").length===3&&cardText().includes(msg("estimated"))&&
+      !cardText().includes("≈ 0.40 $"),"estimated generation, not hourly price");
+    if(!diagnosticCapture){
+      estimatedReply=false;tick();
+      await until(()=>!cardText().includes("≈ 0.20 $"),"subsequent measured generation");
+    }
     compare.querySelector("summary").click();
     find("summary").click();
     if(diagnosticCapture) {
@@ -77,6 +86,13 @@ const activityTests = String.raw`
     }
     check(compare.innerText.includes("2026-02-28")&&compare.innerText.includes("2026-02")&&
       compare.innerText.includes("50")&&!compare.innerText.includes("2.32"),"calendar periods or invalid price");
+    const priceCells=compare.querySelectorAll("table")[0].querySelectorAll("tbody tr");
+    const visiblePrice=row=>row.lastElementChild.innerText.replaceAll(",",".");
+    check(priceCells.length===2&&visiblePrice(priceCells[1])==="≈ 4.64 $"&&
+      priceCells[1].innerText.includes(msg("estimated"))&&!priceCells[1].innerText.includes(msg("missing")),
+      "interpolated price and no percent change");
+    check(visiblePrice(priceCells[0])==="—"&&priceCells[0].innerText.includes(msg("missing")),
+      "unmeasured intervals cannot be priced as interpolation");
     check(gapCalls.length===1&&gapCalls[0].query.day===today&&gapCalls[0].query.expected==="1"&&
       find("input").value===today&&find("tbody").innerText.includes("08:10:00")&&
       find("tbody").innerText.includes(msg("gapClock"))&&find("tbody").innerText.includes("CPU + GPU")&&
@@ -139,6 +155,10 @@ const activityTests = String.raw`
     await until(()=>usePower.getState().totals.Today.seconds===6,"second reading");
     await frame();await frame();
     check(gapCalls.length===afterFirst,"refresh after ordinary reading");
+    interpolated=gapFault.estimated=true;tick();
+    await until(()=>gaps.innerText.includes(msg("estimated")),"interpolation after a complete reading");
+    check(gapCalls.length===afterFirst+1&&gaps.innerText.includes(msg("gapEmpty"))&&
+      !find("tbody")&&visiblePrice(priceCells[0])==="≈ 2.32 $","interpolation is not a missing interval");
     find("summary").click();
     compare.querySelector("summary").click();
     container.style.width="320px";
@@ -354,7 +374,7 @@ if(location.search.includes("server")) {
     if(url.pathname==="/api/energy/gaps"&&!member)return gapResponse(url,init);
     if(url.pathname==="/api/energy/usage"&&!member)return usageResponse(url,init);
     if(url.pathname !== "/api/energy") {sampled=true;return new Response("",{status:500});}
-    const latest=waiting?stats:{...empty(),tokens:150,pricedTokens:150,seconds:270,kwh:0.0075,gpu:0.0075,cost:0.03,genCost:0.03,genSeconds:270};
+    const latest=waiting?stats:{...empty(),tokens:150,pricedTokens:150,seconds:270,kwh:0.0075,gpu:0.0075,cost:0.03,genCost:0.03,genSeconds:270,estimated:estimatedReply};
     return Response.json({
       initialized:true,canImport:false,revision,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:true,currency:"USD",rates:["1"]},
@@ -364,7 +384,7 @@ if(location.search.includes("server")) {
         {label:"mira",kind:"user",tokens:1208,seconds:36.5},
         {label:"",kind:"retired",tokens:64,seconds:0.125}]},
       ...healthSnapshot(),
-      totals:{Session:stats,Today:{...measured(0.58,2.32,diagnosticCapture?0:dailyMissing),seconds:dailySeconds},Month:measured(12,48),"All time":stats,Generation:latest},
+      totals:{Session:stats,Today:{...measured(0.58,2.32,diagnosticCapture?0:dailyMissing),seconds:dailySeconds,estimated:interpolated},Month:measured(12,48),"All time":stats,Generation:latest},
       busy:waiting,waiting,error:false,sample:{cpu:null,gpu:100,t:1000},
       rate:4,timezone:"Europe/Moscow",today,
     });
@@ -391,7 +411,7 @@ if(location.search.includes("server")) {
       navigator.sendBeacon("/settled");
       return;
     }
-    if(!stage&&warning&&text.includes("100.0 W")&&text.includes("12.34 $")&&text.includes("0.40 $")) {
+    if(!stage&&warning&&text.includes("100.0 W")&&text.includes("≈ 12.34 $")&&text.includes("0.40 $")) {
       // The session keeps its estimate while a newer reply waits behind a pending group.
       const period=document.querySelector("select");
       period.value="Generation";

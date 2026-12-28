@@ -86,14 +86,16 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
     rate = server ? s.rate ?? null : price(p, now);
   const money = (n: number | null) => amount(n, p.currency);
   const current = w == null ? "—" : w.toFixed(1) + " W";
-  const cost = sum.seconds ? money(sum.cost) : "—";
+  const cost = sum.seconds ? amount(sum.cost, p.currency, sum.estimated) : "—";
+  // A period can contain interpolated idle time unrelated to its requests.
+  const estimatedReply = period === "Generation" && sum.estimated;
   const warnings = [
     sum.missing > 0 && t("electricity.missing"),
     sum.estimated && t("electricity.estimated"),
     sum.unpriced > 0 && t("electricity.unpriced"),
     (sum.partialTokens || sum.incomplete || s.history.legacy) && t("electricity.tokenGap"),
   ].filter(Boolean).join(" · ");
-  const partial = sum.unpriced > 0 || sum.missing > 0 || sum.estimated;
+  const partial = sum.unpriced > 0 || sum.missing > 0;
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
     ? t(server ? "electricity.serverError" : "electricity.storage")
@@ -199,13 +201,13 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
           />
           <Line
             label={t("electricity.genCost")}
-            value={money(genCost)}
+            value={amount(genCost, p.currency, estimatedReply)}
           />
           <Line
             label={
               t("electricity.cost") + " / 1 000 · " + t("electricity.tokens")
             }
-            value={money(tokenPrice)}
+            value={amount(tokenPrice, p.currency, estimatedReply)}
           />
           <Line
             label={t("electricity.meter")}

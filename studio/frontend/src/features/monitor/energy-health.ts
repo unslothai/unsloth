@@ -18,6 +18,7 @@ export type GapReport = {
   timezone: string;
   missing: number;
   measured: number;
+  estimated?: boolean;
   truncated: boolean;
   rows: {
     start: number;
@@ -65,6 +66,7 @@ export function checkGaps(
     report.missing < 0 ||
     !Number.isFinite(report.measured) ||
     report.measured < 0 ||
+    (report.estimated !== undefined && typeof report.estimated !== "boolean") ||
     typeof report.truncated !== "boolean" ||
     !Array.isArray(report.rows) ||
     report.rows.length > 128 ||
@@ -103,27 +105,27 @@ export function comparison(current: Sum, previous: Sum | null) {
     if (!sum?.seconds) return { kwh: null, cost: null };
     return {
       kwh: sum.kwh,
-      cost:
-        mixed || sum.unpriced || sum.missing || sum.estimated ? null : sum.cost,
+      cost: mixed || sum.unpriced || sum.missing ? null : sum.cost,
     };
   };
   const now = values(current);
   const before = values(previous);
   const delta = (a: number | null, b: number | null) =>
     a !== null && b ? (a - b) / b : null;
+  // Interpolation supplies an amount, but neither trend should imply precision.
+  const comparable = !(
+    mixed ||
+    current.missing ||
+    previous?.missing ||
+    current.estimated ||
+    previous?.estimated
+  );
   return {
     now,
     before,
     mixed,
-    kwh:
-      mixed ||
-      current.missing ||
-      previous?.missing ||
-      current.estimated ||
-      previous?.estimated
-        ? null
-        : delta(now.kwh, before.kwh),
-    cost: delta(now.cost, before.cost),
+    kwh: comparable ? delta(now.kwh, before.kwh) : null,
+    cost: comparable ? delta(now.cost, before.cost) : null,
   };
 }
 

@@ -921,6 +921,7 @@ class EnergyService:
                 revision = disk["revision"],
                 missing = summary.get("missing", 0),
                 measured = summary.get("seconds", 0),
+                estimated = bool(summary.get("estimated")),
                 truncated = bool(row.get("gapsTruncated")),
                 rows = [dict(gap) for gap in row.get("gaps", ())],
             )

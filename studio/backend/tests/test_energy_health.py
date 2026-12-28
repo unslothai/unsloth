@@ -99,6 +99,21 @@ def test_comparison_includes_missing_and_free_days_but_no_other_month(tmp_path):
     assert svc.view(OWNER)["health"]["dayBefore"] is None
 
 
+@pytest.mark.parametrize("missing", [0, 3])
+def test_interpolated_readings_do_not_count_as_missing_seconds(tmp_path, missing):
+    _, _, svc, _ = setup(tmp_path)
+    today = svc.view(OWNER)["today"]
+    meter = next(iter(svc.meters.values()))
+    meter.disk["history"]["days"][today] = dict(
+        sum = dict(empty_sum(), seconds = 20, estimated = True, missing = missing)
+    )
+    report = svc.gaps(OWNER, today, 1)
+    assert report["estimated"] is True
+    assert report["missing"] == missing
+    assert report["measured"] == 20
+    assert report["rows"] == []
+
+
 def test_gaps_read_is_scoped_does_not_sample_and_handles_legacy_days(tmp_path):
     hw, _, service, _ = setup(tmp_path)
     today = service.view(OWNER)["today"]
@@ -106,7 +121,14 @@ def test_gaps_read_is_scoped_does_not_sample_and_handles_legacy_days(tmp_path):
     meter.disk["history"]["days"][today] = dict(sum = dict(empty_sum(), missing = 5, seconds = 17))
     reads = hw.reads
     assert service.gaps(OWNER, today, 1) == dict(
-        day = today, revision = 1, timezone = "UTC", missing = 5, measured = 17, rows = [], truncated = False
+        day = today,
+        revision = 1,
+        timezone = "UTC",
+        missing = 5,
+        measured = 17,
+        estimated = False,
+        rows = [],
+        truncated = False,
     )
     assert service.gaps(OWNER, "2020-01-01", 1)["missing"] == 0
     with pytest.raises(PermissionError):

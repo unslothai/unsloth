@@ -109,6 +109,7 @@ export function EnergyHealth() {
                 zone={zone}
                 missing={day === today ? totals.Today.missing : undefined}
                 measured={day === today && totals.Today.seconds > 0}
+                estimated={day === today && !!totals.Today.estimated}
               />
             ) : (
               <p role="alert">
@@ -221,7 +222,13 @@ function PeriodComparison({
                           </bdi>
                         </th>
                         {value.kwh === null ? (
-                          <td colSpan={2}>{t("electricity.noReadings")}</td>
+                          <td colSpan={2}>
+                            {t(
+                              sum?.missing
+                                ? "electricity.missing"
+                                : "electricity.noReadings",
+                            )}
+                          </td>
                         ) : (
                           <>
                             <td className="px-1">
@@ -238,7 +245,7 @@ function PeriodComparison({
                               )}
                             </td>
                             <td>
-                              {amount(value.cost, currency)}
+                              {amount(value.cost, currency, sum?.estimated)}
                               {!!sum?.unpriced && (
                                 <small className="block">
                                   {t("electricity.unpriced")}
@@ -282,7 +289,14 @@ function GapResults({
   zone,
   missing,
   measured,
-}: { date: string; zone: string; missing?: number; measured: boolean }) {
+  estimated,
+}: {
+  date: string;
+  zone: string;
+  missing?: number;
+  measured: boolean;
+  estimated: boolean;
+}) {
   const t = useT();
   const [report, setReport] = useState<GapReport | null>();
   const [retry, setRetry] = useState(0);
@@ -309,7 +323,7 @@ function GapResults({
   // biome-ignore lint/correctness/useExhaustiveDependencies: these changes signal a new report even when the previous read is still running.
   useEffect(() => {
     reload.current?.();
-  }, [date, missing, measured, retry]);
+  }, [date, missing, measured, estimated, retry]);
   if (report === undefined) return <output>{t("common.loading")}</output>;
   if (!report)
     return (
@@ -360,6 +374,9 @@ function GapResults({
         <p>
           {t("electricity.missing")} · {seconds.format(report.missing)}
         </p>
+      )}
+      {(report.estimated ?? estimated) && (
+        <p className="text-muted-foreground">{t("electricity.estimated")}</p>
       )}
       {report.truncated && (
         <p className={warning}>{t("electricity.gapTruncated")}</p>
