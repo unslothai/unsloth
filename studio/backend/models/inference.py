@@ -8348,7 +8348,9 @@ class VideoJobCreateRequest(BaseModel):
         None, description = "Clip duration in seconds, snapped to the loaded family's frame lattice."
     )
     size: Optional[str] = Field(
-        None, description = "'<width>x<height>', a resolution preset of the loaded family."
+        None,
+        description = "'<width>x<height>', a resolution preset of the loaded family. Left out, a clip "
+        "with a start or end picture takes a canvas near the picture's shape.",
     )
     # Unsloth Studio extensions; a plain OpenAI request leaves them all out.
     seed: MediaSeed = Field(
@@ -8843,8 +8845,8 @@ class VideoGenerateRequest(BaseModel):
         None,
         max_length = 32 * 1024 * 1024,
         description = "Base64/data-URL image the clip starts from (image-to-video). With width "
-        "and height omitted it picks the canvas: MiniMax-H3 keeps its default 1344x768 (as the "
-        "reference workflow does) and stretches the frame on; Wan2.2-TI2V-5B and LTX-2 take the resolution preset nearest its aspect and "
+        "and height omitted it picks the canvas: MiniMax-H3 takes the picture's shape on a 768 px short "
+        "edge and at most 768x1344 pixels; Wan2.2-TI2V-5B and LTX-2 take the resolution preset nearest its aspect and "
         "centre-crop it on. Omit for text-to-video. Rejected by a family that takes no first "
         "frame (status supports_first_frame).",
     )
@@ -9310,9 +9312,12 @@ class VideoGenerationDefaults(BaseModel):
     )
     keyframe_keeps_canvas: bool = Field(
         False,
-        description = "True when a keyframe without width/height renders at the family default "
-        "canvas (stretched / centre-cropped on, as MiniMax-H3's reference workflow does) rather "
-        "than a canvas matched to its aspect",
+        description = "True when a keyframe keeps the pixel count of the chosen size, so the page sends "
+        "width and height with it (MiniMax-H3); false when a request without a size asks for the "
+        "same canvas",
+    )
+    keyframe_match_source: bool = Field(
+        True, description = "True when a picked keyframe selects Match source on the page"
     )
     default_resolution: Optional[list[int]] = Field(
         None,
