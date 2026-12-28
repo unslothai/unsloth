@@ -680,3 +680,61 @@ def test_gguf_run_load_keeps_cached_vae_out_of_download_progress_and_survives_re
     assert {f for _r, f, _s in captured["planned_files"]} == {name, "vae/config.json"}
     assert captured["progress_after_ref_advance"]["phase"] == "finalizing"
     assert "vae" in captured["vae_kwargs"]
+
+
+def test_gguf_and_offline_pipeline_reuse_older_vae_snapshot_on_later_loads(
+    fam, tiny, gguf_cache, monkeypatch
+):
+    import huggingface_hub
+
+    root, path = gguf_cache
+    ref = tiny.cls.from_pretrained(tiny.base, subfolder = "vae", torch_dtype = torch.bfloat16)
+    (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
+    repo_dir = Path(root) / ("models--" + REPO.replace("/", "--"))
+    new_rev = "b" * 40
+    (repo_dir / "snapshots" / new_rev).mkdir(parents = True, exist_ok = True)
+    (repo_dir / "refs" / "main").write_text(new_rev)
+    assert huggingface_hub.try_to_load_from_cache(REPO, FILE, cache_dir = root) is None
+
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", raising = False)
+    kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root)
+    with hv.cached_hosted_vae_scope():
+        plan = hv.hosted_vae_plan_files(fam, BASE, **kw)
+        assert plan == {"vae": (REPO, [(FILE, path.stat().st_size)])}
+        vae = hv.hosted_vae_pipe_kwargs(
+            fam, BASE, **kw, config_source = tiny.base, dense_staged = False
+        )["vae"]
+        z = torch.randn(1, 4, 1, 4, 4, dtype = torch.bfloat16)
+        with torch.no_grad():
+            assert torch.equal(vae.decode(z).sample, ref.decode(z).sample)
+
+    pipe_vae = hv.hosted_vae_pipe_kwargs(
+        fam,
+        BASE,
+        kind = "pipeline",
+        dtype = torch.bfloat16,
+        cache_dir = root,
+        local_files_only = True,
+        config_source = tiny.base,
+        dense_staged = False,
+    )["vae"]
+    with torch.no_grad():
+        assert torch.equal(pipe_vae.decode(z).sample, ref.decode(z).sample)
+
+    monkeypatch.setenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", "0")
+    with hv.cached_hosted_vae_scope():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw) == {}
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", raising = False)
+
+    tombstone = repo_dir / ".no_exist" / new_rev / FILE
+    tombstone.parent.mkdir(parents = True, exist_ok = True)
+    tombstone.write_bytes(b"")
+    with hv.cached_hosted_vae_scope():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw) == {}
+    tombstone.unlink()
+
+    bad_new = repo_dir / "snapshots" / new_rev / FILE
+    bad_new.parent.mkdir(parents = True, exist_ok = True)
+    bad_new.write_bytes(b"short")
+    with hv.cached_hosted_vae_scope():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw) == {}

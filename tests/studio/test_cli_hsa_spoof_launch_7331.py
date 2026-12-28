@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clear HSA_OVERRIDE_GFX_VERSION in the CLI: install.sh's own unset dies with the installer."""
-
 from __future__ import annotations
 
 import os
@@ -21,7 +19,6 @@ def _make_venv(
     orphans: "tuple[str, ...]" = (),
     torch_needs_rocm: bool = True,
 ) -> Path:
-    """torch_needs_rocm marks the rocm meta-package as authoritative; generic wheels vendor their own."""
     venv = tmp_path / "unsloth_studio"
     sp = (
         venv / "lib" / "python3.12" / "site-packages"
@@ -55,14 +52,11 @@ def _make_venv(
 
 @pytest.fixture(autouse = True)
 def _no_inherited_override(monkeypatch):
-    """The developer box may export the variable; every assertion is about it."""
     monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising = False)
 
 
 class TestOverrideParsing:
-    """The third copy of the parser (install.sh and install_python_stack.py hold the
-    others) has to agree with libhsakmt, which reads the value with
-    sscanf("%u.%u.%u%c") != 3 and concatenates the stepping in HEX."""
+    """Must match libhsakmt: sscanf "%u.%u.%u%c" == 3, with the stepping in hex."""
 
     @pytest.mark.parametrize(
         "value,expected",
@@ -70,7 +64,7 @@ class TestOverrideParsing:
             ("11.0.0", "gfx1100"),
             ("11.5.1", "gfx1151"),
             ("10.3.0", "gfx1030"),
-            ("9.0.10", "gfx90a"),  # stepping 10 renders as 'a', not "gfx9010"
+            ("9.0.10", "gfx90a"),  # Stepping 10 renders as 'a'.
             ("  11.0.0  ", "gfx1100"),
             ("", None),
             ("garbage", None),
@@ -85,12 +79,11 @@ class TestOverrideParsing:
         assert studio_cli._hsa_override_gfx_arch(value) == expected
 
     def test_matches_the_installer_copy(self):
-        """A drifted parser would clear the variable on hosts the installer left alone."""
         import importlib.util
         import sys
 
         path = Path(studio_cli.__file__).resolve().parents[2] / "studio" / "install_python_stack.py"
-        # setup.sh invokes it by path, so its own directory is sys.path[0] there.
+        # setup.sh runs it by path, so its directory is sys.path[0] there.
         if str(path.parent) not in sys.path:
             sys.path.insert(0, str(path.parent))
         spec = importlib.util.spec_from_file_location("_stack_for_7331_cli", path)
@@ -103,16 +96,12 @@ class TestOverrideParsing:
 
 
 class TestInstalledArchReading:
-    """The arch comes from the install, not from a hardware probe."""
-
     @pytest.mark.parametrize("layout", ["posix", "windows"])
     def test_reads_the_per_gfx_distribution(self, tmp_path, layout):
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151", layout)
         assert studio_cli._installed_rocm_single_arch(venv) == "gfx1151"
 
     def test_generic_index_installs_no_such_distribution(self, tmp_path):
-        """Generic pytorch.org wheels are multi-arch and bring no rocm_sdk_libraries_*
-        dist, so there is nothing to contradict."""
         venv = _make_venv(tmp_path, None)
         assert studio_cli._installed_rocm_single_arch(venv) is None
 
@@ -122,9 +111,6 @@ class TestInstalledArchReading:
 
 class TestClearingTheContradictingOverride:
     def test_the_reported_host(self, tmp_path, monkeypatch):
-        """gfx1151 wheels installed, HSA_OVERRIDE_GFX_VERSION=11.0.0 still exported.
-        Every kernel image is gfx1151, so the agent must stop answering gfx1100 or the
-        first allocation fails as before."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
@@ -132,7 +118,6 @@ class TestClearingTheContradictingOverride:
         assert "HSA_OVERRIDE_GFX_VERSION" not in os.environ
 
     def test_override_naming_the_installed_arch_is_left_alone(self, tmp_path, monkeypatch):
-        """11.5.1 on a gfx1151 install is a no-op remap, not a contradiction."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.5.1")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
@@ -140,7 +125,6 @@ class TestClearingTheContradictingOverride:
         assert os.environ["HSA_OVERRIDE_GFX_VERSION"] == "11.5.1"
 
     def test_generic_wheels_keep_the_override(self, tmp_path, monkeypatch):
-        """Clearing it on generic wheels breaks a working machine, which is worse than #7331."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, None)
@@ -148,7 +132,6 @@ class TestClearingTheContradictingOverride:
         assert os.environ["HSA_OVERRIDE_GFX_VERSION"] == "10.3.0"
 
     def test_unreadable_value_is_not_ours_to_remove(self, tmp_path, monkeypatch):
-        """libhsakmt rejects it too (sscanf != 3), so it is not this spoof."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "garbage")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
@@ -161,7 +144,6 @@ class TestClearingTheContradictingOverride:
         assert studio_cli._clear_hsa_override_contradicting_install(venv) is None
 
     def test_windows_is_untouched(self, tmp_path, monkeypatch):
-        """ROCm on Windows ignores HSA_OVERRIDE_GFX_VERSION, so there is no spoof to undo."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Windows")
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151", "windows")
@@ -175,7 +157,6 @@ class TestTheLaunchPathActuallyCallsIt:
     def test_called_before_every_launch_path(self):
         source = Path(studio_cli.__file__).resolve().read_text(encoding = "utf-8")
         call = source.find("_clear_hsa_override_contradicting_install(")
-        # The definition comes first; find the call that follows it.
         call = source.find("_clear_hsa_override_contradicting_install(", call + 1)
         assert call != -1, "the CLI must clear a contradicting override before launching"
         for marker in (
@@ -188,7 +169,6 @@ class TestTheLaunchPathActuallyCallsIt:
             assert call < at, f"the clear must precede {marker}"
 
     def test_it_mutates_the_environment_the_child_inherits(self, tmp_path, monkeypatch):
-        """os.execvp and Popen inherit os.environ, so pop the key there, not a local variable."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
@@ -197,9 +177,6 @@ class TestTheLaunchPathActuallyCallsIt:
 
 
 def test_the_installer_and_the_cli_agree_on_the_spoofable_arches():
-    """install.sh, install_python_stack.py and this module all key on the RDNA 3.5 APU
-    arches; a per-gfx index for any of them ships the matching rocm_sdk_libraries_*
-    distribution the CLI keys on instead."""
     install_sh = (Path(studio_cli.__file__).resolve().parents[2] / "install.sh").read_text(
         encoding = "utf-8"
     )
@@ -207,19 +184,17 @@ def test_the_installer_and_the_cli_agree_on_the_spoofable_arches():
 
 
 class TestOrphanedRuntimesFromAFamilySwitch:
-    """pip leaves superseded runtimes on disk after a family switch, so a glob may read a stale one."""
+    """pip leaves superseded runtimes after a family switch, so a glob may read a stale one."""
 
     def test_the_active_family_wins_over_an_orphan(self, tmp_path):
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151", orphans = ("gfx1100",))
         assert studio_cli._installed_rocm_single_arch(venv) == "gfx1151"
 
     def test_an_orphan_alone_arbitrates_nothing(self, tmp_path):
-        """Orphan runtime with generic wheels is no active install, so nothing may be cleared."""
         venv = _make_venv(tmp_path, None, orphans = ("gfx1151",))
         assert studio_cli._installed_rocm_single_arch(venv) is None
 
     def test_switching_to_generic_wheels_keeps_the_override(self, tmp_path, monkeypatch):
-        """Orphan gfx1151 dir must not clear the override when switching to generic wheels."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, None, orphans = ("gfx1151",))
@@ -227,12 +202,10 @@ class TestOrphanedRuntimesFromAFamilySwitch:
         assert os.environ["HSA_OVERRIDE_GFX_VERSION"] == "11.0.0"
 
     def test_a_multi_arch_family_contradicts_nothing(self, tmp_path):
-        """gfx120x-all has kernels for several ISAs, so an override naming one lacks nothing."""
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx120X-all")
         assert studio_cli._installed_rocm_single_arch(venv) is None
 
     def test_two_families_named_by_the_metadata_decline(self, tmp_path):
-        """Nothing to arbitrate with; guess and you break one of the two."""
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
         _meta = next(venv.rglob("rocm-7.13.0.dist-info")) / "METADATA"
         _meta.write_text(
@@ -244,9 +217,7 @@ class TestOrphanedRuntimesFromAFamilySwitch:
 
 
 class TestEveryLaunchEntryPointClearsIt:
-    """`unsloth studio` is not the only way in: the group callback returns as soon as a
-    subcommand is named and `unsloth run` is bound straight to studio_run, so the two
-    commands people actually use would keep the spoof."""
+    """`unsloth studio run` and `unsloth run` skip the group callback's clear."""
 
     def test_run_clears_it_itself(self):
         source = Path(studio_cli.__file__).resolve().read_text(encoding = "utf-8")
@@ -264,7 +235,6 @@ class TestEveryLaunchEntryPointClearsIt:
         ), "one definition plus a call from each entry point"
 
     def test_the_helper_is_idempotent(self, tmp_path, monkeypatch):
-        """Two clears in one process (studio_default and run) must not fail on a removed key."""
         monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
         monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
         venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
@@ -274,13 +244,11 @@ class TestEveryLaunchEntryPointClearsIt:
         assert "HSA_OVERRIDE_GFX_VERSION" not in os.environ
 
     def test_the_top_level_run_alias_is_the_same_function(self):
-        """unsloth_cli binds `unsloth run` to studio_run, so the group callback is skipped."""
         import unsloth_cli
         assert unsloth_cli.studio_run is studio_cli.run
 
 
 def test_a_rocm_metapackage_orphaned_by_a_switch_to_generic_wheels_arbitrates_nothing(tmp_path):
-    """An orphaned rocm meta-package describes the old torch's family, so it must not decide the arch."""
     from unsloth_cli.commands.studio import _installed_rocm_single_arch
 
     live = _make_venv(tmp_path / "live", "rocm_sdk_libraries_gfx1151")
@@ -293,7 +261,7 @@ def test_a_rocm_metapackage_orphaned_by_a_switch_to_generic_wheels_arbitrates_no
 
 
 class TestPublishingTheArbiterForTheDesktopShellImport:
-    """The backend needs the installed arch even with no override, since a desktop clear does nothing."""
+    """The backend needs the installed arch even with no override; a desktop clear does nothing."""
 
     def test_the_installed_arch_is_published_even_with_no_override_set(self, tmp_path, monkeypatch):
         monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising = False)

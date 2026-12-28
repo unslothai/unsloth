@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The Unsloth SFT compute_loss keeps the MoE router aux loss that stock TRL adds; ast-loaded, CPU-only."""
-
 from __future__ import annotations
 
 import ast
 import importlib.util
 import inspect
+import os
 import tempfile
 import textwrap
 from pathlib import Path
@@ -19,6 +18,17 @@ import torch.nn.functional as F
 
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
 COEF = 0.9  # gpt-oss's router_aux_loss_coef
+
+
+# Unsloth's trainers set ACCELERATE_MIXED_PRECISION; restore it so fp16 doesn't leak.
+@pytest.fixture(autouse = True)
+def _restore_accelerate_mixed_precision():
+    saved = os.environ.get("ACCELERATE_MIXED_PRECISION")
+    yield
+    if saved is None:
+        os.environ.pop("ACCELERATE_MIXED_PRECISION", None)
+    else:
+        os.environ["ACCELERATE_MIXED_PRECISION"] = saved
 
 
 def _generated_compute_loss_source():
@@ -36,7 +46,7 @@ def _generated_compute_loss_source():
 
 
 def _generated_class(base):
-    # Compiled into a class body, as in the generated trainer, so the zero-argument super() resolves.
+    # Compiled into a class body so that the zero-argument super() resolves.
     namespace = {"torch": torch, "Base": base}
     source = _generated_compute_loss_source()
     exec("class Generated(Base):\n" + textwrap.indent(textwrap.dedent(source), "    "), namespace)
@@ -70,7 +80,6 @@ def test_router_logits_requested_only_when_trl_enables_the_aux_loss():
     trainer.compute_loss(None, inputs)
     assert trainer.seen["output_router_logits"] is True
     assert "output_router_logits" not in inputs, "the caller's batch must not be mutated"
-    # Dense, coef 0, or TRL 0.22 (no attribute): unchanged.
     for attrs in ({"aux_loss_enabled": False}, {}):
         trainer = _recording_trainer(**attrs)
         trainer.compute_loss(None, dict(inputs))
@@ -110,7 +119,7 @@ def _tiny_moe(kind):
         )
         config._attn_implementation = "eager"
         model = transformers.GptOssForCausalLM(config)
-    # fp32: the grouped-mm experts of transformers 5.x before 5.23 have no fp64 kernel. The oracle reduces in fp64.
+    # fp32: the grouped-mm experts of transformers 5.x before 5.23 have no fp64 kernel.
     return model.to(torch.float32)
 
 
@@ -129,7 +138,6 @@ def _tokenizer():
 
 
 def _oracle_loss(model, batch, num_experts, top_k):
-    """fp64 CE over the shifted labels / N + coef * Switch load-balancing loss over every layer's router logits."""
     out = model(
         input_ids = batch["input_ids"],
         attention_mask = batch["attention_mask"],
@@ -193,7 +201,7 @@ def test_nll_loss_and_grads_match_stock_trl_and_fp64_oracle(kind):
         )
     assert trainer.aux_loss_enabled and trainer.router_aux_loss_coef == COEF
     trainer.current_gradient_accumulation_steps = 1
-    # TRL >= 1.18 keeps the loaded router config (it is saved with the model); Unsloth must not write it either.
+    # TRL >= 1.18 keeps the loaded router config; Unsloth must not write it either.
     config_flag = text_config.output_router_logits
 
     def run(loss_fn):
@@ -207,11 +215,11 @@ def test_nll_loss_and_grads_match_stock_trl_and_fp64_oracle(kind):
             lambda: SFTTrainer.compute_loss(trainer, model, dict(batch), num_items_in_batch = n_items)
         )
     except RuntimeError as e:
-        # TRL 1.15's fused LM head launches a Triton kernel even on CPU tensors when Triton is installed.
+        # TRL 1.15's fused LM head runs Triton even on CPU tensors if Triton is installed.
         if "active drivers" not in str(e) or torch.cuda.is_available():
             raise
         trl_loss = trl_grads = None
-    # The generated UnslothSFTTrainer subclasses TRL's base class, so super().compute_loss is Trainer.compute_loss.
+    # The generated trainer subclasses TRL's base class, so super().compute_loss is Trainer's.
     trainer.__class__ = _generated_class(type(trainer).__mro__[1])
     unsloth_loss, unsloth_grads = run(
         lambda: trainer.compute_loss(model, dict(batch), num_items_in_batch = n_items)
@@ -276,9 +284,7 @@ def _tiny_moe_vlm():
 
 
 def test_vlm_wrapper_trains_with_the_sft_config_coefficient_not_the_checkpoint_one():
-    # Qwen3-VL-MoE / Qwen3.5-MoE / GLM-4V-MoE wrappers add the aux loss to their own loss with
-    # config.text_config.router_aux_loss_coef. TRL >= 1.18 stops writing SFTConfig.router_aux_loss_coef there,
-    # so without Unsloth applying it the checkpoint's coefficient is trained on.
+    # TRL >= 1.18 no longer writes text_config's coef for VLM MoE, so Unsloth must.
     if importlib.util.find_spec("trl") is None:
         pytest.skip("trl not installed")
     from trl import SFTConfig, SFTTrainer
@@ -319,7 +325,6 @@ def test_vlm_wrapper_trains_with_the_sft_config_coefficient_not_the_checkpoint_o
     assert trainer.aux_loss_enabled and trainer.router_aux_loss_coef == COEF
     trainer.current_gradient_accumulation_steps = 1
     trainer.__class__ = _generated_class(type(trainer).__mro__[1])
-    # TRL 1.7-1.17 wrote the coefficient into the config; whatever it holds now must be what is left afterwards.
     config_coef = text_config.router_aux_loss_coef
     with torch.no_grad():
         loss = trainer.compute_loss(model, dict(batch)).item()

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO packing self-verify cost: a passing verify trusts up to 2x its shape (never across a LongRoPE / dynamic
-RoPE switch), and a re-verify of already trusted packing scores at most 3 rows alone, always including the last
-document of the packed stream. The first verify still scores every row, and a document-boundary leak still fails
-both the first verify and a bounded re-verify. Runs the helpers, the real no-grad block and the zoo grad body."""
-
 from __future__ import annotations
 
 import inspect
@@ -49,7 +44,6 @@ def test_trusted_reverify_scores_at_most_three_rows_including_the_last():
     assert 7 in rows  # last document: sees every earlier one in the packed stream
     assert 2 in rows  # longest row: the new position range
     assert 4 in rows  # most completion tokens
-    # the last row with completion tokens, not a trailing prompt-only row
     rows = verify_rows([40, 50, 60, 45, 30], [9, 8, 7, 6, 0], trusted = True)
     assert rows == [0, 2, 3] and 4 not in rows
 
@@ -70,7 +64,7 @@ def test_trusted_bound_doubles_and_respects_rope_switches(monkeypatch):
     assert (
         trusted_bound(_model(longrope), 3000) == 4096
     )  # never widens across the short / long switch
-    assert trusted_bound(_model(longrope), 5000) == 5000  # past it: exact shape only
+    assert trusted_bound(_model(longrope), 5000) == 5000
     dynamic = {"type": "dynamic"}
     assert trusted_bound(_model(dynamic, max_position_embeddings = 2048), 1500) == 2048
     per_layer = SimpleNamespace(
@@ -106,14 +100,14 @@ def _trusted_model(monkeypatch):
     model = outlier._OutlierModel()
     ns, per_row = _run(model, 3, None, monkeypatch)
     assert ns["_pk_use"] is True and ns["_pk_diff"] < 7e-1
-    assert per_row == 3  # first verify: every row
+    assert per_row == 3
     assert model._unsloth_seq_packing_nograd_verified_T == 2 * ns["_pk_T"]
     return model, ns["_pk_T"]
 
 
 def test_within_twice_the_verified_shape_skips_the_verify(monkeypatch):
     model, T = _trusted_model(monkeypatch)
-    ns, per_row = _run(model, 4, None, monkeypatch)  # 4 / 3 of the verified T
+    ns, per_row = _run(model, 4, None, monkeypatch)
     assert ns["_pk_T"] <= 2 * T
     assert ns["_pk_use"] is True and per_row == 0 and "_pk_diff" not in ns
 
@@ -123,13 +117,11 @@ def test_reverify_past_the_bound_scores_three_rows(monkeypatch):
     ns, per_row = _run(model, 8, None, monkeypatch)
     assert ns["_pk_T"] > 2 * T
     assert ns["_pk_use"] is True and per_row == 3
-    assert int((ns["_pk_cm"].sum(dim = 1) > 0).sum()) == 3  # unscored rows are out of the compare
+    assert int((ns["_pk_cm"].sum(dim = 1) > 0).sum()) == 3
     assert model._unsloth_seq_packing_nograd_verified_T == 2 * ns["_pk_T"]
 
 
 def test_boundary_leak_fails_the_bounded_reverify(monkeypatch):
-    """A packed forward that lets documents see each other ("broad": every document after the first moves) must
-    still disable packing when only 3 rows are scored."""
     model, _ = _trusted_model(monkeypatch)
     ns, per_row = _run(model, 8, "broad", monkeypatch)
     assert per_row == 3
@@ -146,7 +138,6 @@ def test_boundary_leak_fails_the_first_verify(monkeypatch):
 
 
 def test_leak_in_the_last_document_is_always_scored(monkeypatch):
-    """ "narrow" moves one token of the last document only; the bounded re-verify must still see it."""
     model, _ = _trusted_model(monkeypatch)
     ns, per_row = _run(model, 8, "narrow", monkeypatch)
     assert per_row == 3 and ns["_pk_diff"] >= 1.5 and ns["_pk_use"] is False
@@ -173,8 +164,7 @@ def test_zoo_grad_verify_is_bounded():
 
 
 def test_length_dependent_rope_reverifies_every_row(monkeypatch):
-    """Rows on either side of a LongRoPE switch run different frequencies alone, so a 3-row sample could miss the
-    short side: such models keep scoring every row."""
+    """A 3-row sample could miss rows on the short side of a LongRoPE switch."""
     longrope = _model({"rope_type": "longrope", "original_max_position_embeddings": 4096})
     assert verify_rows([5, 6, 7, 8, 9], [1] * 5, trusted = True, model = longrope) == [0, 1, 2, 3, 4]
     assert verify_rows([5, 6, 7, 8, 9], [1] * 5, trusted = True, model = _model()) == [0, 1, 4]

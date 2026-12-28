@@ -61,6 +61,7 @@ def _psnr(a, b):
 @pytest.mark.parametrize("with_audio", [False, True])
 def test_same_stream_and_settings_as_encode_video(tmp_path, monkeypatch, with_audio):
     monkeypatch.delenv(ve.FRAME_THREADS_ENV, raising = False)
+    monkeypatch.setenv(ve.BT709_ENV, "0")  # diffusers' exporter writes untagged BT.601
     clip = _clip()
     audio = torch.zeros(2, 48000) if with_audio else None
     rate = 48000 if with_audio else None
@@ -199,7 +200,7 @@ def test_reference_export_is_crf_18_bt709_and_float_audio(tmp_path, monkeypatch)
     assert _psnr(got, want) > 40
     with av.open(plain) as container:
         cc = container.streams.video[0].codec_context
-        assert int(cc.colorspace) in (0, 2)  # untagged, as before
+        assert int(cc.colorspace) == 1  # every family's clip carries the BT.709 tag
     with av.open(ref) as container:
         pcm = np.concatenate([f.to_ndarray() for f in container.decode(audio = 0)], axis = 1)
     n = min(pcm.shape[1], audio.shape[1]) - 2048
@@ -229,3 +230,95 @@ def test_reference_audio_takes_mono_and_channels_last(tmp_path):
             ve.write_reference_audio(container, stream, wave, 16000, av)
         with av.open(path) as container:
             assert container.streams.audio[0].codec_context.channels == 2
+
+
+@pytest.mark.parametrize("stop_at, enabled", [(1, True), (121, True), (1, False)])
+def test_a_stop_during_the_export_ends_it(monkeypatch, stop_at, enabled):
+    import io
+    import threading
+
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import VIDEO_CANCELLED_MSG
+
+    for name in ("UNSLOTH_STUDIO_VIDEO_FRAME_THREADS", "UNSLOTH_STUDIO_VIDEO_ENCODER"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    args = (_clip(121, 48, 64), 24, torch.zeros(2, 242000), object())
+    kwargs = {"audio_sample_rate": 48000}
+    before = backend._detached_encoder(args, kwargs, threading.Event(), None)(False)
+    event = threading.Event()
+    frame, sound = ve.x264_frame, eu._write_audio
+    seen, soundtracks = [], []
+
+    def next_frame(*a, **k):
+        seen.append(1)
+        if len(seen) == stop_at:
+            event.set()
+        return frame(*a, **k)
+
+    monkeypatch.setattr(ve, "x264_frame", next_frame)
+    monkeypatch.setattr(
+        eu, "_write_audio", lambda *a, **k: (soundtracks.append(1), sound(*a, **k))[1]
+    )
+    monkeypatch.setattr(eu, "encode_video", lambda *a, **k: pytest.fail("stock exporter ran"))
+    with pytest.raises(RuntimeError) as stopped:
+        backend._detached_encoder(args, kwargs, event, None)(False)
+    assert str(stopped.value) == VIDEO_CANCELLED_MSG
+    assert len(seen) == (stop_at if enabled else 121)
+    assert len(soundtracks) == (0 if enabled else 1)
+
+    seen.append(1)
+    after = backend._detached_encoder(args, kwargs, threading.Event(), None)(False)
+    with av.open(io.BytesIO(after)) as movie:
+        assert len(movie.streams.audio) == 1 and sum(1 for _ in movie.decode(video = 0)) == 121
+    assert after == before
+
+
+def test_an_unload_does_not_end_an_export_but_the_users_stop_does():
+    import threading
+
+    from core.inference.stop_pacing import StopRequested, check_export_stop, stoppable_export
+    from core.inference.video_batch import AllCancelled
+
+    event = AllCancelled(threading.Event(), lambda: [], hard = lambda: True)
+    assert event.is_set()
+    with stoppable_export(event):
+        check_export_stop()
+        event.set()
+        with pytest.raises(StopRequested):
+            check_export_stop()
+    check_export_stop()
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("threaded", ["0", "1"])
+@pytest.mark.parametrize("vae", ["AutoencoderKLLTX2Video", "AutoencoderKLMiniMaxH3"])
+def test_the_loudest_sample_of_a_16_bit_soundtrack_keeps_its_sign(
+    monkeypatch, dtype, threaded, vae
+):
+    """LTX's sound decoder runs in 16 bits when the card is nearly full."""
+    import io
+    from types import SimpleNamespace
+
+    from core.inference import video as video_mod
+
+    monkeypatch.setenv(ve.FRAME_THREADS_ENV, threaded)
+    monkeypatch.setattr(video_mod, "nvenc_gpu", lambda logger = None: None)
+    pipe = SimpleNamespace(
+        vae = type(vae, (), {})(),
+        vocoder = SimpleNamespace(config = SimpleNamespace(output_sampling_rate = 48000)),
+    )
+    frames = torch.from_numpy(_clip(frames = 8, height = 64, width = 64))
+    wave = torch.zeros(2, 16000, dtype = dtype)
+    wave[0, 3600:4800] = 1
+    wave[1, 3600:4800] = -1
+
+    def decoded(samples):
+        data = video_mod.VideoBackend._encode_mp4(frames, 24, samples, pipe)
+        with av.open(io.BytesIO(data)) as container:
+            return np.concatenate([f.to_ndarray() for f in container.decode(audio = 0)], axis = 1)
+
+    expected = decoded(wave.float())
+    assert expected[0].max() > 0.8 and expected[1].min() < -0.8
+    np.testing.assert_array_equal(decoded(wave), expected)

@@ -3,10 +3,9 @@
 
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
-/** The previous fixed 17rem, at a 16px root font size. */
-export const CHAT_SETTINGS_WIDTH_DEFAULT = 272;
-/** Below this the sliders and their value pills collide. */
-export const CHAT_SETTINGS_WIDTH_MIN = 248;
+export const CHAT_SETTINGS_WIDTH_DEFAULT = 280;
+/** Fits slider+pill */
+export const CHAT_SETTINGS_WIDTH_MIN = 224;
 export const CHAT_SETTINGS_WIDTH_MAX = 560;
 
 const store = createPanelWidthStore({

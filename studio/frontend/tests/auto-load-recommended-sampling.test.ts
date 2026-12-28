@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
@@ -13,8 +13,12 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { useChatRuntimeStore, chatOwnedSamplingKeys } = await import(
+const runtimeStore = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
+);
+const { useChatRuntimeStore, chatOwnedSamplingKeys } = runtimeStore;
+const { reasoningEffortOnLoad } = await import(
+  "../src/features/chat/provider-capabilities.ts"
 );
 const policy = await import("../src/features/chat/presets/preset-policy.ts");
 const { resolveQwenThinkingParams } = await import(
@@ -29,7 +33,7 @@ const { loadedContextFields } = await import(
 const reasoningPin = await import(
   "../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts"
 );
-const { reasoningCapsFromLoad } = await import(
+const { engineParamsFrom, reasoningCapsFromLoad } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 
@@ -173,6 +177,8 @@ function autoLoad(commit: string, modelId: string, response: object): boolean {
     localMaxTokensCeiling: policy.localMaxTokensCeiling,
     unreportedWindowMaxTokens: policy.unreportedWindowMaxTokens,
     replayMaxTokensCap: policy.replayMaxTokensCap,
+    engineParamsFrom,
+    request: { load_in_4bit: true },
     loadedContextFields,
   });
   return reasoningEnabled;
@@ -286,7 +292,7 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
     assert.deepEqual(thinkOnAutoLoad(index, model, load), thinkWrites[index].map(() => true));
     autoLoad(commits[index], model, load);
     assert.deepEqual(sampling(), {
-      temperature: 0.6,
+      temperature: 1,
       topP: 0.95,
       topK: 20,
       minP: 0,
@@ -480,7 +486,7 @@ test("a queued send keeps the chat's own sampling when Default is reapplied befo
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
-    /snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
+    /snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart, [^)]*\),\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
   );
 });
 
@@ -622,4 +628,79 @@ test("a chat edit made after queueing does not reach the queued send", () => {
   });
   assert.equal(sent.temperature, queuedTemperature);
   assert.equal(sent.topK, 64);
+});
+
+const effortResolver = topLevelFunction("autoLoadReasoningEffort");
+const autoLoadReasoningEffort = effortResolver
+  ? compile(`${effortResolver.getText(tree)}\nreturn autoLoadReasoningEffort;`, {
+      ...runtimeStore,
+      ...reasoningPin,
+      reasoningCapsFromLoad,
+      reasoningEffortOnLoad,
+    })
+  : undefined;
+
+/** The level each auto-load commit sets. */
+function effortsOnAutoLoad(modelId: string, modelDefault: string | null): unknown[] {
+  const loadResp = {
+    model: modelId,
+    reasoning_style: "enable_thinking_effort",
+    reasoning_effort_levels: ["low", "medium", "high"],
+    reasoning_effort_default: modelDefault,
+  };
+  return commitCalls.flatMap((call) =>
+    descendants(
+      call,
+      (node) => ts.isPropertyAssignment(node) && node.name.getText(tree) === "reasoningEffort",
+    ).map((node) =>
+      compile(`return ${(node as ts.PropertyAssignment).initializer.getText(tree)};`, {
+        loadResp,
+        loadedModelId: modelId,
+        modelPath: modelId,
+        candidate: { id: modelId },
+        DEFAULT_CHAT_MODEL_REPO: modelId,
+        autoLoadReasoningEffort,
+      }),
+    ),
+  );
+}
+
+test("auto-loading a model runs at the effort picked for it, else at its own default", () => {
+  const qwen38 = "unsloth/Qwen3.8-27B-GGUF";
+  const muse = "unsloth/Muse-Glimmer-1.5-30B-GGUF";
+  const all = (level: string) => [level, level, level];
+  const newChat = (id: string) => {
+    live().setActiveThreadId(id);
+    live().applyThreadScopedSettings(id, null);
+  };
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "nothing picked yet");
+  live().setCheckpoint(muse, null);
+  live().setReasoningEffort("low");
+  live().clearCheckpoint();
+  newChat("effort-1");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "Low was picked for Muse");
+  assert.deepEqual(effortsOnAutoLoad(muse, null), all("low"));
+
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCheckpoint(qwen38, null);
+  live().setReasoningEffort("medium");
+  live().setCheckpoint(muse, null);
+  live().setReasoningEffort("low");
+  live().clearCheckpoint();
+  newChat("effort-2");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("medium"), "its own pick");
+
+  live().setActiveThreadId("effort-3");
+  live().applyThreadScopedSettings("effort-3", { reasoningEffort: "high" });
+  assert.deepEqual(effortsOnAutoLoad(muse, null), all("high"), "the chat's own level");
+
+  live().setActiveThreadId("effort-4");
+  live().applyThreadScopedSettings("effort-4", { reasoningEffort: "low" });
+  assert.equal(runtimeStore.threadScopedDefault("reasoningEffort"), "low");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("low"), "its own level equals the installation's");
+
+  newChat("effort-5");
+  live().setReasoningEffort("high");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "picked in this chat");
 });

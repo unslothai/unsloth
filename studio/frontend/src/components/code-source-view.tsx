@@ -2,15 +2,18 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useMemo } from "react";
-import { Streamdown } from "streamdown";
+import { Streamdown, defaultRehypePlugins } from "streamdown";
 
 import { createCodePlugin } from "@/components/assistant-ui/code-plugin";
 import { unslothDarkTheme, unslothLightTheme } from "@/components/assistant-ui/code-themes";
+import { rehypeContentPosition } from "@/lib/rehype-content-position";
 import { cn } from "@/lib/utils";
 
 const sourceCodePlugin = createCodePlugin({
   themes: [unslothLightTheme, unslothDarkTheme],
 });
+
+const REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypeContentPosition];
 
 const MAX_HIGHLIGHT_CHARS = 200_000;
 const MAX_HIGHLIGHT_LINES = 5_000;
@@ -75,6 +78,7 @@ export function CodeSourceView({
       <Streamdown
         mode="static"
         plugins={{ code: sourceCodePlugin }}
+        rehypePlugins={REHYPE_PLUGINS}
         controls={{ code: false }}
         shikiTheme={[unslothLightTheme, unslothDarkTheme]}
       >

@@ -27,6 +27,8 @@ import {
   OFF_LEVEL,
   type SliderLevel,
   effortLabel,
+  isThinkingOffLevel,
+  mayThinkWithTools,
   sliderLevels,
   sliderValue,
 } from "./picker-model";
@@ -43,10 +45,12 @@ export interface ComposerReasoning {
   setEnabled: (next: boolean) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;
+  codexFast: boolean;
   fast: boolean;
   setFast: (next: boolean) => void;
   preserve: boolean;
   setPreserve: (next: boolean) => void;
+  thinksWithTools: boolean;
   chipLabel: string | null;
 }
 
@@ -101,14 +105,10 @@ export function useComposerReasoning(
   );
   const preserve = useChatRuntimeStore((s) => s.preserveThinking);
   const setPreserveThinking = useChatRuntimeStore((s) => s.setPreserveThinking);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const providers = useExternalProvidersStore((s) => s.providers);
-  const fast = useChatRuntimeStore((s) => s.params.fastMode === true);
+
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
 
-  // Recorded so they survive the other pane's load.
   const paneKey = pane?.key;
   const paneId = pane?.id;
   const paneLoaded =
@@ -141,7 +141,7 @@ export function useComposerReasoning(
 
   const externalSelection = parseExternalModelId(checkpoint);
   const provider =
-    externalSelection != null && connectionsEnabled
+    externalSelection != null
       ? providers.find((p) => p.id === externalSelection.providerId)
       : undefined;
   const isKimiExternal = kimiSearchExcludesThinking(
@@ -154,6 +154,7 @@ export function useComposerReasoning(
           provider?.providerType,
           externalSelection.modelId,
           {
+            id: provider?.id,
             isReasoningProvider: provider?.isReasoningModel === true,
             baseUrl: provider?.baseUrl ?? null,
             apiType: provider?.apiType,
@@ -177,13 +178,12 @@ export function useComposerReasoning(
   const chosenEffort = paneReasoning?.effort ?? reasoningEffort;
   const lockedOn = supports && (alwaysOn || !supportsOff);
   const enabled = lockedOn ? true : chosenEnabled;
-  // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
       ? clampReasoningEffortToLevels(
           chosenEffort,
           ladder,
-          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
+          caps ? caps.fallbackEffort : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
         )
       : chosenEffort;
   const isEffort =
@@ -248,13 +248,18 @@ export function useComposerReasoning(
     if (next) turnOn();
     else turnOff();
   };
+  const codexFast = provider?.providerType === "openai_codex";
+  const fast = useChatRuntimeStore((s) =>
+    codexFast ? s.codexFastMode : s.params.fastMode === true,
+  );
   const supportsFast =
     !pane &&
     provider != null &&
     providerSupportsFastMode(provider.providerType, externalSelection?.modelId);
   const setFast = (next: boolean) => {
     const store = useChatRuntimeStore.getState();
-    store.setParams({ ...store.params, fastMode: next });
+    if (codexFast) store.setCodexFastMode(next);
+    else store.setParams({ ...store.params, fastMode: next });
   };
   const setPreserve = (next: boolean) => {
     if (next && externalSelection === null) {
@@ -266,6 +271,12 @@ export function useComposerReasoning(
       setPreserveThinking(next);
     }
   };
+
+  const thinksWithTools =
+    supports &&
+    externalSelection === null &&
+    (isEffort ? isThinkingOffLevel(value) : !enabled) &&
+    mayThinkWithTools(checkpoint);
 
   // Not while loading: the store still holds the previous model's reasoning until the new one lands.
   const modelLoaded = pane ? known : runtimeModelLoaded;
@@ -291,11 +302,13 @@ export function useComposerReasoning(
     enabled,
     setEnabled,
     supportsPreserve: !pane && supportsPreserve,
+    codexFast,
     supportsFast,
     fast,
     setFast,
     preserve,
     setPreserve,
+    thinksWithTools,
     chipLabel,
   };
 }

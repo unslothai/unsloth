@@ -25,7 +25,7 @@ class _RecordingBackend:
 
 
 def _run_chat(monkeypatch, lines):
-    # The command puts studio/backend first on sys.path, whose tests/ package shadows the repo's.
+    # The command prepends studio/backend to sys.path; its tests/ package shadows the repo's.
     monkeypatch.setattr(sys, "path", list(sys.path))
     backend = _RecordingBackend()
     monkeypatch.setattr(

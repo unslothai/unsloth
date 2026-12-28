@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors extract_video_id in core/youtube_transcript.py; the backend re-parses.
+// Mirrors extract_video_id in core/youtube_transcript.py.
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-// `www.` is stripped before the lookup, so only the bare forms are listed.
+// `www.` is stripped before the lookup.
 const WATCH_HOSTS = new Set([
   "youtube.com",
   "m.youtube.com",

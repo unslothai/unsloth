@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Budgets cover tool results only; a spilled whole-file edit is the model's own call arguments."""
-
 import json
 
 import pytest
@@ -79,7 +77,6 @@ def test_an_executed_call_gives_up_its_arguments():
 
 
 def test_what_the_tool_received_is_never_rewritten():
-    """Only the replay changes, exactly as `strip_result_for_model` only changes the replay."""
     body = "x" * 8000
     messages = _thread(body)
     before = _replayed_arguments(messages)
@@ -92,7 +89,6 @@ def test_what_the_tool_received_is_never_rewritten():
 
 
 def test_a_call_still_awaiting_its_result_is_left_alone():
-    """Rewriting the in-flight call would describe a write different from the one running."""
     messages = _thread("x" * 8000, answered = False)
 
     fitted, compacted = compact_completed_tool_arguments(messages)
@@ -110,7 +106,7 @@ def test_protect_last_holds_the_freshest_exchange_clear():
 
 
 def test_small_arguments_are_not_worth_a_receipt():
-    """Per-string floors let fifty 800-character edits through; the floor must apply to the total."""
+    """The compaction floor must apply to the total, not to each string."""
     messages = _thread("x" * 200)
 
     _, compacted = compact_completed_tool_arguments(messages)
@@ -119,7 +115,6 @@ def test_small_arguments_are_not_worth_a_receipt():
 
 
 def test_a_batch_of_small_edits_is_compacted_on_its_total():
-    """No single string clears the per-leaf floor; together they are most of the window."""
     edits = [
         {
             "old_string": f"def old_{i}():\n" + "    pass\n" * 60,
@@ -151,7 +146,7 @@ def test_a_batch_of_small_edits_is_compacted_on_its_total():
 
 
 def test_one_large_edit_beside_many_small_ones_still_compacts_all_of_them():
-    """Choose the mode from the batch total, not the largest leaf, or a mixed batch compacts one edit."""
+    """Choose the mode from the batch total, not the largest leaf."""
     edits = [{"old_string": "X" * 1100, "new_string": "Y" * 1100}]
     edits += [
         {"old_string": f"a{i:03d}" + "m" * 795, "new_string": f"b{i:03d}" + "n" * 795}
@@ -188,7 +183,6 @@ def test_a_thread_with_no_tool_calls_is_returned_untouched():
 
 
 def test_unparseable_arguments_still_report_their_size():
-    """A call that already ran cannot be re-issued from its arguments, so size is honest."""
     messages = [
         {
             "role": "assistant",
@@ -211,7 +205,6 @@ def test_unparseable_arguments_still_report_their_size():
 
 
 def test_arguments_spread_thin_are_left_rather_than_grown():
-    """Receipts for many small fields cost more than the fields did."""
     messages = [
         {
             "role": "assistant",
@@ -231,21 +224,19 @@ def test_arguments_spread_thin_are_left_rather_than_grown():
     [(0, True), (2000, True), (4096, False), (9000, False)],
 )
 def test_zero_room_is_the_refusal_the_budget_could_not_express(prompt_tokens, servable):
-    """`tool_result_budget` clamps at zero, which truncation reads as a number, not a stop."""
+    """tool_result_budget clamps at zero, which truncation reads as a number, not a stop."""
     assert (
         turn_is_servable(4096, 512, prompt_tokens) is servable
     ), f"{prompt_tokens} tokens against a 4096 window"
 
 
 def test_a_tool_call_turn_is_blamed_apart_from_a_resumed_reply():
-    """ "Start a new reply" re-runs the same oversized write, so the two need different advice."""
     assert _blamed_role({"role": "assistant", "content": "half a repl"}) == "assistant"
     assert _blamed_role({"role": "assistant", "tool_calls": [_call()]}) == "assistant_tool_call"
     assert _blamed_role({"role": "tool", "content": "out"}) == "tool"
 
 
 def test_the_pre_execution_refusal_promises_nothing_was_written():
-    """The fact the 400 could never offer, and the reason for refusing before executing."""
     message = describe_unservable_tool_call("edit_file", 4237, 4096)
 
     assert "edit_file" in message
@@ -254,13 +245,11 @@ def test_the_pre_execution_refusal_promises_nothing_was_written():
 
 
 def test_the_refusal_says_when_history_was_already_spent():
-    """Otherwise "increase the Context Length" reads as advice nobody tried."""
     assert "compacted" in describe_unservable_tool_call("edit_file", 4237, 4096, compacted_calls = 2)
     assert "compacted" not in describe_unservable_tool_call("edit_file", 4237, 4096)
 
 
 def test_content_nested_in_the_edits_array_is_still_elided():
-    """edit_file content sits inside edits[], not at top level, so compaction must walk nested arguments."""
     body = "<!DOCTYPE html>" + "y" * 8000
     messages = [
         {
@@ -295,7 +284,6 @@ def test_content_nested_in_the_edits_array_is_still_elided():
 
 
 def test_a_refused_call_is_not_described_as_written():
-    """Nothing ran, so telling the model to re-read the file would send it after nothing."""
     body = "y" * 8000
     messages = [
         {
@@ -367,14 +355,12 @@ def test_the_gate_refuses_only_what_the_server_would_reject(prompt_tokens, serva
 
 
 def test_the_refusal_does_not_read_as_a_contradiction():
-    """ "3740 tokens against a 4096-token window" invites the obvious objection."""
     message = describe_unservable_tool_call("edit_file", 3740, 4096)
 
     assert "no room to reply" in message
 
 
 def test_a_receipt_cannot_be_mistaken_for_the_tools_output():
-    """A receipt must name whose text it replaced, or the model reads it as the tool's own output."""
     body = "y" * 8000
     messages = [
         {
@@ -408,14 +394,13 @@ def test_a_receipt_cannot_be_mistaken_for_the_tools_output():
     [
         # The approval gate's own wording, verbatim.
         "The user declined to run this tool call.",
-        # The unreadable-arguments guard: the call never reached the tool.
         "Error: edit_file arguments were cut off after 82 characters and could not be "
         "read, so nothing ran. Resend as complete JSON.",
         "Error: edit_file arguments are not valid JSON, so nothing ran.",
     ],
 )
 def test_a_call_that_never_ran_keeps_its_arguments(reply):
-    """A role=tool reply proves an answer, not an execution, so a declined call keeps its arguments."""
+    """A role=tool reply proves an answer, not an execution."""
     messages = _thread("x" * 8000)
     messages[-1]["content"] = reply
 
@@ -427,7 +412,6 @@ def test_a_call_that_never_ran_keeps_its_arguments(reply):
 
 
 def test_an_ordinary_result_is_still_compacted_beside_one_that_did_not_run():
-    """The guard must cost only the calls that never ran, not disable compaction."""
     body = "x" * 8000
     messages = _thread(body)
     messages.append(
@@ -454,7 +438,7 @@ def test_an_ordinary_result_is_still_compacted_beside_one_that_did_not_run():
 
 
 def _reused_id_thread():
-    """Two turns, both numbering from `call_0`, which is what the parsers really emit."""
+    """The parsers really do restart tool-call ids at call_0 each turn."""
     return [
         {"role": "user", "content": "Write the file"},
         {
@@ -477,7 +461,7 @@ def _reused_id_thread():
 
 
 def test_compaction_does_not_reach_back_to_an_older_call_of_the_same_id():
-    """Tool-call ids repeat across turns (call_0 restarts each turn), so a match must be the newest call."""
+    """Tool-call ids repeat across turns, so a reply must match the newest call."""
     messages = _reused_id_thread()
     messages.append(
         {
@@ -495,7 +479,6 @@ def test_compaction_does_not_reach_back_to_an_older_call_of_the_same_id():
 
 
 def test_a_refusal_does_not_relabel_an_earlier_success_as_refused():
-    """The worse direction: a receipt that states a write which DID happen never did."""
     messages = _reused_id_thread()
     messages.append(
         {
@@ -515,7 +498,6 @@ def test_a_refusal_does_not_relabel_an_earlier_success_as_refused():
 
 @pytest.mark.parametrize("tool_name", ["python", "terminal", "web_search", "mcp__server__tool"])
 def test_a_tool_that_writes_no_file_is_not_told_its_arguments_are_on_disk(tool_name):
-    """The on-disk receipt is for file writers only; a 4000-char code argument must not claim a file."""
     messages = [
         {
             "role": "assistant",
@@ -535,7 +517,6 @@ def test_a_tool_that_writes_no_file_is_not_told_its_arguments_are_on_disk(tool_n
 
 
 def test_the_file_receipt_is_unchanged_for_edit_file():
-    """The wording this path was proven against live must not move."""
     messages = _thread("<!DOCTYPE html>" + "x" * 8000)
 
     fitted, _ = compact_completed_tool_arguments(messages)
@@ -546,8 +527,7 @@ def test_the_file_receipt_is_unchanged_for_edit_file():
 
 
 def test_a_refused_call_with_malformed_arguments_is_not_replayed_as_having_run():
-    """The parse-error receipt said the refused call ran, contradicting the tool reply beside it."""
-    broken = '{"path":"a.html","new_string":"' + "z" * 4000  # never closes
+    broken = '{"path":"a.html","new_string":"' + "z" * 4000
     messages = [
         {
             "role": "assistant",
@@ -586,8 +566,6 @@ def test_a_refused_call_with_malformed_arguments_is_not_replayed_as_having_run()
     ],
 )
 def test_the_refusal_offers_a_lever_the_tool_actually_has(tool_name, lever):
-    """The gate runs for every enabled tool, so "ask for a smaller file" was reaching
-    calls with no file in them, where it is advice the user cannot act on."""
     message = describe_unservable_tool_call(tool_name, 4119, 4096)
 
     assert lever in message
@@ -596,7 +574,7 @@ def test_the_refusal_offers_a_lever_the_tool_actually_has(tool_name, lever):
 
 
 def test_an_earlier_success_does_not_vouch_for_a_later_declined_call():
-    """Answered ids are per turn; an older success vouched for a declined call reusing call_0."""
+    """Answered ids are per turn: an older success must not vouch for a reused call_0."""
     messages = _reused_id_thread()
     messages.append(
         {
@@ -616,7 +594,6 @@ def test_an_earlier_success_does_not_vouch_for_a_later_declined_call():
 
 
 def test_an_edit_that_ran_and_failed_is_not_called_written():
-    """The tool name does not settle disk state: a failed edit must not be called written."""
     body = "x" * 8000
     messages = _thread(body)
     messages[-1]["content"] = "Error: old_string not found in flappy-bird.html"
@@ -641,7 +618,6 @@ def test_a_successful_edit_still_earns_the_file_wording():
 
 @pytest.mark.parametrize("tool_name", ["python", "terminal"])
 def test_a_non_file_tool_is_not_told_it_wrote_nothing(tool_name):
-    """The other direction of the same guess: this code may well have created files."""
     messages = [
         {
             "role": "assistant",
@@ -661,8 +637,6 @@ def test_a_non_file_tool_is_not_told_it_wrote_nothing(tool_name):
 
 
 def test_the_destination_path_survives_aggregate_compaction():
-    """The destination path must survive aggregate compaction; a long nested path was elided like
-    content."""
     long_path = "src/" + "very_long_directory_name/" * 20 + "module.py"
     assert len(long_path) > 256
     edits = [
@@ -691,8 +665,6 @@ def test_the_destination_path_survives_aggregate_compaction():
     [("edit_file", True), ("python", False), ("terminal", False), ("mcp__s__t", False)],
 )
 def test_the_refusal_blames_a_file_only_when_a_file_is_involved(tool_name, expect_file_wording):
-    """`_blamed_role` sent every oversized tool call to the file advice, so a program or
-    an MCP payload was answered with "ask for a smaller file"."""
     from core.inference.context_window import _blamed_role  # noqa: PLC0415
 
     message = {"role": "assistant", "tool_calls": [_call("c1", tool_name, code = "x")]}
@@ -703,7 +675,7 @@ def test_the_refusal_blames_a_file_only_when_a_file_is_involved(tool_name, expec
 
 
 def test_a_reply_pairs_with_the_newest_pending_call_of_a_reused_id():
-    """Pair a reply with the newest pending call of a reused id, not an interrupted call's stale site."""
+    """Pair a reply with the newest pending call of a reused id, not an interrupted one."""
     body_a = "a" * 4000
     body_b = "b" * 4000
     messages = [
@@ -735,9 +707,7 @@ def test_a_reply_pairs_with_the_newest_pending_call_of_a_reused_id():
 
 
 def test_a_mixed_batch_is_blamed_on_the_call_that_made_it_large():
-    """Blame the call that made the context overflow, not an edit_file that happens to share its batch."""
     from core.inference.context_window import _blamed_role  # noqa: PLC0415
-
     message = {
         "role": "assistant",
         "tool_calls": [
@@ -750,9 +720,7 @@ def test_a_mixed_batch_is_blamed_on_the_call_that_made_it_large():
 
 
 def test_a_batch_whose_bulk_is_the_file_edit_still_gets_the_file_wording():
-    """The other side of the same choice, so the fix cannot swallow the file case."""
     from core.inference.context_window import _blamed_role  # noqa: PLC0415
-
     message = {
         "role": "assistant",
         "tool_calls": [
@@ -765,7 +733,7 @@ def test_a_batch_whose_bulk_is_the_file_edit_still_gets_the_file_wording():
 
 
 def test_a_reply_the_window_replaced_does_not_prove_a_write():
-    """A window stub carries no failure markers, so it must get neutral wording, not already written."""
+    """A window stub carries no failure markers, so it must get neutral wording."""
     from core.inference.context_window import _completed_phrase_for  # noqa: PLC0415
     from core.inference.tools import _zero_room_stub  # noqa: PLC0415
 
@@ -779,16 +747,13 @@ def test_a_reply_the_window_replaced_does_not_prove_a_write():
 
 
 def test_a_truncated_reply_is_inconclusive_too():
-    """The other shape of the same cause: a body cut down with a notice appended."""
     from core.inference.context_window import _completed_phrase_for  # noqa: PLC0415
-
     cut = "Wrote 2401 ch\n\n... (truncated to 13 chars for the model; 2401 chars total)"
 
     assert "written" not in _completed_phrase_for("edit_file", cut)
 
 
 def test_a_refused_call_is_compacted_below_the_general_floor():
-    """A refusal is worth compacting below the floor, since it joins a prompt that already overflows."""
     from core.inference.context_window import (  # noqa: PLC0415
         _ARG_COMPACTION_TOTAL_FLOOR_CHARS,
         compact_refused_tool_arguments,
@@ -813,7 +778,6 @@ def test_a_refused_call_is_compacted_below_the_general_floor():
 
 
 def test_a_receipt_that_would_grow_the_prompt_is_still_refused():
-    """The floor's real job, kept: eliding must never cost more than it saves."""
     from core.inference.context_window import compact_refused_tool_arguments  # noqa: PLC0415
 
     messages = [
@@ -831,7 +795,7 @@ def test_a_receipt_that_would_grow_the_prompt_is_still_refused():
 
 
 def test_an_overflowing_tool_turn_is_blamed_on_the_call_not_the_reply():
-    """Strict templates render a call only with its reply, so the overflow belongs to the call."""
+    """Strict templates render a call only with its reply, so overflow belongs to the call."""
     from core.inference.context_window import _blamed_role_for_turn  # noqa: PLC0415
 
     messages = [
@@ -848,9 +812,7 @@ def test_an_overflowing_tool_turn_is_blamed_on_the_call_not_the_reply():
 
 
 def test_a_tool_reply_with_no_call_behind_it_is_still_blamed_on_itself():
-    """The fallback has to survive: a reply whose call is gone is the reply's own weight."""
     from core.inference.context_window import _blamed_role_for_turn  # noqa: PLC0415
-
     messages = [
         {"role": "user", "content": "run it"},
         {"role": "tool", "tool_call_id": "c1", "name": "python", "content": "x" * 40000},
@@ -869,7 +831,6 @@ def test_a_tool_reply_with_no_call_behind_it_is_still_blamed_on_itself():
     ],
 )
 def test_every_receipt_is_recognised_if_the_model_sends_it_back(compact, reply):
-    """Keep detection in sync with generated receipts."""
     messages = _thread("<!DOCTYPE html>" + "x" * 8000)
     messages[-1]["content"] = reply
 
@@ -1070,7 +1031,6 @@ def test_turn_overflow_tokens_is_the_distance_to_servable(prompt):
 
 
 def test_a_short_estimate_bisects_up_to_the_fewest_newest_calls_that_fit():
-    """An estimate one call short takes the next newest call, not every call."""
     messages = _three_completed_calls()
     tried = []
 

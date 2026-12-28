@@ -1,4 +1,4 @@
-"""Tests for the llama.cpp wrapper policy (PR_FORCE promotion, fixed ggml-org source) in setup.sh / setup.ps1."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import shlex
@@ -27,7 +27,6 @@ def run_bash(
     timeout: int = 60,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run a bash fragment. 60s default tolerates slow CI shell startup."""
     run_env = os.environ.copy()
     if env:
         run_env.update(env)
@@ -46,7 +45,6 @@ def run_pwsh(
     timeout: int = 60,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run a PowerShell fragment. 60s default tolerates slow CI pwsh startup (10s was flaky)."""
     run_env = os.environ.copy()
     run_env["NO_COLOR"] = "1"
     if env:
@@ -75,7 +73,6 @@ RUN_QUIET_STUB = textwrap.dedent("""\
 
 
 def make_mock_git(tmp_path: Path, *, fail_on: str = "") -> tuple[Path, Path]:
-    """Create a mock git binary that logs calls. Returns (mock_bin, log_file)."""
     mock_bin = tmp_path / "mock_bin"
     mock_bin.mkdir(exist_ok = True)
     log_file = tmp_path / "git_calls.log"
@@ -106,7 +103,6 @@ def _bash_resolution_fragment(
     default_pr_force: str = "",
     default_source: str = "https://github.com/ggml-org/llama.cpp",
 ) -> str:
-    """Build the bash fragment that mirrors setup.sh resolution logic."""
     return BASH_STUBS + textwrap.dedent(f"""\
         _LLAMA_PR={shlex.quote(llama_pr) if llama_pr else '""'}
         _DEFAULT_LLAMA_PR_FORCE={shlex.quote(default_pr_force) if default_pr_force else '""'}
@@ -140,8 +136,6 @@ def _bash_resolution_fragment(
 
 
 class TestBashPrForcePromotion:
-    """PR_FORCE promotes to _LLAMA_PR when user hasn't set one."""
-
     def test_baked_in_pr_force_promotes(self):
         script = _bash_resolution_fragment(default_pr_force = "12345")
         r = run_bash(script)
@@ -156,7 +150,6 @@ class TestBashPrForcePromotion:
         assert "LLAMA_PR=999" in r.stdout
 
     def test_user_pr_overrides_pr_force(self):
-        """UNSLOTH_LLAMA_PR takes priority over PR_FORCE."""
         script = _bash_resolution_fragment(
             llama_pr = "100",
             llama_pr_force = "200",
@@ -211,8 +204,6 @@ class TestBashPrForcePromotion:
 
 
 class TestBashFixedMainlineSource:
-    """Source remains pinned to ggml-org while the temporary policy is active."""
-
     def test_default_source_no_force(self):
         script = _bash_resolution_fragment()
         r = run_bash(script)
@@ -241,8 +232,6 @@ class TestBashFixedMainlineSource:
 
 
 class TestBashCloneUrlParameterized:
-    """Verify git clone uses _LLAMA_SOURCE instead of hardcoded URL."""
-
     @staticmethod
     def _clone_script(
         mock_bin: Path,
@@ -313,7 +302,6 @@ class TestBashCloneUrlParameterized:
         assert "ggml-org/llama.cpp.git" in log
 
     def test_latest_tag_omits_branch_flag(self, tmp_path: Path):
-        """resolved_tag='latest' should not pass --branch to git clone."""
         mock_bin, log_file = make_mock_git(tmp_path)
         build_tmp = str(tmp_path / "build_tmp")
         script = self._clone_script(
@@ -328,7 +316,6 @@ class TestBashCloneUrlParameterized:
         assert "ggml-org/llama.cpp.git" in log
 
     def test_empty_tag_omits_branch_flag(self, tmp_path: Path):
-        """resolved_tag='' (empty) should not pass --branch to git clone."""
         mock_bin, log_file = make_mock_git(tmp_path)
         build_tmp = str(tmp_path / "build_tmp")
         script = self._clone_script(
@@ -344,8 +331,6 @@ class TestBashCloneUrlParameterized:
 
 
 class TestSourcePatternsSh:
-    """Verify setup.sh keeps the temporary mainline-only llama.cpp policy."""
-
     @pytest.fixture(autouse = True)
     def _load_source(self):
         self.content = SETUP_SH.read_text(encoding = "utf-8")
@@ -384,7 +369,6 @@ class TestSourcePatternsSh:
         assert "${_LLAMA_SOURCE%.git}" in self.content
 
     def test_clone_urls_parameterized_pr_path(self):
-        """PR clone path uses ${_LLAMA_SOURCE}.git, not hardcoded URL."""
         pr_clone_idx = self.content.index(
             'if [ -n "$_LLAMA_PR" ]; then\n            run_quiet_no_exit "clone llama.cpp"'
         )
@@ -394,14 +378,12 @@ class TestSourcePatternsSh:
         assert "ggml-org/llama.cpp.git" not in pr_block
 
     def test_clone_urls_parameterized_tag_path(self):
-        """Non-PR clone path uses the resolved source URL, not a hardcoded URL."""
         idx = self.content.index("_CLONE_ARGS=(git clone --depth 1)")
         block = self.content[idx : idx + 400]
         assert '"${_RESOLVED_SOURCE_URL}.git"' in block
         assert "ggml-org/llama.cpp.git" not in block
 
     def test_no_hardcoded_clone_urls(self):
-        """No remaining hardcoded ggml-org clone URLs in clone commands."""
         lines = self.content.splitlines()
         for i, line in enumerate(lines, 1):
             if "git clone" in line and "ggml-org/llama.cpp.git" in line:
@@ -409,8 +391,6 @@ class TestSourcePatternsSh:
 
 
 class TestSourcePatternsPs1:
-    """Verify setup.ps1 keeps the temporary mainline-only llama.cpp policy."""
-
     @pytest.fixture(autouse = True)
     def _load_source(self):
         self.content = SETUP_PS1.read_text(encoding = "utf-8")
@@ -448,7 +428,6 @@ class TestSourcePatternsPs1:
         assert ".EndsWith('.git')" in self.content
 
     def test_clone_urls_parameterized_pr_path(self):
-        """PR clone path uses $LlamaSource.git, not hardcoded URL."""
         pr_idx = self.content.index("if ($LlamaPr) {\n", self.content.index("Cloning llama.cpp"))
         else_idx = self.content.index("} else {", pr_idx)
         pr_block = self.content[pr_idx:else_idx]
@@ -456,14 +435,12 @@ class TestSourcePatternsPs1:
         assert "ggml-org/llama.cpp.git" not in pr_block
 
     def test_clone_urls_parameterized_tag_path(self):
-        """Non-PR clone path uses the resolved source URL, not a hardcoded URL."""
         clone_args_idx = self.content.index('$cloneArgs = @("clone"')
         block = self.content[clone_args_idx : clone_args_idx + 400]
         assert '"$ResolvedSourceUrl.git"' in block
         assert "ggml-org/llama.cpp.git" not in block
 
     def test_no_hardcoded_clone_urls(self):
-        """No remaining hardcoded ggml-org clone URLs in clone commands."""
         lines = self.content.splitlines()
         for i, line in enumerate(lines, 1):
             if "git clone" in line and "ggml-org/llama.cpp.git" in line:
@@ -472,8 +449,6 @@ class TestSourcePatternsPs1:
 
 @requires_pwsh
 class TestPwshPrForcePromotion:
-    """PR_FORCE promotion and fixed-source logic via pwsh subprocess."""
-
     FRAGMENT_TEMPLATE = textwrap.dedent("""\
         function step($a, $b, $c) { Write-Output "step:$a`:$b" }
 

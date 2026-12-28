@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-// Keystroke-to-paint from real page.keyboard events; synthetic input hides queueing delay.
-// Anchored on keydown.timeStamp (hardware arrival), not the input handler, to include the wait.
 
 (() => {
   if (window.__sb && window.__sb.input) return;
@@ -16,7 +14,6 @@
     dropped: 0,
     keyAt: null,
     unanchored: 0,
-    // Denominator: every input seen, sampled or coalesced.
     seen: 0,
   };
 
@@ -25,13 +22,12 @@
       ? window.__sbNextPaint()
       : new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(performance.now()))));
 
-  // Last unconsumed keydown, so a key producing no character cannot anchor the next.
+  // Consumed once, so a key producing no character cannot anchor the next.
   const onKeyDown = (ev) => {
     if (!S.armed || (S.target && ev.target !== S.target)) return;
     S.keyAt = ev.timeStamp;
   };
 
-  // Implausible anchors (synthetic, 0, IME commit) fall back to this clock and are counted.
   const anchor = (now) => {
     const at = S.keyAt;
     S.keyAt = null;
@@ -45,7 +41,7 @@
   const onInput = (ev) => {
     if (!S.armed || ev.target !== S.target) return;
     S.seen += 1;
-    // One in flight: otherwise one paint is attributed to several keystrokes.
+    // One in flight, or one paint is attributed to several keystrokes.
     if (S.pending !== null) {
       S.dropped += 1;
       S.keyAt = null;
@@ -70,7 +66,6 @@
   };
 
   window.__sb.input = {
-    // Resolved here so the driver can re-arm after the composer re-renders.
     arm(selector) {
       const el = document.querySelector(selector);
       if (!el) return { armed: false, reason: "no element matched " + selector };
@@ -85,13 +80,12 @@
       S.seen = 0;
       S.armed = true;
       el.addEventListener("input", onInput, true);
-      // Window capture so stopPropagation cannot hide the key; removed first to stay idempotent.
+      // Window capture so stopPropagation cannot hide the key.
       window.removeEventListener("keydown", onKeyDown, true);
       window.addEventListener("keydown", onKeyDown, true);
       return { armed: true, baseline_length: S.baseline.length };
     },
 
-    // Driver polls this instead of a fixed wait, which would drop the slowest keystroke.
     settled() {
       return { pending: S.pending !== null, samples: S.samples.length, seen: S.seen };
     },
@@ -108,7 +102,6 @@
         .sort((a, b) => a - b);
       const unanchored = S.unanchored;
       const seen = S.seen;
-      // Reported so the driver can fail the reading rather than drop the in-flight sample.
       const pendingNow = S.pending !== null;
       S.samples = [];
       S.unanchored = 0;
@@ -119,7 +112,6 @@
         expected: expected === undefined ? null : expected,
         inputs_seen: seen,
         pending_at_collect: pendingNow,
-        // Unanchored samples understate the wait, so they are reported rather than blended in.
         unanchored: unanchored,
         input_delay_p95_ms:
           delays.length === 0 ? null : delays[Math.min(delays.length - 1, Math.floor(delays.length * 0.95))],
@@ -127,7 +119,6 @@
         p50_ms: at(0.5),
         p95_ms: at(0.95),
         max_ms: latencies.length === 0 ? null : latencies[latencies.length - 1],
-        // First sample is a cold outlier, reported separately since on a jammed page it is real.
         first_ms: samples.length === 0 ? null : samples[0].latency_ms,
         text_length: observedText === null ? null : observedText.length,
         grew_by: observedText === null ? null : observedText.length - S.baseline.length,

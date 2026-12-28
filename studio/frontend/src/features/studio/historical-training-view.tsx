@@ -9,6 +9,7 @@ import {
   getTrainingRun,
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
+  parseRlHistory,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
@@ -202,6 +203,7 @@ export function HistoricalTrainingView({
   }
 
   const viewData = mapToViewData(detail, t);
+  const rlHistory = parseRlHistory(detail.metrics.rl_history);
   const configOverride = mapRunConfigToOverride(detail.config);
 
   return (
@@ -236,14 +238,13 @@ export function HistoricalTrainingView({
         configOverride={configOverride}
       />
       <ChartsSection
-        currentStep={viewData.currentStep}
-        totalSteps={viewData.totalSteps}
         isTraining={false}
         evalEnabled={viewData.evalEnabled}
         lossHistory={viewData.lossHistory}
         lrHistory={viewData.lrHistory}
         gradNormHistory={viewData.gradNormHistory}
         evalLossHistory={viewData.evalLossHistory}
+        rlHistory={rlHistory}
       />
     </div>
   );

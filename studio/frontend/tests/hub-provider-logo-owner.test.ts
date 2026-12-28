@@ -97,3 +97,11 @@ test("no org is claimed by two providers", () => {
     }
   }
 });
+
+test("Mistral's NemoChonk shows the Mistral mark under Unsloth's org", () => {
+  assert.equal(
+    resolveOwnerProviderLogo("unsloth", "NemoChonk-Nano-95B-A7B-Preview-GGUF")
+      ?.logoPath,
+    "/hub/profile/logo/mistral.svg",
+  );
+});

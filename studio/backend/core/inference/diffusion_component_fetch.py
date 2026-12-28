@@ -1,24 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``load_components`` that raises ``ComponentFetchError`` instead of registering a failed component as None.
-
-diffusers masks a failed safetensors fetch with a 404 on the ``.bin`` twin, so such a model component is retried once
-with ``use_safetensors=True`` to load it or surface the real cause (e.g. a full disk).
-"""
+"""diffusers can hide a failed safetensors fetch behind a .bin 404: retry once with use_safetensors=True."""
 
 from __future__ import annotations
 
-import errno
 import re
 import shutil
 from typing import Any, Iterable, Iterator, Optional
 
-_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
-# hf_xet reports it as text only.
-_DISK_FULL_TEXT = re.compile(
-    r"no space left on device|os error 28|\[errno 28\]|disk quota exceeded", re.I
-)
 _NETWORK_NAMES = frozenset(
     {
         "ConnectionError",
@@ -63,13 +53,12 @@ def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def fetch_failure_kind(exc: BaseException) -> str:
-    links = list(_exception_chain(exc))
-    for link in links:
-        if isinstance(link, OSError) and link.errno in _DISK_FULL_ERRNOS:
-            return "disk_full"
-        if _DISK_FULL_TEXT.search(str(link)):
-            return "disk_full"
+    from hub.utils.disk_full import is_disk_full_error
     from hub.utils.hf_errors import hf_error_status
+
+    links = list(_exception_chain(exc))
+    if any(is_disk_full_error(link) for link in links):
+        return "disk_full"
 
     for link in links:
         if not isinstance(link, Exception):

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# FastDecisionModel and DecisionTrainer on Apple Silicon, over unsloth-zoo's MLX decision models.
 # Loaded by path as unsloth._decision_mlx, because importing unsloth.models needs torch.
 
 __all__ = [
@@ -15,6 +14,7 @@ import functools
 import inspect
 import importlib.util
 import json
+import os
 import random
 import sys
 import tempfile
@@ -37,6 +37,7 @@ from unsloth._decision_common import (
     QUESTION_TYPES,
     TRAIN_MAX_LEN,
     _ADAPTER_CONFIG,
+    _MemoTokenizer,
     _calibrate_clef,
     _checkpoint_folder,
     _clef_question,
@@ -99,8 +100,7 @@ def _decision_clef_items(
     skip,
     d1 = False,
 ) -> list:
-    # One item per row. `options(question)` names a question's options in the head's order and
-    # `encode(state, questions, images, audio)` returns the backend's tokenized fields, raising when they do not fit.
+    # `encode` returns the backend's tokenized fields and raises when they do not fit.
     items, read, json_text = [], 0, 0
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
@@ -182,7 +182,7 @@ def _decision_dataset(
         items = clef(rows, tokenizer, max_len, validate, report, skip)
         rows = ()
     else:
-        common = _laya().common
+        common, tokenizer = _laya().common, _MemoTokenizer(tokenizer)
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
         state = _parsed(row.get("state"))
@@ -437,6 +437,8 @@ def _decision_save_gguf(
     **kwargs,
 ) -> dict:
     """GGUF for llama.cpp's decision server in <save_directory>/gguf, from a temporary merged save."""
+    from unsloth.disk_utils import gguf_folder_name
+
     gguf = _decision_gguf()
     # Fail before the merge when llama.cpp cannot convert.
     gguf._converter_dir(print_output)
@@ -446,8 +448,10 @@ def _decision_save_gguf(
     prefix = gguf._temp_prefix(".unsloth-merged-")
     with (
         gguf._exit_on_sigterm(),
-        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as merged,
+        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as temp,
     ):
+        merged = os.path.join(temp, gguf_folder_name(output.resolve().name))
+        os.mkdir(merged)
         self.save_pretrained_merged(merged, tokenizer)
         return gguf.export_decision_gguf(
             merged,
@@ -1029,9 +1033,7 @@ class FastDecisionModel:
         images = None,
         audio = None,
     ) -> dict:
-        """Answers a Decision API request at calibrated temperatures; images (PIL, data URLs, bytes
-        or path dicts) need a vision tower, audio (data URLs, bytes, path dicts or decoded 16 kHz
-        mono clips) an audio tower; each answer adds answer and probabilities"""
+        """Answers a Decision API request; images need a vision tower, audio an audio tower."""
         import torch
 
         from unsloth._vendor.clef.joint_schema_model import systemone_answer
@@ -1053,7 +1055,7 @@ class FastDecisionModel:
             if images or audio:
                 raise DecisionDataError("Laya reads text only; images and audio need a Clef model.")
             common, max_len = _laya().common, int(config.get("max_len", 512))
-            tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+            tokenizer = _MemoTokenizer(getattr(tokenizer, "tokenizer", tokenizer))
             state, items, keys = _parsed(state), [], []
             for name, question in questions.items():
                 internal = _internal(question, name)
@@ -1160,12 +1162,6 @@ def _decision_arguments(args):
 
 
 class DecisionTrainer:
-    """The MLX decision trainer behind the torch DecisionTrainer's arguments.
-
-    Everything else, such as `train(resume_from_checkpoint = ...)`, `evaluate` and `predict`,
-    is the MLX trainer's own.
-    """
-
     def __init__(
         self,
         model = None,

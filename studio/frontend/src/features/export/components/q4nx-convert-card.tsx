@@ -287,8 +287,7 @@ export function Q4nxConvertCard({
     };
   }, [source]);
 
-  // The Hub's "Base" chip reads base_model from the card tags; a typed repo is looked up.
-  // The picked repo's search row, kept once a new query no longer returns it.
+  // Keeps the picked repo's row once a new query drops it.
   const [pickedHub, setPickedHub] = useState<HfModelResult | null>(null);
   const hubResult =
     hubResults.find((r) => r.id === repoId) ??

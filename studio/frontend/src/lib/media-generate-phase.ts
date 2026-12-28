@@ -2,11 +2,28 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export interface MediaGeneratePhaseProgress {
-  // enhance, encode, denoise, decode, export (video); absent or null (sd.cpp) means denoise.
+  // No phase (sd.cpp) means denoise.
   phase?: string | null;
   step: number;
   total: number;
   eta_seconds?: number | null;
+  phase_seconds?: number | null;
+  phase_fraction?: number | null;
+  // The first clip of a model: how long its decode takes is not known yet.
+  eta_without_decode?: boolean;
+}
+
+function elapsed(seconds: number): string {
+  const s = Math.floor(seconds);
+  if (s < 60) return `${s}s`;
+  return s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+function decodeDetail(p: MediaGeneratePhaseProgress, eta: string): string {
+  const part = p.phase_fraction != null ? `${Math.floor(p.phase_fraction * 100)}%` : "";
+  const seconds = p.phase_seconds ?? 0;
+  const known = [part, eta && `~${eta}`].filter(Boolean).join(" · ");
+  return known || (seconds >= 5 ? `${elapsed(seconds)} so far` : "");
 }
 
 export function generatePhaseLabel(
@@ -15,25 +32,31 @@ export function generatePhaseLabel(
 ): string {
   if (p.phase === "enhance") return "Enhancing prompt…";
   if (p.phase === "encode") return "Encoding prompt…";
-  if (p.phase === "decode") return opts.hasAudio ? "Decoding video and audio…" : "Decoding…";
-  if (p.phase === "export") return "Encoding video…";
-  const base = "Denoising please wait…";
-  // Step 0 is still running (compile warmup included), so no 0/N is shown.
-  if (p.step <= 0 || p.total <= 0) return base;
   const fmt = opts.formatEta ?? ((seconds: number) => `${Math.max(0, Math.round(seconds))}s`);
   const eta = p.eta_seconds != null ? fmt(p.eta_seconds) : "";
-  // Bullet separator matches ModelLoadDescription's line split; one line truncated in the 18rem card.
-  return `${base} \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}` : ""}`;
+  if (p.phase === "decode") {
+    const detail = decodeDetail(p, eta);
+    if (detail) return `Decoding… \u2022 ${detail}`;
+    return opts.hasAudio ? "Decoding video and audio…" : "Decoding…";
+  }
+  if (p.phase === "export") return "Encoding video…";
+  if (p.step <= 0 || p.total <= 0) return "Denoising please wait…";
+  // Shorter here: a narrow card cuts the end off, where the time is.
+  return `Denoising… \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}${p.eta_without_decode ? ", then decoding" : ""}` : ""}`;
 }
 
-export function sameGenerateProgress(
-  a: { step: number; eta_seconds?: number | null; phase?: string | null; preview_seq?: number },
-  b: { step: number; eta_seconds?: number | null; phase?: string | null; preview_seq?: number },
-): boolean {
+type ShownProgress = Pick<MediaGeneratePhaseProgress, "step" | "eta_seconds" | "phase" | "phase_seconds" | "phase_fraction"> & {
+  preview_seq?: number;
+};
+
+export function sameGenerateProgress(a: ShownProgress, b: ShownProgress): boolean {
+  const seconds = (p: ShownProgress) => Math.floor(p.phase_seconds ?? 0);
   return (
     a.step === b.step &&
-    a.eta_seconds === b.eta_seconds &&
+    (a.eta_seconds === b.eta_seconds || a.phase_seconds != null) &&
     a.phase === b.phase &&
+    seconds(a) === seconds(b) &&
+    a.phase_fraction === b.phase_fraction &&
     (a.preview_seq ?? 0) === (b.preview_seq ?? 0)
   );
 }

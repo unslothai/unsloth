@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A primary chat load beside a kept image or video model: make room under When they fit, refuse under Always."""
-
 import asyncio
 from types import SimpleNamespace
 
@@ -40,7 +38,6 @@ class FakeOrchestrator:
 
 @pytest.fixture
 def env(monkeypatch):
-    """Primary-only Unsloth Studio with spies on everything that could unload a model."""
     monkeypatch.setattr(inf, "_llama_cpp_backend", FakeLlama("org/A-GGUF", "Q4_K_M"))
     monkeypatch.setattr(orchestrator, "_inference_backend", FakeOrchestrator())
     monkeypatch.setattr(model_slots, "slots", [])
@@ -130,14 +127,14 @@ def test_fit_frees_the_image_model_and_retries(env):
     assert len(env.requests) == 2 and not env.requests[1].force_alongside
     assert response.evicted == ["org/Img"]
     assert env.free_calls == [{"owner": gpu_arbiter.CHAT, "gpu_ids": (0,), "short_mib": 5000}]
-    assert env.drops == [] and model_slots.stuck == []  # model_slots.drop(None) never runs
+    assert env.drops == [] and model_slots.stuck == []
     assert env.retry_flags == [True, True] and flag_after is False
 
 
 def test_freed_media_is_reported_once(env):
     env.errors = [_short()]
     response, _ = _gated()
-    # The route's eviction sink carries it into both fields; the retry must not add it a second time.
+    # The route's eviction sink fills both fields; the retry must not add it twice.
     assert response.evicted == ["org/Img"] and response.evicted_slots == [IMG]
 
 
@@ -169,7 +166,6 @@ def test_capped_fit_retries_at_a_smaller_context(env, policy):
 
 
 def _refused(account = None) -> str:
-    """The Always refusal reaches the caller as the K2 409, header included."""
     with pytest.raises(HTTPException) as info:
         _gated(account)
     assert info.value.status_code == 409
@@ -181,7 +177,6 @@ def test_always_refuses_with_the_numbers_for_the_owner(env):
     env.policy, env.errors = "always", [_short()]
     message = _refused()
     assert "is set to Always" in message
-    # 5000 MiB short beside 4096 MiB free: needs 8.9 GB, 4.0 GB is free.
     assert "needs about 8.9 GB of GPU memory, and 4.0 GB is free" in message
     assert env.free_calls == [] and len(env.requests) == 1
     _nothing_unloaded(env)
@@ -197,7 +192,7 @@ def test_always_refuses_a_managed_account_with_the_plain_copy(env):
 
 
 def test_always_names_only_media_on_the_short_gpu(env, monkeypatch):
-    # The image on GPU 1 isn't in the way of a chat load short on GPU 0; the video model there is.
+    # The image on GPU 1 is not in the way of a chat load short on GPU 0.
     vid = {"kind": "video", "model": "org/Vid"}
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.VIDEO)
     monkeypatch.setattr(
@@ -332,13 +327,13 @@ def test_mlx_chat_need_prices_one_row_the_prompt_cache_and_a_batch_row_per_extra
         lambda **k: (10 << 30) - k["retains_history"] * (cache_mib() << 20),
     )
     mlx = SimpleNamespace(is_gguf = False)
-    assert inf._mlx_chat_need(None, mlx, "m") is None  # not on Metal
+    assert inf._mlx_chat_need(None, mlx, "m") is None
     monkeypatch.setattr(inf, "_unified_metal_host", lambda: True)
     need, growth = inf._mlx_chat_need(None, mlx, "m", 4)
     assert (need, growth) == (4096 + 3 * 768, {"mib": 3072, "row_mib": 768, "slots": 4})
     # The prompt cache the load chose is reserved, not the default share.
     assert inf._mlx_chat_need(SimpleNamespace(cache_ram = 0), mlx, "m", 4)[0] == 3072 + 3 * 768
-    # A drafter that spent the prompt cache's share leaves the cache only the room the load caps it to.
+    # A drafter that used the prompt cache's share leaves it only the room the load caps it to.
     for room, reserved in ((256 << 20, 256), (4 * gib, 1024)):
         stretched = estimate._replace(cache_room = room)
         monkeypatch.setattr(inf, "_mlx_load_estimate", lambda *a: (None, stretched))
@@ -358,7 +353,7 @@ def test_chat_fit_kwargs(monkeypatch):
     token = inf._primary_can_retry_fit.set(True)
     try:
         assert inf._chat_fit_kwargs(gguf, _placement([0])) == {"policy": "fit", "gpu_ids": [0]}
-        # Anything but GGUF has no fit estimate before launch, even inside the retry.
+        # Non-GGUF has no fit estimate before launch, even inside the retry.
         assert inf._chat_fit_kwargs(native, _placement([0])) == {
             "policy": "fit",
             "gpu_ids": [0],
@@ -366,7 +361,7 @@ def test_chat_fit_kwargs(monkeypatch):
         }
     finally:
         inf._primary_can_retry_fit.reset(token)
-    # Auto-switch calls the tracked impl without load_model_gated, so nothing would make room after.
+    # Auto-switch skips load_model_gated, so nothing would make room after.
     assert inf._chat_fit_kwargs(gguf, _placement([0])) == {
         "policy": "fit",
         "gpu_ids": [0],
@@ -402,8 +397,8 @@ def test_swap_restore_tries_the_existing_fit_before_evicting(monkeypatch):
 @pytest.mark.parametrize(
     "parent, physical, expected",
     [
-        ([], [3], [3]),  # no mask: physical ids are the ordinals
-        ([2, 3], [3], [1]),  # CUDA_VISIBLE_DEVICES=2,3
+        ([], [3], [3]),
+        ([2, 3], [3], [1]),
         ([2, 3], [3, 2], [1, 0]),
         ([2, 3], [5], None),  # not visible: every GPU counts
     ],
@@ -414,7 +409,7 @@ def test_visible_ordinals(monkeypatch, parent, physical, expected):
 
 
 def test_the_replace_fallback_never_refuses_a_partial_fit():
-    # Nothing retries the fallback load, so a refusal beside media there would escape as a raw GpuMemoryShortError.
+    # Nothing retries the fallback load, so a refusal would escape as a raw GpuMemoryShortError.
     import inspect
 
     source = inspect.getsource(inf.load_model_gated)
@@ -483,7 +478,7 @@ def test_an_mlx_load_is_credited_what_it_replaces_and_more_rows_reprice_it():
 
 
 def test_a_pinned_non_gguf_chat_load_keeps_its_requested_gpus(monkeypatch):
-    # Only GGUF and native audio resolve their GPUs: a Transformers load pinned to GPU 1 still targets GPU 1.
+    # Only GGUF and native audio resolve GPUs; a pinned Transformers load keeps its GPU.
     pinned = inf._LoadPlacement([1], None, False, None)
     monkeypatch.setattr(gpu_residency, "current_policy", lambda: "always")
     monkeypatch.setattr("utils.hardware.hardware.get_parent_visible_gpu_ids", lambda: [])
@@ -547,8 +542,6 @@ def test_a_primary_reload_under_fit_refuses_a_partial_fit_beside_an_idle_kept_ch
 
 
 def test_an_extra_chat_load_frees_an_idle_image_before_replacing_the_primary(env, monkeypatch):
-    # Chat A + an idle image under When they fit: chat B loaded alongside comes up short. The image goes and B
-    # loads beside A, instead of A being unloaded (and the image after it, by the replacement primary load).
     extra = model_slots.ExtraSlot(FakeLlama(), FakeOrchestrator(), "owner")
 
     async def select(_request):

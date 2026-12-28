@@ -4,6 +4,7 @@
 import { translate } from "@/i18n";
 import type { TrainingConfigState } from "../types/config";
 import { grpoConfigFrom } from "./grpo-config";
+import { preferenceConfigFrom, preferenceMethodFrom } from "./preference-config";
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
@@ -15,8 +16,7 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Restore resource selections separately from hyperparameters. Never copy run identity,
- * output paths, credentials, or a previous remote-code approval into a new draft. */
+/** Never copy identity, paths, secrets or code approval. */
 export function runConfigDraftSelections(
   config: Record<string, unknown>,
 ): Partial<TrainingConfigState> & { selectedModel: string } {
@@ -92,7 +92,9 @@ export function runConfigDraftSelections(
     trainingMethod:
       config.rl_method === "grpo"
         ? "grpo"
-        : config.training_type === "Continued Pretraining"
+        : preferenceMethodFrom(config.rl_method)
+          ? "preference"
+          : config.training_type === "Continued Pretraining"
           ? "cpt"
           : config.training_type === "Full Finetuning"
             ? "full"
@@ -101,6 +103,9 @@ export function runConfigDraftSelections(
               : "qlora",
     ...(config.rl_method === "grpo"
       ? { grpo: grpoConfigFrom(config.grpo) }
+      : {}),
+    ...(preferenceMethodFrom(config.rl_method)
+      ? { preference: preferenceConfigFrom(config.preference, config.rl_method) }
       : {}),
     datasetSource,
     dataset,

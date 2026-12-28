@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only tests for streaming DiT-training text encoders through the card (diffusion_te_stream): the auto policy
-streams only encoders that do not fit, keeps as many leading layers resident as the budget allows, honours the kill
-switch, and the trainer's whole-module move skips a streamed encoder."""
-
 from __future__ import annotations
 
 import pytest
@@ -23,7 +19,7 @@ class _Layer(torch.nn.Module):
 
 
 class _Encoder(torch.nn.Module):
-    """embed + N equal layers + a small ModuleList that must not be mistaken for the layers."""
+    """The small ModuleList must not be mistaken for the layers."""
 
     def __init__(
         self,
@@ -53,7 +49,6 @@ class _FakeStreamer:
 
 @pytest.fixture
 def fake_cuda(monkeypatch):
-    """A CUDA host with a settable amount of free VRAM; the streamer itself is recorded, not run."""
     state = {"free": 0}
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a, **k: (state["free"], 80 << 30))
@@ -143,8 +138,7 @@ def test_kill_switch_and_rocm_auto(fake_cuda, monkeypatch):
 def test_a_failed_setup_records_the_error_without_keeping_the_pipeline_alive(
     fake_cuda, monkeypatch
 ):
-    """A streamer that fails part-way is undone; the recorded error must not hold the traceback, whose frames
-    reference the pipeline, its encoders and the half-built streamer."""
+    """The recorded error must not hold the traceback, whose frames reference the encoders."""
     import gc
     import weakref
 
@@ -176,8 +170,6 @@ def test_quantized_or_placed_encoders_are_left_alone(fake_cuda):
 
 
 def test_trainer_skips_the_whole_move_for_a_streamed_encoder(monkeypatch):
-    """Before: _encoders_to_device always called enc.to(device), so an encoder bigger than the card OOMed (and the
-    OOM was swallowed, leaving it split across devices)."""
     moved = []
 
     class _Enc:
@@ -241,7 +233,6 @@ def test_streamed_hidden_states_are_bit_identical_on_gpu(monkeypatch, mode):
 
 
 def test_a_streamer_that_fails_part_way_puts_every_weight_back(monkeypatch):
-    """A failure after packing (e.g. OOM in the first prefetch) must not leave emptied weights or live hooks behind."""
     monkeypatch.setattr(torch.cuda, "Stream", lambda *a, **k: object())
     monkeypatch.setattr(
         ts, "_Registered", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no pinning"))

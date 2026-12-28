@@ -20,19 +20,20 @@ def windows_pin_inputs(monkeypatch, tmp_path):
     release = (1, 26100, 1)
     monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: release)
     monkeypatch.setattr(mxc_runtime, "builtin_container_supported", lambda _release: True)
-    reads = {"marker": 0, "legacy": 0}
-    real_demoted = mxc_runtime.demoted_by_probe
+    monkeypatch.setattr(mxc_runtime, "builtin_container_api_present", lambda: None)
+    reads = {"marker": 0, "installed": 0}
+    real_demoted = mxc_runtime.demoted_versions
 
     def demoted(release = None):
         reads["marker"] += 1
         return real_demoted(release)
 
-    def legacy():
-        reads["legacy"] += 1
-        return False
+    def installed():
+        reads["installed"] += 1
+        return None
 
-    monkeypatch.setattr(mxc_runtime, "demoted_by_probe", demoted)
-    monkeypatch.setattr(mxc_runtime, "_legacy_still_installed", legacy)
+    monkeypatch.setattr(mxc_runtime, "demoted_versions", demoted)
+    monkeypatch.setattr(mxc_runtime, "_installed_pin", installed)
 
     def demote():
         path = mxc_runtime._demoted_marker_path()
@@ -55,7 +56,7 @@ def test_one_launch_reads_the_pin_inputs_once(windows_pin_inputs):
     with scan_memo():
         pins = {mxc_runtime.selected_pin() for _ in range(30)}
     assert pins == {mxc_runtime.PRIMARY_PIN}
-    assert reads == {"marker": 1, "legacy": 1}
+    assert reads == {"marker": 1, "installed": 1}
 
 
 def test_each_launch_rereads_the_pin_so_a_new_marker_applies_to_the_next(windows_pin_inputs):

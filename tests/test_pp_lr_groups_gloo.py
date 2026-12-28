@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA+ (loraplus_lr_ratio) and embedding_learning_rate under pipeline parallel (UNSLOTH_PP_SIZE=2, gloo CPU).
-
-Each stage builds its optimizer from the parameters it holds, so its groups differ by stage: a stage with no LoRA B
-(adapters on the last layer only) or no embedding table must still train, and UnslothTrainer, which only adds those
-groups to SFTTrainer, runs like SFTTrainer. The pipeline's trained weights must match one process exactly as far as
-fp32 reduction order allows, so every parameter got its requested rate. Whole-model misconfigurations (LoRA+ with no
-LoRA B anywhere) are refused on every rank before the split, as one process refuses them."""
+"""Optimizer groups differ by stage, yet every parameter must train at its requested rate."""
 
 from __future__ import annotations
 
@@ -161,11 +155,16 @@ def _env(pp):
     return env
 
 
-def _run(tmp_path, case, pp):
+def _run(
+    tmp_path,
+    case,
+    pp,
+    probe_text = _PROBE,
+):
     from tests._rendezvous_port import free_port
 
     probe = tmp_path / "probe.py"
-    probe.write_text(_PROBE)
+    probe.write_text(probe_text)
     arm = "pp" if pp else "ref"
     cmd = [sys.executable, str(probe), str(tmp_path), str(_ROOT), case, arm]
     if pp:
@@ -255,7 +254,7 @@ def test_pp_refuses_loraplus_without_lora_b_on_every_rank(tmp_path):
 _LAYOUT = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
 
 
-def test_pp_admits_unsloth_trainer_but_not_its_overrides(tmp_path):
+def test_pp_schedule_runs_unsloth_trainer_but_not_its_overrides(tmp_path):
     from unsloth import UnslothTrainer, UnslothTrainingArguments
     from unsloth.models import pp_env
 
@@ -268,15 +267,16 @@ def test_pp_admits_unsloth_trainer_but_not_its_overrides(tmp_path):
         def compute_loss(self, *a, **k):
             raise AssertionError
 
-    with pytest.raises(NotImplementedError, match = "overrides compute_loss"):
-        pp_env.pp_trainer_refusals(CustomLoss, args, _LAYOUT)
+    # Their own step runs on the last stage (pp_driver.py): the schedule would skip the override.
+    assert pp_env.driver_reason(UnslothTrainer, args) is None
+    pp_env.pp_trainer_refusals(CustomLoss, args, _LAYOUT)
+    assert "overrides compute_loss" in pp_env.driver_reason(CustomLoss, args)
 
     class MyTrainer(UnslothTrainer):  # a user subclass: its own overrides are still checked
         def training_step(self, *a, **k):
             raise AssertionError
 
-    with pytest.raises(NotImplementedError, match = "overrides training_step"):
-        pp_env.pp_trainer_refusals(MyTrainer, args, _LAYOUT)
+    assert "overrides training_step" in pp_env.driver_reason(MyTrainer, args)
     q_galore = types.SimpleNamespace(
         **{k: getattr(args, k) for k in ("loss_type",) if hasattr(args, k)}
     )
@@ -316,3 +316,60 @@ def test_lr_group_presence_whole_model():
     assert _lr_group_presence(m) == (True, False)
     m.lm_head.weight.requires_grad_(True)
     assert _lr_group_presence(m) == (True, True)
+
+
+_SAVE_PROBE = (
+    _PROBE.replace('save_strategy = "no"', 'save_strategy = "steps", save_steps = 2')
+    .replace('lr_scheduler_type = "constant"', 'lr_scheduler_type = "linear"')
+    .replace("max_steps = 3,", "max_steps = 4,")
+)
+
+
+def test_pp_checkpoint_scheduler_covers_every_stage(tmp_path):
+    # scheduler.pt must cover every stage's groups, or a 1-GPU resume runs LoRA B at 1x.
+    import torch
+
+    if not _pp_ok():
+        pytest.skip(reason = "pipeline parallelism needs torch >= 2.10")
+    assert _SAVE_PROBE.count("save_steps = 2") == 1 and "max_steps = 4" in _SAVE_PROBE
+    case = "sft_plus_last"
+    ref = _run(tmp_path, case, pp = False, probe_text = _SAVE_PROBE)[0]
+    assert "error" not in ref, ref.get("error")
+    got = _run(tmp_path, case, pp = True, probe_text = _SAVE_PROBE)
+    assert all("error" not in r for r in got.values()), {k: r.get("error") for k, r in got.items()}
+    want = torch.load(
+        tmp_path / f"ref_{case}" / "checkpoint-2" / "scheduler.pt", weights_only = False
+    )
+    saved = torch.load(
+        tmp_path / f"pp_{case}" / "checkpoint-2" / "scheduler.pt", weights_only = False
+    )
+    assert [round(x, 9) for x in want["base_lrs"]] == [5e-4, 4e-3]
+    for key in ("base_lrs", "_last_lr", "last_epoch"):
+        assert saved[key] == want[key], (key, saved[key], want[key])
+
+
+def test_pp_scheduler_merge_takes_each_group_from_a_training_stage():
+    from unsloth.models.tp_native import _pp_merge_group_lists
+
+    frozen = {
+        "base_lrs": [1.0, 1.0],
+        "_last_lr": [0.5, 0.5],
+        "last_epoch": 2,
+        "_schedulers": [{"base_lrs": [1.0, 1.0]}, {"base_lrs": [1.0, 1.0]}],
+    }
+    trained = {
+        "base_lrs": [1.0, 8.0],
+        "_last_lr": [0.5, 4.0],
+        "last_epoch": 2,
+        "_schedulers": [{"base_lrs": [1.0, 8.0]}, {"base_lrs": [1.0, 8.0]}],
+    }
+    merged = _pp_merge_group_lists([frozen, trained], [[False, False], [True, True]], 2)
+    assert (
+        merged["base_lrs"] == [1.0, 8.0]
+        and merged["_last_lr"] == [0.5, 4.0]
+        and merged["last_epoch"] == 2
+    )
+    assert [x["base_lrs"] for x in merged["_schedulers"]] == [[1.0, 8.0], [1.0, 8.0]]
+    mixed = _pp_merge_group_lists([trained, frozen], [[True, False], [False, False]], 2)
+    assert mixed["base_lrs"] == [1.0, 8.0]
+    assert frozen["base_lrs"] == [1.0, 1.0]

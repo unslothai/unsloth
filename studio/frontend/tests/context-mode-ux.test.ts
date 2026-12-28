@@ -34,7 +34,7 @@ test("the far-right slider position is Auto, a full bar", () => {
   assert.match(panelCode, /customContextLength: v === 0 \? null : v/);
   assert.match(
     panelCode,
-    /displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : shown\.toLocaleString\(\)\}/,
+    /displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}\s*formatValue=\{formatCount\}/,
   );
   assert.equal(enText("modelConfigPage.common.auto"), "Auto");
 });
@@ -42,7 +42,7 @@ test("the far-right slider position is Auto, a full bar", () => {
 test("moving left or typing a number creates a custom context", () => {
   assert.match(
     panelCode,
-    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v \}\)\}/,
+    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v, maxSeqLength: null \}\) \}/,
   );
   assert.match(
     panelCode,
@@ -50,14 +50,13 @@ test("moving left or typing a number creates a custom context", () => {
   );
   assert.match(
     panelCode,
-    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : shown\.toLocaleString\(\)\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
+    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\} formatValue=\{formatCount\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
   );
   assert.doesNotMatch(panelCode, /ariaLabel="Context length mode"/);
 });
 
 test("the Auto number editor opens at the fitted context, never a guessed one", () => {
-  // A loaded GGUF's fitted context seeds the editor; before a load the backend has not
-  // planned Auto yet, so focusing must not turn "Auto" into a fixed fallback like 8192.
+  // Before a load Auto is unplanned, so focusing must not turn it into a fixed number.
   assert.match(
     panelCode,
     /autoValue=\{ activeLoadedContext != null \? Math\.min\(Math\.max\(activeLoadedContext, minContext\), maxContext\) : null \}/,

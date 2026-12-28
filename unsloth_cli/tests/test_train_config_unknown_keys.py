@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth train --config` used to drop unrecognised keys, so `learning_rate` at the
-top level, or a CLI-style spelling inside a section, trained on defaults in silence."""
+"""Unknown config keys must not silently train on defaults."""
 
 from __future__ import annotations
 
@@ -109,6 +108,18 @@ def test_cli_periodic_saves_keep_every_checkpoint(tmp_path):
 
     assert kwargs["save_steps"] == 30
     assert kwargs["save_total_limit"] == 0
+
+
+def test_wandb_project_variable_applies_unless_a_project_is_named(tmp_path, monkeypatch):
+    def project(body):
+        return load_config(_write(tmp_path, body)).training_kwargs()["wandb_project"]
+
+    unnamed = "logging:\n  enable_wandb: true\n"
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    assert project(unnamed) == "from-env"
+    assert project(unnamed + "  wandb_project: named\n") == "named"
+    monkeypatch.delenv("WANDB_PROJECT")
+    assert project(unnamed) == "unsloth-training"
 
 
 @pytest.mark.parametrize("name", ["full_finetune.yaml", "lora_text.yaml", "vision_lora.yaml"])

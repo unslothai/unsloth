@@ -10,7 +10,6 @@ export function messageTimestamp(message: {
   return time !== undefined && Number.isFinite(time) ? time : undefined;
 }
 
-/** When a reply finished, else when it was created; none while it is running or awaiting tool approval. */
 export function replyFinishedTimestamp(message: {
   createdAt?: Date;
   status?: { type?: string };
@@ -19,7 +18,6 @@ export function replyFinishedTimestamp(message: {
   const status = message.status?.type;
   if (status === "running" || status === "requires-action") return undefined;
   const custom = message.metadata?.custom;
-  // Deep Research replies record only their run; completedAt stays null until it ends.
   const research = custom?.researchRun as { completedAt?: unknown } | undefined;
   if (research && typeof research === "object") {
     return typeof research.completedAt === "number" && Number.isFinite(research.completedAt)
@@ -39,7 +37,7 @@ export function replyFinishedTimestamp(message: {
       ? timing.streamStartTime + timing.totalStreamTime
       : undefined;
   const streamEnd = timingEnd !== undefined && Number.isFinite(timingEnd) ? timingEnd : undefined;
-  // A stopped or failed reply's timing is its last round; responseDetails may be an earlier tool round's.
+  // A stopped or failed reply's responseDetails may be from an earlier tool round.
   const end = status === "incomplete" ? (streamEnd ?? finishedAt) : (finishedAt ?? streamEnd);
   return end ?? messageTimestamp(message);
 }

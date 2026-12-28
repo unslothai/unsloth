@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { create } from "zustand";
 
 import * as dropPaths from "../src/features/native-intents/drop-paths.ts";
@@ -131,8 +131,9 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
           prop.initializer?.getText(source) === '"base"',
       ),
   );
+  const targetBindings = ["attachmentThreadId", "baseAttachmentTarget"].map(declaration);
   const rendered = evaluate<StubElement>(
-    `return (${runtime.getText(source)});`,
+    `${targetBindings.join("\n")} return (${runtime.getText(source)});`,
     {
       ChatRuntimeProvider: "runtime",
       baseView: view,
@@ -142,10 +143,10 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       markProjectRuntimeReady: () => {},
       handleCompactionCountChange: () => {},
       NativeAttachmentTargetContext: { Provider: "target" },
-      NativeAttachmentOwnerScopeContext: { Provider: "owner" },
-      baseAttachmentOwnerScope: view.mode === "project" ? targetKey : null,
       NativeAttachmentDragContext: { Provider: "drag" },
       baseAttachmentTargetKey: targetKey,
+      unroutedThreadId: null,
+      useMemo: (get: () => unknown) => get(),
       nativeModelDropState: { status: dragging ? "attach" : "idle" },
       ProjectLanding: "project",
       SingleContent: "single",
@@ -155,6 +156,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       closeEditorPreview: () => {},
       TemporaryChatSaveBridge: "temporary-save",
       ChatFilesBridge: "chat-files",
+      WorkspaceBridges: "workspace-bridges",
       currentProject: { name: "Project" },
       currentProjectItems: [],
       rotateProjectNewThreadNonce: () => {},
@@ -167,21 +169,19 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
     component: unknown;
     target: unknown;
     dragging: unknown;
-    ownerScope: unknown;
   }> = [];
-  function walk(value: unknown, target?: unknown, drag?: unknown, ownerScope?: unknown) {
+  function walk(value: unknown, target?: unknown, drag?: unknown) {
     if (Array.isArray(value)) {
-      for (const child of value) walk(child, target, drag, ownerScope);
+      for (const child of value) walk(child, target, drag);
       return;
     }
     if (!value || typeof value !== "object" || !("props" in value)) return;
     const node = value as StubElement;
     if (node.type === "target") target = node.props.value;
     if (node.type === "drag") drag = node.props.value;
-    if (node.type === "owner") ownerScope = node.props.value;
     if (node.type === "project" || node.type === "single")
-      found.push({ component: node.type, target, dragging: drag, ownerScope });
-    walk(node.props.children, target, drag, ownerScope);
+      found.push({ component: node.type, target, dragging: drag });
+    walk(node.props.children, target, drag);
   }
   walk(rendered);
   return found;
@@ -228,6 +228,7 @@ async function harness(
   let mounted = false;
   let dispose: (() => void) | undefined;
   const errors: string[] = [];
+  const descriptions: string[] = [];
   let deliver!: (event: {
     payload: {
       type: string;
@@ -247,7 +248,14 @@ async function harness(
     {
       "@/lib/api-base": { isTauri: true },
       "@/lib/toast": {
-        toast: { error: (message: string) => errors.push(message) },
+        toast: {
+          error(message: string, options?: { description?: string }) {
+            errors.push(message);
+            if (options?.description) {
+              descriptions.push(options.description);
+            }
+          },
+        },
       },
       react: {
         useRef: () => optionsRef,
@@ -291,6 +299,7 @@ async function harness(
   return {
     store: realStore,
     errors,
+    descriptions,
     get options() {
       return options;
     },
@@ -322,9 +331,8 @@ for (const [label, view] of [
       assert.deepEqual(consumerContexts(view, key), [
         {
           component: view.mode,
-          target: key,
+          target: { key, threadId: "threadId" in view ? view.threadId : null },
           dragging: true,
-          ownerScope: view.mode === "project" ? key : null,
         },
       ]);
       const paths = [
@@ -370,6 +378,79 @@ for (const [label, view] of [
   });
 }
 
+test("a mixed drop queues valid files and names each skipped file", async () => {
+  const registered: string[] = [];
+  const h = await harness(
+    { mode: "single", threadId: "chat" },
+    "draft",
+    (path) => {
+      registered.push(path);
+      if (path.endsWith("locked.pdf")) {
+        return Promise.reject(new Error("Permission denied"));
+      }
+      return Promise.resolve(intent(path));
+    },
+  );
+  try {
+    const key = h.options.attachmentTargetKey;
+    assert.ok(key);
+    const paths = ["/tmp/a.pdf", "/tmp/b.png", "/tmp/locked.pdf"];
+    const batch = [...paths, "/tmp/skip.dmg", "C:\\docs\\other.unknown"];
+    await h.dispatch("enter", batch);
+    assert.deepEqual(h.overlay, { status: "attach" });
+    await h.dispatch("drop", batch);
+    assert.deepEqual(registered.sort(), paths);
+    const state = h.store.getState();
+    assert.deepEqual(
+      state.takeOpenDocumentAttachments(key).map((item) => item.id),
+      paths.slice(0, 2),
+    );
+    assert.equal(state.imageDropFailures[key], 1);
+    assert.deepEqual(h.descriptions, [
+      [
+        "skip.dmg: Unsupported file type",
+        "other.unknown: Unsupported file type",
+        "locked.pdf: Permission denied",
+      ].join("\n"),
+    ]);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("a skipped file signals a failed drop only in the original chat", async () => {
+  let release!: () => void;
+  const registering = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const h = await harness(
+    { mode: "project", projectId: "project" },
+    "draft",
+    async (path) => {
+      await registering;
+      return intent(path);
+    },
+  );
+  try {
+    const key = h.options.attachmentTargetKey;
+    assert.ok(key);
+    const pending = h.dispatch("drop", ["a.wav", "b.mp4", "skip.dmg"]);
+    assert.equal(h.store.getState().registeringAudioDrops, 1);
+    h.navigate({ mode: "single", threadId: "other" });
+    release();
+    await pending;
+    const state = h.store.getState();
+    assert.deepEqual(state.audioDropFailures, { [key]: 1 });
+    assert.deepEqual(state.videoDropFailures, { [key]: 1 });
+    assert.equal(state.registeringAudioDrops + state.registeringVideoDrops, 0);
+    assert.equal(state.takeAudioAttachments(key)[0].id, "a.wav");
+    assert.equal(state.takeVideoAttachments(key)[0].id, "b.mp4");
+  } finally {
+    release();
+    h.dispose();
+  }
+});
+
 test("Compare rejects attachments and models before registering a path", async () => {
   let registrations = 0;
   const h = await harness(
@@ -384,9 +465,11 @@ test("Compare rejects attachments and models before registering a path", async (
     await h.dispatch("enter", ["/tmp/notes.pdf"]);
     assert.equal(h.overlay.status, "invalid");
     await h.dispatch("drop", ["/tmp/notes.pdf"]);
+    await h.dispatch("drop", ["/tmp/notes.pdf", "/tmp/skip.dmg"]);
     await h.dispatch("drop", ["/tmp/model.gguf"]);
     assert.equal(registrations, 0);
     assert.deepEqual(h.errors, [
+      h.options.dropsUnsupportedReason,
       h.options.dropsUnsupportedReason,
       h.options.dropsUnsupportedReason,
     ]);
@@ -449,120 +532,16 @@ for (const [label, nextView, nextNonce] of [
 }
 
 
-// Evaluates the fragment with one persistent ref, as ChatPage does across route changes.
-function ownerScopeRenders() {
-  const start = findNode(
-    (node) =>
-      ts.isIfStatement(node) && node.expression.getText(source) === "projectChatShownId",
-  ).getStart(source);
-  const end = findNode(
-    (node) =>
-      ts.isVariableDeclaration(node) &&
-      node.name.getText(source) === "baseAttachmentOwnerScope",
-  ).parent.parent.end;
-  const remembered = { current: new Map<string, string>() };
-  return {
-    remembered: remembered.current,
-    render({
-      baseView,
-      baseAttachmentTargetKey,
-      projectChatShownId = null,
-      nativeAttachmentTargetKey = baseAttachmentTargetKey,
-    }: {
-      baseView: View | null;
-      baseAttachmentTargetKey: string;
-      projectChatShownId?: string | null;
-      nativeAttachmentTargetKey?: string;
-    }): string | null {
-      return evaluate<string | null>(
-        `${source.text.slice(start, end)} return baseAttachmentOwnerScope;`,
-        {
-          nativeAttachmentScopesByThread: remembered,
-          baseView,
-          baseAttachmentTargetKey,
-          projectChatShownId,
-          nativeAttachmentTargetKey,
-        },
-      );
-    },
-  };
+function rememberScope(remembered: Map<string, string>, projectChatShownId: string, nativeAttachmentTargetKey: string) {
+  const statement = findNode(
+    (node) => ts.isIfStatement(node) && node.expression.getText(source) === "projectChatShownId",
+  );
+  evaluate(statement.getText(source), {
+    nativeAttachmentScopesByThread: { current: remembered },
+    projectChatShownId,
+    nativeAttachmentTargetKey,
+  });
 }
-
-test("project owners remember saved threads without binding an unsaved draft", () => {
-  const h = ownerScopeRenders();
-  const first = {
-    baseView: { mode: "project", projectId: "first-project" } as View,
-    baseAttachmentTargetKey: "project:first-project:first-draft",
-  };
-  assert.equal(h.render(first), first.baseAttachmentTargetKey);
-  assert.equal(h.remembered.size, 0);
-
-  assert.equal(
-    h.render({ ...first, projectChatShownId: "first-thread" }),
-    first.baseAttachmentTargetKey,
-  );
-  assert.equal(h.remembered.get("first-thread"), first.baseAttachmentTargetKey);
-  assert.equal(
-    h.render({
-      baseView: { mode: "single", threadId: "first-thread" },
-      baseAttachmentTargetKey: "single:first-thread",
-    }),
-    first.baseAttachmentTargetKey,
-  );
-
-  const second = {
-    baseView: { mode: "project", projectId: "second-project" } as View,
-    baseAttachmentTargetKey: "project:second-project:second-draft",
-    projectChatShownId: "second-thread",
-  };
-  assert.equal(h.render(second), second.baseAttachmentTargetKey);
-  assert.equal(h.remembered.get("second-thread"), second.baseAttachmentTargetKey);
-  assert.equal(
-    h.render({
-      baseView: { mode: "single", threadId: "first-thread" },
-      baseAttachmentTargetKey: "single:first-thread",
-    }),
-    first.baseAttachmentTargetKey,
-  );
-  assert.equal(h.remembered.size, 2);
-});
-
-test("Compare keeps the background project's owner while unrelated singles remain unscoped", () => {
-  const h = ownerScopeRenders();
-  const baseView: View = { mode: "project", projectId: "project" };
-  const baseAttachmentTargetKey = "project:project:original-draft";
-  h.render({ baseView, baseAttachmentTargetKey, projectChatShownId: "saved" });
-  assert.equal(
-    h.render({
-      baseView,
-      baseAttachmentTargetKey,
-      nativeAttachmentTargetKey: "compare:comparison",
-    }),
-    baseAttachmentTargetKey,
-  );
-  assert.equal(h.remembered.get("saved"), baseAttachmentTargetKey);
-  assert.equal(
-    h.render({
-      baseView: { mode: "single", threadId: "saved" },
-      baseAttachmentTargetKey: "single:saved",
-      nativeAttachmentTargetKey: "compare:comparison",
-    }),
-    baseAttachmentTargetKey,
-  );
-  for (const unrelated of [
-    null,
-    { mode: "single", threadId: "unrelated" },
-    { mode: "single", newThreadNonce: "new-standalone" },
-  ] as Array<View | null>) {
-    assert.equal(
-      h.render({
-        baseView: unrelated,
-        baseAttachmentTargetKey: "single:unrelated",
-      }),
-      null,
-    );
-  }
-});
 
 for (const finishInSavedChat of [true, false]) {
   const destination = finishInSavedChat ? "its thread route" : "another chat";
@@ -572,17 +551,13 @@ for (const finishInSavedChat of [true, false]) {
     const project: View = { mode: "project", projectId: "project" };
     const saved: View = { mode: "single", threadId: "saved" };
     const other: View = { mode: "single", threadId: "other" };
-    const owner = ownerScopeRenders();
+    const remembered = new Map<string, string>();
     const h = await harness(project, "draft", async (path) => {
       await registration;
       return intent(path);
-    }, owner.remembered);
+    }, remembered);
     try {
-      owner.render({
-        baseView: project,
-        baseAttachmentTargetKey: h.options.attachmentTargetKey!,
-        projectChatShownId: saved.threadId,
-      });
+      rememberScope(remembered, saved.threadId!, h.options.attachmentTargetKey!);
       const drop = h.dispatch("drop", ["/tmp/notes.pdf"]);
       h.navigate(finishInSavedChat ? saved : other);
       release();

@@ -155,8 +155,6 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   const tabClass = mobile
     ? "h-10 flex-1 rounded-full px-3 text-ui-13"
     : "h-9 flex-1 rounded-full px-3 text-ui-12p5";
-  // Recent searches surface while the empty search field is focused, only on
-  // Discover (on-device search is a local filter and isn't recorded).
   const recentSearches = useRecentSearches();
   const [searchFocused, setSearchFocused] = useState(false);
   const isDiscover = tab === "discover";
@@ -348,7 +346,12 @@ export const ModelsToolbar = memo(function ModelsToolbar({
       <div
         ref={searchWrapRef}
         data-tour="hub-search"
-        className="relative min-w-0 flex-1 lg:min-w-[calc(220px*var(--ui-space-scale,1))] lg:flex-[1_1_220px]"
+        className={cn(
+          "relative min-w-0 flex-1",
+          tab === "downloaded"
+            ? "lg:min-w-[calc(150px*var(--ui-space-scale,1))] lg:flex-[1_1_150px]"
+            : "lg:min-w-[calc(220px*var(--ui-space-scale,1))] lg:flex-[1_1_220px]",
+        )}
       >
         <HugeiconsIcon
           icon={Search01Icon}
@@ -519,7 +522,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Format filter"
               className={cn(
                 triggerBase,
-                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
+                "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
               )}
             />
           )}
@@ -532,7 +535,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Sort on-device models"
               className={cn(
                 triggerBase,
-                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
+                "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
               )}
               triggerContent={
                 <span className="flex items-center gap-1">

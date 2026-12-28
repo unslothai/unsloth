@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 Trainer checkpoints on a gloo CPU world of 2 (fsdp2_native.py loaded on its own):
-
-* `Trainer._load_best_model` (load_best_model_at_end) goes through the native loader, LoRA and full;
-* a resume restores persistent buffers (a routing bias), not only parameters;
-* `Trainer.save_model` of a LoRA model writes the frozen tensors PEFT saves: the resized embedding
-  tables and an inactive adapter, with their full values.
-Plus the CPU-only unit checks of the process-group bootstrap and the bitsandbytes optimizer swap."""
-
 import multiprocessing
 import os
 
@@ -36,8 +28,7 @@ def _free_port():
 
 
 def _stub_unsloth_save():
-    """unsloth/save.py needs the whole package (GPU); the hook only needs its PEFT selector, taken
-    verbatim from the source."""
+    """unsloth/save.py needs a GPU, so only its PEFT selector is taken verbatim from the source."""
     if "unsloth.save" in sys.modules:
         return
     path = os.path.join(REPO, "unsloth", "save.py")
@@ -80,7 +71,6 @@ def _model(
             for module in (model.get_input_embeddings(), model.get_output_embeddings()):
                 module.weight.normal_(0, 0.02, generator = g)
     if buffers:
-        # Persistent buffers outside and inside a block (DeepSeek-like routing correction bias).
         model.model.register_buffer("running_scale", torch.full((4,), float(seed)))
         model.model.layers[0].mlp.register_buffer("route_bias", torch.arange(4.0) * seed)
     if lora:
@@ -155,8 +145,7 @@ def _worker(rank, world, port, out, case, tmp):
             except Exception as exc:
                 res["load_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         elif case == "full_save_wait":
-            # Full finetuning: only rank 0 writes the gathered model. Slow its write down; rank 1
-            # must not return from save_model before the files exist.
+            # Slow rank 0's write: rank 1 must not return from save_model before the files exist.
             import time
 
             src = native.shard_model(_model(False, 1, tmp), cfg)
@@ -270,9 +259,6 @@ def test_trainer_save_writes_frozen_peft_tensors(tmp_path):
     assert r["diff"] == 0.0 and r["other_diff"] == 0.0, r
 
 
-# ---- CPU unit checks (no process group) -------------------------------------------------------
-
-
 def test_bootstrap_uses_gloo_without_nccl(monkeypatch):
     import torch.distributed as dist
 
@@ -307,7 +293,7 @@ def test_bootstrap_uses_gloo_without_nccl(monkeypatch):
     ],
 )
 def test_bnb_optimizers_without_torch_equivalent_are_refused(optim, monkeypatch):
-    # Lion / AdEMAMix step local shards by default; without that (UNSLOTH_FSDP2_BNB_LOCAL=0) nothing replaces them.
+    # With UNSLOTH_FSDP2_BNB_LOCAL=0, nothing replaces Lion / AdEMAMix.
     monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
     native = _load_native()
     args = types.SimpleNamespace(optim = optim)
@@ -328,14 +314,13 @@ def test_bnb_optimizers_without_torch_equivalent_are_refused(optim, monkeypatch)
     ],
 )
 def test_bnb_optimizers_switch_to_torch(optim, target, monkeypatch):
-    # bitsandbytes Adam / AdamW step local shards by default; UNSLOTH_FSDP2_BNB_LOCAL=0 switches them.
+    # UNSLOTH_FSDP2_BNB_LOCAL=0 switches bitsandbytes Adam / AdamW to torch.
     monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
     native = _load_native()
     args = types.SimpleNamespace(optim = optim)
     native._swap_bnb_optimizer(args)
     value = str(getattr(args.optim, "value", args.optim))
     assert value in (target, target + "_fused"), value  # fused only when CUDA is visible
-    # Every bitsandbytes optimizer transformers knows is either switched or refused.
     try:
         from transformers.trainer_optimizer import _BITSANDBYTES_OPTIMIZERS
     except ImportError:
@@ -353,15 +338,13 @@ def test_bnb_adam_is_kept_for_local_shards(optim):
     args = types.SimpleNamespace(optim = optim)
     assert native._swap_bnb_optimizer(args) is False
     assert args.optim == optim
-    # Kept names are either switched (Adam / AdamW) or refused (Lion / AdEMAMix) when local shards are off.
     assert set(native._BNB_LOCAL_SHARD_OPTIMS) <= set(native._BNB_OPTIMS) | set(
         native._BNB_UNSUPPORTED
     )
 
 
 def _non_blockwise_adamw8bit():
-    """bitsandbytes Adam with per-tensor 8-bit state (block_wise = False, the kwarg older bitsandbytes
-    takes): an Optimizer2State 'adam' subclass the class check alone accepts."""
+    """An 8-bit Adam with block_wise = False, which the class check alone accepts."""
     import bitsandbytes as bnb
 
     class NonBlockwiseAdamW8bit(bnb.optim.AdamW8bit):
@@ -390,8 +373,7 @@ def test_bnb_optimizer_cls_preflight_uses_the_localization_predicate(which):
 
 
 def test_cpu_shards_keep_the_torch_adamw_switch_when_bnb_cannot_step_cpu(monkeypatch):
-    """CPU-offloaded / CPU-mesh shards are CPU tensors; bitsandbytes releases before 0.50 refuse CPU
-    inputs in the 8-bit Adam step, so adamw_8bit falls back to torch's AdamW there."""
+    """bitsandbytes before 0.50 refuses CPU tensors in the 8-bit Adam step."""
     pytest.importorskip("bitsandbytes")
     native = _load_native()
     import unsloth.models.fsdp2_bnb_optim as local_shards
@@ -408,14 +390,12 @@ def test_cpu_shards_keep_the_torch_adamw_switch_when_bnb_cannot_step_cpu(monkeyp
         assert (value == "adamw_8bit") == kept, (cpu_shards, can_step_cpu, value)
         if not kept:
             assert value in ("adamw_torch", "adamw_torch_fused"), value
-    # A prebuilt bitsandbytes optimizer over CPU tensors is then not localized (and refused).
     import bitsandbytes as bnb
 
     opt = bnb.optim.AdamW8bit([torch.nn.Parameter(torch.zeros(4))])
     assert native._localize_bnb_optimizer(opt) is False
     with pytest.raises(ValueError, match = "cannot"):
         native._refuse_bnb_optimizer_instance(opt)
-    # Where the shards will live: UNSLOTH_FSDP2_CPU_OFFLOAD, a CPU Trainer, or no CUDA device.
     monkeypatch.setattr(native.torch.cuda, "is_available", lambda: True)
     args = types.SimpleNamespace(use_cpu = False, no_cuda = False)
     monkeypatch.delenv("ACCELERATE_USE_CPU", raising = False)
@@ -427,42 +407,41 @@ def test_cpu_shards_keep_the_torch_adamw_switch_when_bnb_cannot_step_cpu(monkeyp
     assert native._native_shards_on_cpu(None, types.SimpleNamespace(use_cpu = True)) is True
 
 
-def _q_galore_class():
-    """unsloth/optimizers/q_galore_adamw.py loaded on its own (unsloth_zoo's device helper stubbed)."""
+def _q_galore_class(monkeypatch):
     import importlib.util
 
     zoo = types.ModuleType("unsloth_zoo.device_type")
     zoo.device_synchronize = lambda *a, **k: None
-    sys.modules.setdefault("unsloth_zoo", types.ModuleType("unsloth_zoo"))
-    sys.modules["unsloth_zoo.device_type"] = zoo
+    if "unsloth_zoo" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.device_type", zoo)
     optimizers = types.ModuleType("unsloth.optimizers")
     optimizers.__path__ = [os.path.join(REPO, "unsloth", "optimizers")]
-    sys.modules["unsloth.optimizers"] = optimizers
+    monkeypatch.setitem(sys.modules, "unsloth.optimizers", optimizers)
     name = "unsloth.optimizers.q_galore_adamw"
     spec = importlib.util.spec_from_file_location(
         name, os.path.join(REPO, "unsloth", "optimizers", "q_galore_adamw.py")
     )
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
     return module.QGaLoreAdamW8bit
 
 
-def test_q_galore_is_refused_not_localized():
+def test_q_galore_is_refused_not_localized(monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     native = _load_native()
     from unsloth.models.fsdp2_bnb_optim import supports_local_shards
 
-    QGaLoreAdamW8bit = _q_galore_class()
+    QGaLoreAdamW8bit = _q_galore_class(monkeypatch)
     opt = QGaLoreAdamW8bit([torch.nn.Parameter(torch.zeros(64, 64))], lr = 1e-3)
-    assert opt.optimizer_name == "adam"  # what the old predicate keyed on
+    assert opt.optimizer_name == "adam"
     assert supports_local_shards(opt) is False and supports_local_shards(QGaLoreAdamW8bit) is False
     assert native._localize_bnb_optimizer(opt) is False
     with pytest.raises(ValueError, match = "Q-GaLore"):
         native._refuse_bnb_optimizer_instance(opt)
     with pytest.raises(ValueError, match = "cannot"):
         native._refuse_bnb_optimizer_cls((QGaLoreAdamW8bit, {"lr": 1e-3}))
-    # bitsandbytes' own Adam classes still step local shards.
     for cls in (
         bnb.optim.AdamW8bit,
         bnb.optim.Adam8bit,

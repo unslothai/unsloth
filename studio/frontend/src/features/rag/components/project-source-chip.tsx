@@ -5,7 +5,6 @@ import { DocumentStatusChip } from "./document-status-chip";
 import { RagDocumentTrigger } from "./rag-document-trigger";
 import type { TrackedDocument } from "./use-rag-documents";
 
-/** A Sources tab chip whose name opens the file, as the chat with files cards do. */
 export function ProjectSourceChip({
   doc,
   onRemove,
@@ -23,6 +22,7 @@ export function ProjectSourceChip({
       progress={doc.progress}
       stage={doc.stage}
       error={doc.error}
+      unreadPages={doc.unreadPages}
       onRemove={onRemove}
       onRetry={onRetry}
       openTrigger={

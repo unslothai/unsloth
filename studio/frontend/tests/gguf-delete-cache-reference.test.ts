@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 function readSource(path: string) {
   const text = readFileSync(new URL(path, import.meta.url), "utf8");
@@ -44,7 +44,7 @@ test("the variant model declares cache_ref, so the reference survives parsing", 
 
 test("a logical quant delete carries the copy its own row was listed in", () => {
   const expanderCall = pickers.text.match(
-    /await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\)/,
+    /await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path, together\)/,
   );
   assert.ok(expanderCall, "the expander row must hand its listed copy to the delete");
   const impact = pickers.text.match(
@@ -121,7 +121,7 @@ test("a redacted listing keeps the copy on the picker rows and their previews", 
 
   assert.match(
     pickers.text,
-    /await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\)/,
+    /await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path, together\)/,
     "the expander delete must prefer the reference",
   );
   assert.match(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads must pass encoding utf-8, since the Windows locale codepage mojibakes non-ASCII model text."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ def test_config_json_round_trips_non_ascii(tmp_path: Path) -> None:
 
 
 def test_tokenizer_config_round_trips_non_ascii_chat_template(tmp_path: Path) -> None:
-    """Chat templates commonly hold ``→`` and smart quotes, which cp1252 mangles."""
     from utils import transformers_version
 
     template = "{{ '→ Grüße 世界' }}"
@@ -49,9 +46,7 @@ def test_tokenizer_config_round_trips_non_ascii_chat_template(tmp_path: Path) ->
 
 
 def test_config_json_survives_a_utf8_bom(tmp_path: Path) -> None:
-    """Notepad wrote "UTF-8 with BOM" by default for years, so hand-edited
-    configs on Windows carry one. Plain utf-8 keeps the BOM and json.load then
-    fails on it; utf-8-sig strips it and is identical otherwise."""
+    """utf-8-sig strips Notepad's BOM; plain utf-8 keeps it."""
     from utils import transformers_version
 
     name = "Grüße 世界"
@@ -68,12 +63,10 @@ def test_config_json_survives_a_utf8_bom(tmp_path: Path) -> None:
 
 
 def test_remote_code_scan_reads_non_ascii_sources(tmp_path: Path) -> None:
-    """A German Windows profile also puts umlauts in the model sources scanned."""
     from utils.security import remote_code_scan
 
     source = "# Grüße über Öl\nVALUE = '世界'\n"
-    # newline = "" pins the bytes on disk, so Windows line end translation cannot make the
-    # read back differ by \r. open() because Path.write_text() only grew newline in 3.10.
+    # newline="" stops Windows translating line endings; write_text() lacks it before 3.10.
     with open(
         tmp_path / "modeling_custom.py",
         "w",
@@ -88,8 +81,7 @@ def test_remote_code_scan_reads_non_ascii_sources(tmp_path: Path) -> None:
 
 
 def test_model_config_reads_do_not_rely_on_the_locale_encoding(tmp_path: Path) -> None:
-    """Uses -X warn_default_encoding so a missing encoding= fails on every platform, not only Windows."""
-    # The readers swallow exceptions, so record the warnings instead of raising.
+    # The readers swallow exceptions, so record warnings rather than raise.
     script = textwrap.dedent(
         f"""
         import sys, warnings
@@ -128,7 +120,6 @@ def test_model_config_reads_do_not_rely_on_the_locale_encoding(tmp_path: Path) -
 
 
 def test_utf8_child_env_round_trips_non_ascii(tmp_path: Path) -> None:
-    """Python children encode stdout with the locale, so utf8_child_env must force utf-8."""
     from utils.child_stdio import utf8_child_env
 
     payload = "Grüße über Öl → 世界"
@@ -153,7 +144,7 @@ def test_utf8_child_env_round_trips_non_ascii(tmp_path: Path) -> None:
 
 
 def test_python_children_are_told_to_emit_utf8() -> None:
-    """A child decoded as utf-8 must also write utf-8, or a cp1252 console mangles it."""
+    """A child decoded as utf-8 must also write utf-8, or cp1252 mangles it."""
     import ast
 
     offenders: list[str] = []
@@ -162,7 +153,16 @@ def test_python_children_are_told_to_emit_utf8() -> None:
         if any(p in ("tests", "node_modules", "plugins", "__pycache__") for p in parts):
             continue
         source = path.read_text(encoding = "utf-8")
-        for node in ast.walk(ast.parse(source, filename = str(path))):
+        tree = ast.parse(source, filename = str(path))
+        told = ["utf8_child_env", "PYTHONIOENCODING"]
+        if "utf8_child_env(" in source and "sys.executable" in source:
+            lines = source.splitlines()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    body = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+                    if "utf8_child_env(" in body and "return " in body and "Popen(" not in body:
+                        told.append(f"env = {node.name}(")
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
@@ -171,7 +171,7 @@ def test_python_children_are_told_to_emit_utf8() -> None:
             segment = ast.get_source_segment(source, node) or ""
             if "sys.executable" not in segment or 'encoding = "utf-8"' not in segment:
                 continue
-            if "utf8_child_env" in segment or "PYTHONIOENCODING" in segment:
+            if any(name in segment for name in told):
                 continue
             offenders.append(f"{path.name}:{node.lineno}")
 

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Only a trailing `;base64` counts; elsewhere it is an ordinary parameter.
 const DATA_URI_BASE64_RE = /;[ \t]*base64[ \t]*$/i;
 const PERCENT_ESCAPE_RE = /%([0-9a-f]{2})/gi;
 const DEFAULT_MIME_TYPE = "text/plain;charset=US-ASCII";
 const PERCENT = 0x25;
-// The URL parser strips leading/trailing C0 and space and every tab/newline; escaped %0A stays payload.
+// Like the URL parser, strip tabs and newlines; an escaped %0A stays payload.
 const URL_WHITESPACE_RE = /[\t\n\r]/g;
 const HAS_URL_WHITESPACE_RE = /[\t\n\r]/;
 const DATA_SCHEME = "data:";
@@ -29,7 +28,6 @@ function trimUrlControls(url: string): string {
 
 function normalizeUrl(url: string): string {
   const trimmed = trimUrlControls(url);
-  // Test first so the common case does not copy a multi-megabyte string.
   return HAS_URL_WHITESPACE_RE.test(trimmed)
     ? trimmed.replace(URL_WHITESPACE_RE, "")
     : trimmed;
@@ -40,15 +38,13 @@ export interface DecodedDataUri {
   mimeType: string;
 }
 
-/** URL schemes are case-insensitive. */
 export function isDataUri(url: string): boolean {
-  // Matched in place: any number of leading controls is legal.
   let index = 0;
   while (index < url.length && url.charCodeAt(index) <= 0x20) {
     index += 1;
   }
   for (const expected of DATA_SCHEME) {
-    // Tabs and newlines go anywhere, but a space does not, as in all three engines.
+    // Tabs and newlines go anywhere, not spaces.
     while (index < url.length && isUrlWhitespace(url.charCodeAt(index))) {
       index += 1;
     }
@@ -82,15 +78,13 @@ function escapeAt(data: string, index: number): number {
   return high < 0 || low < 0 ? -1 : high * 16 + low;
 }
 
-/** Byte-oriented like the browser's parser: decodeURIComponent throws on non-UTF-8 binary.
- * One growable buffer, since payloads reach tens of megabytes. */
+/** Not decodeURIComponent: it throws on non-UTF-8 binary. */
 function percentDecodeOctets(data: string): Uint8Array {
   const encoder = new TextEncoder();
   if (!data.includes("%")) {
     return encoder.encode(data);
   }
 
-  // Escapes shrink and ASCII is 1:1, so the source length fits all but non-ASCII payloads.
   let out = new Uint8Array(data.length);
   let length = 0;
 
@@ -168,13 +162,11 @@ export function decodeDataUri(rawDataUri: string): DecodedDataUri {
   )
     .split(";", 1)[0]
     .trim();
-  // Without a slash it is not a media type; fall back to the RFC 2397 default.
   const mimeType = essence.includes("/") ? essence : DEFAULT_MIME_TYPE;
 
   if (!isBase64) {
     return { bytes: percentDecodeOctets(data), mimeType };
   }
-  // A base64 payload may carry its own escapes (`SGVsbG8%3D`).
   const payload = data.includes("%")
     ? data.replace(PERCENT_ESCAPE_RE, (_match, hex: string) =>
         String.fromCharCode(Number.parseInt(hex, 16)),
