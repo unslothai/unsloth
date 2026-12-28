@@ -13567,8 +13567,7 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
-# Windows, 32 GB CUDA card, UD-Q4_K_XL with 8-bit K/V, one chat, no picture file on the card: llama.cpp gives up CUDA graphs when
-# its own process sees under about 180 MiB free (it saw 62 to 116) and wrote 1.27x slower. nvidia-smi shows about 500 more.
+# llama.cpp gives up CUDA graphs, and writes slower, when its own process sees under about 180 MiB free (nvidia-smi shows ~500 more).
 _QWEN4_WIN_GRAPH_ROOM_MIB = 256
 _QWEN4_WIN_GRAPH_ROOM_MIN_TOTAL_MIB = 28672
 _QWEN4_WIN_GRAPH_ROOM_ENV = "UNSLOTH_WINDOWS_GRAPH_ROOM"
@@ -55215,7 +55214,7 @@ class LlamaCppBackend:
                             and _res_arch == "qwen4exp"
                             and _qwen4_vk_quant(gguf_path or model_path) == "q4"
                             and (cache_type_kv or "").lower() == "q8_0"
-                            and _res_n == 1
+                            and len(_res_on) == 1
                             and not _res_ext_default
                             and not explicit_ctx
                             and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
@@ -55235,7 +55234,7 @@ class LlamaCppBackend:
                             _res_before_mib - _res_footprint_mib(0, int(effective_ctx * 0.95))
                             < _res_graph_room_mib
                         ):
-                            _res_graph_room_mib = 0  # would cost more than 5% of the context
+                            _res_graph_room_mib = 0  # would cost more than about 5% of the context
                         _pre_raise = (
                             n_batch,
                             n_ubatch,
