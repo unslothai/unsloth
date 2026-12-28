@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 import string
+import sys
 import tempfile
 import threading
 import time
@@ -21,7 +22,8 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, AsyncIterator, Callable, NamedTuple
+from itertools import groupby
+from typing import Any, AsyncIterator, Callable, Iterable, NamedTuple
 
 import httpx
 
@@ -51,6 +53,7 @@ from core.inference.tools import (
     is_high_risk_tool_call,
     mcp_search_tools,
     mcp_thread_scope,
+    rag_autoinject_reaches_retrieval,
 )
 from core.inference.web_access_policy import check_url_access, website_policy_prompt
 from core.research.parsing import (
@@ -665,6 +668,34 @@ def _research_attachments(
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
     return dict(reversed(texts))
+
+
+def _thread_documents(run: dict, question: str) -> tuple[dict[str, list[dict]], bool]:
+    from core.rag import config
+    from core.rag.tool import whole_document_context
+
+    scope = dict(run["config"].get("ragScope") or {})
+    if scope.get("autoinject") == "off":
+        scope["whole_doc"] = False
+    asked = [{"role": "user", "content": question}]
+    if config.WHOLE_DOC_MAX_TOKENS <= 0 or not rag_autoinject_reaches_retrieval(asked, scope)[1]:
+        return {}, False
+    thread_id = scope["thread_id"]
+    whole = whole_document_context(scope_thread_id = thread_id, max_tokens = sys.maxsize)
+    # Like chat: only a local model's context is filled, a connected one bills every token.
+    sendable = config.WHOLE_DOC_FILLS_CONTEXT
+    if not sendable or _external_provider_run(_run_inference_request(run)):
+        limit = config.WHOLE_DOC_MAX_TOKENS
+        sendable = bool(whole_document_context(scope_thread_id = thread_id, max_tokens = limit))
+    documents: dict[str, list[dict]] = {}
+    for _, passages in groupby(whole[1] if whole else (), lambda source: source["documentId"]):
+        sources = list(passages)
+        pages = [list(page) for _, page in groupby(sources, _document_source_citation)]
+        text = _passages_text(
+            [{**page[0], "text": "\n".join(source["text"] for source in page)} for page in pages]
+        )
+        documents[text] = sources
+    return documents, sendable
 
 
 def _research_pictures(run: dict) -> list[dict]:
@@ -1576,6 +1607,15 @@ def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
     return text.rstrip(), sources
 
 
+def _passages_text(sources: list[dict]) -> str:
+    return "\n\n".join(
+        f"Document: {source.get('filename') or 'Document'}"
+        f"{', page ' + str(source.get('page')) if source.get('page') is not None else ''}\n"
+        f"{source.get('text') or source.get('snippet') or ''}"
+        for source in sources
+    )
+
+
 def _mcp_evidence(sources: list[dict]) -> str:
     if not sources:
         return ""
@@ -1586,6 +1626,27 @@ def _mcp_evidence(sources: list[dict]) -> str:
         for source in sources
     )
     return f"\n\nMCP tools:\n{text}"
+
+
+class _Passages(str):
+    sources: list[dict]
+
+
+def _with_sources(text: str, sources: list[dict]) -> _Passages:
+    part = _Passages(text)
+    part.sources = sources
+    return part
+
+
+def _without_documents(note: str | tuple[str, ...], document_ids: set[str]) -> Any:
+    sources = getattr(note[-1], "sources", ())
+    kept = [source for source in sources if source.get("documentId") not in document_ids]
+    if len(kept) == len(sources):
+        return note
+    passages = _passages_text([source for source in kept if source.get("kind") != "mcp"])
+    apps = _mcp_evidence([source for source in kept if source.get("kind") == "mcp"])
+    text = f"Knowledge base:\n{_truncate_evidence(passages, 6000)}{apps}"
+    return (*note[:-1], _with_sources(text, kept)) if kept else note[:-1]
 
 
 def _question_url(question: str, match: re.Match) -> str:
@@ -1661,19 +1722,32 @@ def _as_literal_markdown(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def _with_partly_read_note(report: str, sources: list[dict], unread: dict, *files: str) -> str:
+def _with_partly_read_note(
+    report: str,
+    sources: list[dict],
+    unread: dict,
+    *files: str,
+    searched: Iterable[str] = (),
+) -> str:
     links = [
         f"[{_citation_title(source, source['url'])}]({_escape_link_destination(source['url'])})"
         for source in sources
         if source["url"] in unread
     ]
-    partly_read = ", ".join([*map(_as_literal_markdown, files), *links])
-    if not (report and partly_read):
+    notes = [
+        f"*{lead}, because of length: {', '.join(names)}*"
+        for lead, names in (
+            ("Read only in part", [*map(_as_literal_markdown, files), *links]),
+            ("Only searched, not read in full", [*map(_as_literal_markdown, searched)]),
+        )
+        if names
+    ]
+    if not (report and notes):
         return report
     # A report cut off inside a code block would swallow the note.
     if fence := _closing_fence(report):
         report += f"\n{fence}"
-    return f"{report}\n\n*Read only in part, because of length: {partly_read}*"
+    return "\n\n".join([report, *notes])
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
@@ -3216,17 +3290,16 @@ class ResearchSupervisor:
             # unscraped searches save no excerpt, so completed steps may resume without evidence.
             if web_evidence or rag_evidence or mcp_evidence:
                 completed_steps += 1
+            rag_part = _with_sources(
+                f"Knowledge base:\n{rag_evidence}{mcp_evidence}", accepted_rag_sources
+            )
             title = str(step.get("title") or "Recovered research step")
             heading = f"### {title} ({action})\nInput: {argument}"
             if action == "fetch":
                 _add_page_note(notes, page_notes, argument, heading, f"Result:\n{web_evidence}")
             else:
                 notes.append(
-                    (
-                        heading,
-                        f"Result:\n{web_evidence}",
-                        f"Knowledge base:\n{rag_evidence}{mcp_evidence}",
-                    )
+                    (heading, f"Result:\n{web_evidence}", rag_part)
                     if rag_evidence or mcp_evidence
                     else f"{heading}\nResult:\n{web_evidence}"
                 )
@@ -3519,12 +3592,7 @@ class ResearchSupervisor:
                     document_sources.append({**source, "stepPosition": position})
                 accepted_rag_sources.append(source)
             if accepted_rag_sources:
-                rag_result = "\n\n".join(
-                    f"Document: {source.get('filename') or 'Document'}"
-                    f"{', page ' + str(source.get('page')) if source.get('page') is not None else ''}\n"
-                    f"{source.get('text') or source.get('snippet') or ''}"
-                    for source in accepted_rag_sources
-                )
+                rag_result = _passages_text(accepted_rag_sources)
             elif rag_sources:
                 # Uncataloged chunks lose citations; text-only replies with no chunks are kept.
                 rag_result = ""
@@ -3626,7 +3694,10 @@ class ResearchSupervisor:
             )
             heading = f"### {action['title']} ({action['action']})\nInput: {argument}"
             web_part = f"Result:\n{result}"
-            rag_part = f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}"
+            rag_part = _with_sources(
+                f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}",
+                rag_sources,
+            )
             # Text-only knowledge replies stay behind web results, so they are cut first.
             if action["action"] == "fetch" and not step_failed:
                 _add_page_note(notes, page_notes, argument, heading, web_part)
@@ -3691,7 +3762,14 @@ class ResearchSupervisor:
         await self._check_active(run["id"])
         no_evidence = f"No research step gathered any evidence. {step_error}".rstrip()
         pictures = await asyncio.to_thread(_research_pictures, run)
+        documents: dict[str, list[dict]] = {}
+        sendable = False
+        try:
+            documents, sendable = await asyncio.to_thread(_thread_documents, run, question)
+        except Exception:
+            logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
         attachments_are_only_evidence = pictures_are_only_evidence = False
+        documents_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
             # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
@@ -3704,6 +3782,8 @@ class ResearchSupervisor:
                 made.clear()
             if readable:
                 attachments_are_only_evidence = all(text in attachments for text in readable)
+            elif sendable and documents:
+                documents_are_only_evidence = True
             elif pictures and await asyncio.to_thread(_run_reads_pictures, run):
                 pictures_are_only_evidence = True
             else:
@@ -3769,7 +3849,7 @@ class ResearchSupervisor:
         window = _prompt_char_budget(
             synthesis_max_tokens,
             _run_inference_request(run),
-            published = await _published_context_length(run) if attachments else None,
+            published = await _published_context_length(run) if attachments or sendable else None,
         )
         # The audit is written after attachments are fitted, then joins them in the report prompt.
         audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
@@ -3786,12 +3866,9 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        attachment_room = (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments))
         attachment_text = (
-            _fit_attachments(
-                list(attachments),
-                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments)),
-                attachment_floor,
-            )
+            _fit_attachments(list(attachments), attachment_room, attachment_floor)
             if attachments
             else ""
         )
@@ -3802,6 +3879,36 @@ class ResearchSupervisor:
             if not (pictures and await asyncio.to_thread(_run_reads_pictures, run)):
                 raise ValueError(no_evidence)
             pictures_are_only_evidence = True
+
+        found_notes, texts, read_whole, cut_file = notes, [], [], ()
+        if sendable:
+            unknown = window is None and _external_provider_run(_run_inference_request(run))
+            document_room = math.inf if unknown else max(attachment_room, attachment_floor)
+            document_room -= _prompt_cost(attachment_text)
+            for text in sorted(documents, key = len):
+                if (cost := _prompt_cost(text)) <= document_room:
+                    document_room -= cost
+                    texts.append(text)
+                    read_whole += documents[text]
+            if documents_are_only_evidence and not texts:
+                shortest = min(documents, key = len)
+                texts.append(_fit_attachments([shortest], int(document_room), 0))
+                read_whole += documents[shortest]
+                cut_file = (read_whole[0]["filename"],)
+        documents_block = "\n\n".join(filter(None, texts))
+        if documents_are_only_evidence and not documents_block:
+            raise ValueError(no_evidence)
+        if documents_block:
+            listed = _allowed_document_citations(document_sources)
+            pages = dict.fromkeys(map(_document_source_citation, read_whole))
+            more = " ".join(page for page in pages if page not in listed)
+            documents_block = _shield_untrusted(
+                f"\n\n### The user's documents\n{more and f'Citations: {more}'}\n"
+                f"Knowledge base:\n{documents_block}"
+            )
+            # The passages found in these files would only repeat them.
+            whole_ids = {source["documentId"] for source in read_whole}
+            notes = [_without_documents(note, whole_ids) for note in notes]
 
         made_text = made_block = ""
 
@@ -3863,6 +3970,23 @@ class ResearchSupervisor:
             messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
             return True
 
+        def _drop_documents(
+            messages: list[dict], evidence: str, payloads: list[dict], scaffold: int
+        ) -> str:
+            nonlocal notes, documents_block
+            logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
+            fitted, _ = _fit_synthesis_context(
+                found_notes, payloads, scaffold - len(documents_block), _run_inference_request(run)
+            )
+            messages[1]["content"] = messages[1]["content"].replace(
+                f"\n{_shield_untrusted(evidence)}{documents_block}\n</untrusted_evidence>",
+                f"\n{_shield_untrusted(fitted)}\n</untrusted_evidence>",
+                1,
+            )
+            notes, documents_block = found_notes, ""
+            read_whole.clear()
+            return fitted
+
         async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
             from core.inference.orchestrator import routed_slot
             from core.scheduled_tasks.scheduler import serving_model_reads_pictures
@@ -3912,6 +4036,7 @@ class ResearchSupervisor:
         audit_scaffold_chars = (
             len(audit_system)
             + len(attachments_block)
+            + len(documents_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -3957,7 +4082,8 @@ class ResearchSupervisor:
                     f"<untrusted_research_state_json>\n"
                     f"{_shield_untrusted(audit_state_json)}\n"
                     f"</untrusted_research_state_json>\n\n"
-                    f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
+                    f"<untrusted_evidence>\n"
+                    f"{_shield_untrusted(audit_evidence_text)}{documents_block}\n"
                     f"</untrusted_evidence>"
                 ),
             },
@@ -3983,7 +4109,11 @@ class ResearchSupervisor:
             except (RunCancelled, LeaseLost):
                 raise
             except Exception:
-                if not _shorten_attachments(audit_messages):
+                if documents_block and not documents_are_only_evidence:
+                    audit_evidence_text = _drop_documents(
+                        audit_messages, audit_evidence_text, [research_state], audit_scaffold_chars
+                    )
+                elif not _shorten_attachments(audit_messages):
                     raise
             await self._check_active(run["id"])
         synthesis_audit: dict[str, Any] = {}
@@ -3994,7 +4124,7 @@ class ResearchSupervisor:
                 synthesis_audit = _normalize_synthesis_audit(
                     _parse_json_object(candidate),
                     {source["url"] for source in sources},
-                    _allowed_document_citations(document_sources),
+                    _allowed_document_citations([*document_sources, *read_whole]),
                 )
                 if synthesis_audit:
                     break
@@ -4007,6 +4137,7 @@ class ResearchSupervisor:
             len(report_system)
             + len(language_prompt)
             + len(attachments_block)
+            + len(documents_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -4018,6 +4149,7 @@ class ResearchSupervisor:
             report_system
             + language_prompt
             + attachments_block
+            + documents_block
             + question
             + plan_json
             + source_catalog
@@ -4050,7 +4182,7 @@ class ResearchSupervisor:
         if window is not None:
             # Files were fitted by cost; for the rest, 3 bytes of UTF-8 are about one token.
             beside_bytes = sum(len(part.encode("utf-8", "replace")) for part in beside_history)
-            report_room = window - _prompt_cost(attachments_block) - beside_bytes
+            report_room = window - _prompt_cost(attachments_block + documents_block) - beside_bytes
         synthesis_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
@@ -4090,7 +4222,7 @@ class ResearchSupervisor:
                     f"<untrusted_synthesis_audit_json>\n"
                     f"{_shield_untrusted(synthesis_audit_json)}\n"
                     f"</untrusted_synthesis_audit_json>\n\n"
-                    f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}\n"
+                    f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}{documents_block}\n"
                     f"</untrusted_evidence>"
                     f"{language_prompt}"
                 ),
@@ -4123,15 +4255,22 @@ class ResearchSupervisor:
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
             return _with_partly_read_note(
-                _validate_report(draft, sources, document_sources),
+                _validate_report(draft, sources, [*document_sources, *read_whole]),
                 sources,
                 unread,
                 *(name for text, name in attachments.items() if text not in attachment_text),
+                *cut_file,
                 *(
                     name
                     for text, name in made.items()
                     if made_block and text not in made_text and os.path.basename(name) in draft
                 ),
+                searched = [
+                    passages[0]["filename"]
+                    for text, passages in documents.items()
+                    if passages[0] not in read_whole
+                    and any(passage["text"].strip() not in evidence_text for passage in passages)
+                ],
             )
 
         def _keep_draft(
@@ -4192,6 +4331,13 @@ class ResearchSupervisor:
                         exc_info = True,
                     )
                     synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
+                elif documents_block and not documents_are_only_evidence:
+                    evidence_text = _drop_documents(
+                        synthesis_messages,
+                        evidence_text,
+                        [synthesis_audit, research_state],
+                        report_scaffold_chars,
+                    )
                 elif not (_shorten_evidence(exc) or _shorten_attachments(synthesis_messages)):
                     raise
             await self._check_active(run["id"])
@@ -4310,6 +4456,14 @@ class ResearchSupervisor:
         if not renewed:
             await self._check_active(run["id"])
             raise LeaseLost()
+        listed = {source.get("documentId") for source in document_sources}
+        for source in read_whole:
+            if source["documentId"] not in listed:
+                listed.add(source["documentId"])
+                written = await asyncio.to_thread(
+                    db.upsert_document_source, run["id"], 0, source, self.worker_id
+                )
+                await self._check_worker_write(run["id"], written)
         await asyncio.to_thread(
             _update_assistant,
             run,
