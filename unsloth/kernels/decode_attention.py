@@ -4,6 +4,7 @@
 """One-token attention: the kernel reads cached length on GPU, so one CUDA graph fits any length"""
 
 import torch
+from packaging.version import Version
 
 from ..rocm_build import is_rocm_torch
 
@@ -23,6 +24,7 @@ WARPS = 2
 
 
 if triton is not None:
+    TRITON = Version(triton.__version__).release[:2]
 
     @triton.jit
     def _decode_attention_kernel(
@@ -36,7 +38,7 @@ if triton is not None:
         v_offset,
         keep_stride,
         GROUPS: tl.constexpr,  # query heads that share one K / V head
-        PAD: tl.constexpr,  # GROUPS rounded up to a power of two
+        PAD: tl.constexpr,  # GROUPS padded to a power of two
         KV_HEADS: tl.constexpr,  # K / V heads of the model
         D: tl.constexpr,  # head dimension
         BLOCK: tl.constexpr,  # cache rows per step
@@ -83,7 +85,7 @@ if triton is not None:
         part_ptr,
         out_ptr,
         GROUPS: tl.constexpr,  # query heads that share one K / V head
-        PAD: tl.constexpr,  # GROUPS rounded up to a power of two
+        PAD: tl.constexpr,  # GROUPS padded to a power of two
         D: tl.constexpr,  # head dimension
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
     ):
@@ -101,6 +103,10 @@ if triton is not None:
 def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     if triton is None or device.type != "cuda" or is_rocm_torch(torch):
         return False
+    # On a T4 the padding below costs up to 36%
+    if TRITON < (3, 5) and n_heads <= 4 * n_kv_heads:
+        if torch.cuda.get_device_capability(device)[0] < 8:
+            return False
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
@@ -124,11 +130,16 @@ def decode_attention(Q, cache, keep, slot, scale):
     out = torch.empty_like(q)
     groups = n_heads // n_kv_heads
     pad = 1 << (groups - 1).bit_length()
+    if TRITON < (3, 5):
+        pad = max(16, pad)  # tl.dot refuses fewer rows
+    precision = _precision(q.dtype)
+    if TRITON < (3, 3) and q.is_cuda and torch.cuda.get_device_capability(q.device)[0] < 8:
+        precision = "ieee"  # TF32 does not compile there
     programs = bsz * n_kv_heads * PARTS
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, PRECISION = _precision(q.dtype),
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, PRECISION = precision,
         num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](

@@ -213,6 +213,49 @@ def test_tf32_only_where_torch_may_use_it(allow_tf32):
     assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
 
 
+@pytest.mark.parametrize("card", [(7, 5), (8, 0)])
+@pytest.mark.parametrize("version", [(3, 2), (3, 3), (3, 4), (3, 5), (3, 8)])
+def test_rows_and_precision_this_triton_can_compile(version, card, allow_tf32, monkeypatch):
+    pytest.importorskip("triton")
+    launches = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            return lambda *args, **options: launches.append((args, options))
+
+    def capability(device):
+        assert device in (torch.device("cpu"), torch.device("cuda", 1))  # launch(), supported()
+        return card
+
+    monkeypatch.setattr(D, "TRITON", version)
+    monkeypatch.setattr(D, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(D, "_decode_attention_kernel", Kernel())
+    monkeypatch.setattr(D, "_decode_attention_join_kernel", Kernel())
+    monkeypatch.setattr(torch.cuda, "get_device_capability", capability)
+
+    def launch(groups, dtype = torch.float16):
+        launches.clear()
+        Q = torch.zeros(3, groups * 2, 1, 16, dtype = dtype).as_subclass(_OnGpu)
+        cache, keep = torch.zeros(4, 2, 3, 2, 16, dtype = dtype), torch.ones(3, 4, dtype = torch.bool)
+        D.decode_attention(Q, cache, keep, torch.tensor([0]), 0.25)
+        (args, options), (join_args, join) = launches
+        assert join["PAD"] == options["PAD"] and join_args[0] is args[4]
+        assert args[4].shape[0] == 3 * 2 * D.PARTS * options["PAD"]
+        return options["PAD"], options["PRECISION"]
+
+    rows = [launch(groups)[0] for groups in (1, 2, 7, 8, 16, 20)]
+    assert rows == ([16, 16, 16, 16, 16, 32] if version < (3, 5) else [1, 2, 8, 8, 16, 32])
+    used = [D.supported(torch.device("cuda", 1), groups * 2, 2, 64) for groups in (1, 2, 4, 5, 8)]
+    slow = version < (3, 5) and card == (7, 5)
+    assert used == [not slow] * 3 + [True] * 2
+    exact = version == (3, 2) and card == (7, 5)
+    assert launch(7)[1] == ("ieee" if exact else None)
+    allow_tf32(True)
+    assert launch(7, torch.float32)[1] == ("ieee" if exact else "tf32")
+    allow_tf32(False)
+    assert launch(7, torch.float32)[1] == "ieee"
+
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 
 
@@ -234,6 +277,25 @@ def test_float32_products_keep_their_precision(allow_tf32):
     assert error(False) < 2e-6
     if torch.cuda.get_device_capability()[0] >= 8 and torch.version.hip is None:
         assert error(True) > 2e-5
+
+
+@cuda
+@pytest.mark.parametrize("dtype, limit", [(torch.float16, 1e-3), (torch.float32, 2e-6)])
+@pytest.mark.parametrize("groups", [1, 2, 7, 8, 16])
+def test_few_query_heads_share_a_kv_head(groups, dtype, limit, allow_tf32):
+    """Triton before 3.5 has no tl.dot of fewer than 16 rows."""
+    allow_tf32(False)
+    generator = torch.Generator("cuda").manual_seed(0)
+    cache, Q = (
+        torch.randn(shape, device = "cuda", dtype = dtype, generator = generator)
+        for shape in ((512, 2, 3, 2, 64), (3, groups * 2, 1, 64))
+    )  # fmt: skip
+    keep = torch.ones(3, 512, dtype = torch.bool, device = "cuda")
+    keep[1, :100] = False
+    args = cache, keep, torch.tensor([400], device = "cuda"), 64**-0.5
+    want = _attend(Q.double(), *args)
+    got = D.decode_attention(Q, *args).double()
+    assert float((got - want).norm() / want.norm()) < limit
 
 
 @cuda
