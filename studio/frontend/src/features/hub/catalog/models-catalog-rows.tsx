@@ -727,7 +727,7 @@ export const InventoryRow = memo(function InventoryRow({
   });
   // Shared assets are parts of another model, not a format a user picks.
   const formatLabel =
-    sharedBy.length > 0
+    row.companionPrefetch
       ? null
       : row.modelFormat === "gguf"
       ? "GGUF"
@@ -737,10 +737,10 @@ export const InventoryRow = memo(function InventoryRow({
           ? "Safetensors"
           : null;
   const paramLabel = useMemo(
-    () => (sharedBy.length > 0 ? null : paramLabelFromId(title)),
-    [sharedBy.length, title],
+    () => (row.companionPrefetch ? null : paramLabelFromId(title)),
+    [row.companionPrefetch, title],
   );
-  const quantLabel = sharedBy.length > 0 ? null : row.formatVariant?.trim() || null;
+  const quantLabel = row.companionPrefetch ? null : row.formatVariant?.trim() || null;
 
   const metaChips =
     !isDataset && (formatLabel || paramLabel || quantLabel) ? (
