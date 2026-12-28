@@ -5,10 +5,17 @@ from __future__ import annotations
 
 import _launch_plan_harness as H
 import pytest
+from core.inference import llama_cpp as lc
 
 pytestmark = pytest.mark.xdist_group("qwen4_24gb_desktop")
 
 STEP = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE", "GGML_CUDA_MOE_STEP_TAIL")
+# Not timed on a card that a desktop uses, nor under WSL2.
+FREE_LINUX_ONLY = (
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
 CARDS = {"4090": "8.9", "3090": "8.6"}
 FREE = (20992, 21504, 22200, 22528, 22600)
 
@@ -23,7 +30,14 @@ def plans(tmp_path_factory):
         **kw,
     }
     profiles = {f"{n}_{free}": card(n, free) for n in CARDS for free in FREE}
+    profiles.update({f"3090_{free}": card("3090", free) for free in (22900, 23200, 23551)})
+    profiles["3090_typed"] = card("3090", 23200, extra_args = ["--fit-target", "1100"])
+    profiles["3090_low_typed"] = card("3090", 22200, extra_args = ["--fit-target", "1100"])
+    profiles["3090_64k"] = card("3090", 21000)
     profiles["4090_64k"] = card("4090", 21000)
+    profiles["4090_wsl"] = card("4090", 22200, wsl = True)
+    profiles["3090_wsl"] = card("3090", 22200, wsl = True)
+    profiles["4090_wsl_free"] = card("4090", 22600, wsl = True)
     profiles["4090_typed"] = card("4090", 22200, extra_args = ["--spec-draft-n-max", "3"])
     profiles["4090_target"] = card("4090", 22200, extra_args = ["--fit-target", "1500"])
     cell = "cuda-{}|qwen4_35b_a3b_{}|v24|g4|r64|{}"
@@ -47,13 +61,16 @@ def test_a_desktop_card_starts_like_a_free_one(plans, free):
     row, full = plans[f"4090_{free}"], plans["4090_22600"]
     grows = {H.flag(r[2], f) for r in (row, full) for f in ("-c", "--preempt-ram")}
     assert [a for a in row[2] if a not in grows] == [a for a in full[2] if a not in grows]
-    assert _env(row) == _env(full)
+    assert _env(full) == {**_env(row), **dict.fromkeys(FREE_LINUX_ONLY, "1")}
+    assert not any(k in _env(row) for k in FREE_LINUX_ONLY)
     assert H.flag(row[2], "--fit-target") == "1344" and H.flag(row[2], "--spec-draft-n-max") == "7"
     assert _env(row)["LLAMA_MOE_PROMPT_CHAIN"] == "1"
     assert all(k in _env(row) for k in STEP)
 
 
-@pytest.mark.parametrize("cell", ["4090_20992", "3090_21504", "3090_22528", "iq3", "win"])
+@pytest.mark.parametrize(
+    "cell", ["4090_20992", "3090_64k", "3090_low_typed", "iq3", "win", "4090_wsl", "3090_wsl"]
+)
 def test_other_launches_do_not_move(plans, cell):
     env = _env(plans[cell])
     assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"))
@@ -70,3 +87,63 @@ def test_what_the_user_set_stays(plans):
     assert H.flag(typed[2], "--spec-draft-n-max") == "3"
     assert "LLAMA_DFLASH2_P_CUM" not in _env(typed)
     assert H.flag(target[2], "--fit-target") == "1500"
+
+
+def test_wsl2_keeps_the_settings_of_a_free_card(plans):
+    wsl, full = _env(plans["4090_wsl_free"]), _env(plans["4090_22600"])
+    assert full == {**wsl, **dict.fromkeys(FREE_LINUX_ONLY, "1")}
+    assert not any(k in wsl for k in FREE_LINUX_ONLY)
+
+
+@pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K"])
+def test_other_files_keep_the_short_drafts_beside_a_desktop(plans, quant, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    row, env = plans["4090_22200"][0], _env(plans["4090_22200"])
+    other = [str(a).replace("UD-Q4_K_XL", quant) for a in row["argv"]]
+    for free, drafts in ((22200, False), (22600, True)):
+        rows = [r for r in lc._PIN_OPT_INS if r.env == "LLAMA_DFLASH2_P_CUM"]
+        near = [r for r in rows if 89 in r.cuda_sms and r.free_mib[0] < free <= r.free_mib[1]]
+        assert any(r.when(row["argv"], env) for r in near)
+        assert any(r.when(other, env) for r in near) == drafts
+
+
+@pytest.mark.parametrize(
+    "free, ubatch, target",
+    [
+        (21504, "2048", "1376"),
+        (22200, "2048", "1376"),
+        (22528, "2048", "1376"),
+        (22900, "2048", "1376"),
+        (23200, "1536", "1216"),
+    ],
+)
+def test_a_3090_beside_a_desktop_keeps_memory_free(plans, free, ubatch, target):
+    row = plans[f"3090_{free}"]
+    env = _env(row)
+    assert H.flag(row[2], "--cache-type-k") == "q8_0"
+    assert H.flag(row[2], "--ubatch-size") == ubatch
+    assert H.flag(row[2], "--fit-target") == target
+    assert env["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "448"
+    assert "LLAMA_KV_LEND" not in env and not any(k in env for k in STEP)
+    assert H.flag(row[2], "--spec-draft-n-max") == "7" and "LLAMA_DFLASH2_P_CUM" in env
+    assert ("LLAMA_MOE_PROMPT_CHAIN" in env) == (ubatch == "2048")
+
+
+def test_a_free_3090_and_a_typed_target_do_not_move(plans):
+    full, typed = plans["3090_23551"], plans["3090_typed"]
+    assert H.flag(full[2], "--fit-target") == "1344" and "LLAMA_KV_LEND" in _env(full)
+    assert H.flag(typed[2], "--fit-target") == "1100"
+    assert "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB" not in _env(typed)
+
+
+def test_a_3090_without_the_reserve_keeps_its_old_launch(tmp_path):
+    H.needs_fork()
+    cid = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|off"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "free_mib": 22200, "width": 16}
+    env = {"LAUNCH_PLAN_RELEASE": "1"}
+    off = {"UNSLOTH_MEASURED_RESERVE": "0"}
+    (rows,) = H.plan_variants(tmp_path, [([cid], off, env)], {"off": card})
+    row = rows[cid]
+    assert H.flag(row[2], "--fit-target") == "1024"
+    assert not {"LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"} & set(_env(row))

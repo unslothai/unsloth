@@ -159,6 +159,7 @@ from .diffusion_multigpu import (
     end_cfg_render,
     flux3_rows_pair_render,
     release_cfg_prefix_kv,
+    cfg_replica_is_current,
     drop_displaced_cfg_router,
     install_cfg_parallel,
     multigpu_mode,
@@ -166,8 +167,10 @@ from .diffusion_multigpu import (
     mirror_cfg_replica_adapter_scales,
     note_default_request,
     set_cfg_parallel_fallback,
+    shares_steps_with_second_card,
     placement_status as multigpu_placement_status,
     refine_plan_for_multigpu,
+    replica_scales_enabled,
     uninstall_cfg_parallel,
     with_load_selection,
 )
@@ -1434,19 +1437,78 @@ def _mps_glue_status() -> Optional[dict]:
         return None
 
 
+_LORA_ACCOUNTS_ATTR = "_unsloth_lora_accounts"
+
+
+def _record_lora_accounts(pipe: Any, specs: Any, entries: Any) -> None:
+    ids = [str(i) for (i, weight) in specs or () if i and float(weight)]
+    brought = {e[1]: (i, current_account_id()) for i, e in zip(ids, entries or ()) if len(e) > 1}
+    if brought:
+        setattr(pipe, _LORA_ACCOUNTS_ATTR, {**_lora_accounts(pipe), **brought})
+
+
+def _lora_accounts(pipe: Any) -> dict:
+    return getattr(pipe, "__dict__", {}).get(_LORA_ACCOUNTS_ATTR) or {}
+
+
+def _names_without(pipe: Any, loras: list, ids: set) -> list:
+    if not ids:
+        return [name for name, _file in loras]
+    from core.inference.diffusion_lora import HIDDEN_LORA
+
+    brought = _lora_accounts(pipe)
+    return [
+        name if file and brought.get(file, ("",))[0] not in ids else HIDDEN_LORA
+        for name, file in loras
+    ]
+
+
+def _hidden_baked_loras(pipe: Any, loras: list, specs: list) -> set:
+    from core.inference.diffusion_lora import hidden_loras
+
+    brought = _lora_accounts(pipe)
+    now = {spec["id"] for spec in specs} | {brought[f][0] for _name, f in loras if f in brought}
+    return hidden_loras(pair for pair in brought.values() if pair[0] in now)
+
+
+def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
+    from core.inference.diffusion_lora import HIDDEN_LORA
+
+    # one read of each: a request may put other LoRAs in meanwhile
+    loras, specs = _baked_loras(pipe), _baked_lora_specs(pipe)
+    ids = _hidden_baked_loras(pipe, loras, specs)
+    if ids:
+        specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
+    return _names_without(pipe, loras, ids), specs
+
+
+def _recorded_baked_loras(pipe: Any) -> dict:
+    """For the recipe: accounts sharing a batch record only the load's names, which all of them may use."""
+    loras = _baked_loras(pipe)
+    mine = _names_without(pipe, loras, _hidden_baked_loras(pipe, loras, _baked_lora_specs(pipe)))
+    load = {spec["id"] for spec in _default_lora_specs(pipe)}
+    brought = {i for i, _account in _lora_accounts(pipe).values()}
+    shared = _names_without(pipe, loras, brought - load)
+    return {"baked_loras": mine, **({"baked_loras_shared": shared} if shared != mine else {})}
+
+
 def _baked_lora_names(pipe: Any) -> list:
-    """A baked adapter at scale 0 is not the same pipeline as none, so the recipe must record it."""
+    return [name for name, _file in _baked_loras(pipe)]
+
+
+def _baked_loras(pipe: Any) -> list:
+    """(name, file) of each baked adapter, even one at scale 0."""
     if not getattr(pipe, "_unsloth_loras_baked", False):
         return []
-    names = []
+    loras = []
     for entry in getattr(pipe, "_unsloth_loras", ()) or ():
         try:
             name = entry[0]
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if name:
-            names.append(lora_slot.shown(pipe, str(name)))
-    return names
+            loras.append((lora_slot.shown(pipe, str(name)), entry[1] if len(entry) > 1 else ""))
+    return loras
 
 
 _BAKED_LORA_SPECS_ATTR = "_unsloth_baked_lora_specs"
@@ -1487,6 +1549,7 @@ def _record_load_lora_specs(pipe: Any, loras: Any) -> None:
             specs.append((str(lora_id), weight))
     try:
         setattr(pipe, _LOAD_LORA_SPECS_ATTR, tuple(specs))
+        _record_lora_accounts(pipe, specs, getattr(pipe, "_unsloth_loras", ()))
     except Exception:  # noqa: BLE001 - a pipe that refuses attributes just reports none
         pass
 
@@ -1674,6 +1737,19 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     for module, adapter in getattr(pipe, _PINNED_LORA_SIDE_ATTR, None) or ():
         module.set_scale(adapter, float(weights.get(adapter, 0.0)))
     return True
+
+
+def _follow_pinned_scales(pipe: Any, current_copy: bool) -> None:
+    # LoKR keeps its scales in buffers and some LoRAs change norms too: the mirror writes neither.
+    follows = (
+        current_copy
+        and replica_scales_enabled()
+        and not lora_files.kron_names(pipe)
+        and not lora_changes.held(pipe)
+    )
+    if follows and mirror_cfg_replica_adapter_scales(pipe, logger):
+        return
+    invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
 
 def _bypass_zero_baked_loras(pipe: Any, weights: dict) -> bool:
@@ -2182,7 +2258,9 @@ def _assert_base_repo_accessible(
             return other_root_snapshot
         raise ValueError(_repo_access_message(repo, gated = False)) from None
     except Exception:  # noqa: BLE001 - offline / transient: the download surfaces any real error
-        return None
+        if hub_reachability.hub_unreachable():
+            _already_downloaded()
+        return other_root_snapshot
     # Nothing to carry: model_info answered, so each base file resolves via whichever root holds it.
     if not gated or _already_downloaded():
         return None
@@ -2519,6 +2597,7 @@ class _LoadState:
     generation_count: int = 0
     compile_cache_ctx: Any = None
     bg_compile: Any = None
+    picture_sizes: Any = None
     # Holds the DiTs until the first inline compile has kept its float seeds.
     inline_float_seeds: Any = None
     cuda_graphs: tuple = ()
@@ -9614,6 +9693,17 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
                 known_gated = listed_gated.get(fetch_base.lower()),
             )
+            if local_files_only or hub_reachability.hub_unreachable():
+                from .diffusion_offline_source import offline_base_snapshot
+                own_denoiser = kind != "pipeline" and not fam.single_file_is_pipeline
+                if kind == "pipeline" or own_denoiser:
+                    base_snapshot = (
+                        offline_base_snapshot(
+                            (fetch_base,),
+                            denoisers = (fam.denoiser_attr,) if own_denoiser else (),
+                        )
+                        or base_snapshot
+                    )
             # A direct begin_load skips the route preflights; keep this before _prefetch_files and the unload.
             assert_flux2_pick_compatible(
                 fam, kwargs["repo_id"], kwargs.get("gguf_filename"), base, kwargs.get("hf_token")
@@ -9787,7 +9877,13 @@ class DiffusionBackend:
             # Download outside the lock so unload can preempt it.
             forced_offline = False
             if not local_files_only and _pick_cached_while_hub_unreachable(
-                fam, kind, kwargs["repo_id"], kwargs.get("gguf_filename"), base, fetch_base
+                fam,
+                kind,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                base,
+                fetch_base,
+                base_snapshot,
             ):
                 logger.info(
                     "diffusion.hub_unreachable: %s is cached and the Hub did not connect moments ago; loading "
@@ -15240,11 +15336,18 @@ class DiffusionBackend:
                                         pipe, hosted_auto_ram_note, picked = False
                                     )
                         elif kind in ("single_file", "gguf") and fam.single_file_is_pipeline:
+                            from .diffusion_offline_source import offline_config_source
+
                             sf_pipe_kwargs: dict[str, Any] = {
                                 "local_files_only": local_files_only,
                                 "torch_dtype": dtype,
                                 # A gated base id would 401 here, before the mirrored load.
-                                "config": fetch_base,
+                                "config": offline_config_source(
+                                    fetch_base,
+                                    _base_local_dir,
+                                    local_files_only = local_files_only,
+                                    subfolder = fam.denoiser_attr,
+                                ),
                                 "cache_dir": hub_cache_dir(),
                             }
                             if hf_token:
@@ -15274,12 +15377,16 @@ class DiffusionBackend:
                                 # The base repo's scheduler is epsilon; a v-pred checkpoint says so only in its header.
                                 apply_checkpoint_prediction_type(pipe, single_file_path, logger)
                         else:
+                            from .diffusion_offline_source import offline_config_source
+
                             sf_kwargs: dict[str, Any] = {
                                 "torch_dtype": dtype,
                                 # FLUX.3 reads the staged config: fetch_base would re-resolve it.
                                 "config": (_base_local_dir or fetch_base)
                                 if is_flux3_family(fam)
-                                else fetch_base,
+                                else offline_config_source(
+                                    fetch_base, _base_local_dir, local_files_only = local_files_only
+                                ),
                                 "subfolder": "transformer",
                                 "token": hf_token,
                                 "cache_dir": hub_cache_dir(),
@@ -15493,6 +15600,8 @@ class DiffusionBackend:
                                         cache_dir = hub_cache_dir(),
                                     )
                             elif fam.name == KREA2_FAMILY_NAME:
+                                # Offline the files may lie in an earlier cache folder.
+                                krea_dir = _base_local_dir if local_files_only else None
                                 krea_components = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -15502,11 +15611,13 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = krea_dir
+                                    or (fetch_base if local_files_only else None),
+                                    config_source = krea_dir,
                                 )
                                 with _custom_pipeline_pread(dtype, None, _load_device(target)):
                                     pipe = load_krea2_pipeline(
-                                        fetch_base,
+                                        krea_dir or fetch_base,
                                         dtype,
                                         hf_token = hf_token,
                                         check_cancelled = lambda: self._raise_if_load_cancelled(
@@ -20588,7 +20699,8 @@ class DiffusionBackend:
                 return False
             raise
         else:
-            pipe._unsloth_loras = now
+            _record_lora_accounts(pipe, specs, desired)
+            # names first: the status must not show the old name for the new file
             setattr(
                 pipe,
                 lora_slot._SHOWN_ATTR,
@@ -20597,6 +20709,7 @@ class DiffusionBackend:
                     **{slot: names[path] for slot, path in taken.items()},
                 },
             )
+            pipe._unsloth_loras = now
             _record_baked_lora_specs(pipe, specs)
             resign_priced_loras(pipe)
             logger.info(
@@ -20634,12 +20747,13 @@ class DiffusionBackend:
                 disabled = tuple((n, p, 0.0) for (n, p, _w) in current)
                 if _remerge_quant_loras(state, pipe, disabled):
                     return
+                current_copy = cfg_replica_is_current(pipe)
                 # Pinned scales are read at run time (no recompile or recapture); bypassing all-zero layers takes one recapture.
                 if _set_pinned_lora_scales(pipe, {}):
                     pipe._unsloth_loras = disabled
                     if _bypass_zero_baked_loras(pipe, {}):
                         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                        invalidate_cfg_replica(pipe, "the LoRA adapters were switched off", logger)
+                    _follow_pinned_scales(pipe, current_copy)
                     return
                 lora_files.set_adapter_weights(pipe, names, [0.0] * len(names))
                 _bypass_zero_baked_loras(pipe, {})
@@ -20683,11 +20797,12 @@ class DiffusionBackend:
         _refuse_weight_change_on_streamed_graph(state, weights)
         if _remerge_quant_loras(state, pipe, updated):
             return
+        current_copy = cfg_replica_is_current(pipe)
         if _set_pinned_lora_scales(pipe, weights):
             pipe._unsloth_loras = updated
             if _bypass_zero_baked_loras(pipe, weights):
                 cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                invalidate_cfg_replica(pipe, "the LoRA adapters were switched on or off", logger)
+            _follow_pinned_scales(pipe, current_copy)
             return
         lora_files.set_adapter_weights(
             pipe,
@@ -20742,6 +20857,7 @@ class DiffusionBackend:
             logger.warning("diffusion.lora_merge: the new set needs a reload: %s", exc)
             return False
         else:
+            _record_lora_accounts(pipe, specs, desired)
             pipe._unsloth_loras = desired
             _record_baked_lora_specs(pipe, specs)
             logger.info(
@@ -21078,6 +21194,21 @@ class DiffusionBackend:
                     waits = getattr(target, "backend", None) == "rocm",
                 ),
             )
+        if speed_applied.get("compiled"):
+            object.__setattr__(
+                state,
+                "picture_sizes",
+                bg_compile.picture_sizes(
+                    getattr(state.pipe, "unet", None),
+                    state.bg_compile,
+                    getattr(target, "backend", None),
+                    logger,
+                    seed_dir = getattr(state.compile_cache_ctx, "dir", None),
+                    resident = state.offload_policy == OFFLOAD_NONE,
+                ),
+            )
+            if state.picture_sizes is not None and isinstance(entry, dict):
+                entry["reason"] += "; a new picture size runs uncompiled until it is in use"
         logger.info(
             "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
             ",".join(state.speed_optims) or "none",
@@ -21368,6 +21499,7 @@ class DiffusionBackend:
             kick_bg = False
             bg_eager = False
             bg_token = None
+            size_render = None
             float_seeds = None
             aux_pass = bg_compile.auxiliary()
             restore_eager_gate: Optional[Callable[[], None]] = None
@@ -21426,9 +21558,15 @@ class DiffusionBackend:
                         )
 
                 bg = state.bg_compile
-                bg_eager = bg is not None and bg.pending()
+                bg_eager = bg is not None and bg.pending() and not getattr(bg, "later", False)
                 if bg_eager:
                     bg_token = bg_compile._FORCE_EAGER.set(True)
+                elif (
+                    getattr(state, "picture_sizes", None) is not None
+                    and not aux_pass
+                    and not shares_steps_with_second_card(state.pipe)
+                ):
+                    size_render = state.picture_sizes.render(learns = batch_idle_race.may_compile())
                 float_seeds = None if bg_eager or aux_pass else self._inline_float_seeds(state)
                 if aux_pass:
                     # The force-eager signal never reaches a whole-module compiled U-Net on its own.
@@ -22918,7 +23056,7 @@ class DiffusionBackend:
                         "transformer_cache": state.transformer_cache,
                         "cpu_offload": state.cpu_offload,
                         # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
-                        "baked_loras": _baked_lora_names(state.pipe),
+                        **_recorded_baked_loras(state.pipe),
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
@@ -23381,6 +23519,8 @@ class DiffusionBackend:
                     bg.note_eager_generation()
                     if _hires_pass is None or not _hires_pass.defer_bg_kick:
                         kick_bg = True
+                elif size_render is not None and size_render.eager:
+                    pass  # nothing was compiled for this size yet: the compile cache must not list it
                 else:
                     try:
                         # A static compile makes one artifact per batch size.
@@ -23405,6 +23545,12 @@ class DiffusionBackend:
                         compile_cache.save_async(state.compile_cache_ctx, logger = logger)
                     except Exception:  # noqa: BLE001 - cache persistence is best-effort
                         pass
+                if size_render is not None:
+                    later = size_render.finished()
+                    if later is not None:
+                        bg = later
+                        object.__setattr__(state, "bg_compile", later)
+                        kick_bg = _hires_pass is None or not _hires_pass.defer_bg_kick
                 report_attention_run(state)
                 # Check and deregister under the lock cancel_generate takes, so a late Stop is never contradicted.
                 with self._generation_cancel_lock:
@@ -23423,7 +23569,11 @@ class DiffusionBackend:
                     _note_deferred_eager_peak(state)
                 result = _result_so_far()
                 if not aux_pass and _hires_pass is None:
-                    _note_eager_render(state, bg_eager, time.perf_counter() - render_t0)
+                    _note_eager_render(
+                        state,
+                        bg_eager or (size_render is not None and size_render.eager),
+                        time.perf_counter() - render_t0,
+                    )
                 logger.info(
                     "diffusion.generated: %s",
                     format_generation_for_log(
@@ -23443,6 +23593,8 @@ class DiffusionBackend:
                     applied_embeddings.restore()
                 if bg_token is not None:
                     bg_compile._FORCE_EAGER.reset(bg_token)
+                if size_render is not None:
+                    size_render.close()
                 if restore_eager_gate is not None:
                     restore_eager_gate()
                 if static_skip_pipe is not None:
@@ -24710,6 +24862,7 @@ class DiffusionBackend:
         lora_reason = lora_block or diffusion_lora.lora_unavailable_reason(
             compiled = compiled, **lora_gate
         )
+        baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -24745,8 +24898,8 @@ class DiffusionBackend:
             "render_engagement": _render_engagement(state.pipe),
             "mps_glue": _mps_glue_status(),
             "digest_gates": _digest_gate_status(),
-            "baked_loras": _baked_lora_names(state.pipe),
-            "baked_lora_specs": _baked_lora_specs(state.pipe),
+            "baked_loras": baked_loras,
+            "baked_lora_specs": baked_lora_specs,
             "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _default_lora_specs(state.pipe),
@@ -25147,6 +25300,7 @@ def _pick_cached_while_hub_unreachable(
     gguf_filename: Optional[str],
     base: Optional[str],
     fetch_base: Optional[str],
+    base_snapshot: Optional[str] = None,
 ) -> bool:
     if not hub_reachability.hub_unreachable():
         return False
@@ -25154,6 +25308,7 @@ def _pick_cached_while_hub_unreachable(
         manifest = _base_manifest_name(fam)
         if not (
             (bool(base) and _is_local_path(base))
+            or bool(base_snapshot)
             or any(
                 _cached_while_hub_unreachable(repo, manifest)
                 for repo in dict.fromkeys(r for r in (fetch_base, base) if r)

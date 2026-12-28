@@ -1174,6 +1174,11 @@ export const he = {
     showPrompt: "הצגת ההנחיה",
     hidePrompt: "הסתרת ההנחיה",
   },
+  gpuMemoryNotice: {
+    title: "המודל הואט",
+    description:
+      "תוכנה אחרת משתמשת בזיכרון של כרטיס המסך. סגירתה תחזיר את המהירות המלאה.",
+  },
   chatMenu: {
     more: "אפשרויות צ'אט",
     copy: "העתקה",

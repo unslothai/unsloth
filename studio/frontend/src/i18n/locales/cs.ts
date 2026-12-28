@@ -1235,6 +1235,11 @@ export const cs = {
     showPrompt: "Zobrazit prompt",
     hidePrompt: "Skrýt prompt",
   },
+  gpuMemoryNotice: {
+    title: "Model je zpomalený",
+    description:
+      "Paměť grafické karty používá jiný program. Zavřete ho a model poběží zase plnou rychlostí.",
+  },
   chatMenu: {
     more: "Možnosti chatu",
     copy: "Kopírovat",
