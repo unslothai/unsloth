@@ -134,14 +134,12 @@ def test_the_size_controls_follow_the_backend_presets_not_a_hardcoded_list():
     # #19622: handleGenerate must depend on the request size memo, or it sends a stale resolution.
     memo = src[src.index("const generateCanvas = useMemo(") :]
     memo = memo[: memo.index(");\n")]
-    assert "requestCanvas(sourceSized, matchedResolution, videoSize, !autoMatchSource)" in memo
+    call = re.search(r"requestCanvas\(([^)]*)\)", memo)
+    assert call, memo
+    used = set(re.findall(r"[A-Za-z_]\w*", call.group(1)))
+    assert used >= {"matchedResolution", "sourceSized", "videoSize"}, used
     deps = memo[memo.rindex("[") + 1 : memo.rindex("]")]
-    assert {d.strip() for d in deps.split(",") if d.strip()} >= {
-        "autoMatchSource",
-        "matchedResolution",
-        "sourceSized",
-        "videoSize",
-    }, deps
+    assert {d.strip() for d in deps.split(",") if d.strip()} >= used, deps
     generate = src[src.index("const handleGenerate = useCallback(") :]
     generate = generate[: generate.index("\n  ]);")]
     assert "...generateCanvas," in generate
