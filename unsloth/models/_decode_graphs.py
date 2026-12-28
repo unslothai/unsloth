@@ -2093,6 +2093,16 @@ def _tell_kernels(recording):
         kernels.recording(recording)
 
 
+@contextlib.contextmanager
+def as_recorded():
+    """An eager step that a recording must repeat bit for bit takes the recording's kernels."""
+    _tell_kernels(True)
+    try:
+        yield
+    finally:
+        _tell_kernels(False)
+
+
 def _end(graph):
     _tell_kernels(False)
     with torch.inference_mode(False):

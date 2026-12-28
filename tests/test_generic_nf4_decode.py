@@ -70,11 +70,13 @@ def test_flat_rows_of_an_moe_layer_take_our_kernel(route):
 
 
 def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, monkeypatch):
-    def one_launch(x, weight, quant_state, A, B, scale, bias):
+    def one_launch(x, weight, quant_state, A, B, scale, bias, out, base_only):
+        assert A is B is out is None and base_only
         route.append(("one launch", x.shape[0]))
         return x.new_full((x.shape[0], 1, OUT), 5.0) if x.shape[0] != 7 else None
 
     monkeypatch.setattr(D.K, "_nf4_lora_linear", one_launch)
+    monkeypatch.setattr(D.K, "_shim_remember", lambda *args: None)
     monkeypatch.setattr(
         D.K, "_nf4_lora_takes", lambda rows, index, lora = True: not lora and rows <= 8
     )
@@ -92,6 +94,11 @@ def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, 
             True,
             False,
         ]
+        # Not recorded, and the kernel is ready for 8 rows: the compiled forward runs with bitsandbytes.
+        setattr(mlp.proj.weight.quant_state, D.K._AGAIN, {8 * IN: None})
+        assert not D._compiled_forward_steps_aside((mlp, _rows(8)), {})
+        monkeypatch.setattr(D.K, "_RECORDING", True)
+        assert D._compiled_forward_steps_aside((mlp, _rows(8)), {})
 
 
 @pytest.mark.parametrize(

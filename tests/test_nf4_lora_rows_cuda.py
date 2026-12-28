@@ -371,10 +371,15 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
         return [n for n in range(1, 300) if L.takes(n, index, lora)]
 
     try:
-        assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
-        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == []
+        assert rows(3) == list(range(1, 33)) and rows(3, env = "0") == rows(3, False, "0") == []
+        # The base alone against bitsandbytes' own product: two rows are 4% slower on an RTX 40.
+        assert rows(3, lora = False) == list(range(3, 65))
+        assert rows(2, lora = False) == list(range(2, 65)) and rows(4, lora = False) == list(
+            range(1, 65)
+        )
+        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == list(range(2, 65))
         assert rows(1) == list(range(2, 33)) and rows(1, lora = False) == rows(1, env = "0") == []
-        assert rows(5) == rows(2, lora = False) == rows(4, lora = False) == []
+        assert rows(5) == rows(5, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
         assert rows(1, env = "16") == rows(1, False, "16") == list(range(2, 17))
         # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
@@ -784,3 +789,78 @@ def test_other_cards_the_package_and_the_switch_keep_their_way(stand_in, monkeyp
     monkeypatch.setattr(U, "_SHIM_ROWS", False)  # with bitsandbytes, or UNSLOTH_SHIM_ROWS=0
     assert U.shim_most_rows(x) == 16 and U._shim_one_launch(x, w, state) is None
     assert U.SHIM_ROWS_STATS["one"] == len(stand_in) == 1
+
+
+@pytest.mark.parametrize("path", ["fast_linear_forward", "generic"])
+def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkeypatch, path):
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(L.C, "arch", lambda index: 86)
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(U, "_nf4_lora_takes", L.takes)
+    long_way = []
+    linear = L.nf4_lora_linear
+    monkeypatch.setattr(
+        U, "_nf4_lora_linear", lambda *args: long_way.append(args[0].shape[0]) or linear(*args)
+    )
+    w, state = _nested_layer(128, 128)
+    state.dtype, bias = torch.float16, _on_card(128)
+    if path == "generic":
+        zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+        monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda *args: "bitsandbytes")
+        monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch: False)
+        monkeypatch.setattr(D.K, "_TRITON_GEMV_EAGER", True)
+        monkeypatch.setattr(zoo, "_plain_eager", lambda x: True)
+        monkeypatch.setattr(zoo, "_on_current_cuda", lambda x: True)
+        monkeypatch.setattr(D, "_own_from", lambda device: D._NEVER)
+        monkeypatch.setattr(D.K, "_gemv_rows_cap", lambda device: 1)
+        assert D.install_generic_nf4_decode()
+        layer = SimpleNamespace(weight = w, bias = bias, compute_dtype = torch.float16)
+
+        def step(x):
+            return zoo._bnb_4bit_direct(layer, x, state)
+
+    else:
+        monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
+        monkeypatch.setattr(
+            U, "get_lora_parameters_bias", lambda proj: (w, state, None, None, None, bias)
+        )
+
+        def step(x):
+            return U.fast_linear_forward(torch.nn.Linear(1, 1), x)
+
+    L._least_rows.cache_clear()
+    try:
+        with torch.no_grad():
+            U.recording(True)
+            monkeypatch.setattr(U, "_LARGE_LAYER", 0)  # one row of a small layer takes fast_gemv
+            for rows in (8, 48, 1, 8, 48, 1):
+                assert step(_on_card(rows, 1, 128)).shape == (rows, 1, 128)
+            if path == "generic":
+                assert step(_on_card(1, 8, 128)) == "bitsandbytes"  # a prompt of 8 tokens
+        assert long_way == [8, 48, 1] and len(stand_in) == 6
+        with torch.enable_grad():  # keeps nothing and takes nothing kept
+            step(_on_card(8, 1, 128))
+        assert long_way == [8, 48, 1, 8]
+        U.recording(False)
+        monkeypatch.setattr(U, "_LARGE_LAYER", 5 << 20)
+        # A step that is not recorded: small layers stay with bitsandbytes, whose call needs less Python.
+        launches = len(stand_in)
+        with torch.no_grad():
+            if path == "generic":
+                assert step(_on_card(8, 1, 128)) == "bitsandbytes"
+            else:
+                monkeypatch.setattr(U, "_GEMV_MAX_ROWS", 1)
+                monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+                monkeypatch.setattr(U, "_bnb_gemm_4bit_ok", lambda *args: True)
+                direct = SimpleNamespace(
+                    matmul_4bit = lambda x, w, quant_state, out: torch.zeros(8, 1, 128, dtype = x.dtype)
+                )
+                monkeypatch.setattr(U, "bnb", direct)
+                assert step(_on_card(8, 1, 128)).shape == (8, 1, 128)
+            assert len(stand_in) == launches and long_way == [8, 48, 1, 8]
+            monkeypatch.setattr(U, "one_launch_in_plain_steps", lambda rows, W: True)
+            step(_on_card(8, 1, 128))
+        assert len(stand_in) == launches + 1 and long_way == [8, 48, 1, 8]
+    finally:
+        U.recording(False)
+        L._least_rows.cache_clear()

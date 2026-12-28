@@ -2878,7 +2878,8 @@ def _capture(state, key, forward, kwargs, leaves, cache):
             _BACKEND.on_streams(side) if side else contextlib.nullcontext(),
             _graphable_rolls(),
         ):
-            outputs = _eager(forward)(**static_kwargs)
+            with G.as_recorded():
+                outputs = _eager(forward)(**static_kwargs)
             stream.synchronize()
             reason = _host_state_reason(before, _host_state(cache), 1)
             if reason is not None:
@@ -2959,7 +2960,8 @@ def _validate(state, key, entry, forward, kwargs, cache):
     start = _snapshot(_self_attention_cache(cache))
     _replay(state, entry)
     _restore(start)
-    eager = _eager(forward)(**kwargs)
+    with G.as_recorded():
+        eager = _eager(forward)(**kwargs)
     equal = _outputs_equal(eager, entry.outputs)
     _record_check(state, eager, entry.outputs, equal)
     if equal or entry.validated:

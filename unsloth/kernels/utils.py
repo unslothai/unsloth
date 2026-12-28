@@ -886,7 +886,7 @@ def _lora_first_decode(device, rows):
     )
 
 
-_NF4_LORA_ROWS = 32
+_NF4_LORA_ROWS = 64
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -2459,6 +2459,20 @@ def _shim_one_launch(
     return rows
 
 
+def base_in_one_launch(
+    X,
+    W,
+    quant_state,
+    bias = None,
+    out = None,
+):
+    """Beside bitsandbytes: the base alone, where _nf4_lora_takes says so. The next token takes shim_one_launch_again."""
+    rows = _nf4_lora_linear(X, W, quant_state, None, None, 0.0, bias, out, True)
+    if rows is not None and torch.version.cuda is not None and not torch.is_grad_enabled():
+        _shim_remember(X, W, quant_state, bias)
+    return rows
+
+
 _AGAIN = "_unsloth_one_launch"
 _NOTHING = {}
 
@@ -2494,6 +2508,15 @@ def recording(on):
     """The decode loop says when it records a step: asking torch for every layer takes longer than a launch."""
     global _RECORDING
     _RECORDING = on
+
+
+_LARGE_LAYER = 5 << 20  # packed bytes
+
+
+def one_launch_in_plain_steps(rows, W):
+    """Beside bitsandbytes, in a step that is not recorded: its call needs 3 to 6 us less Python, so ours must
+    save more than that on the card (timed on RTX 40 and 50)."""
+    return rows >= 8 and W.numel() >= _LARGE_LAYER
 
 
 def shim_one_launch_again(
@@ -2832,11 +2855,20 @@ def fast_linear_forward(
         return result
 
     two_launches = False
-    if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
+    if (
+        lora_A is None
+        and W_quant is not None
+        and (bsz > 1 if _SHIM_ROWS else _AGAIN in getattr(W_quant, "__dict__", _NOTHING))
+        and not _is_compiling()
+    ):
         # The first step takes the one launch, so that a recording finds its kernel ready.
         two_launches = (
             not _RECORDING
-            and W.numel() <= _PYTHON_DECIDES
+            and (
+                W.numel() <= _PYTHON_DECIDES
+                if _SHIM_ROWS
+                else not one_launch_in_plain_steps(bsz, W)
+            )
             and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
         )
         rows = None if two_launches else shim_one_launch_again(X, W, W_quant, bias, out)
@@ -2881,11 +2913,17 @@ def fast_linear_forward(
         if (
             _nf4_lora_linear is not None
             and temp_lora is None
+            and not (_SHIM_ROWS and lora_A is None)  # the stand-in has its own rule below
+            and not two_launches
+            # One row of a small base alone: fast_gemv is as fast.
+            and (bsz > 1 or lora_A is not None or W.numel() >= _LARGE_LAYER)
             and _nf4_lora_takes(bsz, X.device.index, lora_A is not None)
         ):
-            if lora_A is not None:
+            if lora_A is None:
+                fused = base_in_one_launch(X, W, W_quant, bias, out)
+            else:
                 A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
-            fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+                fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
         if (
             fused is None
             and lora_A is not None

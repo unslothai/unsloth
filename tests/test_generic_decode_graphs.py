@@ -487,6 +487,25 @@ def test_validation_mismatch_refuses_the_key(host, llama):
     assert GG.stats(llama)["captures"] == 1
 
 
+def test_the_steps_a_recording_is_held_against_take_its_kernels(host, llama):
+    """4-bit layers may take another kernel in a recording; an eager step with bitsandbytes' would refuse it."""
+    from unsloth.kernels import utils as kernels
+
+    ids, mask = _ids(llama)
+    _fresh(llama)
+    seen = []
+    hook = llama.lm_head.register_forward_pre_hook(lambda *args: seen.append(kernels._RECORDING))
+    try:
+        _generate(llama, ids, mask, True)
+        # The warm-up before the capture and the check of the first replay.
+        assert seen.count(True) == 2 and not seen[0] and not kernels._RECORDING, seen
+        seen.clear()
+        _generate(llama, ids, mask, False)
+        assert not any(seen)
+    finally:
+        hook.remove()
+
+
 def test_validate_all_pinpoints_a_later_drift(host, llama, monkeypatch):
     _fresh(llama)
     host.perturb = 4
