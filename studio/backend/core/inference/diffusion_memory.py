@@ -10480,6 +10480,16 @@ def pin_refused(exc: BaseException, logger: Any = None) -> bool:
     return True
 
 
+def pinned_or_pageable_empty(shape: Any, dtype: Any) -> Any:
+    import torch
+    try:
+        return torch.empty(shape, dtype = dtype, pin_memory = True)
+    except RuntimeError as exc:
+        if not pin_refused(exc):
+            raise
+        return torch.empty(shape, dtype = dtype)
+
+
 # Small staging buffers must still pin after the weights hit WSL2's limit.
 _WSL2_PIN_HEADROOM_BYTES = 512 << 20
 

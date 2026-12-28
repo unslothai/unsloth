@@ -1302,7 +1302,9 @@ def _check_sinks(plan: dict, i8: Any, n: Optional[int]) -> None:
         if not safe:
             return
         at, (BH,) = plan["off"]["rcnt"], plan["layout"]["rcnt"][1]
-        host = torch.empty(BH, dtype = torch.int32, pin_memory = True)
+        from .diffusion_memory import pinned_or_pageable_empty
+
+        host = pinned_or_pageable_empty(BH, torch.int32)
         host.copy_(i8[at : at + 4 * BH].view(torch.int32), non_blocking = True)
         event = torch.cuda.Event()
         event.record()

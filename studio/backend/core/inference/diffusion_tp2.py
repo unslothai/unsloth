@@ -560,7 +560,11 @@ class HostSwap:
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
             # Publish only after all four allocate: a scratch OOM must not leave a host-only key.
-            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
+            if self.pin:
+                from .diffusion_memory import pinned_or_pageable_empty
+                host = [pinned_or_pageable_empty(n, dtype) for _ in self.devices]
+            else:
+                host = [torch.empty(n, dtype = dtype) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]

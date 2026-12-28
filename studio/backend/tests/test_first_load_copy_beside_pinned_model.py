@@ -189,10 +189,64 @@ def test_any_other_error_of_a_page_lock_still_shows(monkeypatch):
         prefetch._pin_or_pageable(_Weight("CUDA error: unspecified launch failure"))
 
 
+@pytest.mark.parametrize(
+    "message, refused", [(REFUSED, True), ("CUDA error: launch failure", False)]
+)
+def test_a_refused_page_lock_inside_a_render_does_not_end_it(monkeypatch, message, refused):
+    from core.inference import diffusion_int8_attention as attention
+    from core.inference import diffusion_tp2 as tp2
+    from core.inference import video_minimax_h3_residency as residency
+
+    real = torch.empty
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            raise RuntimeError(message)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: False)
+    monkeypatch.setattr(torch, "empty", empty)
+    monkeypatch.setattr(torch.cuda, "Event", lambda: types.SimpleNamespace(record = lambda: None))
+    counts = torch.arange(3, dtype = torch.int32)
+    plan = {
+        "sinks": None,
+        "off": {"rcnt": 0},
+        "layout": {"rcnt": (None, (3,))},
+        "checks": [],
+    }
+    swap = object.__new__(tp2.HostSwap)
+    swap.devices, swap.pin = [torch.device("cpu")] * 2, True
+    swap._host, swap._tmp = tp2.OrderedDict(), tp2.OrderedDict()
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda _t: _Weight(message).pin_memory())
+    monkeypatch.setattr(residency, "_registers_host", lambda: False)
+    weight = torch.ones(4)
+    runs = [
+        lambda: attention._check_sinks(plan, counts.view(torch.uint8), 0),
+        lambda: swap._bufs(4, torch.float32),
+        lambda: residency._pin_host_tensor(weight),
+    ]
+    if not refused:
+        for run in runs:
+            with pytest.raises(RuntimeError, match = "launch failure"):
+                run()
+        return
+    for run in runs[:2]:
+        run()
+    assert torch.equal(plan["checks"][0][1], counts)
+    assert [t.numel() for t in swap._host[(4, torch.float32)]] == [4, 4]
+    assert runs[2]() is weight
+
+
 def test_group_offloading_keeps_a_weight_that_cannot_be_page_locked(monkeypatch):
     go = pytest.importorskip("diffusers.hooks.group_offloading")
     if not hasattr(go.ModuleGroup, "_to_cpu"):
-        pytest.skip("this diffusers copies in another place")
+        pytest.skip(
+            reason = "diffusers 0.36 has no ModuleGroup._to_cpu: its copy goes through _pin_or_pageable, tested above"
+        )
     asked = []
 
     def stock(tensor, low_cpu_mem_usage):
