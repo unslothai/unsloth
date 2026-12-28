@@ -140,10 +140,6 @@ function chat(search: Search, detached = false) {
     "@/lib/navigation-nonce": { createNavigationNonce: () => "minted" },
     "react/jsx-runtime": stubJsxRuntime(),
     "../hooks/use-chat-projects": {
-      createChatProject: async () => {
-        await folder();
-        return { id: "folder" };
-      },
       moveChatItemToProject: async ({ id }: { id: string }, to: string) => {
         await request(to);
         projects.push(`${id}>${to}`);
@@ -152,6 +148,12 @@ function chat(search: Search, detached = false) {
     "../runtime-provider": { useInDetachedChat: () => detached },
     "../stores/active-chat-menu-store": {
       useActiveChatMenuStore: Object.assign(() => false, { getState: () => ({ menu: null }) }),
+    },
+    "../utils/open-folder-as-project": {
+      projectForFolder: async () => {
+        await folder();
+        return { id: "folder" };
+      },
     },
     "./working-folder-picker": {
       useCanChooseFolder: () => true,

@@ -53,6 +53,11 @@ export async function pickNativeModelFolder(
   }
 }
 
+/** A plain path, for a backend that cannot check this app's grants. */
+export async function pickNativeWorkingFolder(): Promise<string | null> {
+  return invokeNative<string | null>("pick_native_working_folder");
+}
+
 export async function registerNativeModelPath(
   path: string,
 ): Promise<NativeIntent> {

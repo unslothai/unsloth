@@ -10,16 +10,10 @@ import { toast } from "@/lib/toast";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  listChatProjects,
   setChatProjectWorkingFolder,
   setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
-import {
-  createChatProject,
-  deleteChatProject,
-  moveChatItemToProject,
-} from "../hooks/use-chat-projects";
-import { sameFolder } from "../lib/folder-path";
+import { moveChatItemToProject } from "../hooks/use-chat-projects";
 import { useInDetachedChat } from "../runtime-provider";
 import { useActiveChatMenuStore } from "../stores/active-chat-menu-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -27,52 +21,14 @@ import type { ProjectRecord } from "../types";
 import { chatUploadsSettled } from "../utils/chat-uploads";
 import { isQueryDraftId } from "../utils/composer-draft";
 import { carryDraftToProject } from "../utils/draft-project-pick";
+import { projectForFolder } from "../utils/open-folder-as-project";
 import {
   chatHasMessages,
   savedUnsentChatId,
   shownChatId,
   useChatHasMessages,
 } from "./chat-summary";
-import {
-  type WorkingFolderSelection,
-  useCanChooseFolder,
-  useFolderChoice,
-} from "./working-folder-picker";
-
-export async function projectForFolder(
-  selection: WorkingFolderSelection,
-): Promise<ProjectRecord> {
-  if ("token" in selection) {
-    return createChatProject(
-      selection.displayName,
-      selection.token,
-      undefined,
-      { reuseExisting: true },
-    );
-  }
-  const existing = (await listChatProjects()).find(
-    (project) =>
-      project.workingFolder &&
-      sameFolder(project.workingFolder, selection.serverPath),
-  );
-  if (existing) {
-    return (existing.workingFolderStatus ?? "ok") === "ok"
-      ? existing
-      : setChatProjectWorkingFolderPath(existing.id, selection.serverPath);
-  }
-  const project = await createChatProject(selection.displayName);
-  try {
-    return await setChatProjectWorkingFolderPath(
-      project.id,
-      selection.serverPath,
-    );
-  } catch (error) {
-    await deleteChatProject(project.id, { deleteFiles: true }).catch(
-      () => undefined,
-    );
-    throw error;
-  }
-}
+import { useCanChooseFolder, useFolderChoice } from "./working-folder-picker";
 
 export function MissingProjectFolder({ project }: { project: ProjectRecord }) {
   const t = useT();

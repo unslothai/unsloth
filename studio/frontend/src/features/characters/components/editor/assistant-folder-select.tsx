@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { projectForFolder } from "@/features/chat/components/folder-chooser";
+import { projectForFolder } from "@/features/chat/utils/open-folder-as-project";
 import { useFolderChoice } from "@/features/chat/components/working-folder-picker";
 import { createChatProject, useChatProjects } from "@/features/chat/hooks/use-chat-projects";
 import { useT } from "@/i18n";
