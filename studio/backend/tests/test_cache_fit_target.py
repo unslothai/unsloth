@@ -133,6 +133,25 @@ def test_gemma_on_rocm_raises_the_target_once(have):
     assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
 
 
+@pytest.mark.parametrize(
+    "free, want",
+    [
+        ((11891,), "880"),
+        ((13312,), "880"),
+        ((10240,), "768"),
+        ((13313,), "768"),
+        ((15900,), "768"),
+        (None, "768"),
+    ],
+)
+def test_gemma_on_a_12gb_radeon_card_leaves_room_for_pictures(monkeypatch, free, want):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4", 0, free) is None
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd("768")
+
+
 def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
     assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2620")
     steps = {**LEND, "LLAMA_KV_LEND_STEP": "16384"}
