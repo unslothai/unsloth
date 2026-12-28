@@ -12,7 +12,7 @@ import { nextInRound } from "../prompt/round";
 import { useCharactersStore } from "../store";
 import { registerAsk, useAskToReply } from "./ask-bridge";
 import { useCharacterChat } from "./character-chat-context";
-import { setGroupRoundPending } from "./group-round-pending";
+import { claimGroupRound, watchGroupRound } from "./group-round-pending";
 
 const SETTLE_MS = 350;
 const NARRATION_START_MS = 1500;
@@ -28,6 +28,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
   const round = useBoundRun(threadId);
   const seen = useRef<{ threadId: string | null; running: boolean }>({ threadId: null, running: false });
 
+  useEffect(() => watchGroupRound(threadId), [threadId]);
   useEffect(() => {
     if (mainThreadId !== threadId) {
       seen.current = { threadId: null, running: false };
@@ -44,11 +45,13 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const scene = useCharactersStore.getState().scenes[threadId];
     if (!scene || scene.cast.length < 2) return;
     const messages = aui.thread().getState().messages;
-    if (messages[messages.length - 1]?.role !== "assistant") return;
+    const reply = messages.at(-1);
+    if (reply?.role !== "assistant") return;
     const next = nextInRound(messages, scene);
     if (!next) return;
     const name = useCharactersStore.getState().characters[next]?.name ?? "";
-    setGroupRoundPending(threadId, true);
+    const release = claimGroupRound(threadId, reply.id);
+    if (!release) return;
     // Wait for narration: the next run would cut it off.
     const narrated = useVoiceSettingsStore.getState().autoReadAloud || threadAutoReads(threadId);
     const startedAt = Date.now();
@@ -74,18 +77,21 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
           return;
         }
       }
-      setGroupRoundPending(threadId, false);
-      if (aui.threads().getState().mainThreadId === threadId && !aui.thread().getState().isRunning) {
-        if (background) round.bind();
-        markAutomaticRunStart(aui.threadListItem().getState().id);
-        ask(next, name, background);
+      const thread = aui.thread().getState();
+      if (aui.threads().getState().mainThreadId !== threadId || thread.isRunning || thread.messages.at(-1)?.id !== reply.id) {
+        release();
+        return;
       }
+      if (background) round.bind();
+      markAutomaticRunStart(aui.threadListItem().getState().id);
+      ask(next, name, background);
+      release(true);
     };
     timer = window.setTimeout(advance, SETTLE_MS);
     return () => {
       resume?.();
       window.clearTimeout(timer);
-      setGroupRoundPending(threadId, false);
+      release();
     };
   }, [running, threadId, mainThreadId, aui, ask, round]);
 

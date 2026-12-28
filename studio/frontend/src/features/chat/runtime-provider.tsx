@@ -4577,6 +4577,9 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     ({ threadListItem }) => threadListItem.remoteId,
   );
 
+  const splitRunning = useChatSplitStore((s) =>
+    !splitPane && s.split?.threadId === (remoteThreadId ?? mainThreadId) && s.runtimeRunning,
+  );
   const finishing = useRef(new Map<string, () => void>()).current;
   const loading = useAuiState(({ thread }) => thread.isLoading);
   useEffect(() => {
@@ -4707,7 +4710,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         unsubscribe();
       });
     };
-  }, [aui, finishing, loading, mainThreadId, remoteThreadId, splitPane]);
+  }, [aui, finishing, loading, mainThreadId, remoteThreadId, splitPane, splitRunning]);
   useEffect(() => () => {
     for (const stop of finishing.values()) stop();
     finishing.clear();

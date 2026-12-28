@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { MessageRepository } from "@assistant-ui/core/internal";
-import { setGroupRoundPending } from "../src/features/characters/chat/group-round-pending.ts";
+import { claimGroupRound, watchGroupRound } from "../src/features/characters/chat/group-round-pending.ts";
 import { revisionOf } from "../src/features/chat/utils/saved-context-usage.ts";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
@@ -47,13 +47,23 @@ function runtime(active: string | null) {
 test("a split cannot close or switch chats between group replies", () => {
   const store = runtime("A");
   changeSplit(store, chat("B"));
-  setGroupRoundPending("B", true);
+  const unmount = watchGroupRound("B")!;
+  const hide = watchGroupRound("B")!;
+  const release = claimGroupRound("B", "first")!;
   try {
+    assert.equal(claimGroupRound("B", "first"), null);
     assert.equal(changeSplit(store, null), false);
     assert.equal(changeSplit(store, chat("C")), false);
   } finally {
-    setGroupRoundPending("B", false);
+    release(true);
+    hide();
   }
+  assert.equal(claimGroupRound("B", "first"), null);
+  const finishNext = claimGroupRound("B", "second")!;
+  release();
+  assert.equal(changeSplit(store, null), false);
+  finishNext();
+  unmount();
   assert.equal(changeSplit(store, chat("C")), true);
 });
 

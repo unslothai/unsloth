@@ -20,11 +20,11 @@ import { GroupRoundController } from "./group-round-controller";
 import { CharacterChatContext } from "./character-chat-context";
 import { useThreadScene } from "./use-thread-scene";
 
-/** Keeps the thread mounted across views. */
-export function CharacterStage({ threadId, children }: { threadId: string | null | undefined; children: ReactNode }) {
+export function CharacterStage({ threadId, children, splitPane = false }: { threadId: string | null | undefined; children: ReactNode; splitPane?: boolean }) {
   const mainId = useMainThreadId();
   const id = threadId ?? mainId;
-  const focused = useChatRuntimeStore((s) => s.activeThreadId === id);
+  const hiddenMirror = splitPane && mainId === id;
+  const focused = useChatRuntimeStore((s) => s.activeThreadId === id) && !hiddenMirror;
   // Read once here so messages and composer use context, not subscriptions.
   const thread = useThreadScene(id);
   const view = thread ? chatViewOf(thread.scene.settings) : "chat";
@@ -40,7 +40,7 @@ export function CharacterStage({ threadId, children }: { threadId: string | null
       )}
     >
       {thread ? <GroupRoundController focused={focused} /> : null}
-      {thread ? <CharacterVoiceController /> : null}
+      {thread && !hiddenMirror ? <CharacterVoiceController /> : null}
       {stage && thread ? <StagePanel threadId={id} cast={thread.cast} /> : null}
       {novel && thread ? <NovelScene threadId={id} cast={thread.cast} /> : null}
       <div

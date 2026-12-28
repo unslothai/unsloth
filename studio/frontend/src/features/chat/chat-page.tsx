@@ -5349,7 +5349,7 @@ export function ChatPage({
   const inactiveChat = useStoredChatSummary(
     splitShown ? (splitFocused ? activeThreadId : splitThreadId ?? null) : null,
   );
-  const passivePicker = useMemo<ComposerModelPickerSource>(
+  const passivePicker = useMemo(
     () => ({
       ...focusedPicker,
       open: false,

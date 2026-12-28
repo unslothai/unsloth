@@ -209,7 +209,7 @@ function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
         <NativeAttachmentTargetContext.Provider value={{ key: attachmentTargetKey, threadId }}>
-          <CharacterStage threadId={threadId}>
+          <CharacterStage threadId={threadId} splitPane={true}>
             <Thread hideWelcome={true} targetThreadId={split.threadId} />
           </CharacterStage>
         </NativeAttachmentTargetContext.Provider>

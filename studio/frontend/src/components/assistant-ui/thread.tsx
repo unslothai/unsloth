@@ -2623,7 +2623,6 @@ function usePaneFiles(
       finish?.(attached);
     }
   }, [add, ready, fileLoadKey]);
-  const split = useChatSplitStore((s) => s.split !== null);
   const target = useMemo(() => ({
     attach: (file: File) => {
       const state = useChatRuntimeStore.getState();
@@ -2632,12 +2631,12 @@ function usePaneFiles(
     },
   }), [add, threadId]);
   useLayoutEffect(() => {
-    if (!split || detached || hideComposer) return;
+    if (detached || hideComposer) return;
     paneFileTargets.set(fileLoadKey, target);
     return () => {
       if (paneFileTargets.get(fileLoadKey) === target) paneFileTargets.delete(fileLoadKey);
     };
-  }, [split, detached, hideComposer, fileLoadKey, target]);
+  }, [detached, hideComposer, fileLoadKey, target]);
   const attachDropped = (files: File[]) => {
     for (const file of files) void attachFile(file).catch(() => {});
   };
@@ -6927,9 +6926,8 @@ const Composer: FC<{
     <PromptQueueContext.Provider value={queueContextValue}>
     <ComposerPrimitive.Root
       ref={attachComposer}
-      onBlurCapture={() => { focusSubmit.current = null; }}
-      // Skipped by find-in-page: it cannot index the textarea and would match toolbar pills.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
+      onBlurCapture={() => { focusSubmit.current = null; }}
       className="aui-composer-root relative flex w-full flex-col"
       data-writing-expanded={
         isWritingExpanded && !isDictating ? "true" : undefined
