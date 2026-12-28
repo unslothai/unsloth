@@ -7309,8 +7309,8 @@ function Use-SignedCopies {
         $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
         $file = Join-Path (Split-Path -Parent $PSScriptRoot) "unsloth\_windows_signed_files.py"
         if ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1 -and (Test-Path -LiteralPath $file)) {
-            if (-not $Folders) { $Folders = @(& python -I -c "import sysconfig; print(sysconfig.get_path('platlib'))") }
-            & python -I $file @Folders *> $null
+            $all = @(& python -I -c "import sysconfig; print(sysconfig.get_path('platlib'))") + @($Folders | Where-Object { $_ })
+            & python -I $file @all *> $null
         }
     } catch {}
     $global:LASTEXITCODE = $exit
@@ -9179,6 +9179,7 @@ if ($_NeedT5_510) {
     step "transformers" "5.15.1 sidecar current"
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
+# Also when no package changed: the list of signed copies grows between releases.
 Use-SignedCopies -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
 $ErrorActionPreference = $script:PrevEAP_T5
 
