@@ -6660,6 +6660,20 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
+    def _picks_autos_drafter(self, auto: _LaunchFacts, same: bool) -> bool:
+        """The drafter Auto takes was picked by hand and no slot count: the slots are Auto's to choose too."""
+        return (
+            same
+            and self.now.auto_draft
+            and self.now.all_auto
+            and not self.now.auto_slots
+            and not self.now.ubatch_cap
+            and not self.now.extra_args
+            # Fewer slots and nothing for them is no gain.
+            and (auto.ubatch > self.own.ubatch or auto.ctx > self.own.ctx)
+            and self._set_values_kept(auto)
+        )
+
     def _only_repeats(self, auto: _LaunchFacts) -> bool:
         if self.now.extra_args and not args_are_server_defaults(
             self.now.extra_args, _server_thread_count(), auto.load_mode
@@ -6675,6 +6689,7 @@ class _AsAutoPlan(Exception):
             and self._set_values_kept(auto)
             and (
                 self._only_repeats(auto)
+                or self._picks_autos_drafter(auto, True)
                 or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
             )
         )
@@ -6740,6 +6755,7 @@ class _AsAutoPlan(Exception):
         repeats = self._repeats_auto(auto, same and same_kv)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
             self._only_repeats(auto)
+            or self._picks_autos_drafter(auto, same and same_kv)
             or (repeats and auto.costs_nothing(own, True) and auto.keeps_switches(own))
             or auto.gives_back(own, repeats)
         )
