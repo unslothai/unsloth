@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""External inputs_embeds from a trainable module must keep their graph through LlamaModel_fast_forward.
-
-With a frozen embedding table, the label-free (DPO) attention-mask branch and the Gemma normalizer
-used to detach a non-leaf inputs_embeds and scale it in place, so the projector that produced them
-got no gradient and the caller's tensor was overwritten.
-"""
+"""A frozen embedding table must not detach or overwrite a trainable module's inputs_embeds."""
 
 import math
 
@@ -130,7 +125,7 @@ def test_own_embedding_output_is_not_kept_for_backward(model_type):
     produced = []
 
     def require_grad(module, args, output):
-        # What enable_input_require_grads does for frozen embeddings under LoRA.
+        # Mimics enable_input_require_grads under LoRA.
         output.requires_grad_(True)
         produced.append(weakref.ref(output))
 
@@ -146,5 +141,5 @@ def test_own_embedding_output_is_not_kept_for_backward(model_type):
         )
     hidden = store["hidden"]
     assert hidden.is_leaf and hidden.requires_grad
-    # Nothing beyond hidden itself may stay alive (base scaled it in place, so both are one tensor).
+    # Only hidden itself may stay alive.
     assert produced[0]() is None or produced[0]() is hidden

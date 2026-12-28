@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One gloo rank for test_layer_major_ga_ddp.py: offload_layers layer-major gradient accumulation under DDP (tiny
-Llama + LoRA, 6 of 8 layers behind a stand-in block swap, GA 4, 2 steps, SGD). Each arm prints one line per rank:
-the gradients the optimizer saw at every step and the final LoRA weights, compared bitwise with plain DDP and within
-fp32 tolerance with one process running each step's global batch."""
-
 import contextlib
 import functools
 import importlib.util
@@ -30,7 +25,7 @@ def load(zoo_dir):
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
     sys.modules["unsloth_zoo.block_swap_layer_major"] = engine
-    # unsloth/models as a bare package: its relative imports (._ddp_defaults) resolve without importing unsloth.
+    # A bare package resolves relative imports without importing unsloth.
     pkg = types.ModuleType("_lmga_models")
     pkg.__path__ = [os.path.join(ROOT, "unsloth", "models")]
     sys.modules["_lmga_models"] = pkg
@@ -56,8 +51,6 @@ def token_budget():
 
 
 class Swap:
-    """Stand-in BlockSwap: 6 of 8 layers swapped."""
-
     def __init__(self):
         self.indices, self.total = [1, 2, 3, 4, 5, 6], 8
 
@@ -94,7 +87,7 @@ def build_model():
     )
     model.enable_input_require_grads()
     for layer in model.get_base_model().model.layers:
-        # A constant buffer inside each decoder layer, as Unsloth's per-layer rotary inv_freq: DDP broadcasts it.
+        # Constant buffer like Unsloth's rotary inv_freq, which DDP broadcasts.
         layer.self_attn.register_buffer("unsloth_inv_freq", torch.arange(4.0), persistent = False)
     return model
 
@@ -115,7 +108,6 @@ def rows(n = STEPS * GA * PER_RANK * 2, seq = None):
 
 
 def unsloth_gc():
-    """unsloth_zoo's gradient checkpointing module (the one the engine's shim checks look up), or None."""
     try:
         import unsloth_zoo.gradient_checkpointing as gc
     except Exception as e:
@@ -183,7 +175,7 @@ def tokenizer():
 
 
 class HookWrapper(transformers.TrainerCallback):
-    """A forward pre-hook on the DDP wrapper itself (a no-op): a window would bypass it, so none may run."""
+    """No-op wrapper pre-hook: a window would bypass it, so none may run."""
 
     def __init__(self, trainer):
         self.trainer = trainer
@@ -211,7 +203,6 @@ def train(
     model = build_model()
     model.get_base_model().model.layers._unsloth_block_swap = Swap()
     if gc_shim is not None:
-        # use_gradient_checkpointing = "unsloth": the decoder layers carry Unsloth's checkpoint shim.
         for layer in model.get_base_model().model.layers:
             layer._gradient_checkpointing_func = gc_shim
     data = rows(seq = seq)
@@ -238,7 +229,7 @@ def train(
         trainer = transformers.Trainer(
             model = model, args = args_for(out_dir), train_dataset = data, data_collator = recording_collate
         )
-    # As Unsloth's trainers do: under DDP UNSLOTH_TOKEN_BALANCE defaults on (an instance-level get_train_dataloader).
+    # Unsloth's trainers install token balancing by default under DDP.
     token_budget().install_token_budget(trainer)
     assert "get_train_dataloader" in trainer.__dict__
     grads = Grads(model)
@@ -246,7 +237,7 @@ def train(
     if hook_wrapper:
         trainer.add_callback(HookWrapper(trainer))
     if rank1_wrapper and dist.get_rank() == 1:
-        # A rank-local instance wrapper (an observer on one rank only): that rank refuses windows, so no rank runs one.
+        # One rank refusing windows must stop every rank from running one.
         trainer.compute_loss = functools.partial(type(trainer).compute_loss, trainer)
     undo = inject(mod, engine, model) if inject is not None else None
     engine.layer_major_stats(reset = True)
@@ -255,7 +246,6 @@ def train(
     items = []
     real_get = transformers.Trainer.get_batch_samples
     if record is not None:
-        # The step's global token count as this transformers computes it (with or without the label shift).
 
         def get_batch_samples(self, *a, **k):
             got = real_get(self, *a, **k)
@@ -296,8 +286,7 @@ def train(
 
 
 def reference(per_rank_batches, items):
-    """One process, each step's global batch (every rank's micro-batches), loss summed over the global token count
-    (the trainer's own count, gathered over the ranks)."""
+    """One process, global batch, loss summed over the trainer's global token count."""
     model = build_model()
     params = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     opt = torch.optim.SGD([p for _, p in params], lr = LR)
@@ -330,9 +319,7 @@ def close(a, b):
 
 def main(out_dir, zoo_dir):
     torch.set_num_threads(1)
-    sys.path.insert(
-        0, zoo_dir
-    )  # unsloth_zoo.gradient_checkpointing from the same tree as the engine
+    sys.path.insert(0, zoo_dir)
     mod, engine = load(zoo_dir)
     report = {}
 
@@ -368,7 +355,7 @@ def main(out_dir, zoo_dir):
         return lambda: setattr(mod, "_fits", real)
 
     def forward_abort(mod, engine, model):
-        # A rank-local abort at the decoder-layer call (an engine hook every unsloth_zoo version has).
+        # layer_call is an engine hook that every unsloth_zoo version has.
         real = engine._Window.layer_call
 
         def abort(window, layer, orig_call, args, kwargs):
@@ -380,8 +367,6 @@ def main(out_dir, zoo_dir):
         return lambda: setattr(engine._Window, "layer_call", real)
 
     def recoverable_abort(mod, engine, model):
-        # The first window on this rank rolls back for a reason the trainer retries (torch.compile would build a
-        # graph inside the window); later windows run.
         real = engine._Window.layer_call
         armed = [True]
 
@@ -406,7 +391,7 @@ def main(out_dir, zoo_dir):
         real = mlp.forward
 
         def oom(*args, **kwargs):
-            # Only in a window's decoder recompute: on the main thread, outside any micro-batch, while a window runs.
+            # Raise only in a window's decoder recompute: main thread, outside any micro-batch.
             if (
                 armed[0]
                 and engine._WINDOW_LOCK.locked()
@@ -421,8 +406,7 @@ def main(out_dir, zoo_dir):
         return lambda: mlp.__dict__.pop("forward", None)
 
     def buffer_written(mod, engine, model):
-        # A forward writing a DDP-broadcast buffer the output reads (a counter, as BatchNorm's running stats and
-        # dynamic RoPE): every rank's commit vote fails, and the buffer is put back before the standard retry.
+        # The forward writes a DDP-broadcast buffer the output reads, so commit votes fail.
         attn = model.get_base_model().model.layers[2].self_attn
         attn.register_buffer("unsloth_calls", torch.zeros(()), persistent = False)
         mlp = model.get_base_model().model.layers[2].mlp
@@ -476,9 +460,7 @@ def main(out_dir, zoo_dir):
         and bitwise([buf_r["weights"]], [buf0["weights"]])
         and buf_r["logs"] == buf0["logs"]
     )
-    # use_gradient_checkpointing = "unsloth" at max_seq_length >= 512 (Unsloth's default): its checkpoint shim on
-    # every decoder layer, 512-token rows. Windows run where the engine accepts the shim, else every rank aborts
-    # alike and runs the standard step; either way bitwise equal to plain DDP.
+    # Results must match plain DDP bitwise whether or not the engine accepts the shim.
     gc = unsloth_gc()
     if gc is None:
         report["unsloth_gc"] = None
@@ -509,7 +491,7 @@ def main(out_dir, zoo_dir):
         os.environ["UNSLOTH_RETURN_LOGITS"] = "1"
         s0 = run("sft_plain", "0", sft = True)
         s1 = run("sft_layer_major", "1", sft = True)
-        # Rank 1 stops in its forward; the forward vote keeps rank 0 out of the loss parts' gathers.
+        # Rank 1 stops in forward; the forward vote keeps rank 0 out of the loss gathers.
         s2 = run("sft_rank1_forward_abort", "1", sft = True, inject = rank1(forward_abort))
         report["sft"] = {
             "windows": s1["windows"],

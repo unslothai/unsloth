@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.1 text-to-video families: detection by repo name, alias, file name and checkpoint header,
-ComfyUI defaults, the refusals for Wan2.1 checkpoints no family serves, and a table proving every
-repo the other video families already claimed keeps its family.
-
-The header fixture holds real tensor names / shapes (first block of each stack only) read from the
-Comfy-Org repackage, city96, samuelchristlie and QuantStack files on the Hub."""
+"""The header fixture holds real Hub tensor names and shapes, first block of each stack only."""
 
 from __future__ import annotations
 
@@ -322,7 +317,7 @@ def test_remote_file_name_outranks_the_repo_for_same_layout_wan(
 def test_remote_file_name_naming_the_other_wan21_size_outranks_the_repo(
     repo, filename, expected, monkeypatch
 ):
-    # No header pass for a remote pick, so the file's own size token decides which base config builds the transformer.
+    # A remote pick gets no header pass, so the file's size token picks the base config.
     import core.inference.video as video
     monkeypatch.setattr(video, "_picked_gguf_arch", lambda *a, **k: None)
     assert video._detect_load_family(repo, filename, None).name == expected
@@ -338,7 +333,6 @@ def test_renamed_wan21_1_3b_gguf_resolves_by_header(tmp_path):
 
 
 def test_comfy_folder_hides_refused_names_with_a_t2v_header(tmp_path):
-    # FastWan and renamed variants are refused by the loader, so the listing must hide them.
     from hub.utils import comfy_models
 
     folder = tmp_path / "diffusion_models"
@@ -355,7 +349,6 @@ def test_comfy_folder_hides_refused_names_with_a_t2v_header(tmp_path):
 
 
 def test_comfy_folder_hides_variant_names_without_the_family_token(tmp_path):
-    # Names the header resolves to Wan2.1 1.3B must be hidden too, as the loader refuses them.
     from hub.utils import comfy_models
 
     folder = tmp_path / "diffusion_models"
@@ -512,7 +505,7 @@ def test_load_validation_accepts_wan21_t2v(repo, kwargs, family):
 
 @pytest.mark.parametrize("filename", ["fun-style-Q4_K_M.gguf", "funky-Q4_K_M.gguf"])
 def test_short_file_starting_with_fun_is_not_made_a_fun_release(filename):
-    # Spelled in one segment (Wan2.1-T2V-14B-fun-style) this is accepted; the family context must not change that.
+    # The one-segment spelling Wan2.1-T2V-14B-fun-style is accepted, so this must be too.
     from core.inference.video import VideoBackend
     fam = VideoBackend().validate_load_request(
         "someone/Wan2.1-T2V-14B-GGUF", gguf_filename = filename, model_kind = "gguf"
@@ -523,7 +516,7 @@ def test_short_file_starting_with_fun_is_not_made_a_fun_release(filename):
 def test_non_diffusers_upstream_repo_stays_untrusted():
     from core.inference.video import VideoBackend
 
-    # The original-format repo has no model_index.json; like Wan-AI/Wan2.2-TI2V-5B it is not a pipeline load.
+    # The original-format repo has no model_index.json, so it is not a pipeline load.
     with pytest.raises(ValueError, match = "limited to"):
         VideoBackend().validate_load_request("Wan-AI/Wan2.1-T2V-1.3B")
 

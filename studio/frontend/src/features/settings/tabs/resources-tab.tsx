@@ -8,9 +8,10 @@ import {
   gpuTelemetryRows,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Progress } from "@/components/ui/progress";
+import { UsageProgress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { formatBytes } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
@@ -59,6 +60,7 @@ import {
 } from "../components/cache-storage-rows";
 import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
 import {
@@ -113,12 +115,6 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 function clampPercent(value: number | null | undefined): number {
   if (!isFiniteNumber(value)) return 0;
   return Math.max(0, Math.min(100, value));
-}
-
-function usageIndicatorClass(percent: number): string {
-  if (percent >= 90) return "bg-[#df4530] dark:bg-[#ef5b40]";
-  if (percent >= 70) return "bg-amber-500";
-  return "bg-control-accent";
 }
 
 function usagePillClass(percent: number | null): string {
@@ -233,11 +229,10 @@ function MetricTile({
         ) : null}
       </div>
       {showUsage && (
-        <Progress
+        <UsageProgress
           value={percentKnown ? safePercent : 0}
           aria-label={label}
-          className="mt-auto h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]"
-          indicatorClassName={usageIndicatorClass(safePercent)}
+          className="mt-auto"
         />
       )}
       {children ? <div className="mt-auto">{children}</div> : null}
@@ -273,8 +268,7 @@ function deviceOrdinal(device: GpuDevice): number | undefined {
   return device.visible_ordinal ?? device.index;
 }
 
-/** OS-enumerated GPU this PyTorch cannot open; `index` is vendor-local, NOT a pin. Kept off
- * SystemGpuInfo so fit budgets and the device picker never see an unusable card. */
+/** GPU this PyTorch cannot open; `index` is vendor-local, NOT a pin. */
 interface PhysicalGpuDevice {
   vendor?: string;
   index?: number;
@@ -292,8 +286,7 @@ interface GpuTorchMismatch {
   permission_hint_only?: boolean;
 }
 
-/** /api/system's `gpu.driver_warning`: a Windows AMD driver with the idle-eviction bug
- * (ROCm/TheRock#7221). "critical" when the host has more than one GPU. */
+/** Windows AMD driver idle-eviction bug (ROCm/TheRock#7221). */
 interface GpuDriverWarning {
   driver_version?: string;
   severity?: "warning" | "critical";
@@ -308,6 +301,7 @@ type GpuPhysicalInventory = SystemGpuInfo & {
 
 export function ResourcesTab() {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   const navigate = useNavigate();
   const isOwner = useIsAccountOwner();
   const liveUpdates = useSettingsPanelPrefsStore((s) => s.resourcesLiveUpdates);
@@ -342,10 +336,10 @@ export function ResourcesTab() {
     wantsModelRows,
   );
   const detailMetrics = selectedDetailMetrics(storedDetailMetrics);
-  // always fetch once: the switch is persisted now, so gating the hook on it
-  // would leave a session that opens with it off reading zeros forever.
+  const cache = useCacheStorage();
   const systemInfo = useSystemInfo({
     pollMs: liveUpdates ? POLL_MS : undefined,
+    revision: cache.measured,
   });
   const storageSectionRef = useRef<HTMLElement | null>(null);
   const modelMemoryRef = useRef<HTMLElement | null>(null);
@@ -359,7 +353,6 @@ export function ResourcesTab() {
   const [hfCacheLoaded, setHfCacheLoaded] = useState(false);
   const [cacheBrowserOpen, setCacheBrowserOpen] = useState(false);
   const [cacheSaving, setCacheSaving] = useState(false);
-  const cache = useCacheStorage();
   const displayedGpu = systemInfo.gpu?.available
     ? systemInfo.gpu
     : (systemInfo.inference_gpu ?? systemInfo.gpu);
@@ -592,8 +585,7 @@ export function ResourcesTab() {
           .join(" · ")
     : null;
   const unknownLabel = t("settings.resources.environment.unknown");
-  // Disk readings are decimal GB, as are cache sizes once divided by 1e9.
-  // A models folder on another drive takes the Hugging Face caches under it (hub, Xet, ...) off the system disk.
+  // Disk readings are decimal GB, as are cache sizes divided by 1e9.
   const modelsRoot = hfCache?.cacheHome.replace(/[\\/]+$/, "");
   const onSystemDisk = (paths: string[]) =>
     !(
@@ -703,8 +695,7 @@ export function ResourcesTab() {
     : npuCard(npuStatus, loadedModels, systemInfo.npu_load_percent);
   // The placeholder's cpu backend and empty package list are not facts about the host either.
   const hostReading = (value: string) => (hostUnread ? unknownLabel : value);
-  // systemInfo.gpu, not displayedGpu: a Vulkan llama.cpp makes displayedGpu use the inference
-  // inventory, hiding the training problem.
+  // Not displayedGpu: a Vulkan llama.cpp makes it use inference inventory, hiding training issues.
   const gpuInventory = hostUnread
     ? null
     : ((systemInfo.gpu ?? null) as GpuPhysicalInventory | null);
@@ -732,7 +723,7 @@ export function ResourcesTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-wrap items-start justify-between gap-3 pe-10">
+      <header className="flex flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.resources.title")}
@@ -1020,9 +1011,7 @@ export function ResourcesTab() {
             </Button>
           </div>
         ) : null}
-        {/* Physically present, torch-unusable cards. Their own block, above the
-            device rows and visually separate from them, because nothing here is
-            selectable: the rows below are what a model can be loaded onto. */}
+        <IgpuCarveoutTipRow />
         {gpuMismatch ? (
           <div className="flex flex-col gap-2 border-b border-border/60 py-3">
             {gpuMismatchMessage && (
@@ -1193,7 +1182,7 @@ export function ResourcesTab() {
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
                 : null,
               telemetry?.temperatureC != null
-                ? formatTemperature(telemetry.temperatureC)
+                ? formatTemperature(telemetry.temperatureC, temperatureUnit)
                 : null,
               telemetry?.powerDrawW != null
                 ? formatPower(telemetry.powerDrawW, telemetry.powerLimitW)

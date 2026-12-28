@@ -102,7 +102,7 @@ test("the Train panel preselect actually consults the pairing", async () => {
   assert.match(source, /resolveDiffusionTrainingBase\(reportedFamily, loadedBaseRepo\)/);
 });
 
-// What the backend's family_train_infos returns for Qwen-Image-2.1: both training ids deploy on upstream Turbo.
+// Mirrors the backend's family_train_infos for Qwen-Image-2.1.
 const qwen21 = {
   name: "qwen-image-2.1",
   label: "Qwen-Image-2.1",
@@ -127,11 +127,10 @@ test("a Qwen-Image-2.1 adapter deploys on Turbo, and a loaded Turbo preselects 2
     resolveDiffusionTrainingBase(qwen21, "Qwen/Qwen-Image-2.1-Turbo"),
     "Qwen/Qwen-Image-2.1",
   );
-  // 2.1 itself is the training base, not a distilled pair, so the reverse lookup does not claim it.
   assert.equal(resolveDiffusionTrainingBase(qwen21, "Qwen/Qwen-Image-2.1"), null);
 });
 
-// Qwen-Image-2.1 and Turbo load int8 / fp8 by default, and those builds refuse an adapter picked after the load.
+// Qwen-Image-2.1 int8 / fp8 builds refuse an adapter picked after the load.
 test("Deploy to Create bakes the trained adapter into the load", async () => {
   const source = await readSrcAsync("features/images/images-page.tsx");
   const start = source.indexOf("const handleDeployAdapter = useCallback(");
@@ -141,11 +140,11 @@ test("Deploy to Create bakes the trained adapter into the load", async () => {
     deploy,
     /handleLoad\(args\.baseRepo, \{ kind: "pipeline" \}, \{\s*\.\.\.currentLoadAdvanced\(args\.baseRepo\),\s*loras: deployLoras,\s*\}\)/,
   );
-  // A load that never starts leaves the previous model resident, so its own selection comes back.
+  // A load that never starts leaves the old model, so its selection is restored.
   assert.match(deploy, /if \(!started\) \{\s*pendingDeploy\.current = null;\s*setLoras\(prevLoras\);/);
 });
 
-// What family_train_infos returns for FLUX.3 Klein Base: the adapter deploys on the distilled Klein, a different family.
+// Mirrors family_train_infos; the adapter deploys on Klein, a different family.
 const flux3 = {
   name: "flux.3-klein-base",
   label: "FLUX.3 Klein Base",
@@ -173,7 +172,6 @@ test("a FLUX.3 Klein Base adapter deploys on Klein, and a loaded Klein preselect
   );
 });
 
-// Klein is its own family, so matching the loaded family against the trained one alone dropped the adapter.
 test("Deploy to Create keeps an adapter on every family it was published for", async () => {
   const run = {
     base_model: "black-forest-labs/flux-3-image-klein-base",

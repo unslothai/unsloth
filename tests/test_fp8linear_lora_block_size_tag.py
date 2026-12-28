@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 pytestmark = pytest.mark.skipif(not hasattr(torch, "float8_e4m3fn"), reason = "no float8 dtype")
 
@@ -53,7 +54,7 @@ def test_non_128_block_size_reaches_the_kernels(getter, block):
     from unsloth.kernels.fp8 import fp8_linear
 
     proj, ref = _lora_proj(block)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = "cuda" if has_real_cuda() else "cpu"
     proj.to(device)
     ref = ref.to(device)
     W, W_quant = getattr(utils, getter)(proj)[:2]
@@ -64,7 +65,7 @@ def test_non_128_block_size_reaches_the_kernels(getter, block):
     out = fp8_linear(X, W.t(), W_quant)
     torch.testing.assert_close(out.float(), X.float() @ ref, rtol = 2e-2, atol = 2e-2)
     if device == "cuda":
-        # The block kernel also quantizes X to FP8, so compare relative norms.
+        # X is FP8-quantized too.
         X = torch.randn(4, ref.shape[1], dtype = torch.bfloat16, device = device)
         out = fp8_linear(X, W, W_quant).float()
         expected = X.float() @ ref.t()

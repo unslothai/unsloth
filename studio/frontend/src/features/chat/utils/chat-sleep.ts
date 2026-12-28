@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { formatDate } from "../../../lib/intl-cache.ts";
+
 export interface ChatSleepState {
   sleepUntil?: number | null;
   sleepEvent?: string | null;
@@ -26,7 +28,7 @@ export function isAsleep(state: ChatSleepState, now: number): boolean {
   return Boolean(state.sleepEvent) || (state.sleepUntil ?? 0) > now;
 }
 
-/** Over at its time even without `wokeAt`: the Sleeping list drops such a chat, so it never gets one. */
+/** Over at its time even without wokeAt. */
 export function sleepIsOver(state: ChatSleepState & { wokeAt?: number | null }, now: number): boolean {
   if (state.wokeAt) return true;
   return !state.sleepEvent && Boolean(state.sleepUntil) && (state.sleepUntil ?? 0) <= now;
@@ -49,7 +51,7 @@ export async function anyRunGoesOn(
 }
 
 function atHour(day: Date, addDays: number, hour: number): number {
-  // Calendar arithmetic, not +24h: a daylight-saving day is 23 or 25 hours long.
+  // Not +24h: a daylight-saving day is 23 or 25 hours.
   return new Date(
     day.getFullYear(),
     day.getMonth(),
@@ -78,7 +80,6 @@ export const WAKE_RECHECK_MS = 15_000;
 // setTimeout fires at once for a longer delay
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** Milliseconds until a sleeping row is due a read, or null. Overdue rows (server clock behind) are read again soon. */
 export function wakeCheckDelay(
   rows: readonly ChatSleepState[],
   now: number,
@@ -92,6 +93,11 @@ export function wakeCheckDelay(
   return delay === null ? null : Math.min(delay, MAX_TIMER_MS);
 }
 
+// Gregorian, as the picker's calendar is.
+const WAKE_TIME = { hour: "numeric", minute: "2-digit", calendar: "gregory" } as const;
+const WAKE_WEEKDAY = { weekday: "short", ...WAKE_TIME } as const;
+const WAKE_DATE = { month: "short", day: "numeric", ...WAKE_TIME } as const;
+
 export function formatWakeTime(at: number, now: number, locale?: string): string {
   const date = new Date(at);
   const today = new Date(now);
@@ -99,17 +105,11 @@ export function formatWakeTime(at: number, now: number, locale?: string): string
     date.getFullYear() === today.getFullYear() &&
     date.getMonth() === today.getMonth() &&
     date.getDate() === today.getDate();
-  // Gregorian, as the picker's calendar is: Thai or Persian would show other dates.
-  const time = { hour: "numeric", minute: "2-digit", calendar: "gregory" } as const;
-  if (sameDay) return new Intl.DateTimeFormat(locale, time).format(date);
+  if (sameDay) return formatDate(date, locale, WAKE_TIME);
   if (Math.abs(at - now) < 7 * 24 * HOUR_MS) {
-    return new Intl.DateTimeFormat(locale, { weekday: "short", ...time }).format(date);
+    return formatDate(date, locale, WAKE_WEEKDAY);
   }
-  return new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "numeric",
-    ...time,
-  }).format(date);
+  return formatDate(date, locale, WAKE_DATE);
 }
 
 export const SLEEP_TIME_STEP_MINUTES = 30;

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A scaled GGUF expert stack (llama.cpp's per-expert `.scale`, NVFP4 / Inkling files) in fp16: the grouped kernel
-stores in x's dtype, so scaling its output overflowed where the scaled product fits, and scaling its input alone
-flushes small rows times small scales into fp16 subnormals."""
 
 import pytest
 import torch
@@ -27,7 +24,7 @@ def _patch(
     weight = 1.0,
     seen = None,
 ):
-    # The zoo kernel's contract: accumulate in float32, store in x.dtype. Every weight is `weight`.
+    # The zoo kernel accumulates in float32 and stores in x.dtype.
     def grouped_mm(x, packed, ggml_type, shape, counts, transpose_b):
         if seen is not None:
             seen.append(x)
@@ -51,7 +48,7 @@ def _patch(
 def test_scaled_fp16_expert_product_does_not_overflow(monkeypatch, transpose_b):
     _patch(monkeypatch)
     width = 128 if transpose_b else 32
-    # Each unscaled output is 96,000, past fp16's 65,504; scaled it is 24,000 or 48,000.
+    # Unscaled outputs of 96,000 pass fp16's 65,504; scaled ones fit.
     x = torch.full((3, width), 96000.0 / width, dtype = torch.float16)
     out = _param(torch.tensor([0.25, 0.5])).packed_grouped_mm(x, torch.tensor([1, 2]), transpose_b)
     assert out.shape == (3, 32 if transpose_b else 128)
@@ -64,7 +61,7 @@ def test_small_fp16_rows_and_scales_keep_precision(monkeypatch, transpose_b):
     _patch(monkeypatch)
     width = 128 if transpose_b else 32
     torch.manual_seed(0)
-    # x * s ~ 4e-6 is an fp16 subnormal (6 significant bits); the summed output ~1.3e-4 is normal.
+    # x * s is an fp16 subnormal, but the summed output is normal.
     x = ((torch.rand(3, width) + 0.5) * 1e-3).half()
     out = _param(torch.tensor([4e-3, 8e-3])).packed_grouped_mm(x, torch.tensor([1, 2]), transpose_b)
     scale = torch.tensor([4e-3, 8e-3, 8e-3], dtype = torch.float64)[:, None]
@@ -74,7 +71,7 @@ def test_small_fp16_rows_and_scales_keep_precision(monkeypatch, transpose_b):
 
 @pytest.mark.parametrize("cols, weight, want", [(128, 1024.0, 32.0), (4096, 4096.0, 4096.0)])
 def test_lifted_fp16_rows_never_overflow_large_weights(monkeypatch, cols, weight, want):
-    # Inputs of 2^-10, scale 0.25: a lift bounded only by the input max would store past 65,504 (inf).
+    # A lift bounded only by the input max would store past 65,504 (inf).
     _patch(monkeypatch, weight)
     x = torch.full((3, cols), 2.0**-10, dtype = torch.float16)
     out = _param(torch.tensor([0.25, 0.25]), cols).packed_grouped_mm(x, torch.tensor([1, 2]), True)
@@ -82,7 +79,7 @@ def test_lifted_fp16_rows_never_overflow_large_weights(monkeypatch, cols, weight
 
 
 def test_large_fp16_rows_with_scales_above_one_do_not_overflow(monkeypatch):
-    # Inputs of 32768 times scale 2 would cast to inf; weights 2^-10 bring the scaled product to 8192.
+    # Inputs times scale 2 would cast to inf; the scaled product fits.
     _patch(monkeypatch, 2.0**-10)
     x = torch.full((3, 128), 32768.0, dtype = torch.float16)
     out = _param(torch.tensor([2.0, 2.0])).packed_grouped_mm(x, torch.tensor([1, 2]), True)
@@ -145,7 +142,7 @@ def test_copying_new_blocks_into_a_stack_drops_its_lift_bounds(monkeypatch):
 
 
 def _main_scaled_output(param, x, counts, transpose_b):
-    # The scaling as written before it stopped widening whole activations: the oracle for byte equality.
+    # Byte-equality oracle: scaling that widens whole activations.
     rows = torch.repeat_interleave(param.packed_scales, counts)
     w = torch.ones((32, 128))
     w = w.t() if transpose_b else w
@@ -183,7 +180,6 @@ def test_scaled_rows_match_widened_scaling_bytes(monkeypatch, dtype, transpose_b
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_scaled_rows_never_widen_the_whole_activation(monkeypatch, dtype):
-    # The grouped forward / dX run under no_grad: a float32 copy of x (or of the output) is pure scratch.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     x = torch.randn(64, 128, dtype = dtype)
@@ -208,7 +204,6 @@ def test_scaled_rows_never_widen_the_whole_activation(monkeypatch, dtype):
             return out
 
     def grouped_mm(v, packed, ggml_type, shape, counts, transpose_b):
-        # Stand-in kernel that allocates only its output, in v's dtype.
         return v[:, :32].clone()
 
     ops = gp.gguf_ops()

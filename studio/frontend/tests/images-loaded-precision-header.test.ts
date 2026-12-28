@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The picker header names the resident build's precision: an INT8 load of the BF16 MOSS-Image row reads INT8.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -36,7 +34,7 @@ function status(extra: Record<string, unknown>) {
   } as never;
 }
 
-// The Loaded build row's Transformer value, as images-page LoadedBuildSummary computes it.
+// Mirrors how images-page LoadedBuildSummary computes the Transformer value.
 function settingsRow(s: { transformer_quant?: string | null; model_kind?: string | null; dtype?: string | null }) {
   return s.transformer_quant
     ? formatResolvedValue("transformer_quant", s.transformer_quant)
@@ -64,7 +62,6 @@ test("FP8 and BF16 loads name what runs", () => {
   assert.equal(headerFor(status({ transformer_quant: "fp8" })).descriptionSuffix, "FP8");
   const bf16 = headerFor(status({}));
   assert.equal(bf16.descriptionSuffix, "BF16");
-  // The row's "(Fast FP8)" speed tier is not the loaded build.
   assert.doesNotMatch(bf16.name, /Fast/);
   assert.equal(settingsRow(status({}) as never), "BF16");
   assert.equal(headerFor(status({ dtype: "float16" })).descriptionSuffix, "FP16");
@@ -92,7 +89,7 @@ test("the Images page feeds the header from the backend status", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /loadedPrecisionOverride=\{[\s\S]{0,120}loadedTransformerPrecisionLabel\(status\)/);
   const selector = readSrc("features/model-picker/components/model-selector.tsx");
-  // Ahead of the GGUF branch, so a dense build on a GGUF pick does not read as the GGUF.
+  // Must precede the GGUF branch, or a dense build on a GGUF pick reads as the GGUF.
   assert.ok(
     selector.indexOf("withLoadedPrecision(") < selector.indexOf("const desc = `GGUF · ${triggerGgufVariant}`"),
   );

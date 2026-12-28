@@ -18,7 +18,6 @@ export type LastLocalModelLoad = {
 };
 
 const API_PATH = "/api/settings/last-local-model";
-// Legacy pre-backend key; still read so an upgrade does not forget the model.
 const LEGACY_STORAGE_KEY = "unsloth.last-local-model-load.v1";
 
 function isLastLocalModelKind(value: unknown): value is LastLocalModelKind {
@@ -63,7 +62,6 @@ function writeLegacyRecord(
         id: record.id,
         kind: record.kind,
         ggufVariant: record.ggufVariant,
-        // Old bundles reject entries without a numeric loadedAt.
         loadedAt,
         pendingSync,
       }),
@@ -109,11 +107,8 @@ export async function readLastLocalModelLoad(
       const data = (await res.json()) as {
         id?: unknown;
         kind?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         gguf_variant?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         loaded_at?: unknown;
-        // biome-ignore lint/style/useNamingConvention: API schema
         server_now?: unknown;
       };
       const record = toRecord({
@@ -126,7 +121,6 @@ export async function readLastLocalModelLoad(
         let backendLoadedAt =
           typeof data.loaded_at === "number" ? data.loaded_at : null;
         if (backendLoadedAt !== null && typeof data.server_now === "number") {
-          // Shadow stamps live in this clock's frame: compare like with like.
           backendLoadedAt -= data.server_now - Date.now();
         }
         if (
@@ -136,7 +130,6 @@ export async function readLastLocalModelLoad(
             ? legacy.pendingSync
             : legacy.loadedAt > backendLoadedAt)
         ) {
-          // Re-sync an unseen local record with its original stamp; only a pending shadow outranks an unstamped one.
           recordLastLocalModelLoad({
             ...legacy.record,
             loadedAt: legacy.loadedAt,
@@ -150,7 +143,6 @@ export async function readLastLocalModelLoad(
       }
     }
   } catch (err) {
-    // Name, not instanceof: the retry wrapper surfaces aborts as a plain Error.
     if ((err as { name?: string } | null)?.name === "AbortError") {
       throw err;
     }
@@ -170,7 +162,6 @@ export function recordLastLocalModelLoad(input: {
   }
   const loadedAt =
     typeof input.loadedAt === "number" ? input.loadedAt : Date.now();
-  // Write the shadow synchronously first: a pending fetch is dropped at teardown.
   writeLegacyRecord(record, true, loadedAt);
   authFetch(API_PATH, {
     method: "PUT",
@@ -178,11 +169,8 @@ export function recordLastLocalModelLoad(input: {
     body: JSON.stringify({
       id: record.id,
       kind: record.kind,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_variant: record.ggufVariant,
-      // biome-ignore lint/style/useNamingConvention: API schema
       loaded_at: loadedAt,
-      // biome-ignore lint/style/useNamingConvention: API schema
       client_now: Date.now(),
     }),
   })
@@ -190,18 +178,14 @@ export function recordLastLocalModelLoad(input: {
       if (!res.ok) {
         return;
       }
-      // The server may clamp or reject this write; mirror what is stored.
       let serverRecord: LastLocalModelLoad | null = null;
       let serverLoadedAt: number | null = null;
       try {
         const body = (await res.json()) as {
           id?: unknown;
           kind?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           gguf_variant?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           loaded_at?: unknown;
-          // biome-ignore lint/style/useNamingConvention: API schema
           server_now?: unknown;
         };
         serverRecord = toRecord({
@@ -217,7 +201,6 @@ export function recordLastLocalModelLoad(input: {
       } catch {
         // Pre-loaded_at backend or opaque response: fall back to our stamp.
       }
-      // Clear only this write's marker: the stamp must match, since a newer load may have replaced it.
       const legacy = readLegacyEntry();
       if (
         !legacy?.pendingSync ||

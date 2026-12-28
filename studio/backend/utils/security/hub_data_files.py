@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuses Hub cards whose data_files or data_dir point at host paths or file:// URLs; managed
-accounts hf:// only; install() patches datasets lazily, never at startup, idempotent."""
-
 import functools
 import importlib.abc
 import importlib.util
@@ -18,7 +15,7 @@ _PATCHES = {
     "datasets.load": ("create_builder_configs_from_metadata_configs", "_card_guard"),
 }
 _MARK = "_unsloth_hub_card_guard"
-# A cached Hub snapshot is loaded as a local folder, but its card is still the Hub's.
+# A cached Hub snapshot loads as a local folder, but its card is still the Hub's.
 _SNAPSHOT = re.compile(r"[\\/]datasets--[^\\/]+[\\/]snapshots[\\/]")
 
 
@@ -41,7 +38,7 @@ def _hub_base(base_path) -> bool:
     text = str(base_path or "")
     if text.startswith("hf://"):
         return True
-    # Spelling alone is not enough: an owner's own folder may be named like a snapshot.
+    # Spelling is not enough: an owner's own folder may be named like a snapshot.
     if not _SNAPSHOT.search(text + "/"):
         return False
     real = os.path.realpath(text)
@@ -104,7 +101,7 @@ def _card_guard(create_builder_configs):
         *args,
         **kwargs,
     ):
-        # The card's own values, while their Hub origin is still known: a later join drops it.
+        # Check card values while their Hub origin is known: a later join drops it.
         if _hub_base(base_path):
             for params in (metadata_configs or {}).values():
                 data_dir = params.get("data_dir")
@@ -160,6 +157,9 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 
 def install() -> None:
+    from utils.security.fsspec_reference import install as guard_references
+
+    guard_references()
     for name in _PATCHES:
         if name in sys.modules:
             _patch(sys.modules[name])

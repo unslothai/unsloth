@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon split_fused for GatedDeltaNet in_proj_qkv (Qwen3.5 / Qwen3.5-MoE / Qwen4Exp): Q, K and V are
-orthogonalized as separate matrices, checked against a float64 Newton-Schulz oracle on real gradients."""
-
 import importlib.util
 import math
 import os
@@ -12,6 +9,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -30,6 +28,8 @@ qwen3_5 = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
 LR = 2e-3
+# fla's Triton kernels, bound on GPU hosts, cannot read CPU tensors.
+DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
 def _model():
@@ -49,7 +49,7 @@ def _model():
         linear_value_head_dim = 16,
         tie_word_embeddings = False,
     )
-    return qwen3_5.Qwen3_5ForCausalLM(config).float()
+    return qwen3_5.Qwen3_5ForCausalLM(config).float().to(DEVICE)
 
 
 def _args(optim_args):
@@ -95,15 +95,29 @@ def test_gdn_qkv_registered_as_three_row_blocks():
         0,
         [slice(0, k), slice(k, 2 * k), slice(2 * k, 2 * k + v)],
     )
-    # The default 8-bit policy reads fused_blocks_for, which keeps GDN out of it.
+    # The default 8-bit policy reads fused_blocks_for, which must keep GDN out.
     assert id(weight) not in M.fused_blocks_for(model)
-    # Frozen (LoRA base) weights are not registered.
     weight.requires_grad_(False)
     assert id(weight) not in M.gdn_blocks_for(model)
 
 
+@pytest.fixture
+def _ieee_float32_matmul():
+    # TF32 misses the 1e-4 bound; torch >= 2.9 rejects allow_tf32 with fp32_precision.
+    matmul = torch.backends.cuda.matmul
+    name, value = (
+        ("fp32_precision", "ieee") if hasattr(matmul, "fp32_precision") else ("allow_tf32", False)
+    )
+    previous = getattr(matmul, name)
+    setattr(matmul, name, value)
+    try:
+        yield
+    finally:
+        setattr(matmul, name, previous)
+
+
 @pytest.mark.parametrize("split", [True, False])
-def test_trainer_kwargs_split_gdn_qkv_matches_fp64_oracle(split):
+def test_trainer_kwargs_split_gdn_qkv_matches_fp64_oracle(split, _ieee_float32_matmul):
     model = _model()
     (gdn,) = _gdn(model)
     weight = gdn.in_proj_qkv.weight
@@ -114,7 +128,7 @@ def test_trainer_kwargs_split_gdn_qkv_matches_fp64_oracle(split):
     )
     params = [p for p in model.parameters() if p.requires_grad]
     opt = cls(params, **kwargs)
-    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1)).to(DEVICE)
     buf = torch.zeros_like(weight, dtype = torch.float64)
     for _ in range(2):
         opt.zero_grad()

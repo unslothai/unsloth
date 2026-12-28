@@ -1944,9 +1944,7 @@ def _recording_create_connection(
     answers_above = None,
     overrun = 1.0,
 ):
-    """``socket.create_connection`` on a virtual clock: a dial charges its timeout
-    rather than sleeping it. *stall* burns the whole dial (*overrun* times it),
-    *answers_above* is an ``(ip, seconds)`` that connects only when given more."""
+    """Virtual clock: a dial charges its timeout instead of sleeping."""
     calls = []
     spent = [0.0]
     real_monotonic = time.monotonic
@@ -2555,6 +2553,212 @@ def test_article_listing_without_main_uses_the_document():
     out = html_to_markdown(f"<body><h1>Pricing</h1>{cards}</body>", main_content = True)
     for i in range(6):
         assert f"Plan {i} feature and price detail." in out
+
+
+def test_two_post_thread_without_main_keeps_the_question():
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{answer}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "How do I pass a GPU through" in out
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert "Forum software footer" not in out
+
+
+def test_two_post_thread_without_main_keeps_the_shorter_reply():
+    question = (
+        "My RAID1 array is degraded and the surviving disk reports bad sectors on boot. " * 10
+    )
+    reply = "Back up the VMs first, then replace the failed disk and let the array rebuild."
+    html = (
+        "<body><nav><a href='/'>Forums</a></nav><div class='thread'>"
+        f"<article class='message message--first' data-author='a'><p>{question}</p></article>"
+        f"<article class='message' data-author='b'><p>{reply}</p></article>"
+        "</div><footer>Forum software footer</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "My RAID1 array is degraded" in out
+    assert out.index("My RAID1 array is degraded") < out.index("Back up the VMs first")
+    assert "Forum software footer" not in out
+
+
+def _thread_page(posts, wrap_main):
+    articles = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>{text}</p></article>"
+        for i, text in enumerate(posts)
+    )
+    thread = f"<div class='thread'>{articles}</div>"
+    if wrap_main:
+        thread = f"<main>{thread}</main>"
+    return (
+        "<body><nav><a href='/'>Forums</a></nav>"
+        f"{thread}<footer>Forum software footer</footer></body>"
+    )
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+@pytest.mark.parametrize("replies", [1, 3, 5])
+def test_thread_with_a_long_opening_post_keeps_every_reply(replies, wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    posts = [question] + [
+        f"Reply {i}: back up the VMs first, then replace the failed disk." for i in range(replies)
+    ]
+    out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
+    marks = ["My RAID1 array is degraded"] + [f"Reply {i}:" for i in range(replies)]
+    assert [out.index(mark) for mark in marks] == sorted(out.index(mark) for mark in marks)
+    assert "Forum software footer" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_whose_longest_post_is_a_reply_keeps_the_question(wrap_main):
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    posts = [question, answer, "Thanks, that worked for me.  " * 2, "Same fix here, confirmed."]
+    out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
+    assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
+    assert out.index("Bind the card to vfio-pci") < out.index("Thanks, that worked for me.")
+    assert out.index("Thanks, that worked for me.") < out.index("Same fix here, confirmed.")
+    assert "Forum software footer" not in out
+
+
+def test_thread_does_not_take_in_a_differently_built_sibling_card():
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    reply = "Back up the VMs first, then replace the failed disk and let it rebuild."
+    card = "<article class='promo'><p>Related: upgrade to our premium support plan today.</p></article>"
+    html = _thread_page([question, reply, reply.replace("Back up", "Also back up")], False)
+    out = html_to_markdown(html.replace("</div>", card + "</div>"), main_content = True)
+    assert "Also back up the VMs" in out
+    assert "premium support plan" not in out
+
+
+# one card without <main> is a two-article page, which keeps the earlier two-post rule
+@pytest.mark.parametrize("cards, wrap_main", [(1, True), (3, False), (3, True)])
+def test_story_and_related_cards_with_shared_markup_are_not_a_thread(cards, wrap_main):
+    story = "The main story paragraph with the real details readers came for. " * 8
+    related = "".join(
+        f"<article class='story related' data-testid='rel-{i}'><p>Related: another story {i} "
+        "about something else entirely, read more here.</p></article>"
+        for i in range(cards)
+    )
+    body = f"<div><article class='story featured' data-testid='lead'><p>{story}</p></article>{related}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_keeps_replies_after_an_aside_between_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page(
+        [question, "Reply 0: back up the VMs first, then replace the disk."], wrap_main
+    )
+    later = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>Reply {i}: "
+        "check the SMART data before you rebuild the array.</p></article>"
+        for i in (1, 2)
+    )
+    aside = "<aside><article class='promo'><p>Sponsored hosting offer.</p></article></aside>"
+    out = html_to_markdown(page.replace("</div>", aside + later + "</div>"), main_content = True)
+    assert out.index("Reply 0:") < out.index("Reply 1:") < out.index("Reply 2:")
+    assert "Sponsored hosting offer." not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_long_question_keeps_replies_that_are_all_short(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page([question, "Thanks, that worked.", "Same here."], wrap_main)
+    out = html_to_markdown(page, main_content = True)
+    assert out.index("My RAID1 array") < out.index("Thanks, that worked.") < out.index("Same here.")
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_schema_org_comments_are_thread_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    replies = ["Thanks, that worked.", "Same here, the rebuild finished overnight."]
+    articles = "".join(
+        f"<article itemscope itemtype='https://schema.org/Comment'><p>{text}</p></article>"
+        for text in [question, *replies]
+    )
+    body = f"<div>{articles}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert out.index("My RAID1") < out.index(replies[0]) < out.index(replies[1])
+
+
+def test_teaser_article_under_another_parent_is_not_a_thread_post():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><aside><article class='post related' data-author='a'>"
+        f"<p>{teaser}</p></article></aside><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+def test_empty_article_does_not_link_posts_under_different_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        "<body><nav><a href='/'>Home</a></nav><div class='content'><article class='post' data-author='a'>"
+        f"<p>{post}</p></article></div><aside><article class='post' data-author='a'></article>"
+        f"<article class='post' data-author='a'><p>{teaser}</p></article></aside><footer>f</footer></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "<article class='recommended' data-testid='related'><p>{teaser}</p></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>",
+        "<article class='story' data-testid='story'><p>{post}</p><a href='/story?utm=m'>More</a></article>",
+        "<article class='story'><p>{teaser}</p></article>",
+    ],
+    ids = [
+        "shared-data-name-only",
+        "duplicate-copy",
+        "duplicate-copy-tracking-link",
+        "same-class-card",
+    ],
+)
+@pytest.mark.parametrize("site", [False, True])
+def test_sibling_article_that_is_not_a_reply_is_not_paired(second, site):
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div><article class='story' data-testid='story'><p>{post}</p><a href='/story'>More</a></article>"
+        + second.format(post = post, teaser = teaser)
+        + "</div></body>"
+    )
+    links = SiteLinks("https://news.example.com/a") if site else None
+    out = html_to_markdown(html, main_content = True, site_links = links)
+    assert out.count("The main story paragraph with") == 8
+    assert "Related: another story" not in out
+
+
+def test_misnested_close_still_separates_the_parents():
+    post = "The main story paragraph with the real details readers came for. " * 8
+    teaser = "Related: another story you might like about something else entirely."
+    html = (
+        f"<body><div class='content'><article class='post' data-author='a'><p>{post}</p></div></article>"
+        f"<div class='sidebar'><article class='post' data-author='a'><p>{teaser}</p></article></div></body>"
+    )
+    out = html_to_markdown(html, main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
 
 
 def test_post_body_outside_article_beats_author_bio_card():

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { TrainingSeriesPoint } from "@/features/training";
+import type { RlMetricPoint, TrainingSeriesPoint } from "@/features/training";
 import { type ReactElement, Suspense, lazy, useMemo } from "react";
 
 const ChartsContent = lazy(() =>
@@ -17,49 +17,53 @@ const SKELETON_KEYS = [
 ];
 
 interface ChartsSectionProps {
-  currentStep: number;
-  totalSteps: number;
   isTraining: boolean;
   evalEnabled: boolean;
   lossHistory: TrainingSeriesPoint[];
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  /** GRPO: reward / KL / completion length per step. */
+  rlHistory?: RlMetricPoint[];
 }
 
 export function ChartsSection({
-  currentStep,
-  totalSteps,
   isTraining,
   evalEnabled,
   lossHistory,
   lrHistory,
   gradNormHistory,
   evalLossHistory,
+  rlHistory,
 }: ChartsSectionProps): ReactElement | null {
-  const series = useMemo(
-    () => ({
-      currentStep,
-      totalSteps,
-      lossHistory: lossHistory.map((point) => ({
-        step: point.step,
-        loss: point.value,
-      })),
-      lrHistory: lrHistory.map((point) => ({
-        step: point.step,
-        lr: point.value,
-      })),
-      gradNormHistory: gradNormHistory.map((point) => ({
+  // One memo per history: a step redraws only charts it changes.
+  const lossSeries = useMemo(
+    () => lossHistory.map((point) => ({ step: point.step, loss: point.value })),
+    [lossHistory],
+  );
+  const lrSeries = useMemo(
+    () => lrHistory.map((point) => ({ step: point.step, lr: point.value })),
+    [lrHistory],
+  );
+  const gradNormSeries = useMemo(
+    () =>
+      gradNormHistory.map((point) => ({
         step: point.step,
         gradNorm: point.value,
       })),
-      evalLossHistory: evalLossHistory.map((point) => ({
-        step: point.step,
-        loss: point.value,
-      })),
-    }),
-    [currentStep, evalLossHistory, gradNormHistory, lossHistory, lrHistory, totalSteps],
+    [gradNormHistory],
   );
+  const evalLossSeries = useMemo(
+    () =>
+      evalLossHistory.map((point) => ({ step: point.step, loss: point.value })),
+    [evalLossHistory],
+  );
+  const series = {
+    lossHistory: lossSeries,
+    lrHistory: lrSeries,
+    gradNormHistory: gradNormSeries,
+    evalLossHistory: evalLossSeries,
+  };
 
   if (
     series.lossHistory.length === 0 &&
@@ -82,7 +86,12 @@ export function ChartsSection({
         </div>
       }
     >
-      <ChartsContent metrics={series} isTraining={isTraining} evalEnabled={evalEnabled} />
+      <ChartsContent
+        metrics={series}
+        isTraining={isTraining}
+        evalEnabled={evalEnabled}
+        rlHistory={rlHistory}
+      />
     </Suspense>
   );
 }

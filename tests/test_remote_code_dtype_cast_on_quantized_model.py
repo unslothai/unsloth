@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""model.to(dtype) at the end of remote-code from_pretrained must not break a 4-bit load."""
 
 import pytest
 import torch
@@ -14,7 +13,7 @@ from unsloth.models.vision import (
 
 
 class _Params4bit(nn.Parameter):
-    """The shape of a bitsandbytes packed weight: uint8 storage plus a quant_state."""
+    """Mimics a bitsandbytes packed weight: uint8 storage plus a quant_state."""
 
     def __new__(cls, data):
         p = super().__new__(cls, data, requires_grad = False)
@@ -49,7 +48,6 @@ def _quantized_model():
 
 
 def test_transformers_still_refuses_outside_the_context():
-    """The behaviour we are scoping around, on this transformers version."""
     m = _quantized_model()
     with pytest.raises(ValueError, match = "cannot cast a bitsandbytes model"):
         m.to(torch.bfloat16)

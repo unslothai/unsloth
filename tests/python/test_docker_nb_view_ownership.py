@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Delete only links pointing at DEST/nb/; accepting any DEST target deleted a user's shortcut."""
+"""Accepting any DEST target, not just DEST/nb/, deleted a user's shortcut."""
 
 from __future__ import annotations
 
@@ -133,16 +133,12 @@ def test_the_view_root_and_every_category_folder_are_handed_to_the_host_user(
 
 
 def test_an_existing_directory_is_left_alone(view_mod, tree, chowns):
-    """Only directories this run created are re-owned. Chowning one the user already
-    had would take their view away rather than give it to them."""
     dest, view = tree
     view_mod.build_view(str(dest), str(view))
     assert str(view) not in [c[0] for c in chowns], chowns
 
 
 def test_the_view_uses_the_same_directory_maker_as_unsloth_run(view_mod):
-    """A third copy of the walk would drift, and a silent import failure would put the
-    view straight back to creating root-owned folders."""
     helper = view_mod._MAKEDIRS_AS_HOST
     assert helper is not None, "the shared helper stopped resolving"
     assert helper.__name__ == "_makedirs_as_host"

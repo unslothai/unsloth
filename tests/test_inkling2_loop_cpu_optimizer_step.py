@@ -21,7 +21,7 @@ _OPT = os.path.join(
 
 
 def _opt(name):
-    # Load by path: importing unsloth needs a GPU stack; the stub package lets relative imports resolve.
+    # Load by path: importing unsloth needs a GPU stack.
     pkg = types.ModuleType("_ink_loop_opt")
     pkg.__path__ = [_OPT]
     sys.modules.setdefault("_ink_loop_opt", pkg)
@@ -76,7 +76,6 @@ def test_cpu_optimizer_step_leaves_loop_layer_weights_to_the_optimizer():
 
 
 def test_reentrant_checkpoint_gives_loop_weights_one_gradient_per_pass():
-    """Post-accumulate-grad hooks (where the CPU step runs) fire once per pass for loop layers."""
     model = ink.build(True)
     model.enable_input_require_grads()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})

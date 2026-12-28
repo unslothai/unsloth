@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-family batch grouping through the route, with requests arriving interleaved: members that encode the same
-way per call share one call even when they are not adjacent in the queue, members that do not never share, and
-families a batch does not pay off for never wait to coalesce."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,8 +27,6 @@ def _words(text, **_kwargs):
 
 
 class _ClipWords:
-    """A CLIP-shaped tokenizer: one id per word, bos / eos."""
-
     bos_token_id, eos_token_id, pad_token_id = 0, 1, None
 
     def get_vocab(self):
@@ -48,7 +42,6 @@ def _plan(
     pipe,
     offload_policy = "sequential",
 ):
-    """The real engine's coalesce_plan over a stand-in load state; streamed from host unless told otherwise."""
     from core.inference.diffusion import DiffusionBackend
 
     backend._state = types.SimpleNamespace(
@@ -83,8 +76,7 @@ def _interleaved(*prompts):
 
 @pytest.mark.parametrize("family_name", ["minimax-h3-image", "qwen-image-2.1"])
 def test_excluded_families_render_each_request_at_once_without_opening_a_batch(studio, family_name):
-    """MiniMax-H3-Image loops one image at a time, and a Qwen-Image-2.1 batch gains about 3% while drifting about
-    35 dB from the solo render, even interleaved A B A B with equal lengths: no request waits to coalesce."""
+    """A Qwen-Image-2.1 batch drifts from solo renders for little gain; MiniMax loops one image at a time."""
     app, backend, _saved = studio
     pipe = _qwen21_pipe() if family_name == "qwen-image-2.1" else None
     _plan(backend, types.SimpleNamespace(name = family_name), pipe)
@@ -114,8 +106,7 @@ def test_excluded_families_render_each_request_at_once_without_opening_a_batch(s
 
 
 def test_flux1_members_share_a_call_only_within_one_t5_bucket_when_interleaved(studio):
-    """A solo short prompt pads T5 to 256 and a long one to 512, so a short member next to a long one would
-    not match its solo render. Interleaved short / long requests group by bucket."""
+    """A solo short prompt pads T5 to 256 and a long one to 512, so only same-bucket members match solo."""
     from core.inference.diffusion_text_length import flux_t5_sequence_length
 
     app, backend, _saved = studio
@@ -140,8 +131,7 @@ def test_flux1_members_share_a_call_only_within_one_t5_bucket_when_interleaved(s
 
 
 def test_sdxl_a_long_prompt_never_shares_a_call_with_short_ones(studio, monkeypatch):
-    """Over 75 tokens SDXL encodes two CLIP chunks and the batch would pad every member to two: a long member
-    renders with other long ones (or alone), never beside a short one."""
+    """Over 75 tokens SDXL encodes two CLIP chunks and a batch pads every member to two."""
     import core.inference.diffusion_embeddings as embeddings
 
     monkeypatch.setattr(embeddings, "list_embeddings", lambda kind = None: [])
@@ -176,7 +166,7 @@ def test_sdxl_two_long_prompts_with_the_same_chunk_count_still_batch(studio, mon
 
 
 class _FastWords:
-    """A Rust-backed tokenizer stand-in: while a render's encode holds it, any other call raises like the real one."""
+    """Like a Rust tokenizer, raises on any other call while a render's encode holds it."""
 
     is_fast = True
 
@@ -193,8 +183,7 @@ class _FastWords:
 
 @pytest.mark.parametrize("family_name", ["flux.1", "flux.1-kontext"])
 def test_the_batch_key_never_touches_the_tokenizer_a_render_is_using(family_name):
-    """The key is read while another request renders: it reads a private copy made from the generation slot, so
-    neither the arriving request nor the running render sees "Already borrowed"."""
+    """The batch key reads a private tokenizer copy, or concurrent use raises "Already borrowed"."""
     from core.inference.diffusion import coalesce_prompt_key, prime_coalesce_tokenizers
 
     family = types.SimpleNamespace(name = family_name)
@@ -347,7 +336,6 @@ def test_generate_primes_through_the_residency_gate():
 
 
 def _serves_at_once(app, backend, prompts):
-    """Posts while another render holds the slot; each must finish without waiting to coalesce."""
     opened: list[int] = []
 
     async def run():
@@ -369,7 +357,6 @@ def _serves_at_once(app, backend, prompts):
 
 
 def test_a_resident_load_never_batches_and_never_waits(studio):
-    """Resident weights: a shared call measured 0.81x to 1.19x of serial while members drifted from their solos."""
     app, backend, _saved = studio
     _plan(backend, types.SimpleNamespace(name = "z-image"), None, offload_policy = "none")
     responses, opened = _serves_at_once(app, backend, ("a fox", "a cat", "an owl"))
@@ -440,8 +427,7 @@ def _scaled_engine(transformer):
 
 
 def test_a_load_with_per_call_activation_scales_serves_serially():
-    """A per-tensor activation scale comes from the whole call's amax: in a shared call one request's prompt would
-    set every other member's activation quantization."""
+    """A per-tensor activation scale uses the whole call's amax, so members would affect each other."""
     import torch
 
     class ComfyNVFP4DynamicLinear(torch.nn.Linear):
@@ -462,8 +448,7 @@ def test_a_load_with_per_call_activation_scales_serves_serially():
 
 
 def test_frozen_or_per_row_activation_scales_still_batch():
-    """Studio's NVFP4 linear freezes its activation scale, and FP8 / INT8 scale per row: a batch leaves each
-    member's activations as they are alone."""
+    """Frozen (NVFP4) or per-row (FP8 / INT8) activation scales leave batch members independent."""
     import torch
 
     class NVFP4FlashInferLinear(torch.nn.Module):

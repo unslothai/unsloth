@@ -1,49 +1,83 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Which WebKitGTK an AppImage runs on. `linux/appimage-apprun.sh` probes the host's
-//! GTK3/webkit2gtk-4.1 stack with [`PROBE_FLAG`] and, when it is complete and new enough,
-//! starts the app on it instead of the bundled copy, exporting [`MODE_ENV`]`=host`.
-
 use std::ffi::OsString;
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
-/// Run by AppRun on the unbundled copy of this binary: report the WebKitGTK that loaded.
+/// AppRun runs the unbundled binary copy with this to probe the host's WebKitGTK.
 pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
 /// Set by AppRun to `host` or `bundled`.
 pub const MODE_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_MODE";
+pub const REASON_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_REASON";
+static REASONS: [(&str, &str, bool); 10] = [
+    ("auto", "", false),
+    ("override", "UNSLOTH_APPIMAGE_WEBKIT=bundled is set", false),
+    (
+        "no-host-copy",
+        "this AppImage has no host-WebKitGTK copy",
+        false,
+    ),
+    (
+        "no-timeout",
+        "the host stack was not probed because `timeout` (coreutils) is missing; install it, \
+         or start with UNSLOTH_APPIMAGE_WEBKIT=host",
+        true,
+    ),
+    (
+        "no-audio-sink",
+        "the host GStreamer has no autoaudiosink; install GStreamer's good plugins \
+         (gst-plugins-good, gstreamer1.0-plugins-good)",
+        true,
+    ),
+    (
+        "probe-failed",
+        "the host GTK 3 / webkit2gtk-4.1 stack did not load; install webkit2gtk-4.1 2.54 or newer",
+        true,
+    ),
+    (
+        "probe-output",
+        "the host probe gave an unrecognized answer; start with UNSLOTH_APPIMAGE_WEBKIT=host \
+         to try the host stack",
+        true,
+    ),
+    (
+        "old-webkit",
+        "the host WebKitGTK is older than 2.54; update webkit2gtk-4.1",
+        true,
+    ),
+    (
+        "invalid-override",
+        "UNSLOTH_APPIMAGE_WEBKIT has an unknown value; use auto, host or bundled",
+        true,
+    ),
+    ("unknown", "the launcher gave no reason", false),
+];
 const APPIMAGE: &str = "APPIMAGE";
-/// No tray library: setup_tray would panic (libappindicator-sys dlopens one at startup).
-#[cfg(target_os = "linux")]
-const EXIT_NO_APPINDICATOR: i32 = 3;
 /// libappindicator-sys's own order.
 #[cfg(target_os = "linux")]
 const APPINDICATOR_LIBRARIES: [&[u8]; 2] = [
     b"libayatana-appindicator3.so.1\0",
     b"libappindicator3.so.1\0",
 ];
-/// No `autoaudiosink` (gst-plugins-good): WebKitGTK aborts the page on its first media element.
+/// No autoaudiosink: WebKitGTK aborts the page on its first media element.
 #[cfg(target_os = "linux")]
 const EXIT_NO_AUDIO_SINK: i32 = 4;
 #[cfg(target_os = "linux")]
 const AUDIO_SINK_PLUGIN: &str = "libgstautodetect.so";
-/// The plugins a generated mp4 (H.264 video, AAC audio) needs, with the Debian package of each:
-/// `avdec_h264` / `avdec_aac` (gst-libav) and the mp4 demuxer `qtdemux` (gst-plugins-good).
-/// Without them WebKitGTK shows the video as unplayable.
+/// GStreamer plugins and Debian packages that a generated H.264/AAC mp4 needs.
 #[cfg(target_os = "linux")]
 const MP4_PLAYBACK_PLUGINS: [(&str, &str); 2] = [
     ("libgstlibav.so", "gstreamer1.0-libav"),
     ("libgstisomp4.so", "gstreamer1.0-plugins-good"),
 ];
 
-/// True when this AppImage runs on its own bundled libraries. A host-mode AppImage loads the
-/// system's stack, so renderer decisions treat it like a native install.
+/// A host-mode AppImage loads system libraries, so treat it like a native install.
 pub fn bundled_runtime(env: impl Fn(&str) -> Option<OsString>) -> bool {
     env(APPIMAGE).is_some() && env(MODE_ENV).as_deref() != Some("host".as_ref())
 }
 
-/// For diagnostics: never echoes the variable, so only these three values can appear.
+/// Never echoes the variable.
 pub fn mode_label(env: impl Fn(&str) -> Option<OsString>) -> &'static str {
     if env(APPIMAGE).is_none() {
         "none"
@@ -54,20 +88,37 @@ pub fn mode_label(env: impl Fn(&str) -> Option<OsString>) -> &'static str {
     }
 }
 
-/// The probe: `Some(exit code)` when argv is exactly `[exe, PROBE_FLAG]`. Runs before any
-/// GTK or logging. The process only starts when every linked library and symbol resolved
-/// (the binary is linked BIND_NOW), so reaching this code already proves the stack loads.
+fn reason(env: impl Fn(&str) -> Option<OsString>) -> &'static (&'static str, &'static str, bool) {
+    let code = env(REASON_ENV);
+    REASONS
+        .iter()
+        .find(|(name, _, _)| code.as_deref() == Some(name.as_ref()))
+        .unwrap_or(&REASONS[REASONS.len() - 1])
+}
+
+/// Never echoes the variable.
+pub fn reason_label(env: impl Fn(&str) -> Option<OsString>) -> &'static str {
+    if env(APPIMAGE).is_none() {
+        "none"
+    } else {
+        reason(env).0
+    }
+}
+
+pub fn bundled_reason(env: impl Fn(&str) -> Option<OsString>) -> Option<(&'static str, bool)> {
+    if !bundled_runtime(&env) {
+        return None;
+    }
+    let (_, text, actionable) = reason(env);
+    Some((text, *actionable))
+}
+
+/// The binary is BIND_NOW, so reaching the probe proves the stack loads; run before GTK or logging.
 #[cfg(target_os = "linux")]
 pub fn run_probe() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(PROBE_FLAG.as_ref()) || args.next().is_some() {
         return None;
-    }
-    if !APPINDICATOR_LIBRARIES
-        .iter()
-        .any(|name| library_loads(name))
-    {
-        return Some(EXIT_NO_APPINDICATOR);
     }
     if !plugin_present(
         gstreamer_library_dir().as_deref(),
@@ -81,7 +132,6 @@ pub fn run_probe() -> Option<i32> {
     Some(0)
 }
 
-/// For the log: the system's GStreamer is in use and has no [`AUDIO_SINK_PLUGIN`].
 #[cfg(target_os = "linux")]
 pub fn host_lacks_audio_sink() -> bool {
     let env = |name: &str| std::env::var_os(name);
@@ -89,8 +139,6 @@ pub fn host_lacks_audio_sink() -> bool {
         && !plugin_present(gstreamer_library_dir().as_deref(), env, AUDIO_SINK_PLUGIN)
 }
 
-/// The Debian packages whose GStreamer plugins are missing for mp4 playback, in install order.
-/// Empty on a bundled AppImage (it ships gst-libav) and when GStreamer's directory is unknown.
 #[cfg(target_os = "linux")]
 fn missing_mp4_playback_packages(
     bundled: bool,
@@ -107,7 +155,7 @@ fn missing_mp4_playback_packages(
         .collect()
 }
 
-/// For the Video page: the packages to install so generated videos play. Always empty off Linux.
+/// For the Video page; always empty off Linux.
 #[tauri::command]
 pub fn missing_media_codec_packages() -> Vec<&'static str> {
     #[cfg(target_os = "linux")]
@@ -129,9 +177,7 @@ pub fn missing_media_codec_packages() -> Vec<&'static str> {
     }
 }
 
-/// GStreamer's own search (gst_registry_scan_plugins): `*_1_0` beats the plain name, and a set
-/// system path replaces the default directory. Read from disk: building the registry can outlast
-/// the probe's timeout. An unknown default directory counts as present.
+/// Mirrors GStreamer's search; reads disk because building the registry can outlast the probe timeout.
 #[cfg(target_os = "linux")]
 fn plugin_present(
     library_dir: Option<&Path>,
@@ -154,7 +200,6 @@ fn plugin_present(
         .any(|directory| directory.is_absolute() && directory.join(plugin).is_file())
 }
 
-/// The directory of the libgstreamer the linked WebKitGTK loaded.
 #[cfg(target_os = "linux")]
 fn gstreamer_library_dir() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
@@ -182,6 +227,22 @@ fn gstreamer_library_dir() -> Option<PathBuf> {
     Some(library.canonicalize().ok()?.parent()?.to_path_buf())
 }
 
+/// libappindicator-sys panics if neither appindicator library loads; the tray must never pick AppRun's WebKitGTK.
+#[cfg(target_os = "linux")]
+pub fn tray_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        APPINDICATOR_LIBRARIES
+            .iter()
+            .any(|name| library_loads(name))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn tray_available() -> bool {
+    true
+}
+
 #[cfg(target_os = "linux")]
 fn library_loads(name: &[u8]) -> bool {
     // SAFETY: a NUL-terminated name; the handle is closed straight away.
@@ -195,7 +256,6 @@ fn library_loads(name: &[u8]) -> bool {
     }
 }
 
-/// The version of the libwebkit2gtk that actually loaded.
 #[cfg(target_os = "linux")]
 pub fn linked_webkit_version() -> (u32, u32, u32) {
     // SAFETY: plain getters with no preconditions; no GTK initialization needed.
@@ -297,7 +357,6 @@ mod tests {
         let missing =
             |bundled| missing_mp4_playback_packages(bundled, Some(&library_dir), env(&[]));
 
-        // Only gst-plugins-bad installed: the state of a deb that recommended plugins-bad alone.
         std::fs::write(plugins.join("libgstvideoparsersbad.so"), b"").unwrap();
         assert_eq!(
             missing(false),
@@ -333,6 +392,61 @@ mod tests {
     fn the_gstreamer_webkit_loaded_is_found_on_disk() {
         let library_dir = gstreamer_library_dir().expect("WebKitGTK links GStreamer");
         assert!(library_dir.join("libgstreamer-1.0.so.0").exists());
+    }
+
+    #[test]
+    fn every_launcher_reason_code_has_a_label_and_a_bundled_explanation() {
+        let apprun = include_str!("../linux/appimage-apprun.sh");
+        let codes: Vec<&str> = apprun
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("unsloth_webkit_reason="))
+            .collect();
+        assert!(codes.len() >= 10, "{codes:?}");
+        for code in codes {
+            let vars = [(APPIMAGE, "/a"), (MODE_ENV, "bundled"), (REASON_ENV, code)];
+            assert_eq!(reason_label(env(&vars)), code);
+            let (text, _) = bundled_reason(env(&vars)).unwrap();
+            assert!(code == "auto" || !text.is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_reason_label_never_echoes_the_variable() {
+        assert_eq!(reason_label(env(&[(REASON_ENV, "override")])), "none");
+        for value in ["", "<script>", "no-audio-sink\nx", "NO-AUDIO-SINK"] {
+            assert_eq!(
+                reason_label(env(&[(APPIMAGE, "/a"), (REASON_ENV, value)])),
+                "unknown",
+                "{value:?}"
+            );
+        }
+        assert_eq!(reason_label(env(&[(APPIMAGE, "/a")])), "unknown");
+    }
+
+    #[test]
+    fn only_a_bundled_appimage_explains_its_runtime() {
+        assert_eq!(bundled_reason(env(&[(REASON_ENV, "no-audio-sink")])), None);
+        assert_eq!(
+            bundled_reason(env(&[
+                (APPIMAGE, "/a"),
+                (MODE_ENV, "host"),
+                (REASON_ENV, "auto")
+            ])),
+            None
+        );
+        let bundled = |code| {
+            bundled_reason(env(&[
+                (APPIMAGE, "/a"),
+                (MODE_ENV, "bundled"),
+                (REASON_ENV, code),
+            ]))
+            .unwrap()
+        };
+        let (text, actionable) = bundled("no-audio-sink");
+        assert!(actionable && text.contains("gst-plugins-good"), "{text}");
+        assert!(!bundled("override").1);
+        assert!(!bundled("no-host-copy").1);
+        assert!(!bundled("garbage").1);
     }
 
     #[test]
