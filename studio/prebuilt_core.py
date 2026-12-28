@@ -601,7 +601,9 @@ def format_byte_count(num_bytes: float) -> str:
     units = ["B", "KiB", "MiB", "GiB", "TiB"]
     value = float(num_bytes)
     for unit in units:
-        if abs(value) < 1024.0 or unit == units[-1]:
+        # Check the value as it will be shown, so 1023.96 KiB reads 1.0 MiB, not 1024.0 KiB.
+        shown = int(value) if unit == "B" else round(value, 1)
+        if abs(shown) < 1024.0 or unit == units[-1]:
             if unit == "B":
                 return f"{int(value)} {unit}"
             return f"{value:.1f} {unit}"
