@@ -117,6 +117,16 @@ def test_lighter_cache_follows_f16_to_the_cpu_projector(tmp_path, profile, frees
     assert not typed["cpu"] and typed["ctx"] == 32768, typed
 
 
+def test_smaller_projector_keeps_the_chat_slots(tmp_path):
+    cell = MUSE.replace("v24", "v32")
+    profiles = {f"q4{f}": {"total_mib": 32607, "free_mib": f, "kv": "q4_0"} for f in (25800, 26400)}
+    (got,) = H.plan_variants(tmp_path, [([cell + p for p in profiles], {})], profiles = profiles)
+    for p in profiles:
+        row = got[cell + p]
+        assert H.flag(row[2], "--parallel", "-np") == "4" and "dflash" in row[1], row[1]
+        assert _plan(row)["ctx"] > 900_000 and "BF16" not in _plan(row)["mmproj"], row[1]
+
+
 def test_log_says_what_the_smaller_projector_costs_a_picture(tmp_path):
     profiles = {"small": {**CARD, "free_mib": 21701, "image_cap_lib": True}}
     log = {**os.environ, "LAUNCH_PLAN_LOG_LEVEL": "INFO"}
