@@ -499,8 +499,9 @@ function sectionOf(root: Element, node: Node): string | undefined {
 
 function pagePlace({ root, kind }: Scene, node: Node): AnnotationLocation {
   const item = itemOf(node);
-  const number = Number(item?.dataset.index) + 1;
-  if (item && number > 0) return kind === "slides" ? { slide: number } : { page: number };
+  if (item && kind === "slides") return { slide: Number(item.dataset.slide) };
+  const page = Number(item?.dataset.index) + 1;
+  if (item && page > 0) return { page };
   const section = sectionOf(root, node);
   return section ? { section } : {};
 }

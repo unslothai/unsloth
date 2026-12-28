@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Low VRAM keeps a video denoiser streamed: residency once peaked Wan2.1 14B int8 at 23.0 GiB vs 17.0 GiB offloaded."""
+"""Residency raises an int8 video denoiser's peak memory over streaming."""
 
 from __future__ import annotations
 

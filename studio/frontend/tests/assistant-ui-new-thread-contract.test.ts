@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The newThreadId guard relies on assistant-ui clearing it on new -> regular, which some
-// versions did not (assistant-ui #2292), so this drives the shipped reducer.
+// assistant-ui #2292: some versions kept newThreadId on new -> regular.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// Deep relative path: @assistant-ui/core's exports map does not publish this module.
+// @assistant-ui/core does not export this module.
 import { createThreadMappingId, updateStatusReducer } from "../node_modules/@assistant-ui/core/dist/runtimes/remote-thread-list/remote-thread-state.js";
 
 const LOCAL_ID = "__LOCALID_contract0001";
@@ -42,7 +41,6 @@ test("a pending new thread is the one thread newThreadId names", () => {
 });
 
 test("newThreadId is cleared on new -> regular, which is what initialize() drives", () => {
-  // The substitution in runtime-provider.tsx is only sound because of this line.
   const after = updateStatusReducer(pendingNewThread(), LOCAL_ID, "regular");
 
   assert.equal(

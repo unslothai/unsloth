@@ -4,13 +4,13 @@
 export type TranslateLanguage = {
   code: string;
   name: string;
-  /** BCP 47 tag for `Intl.DisplayNames`, when it differs from `code`. */
+  /** BCP 47 tag for Intl.DisplayNames, if not `code`. */
   intl?: string;
-  /** Not one of Hy-MT2's languages: offered only with a chat model. */
+  /** Not in Hy-MT2: only offered with a chat model. */
   chatOnly?: true;
 };
 
-/** The languages Hy-MT2 was trained on (its model card), most used first, then ones only chat models translate. */
+/** Most used first, chat-only last. */
 export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = [
   { code: "en", name: "English" },
   { code: "zh", name: "Chinese", intl: "zh-Hans" },
@@ -69,7 +69,6 @@ export function findTranslateLanguage(
   return TRANSLATE_LANGUAGES.find((language) => language.code === code);
 }
 
-/** What a model translates: Hy-MT2 (`dedicated`) only its own languages. */
 export function translateLanguagesFor(
   dedicated: boolean,
 ): readonly TranslateLanguage[] {
@@ -91,10 +90,10 @@ export function translateLanguageLabel(
     const label = new Intl.DisplayNames([locale], { type: "language" }).of(
       language.intl ?? language.code,
     );
-    // An unknown tag comes back unchanged.
+    // Unknown tags return unchanged.
     if (label && label !== (language.intl ?? language.code)) return label;
   } catch {
-    // Older engines throw on a tag they cannot parse.
+    // Older engines throw on unparseable tags.
   }
   return language.name;
 }

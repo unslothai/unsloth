@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused packed W4A8 / W6A8 GEMM: card gate, kill switch, spill rule, and bit-exactness under the interpreter."""
-
 from __future__ import annotations
 
 import os
@@ -41,9 +39,9 @@ def test_arch_tiles_listed_unlisted_and_off():
     assert fg.arch_tiles((12, 0), "auto")
     assert fg.arch_tiles((8, 9), "auto")
     assert fg.arch_tiles((12, 0), "off") == ()
-    assert fg.arch_tiles((10, 0), "auto") == ()  # unmeasured: stays off
+    assert fg.arch_tiles((10, 0), "auto") == ()
     assert fg.arch_tiles((10, 0), "force") == fg._FALLBACK_TILES
-    assert fg.arch_tiles((7, 5), "force") == ()  # no int8 MMA tile below sm80 here
+    assert fg.arch_tiles((7, 5), "force") == ()  # No int8 MMA tile below sm80.
     assert fg.arch_tiles((8, 0), "auto") == ()  # every measured A100 tile spills under Triton 3.8
     assert fg.arch_tiles(None, "force") == ()
 
@@ -76,7 +74,7 @@ def test_n_spills_reads_handle_or_inner_kernel():
 
 
 def _fake_card(monkeypatch, cap, version, results):
-    """``results``: tile -> (ok, spills) from check_tile on the fake card (records the strict flag it was called with)."""
+    """results maps tile to check_tile's (ok, spills); returns the strict flags it was called with."""
     calls = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
@@ -104,7 +102,7 @@ def test_fused_config_sm120_takes_both_tiles(monkeypatch):
     assert calls and not any(calls)  # no spill rule off sm8x
     assert fg.tile_for(rules, 64, 6) == fg._PHASE
     assert fg.tile_for(rules, 64, 4) is None  # 4-bit codebook lookups lose on sm120
-    assert fg.tile_for(rules, 65, 6) is None  # larger batches keep decode + int8 GEMM
+    assert fg.tile_for(rules, 65, 6) is None
 
 
 def test_fused_config_drops_a_failing_rule_only(monkeypatch):
@@ -156,7 +154,7 @@ def test_wrapper_declines_cpu_off_and_small_batches(monkeypatch):
     p = torch.zeros(32, 192, dtype = torch.int8)
     s = torch.zeros(32, 16, dtype = torch.uint8)
     one = torch.ones(64)
-    assert fg.grouped_mm_dequant(x, p, s, None, one, torch.ones(32), None, 6, 16) is None  # CPU
+    assert fg.grouped_mm_dequant(x, p, s, None, one, torch.ones(32), None, 6, 16) is None
     monkeypatch.setenv(fg.GROUPED_FUSED_ENV, "0")
     assert fg.grouped_mm_dequant(x, p, s, None, one, torch.ones(32), None, 6, 16) is None
 
@@ -164,11 +162,11 @@ def test_wrapper_declines_cpu_off_and_small_batches(monkeypatch):
 def test_split_k_rule(monkeypatch):
     monkeypatch.setattr(fg, "_sm_count", lambda device: 100)
     tile = (32, 64, 128, 8, 4, 3, 2)
-    # 2 x 48 output tiles: double to 4 splits (384 >= 200), each keeping >= 2 of the 24 K blocks
+    # 2 x 48 output tiles: 4 splits gives 384 >= 200, each keeping >= 2 of 24 K blocks.
     assert fg.split_k(64, 3072, 3072, tile, None) == 4
-    assert fg.split_k(16384, 3072, 3072, tile, None) == 1  # enough tiles already
-    assert fg.split_k(64, 64, 512, tile, None) == 2  # K = 4 blocks: at most 2 splits
-    assert fg.split_k(64, 3072, 3072, tile + (8,), None) == 8  # pinned
+    assert fg.split_k(16384, 3072, 3072, tile, None) == 1
+    assert fg.split_k(64, 64, 512, tile, None) == 2
+    assert fg.split_k(64, 3072, 3072, tile + (8,), None) == 8
 
 
 def test_covered_gate():
@@ -177,10 +175,10 @@ def test_covered_gate():
     p6 = torch.zeros(32, 192, dtype = torch.int8)
     s = torch.zeros(32, 16, dtype = torch.uint8)
     assert fg.covered(x, p6, s, None, 6, 16, tile)
-    assert not fg.covered(x, p6, s, None, 6, 16, (32, 64, 96, 8, 4, 4))  # K % BLOCK_K
-    assert not fg.covered(x, p6, s, None, 4, 16, tile)  # width does not match 4 bits
+    assert not fg.covered(x, p6, s, None, 6, 16, (32, 64, 96, 8, 4, 4))
+    assert not fg.covered(x, p6, s, None, 4, 16, tile)
     assert not fg.covered(x.float(), p6, s, None, 6, 16, tile)
-    assert not fg.covered(x, p6, s, torch.zeros(16), 6, 16, tile)  # codebook only at 4 bits
+    assert not fg.covered(x, p6, s, torch.zeros(16), 6, 16, tile)
     assert not fg.covered(x, p6, s[:, :8], None, 6, 16, tile)
     assert not fg.covered(x[:, ::2], p6, s, None, 6, 16, tile)
     assert not fg.covered(
@@ -267,7 +265,7 @@ _REMOVED_BLOCK_PTR = textwrap.dedent(
 
 
 def test_phase_tile_is_bit_identical_without_block_pointers():
-    # Triton 3.9 block pointers raise: the phase tile must use plain pointers, not drop to decode + int8 GEMM.
+    # Triton 3.9 block pointers raise, so the phase tile must use plain pointers.
     pytest.importorskip("triton")
     env = dict(os.environ, TRITON_INTERPRET = "1", CUDA_VISIBLE_DEVICES = "")
     proc = subprocess.run(
@@ -293,7 +291,6 @@ def test_block_ptr_removed_detection():
         return args
 
     def stub(*args, **kwargs):
-        """Block pointers have been removed. Use a tensor descriptor instead."""
         raise NotImplementedError(
             "Block pointers have been removed in favor of the tensor descriptor API"
         )

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep model in memory on an RTX Spark (GB10-class SoC) under Windows ARM64.
-
-Field run: DeepSeek-V4.1-Flash UD-IQ1_S (about 124 GB of weights, Studio prices 217 GB with the
-draft and projector) on a Spark with 64 GB of RAM visible to Windows. Studio saw one CUDA device
-sharing system RAM (driver free 63432 MiB, sized against a 112350 MiB pool to 71271 MiB free) and
-about 55 GB of available RAM. An older Studio launched it with --load-mode mmap+mlock; the lock
-drained available RAM to 0, the GPU watchdog fired and llama-server died with a CUDA error. The
-oversized override must hand llama-server a pageable, unlocked mapping on that host."""
+"""On a Windows RTX Spark, mlocking an oversized model drained RAM and crashed llama-server."""
 
 from __future__ import annotations
 
@@ -57,7 +50,6 @@ def _windows_spark_launch(
     monkeypatch.setattr(mms, "capture_model_memory_settings", lambda publish: (True, False))
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "win32")
     monkeypatch.setattr(llama_cpp_module, "_metal_capable_host", lambda: False)
-    # Commit left on the Spark before the load (64 GB RAM plus a system-managed page file).
     monkeypatch.setattr(llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 60 * 1024)
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, driver_free_mib, _SPARK_POOL_MIB)])
     backend.probe_server_capabilities = lambda *a, **k: {
@@ -100,7 +92,6 @@ def test_windows_spark_oversized_load_launches_unlocked(
 
 
 def test_windows_spark_zero_free_reading_still_unlocks(tmp_path, monkeypatch):
-    """The fitter in the crashed run read 0 MiB free on the device; the APU guard must still fire."""
     cmd, _b = _windows_spark_launch(tmp_path, monkeypatch, gguf_gib = 124.0, driver_free_mib = 0)
     assert not _locked(cmd), cmd
 

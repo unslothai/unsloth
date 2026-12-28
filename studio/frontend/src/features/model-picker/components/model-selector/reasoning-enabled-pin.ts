@@ -9,7 +9,7 @@ function readPin(modelId: string): boolean | null {
     if (raw === "true") return true;
     if (raw === "false") return false;
   } catch {
-    // Private mode, or storage is full.
+    // ok
   }
   return null;
 }
@@ -31,11 +31,62 @@ export function persistReasoningEnabled(
       String(enabled),
     );
   } catch {
-    // Private mode, or storage is full.
+    // ok
   }
 }
 
-// Qwen3.5/3.6 at 9B or below default Think off, like the backend gate in llama_cpp.py.
+const LOCAL_EFFORT_KEY = "unsloth_local_model_reasoning_effort";
+
+function readLocalEfforts(): Record<string, unknown> {
+  try {
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(LOCAL_EFFORT_KEY) ?? "{}",
+    );
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      return saved as Record<string, unknown>;
+    }
+  } catch {
+    // ok
+  }
+  return {};
+}
+
+/** The level the user picked while this local model was loaded. */
+export function persistLocalReasoningEffort(
+  modelId: string,
+  effort: string,
+): void {
+  try {
+    localStorage.setItem(
+      LOCAL_EFFORT_KEY,
+      JSON.stringify({ ...readLocalEfforts(), [modelId]: effort }),
+    );
+  } catch {
+    // ok
+  }
+}
+
+/**
+ * The user's pick for this model, else the model's own default when the saved level was picked for another model.
+ * Null: nothing is known per model, so the saved level decides.
+ */
+export function localReasoningEffort<T extends string>(
+  modelIds: readonly (string | null | undefined)[],
+  levels: readonly T[],
+  modelDefault: string | null | undefined,
+): T | null {
+  const efforts = readLocalEfforts();
+  const offered = (level: unknown) =>
+    levels.find((candidate) => candidate === level) ?? null;
+  for (const id of modelIds) {
+    const picked =
+      id && Object.hasOwn(efforts, id) ? offered(efforts[id]) : null;
+    if (picked) return picked;
+  }
+  return Object.keys(efforts).length > 0 ? offered(modelDefault) : null;
+}
+
+// Mirrors llama_cpp.py: Qwen3.5/3.6 to 9B default Think off.
 export function reasoningDefaultOnLoad(
   modelId: string,
   supportsReasoning: boolean,
@@ -43,7 +94,6 @@ export function reasoningDefaultOnLoad(
   if (!supportsReasoning) return false;
   const mid = modelId.toLowerCase();
   if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return true;
-  // Right to left, so the file name beats the repo; the trailing boundary rejects "8bit".
   const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
   const sizeMatch = mid
     .replace(/\\/g, "/")
@@ -70,7 +120,7 @@ export function resolveReasoningEnabledOnLoad(options: {
   if (options.reasoningAlwaysOn) return true;
   if (!options.supportsReasoning) return options.reasoningDefault;
   if (!options.supportsReasoningOff) return true;
-  // Not the pin: a chat switch restores its value without writing it.
+  // A switch writes no pin.
   if (options.reloadingSameModel) return options.previousEnabled;
   if (options.pinned !== null) return options.pinned;
   return options.reasoningDefault;

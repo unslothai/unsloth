@@ -549,6 +549,143 @@ def test_tool_offered_when_swap_can_load_default(monkeypatch):
     assert [t["function"]["name"] for t in offered] == ["generate_image"]
 
 
+@pytest.mark.parametrize(
+    "model, edits",
+    [
+        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", True),
+        ("unsloth/FLUX.2-klein-4B-GGUF", True),
+        ("unsloth/Z-Image-Turbo-GGUF", False),
+        (None, True),
+    ],
+)
+def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model, edits):
+    """An attached picture was ignored and a new one drawn from the text."""
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
+    monkeypatch.setattr(swap, "chat_can_swap", lambda: True)
+    monkeypatch.setattr(swap, "named_image_model", lambda: model)
+    chosen = swap.attached_pictures.set(("data:image/png;base64,AAAA",))
+    try:
+        offered = media_chat_tools.offered_media_chat_tools({"generate_image"})
+    finally:
+        swap.attached_pictures.reset(chosen)
+    names = [tool["function"]["name"] for tool in offered]
+    assert names == ["generate_image", "edit_picture", "answer_question"]
+    assert (tool.edit_workflow(media_chat_tools._workflows_after_swap()) is not None) is edits
+    assert "edit_image" not in str(offered)
+
+
+@pytest.mark.parametrize(
+    "workflows", [["edit"], ["txt2img"], ["txt2img", "edit"], ["txt2img", "reference"]]
+)
+def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatch, workflows):
+    monkeypatch.setattr(
+        media_chat_tools, "media_chat_status", lambda task: {"workflows": workflows}
+    )
+    offered = lambda: {  # noqa: E731
+        t["function"]["name"]: t
+        for t in media_chat_tools.offered_media_chat_tools({"generate_image"})
+    }
+    assert "edit_picture" not in offered()
+    made = swap.last_made_picture.set("image-12345678.png")
+    try:
+        tools = offered()
+    finally:
+        swap.last_made_picture.reset(made)
+    assert ("generate_image" in tools) is ("txt2img" in workflows)
+    assert "edit_picture" in tools
+
+
+def _photo(
+    width,
+    height,
+    orientation = None,
+):
+    import base64
+    import io
+
+    from PIL import Image
+
+    image, out, exif = Image.new("RGB", (width, height)), io.BytesIO(), Image.Exif()
+    if orientation:
+        exif[0x0112] = orientation
+    image.save(out, "JPEG", exif = exif)
+    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+@pytest.mark.parametrize(
+    "photo, size",
+    [
+        ((1200, 1600), (880, 1184)),
+        ((1600, 1200, 6), (880, 1184)),
+        ((640, 480), (640, 480)),
+        ((300, 200), (624, 416)),
+    ],
+)
+def test_a_reference_model_edits_the_photo_in_its_own_shape(photo, size):
+    status = {"workflows": ["txt2img", "reference", "inpaint"]}
+    chosen = swap.attached_pictures.set((_photo(*photo),))
+    try:
+        request = tool._build_request({"edit_image": "attached-1"}, "a green hat", status)
+        both = tool._build_request(
+            {"edit_image": "attached-1"}, "a green hat", {"workflows": ["reference", "edit"]}
+        )
+    finally:
+        swap.attached_pictures.reset(chosen)
+    assert request.workflow == "reference" and request.init_image
+    assert (request.width, request.height) == size
+    # "edit" takes the shape over by itself, but only when no size is sent.
+    assert both.workflow == "edit" and not {"width", "height"} & both.model_fields_set
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_a_model_that_cannot_edit_refuses_without_drawing_or_loading(monkeypatch, loaded):
+    status = {"workflows": ["txt2img"]}
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda t: status if loaded else None)
+    monkeypatch.setattr(media_chat_tools, "server_loop", lambda: object())
+    monkeypatch.setattr(swap, "chat_can_swap", lambda: True)
+    monkeypatch.setattr(swap, "swap_enabled", lambda: True)
+    monkeypatch.setattr(swap, "named_image_model", lambda: "unsloth/Z-Image-Turbo-GGUF")
+    for name in ("_generate", "_run_with_swap"):
+        monkeypatch.setattr(
+            tool, name, lambda *a, **k: pytest.fail("nothing may be drawn or loaded")
+        )
+    chosen = swap.attached_pictures.set((_photo(64, 64),))
+    try:
+        offered = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        said = tool.run_edit_picture({"picture": "newest", "prompt": "night"}, workdir = "")
+    finally:
+        swap.attached_pictures.reset(chosen)
+    assert [t["function"]["name"] for t in offered] == [
+        "generate_image",
+        "edit_picture",
+        "answer_question",
+    ]
+    # An "Error: ..." text would make the loop tell the model to try another way.
+    assert said == tool.CANNOT_EDIT and not said.startswith("Error")
+
+
+def test_newest_is_the_picture_this_very_reply_made(monkeypatch):
+    asked = []
+    said = "Generated a 64x64 image (seed 7) and saved it as image-1a2b3c4d.png. Prompt used: a fox"
+    monkeypatch.setattr(tool, "_run", lambda arguments, *_: asked.append(arguments) or said)
+    tokens = [swap.made_in_this_reply.set([]), swap.attached_pictures.set((_photo(64, 64),))]
+    try:
+        for given in ({"picture": "newest"}, {"picture": "newest"}, {"picture": "attached-1"}, {}):
+            told = tool.run_edit_picture({**given, "prompt": "night"}, workdir = "")
+            assert told.startswith(
+                "Changed the picture into a 64x64 image (seed 7) and saved it as"
+            )
+    finally:
+        swap.attached_pictures.reset(tokens[1])
+        swap.made_in_this_reply.reset(tokens[0])
+    assert [a["edit_image"] for a in asked] == [
+        "attached-1",
+        "image-1a2b3c4d.png",
+        "attached-1",
+        "image-1a2b3c4d.png",
+    ]
+
+
 def test_default_image_model_order(monkeypatch):
     monkeypatch.delenv(swap.SWAP_MODEL_ENV, raising = False)
     monkeypatch.setattr(swap, "_last_image_model", {})
@@ -1049,7 +1186,7 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
         assert snap.launch.hf_token is None
         assert token not in repr(snap)
         await chat.reload(snap, await chat.save_kv(snap, lambda: False))
-        assert stashed == [{"engine": "mlx", "origin": "swap"}, "load"]
+        assert stashed == [{"engine": "mlx", "origin": "swap", "identity": ("text",)}, "load"]
         assert reload.await_args.args[0].mlx_preserve_dtype
         assert reload.await_args.args[0].max_seq_length == 4096
         assert reload.await_args.args[0].hf_token == token
@@ -1214,3 +1351,78 @@ def test_edit_only_generator_leaves_chat_loaded(monkeypatch):
     with pytest.raises(swap.SwapUnavailable, match = "only edits images"):
         asyncio.run(trip.run())
     assert chat.resident and not events
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [((4_000_000_000, {}), "About 4.0 GB is missing"), ((-1, {}), "not fully downloaded")],
+)
+def test_a_half_downloaded_generator_never_starts_a_download(monkeypatch, answer, said):
+    from core.inference import media_auto_switch, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    pick = MediaModelPick("org/model", "org/model", None, "pipeline")
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *args: pick)
+    monkeypatch.setattr(media_locality, "is_edit_only", lambda candidate: False)
+    monkeypatch.setattr(media_locality, "cached_build", lambda *args: answer)
+    events = Log()
+    chat = FakeChat(events)
+    trip = swap.RoundTrip(
+        chat = chat, media = swap.StudioImage("unsloth", None), image_model = pick.model_id
+    )
+    with pytest.raises(swap.SwapUnavailable, match = said):
+        asyncio.run(trip.run())
+    assert chat.resident and not events
+
+
+@pytest.mark.parametrize("missing", [0, None])
+def test_the_swap_loads_the_build_that_is_on_disk(monkeypatch, missing):
+    from core.inference import media_auto_switch, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    pick = MediaModelPick("org/model", "org/model", None, "pipeline")
+    build = {} if missing is None else {"transformer_quant": "int8"}
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *args: pick)
+    monkeypatch.setattr(media_locality, "is_edit_only", lambda candidate: False)
+    monkeypatch.setattr(media_locality, "cached_build", lambda *args: (missing, build))
+    named = {}
+
+    async def start(owner, picked, subject, **kwargs):
+        named.update(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(media_auto_switch, "_start_load", start)
+    with pytest.raises(RuntimeError, match = "stop here"):
+        asyncio.run(swap.StudioImage("unsloth", None).load(pick.model_id, lambda: False))
+    assert named == build
+
+
+def test_a_beside_load_with_adapters_is_not_kept():
+    log = Log()
+    chat, media = FakeChat(log), FakeImage(log)
+    media.loras = [{"id": "style", "weight": 1.0}]
+    asyncio.run(_trip(chat, media, beside_first = True).run())
+    assert "image.unload" in [e[0] for e in log] and chat.resident
+
+
+@pytest.mark.parametrize("loras", [None, [{"id": "style", "weight": 0.8}]])
+def test_the_swap_load_names_its_adapters(monkeypatch, loras):
+    from core.inference import media_auto_switch, media_locality
+    from core.inference.media_model_index import MediaModelPick
+    from routes import inference
+
+    pick = MediaModelPick("local/z", "/models/z", None, "pipeline")
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *args: pick)
+    monkeypatch.setattr(media_locality, "is_edit_only", lambda candidate: False)
+    requests = []
+
+    async def load(request, subject, **_kwargs):
+        requests.append(request)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(inference, "load_diffusion_model_gated", load)
+    image = swap.StudioImage("unsloth", None, loras)
+    with pytest.raises(RuntimeError, match = "stop here"):
+        asyncio.run(image.load(pick.model_id, lambda: False))
+    named = requests[0].loras
+    assert (named and [spec.model_dump() for spec in named]) == loras

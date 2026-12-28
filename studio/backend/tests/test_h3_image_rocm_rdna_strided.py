@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm H3-Image with native RDNA W8A8 Q / K / V: the strided attention processors install over a backend with no
-SDPA kernel to pin (ROCm flash_attn, native), call the stock processor's own attention dispatch, keep the stock q/k
-norm + RoPE, and share one rotation + act quant across Q / K / V (``_rdna_shared``), bit-identical to the stock
-processors. NVIDIA and a ROCm load without native Q / K / V are unchanged. CPU only: the ROCm build and the RDNA
-kernels are faked (their eager references), the DiT is the tiny H3-Image one."""
-
 from __future__ import annotations
 
 import sys
@@ -28,7 +22,7 @@ from core.inference import diffusion_minimax_h3_image_speed as S  # noqa: E402
 from core.inference import diffusion_native_w8a8_rdna as rdna  # noqa: E402
 from core.inference import video_minimax_h3_attn as A  # noqa: E402
 
-T4 = (7, 5)  # a bf16 load on it picks no attention kernel, as gfx1151 without a pinned SDPA kernel
+T4 = (7, 5)  # A bf16 load on this capability picks no attention kernel.
 GROUP = 16
 QKV = ("to_q", "to_k", "to_v")
 
@@ -50,7 +44,6 @@ def _restore_backend():
 
 
 def _native_model(native = True):
-    """The tiny bf16 DiT with every block Linear a native W8A8 ConvRot Linear on the (faked) RDNA kernels."""
     from core.inference.diffusion_native_quant import native_linear_class
 
     model = base._model()
@@ -70,7 +63,7 @@ def _native_model(native = True):
 
 
 def _fake_rocm_kernels(monkeypatch, rocm = True):
-    """ROCm with the RDNA kernels served by their eager references; the H3 group is 256, the tiny one 16."""
+    """The real H3 group is 256, the tiny one 16."""
     from core.inference.diffusion_native_quant import native_linear_class
 
     cls = native_linear_class()
@@ -132,7 +125,6 @@ def test_rocm_native_qkv_takes_the_strided_dispatch_with_one_shared_quant(monkey
     levers = _install(model)
     assert not any(lv.startswith("attention=") for lv in levers)
     assert "h3_strided_attn" in levers and "h3_shared_qkv_quant" in levers
-    # exact: the stock q/k norm + RoPE, the stock dispatch
     assert "h3_qk_rope" not in levers
     procs = _block_procs(model)
     assert procs and all(
@@ -144,7 +136,6 @@ def test_rocm_native_qkv_takes_the_strided_dispatch_with_one_shared_quant(monkey
 
     inputs = base._inputs(model)
     out, census = base._census(monkeypatch, model, inputs)
-    # no unwrapped strided SDPA: attention went through the stock dispatch
     assert census["strided_sdpa"] == 0 and census["qk_rope_op"] == 0
     assert calls["shared"] == len(model.transformer_blocks)
     with torch.no_grad():
@@ -190,7 +181,6 @@ def test_nvidia_with_native_qkv_is_unchanged(monkeypatch):
 
 
 def test_a_backend_with_a_pinned_kernel_keeps_its_own_path(monkeypatch):
-    """A fused pick (cuDNN on Blackwell) already takes the strided processors with its own pinned kernel."""
     base._fake_card(monkeypatch, (12, 0))
     _fake_rocm_kernels(monkeypatch)
     model = _native_model()
@@ -200,7 +190,6 @@ def test_a_backend_with_a_pinned_kernel_keeps_its_own_path(monkeypatch):
 
 
 def test_the_stock_dispatch_flag_alone_routes_through_dispatch(monkeypatch):
-    """A processor without the flag and without a kernel falls back to the stock processor, as before."""
     base._fake_card(monkeypatch, T4)
     model = base._model()
     assert A.install_strided_attention(model, qk_rope = False) == 4

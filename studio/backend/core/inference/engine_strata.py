@@ -206,8 +206,7 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
         snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
         return [s for s in snapshots if _complete_copy(s, gguf_file, build)] or None
 
-    # The Hub check stays outside the search, whose time-bounded probe would drop a copy while the
-    # Hub is slow; a rejected cache resumes the search past every cache already tried.
+    # The Hub check stays outside the search, whose time-bounded probe would drop a copy while the Hub is slow.
     while True:
         try:
             copies = find_in_hub_caches(QWEN4_REPO, complete_copies)
@@ -219,6 +218,20 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
         accepted = next((s for s in copies if _whole_on_the_hub(s, gguf_file)), None)
         if accepted is not None:
             return accepted
+
+
+def is_cached_catalog_copy(snapshot: Path, variant: str) -> bool:
+    """Without a complete copy in a cache the launch searches, Strata would download the build."""
+    from core.inference.model_cache_search import find_in_hub_caches
+    from hub.utils.hf_cache_state import same_existing_path
+
+    build = variant.upper()
+    if not _complete_copy(snapshot, f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf", build):
+        return False
+    hub_cache = snapshot.parents[2]
+    return bool(
+        find_in_hub_caches(QWEN4_REPO, lambda root: same_existing_path(root, hub_cache) or None)
+    )
 
 
 def _place(source: Path, dest: Path) -> None:
@@ -434,6 +447,20 @@ class Strata(ServerEngine):
     exact_token_count = True
     # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
     sets_device_mask = True
+    # The HIP targets in the feed of `version`, across its models: recheck them when it changes.
+    rocm_gfx = (
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1200",
+        "gfx1201",
+    )
     picks_context = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
@@ -574,8 +601,7 @@ class Strata(ServerEngine):
                 None if has_build or linked is None else _cached_build(launch, gguf_file, build)
             )
             if linked is not None:
-                # Off the load path: a source on a stalled network mount blocks its probe. The
-                # build's own folder, just linked, is left to this load.
+                # Off the load path: a source on a stalled network mount blocks its probe.
                 threading.Thread(
                     target = prune_cached_build_links,
                     args = (launch.hub_cache, build if cached else None),
@@ -606,8 +632,12 @@ class Strata(ServerEngine):
                 *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,
-                "--gpu",
-                ",".join(str(gpu) for gpu in launch.gpu_ids),
+                # Before Strata installs its probe, --gpu uses Windows order, not HIP order.
+                *(
+                    ["--set", f"HIP_VISIBLE_DEVICES={launch.gpu_ids[0]}"]
+                    if launch.by_hip_index
+                    else ["--gpu", ",".join(str(gpu) for gpu in launch.gpu_ids)]
+                ),
                 "--access",
                 "local",
                 "--tune",

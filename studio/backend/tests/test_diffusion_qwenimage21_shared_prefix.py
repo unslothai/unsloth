@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One prompt rendered n times keeps one copy of the Qwen-Image-2.1 prefix K/V, bit-identical to n copies."""
-
 from __future__ import annotations
 
 import pytest
@@ -17,11 +15,26 @@ qmod = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage2
 def _stock_after(monkeypatch):
     monkeypatch.delenv(q.FAST_STEP_ENV, raising = False)
     monkeypatch.delenv(q.SHARED_PREFIX_KV_ENV, raising = False)
-    # Only a prefix too large to CUDA-graph is shared; the tiny model's K/V qualifies once the cap is 0.
+    # Only a prefix too large to CUDA-graph is shared; cap 0 makes the tiny K/V qualify.
     monkeypatch.setattr(q, "GRAPH_KV_MAX_BYTES", 0)
     q.uninstall()
     yield
     q.uninstall()
+
+
+@pytest.fixture(autouse = True)
+def _rows_round_alike(monkeypatch):
+    """The CPU math library can round identical rows of a batch differently."""
+    linear = torch.nn.functional.linear
+
+    def by_row(
+        x,
+        weight,
+        bias = None,
+    ):
+        return torch.cat([linear(row.clone(), weight, bias) for row in x.split(1)])
+
+    monkeypatch.setattr(torch.nn.functional, "linear", by_row)
 
 
 def _model():
@@ -48,7 +61,6 @@ def _inputs(
     same = True,
     target = (4, 6),
 ):
-    """``same``: every row is a copy of row 0 (num_images_per_prompt), else the text differs per row."""
     g = torch.Generator().manual_seed(3)
     th, tw = target
     ch, cw = cond
@@ -199,7 +211,6 @@ def _graph_count(m, monkeypatch, share):
     ids = ["default", "fullgraph", "dynamic"],
 )
 def test_shared_prefix_adds_no_dynamo_graphs(monkeypatch, compile_kwargs):
-    """Same shapes, distinct -> identical -> distinct prompts: the compiled blocks never see a new K/V layout."""
     m = _model()
     assert q.install()
     m.compile_repeated_blocks(backend = "eager", **compile_kwargs)
@@ -247,7 +258,7 @@ def test_graph_key_is_the_same_for_identical_and_distinct_prompts(monkeypatch):
         _, kv = _render(m, inp, steps = 2)
         keys.append(_graph_key_of(m, inp, kv))
     assert keys[0] is not None and keys[0] == keys[1]
-    # A prefix too large to graph is the only one shared, so a shared entry never reaches a graph key.
+    # Only a prefix too large to graph is shared, so shared entries never reach a graph key.
     monkeypatch.setattr(q, "GRAPH_KV_MAX_BYTES", 0)
     inp = _inputs(2)
     _, kv = _render(m, inp, steps = 2)
@@ -262,7 +273,7 @@ class _OnCard1(torch.Tensor):
 
 
 def test_capture_is_checked_on_the_operand_device(monkeypatch):
-    """cuda:0 current while cuda:1 captures: the K/V on cuda:1 must not be compared (a host sync)."""
+    """Comparing K/V on cuda:1 during its capture would be a host sync."""
     import contextlib
 
     state = {"current": 0}

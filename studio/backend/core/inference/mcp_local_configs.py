@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from core.inference.mcp_client import parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
 
 _REVISION_KEY = secrets.token_bytes(32)
@@ -282,12 +281,10 @@ def replacement_revision(revision: str, row: dict) -> str:
 
 
 def _target(entry: ParsedMcpEntry) -> str:
-    """Enough to recognise the server, never its arguments, path, query or credentials."""
+    """Never its other arguments, path, query or credentials."""
     if entry.is_stdio:
-        try:
-            return Path(parse_stdio_command(entry.url)[0]).name
-        except (ValueError, IndexError):
-            return ""
+        from core.inference.mcp_paste import program
+        return program(entry.url, True)
     return urlsplit(entry.url).hostname or ""
 
 

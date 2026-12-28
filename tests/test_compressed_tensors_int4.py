@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Packed INT4/INT8 decode kernels must match compressed-tensors' own decompress bit for bit."""
 
@@ -311,9 +301,7 @@ def _repacked_linear():
 @needs_gpu
 @needs_ct
 def test_weight_property_traces_without_a_graph_break():
-    """PEFT's LoRA forward reads base_layer.weight inside Unsloth's compiled block, under the gradient
-    checkpoint's higher-order op. The property read the packed parameter's __dict__, which Dynamo cannot put in
-    that subgraph: one graph break per LoRA layer (compressed-tensors QLoRA, transformers 5.x)."""
+    """Dynamo can't put a parameter __dict__ read inside checkpoint's higher-order op."""
     import torch.utils.checkpoint as cp
     from torch._dynamo.utils import counters
 

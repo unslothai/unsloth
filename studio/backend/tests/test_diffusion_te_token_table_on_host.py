@@ -189,3 +189,130 @@ def test_encoder_prefetch_depth_and_route(monkeypatch, small_host, capped, env, 
         pipe._unsloth_small_host = {"components": {"text_encoder": "memory-mapped"}}
     assert mem._apply_group_offload(pipe, "cuda", None, stream_text_encoders = True)
     assert calls == expected
+
+
+def _t5(kind, dtype = torch.bfloat16):
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = getattr(transformers, f"{kind}Config")(
+        vocab_size = 64,
+        d_model = 16,
+        d_kv = 8,
+        d_ff = 32,
+        num_layers = 2,
+        num_heads = 2,
+        feed_forward_proj = "gated-gelu",
+        is_encoder_decoder = False,
+    )
+    model = getattr(transformers, f"{kind}EncoderModel")(config).to(dtype).eval()
+    return model.requires_grad_(False)
+
+
+def _table_owners(module):
+    table = module.get_input_embeddings().weight
+    return [m for m in module.modules() if m._parameters.get("weight") is table]
+
+
+def _offload_on_cpu(monkeypatch):
+    import inspect
+
+    import diffusers.hooks as hooks
+
+    stock = hooks.apply_group_offloading
+
+    def on_cpu(module, **kwargs):
+        kwargs.update(onload_device = torch.device("cpu"), use_stream = False, record_stream = False)
+        kwargs.pop("non_blocking", None)
+        kwargs.pop("low_cpu_mem_usage", None)
+        stock(module, **kwargs)
+
+    on_cpu.__signature__ = inspect.signature(stock)
+    monkeypatch.setattr(hooks, "apply_group_offloading", on_cpu)
+    monkeypatch.setattr(mem, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(mem, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(mem, "_pin_top_level_group", lambda *a, **k: True)
+
+
+def _tier(tier, pipe):
+    if tier == "group":
+        return mem._apply_group_offload(pipe, "cuda", None, stream_text_encoders = True)
+    mem._apply_streaming_offload(pipe, "cuda", None)
+    return True
+
+
+@pytest.mark.parametrize("kind", ["UMT5", "T5"])
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+@pytest.mark.parametrize("storage", ["dense", "fp8"])
+def test_wan_and_t5_encoders_keep_their_table_out_of_every_group(monkeypatch, kind, tier, storage):
+    monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
+    _offload_on_cpu(monkeypatch)
+    priced = []
+    monkeypatch.setattr(
+        mem, "_streamed_pin_plan", lambda dit, enc, *a, **k: priced.append(enc) or (False, False)
+    )
+    monkeypatch.setattr(mem, "_module_pin_mib", lambda m: len(_table_owners(m)) if m is enc else 0)
+    ref, enc = _t5(kind), _t5(kind)
+    if storage == "fp8":
+        import types
+
+        from core.inference.diffusion_precision import _cast_fp8
+        for m in (ref, enc):
+            _cast_fp8(m, types.SimpleNamespace(dtype = torch.bfloat16))
+    names = set(ref.state_dict())
+    pipe = _Pipe()
+    pipe.text_encoder = pipe.components["text_encoder"] = enc
+    assert _tier(tier, pipe)
+    table = enc.get_input_embeddings().weight
+    assert _table_owners(enc) == [enc.shared] and priced == [1]
+    held = [
+        t for g in mem._offload_groups(enc) for m in g.modules for t in m.parameters(recurse = False)
+    ]
+    assert held and all(t is not table for t in held)
+    assert set(enc.state_dict()) == names
+    ids = torch.tensor([[5, 9, 63, 1, 0]])
+    with torch.no_grad():
+        assert torch.equal(ref(ids).last_hidden_state, enc(ids).last_hidden_state)
+
+
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_kill_switch_streams_the_t5_table_from_both_modules(monkeypatch, tier):
+    monkeypatch.setenv(EMBED_HOST_ENV, "0")
+    _offload_on_cpu(monkeypatch)
+    monkeypatch.setattr(mem, "_streamed_pin_plan", lambda *a, **k: (False, False))
+    pipe = _Pipe()
+    enc = pipe.text_encoder = pipe.components["text_encoder"] = _t5("UMT5")
+    assert _tier(tier, pipe)
+    assert len(_table_owners(enc)) == 2
+
+
+def test_a_tied_head_and_a_different_lookup_keep_their_own_table():
+    from core.inference.diffusion_te_embed_host import merge_tied_token_tables
+
+    m = _TinyLM(tied = True)
+    assert merge_tied_token_tables(m) == 0 and len(_table_owners(m)) == 2
+    m = _TinyLM()
+    m.scaled = torch.nn.Embedding(50, 8, padding_idx = 3)
+    m.scaled.weight = m.embed_tokens.weight
+    m.copy = torch.nn.Embedding(50, 8)
+    assert merge_tied_token_tables(m) == 0 and len(_table_owners(m)) == 2
+
+
+@pytest.mark.parametrize("kind", ["UMT5", "T5"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_small_host_leaves_the_t5_table_mapped_and_the_output_the_same(monkeypatch, kind, dtype):
+    from core.inference import diffusion_small_host as sh
+
+    monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
+    ref, enc = _t5(kind), _t5(kind)
+    monkeypatch.setenv(EMBED_HOST_ENV, "0")
+    sh.prepare_streamed_encoder_(ref, dtype)
+    monkeypatch.delenv(EMBED_HOST_ENV)
+    table = enc.shared.weight
+    sh.prepare_streamed_encoder_(enc, dtype)
+    assert enc.encoder.embed_tokens is enc.shared
+    assert enc.shared.weight is table and table.dtype == torch.bfloat16
+    assert all(p is not table for p in enc.parameters())
+    assert enc.dtype == ref.dtype == dtype
+    ids = torch.tensor([[5, 9, 63, 1, 0]])
+    with torch.no_grad():
+        assert torch.equal(ref(ids).last_hidden_state, enc(ids).last_hidden_state)

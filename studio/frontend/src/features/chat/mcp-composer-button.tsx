@@ -18,7 +18,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { Cancel01Icon, PlusSignIcon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -71,7 +71,6 @@ import {
   rankMenuConnectors,
 } from "@/features/connectors";
 
-import { refreshSkillsCatalog } from "./api/skills-api";
 import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutation-tracker";
 import {
   type McpServerConfig,
@@ -89,7 +88,6 @@ import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { noteConnectorUse, newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
 import { useEnabledMcpServersStore } from "./stores/enabled-mcp-servers-store";
-import { SkillsMenuRows, useSkillsSwitch } from "./skills-menu-rows";
 
 const MCP_PINNED_PRESET = "unsloth-studio";
 const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "huggingface", "blender", "unreal"];
@@ -723,7 +721,12 @@ export function useMcpMenu({
     const appRows = renderAppRows("", true);
     return (
       <>
-        <DropdownMenuLabel>{t("settings.connectors.apps")}</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => void setMcpEnabledForChat(!mcpEnabledForChat)}>
+          <HugeiconsIcon icon={PowerIcon} strokeWidth={2} />
+          {mcpEnabledForChat ? "Turn off MCP" : "Turn on MCP"}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
         {usable && paused ? (
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
             {t("settings.remoteLan.toolsPaused")}
@@ -731,11 +734,10 @@ export function useMcpMenu({
         ) : null}
         {usable ? null : (
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-            The loaded model cannot use tools
+            The loaded model cannot use MCP tools
           </DropdownMenuLabel>
         )}
         {mainExamples.map(renderExample)}
-        {appRows}
         {localServers.map((server) =>
           renderRow({
             key: server.id,
@@ -760,19 +762,32 @@ export function useMcpMenu({
             {moreExamples.map(renderExample)}
           </McpMoreSubContent>
         </DropdownMenuSub>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>{t("skills.title")}</DropdownMenuLabel>
-        <SkillsMenuRows />
+        {appRows.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{t("settings.chat.menu.connectedApps")}</DropdownMenuLabel>
+            {appRows}
+          </>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
             closeRef.current();
-            openAppsPage({ chatEpoch });
+            openAppsPage({ tab: "apps", chatEpoch });
           }}
           data-mcp-connectors=""
         >
           <HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={2} />
-          {t("settings.connectors.manageApps")}
+          {t("settings.connectors.manageConnectedApps")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            closeRef.current();
+            openAppsPage({ tab: "servers", chatEpoch });
+          }}
+        >
+          <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
+          {t("settings.connectors.manageMcpServers")}
         </DropdownMenuItem>
       </>
     );
@@ -903,79 +918,72 @@ export function useMcpMenu({
   return { usable, active, refresh, renderBody, renderConnectors, dialogs };
 }
 
-export function AppsSkillsComposerButton({
-  side = "bottom",
-}: {
-  side?: "top" | "bottom";
-} = {}) {
-  const t = useT();
+/** Mounts nothing while MCP is off, so such a chat never reads the server list. */
+export function McpComposerButton({ side = "bottom" }: { side?: "top" | "bottom" } = {}) {
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
-  const [skillsOn, setSkillsOn, enabledSkills] = useSkillsSwitch();
+  return mcpEnabledForChat ? <McpPill side={side} /> : null;
+}
+
+function McpPill({ side }: { side: "top" | "bottom" }) {
   const { usable, active, refresh, renderBody, dialogs } = useMcpMenu();
   const [menuOpen, setMenuOpen] = useState(false);
-  const label = t("settings.tabs.connectors");
   return (
     <>
-      {mcpEnabledForChat || skillsOn || menuOpen ? (
-        <DropdownMenu
-          open={menuOpen}
-          onOpenChange={(open) => {
-            setMenuOpen(open);
-            if (!open) return;
-            void refresh();
-            refreshSkillsCatalog();
-          }}
-        >
-          <DropdownMenuTrigger asChild={true}>
-            <button
-              type="button"
-              className={`composer-pill-btn ${usable ? "" : "opacity-40"}`}
-              data-pill-label={label}
-              data-active={active || (usable && skillsOn && enabledSkills > 0) ? "true" : "false"}
-              aria-label={label}
-            >
-              <span
-                role="button"
-                aria-label={t("settings.connectors.turnAllOff")}
-                tabIndex={-1}
-                onPointerDown={(e) => {
-                  if (e.currentTarget.closest('[data-pill-compact="true"]')) return;
-                  e.stopPropagation();
-                }}
-                onClick={(e) => {
-                  if (e.currentTarget.closest('[data-pill-compact="true"]')) return;
-                  e.stopPropagation();
-                  void setMcpEnabledForChat(false);
-                  setSkillsOn(false);
-                }}
-                className="composer-pill-glyph cursor-pointer"
-              >
-                <HugeiconsIcon
-                  icon={ConnectorPlugIcon}
-                  className="size-[calc(15px*var(--ui-space-scale,1))]"
-                  strokeWidth={2}
-                />
-                <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
-              </span>
-              <span>{label}</span>
-              <HugeiconsIcon
-                icon={ChevronDownStandardIcon}
-                strokeWidth={1.5}
-                className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]"
-              />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side={side}
-            align="start"
-            sideOffset={0}
-            avoidCollisions={true}
-            className="unsloth-plus-menu mcp-menu w-[calc(264px*var(--ui-space-scale,1))]"
+      <DropdownMenu
+        open={menuOpen}
+        onOpenChange={(open) => {
+          setMenuOpen(open);
+          if (open) void refresh();
+        }}
+      >
+        <DropdownMenuTrigger asChild={true}>
+          <button
+            type="button"
+            className={`composer-pill-btn ${usable ? "" : "opacity-40"}`}
+            data-pill-label="MCP"
+            data-active={active ? "true" : "false"}
+            aria-label={usable ? "MCP servers" : "MCP servers, unavailable for the loaded model"}
           >
-            {renderBody(() => setMenuOpen(false))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+            <span
+              role="button"
+              aria-label="Turn off MCP"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                if (e.currentTarget.closest('[data-pill-compact="true"]')) return;
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                if (e.currentTarget.closest('[data-pill-compact="true"]')) return;
+                e.stopPropagation();
+                void setMcpEnabledForChat(false);
+              }}
+              className="composer-pill-glyph cursor-pointer"
+            >
+              <HugeiconsIcon
+                icon={McpServerIcon}
+                className="size-[calc(15px*var(--ui-space-scale,1))]"
+                strokeWidth={2}
+              />
+              <HugeiconsIcon icon={Cancel01Icon} className="composer-pill-x" />
+            </span>
+            <span>MCP</span>
+            <HugeiconsIcon
+              icon={ChevronDownStandardIcon}
+              strokeWidth={1.5}
+              className="composer-pill-caret size-[calc(15px*var(--ui-space-scale,1))]"
+            />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side={side}
+          align="start"
+          sideOffset={0}
+          avoidCollisions={true}
+          className="unsloth-plus-menu mcp-menu w-[calc(232px*var(--ui-space-scale,1))]"
+        >
+          {renderBody(() => setMenuOpen(false))}
+        </DropdownMenuContent>
+      </DropdownMenu>
       {dialogs}
     </>
   );

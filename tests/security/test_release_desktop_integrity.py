@@ -1,4 +1,4 @@
-"""Checks that one desktop version tag can only ever serve one set of binaries."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ def _steps(workflow, job):
 
 
 def _step_index(workflow, job, name):
-    """Locate a step and report its available names on failure."""
     names = [step.get("name") for step in _steps(workflow, job)]
     assert name in names, f"{job} has no step named {name!r}; steps are {names}"
     return names.index(name)
@@ -40,7 +39,6 @@ def _step(workflow, job, name):
 
 
 def test_the_release_build_restores_but_never_saves_the_rust_cache():
-    """The release build must never save its Rust cache, since the job holds the signing credentials."""
     cache = _step(_workflow(), "build", "Rust cache")
     assert cache["with"]["workspaces"] == "studio/src-tauri -> target"
     assert cache["with"]["save-if"] is False, (
@@ -53,7 +51,6 @@ def test_the_release_build_restores_but_never_saves_the_rust_cache():
 
 
 def _write_fake_gh(path: Path):
-    """Record gh arguments and return configured statuses."""
     path.write_text(
         """#!/bin/sh
 set -eu
@@ -156,7 +153,6 @@ def _run_step(
 
 
 def _stage_assets(tmp_path: Path) -> None:
-    """Create the one release asset set."""
     asset_dir = tmp_path / "desktop-release-assets"
     asset_dir.mkdir(exist_ok = True)
     signature = base64.b64encode(
@@ -406,7 +402,6 @@ def test_the_two_linux_legs_never_stage_the_same_asset_name(tmp_path):
 
 
 def test_the_updater_manifest_points_linux_arm64_at_its_own_bundle(tmp_path):
-    """An arm64 deb install must never be offered the amd64 package."""
     result, _ = _run_create_release(_workflow(), tmp_path)
     assert result.returncode == 0, result.stderr
     manifest = json.loads((tmp_path / "latest.json").read_text(encoding = "utf-8"))
@@ -449,9 +444,7 @@ def test_the_publish_sequence_never_rewrites_the_release_body(tmp_path):
 
 
 def test_the_build_matrix_covers_windows_on_arm():
-    """The leg has to exist, cross-compile from the x64 runner (there is no ARM64
-    Windows runner), have its Rust target installed, and be named in the publish
-    gate. A leg the gate does not name can fail while the release still publishes."""
+    """There is no ARM64 Windows runner; a leg the publish gate omits can fail while the release still publishes."""
     workflow = _workflow()
     include = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
     arm64 = [entry for entry in include if entry.get("artifact") == "windows-arm64"]
@@ -469,10 +462,8 @@ def test_the_build_matrix_covers_windows_on_arm():
 
 
 def _stage_windows_leg(workflow, tmp_path: Path, artifact: str) -> list[str]:
-    """Run the real "Stage release assets" step for one Windows leg and return what it staged."""
     bundles = tmp_path / f"bundles-{artifact}"
     bundles.mkdir(parents = True, exist_ok = True)
-    # Tauri names the NSIS output per target; both end in -setup.exe.
     arch = "arm64" if artifact == "windows-arm64" else "x64"
     installer = bundles / f"Unsloth Studio_0.1.50_{arch}-setup.exe"
     installer.write_bytes(b"installer")
@@ -499,7 +490,7 @@ def _stage_windows_leg(workflow, tmp_path: Path, artifact: str) -> list[str]:
 
 
 def test_the_two_windows_legs_never_stage_the_same_asset_name(tmp_path):
-    """Windows legs need distinct names: merge-multiple overwrites; the universal download has its own name."""
+    """merge-multiple overwrites same-named files, and the universal download has its own name."""
     workflow = _workflow()
     x64 = _stage_windows_leg(workflow, tmp_path, "windows-x64")
     arm64 = _stage_windows_leg(workflow, tmp_path, "windows-arm64")
@@ -513,7 +504,7 @@ def test_the_two_windows_legs_never_stage_the_same_asset_name(tmp_path):
 
 
 def test_no_matrix_leg_shares_a_fixed_artifact_name_with_another(tmp_path):
-    """upload-artifact v4 rejects duplicate names in a run, so only matrix.artifact is unique."""
+    """upload-artifact v4 rejects duplicate artifact names in a run."""
     workflow = _workflow()
     legs = {
         entry["artifact"] for entry in workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
@@ -524,7 +515,7 @@ def test_no_matrix_leg_shares_a_fixed_artifact_name_with_another(tmp_path):
             continue
         name = step.get("with", {}).get("name", "")
         if "matrix.artifact" in name:
-            continue  # already unique per leg
+            continue
         condition = step.get("if", "")
         pinned = [leg for leg in legs if f"matrix.artifact == '{leg}'" in condition]
         assert len(pinned) == 1, (
@@ -534,7 +525,6 @@ def test_no_matrix_leg_shares_a_fixed_artifact_name_with_another(tmp_path):
 
 
 def test_the_updater_manifest_points_windows_arm64_at_its_own_bundle(tmp_path):
-    """Tauri looks up updates by os-arch, so windows-aarch64 needs its own entry, not the x86_64 one."""
     workflow = _workflow()
     result, _ = _run_create_release(workflow, tmp_path)
     assert result.returncode == 0, result.stderr
@@ -550,8 +540,7 @@ def test_the_updater_manifest_points_windows_arm64_at_its_own_bundle(tmp_path):
     assert x64_url.endswith("Unsloth-Desktop-Windows-x64.exe"), x64_url
     assert "ARM64" not in x64_url, "the x64 entry picked up the ARM64 bundle"
     assert arm64_url != x64_url
-    # The -nsis aliases exist because Tauri appends the installer kind; they must
-    # resolve to the same bundle as the bare key or an update can cross architectures.
+    # Tauri appends the installer kind; a -nsis alias differing from the bare key can cross architectures.
     assert platforms["windows-aarch64-nsis"] == platforms["windows-aarch64"]
     assert platforms["windows-x86_64-nsis"] == platforms["windows-x86_64"]
 
@@ -593,8 +582,7 @@ def test_a_validation_only_run_touches_nothing_public():
         step = steps[names.index(name)]
         assert step.get("if") == "${{ !inputs.draft }}", name
 
-    # Promotion last, so latest only moves once the assets are actually on the
-    # release and a partial upload cannot leave latest pointing at an empty one.
+    # Promotion goes last, so a partial upload cannot leave latest pointing at an empty release.
     for upload in mutating[:2]:
         assert names.index(upload) < names.index(mutating[2])
 
@@ -651,7 +639,6 @@ def test_the_promotion_guard_orders_numbered_prereleases_by_number():
     namespace: dict = {}
     exec(body.split("current = json.loads", 1)[0], namespace)
     key = namespace["key"]
-    # v1.2.3-beta10 is newer than v1.2.3-beta2, and a release beats its prerelease.
     assert key("v1.2.3-beta10") > key("v1.2.3-beta2")
     assert key("v1.2.3") > key("v1.2.3-beta10")
     assert key("v0.1.527-beta") > key("v0.1.526-beta")
@@ -660,8 +647,6 @@ def test_the_promotion_guard_orders_numbered_prereleases_by_number():
 
 def test_the_promotion_guard_fails_closed_on_a_failed_latest_lookup():
     guard = _step(_workflow(), "publish-release", "Promote normal release to GitHub latest")["run"]
-    # A 404 means no latest yet;
-    # anything else must stop before the PATCH.
     fallback = guard.split("elif grep -Fq '(HTTP 404)'", 1)[1].split("gh api --method PATCH", 1)[0]
     assert "refusing to promote" in fallback.lower()
     assert "exit 1" in fallback
@@ -669,7 +654,6 @@ def test_the_promotion_guard_fails_closed_on_a_failed_latest_lookup():
 
 
 def _guarded_bodies(script, header):
-    """Return the body of every `header` block, delimited by matching braces."""
     bodies = []
     at = script.find(header)
     while at != -1:
@@ -691,7 +675,7 @@ def _guarded_bodies(script, header):
 
 
 def test_dead_defender_cmdlets_do_not_skip_the_bundle_scan():
-    """Unavailable Defender cmdlets may only skip config checks, never the MpCmdRun scan itself."""
+    """Unavailable Defender cmdlets may only skip config checks, never the MpCmdRun scan."""
     scan = _step(_workflow(), "build", "Scan Windows bundles with Defender")["run"]
 
     unavailable = scan.split("$cmdletsDown = [bool]$unavailable", 1)
@@ -754,7 +738,6 @@ def test_a_sample_quarantined_mid_scan_passes_the_positive_control():
     body = _guarded_bodies(scan, "if (Test-Path $eicarPath) {")[0]
     _, scanned, after = body.partition("-DisableRemediation")
     assert scanned, "the positive control no longer scans the sample with MpCmdRun"
-    # The re-check must land after the scan and before this step's own cleanup.
     recheck, cleaned, _ = after.partition("Remove-Item $eicarPath")
     assert cleaned, "the positive control no longer removes the sample afterwards"
     assert "-not (Test-Path $eicarPath)" in recheck, (
@@ -771,8 +754,7 @@ def test_a_sample_quarantined_mid_scan_passes_the_positive_control():
 
 
 def test_cloud_block_level_is_verified_against_highplus():
-    """A refused HighPlus leaves the previous level, not zero, so -eq 0 passes a
-    runner still on High. 4 is HighPlus per the Defender Policy CSP."""
+    """4 is HighPlus (Defender Policy CSP); a refused HighPlus leaves the previous level, not zero."""
     scan = _step(_workflow(), "build", "Scan Windows bundles with Defender")["run"]
 
     assert "-CloudBlockLevel HighPlus" in scan
@@ -785,8 +767,7 @@ def test_cloud_block_level_is_verified_against_highplus():
 
 
 def test_asr_verification_checks_the_action_not_just_the_rule_id():
-    """Add-MpPreference is additive, so a rule a policy set to Disabled or Block
-    keeps that action and an id-only check calls it applied."""
+    """Add-MpPreference is additive, so a rule a policy set to Disabled or Block keeps that action."""
     scan = _step(_workflow(), "build", "Scan Windows bundles with Defender")["run"]
 
     verify = scan.split("Add-MpPreference -AttackSurfaceReductionRules_Ids", 1)[1]
@@ -802,8 +783,7 @@ def test_asr_verification_checks_the_action_not_just_the_rule_id():
 
 
 def test_asr_audit_events_are_reported_as_runner_activity_only():
-    """All four rules fire on process launch and this step only copies and scans
-    the bundle, so a 1121/1122 here is runner activity, not a verdict on it."""
+    """The ASR rules fire on process launch, so 1121/1122 events here are runner activity, not a bundle verdict."""
     scan = _step(_workflow(), "build", "Scan Windows bundles with Defender")["run"]
 
     report = scan.split("$asrEvents = @(Get-WinEvent", 1)[1]

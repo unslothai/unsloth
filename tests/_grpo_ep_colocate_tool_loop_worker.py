@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two gloo ranks run TRL's real GRPO tool loop against a colocated engine that steps every rank together, as an
-expert or tensor parallel vLLM engine does (each forward is a collective over all ranks). argv: ARM RR SCEN EP ATTR."""
+"""Two gloo ranks run TRL's GRPO tool loop on an engine whose every step is a collective."""
 
 import ast, datetime, inspect, os, re, sys, textwrap
 import torch, torch.distributed as dist
@@ -37,7 +36,6 @@ assert (
     new_loop != loop_src and "_unsloth_tool_engine_spans_ranks" in new_loop
 ), "loop patch did not engage"
 
-# Tool rounds per sample id: rank 0 holds 100 / 101, rank 1 holds 1100 / 1101.
 wanted_rounds = {
     "uneven": {100: 2, 101: 1, 1100: 0, 1101: 0},
     "both": {100: 2, 101: 0, 1100: 1, 1101: 3},
@@ -70,7 +68,7 @@ TAG = 7919
 
 
 class Engine:
-    """A rank with no prompts still steps (a dummy batch) while any peer has requests; every step is a collective."""
+    """A rank with no prompts still steps a dummy batch while any peer has requests."""
 
     llm_engine = type("E", (), {"model_config": type("C", (), {"max_model_len": 4096})()})()
 
@@ -182,7 +180,7 @@ try:
             status = f"WRONG ROUNDS: sample {i} ran {n_tool} tool rounds, wanted {wanted_rounds[i]}"
 except Exception as e:
     status = f"ERROR {type(e).__name__}: {str(e)[:200]}"
-# A trainer forward right after the loop is itself a collective: it must not meet a peer still in the engine.
+# A trainer forward after the loop is a collective: no peer may still be in the engine.
 try:
     t = torch.tensor([-1, -1], dtype = torch.int64)
     out_ = [torch.zeros(2, dtype = torch.int64) for _ in range(2)]
