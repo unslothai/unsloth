@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Llama4's base_model isn't the decoder TRL needs, and its vision model has the head inside language_model."""
 
 from __future__ import annotations
 
@@ -151,12 +150,11 @@ def test_fused_lm_head_reaches_a_head_inside_the_language_model(make, monkeypatc
     head.register_forward_hook(lambda module, inputs, output: rows.append(output.shape[1]))
     tu.add_fused_lm_head(model)
     fused, grads = run(fused_lm_head = True)
-    assert rows == [1]  # never the logits of every token
+    assert rows == [1]
     torch.testing.assert_close(fused.loss, stock.loss, rtol = 1e-5, atol = 1e-6)
     assert grads.keys() == expected.keys()
     for name, grad in expected.items():
         torch.testing.assert_close(grads[name], grad, rtol = 1e-3, atol = 1e-6, msg = name)
-    # Nothing of the fused call stays behind.
     assert not {"base_model_prefix", "model", "get_output_embeddings"} & vars(model).keys()
     assert not head._forward_pre_hooks
     again = model(**batch)

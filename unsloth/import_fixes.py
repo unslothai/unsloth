@@ -7099,7 +7099,6 @@ def _fused_head_backbone_attr(model):
         return None
     decoder = model._modules.get("model")
     if decoder is None:
-        # Llama 4 and Nemotron 3 Omni keep the head inside `language_model`, a causal LM of its own.
         inner = model._modules.get("language_model")
         try:
             if isinstance(inner, PreTrainedModel) and inner.get_output_embeddings() is not None:
@@ -7116,8 +7115,6 @@ _NESTED_CAUSAL_LM = "_unsloth_nested_causal_lm"
 
 
 class _HeadInput:
-    """Stands in for the backbone of a nested causal LM: the model's own forward, up to the input of its head."""
-
     def __init__(self, head, forward):
         self.head, self.forward = head, forward
 
@@ -7145,7 +7142,7 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
     missing = object()
     during = {"base_model_prefix": backbone}
     if backbone == _NESTED_CAUSAL_LM:
-        # Without fused_lm_head, fused_forward is the forward from before. Transformers 4: TRL reads `.model`.
+        # Transformers 4: TRL reads `.model`.
         head = model._modules["language_model"].get_output_embeddings()
         during[backbone] = during["model"] = _HeadInput(head, fused_forward)
         during["get_output_embeddings"] = lambda: head  # Nemotron 3 Omni has none of its own
