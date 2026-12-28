@@ -1179,15 +1179,16 @@ def fit_old_thoughts_first(
 
     as_whole = lambda row: estimate(whole(row))
 
-    counted: dict[tuple, tuple[list[dict], int]] = {}
+    counted: dict[tuple, tuple[list, int]] = {}
 
     def count_off(given: list[dict]) -> int:
-        # The list stays beside its count, so no id is used again.
-        key = tuple(map(id, given))
+        # A file too long is cut in its message. What the ids name stays beside the count.
+        held = [part for row in given for part in (row, row.get("content"))]
+        key = tuple(map(id, held))
         if key not in counted:
             token = counted_without_thoughts.set(True)
             try:
-                counted[key] = list(given), count_tokens(given)
+                counted[key] = held, count_tokens(given)
             finally:
                 counted_without_thoughts.reset(token)
         return counted[key][1]

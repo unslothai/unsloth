@@ -485,3 +485,16 @@ def test_thoughts_shorter_than_empty_tags_keep_a_chat_that_fits():
         can_reset = lambda: True,
     )
     assert kept is chat and truncation is None
+
+
+def test_a_chat_that_fits_once_its_file_is_cut_keeps_every_message():
+    note = (
+        "[a.txt: its text is below, so answer from it. For calculations, the python tool has the "
+        'file at path = ".unsloth_attachments/abc123/a.txt"]\n'
+    )
+    file = "\n".join(f"line {i}" for i in range(5000))
+    chat = _chat(6, thought = 0)
+    chat[-1]["content"] = f"Read it.\n{note}<attachment name=a.txt>\n{file}\n</attachment>"
+    fitted, truncation = _fit(chat, 8000)
+    assert "too long for the context window" in fitted[-1]["content"]
+    assert fitted == chat and truncation is None
