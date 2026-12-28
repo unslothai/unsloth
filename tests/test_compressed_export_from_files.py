@@ -808,7 +808,6 @@ def test_model_classes_of_unsloth_are_exported_in_their_own_process(tmp_path, ki
 def test_deepseek_v41_with_the_names_of_its_release_is_exported_and_loads(
     tmp_path, monkeypatch, scheme
 ):
-    """A merged save writes `layers.0.ffn.experts.0.w1.weight`, without `model.`: the experts counted as lost."""
     _llm_compressor(), _transformers_5()
     (tmp_path / "m").mkdir()
     (tmp_path / "m" / "config.json").write_text(json.dumps({"model_type": "deepseek_v41"}))

@@ -105,7 +105,6 @@ def test_weights_stay_unpacked_until_the_lora_was_rounded(monkeypatch):
 
 
 def test_a_failed_export_shows_the_error_of_its_process(tmp_path):
-    """It ended in "llm-compressor subprocess exit 1", and a notebook can hide what that process prints."""
     pytest.importorskip("llmcompressor")
     (tmp_path / "m").mkdir()
     (tmp_path / "m" / "config.json").write_text('{"model_type": "nobody_knows_this_model"}')

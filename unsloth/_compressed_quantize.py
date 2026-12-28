@@ -785,7 +785,6 @@ def _say_kept(kept):
 
 
 def _tell_the_caller(error):
-    """The caller shows the reason itself: a notebook can hide what this process prints."""
     kind = type(error).__name__
     text = str(error).strip() or kind
     if kind != "RuntimeError" or not text.startswith("Unsloth"):
