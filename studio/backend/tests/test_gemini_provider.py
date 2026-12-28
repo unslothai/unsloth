@@ -514,7 +514,13 @@ def _drive_with_statuses(
     sleeps: list[float] = []
     requests: list[httpx.Request] = []
 
-    async def fake_sleep(delay):
+    real_sleep = asyncio.sleep
+    owner = threading.get_ident()
+
+    # ep_mod.asyncio is the real module, so only this thread's sleeps are the retry loop's.
+    async def fake_sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
         sleeps.append(delay)
 
     def handler(request: httpx.Request) -> httpx.Response:
