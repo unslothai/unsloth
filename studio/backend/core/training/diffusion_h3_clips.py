@@ -195,7 +195,6 @@ def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
 
     refuse_playlist(path)
     container = av.open(str(path), container_options = {"protocol_whitelist": "file"})
-    # Training reads the first picture track.
     if container.streams.video and not readable(container.streams.video[0]):
         container.close()
         raise UnreadableTrack(f"{Path(path).name}: {UNREADABLE_PICTURE}")

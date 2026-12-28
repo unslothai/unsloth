@@ -10949,11 +10949,8 @@ def _audio_readable(stream):
 
 
 def _audio_sound_track(container):
-    """FFmpeg's pick, else the first track with a decoder. PyAV before 19 ends the process on a track without one."""
-    # PyAV < 13 has no streams.best, so it reads the first track.
     best = getattr(container.streams, "best", None)
     stream = best("audio") if best is not None else container.streams.audio[0]
-    # No pick: no track says how many channels it has.
     for track in (stream, *container.streams.audio) if stream is not None else ():
         if _audio_readable(track):
             return track

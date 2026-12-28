@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Phones write tracks FFmpeg has no decoder for (iPhone spatial sound, APV pictures). PyAV gives them no codec
-context, and before version 19 decoding one ends the whole process."""
+"""Finds decodable tracks: PyAV before 19 ends the whole process on one it cannot decode."""
 
 from __future__ import annotations
 
@@ -21,11 +20,9 @@ def readable(stream: Any) -> bool:
 
 
 def sound_track(container: Any) -> Any:
-    """FFmpeg's pick, else the first track with a decoder."""
-    # PyAV < 13 has no streams.best, so it reads the first track.
+    # PyAV < 13 has no streams.best.
     best = getattr(container.streams, "best", None)
     stream = best("audio") if best is not None else container.streams.audio[0]
-    # No pick: no track says how many channels it has.
     for track in (stream, *container.streams.audio) if stream is not None else ():
         if readable(track):
             return track
@@ -38,7 +35,7 @@ def picture_track(container: Any, wanted: int = 0) -> int:
         return wanted
     for index, stream in enumerate(videos):
         flags = getattr(stream, "disposition", 0) or 0
-        cover = getattr(flags, "value", flags) & 0x400  # AV_DISPOSITION_ATTACHED_PIC
+        cover = getattr(flags, "value", flags) & 0x400
         if readable(stream) and not cover:
             return index
     raise UnreadableTrack(UNREADABLE_PICTURE)

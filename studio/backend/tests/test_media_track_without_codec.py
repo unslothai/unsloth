@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tracks FFmpeg has no decoder for. Each reader runs in its own process: PyAV before 19 ends it."""
-
 from __future__ import annotations
 
 import io
@@ -72,7 +70,6 @@ def _movie(path: Path, sounds) -> Path:
 
 
 def _retag(path: Path, *pairs, sound: bool) -> str:
-    """Rewrites the codec tag of the last sound track, or of the picture."""
     data = path.read_bytes()
     start = data.rindex(b"stsd") if sound else data.index(b"stsd", data.index(b"moov"))
     tail = data[start:]
@@ -126,7 +123,7 @@ def test_the_readable_sound_track_is_used(iphone, reader):
 @pytest.mark.parametrize("reader", PICTURE)
 def test_a_picture_without_a_decoder_is_refused_and_the_server_lives(apv, reader):
     code, text = _read(reader, apv)
-    assert code == 1, (code, text[-400:])  # a Python error, never a signal
+    assert code == 1, (code, text[-400:])
     assert "H.264" in text, text[-400:]
 
 
@@ -181,7 +178,7 @@ def test_a_cover_picture_does_not_stand_in_for_the_video():
     with pytest.raises(ValueError, match = "H.264"):
         picture_track(tracks(_track(None, 1), _track("mjpeg", 0x400)))
     assert picture_track(tracks(_track(None, 1), _track("mjpeg", 0x400), _track("hevc"))) == 2
-    assert picture_track(tracks(_track("mjpeg", 0x400), _track("hevc"))) == 0  # as before
+    assert picture_track(tracks(_track("mjpeg", 0x400), _track("hevc"))) == 0
 
 
 def test_sound_without_channels_is_refused():
