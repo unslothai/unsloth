@@ -4344,14 +4344,15 @@ def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, 
     windows = {"llama.dll": EXPERT_LIBS["libllama.so.1.1.1"], "ggml-cuda.dll": cuda}
     binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": cuda, **windows})
     whole = dict(sm = 120, free = (31900,))
-    fixed = ["--fit", "off", "-c", "261888"]
+    file = ["-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    fixed = [*file, "--fit", "off", "-c", "261888"]
     mtp, dflash = [*fixed, *MTP], [*fixed, *DFLASH]
     assert _step(binary, mtp, **whole) == _step(binary, dflash, **whole) == RTX50
     for args in (
-        MTP,
-        ["--fit", "on", *MTP],
-        ["--fit", "off", *CACHE, *MTP],
-        ["--fit", "off"],
+        [*file, *MTP],
+        [*file, "--fit", "on", *MTP],
+        [*file, "--fit", "off", *CACHE, *MTP],
+        [*file, "--fit", "off"],
         [*mtp, "--n-cpu-moe", "10"],
         [*mtp, "-ot", "exps=CPU"],
     ):
@@ -4365,9 +4366,9 @@ def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, 
     ):
         assert _step(binary, mtp, **other) == set(), other
     assert _step(binary, mtp, sm = 89, free = (31900,)) == set()
-    pad, long = {"GGML_CUDA_MIXER_STREAM_PAD"}, ["--fit", "off", "-c", "520960", *MTP]
+    pad, long = {"GGML_CUDA_MIXER_STREAM_PAD"}, [*file, "--fit", "off", "-c", "520960", *MTP]
     q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
-    assert _step(binary, long, **whole) == _step(binary, ["--fit", "off", *MTP], **whole)
+    assert _step(binary, long, **whole) == _step(binary, [*file, "--fit", "off", *MTP], **whole)
     assert _step(binary, long, **whole) == _step(binary, [*long, *q8[:2]], **whole) == RTX50 - pad
     assert _step(binary, [*long, *q8], **whole) == RTX50
     with monkeypatch.context() as m:
@@ -4378,13 +4379,12 @@ def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, 
         assert _step(binary, mtp, **whole) == set()
         m.setattr(lc, "_is_wsl", lambda: False)
         m.setattr(lc.sys, "platform", "win32")
-        q4 = [*mtp, "-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL.gguf"]
-        assert _step(binary, q4, **whole) == _step(binary, [*q4, *q8[:2]], **whole) == set()
-        assert _step(binary, [*q4, *q8], **whole) == RTX50
+        assert _step(binary, mtp, **whole) == _step(binary, [*mtp, *q8[:2]], **whole) == set()
+        assert _step(binary, [*mtp, *q8], **whole) == RTX50
         for quant in ("UD-IQ3_XXS", "UD-Q5_K_XL"):
             other = ["-m", f"/m/Qwen4-35B-A3B-{quant}.gguf"]
             assert _step(binary, [*mtp, *q8, *other], **whole) == set(), quant
-        assert _step(binary, [*q4, *q8], sm = 89, free = (24100,)) == set()
+        assert _step(binary, [*mtp, *q8], sm = 89, free = (24100,)) == set()
     for name in RTX50:
         left = RTX50 - (STEP_COPIES if name in STEP_COPIES else {name})
         assert _step(binary, mtp, env = {name: "0"}, **whole) == left
@@ -4399,9 +4399,48 @@ def test_qwen4_step_kernels_on_rtx50_not_with_some_layers_in_ram(tmp_path, x86):
     b._single_cuda_gpu_sm = lambda idx: 120
     b._n_layers = 41
     for layers, want in (("-1", RTX50), ("42", RTX50), ("20", set())):
-        cmd = [binary, "-m", "m.gguf", "--fit", "off", "-c", "261888", "-ngl", layers, *MTP]
+        model = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "-ngl", layers]
+        cmd = [binary, *model, "--fit", "off", "-c", "261888", *MTP]
         env = b._pin_opt_in_spawn_env(cmd, {}, (0,)) or {}
         assert RTX50 & {*env} == want, layers
+
+
+QWEN4_Q4, QWEN4_IQ3 = "UD-Q4_K_XL", "UD-IQ3_XXS"
+QWEN4_FILES = {
+    *(QWEN4_Q4, QWEN4_IQ3, "UD-IQ2_M", "UD-Q3_K_XL", "UD-IQ4_XS", "UD-Q4_K_M"),
+    *("UD-Q5_K_XL", "UD-Q6_K", "UD-Q8_K_XL"),
+}
+# Rows using QWEN4_FILES predate per-file timing; a new row lists the files it was timed with.
+STEP_FILES = (
+    (STEP, {89}, lc._KV_LEND_FREE_MIB_24, QWEN4_FILES),
+    (STEP, {89}, lc._QWEN4_4090_FREE_MIB, {QWEN4_Q4}),
+    (STEP, {89}, (11136, 22528), {QWEN4_Q4, QWEN4_IQ3}),
+    (STEP, {86}, lc._KV_LEND_FREE_MIB, QWEN4_FILES - {QWEN4_IQ3}),
+    ({*lc._QWEN4_STEP_EXPERT_KERNELS}, {86, 89}, None, QWEN4_FILES),
+    (RTX50, {120}, lc._QWEN4_STEP_RTX50_FREE_MIB, {QWEN4_Q4, QWEN4_IQ3}),
+)
+
+
+def test_each_row_of_the_qwen4_step_kernels_names_its_files(tmp_path, x86):
+    cuda = (*STEP_CUDA, *EXPERTS_CUDA, *QSA)
+    binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": cuda})
+    env = {**dict.fromkeys(lc._PROMPT_ROOM_ENVS, "1024"), "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1"}
+    launches = [["--fit", "off", "-c", "261888", *spec] for spec in (MTP, DFLASH)]
+    for ubatch in ("1024", "1536", "2048"):
+        launches.append([*CACHED, "--ubatch-size", ubatch, "--load-mode", "none"])
+    kernels, found = set().union(*(row[0] for row in STEP_FILES)), []
+    for row in lc._PIN_OPT_INS:
+        if row.env in kernels and row.cuda_sms:
+            files = {
+                quant
+                for quant in QWEN4_FILES
+                for args in launches
+                if row.when([binary, "-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *args], env)
+            }
+            found.append((row.env, {*row.cuda_sms}, row.free_mib, files))
+    want = [(name, *rest) for names, *rest in STEP_FILES for name in names]
+    order = lambda row: (row[0], sorted(row[1]), row[2] or ())  # noqa: E731
+    assert sorted(found, key = order) == sorted(want, key = order)
 
 
 def test_qwen4_step_experts_stand_on_the_first_four(tmp_path, x86, monkeypatch):
