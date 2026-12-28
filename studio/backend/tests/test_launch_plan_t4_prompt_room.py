@@ -26,6 +26,15 @@ PROFILES = {
     "t4": T4,
     "t4_8bit": {**T4, "kv": "q8_0"},
     "kaggle": {**T4, "ram_mib": 32098, "avail_mib": 29300, "cpus": 4, "phys": 2},
+    # As measured: Kaggle's container has a limit of 30 GB.
+    "kaggle_8bit": {
+        **T4,
+        "kv": "q8_0",
+        "ram_mib": 30720,
+        "avail_mib": 28900,
+        "cpus": 4,
+        "phys": 2,
+    },
     "other_card": {**T4, "cuda_card": H.CUDA_CARDS[16]},
     "one_slot_32k": {**T4, "ctx": 32768, "n_parallel": 1},
 }
@@ -33,13 +42,14 @@ Q4 = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g3|r64|"
 IQ3 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g3|r64|t4"
 WINDOWS = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g3|r64|t4"
 KAGGLE = Q4.replace("r64", "r32") + "kaggle"
+RESERVE = "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_t4_keeps_more_room_for_prompt_groups(tmp_path):
     covered = [Q4 + "t4", Q4 + "t4_8bit"]
     others = [KAGGLE, Q4 + "other_card", Q4 + "one_slot_32k", IQ3, WINDOWS]
-    cells = [*covered, *others]
+    cells = [*covered, KAGGLE + "_8bit", *others]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     on, off = H.plan_variants(
         tmp_path,
@@ -56,6 +66,13 @@ def test_a_t4_keeps_more_room_for_prompt_groups(tmp_path):
         assert added == old[0]["env_added"], cell
         assert H.flag(new[2], "--load-mode") == "none", new[2]
         assert H.flag(new[2], "--spec-type") == "draft-mtp", new[2]
+    new, old = on[KAGGLE + "_8bit"], off[KAGGLE + "_8bit"]
+    assert new[2] == old[2]
+    assert H.flag(new[2], "-c") == "65536" and H.flag(new[2], "--parallel") == "2", new[2]
+    assert H.flag(new[2], "--cache-type-k") == "q8_0"
+    assert H.flag(new[2], "--load-mode") is None and H.flag(new[2], "--spec-type") == "none"
+    assert new[0]["env_added"] == {**old[0]["env_added"], POOL: "288", RESERVE: "160"}
+    assert all(RESERVE not in on[cell][0]["env_added"] for cell in (*covered, *others))
     assert H.flag(on[KAGGLE][2], "--load-mode") is None
     assert H.flag(on[KAGGLE][2], "--spec-type") == "none"
     for cell in others:

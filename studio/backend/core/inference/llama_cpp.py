@@ -17181,6 +17181,8 @@ class _PromptFreeFloor(NamedTuple):
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
+    # Only where the file stays mapped, with this much less expert cache so that the groups keep their size.
+    mapped_cache_reserve_mib: Optional[int] = None
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
@@ -17215,6 +17217,13 @@ def _prompt_free_floor_launch(
     if row.linux_only and not _x86_64_linux():
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    if row.mapped_cache_reserve_mib and (
+        _argv_loads_pinned(cmd, env)
+        or not load_mode_left_auto(cmd, env)
+        or _LM_RESERVE_ENV in env
+        or not _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_RESERVE_ENV)
+    ):
         return False
     if row.beside and (
         env.get(row.beside, "1") != "1"
@@ -18640,7 +18649,7 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
-    # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
+    # Mapped without a drafter (Kaggle), this alone read prompts 15% slower: see the next row.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -18652,6 +18661,17 @@ _PROMPT_FREE_FLOORS = (
             cuda_sms = frozenset({75}),
         )
         for kv in ("f16", "q8_0")
+    ),
+    # The same room with 16-bit K/V: two chats took 1.12x and second turns 1.17x the time.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _FREE_MIB_T4,
+        288,
+        launch = (65536, 1024, "q8_0", None),
+        no_drafter = True,
+        mapped_cache_reserve_mib = 160,
+        cuda_sms = frozenset({75}),
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -19238,9 +19258,14 @@ _PIN_OPT_INS = (
             when = functools.partial(_prompt_free_floor_launch, row = row),
             value = str(row.floor_mib),
             free_mib = row.free_mib,
-            sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
-            if row.graph_reserve_mib
-            else (),
+            sets = tuple(
+                (name, str(mib))
+                for name, mib in (
+                    (_CUDA_GRAPH_RESERVE_ENV, row.graph_reserve_mib),
+                    (_LM_RESERVE_ENV, row.mapped_cache_reserve_mib),
+                )
+                if mib
+            ),
             cuda_sms = row.cuda_sms,
             markers = (row.beside.encode(),) if row.beside else (),
             hip_archs = row.hip_archs,
