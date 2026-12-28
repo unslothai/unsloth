@@ -399,6 +399,168 @@ def test_restoring_on_another_install(root, tmp_path, monkeypatch, upload_docume
     conn.close()
 
 
+@pytest.fixture
+def documents(tmp_path, monkeypatch):
+    def use(name):
+        home = tmp_path.resolve() / name
+        monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(home))
+        return home / "Unsloth Studio" / "Projects"
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+    return use
+
+
+TRIP = "aaaaaaaa-1"
+
+
+def _project(id = TRIP, **extra):
+    row = {"id": id, "name": "Trip", "createdAt": 1, "updatedAt": 1, **extra}
+    folder = Path(studio_db.upsert_chat_project(row)["rootPath"])
+    (folder / "sandbox" / "plan.txt").write_text("by train")
+    return folder
+
+
+def _folder(id = TRIP):
+    folder = Path(studio_db.ensure_chat_project_workspace(id)["rootPath"])
+    assert (folder / "sandbox").is_dir()
+    return folder
+
+
+def _set_project(column, value):
+    conn = studio_db.get_connection()
+    conn.execute(f"UPDATE chat_projects SET {column} = ?", (value,))
+    conn.commit()
+    conn.close()
+
+
+def _same_install():
+    studio_db.upsert_app_settings({"backup": {"install_id": INSTALL}}, read_back = False)
+
+
+def _restore(made):
+    restore.stage(made)
+    assert _restart()["ok"]
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        None,
+        r"C:\Users\ann\Documents\Unsloth Studio\Projects\Trip-aaaaaaaa",
+        "/Users/ann/Documents/Unsloth Studio/Projects/Trip-aaaaaaaa",
+        "/opt/unsloth-studio/documents/Unsloth Studio/Projects/Trip-aaaaaaaa",
+    ],
+)
+def test_projects_work_on_another_computer(root, tmp_path, monkeypatch, documents, old):
+    alice = _account("alice")
+    documents("old")
+    for account in (OWNER, alice):
+        run_as(account, _project, instructions = "Be brief")
+        run_as(account, studio_db.update_chat_project, TRIP, {"name": "Holiday"})
+        run_as(account, _set_project, "working_folder", str(tmp_path / "old" / "own"))
+        if old:
+            run_as(account, _set_project, "root_path", old)
+    made = _back_up(root)
+    (tmp_path / "old").rename(tmp_path / "old computer")
+
+    other = (tmp_path / "other").resolve()
+    shutil.copytree(root / "auth", other / "auth")
+    _use_home(other, monkeypatch)
+    new = documents("new")
+    _restore(made)
+    accounts = new.parent / "Accounts" / alice.account_id / "Projects"
+    for account, home in ((OWNER, new), (alice, accounts)):
+        # Under the old name, so files copied over from the old computer land in it.
+        assert run_as(account, _folder) == home / "Trip-aaaaaaaa"
+        project = run_as(account, studio_db.get_chat_project, TRIP)
+        assert (project["name"], project["instructions"]) == ("Holiday", "Be brief")
+
+
+@pytest.mark.parametrize("left", [None, (), ("lost.txt",)])
+def test_a_restore_keeps_projects_on_an_unplugged_drive(root, tmp_path, documents, left):
+    drive = tmp_path.resolve() / "drive"
+    drive.mkdir()
+    alice = _account("alice")
+    documents("drive/documents")
+    studio_db.upsert_app_settings({"projects_home": str(drive)}, read_back = False)
+    _same_install()
+    folders = {account: run_as(account, _project) for account in (OWNER, alice)}
+    for account in folders:
+        run_as(account, studio_db.update_chat_project, TRIP, {"name": "Holiday"})
+    assert folders[OWNER].parent == drive
+    made = _back_up(root)
+    drive.rename(tmp_path / "unplugged")
+    if left is not None:
+        for name in left:
+            _write(drive / name, b"")
+        drive.mkdir(exist_ok = True)
+    for _ in range(2):
+        _restore(made)
+        for account in folders:
+            with pytest.raises(studio_db.ProjectWorkspaceUnavailableError, match = "Reconnect"):
+                run_as(account, studio_db.ensure_chat_project_workspace, TRIP)
+    assert [path.name for path in drive.glob("*")] == list(left or ())
+    shutil.rmtree(drive, ignore_errors = True)
+    (tmp_path / "unplugged").rename(drive)
+    for account, folder in folders.items():
+        assert run_as(account, _folder) == folder
+        assert (folder / "sandbox" / "plan.txt").read_text() == "by train"
+
+
+@pytest.mark.parametrize("chosen", [False, True])
+@pytest.mark.parametrize("alone", [False, True])
+def test_a_deleted_project_comes_back_with_a_folder(root, tmp_path, documents, chosen, alone):
+    documents("documents")
+    if chosen:
+        (tmp_path / "chosen").mkdir()
+        home = {"projects_home": str(tmp_path.resolve() / "chosen")}
+        studio_db.upsert_app_settings(home, read_back = False)
+    _same_install()
+    folder = _project()
+    if not alone:
+        _project("bbbbbbbb-1")
+    made = _back_up(root)
+    studio_db.delete_chat_project(TRIP, delete_files = True)
+    assert not folder.exists()
+    _restore(made)
+    if chosen and alone:
+        # Looks the same as the mount point of an unplugged drive.
+        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+            _folder()
+        assert not folder.exists()
+    else:
+        assert _folder() == folder
+
+
+def test_restoring_again_keeps_the_folder_a_project_has_here(
+    root, tmp_path, monkeypatch, documents
+):
+    documents("first")
+    first = _project()
+    made = _back_up(root)
+    (tmp_path / "first").rename(tmp_path / "first computer")
+    other = (tmp_path / "other").resolve()
+    _use_home(other, monkeypatch)
+    documents("second")
+    _restore(made)
+    second = _folder()
+    (second / "sandbox" / "new.txt").write_text("made here")
+    studio_db.update_chat_project(TRIP, {"name": "Holiday"})
+    (tmp_path / "chosen").mkdir()
+    studio_db.upsert_app_settings({"projects_home": str(tmp_path / "chosen")}, read_back = False)
+    for _ in range(2):
+        _restore(made)
+        assert _folder() == second
+    back = _back_up(other)
+    (tmp_path / "second").rename(tmp_path / "second computer")
+
+    _use_home(root, monkeypatch)
+    documents("first")
+    (tmp_path / "first computer").rename(tmp_path / "first")
+    _restore(back)
+    assert _folder() == first and (first / "sandbox" / "plan.txt").exists()
+
+
 def _rewrite(
     made,
     change,
@@ -578,3 +740,19 @@ def test_a_damaged_current_database_can_be_replaced(root):
     result = _restart()
     assert result["ok"] and _setting() == "before"
     assert (Path(result["previous_data"]) / "studio.db").read_bytes().startswith(b"garbage")
+
+
+def test_a_restore_can_be_prepared_with_a_damaged_current_database(root, tmp_path, documents):
+    drive = documents("drive")
+    _setting("before")
+    folder = _project()
+    made = _back_up(root)
+    _let_go()
+    for suffix in contents.SQLITE_SIDECARS:
+        (root / f"studio.db{suffix}").unlink(missing_ok = True)
+    (root / "studio.db").write_bytes(b"garbage" * 1000)
+    (tmp_path / "drive").rename(tmp_path / "unplugged")
+    _restore(made)
+    assert _setting() == "before"
+    (tmp_path / "unplugged").rename(tmp_path / "drive")
+    assert _folder() == folder and folder.parent == drive
