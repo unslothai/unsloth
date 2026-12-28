@@ -42,6 +42,18 @@ def test_a_missing_value_is_empty_and_an_absent_flag_is_none():
     assert lsa.last_flag_text(None, ("--fit",)) is None
 
 
+def test_draft_layer_auto_is_the_default_after_resolving_overrides():
+    read = lc._extra_args_draft_gpu_layers
+    inherited = {"LLAMA_ARG_N_GPU_LAYERS_DRAFT": "0"}
+    assert read([], inherited) == "0"
+    for value in ("auto", "-1"):
+        assert read([], {"LLAMA_ARG_N_GPU_LAYERS_DRAFT": value}) is None
+        assert read(["--spec-draft-ngl", value], inherited) is None
+        assert read(["-ngld", "3", f"--gpu-layers-draft={value}"], inherited) is None
+        assert read(["--n-gpu-layers-draft", value, "-ngld", "3"], inherited) == "3"
+    assert read(["--spec-draft-ngl", "all"], {}) == "all"
+
+
 def test_the_last_of_an_on_off_pair_wins():
     def read(*argv):
         return lsa.last_toggle(argv, ("--repack",), ("-nr", "--no-repack"))

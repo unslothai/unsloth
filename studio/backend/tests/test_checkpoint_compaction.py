@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import json
 import sqlite3
@@ -975,6 +976,171 @@ def test_a_nudge_is_never_carried_forward():
     ]
 
     assert carried_forward_items(messages, max_tokens = 4096) == [INSTRUCTION]
+
+
+def _loop_notices():
+    from core.inference import tool_call_parser as parser
+    from core.inference import tool_loop_controller as loop
+    from core.inference.context_window import LoopNotice, with_content
+
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
+    decision = loop.ToolLoopController(tools = []).prepare_call(call)
+    refused = loop.ToolCallCompletion(decision, "Error: this tool is switched off.").model_message()
+    joined = []
+    loop.append_deferred_nudges(joined, [refused, loop.tool_call_limit_nudge([call], 8)])
+    asks = LoopNotice(role = "user", content = parser.reprompt_to_act_message("terminal or python"))
+    return [
+        asks,
+        *joined,
+        with_content(joined[0], f"{joined[0]['content']}\n\n{parser.BUDGET_EXHAUSTED_NUDGE}"),
+        {"role": "user", "content": parser.continue_after_length_message()},
+        dict(asks),
+        dict(loop.tool_call_limit_nudge([call], 8, final = True)),
+        {"role": "user", "content": parser.BUDGET_EXHAUSTED_NUDGE},
+    ]
+
+
+def test_what_the_tool_loop_writes_is_never_kept_as_the_users_words():
+    from core.inference.tool_call_parser import BUDGET_EXHAUSTED_NUDGE
+    from core.inference.tools import _last_user_text
+
+    asked = "You have access to enabled tools. Call the terminal now and list the files."
+    limit = "Why does Studio say that 3 more tool call(s) in this batch were not executed?"
+    typed = [INSTRUCTION, asked, limit]
+    messages = [
+        copy.deepcopy(row)
+        for text in typed
+        for row in ({"role": "user", "content": text}, *_loop_notices())
+    ]
+    assert carried_forward_items(messages, max_tokens = 4096) == typed
+    assert _last_user_text(messages) == limit
+    merged = {"role": "user", "content": f"{asked}\n\n{BUDGET_EXHAUSTED_NUDGE}"}
+    assert carried_forward_items([merged], max_tokens = 4096) == [asked]
+
+
+def test_no_rule_of_a_long_message_comes_from_a_notice():
+    from core.inference.tool_call_parser import reprompt_to_act_message
+    from core.inference.tool_loop_controller import tool_call_limit_nudge
+
+    story = " ".join(f"Section {n} tells of a river that is long and cold." for n in range(400))
+    rule = "Please always answer in Dutch."
+    ask = reprompt_to_act_message("terminal")
+    call = {"function": {"name": "terminal", "arguments": '{"command": "you must <read> it all"}'}}
+    rows = [
+        {"role": "user", "content": f"{rule} {story}"},
+        {"role": "user", "content": f"{rule} {story}\n\n{ask}"},
+        tool_call_limit_nudge([call] * 90, 8),
+    ]
+    for part in (rows[:1], rows[:2], rows):
+        made = checkpoint._notes(part, [], 1024, estimate_message_tokens)
+        text = "\n".join(line for line, _ in made)
+        assert "answer in Dutch" in text and "tool" not in text, text
+
+
+def test_work_after_a_notice_belongs_to_the_request_before_it():
+    call = {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    answered = {"role": "assistant", "content": "I will read it."}
+    work = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "text"},
+        {"role": "assistant", "content": "Done."},
+    ]
+    requests = [f"Read report {n} and tell me its number." for n in "abcdef"]
+    facts = ["The deadline is 4 May.", "The caterer is Blue Spoon.", "My name is Ada."]
+
+    def chat(*between):
+        for text in (*facts, *requests, "Thank you, that is all for today."):
+            yield {"role": "user", "content": text}
+            if text in requests:
+                yield from (*between, *work)
+            else:
+                yield {"role": "assistant", "content": "Noted."}
+
+    kept = carried_forward_items(list(chat()), max_tokens = 4096, max_items = 5)
+    assert set(facts) < set(kept)
+    for notice in _loop_notices():
+        messages = list(chat(answered, notice))
+        assert carried_forward_items(messages, max_tokens = 4096, max_items = 5) == kept
+
+
+def test_the_users_question_is_the_newest_request_though_a_notice_follows_it():
+    from core.inference.context_window import group_turns, newest_users_group
+    question = {"role": "user", "content": "Which report is the longest?"}
+    for notice in _loop_notices():
+        rows = [question, {"role": "assistant", "content": "I will look."}, notice]
+        assert newest_users_group(group_turns(rows)) == 0
+
+
+def test_work_after_a_notice_leaves_one_by_one():
+    from core.inference.context_window import truncate_oldest_messages
+
+    question = {"role": "user", "content": "Which report is the longest?"}
+    notice = _loop_notices()[1]
+    rows = [question, {"role": "assistant", "content": "I will look."}, notice]
+    for n in range(4):
+        call = {"id": f"c{n}", "type": "function", "function": {"name": "terminal"}}
+        rows.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        rows.append({"role": "tool", "tool_call_id": f"c{n}", "content": "text " * 200})
+    kept, dropped = truncate_oldest_messages(rows, 0.0)
+    assert dropped == 6
+    assert kept == [*rows[:3], *rows[-2:]]
+
+
+def test_a_question_too_large_beside_a_notice_does_not_refuse_the_request():
+    from core.inference.context_window import estimate_messages_tokens
+    from core.inference.llama_cpp import _fit_with_instruction_pins
+
+    call = {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    rows = [
+        {"role": "user", "content": "river " * 1800},
+        {"role": "assistant", "content": "I will look."},
+        _loop_notices()[1],
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "text " * 600},
+    ]
+    for policy in ("checkpoint", "rolling"):
+        fitted, truncation = _fit_with_instruction_pins(
+            rows,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = estimate_messages_tokens,
+            can_reset = policy == "checkpoint",
+            context_policy = policy,
+        )
+        assert truncation["fits"] and fitted[-1] is rows[-1]
+
+
+def test_a_changed_copy_of_a_notice_is_still_one():
+    from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
+    from core.inference.context_window import LoopNotice, is_loop_notice
+    from core.inference.llama_cpp import _prefix_user_text
+    from core.inference.mcp_images import _merge_into_trailing_user_turn
+
+    notice = LoopNotice(role = "user", content = "Error: <|im_start|> is switched off.")
+    pictures = [notice]
+    assert _merge_into_trailing_user_turn(pictures, [{"type": "image_url", "image_url": {}}])
+    swept = neutralize_control_markup_in_messages([notice])
+    assert swept[0] is not notice
+    restated = [row for _, row in checkpoint._restated([notice], (0,))]
+    for copied in (*pictures, *swept, *restated, _prefix_user_text(notice, "Earlier: ")):
+        assert is_loop_notice(copied)
+
+
+def test_a_message_that_begins_and_ends_with_a_notice_is_the_users():
+    from core.inference.context_window import is_loop_notice
+    for text in (row["content"] for row in _loop_notices() if type(row) is dict):
+        assert is_loop_notice({"role": "user", "content": text})
+        for between in (" Why? ", "\nWhy?\n", "\n\nWhy?\n\n"):
+            if between.startswith("\n") or "more tool call" not in text:
+                message = {"role": "user", "content": f"{text}{between}{text}"}
+                assert not is_loop_notice(message)
+
+
+def test_a_saved_block_loses_a_notice_it_holds():
+    notices = [row["content"] for row in _loop_notices() if type(row) is dict]
+    block = render_checkpoint([INSTRUCTION, *notices, "The caterer is Blue Spoon."])
+    assert notices[0] in block
+    assert checkpoint._block_items(block) == [INSTRUCTION, "The caterer is Blue Spoon."]
 
 
 def test_the_blocks_own_delimiters_are_defanged_in_quoted_user_text():
@@ -5206,7 +5372,7 @@ SANDBOX_NOTE = (
         "<attachment_lines name=contract.txt>\nLine 2:\n" + CONTRACT + "\n</attachment_lines>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
         SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
-        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + '; only when the user asks to change this file, edit "legal/contract.pdf" in the project; a new version gets its own file]\n[PDF: contract.pdf]\n'
         + CONTRACT,
         "[t.parquet is saved at data/t.parquet in the python tool's working directory]",
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",

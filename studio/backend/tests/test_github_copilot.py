@@ -41,7 +41,7 @@ def flow_store(monkeypatch, tmp_path):
         lambda kind, scope, value, **_: vault.__setitem__((kind, scope), value),
     )
     monkeypatch.setattr(
-        auth.credential_secrets, "get_secret", lambda kind, scope: vault.get((kind, scope))
+        auth.credential_secrets, "get_secret", lambda kind, scope, **_: vault.get((kind, scope))
     )
     monkeypatch.setattr(
         auth.credential_secrets,

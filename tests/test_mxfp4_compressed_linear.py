@@ -752,6 +752,27 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     assert torch.equal(unloaded[0].weight, dense_unloaded[0].weight)
 
 
+@pytest.mark.parametrize("unload", ["merge_and_unload", "merge_adapter_then_unload"])
+def test_an_unloaded_merge_drops_the_packed_weights_and_survives_a_second_lora(unload):
+    peft = pytest.importorskip("peft")
+    model, _ = _lora_pair(scale_range = (118, 134))
+    model.base_model.model[0].base_layer.mxfp4_quant_state()  # training keeps this one on the layer
+    if unload == "merge_and_unload":
+        merged = model.merge_and_unload()
+    else:
+        model.merge_adapter()
+        merged = model.unload()
+    kept = vars(merged[0])
+    assert kept["_unsloth_mxfp4_packed_state"] is None
+    assert "_unsloth_packed_state" not in kept
+    first = merged[0].weight.detach().clone()
+    second = peft.get_peft_model(merged, peft.LoraConfig(r = 4, target_modules = ["0"]))
+    second.merge_adapter()
+    second.unmerge_adapter()
+    layer = second.base_model.model[0].base_layer
+    assert type(layer) is nn.Linear and torch.equal(layer.weight, first)
+
+
 def _write_tiny_mxfp4_llama(root):
     from safetensors.torch import save_file
     from transformers import LlamaConfig, LlamaForCausalLM

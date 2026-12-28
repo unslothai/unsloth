@@ -353,8 +353,8 @@ class EncoderResidency:
         done: list[Any] = []
         try:
             for module in modules.values():
+                done.append(module)  # first: a move that fails halfway goes back too
                 module.to("cpu")
-                done.append(module)
                 _apply_stream(module, self.device, self.logger)
         except Exception as exc:  # noqa: BLE001 - back as it was: whole on the card
             from .diffusion_memory import _remove_group_offload_hooks

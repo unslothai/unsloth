@@ -2842,6 +2842,7 @@ print(f"{v.value // 1000}.{v.value % 1000 // 10}")
 
 _has_usable_nvidia_gpu() {
     _nv_smi_wedged=""
+    _nv_proc_only=""
     if _cvd_hides_nvidia; then
         return 1
     fi
@@ -2864,6 +2865,7 @@ _has_usable_nvidia_gpu() {
     fi
     if [ -d /proc/driver/nvidia/gpus ] && \
        [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ]; then
+        _nv_proc_only=1
         return 0
     fi
     _nvidia_library_inventory >/dev/null 2>&1 && return 0
@@ -3597,7 +3599,16 @@ fi
 [ -n "${UV_SYSTEM_CERTS:-}" ] && export UV_SYSTEM_CERTS
 [ -n "${UV_NATIVE_TLS:-}" ] && export UV_NATIVE_TLS
 
+# Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks, or an earlier installer run picked, is not
+# an index the user chose.
+_uv_index_by_user=no
+! (
+    [ "${_UNSLOTH_MIRROR_PROBED:-} ${UV_DEFAULT_INDEX:-}" != "1 $_MIRROR_PYPI" ] || unset UV_DEFAULT_INDEX
+    _mirror_configured uv
+) || _uv_index_by_user=yes
 _mirror_fallback
+# A Studio started from here must not take the user's index for a picked mirror (windows_repair.py).
+[ "$_uv_index_by_user" = no ] || [ -z "${_UNSLOTH_MIRROR_PROBED:-}" ] || export _UNSLOTH_MIRROR_PROBED=user
 
 version_ge() {
     _a=$1
@@ -4760,6 +4771,7 @@ _amd_prefer_discrete_gfx() {
 
 _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
+    _AMD_REFUSED_IGPU=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
     _AMD_REQUEST_TARGET_SOURCE=""
     _amd_visible_masks_select_no_gpu && return 1
@@ -4821,6 +4833,15 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
+    # CUDA_VISIBLE_DEVICES also masks HIP, but doesn't mean the user chose AMD.
+    if [ "${1:-}" = nvidia ] && _amd_gfx_is_shadowing_integrated "$_arwr_sel" && \
+       [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ] && \
+       { [ -z "${_nv_proc_only:-}" ] || _nvidia_library_inventory >/dev/null 2>&1; }; then
+        case "${_PREV_TORCH_VER:-}" in
+            *+rocm*|*+gfx*) ;;
+            *) _AMD_REFUSED_IGPU="$_arwr_sel"; return 1 ;;
+        esac
+    fi
     _AMD_REQUEST_TARGET_GFX="$_arwr_sel"
     _AMD_REQUEST_TARGET_SOURCE=probe
     return 0
@@ -4829,7 +4850,7 @@ _amd_request_has_a_wheel_route() {
 # Single answer to "does NVIDIA win" so index selection and reroutes agree (#10450).
 _nvidia_gpu_wins_over_amd() {
     _has_usable_nvidia_gpu || return 1
-    if _rocm_torch_explicitly_requested && _amd_request_has_a_wheel_route; then
+    if _rocm_torch_explicitly_requested && _amd_request_has_a_wheel_route nvidia; then
         return 1
     fi
     return 0
@@ -5699,6 +5720,7 @@ _rocm_bnb_compatible_generic_tag() {
 
 # Mirrors Get-TorchIndexUrl in install.ps1.
 get_torch_index_url() {
+    _AMD_REFUSED_IGPU=""
     _AMD_REQUEST_TARGET_GFX=""
     _AMD_REQUEST_TARGET_SOURCE=""
     _base="${UNSLOTH_PYTORCH_MIRROR:-https://download.pytorch.org/whl}"
@@ -5730,10 +5752,13 @@ get_torch_index_url() {
     fi
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
-       _amd_request_has_a_wheel_route; then
+       _amd_request_has_a_wheel_route nvidia; then
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
         echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
+    elif [ -n "${_AMD_REFUSED_IGPU:-}" ]; then
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_AMD_REFUSED_IGPU, so CUDA PyTorch stays for the NVIDIA GPU." >&2
+        echo "[INFO] Set HIP_VISIBLE_DEVICES to the AMD GPU to use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH=$_AMD_REFUSED_IGPU for the integrated one." >&2
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
         case "$(uname -m)" in
@@ -6077,7 +6102,7 @@ _torch_release_in_window() {
 _cu130_torch213_route() {
     [ "$(_cu130_torch213_platform "$1")" = "yes" ] || { echo "no"; return; }
     [ "$(_cu130_torch213_host_ok)" = "yes" ] || { echo "no"; return; }
-    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.14.1}"
+    [ "$(_pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.14.1}")" = "yes" ] && echo "yes" || echo "no"
 }
 
 # New installs only: torch 2.13/2.14 have no cp313t wheel; kernel wheels need glibc 2.35.
@@ -6134,23 +6159,55 @@ _macos_torch213_host_ok() {
     [ "$_mth_gil" = "gil-enabled" ] && echo "yes" || echo "no"
 }
 
-# `studio update` runs the installed release's setup, which would downgrade newer torch; failure means "no".
+# Prints "yes" or why not. `studio update` runs the installed release's setup, which would downgrade newer torch.
 _pypi_unsloth_admits_torch() {
     _pua_off=$(printf '%s' "${UV_OFFLINE:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    case "$_pua_off" in 1|t|true|y|yes|on) echo "no"; return ;; esac
-    if [ -n "${UV_EXCLUDE_NEWER:-}${UV_EXCLUDE_NEWER_PACKAGE:-}" ] || _mirror_configured uv; then
-        echo "no"
+    case "$_pua_off" in 1|t|true|y|yes|on) echo "offline mode is on (UV_OFFLINE)"; return ;; esac
+    if [ -n "${UV_EXCLUDE_NEWER:-}${UV_EXCLUDE_NEWER_PACKAGE:-}" ]; then
+        echo "an upload cutoff is set (UV_EXCLUDE_NEWER)"
         return
     fi
-    _pua_url="${UNSLOTH_PYPI_JSON_URL:-https://pypi.org/pypi/unsloth/json}"
-    _pua_out=$(_run_bounded --secs 20 "$VENV_DIR/bin/python" - "$_pua_url" "$1" 2>/dev/null <<'PY' || true
-import json, re, sys, urllib.request
-url, want = sys.argv[1], sys.argv[2]
+    if [ "${_uv_index_by_user:-}" != no ] && _mirror_configured uv; then
+        echo "uv is set to use your own package index"
+        return
+    fi
+    _pua_secs=20
+    _pua_none="PyPI did not answer"
+    if [ -n "${UNSLOTH_PYPI_JSON_URL:-}" ]; then
+        set -- "$1" "$UNSLOTH_PYPI_JSON_URL"
+        _pua_none="UNSLOTH_PYPI_JSON_URL did not answer"
+    else
+        set -- "$1" "https://pypi.org/pypi/unsloth/json"
+        # uv installs from the mirror the fallback picked, so ask it first. Its /pypi/unsloth/json is a copy from 2024.
+        case "${_uv_index_by_user:-}:${UV_DEFAULT_INDEX:-}" in
+            no:*/pypi/web/simple)
+                set -- "$1" "${UV_DEFAULT_INDEX%/simple}/json/unsloth" "$2"
+                _pua_secs=35
+                _pua_none="neither the PyPI mirror nor PyPI answered" ;;
+        esac
+    fi
+    _pua_out=$(_run_bounded --secs "$_pua_secs" "$VENV_DIR/bin/python" - "$@" 2>/dev/null <<'PY' || true
+import gzip, json, re, signal, sys, urllib.request
+want, urls = sys.argv[1], sys.argv[2:]
 def rel(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) + (0,) * (3 - len(re.findall(r"\d+", v)[:3]))
-try:
-    with urllib.request.urlopen(url, timeout = 15) as r:
-        reqs = json.load(r)["info"].get("requires_dist") or []
+def late(*_):
+    # Not an OSError: the connect loop would take that for one dead address and go on.
+    raise RuntimeError("deadline")
+signal.signal(signal.SIGALRM, late)
+def fetch(url):
+    # The mirror answers 403 without a User-Agent.
+    req = urllib.request.Request(url, headers = {"User-Agent": "unsloth-installer", "Accept-Encoding": "gzip"})
+    # The socket timeout restarts with every packet; the alarm bounds headers and body together.
+    signal.alarm(15)
+    try:
+        with urllib.request.urlopen(req, timeout = 15) as r:
+            body = r.read()
+            packed = r.headers.get("Content-Encoding") == "gzip"
+    finally:
+        signal.alarm(0)
+    return json.loads(gzip.decompress(body) if packed else body)
+def admits(reqs):
     specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q]
     if len(specs) != 1:
         raise ValueError(specs)
@@ -6161,14 +6218,30 @@ try:
     for part in filter(None, (p.strip() for p in body.split(","))):
         m = re.fullmatch(r"(<=|>=|==|!=|<|>)\s*([0-9][0-9.]*)", part)
         if m is None:
-            raise ValueError(part)
+            return False
         ok = ok and ops[m.group(1)](rel(want), rel(m.group(2)))
-    print("yes" if ok else "no")
-except Exception:
-    print("no")
+    return ok
+for url in urls:
+    try:
+        print("yes" if admits(fetch(url)["info"].get("requires_dist") or []) else "no")
+        break
+    except Exception:
+        pass
 PY
 )
-    [ "$(printf '%s' "$_pua_out" | tail -n 1)" = "yes" ] && echo "yes" || echo "no"
+    case "$(printf '%s' "$_pua_out" | tail -n 1)" in
+        yes) echo "yes" ;;
+        no) echo "the newest Unsloth release does not allow it yet" ;;
+        *) echo "$_pua_none" ;;
+    esac
+}
+
+_torch_route_open() {
+    [ "$1" != yes ] || return 0
+    [ "${UNSLOTH_TORCH_UPGRADE:-0}" = 1 ] || return 1
+    case "${_PREV_TORCH_VER:-}" in 2.1[4-9]*) return 1 ;; esac
+    substep "[WARN] not upgrading PyTorch to 2.14: $1" "${C_WARN:-}"
+    return 1
 }
 
 # torchaudio 2.11 is the last release (stable ABI), so newer torch minors pair with it.
@@ -7191,7 +7264,7 @@ if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL"
     if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
        && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
        && [ "$(_cu130_torch213_host_ok)" = "yes" ] \
-       && [ "$(_pypi_unsloth_admits_torch "$_CU130_NEW_INSTALL_FLOOR")" = "yes" ]; then
+       && _torch_route_open "$(_pypi_unsloth_admits_torch "$_CU130_NEW_INSTALL_FLOOR")"; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
 elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
@@ -7200,7 +7273,7 @@ elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_UR
        && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
        && [ "${_torch_index_pinned:-false}" = false ] \
        && [ "$(_macos_torch213_host_ok)" = "yes" ] \
-       && [ "$(_pypi_unsloth_admits_torch "2.14.1")" = "yes" ]; then
+       && _torch_route_open "$(_pypi_unsloth_admits_torch "2.14.1")"; then
         # A user-set index (mirror or snapshot) may not carry 2.14, so only the chosen one moves.
         _MACOS_NEW_INSTALL_ROUTE=true
     fi

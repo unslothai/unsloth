@@ -546,6 +546,7 @@ from routes import (
     external_import_router,
     inference_router,
     inference_studio_router,
+    mcp_agent_apps_router,
     mcp_servers_router,
     mcp_servers_public_router,
     openai_fine_tuning_router,
@@ -570,6 +571,7 @@ from routes.llama_compat import is_engine_probe_path, router as llama_compat_rou
 from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
+from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
@@ -592,9 +594,11 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.network_settings import router as network_settings_router
+from routes.usage_cap import router as usage_cap_router
 from routes.settings import router as settings_router
 from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
+from routes.backup import router as backup_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -932,7 +936,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
-        from core.inference import temporary_media
+        from core.inference import image_gallery, temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -941,6 +945,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                 return
             run_as(account, chat_originals.sweep, True)
             run_as(account, temporary_media.sweep)
+            run_as(account, image_gallery.sweep_uploads)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1187,6 +1192,9 @@ async def lifespan(app: FastAPI):
     from core.external_import.sync import sync_loop as external_import_sync_loop
 
     app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
+    from core.backup.jobs import backup_loop
+
+    app.state.backup_task = asyncio.create_task(backup_loop())
 
     # Initialize RSA key pair for API key encryption (external providers).
     _install_key_pair()
@@ -1261,7 +1269,13 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+    from core.inference import hosted_video_jobs as _cloud_clips
+    from routes.video import resume_cloud_videos
+
+    # Held here: the loop itself keeps only a weak reference to a task.
+    _cloud_resume = asyncio.create_task(resume_cloud_videos())
     yield
+    _cloud_resume.cancel()
 
     _api_monitor.release_terminal_callback(_api_usage_callback_lease)
 
@@ -1278,6 +1292,7 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
@@ -1294,7 +1309,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    for _task_name in ("idle_unload_task", "external_import_sync_task"):
+    for _task_name in ("idle_unload_task", "external_import_sync_task", "backup_task"):
         _idle_task = getattr(app.state, _task_name, None)
         if _idle_task is not None:
             _idle_task.cancel()
@@ -1332,6 +1347,10 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(_stop_tool_tasks)
     except Exception as exc:
         logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
+
+    from core.inference.llama_keepwarm import purge_kv_resume
+
+    await asyncio.to_thread(purge_kv_resume)
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,
@@ -1797,6 +1816,7 @@ _VIDEO_MULTIPART_UPLOAD_PATHS = (
     "/api/inference/videos",
 )
 _LIBRARY_UPLOAD_PATH = "/api/library/uploads"
+_VIDEO_READ_SETTINGS_PATH = "/api/inference/video/read-settings"
 _VIDEO_RESTYLE_UPLOAD_PATHS = (
     "/api/inference/video/restyle",
     "/api/inference/video/restyle/preview",
@@ -1821,6 +1841,7 @@ _BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS = (
     *_STT_MULTIPART_UPLOAD_PATHS,
     *_VIDEO_MULTIPART_UPLOAD_PATHS,
     _LIBRARY_UPLOAD_PATH,
+    _VIDEO_READ_SETTINGS_PATH,
     *_VIDEO_RESTYLE_UPLOAD_PATHS,
     _OPENAI_FILES_UPLOAD_PATH,
 )
@@ -1838,7 +1859,7 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
             upload_request_limit_bytes(VIDEO_INPUT_REFERENCE_MAX_BYTES),
             VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES,
         )
-    if path.rstrip("/") == _LIBRARY_UPLOAD_PATH:
+    if path.rstrip("/") in (_LIBRARY_UPLOAD_PATH, _VIDEO_READ_SETTINGS_PATH):
         return upload_request_limit_bytes(LIBRARY_UPLOAD_MAX_BYTES)
     if path.rstrip("/") in _VIDEO_RESTYLE_UPLOAD_PATHS:
         return upload_request_limit_bytes(VIDEO_RESTYLE_UPLOAD_MAX_BYTES)
@@ -2320,6 +2341,7 @@ app.add_middleware(
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
+        "ETag",
         *_hub_endpoint_proxy.EXPOSED_HEADERS,
         *_browser_routes.EXPOSED_HEADERS,
     ],
@@ -2371,6 +2393,7 @@ app.include_router(inference_studio_router, prefix = "/api/inference", tags = ["
 app.include_router(video_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_restyle_router, prefix = "/api/inference", tags = ["inference"])
+app.include_router(media_catalog_updates_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
@@ -2387,10 +2410,12 @@ app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = [
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
+app.include_router(usage_cap_router, prefix = "/api/settings/token-limit", tags = ["settings"])
 app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_agent_apps_router, prefix = "/api/mcp/agent-apps", tags = ["mcp"])
 app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
@@ -2412,6 +2437,7 @@ app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
+app.include_router(backup_router, prefix = "/api/backup", tags = ["backup"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
 app.include_router(training_history_router, prefix = "/api/train", tags = ["training-history"])
 app.include_router(hub_inventory_router, prefix = "/api/hub", tags = ["hub"])
@@ -3344,7 +3370,9 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
         pass
     try:
         from core.inference.media_fit_rows import measured_fit_tiers
-        found.update(measured_fit_tiers(nvidia = nvidia))
+        largest = max((d.get("memory_total_gb") or 0 for d in devices), default = 0)
+        for repo, rows in measured_fit_tiers(nvidia = nvidia, card_gib = largest).items():
+            found[repo] = [*found.get(repo, ()), *rows]
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -3547,13 +3575,13 @@ def get_system_info(
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
+    from utils.system_disk import cached_models_disk_usage, system_disk_usage
+
     try:
-        disk = psutil.disk_usage(os.path.abspath(os.sep))
+        disk = system_disk_usage()
     except Exception as e:
         logger.debug(f"Failed to get disk usage: {e}")
         disk = None
-
-    from utils.system_disk import cached_models_disk_usage
 
     models_disk = cached_models_disk_usage()
 
@@ -3828,11 +3856,18 @@ def get_hardware_info(
     return body
 
 
+_CROSSORIGIN = _re.compile(
+    # Keep the local manifest link intact for sign-in proxies.
+    rb'(<link\b(?=[^>]*\srel="manifest")(?=[^>]*\shref="/manifest\.webmanifest")'
+    rb'[^>]*\scrossorigin="use-credentials"[^>]*>)'
+    rb'|\s+crossorigin(?:="[^"]*")?'
+)
+
+
+@functools.lru_cache(maxsize = 1)
 def _strip_crossorigin(html_bytes: bytes) -> bytes:
     """crossorigin breaks fonts in Firefox HTTPS-Only over HTTP."""
-    html = html_bytes.decode("utf-8")
-    html = _re.sub(r'\s+crossorigin(?:="[^"]*")?', "", html)
-    return html.encode("utf-8")
+    return _CROSSORIGIN.sub(rb"\1", html_bytes)
 
 
 def _inject_bootstrap(html_bytes: bytes, app: FastAPI):

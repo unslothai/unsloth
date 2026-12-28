@@ -105,7 +105,9 @@
     "is_short_intent_without_action": "648ad06698b3383bf1f0616e310d79f3534d21e05d7e4f665c12690560ace8cc",
     "leading_bare_gemma_call_is_promotable": "58b8501b87667c3aaa479e576b2cb0aa53592e058fce3f3ed0453a2e333effb4",
     "parse_tool_calls_from_text": "63f4ab5a03077d1224b2a898acf9a5571cf8bb7ad474a911d86f9b3ce4322868",
+    "plain_json_calls": "4e4809f7fbbe263955865d40c919e9ff2904a5447655b8fcf615c018a7251b06",
     "promotable_gemma_call_pos": "a837cddedf7924e4bfc4b2cb9628284f4eb6019e9c72ad6fb625d6851b940cb9",
+    "reads_as_answer": "4ffb231e2a7de0cff974ddce921441ecbc323dcdb8515bad66e13172ddb3c5d5",
     "repeated_result_message": "1e32083c14434eb7a221c1ee6ef974e9ad057861e4fab4b75f807148bbf1ed42",
     "reprompt_to_act_message": "e8addd3c55a6769bef7bc5e7b056f91a8926724d553f33bf6b58af4290ea43ce",
     "starved_result_message": "fc54f6b582f854fe27aa3b91ad39b65d5655fdda34b8f3d90fabf8425aa0fe6b",
@@ -113,7 +115,8 @@
     "strip_llama3_leading_sentinels": "d1d45e30c76ae53ed8c863b1f88fdc69c0a4dd48d5617e99a7ea624fb491089d",
     "strip_segment": "b1f0191d733f2d1b360c058a43c1baabd9c00c65b371e8b36e53620ae557f031",
     "strip_tool_markup": "1042b9e1ebfc06805389f71db436160275d63dbd99bb0d85d7308ec827f9de8d",
-    "unfinished_thought_progress": "bfbf4640833975d792bc27a54d2a3cd9f42c0a18c950e49bab69996ab2ec41c1"
+    "unfinished_thought_progress": "bfbf4640833975d792bc27a54d2a3cd9f42c0a18c950e49bab69996ab2ec41c1",
+    "without_loop_notice": "caf99fa309e19a148a3fc5e867835520553dd7adb22c43ba4454be5e079a5e9b"
   },
   "core.tool_healing": {
     "_balanced_brace_end": "04b353c6f259e3c590ecc51312d505bf473e482c4ed4f87c7b8ab467455ad6be",

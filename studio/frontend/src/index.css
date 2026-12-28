@@ -14,6 +14,11 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant tool-rail {
+	@media not (pointer: coarse), (max-height: 30rem) {
+		@slot;
+	}
+}
 @custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events so clicks don't select text behind; hover skips them. */
 @custom-variant hover {
@@ -2492,8 +2497,6 @@ html[data-chat-font] .aui-root {
 	.group\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
-	.group\/images-item:hover > .relative > .sidebar-nav-btn,
-	.group\/audio-item:hover > .relative > .sidebar-nav-btn,
 	.group\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn {
 		background-color: var(--nav-surface-hover) !important;
 		color: #000 !important;
@@ -2505,8 +2508,6 @@ html[data-chat-font] .aui-root {
 	.dark .group\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
-	.dark .group\/images-item:hover > .relative > .sidebar-nav-btn,
-	.dark .group\/audio-item:hover > .relative > .sidebar-nav-btn,
 	.dark .group\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn {
 		color: #fff !important;
 	}
@@ -2568,10 +2569,7 @@ html[data-chat-font] .aui-root {
 	.sidebar-row-action-glyph > svg.size-3\.5 {
 		--glyph-icon: calc(var(--spacing) * 3.5);
 	}
-	.sidebar-row-action.is-disclosure-open {
-		@apply opacity-100 pointer-events-auto;
-	}
-	/* Drop the facing paddings; moving the pin would slide it under the later options button, which takes clicks. */
+	/* Pin and options glyph boxes meet at 27px; moving the pin would slide it under the later options button, which takes the clicks. */
 	.sidebar-row-action.is-unpin-action {
 		right: calc(1.6875rem * var(--ui-space-scale, 1));
 		padding-right: calc(0.125rem * var(--ui-space-scale, 1));
@@ -2784,7 +2782,8 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	[data-tour="chat-settings"] {
+	[data-tour="chat-settings"],
+	.run-settings-neutral {
 		--slider-fill: var(--panel-slider-fg);
 	}
 
@@ -4580,14 +4579,14 @@ html[data-chat-font] .aui-root {
 			transparent 80%
 		);
 		transform: translateX(-100%);
-		animation: generating-glint 3s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+		/* Sweep once so a long wait for the first token can go idle. */
+		animation: generating-glint 1.8s cubic-bezier(0.37, 0, 0.63, 1);
 	}
 
 	@keyframes generating-glint {
 		0% {
 			transform: translateX(-100%);
 		}
-		60%,
 		100% {
 			transform: translateX(100%);
 		}
@@ -4828,6 +4827,11 @@ html[data-chat-font] .aui-root {
 
 	.aui-md-table:not(.aui-md-table-dialog) {
 		container-type: inline-size;
+	}
+
+	/* Size containers have no intrinsic width in a fit-content bubble. */
+	.aui-user-message-content .aui-md-table:not(.aui-md-table-dialog) {
+		container-type: normal;
 	}
 
 	.aui-md-table-scroll {
@@ -5293,6 +5297,22 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	flex: none;
 	margin-left: auto !important;
 }
+[data-sonner-toast][data-styled='true'].chat-model-load-toast [data-cancel] {
+	border: 1px solid var(--border) !important;
+	background: transparent !important;
+	color: var(--foreground) !important;
+	font-weight: 500 !important;
+	padding: calc(3px * var(--ui-space-scale, 1)) calc(10px * var(--ui-space-scale, 1)) !important;
+}
+[data-sonner-toast][data-styled='true'].chat-model-load-toast [data-cancel]:is(:hover, :focus-visible) {
+	border-color: color-mix(in srgb, var(--destructive) 45%, transparent) !important;
+	background: color-mix(in srgb, var(--destructive) 8%, transparent) !important;
+	color: var(--destructive) !important;
+}
+[data-sonner-toast][data-styled='true'].chat-model-load-toast [data-close-button][data-hide-label] {
+	top: 50% !important;
+	transform: translateY(-50%) !important;
+}
 
 [data-sonner-toast][data-styled='true'].chat-model-load-toast:has([role='progressbar']) {
 	padding-bottom: calc(22px * var(--ui-space-scale, 1)) !important;
@@ -5547,19 +5567,21 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	margin-block: 10px;
 }
 
-/* Unlayered to beat the global scrollbar rule; each draws its own overlay thumb. */
+/* Unlayered to beat the global scrollbar rule. */
 .composer-model-list,
 .composer-run-settings,
 .composer-tab-strip,
 .chat-files-list,
-.workspace-picker-list {
+.workspace-picker-list,
+.edge-fade-scroll {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
 .composer-tab-strip::-webkit-scrollbar,
 .chat-files-list::-webkit-scrollbar,
-.workspace-picker-list::-webkit-scrollbar {
+.workspace-picker-list::-webkit-scrollbar,
+.edge-fade-scroll::-webkit-scrollbar {
 	display: none;
 }
 .composer-row-menu[data-slot] {
@@ -5963,11 +5985,77 @@ html.dark .translate-page .hub-tab-toggle-pill {
 }
 
 .media-lightbox-overlay {
-	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 7%) 64%, transparent);
+	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 8%) 88%, transparent);
+	backdrop-filter: blur(1.5px);
 }
 
 .dark .media-lightbox-overlay {
-	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 45%) 78%, transparent);
+	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 50%) 85%, transparent);
+	backdrop-filter: none;
+}
+
+body[data-edit-bar-open] [data-overlay-rail] {
+	visibility: hidden;
+}
+
+/* The viewer's edit bar reaches the corner where these cards sit; they would cover Send and Stop. */
+body[data-edit-bar-open] [data-overlay-rail] {
+	visibility: hidden;
+}
+
+.transparency-checker {
+	background: repeating-conic-gradient(rgb(128 128 128 / 0.22) 0% 25%, transparent 0% 50%) 0 0 / 20px 20px var(--card);
+}
+
+.edge-fade-scroll {
+	--fade-before: 0px;
+	--fade-after: 0px;
+	--fade-to: bottom;
+	--fade-mask: linear-gradient(
+		to var(--fade-to),
+		transparent var(--fade-start, 0px),
+		rgb(0 0 0 / 0.06) calc(var(--fade-start, 0px) + var(--fade-before) * 0.15),
+		rgb(0 0 0 / 0.22) calc(var(--fade-start, 0px) + var(--fade-before) * 0.3),
+		rgb(0 0 0 / 0.5) calc(var(--fade-start, 0px) + var(--fade-before) * 0.5),
+		rgb(0 0 0 / 0.78) calc(var(--fade-start, 0px) + var(--fade-before) * 0.7),
+		rgb(0 0 0 / 0.94) calc(var(--fade-start, 0px) + var(--fade-before) * 0.85),
+		#000 calc(var(--fade-start, 0px) + var(--fade-before)),
+		#000 calc(100% - var(--fade-after)),
+		rgb(0 0 0 / 0.94) calc(100% - var(--fade-after) * 0.85),
+		rgb(0 0 0 / 0.78) calc(100% - var(--fade-after) * 0.7),
+		rgb(0 0 0 / 0.5) calc(100% - var(--fade-after) * 0.5),
+		rgb(0 0 0 / 0.22) calc(100% - var(--fade-after) * 0.3),
+		rgb(0 0 0 / 0.06) calc(100% - var(--fade-after) * 0.15),
+		transparent
+	);
+}
+
+/* An empty fade would still draw its first pixel transparent. */
+.edge-fade-scroll[data-faded] {
+	-webkit-mask-image: var(--fade-mask);
+	mask-image: var(--fade-mask);
+}
+
+.media-rail-scrim {
+	--rail-scrim: color-mix(in oklab, var(--background), black 7%);
+	background: linear-gradient(
+		to var(--rail-scrim-to, right),
+		var(--rail-scrim) 45%,
+		color-mix(in oklab, var(--rail-scrim) 85%, transparent) 58%,
+		color-mix(in oklab, var(--rail-scrim) 50%, transparent) 73%,
+		color-mix(in oklab, var(--rail-scrim) 15%, transparent) 88%,
+		transparent
+	);
+}
+
+.dark .media-rail-scrim {
+	--rail-scrim: color-mix(in oklab, var(--background), black 45%);
+}
+
+@media (max-width: 639px) {
+	.media-rail-scrim {
+		--rail-scrim-to: top;
+	}
 }
 
 .browser-video-band {
@@ -8725,9 +8813,9 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
 }
-/* Spell classes out, not [class*=] ancestors (class-attribute-ancestors.test.ts). */
-html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
-html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
+/* A lit row shell and its button would stack two translucent pills. List ancestor classes in :is(), not [class*=] (class-attribute-ancestors.test.ts). */
+html[data-glass] :is(.hover\:bg-sidebar-accent, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
+html[data-glass] :is(.hover\:bg-sidebar-accent, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
   background-color: transparent;
 }
 

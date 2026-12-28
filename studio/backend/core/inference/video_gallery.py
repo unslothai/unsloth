@@ -33,6 +33,7 @@ from core.inference.video_frames import (
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.code_integrity import refused_library_message
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -144,8 +145,34 @@ def forget_job(video_id: str) -> bool:
     return True
 
 
+def _write_mp4(dest: Path, mp4: Union[bytes, Path], meta: dict[str, Any]) -> None:
+    import io
+    import shutil
+
+    from core.inference.video_metadata import tagged_header
+
+    with (
+        open(mp4, "rb") if isinstance(mp4, Path) else io.BytesIO(mp4) as src,
+        open(dest, "wb") as out,
+    ):
+        header = tagged_header(src, meta)
+        src.seek(0)
+        if header is not None:
+            start, end, moov = header
+            left = start
+            while left:
+                chunk = src.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise OSError("The clip ended early while it was copied.")
+                out.write(chunk)
+                left -= len(chunk)
+            out.write(moov)
+            src.seek(end)
+        shutil.copyfileobj(src, out, 1024 * 1024)
+
+
 def save(
-    mp4_bytes: bytes,
+    mp4_bytes: Union[bytes, Path],
     meta: dict[str, Any],
     video_id: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -159,7 +186,7 @@ def save(
     sidecar = directory / f"{video_id}.json"
     sidecar_tmp = directory / f".{video_id}.json.tmp"
     try:
-        mp4_tmp.write_bytes(mp4_bytes)
+        _write_mp4(mp4_tmp, mp4_bytes, meta)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
         os.replace(mp4_tmp, mp4_path)
         os.replace(sidecar_tmp, sidecar)
@@ -242,8 +269,12 @@ def first_frame_webp(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
-        raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Thumbnail generation")
+            or "Thumbnail generation needs the 'av' and 'Pillow' packages."
+        ) from exc
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+    from utils.media_tracks import picture_track
 
     if isinstance(source, Path):
         target, protocols = str(source), "file"
@@ -254,7 +285,7 @@ def first_frame_webp(
         with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
-            stream = src.streams.video[0]
+            stream = src.streams.video[picture_track(src)]
             if max_pixels is not None:
                 if stream.width * stream.height > max_pixels:
                     raise RuntimeError(f"{stream.width}x{stream.height} is too large to thumbnail.")
@@ -308,12 +339,17 @@ def frame_png(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency
-        raise RuntimeError("Frame extraction needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Frame extraction")
+            or "Frame extraction needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(source)) as src:
             if not src.streams.video:
                 raise ValueError("This clip has no video stream.")
             stream = src.streams.video[0]
+            if stream.codec_context is None:
+                raise ValueError("This clip could not be decoded.")
             if stream.width * stream.height > _FRAME_MAX_PIXELS:
                 raise ValueError(f"{stream.width}x{stream.height} is too large to extract.")
             duration = (src.duration or 0) / 1_000_000
@@ -396,7 +432,10 @@ def _transcode_webm(path: Path, dest: Path) -> None:
     try:
         import av
     except Exception as exc:  # noqa: BLE001 -- no PyAV -> no transcode
-        raise RuntimeError("WebM export needs the 'av' package (PyAV).") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "WebM export")
+            or "WebM export needs the 'av' package (PyAV)."
+        ) from exc
     try:
         with (
             av.open(str(path)) as src,
@@ -649,7 +688,10 @@ def _transcode_gif(path: Path) -> bytes:
         import av
         from PIL import Image  # noqa: F401 -- the fallback encoder; checked up front so the error names it
     except Exception as exc:  # noqa: BLE001 -- missing deps -> no transcode
-        raise RuntimeError("GIF export needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "GIF export")
+            or "GIF export needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(path)) as src:
             if not src.streams.video:
@@ -789,10 +831,7 @@ def list_videos(
     except OSError:
         return []
     clips.sort(
-        key = lambda c: (
-            gallery_flags.pin_rank(flags, c[0]),
-            gallery_flags.order_rank(flags, c[0], c[1]),
-        ),
+        key = lambda c: gallery_flags.order_rank(flags, c[0], c[1]),
         reverse = True,
     )
     # Page over READABLE records, else orphans skew the window and has_more.
@@ -817,17 +856,11 @@ def list_videos(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    video_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
-    """One lock over check and write, so a concurrent clear cannot delete the pair in between."""
+def set_flags(video_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), video_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), video_id, archived = archived)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:
         return None
@@ -851,13 +884,7 @@ def move(video_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         except OSError:
             paths = []
         keyed = [(p.stem, _mtime(p)) for p in paths]
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), video_id, keyed, after_id = after_id)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:

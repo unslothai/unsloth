@@ -85,6 +85,8 @@ def _item(
     project_id: Optional[str] = None,
     run_id: Optional[str] = None,
     audio: Optional[dict] = None,
+    media: Optional[dict] = None,
+    unfinished: bool = False,
 ) -> dict:
     return {
         "id": item_id,
@@ -105,7 +107,9 @@ def _item(
         "textOnly": text_only,
         "model": model,
         "audio": audio,
+        "media": media,
         "archived": archived,
+        **({"unfinished": True} if unfinished else {}),
         "_fingerprint": fingerprint,
     }
 
@@ -455,7 +459,7 @@ def _prompt_name(
 ) -> str:
     cleaned = _NAME_BREAK_RE.sub(" ", prompt).strip()
     if len(cleaned) > 60:
-        cleaned = cleaned[:60].rsplit(" ", 1)[0] or cleaned[:60]
+        cleaned = (cleaned[:60].rsplit(" ", 1)[0] or cleaned[:60]).rstrip(" ,;:.-")
     return f"{cleaned or fallback}{suffix}.{extension}"
 
 
@@ -532,6 +536,39 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
     return gallery.resolve(record_id) if stat.S_ISLNK(mode) else None
 
 
+_MEDIA_PROMPT_CHARS = 500
+
+
+def _media_details(record: dict) -> dict:
+    from core.inference import image_sources
+
+    full = str(record.get("prompt") or record.get("text") or "").strip()
+    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
+    source = image_sources.entry(record.get("sources"), "init")
+    return {
+        "width": record.get("width"),
+        "height": record.get("height"),
+        "durationS": record.get("duration_s"),
+        "prompt": prompt,
+        "promptCut": prompt != full,
+        "draft": bool(record.get("draft")),
+        "orderAt": record.get("order_at"),
+        "edited": source is not None,
+        "sourceId": (source or {}).get("id"),
+    }
+
+
+def pins_to_favorites() -> None:
+    from core.inference import gallery_flags
+    for kind in ("image", "video", "audio"):
+        try:
+            gallery_flags.pins_to_favorites(_gallery(kind).module.gallery_dir(), kind)
+        except relocations.LocationUnavailable as exc:
+            _log_unavailable(exc)
+        except Exception:
+            logger.warning("library.pins_to_favorites_failed: %s", kind, exc_info = True)
+
+
 def _gallery_items(kind: str) -> list[dict]:
     gallery = _gallery(kind)
     items = []
@@ -575,6 +612,8 @@ def _gallery_items(kind: str) -> list[dict]:
                     file_url = record["url"],
                     archived = archived,
                     audio = _audio_details(record) if kind == "audio" else None,
+                    media = _media_details(record),
+                    unfinished = bool(record.get("unfinished")),
                 )
             )
             if sidecar is not None:
@@ -595,15 +634,24 @@ def _audio_items() -> list[dict]:
 
 
 def unlisted_bytes(items: list[dict]) -> dict[str, int]:
-    from core.inference import transcript_gallery
+    from core.inference import image_sources, transcript_gallery
 
+    out = {}
+    try:
+        kept = _tree_stats(_gallery("image").module.gallery_dir() / image_sources.SOURCES_DIR)[0]
+        if kept:
+            out["image"] = kept
+    except relocations.LocationUnavailable as exc:
+        _log_unavailable(exc)
+    except OSError:
+        pass
     try:
         roots = (_gallery("audio").module.gallery_dir(), transcript_gallery.gallery_dir())
     except relocations.LocationUnavailable as exc:
         _log_unavailable(exc)
-        return {}
+        return out
     except OSError:
-        return {}
+        return out
     total = 0
     for root in roots:
         try:
@@ -615,7 +663,7 @@ def unlisted_bytes(items: list[dict]) -> dict[str, int]:
         for item in items
         if item["id"].startswith("audio:")
     )
-    return {"audio": max(0, total - listed)}
+    return {**out, "audio": max(0, total - listed)}
 
 
 MODEL_CONTENT_TYPE = "application/x-unsloth-model"
@@ -1023,6 +1071,23 @@ def chat_copy_name(kind: str, record_id: str) -> str:
     return _CHAT_COPY_NAMES[kind].format(record_id.removeprefix("video_")[:8])
 
 
+def gallery_id_of_chat_copy(path: str) -> Optional[str]:
+    from core.inference import image_gallery
+
+    prefix, _, rest = _CHAT_COPY_NAMES["image"].partition("{}")
+    name = os.path.basename(path)
+    short = name[len(prefix) : -len(rest)]
+    if name != chat_copy_name("image", short) or not short.isalnum():
+        return None
+    for original in image_gallery.gallery_dir().glob(f"{short}*.png"):
+        try:
+            if _matching_copy(original, path) is not None:
+                return original.stem
+        except OSError:
+            continue
+    return None
+
+
 def _file_version(info: os.stat_result) -> tuple[int, ...]:
     """On Windows, Python 3.12 st_ctime differs between fstat and lstat, so use st_birthtime_ns."""
     changed = info.st_ctime_ns
@@ -1415,6 +1480,7 @@ _SOURCES = (
 def list_items() -> list[dict]:
     """A failing source is skipped so one broken store cannot empty the whole Library."""
     generation = _LISTING.generation
+    pins_to_favorites()
     overlay = library_db.list_entries()
     items: list[dict] = []
     for source in _SOURCES:
@@ -1615,6 +1681,13 @@ def _gallery_file(kind: str, ref: str) -> tuple[Path, str]:
     if path is None or meta is None:
         raise LookupError(f"{kind}:{ref}")
     return path, str(meta.get("prompt") or "")
+
+
+def item_prompt(item_id: str) -> str:
+    kind, _, ref = item_id.partition(":")
+    if kind not in _GALLERIES:
+        raise LookupError(item_id)
+    return _gallery_file(kind, ref)[1].strip()
 
 
 def _open_owned(path: Path, item_id: str) -> BinaryIO:
@@ -2066,6 +2139,11 @@ def _refuse_overlap(target: Path, key: str, final: bool) -> None:
         raise ValueError("That folder is inside Unsloth's own folder. Choose one outside it.")
     if final and any(_inside(root, target) for root in (*others, current, home)):
         raise ValueError("That folder holds Unsloth's own folders. Choose another folder.")
+    if final:
+        from utils import backup_settings
+        backup = backup_settings.load()["folder"]
+        if backup and _inside(Path(backup), target):
+            raise ValueError("Choose a folder that does not contain your backups.")
 
 
 def _readable_size(size: int) -> str:

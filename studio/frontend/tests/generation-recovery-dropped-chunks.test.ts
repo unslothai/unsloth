@@ -28,6 +28,12 @@ test("a tab recovering a reply takes the saved one after the chunks were dropped
   assert.ok(check > 0 && saved > check && applied > saved);
 });
 
+test("a recovered reply shows its time without opening the chat again", () => {
+  const provider = readText("../src/features/chat/runtime-provider.tsx");
+  const commit = provider.slice(provider.indexOf("const commit = async ("), provider.indexOf("view.thread().import({ ...exported, messages });"));
+  assert.match(commit, /nextMetadata\.timing && nextMetadata\.generationStatus !== "cancelled"\s+\? \{ timing: nextMetadata\.timing \}/);
+});
+
 test("so does the tab that sent the message, after its computer slept", () => {
   const adapter = readText("../src/features/chat/api/chat-adapter.ts");
   const check = adapter.indexOf("generationChunksWereDropped(generationSeq, update.event.seq)");
@@ -35,4 +41,6 @@ test("so does the tab that sent the message, after its computer slept", () => {
   const shown = adapter.indexOf("content: savedReply.content");
   const handoff = adapter.indexOf("// Deep Research card replaces this reply");
   assert.ok(check > 0 && applied > check && shown > applied && handoff > shown);
+  // Without it the reply shows no time until the chat is opened again.
+  assert.match(adapter.slice(shown, handoff), /timing: savedReply\.metadata\?\.timing/);
 });

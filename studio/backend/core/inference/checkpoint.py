@@ -12,6 +12,7 @@ import os
 import re
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Sequence
+from copy import copy
 from functools import cache, lru_cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
@@ -35,8 +36,10 @@ from core.inference.context_window import (
     estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
+    is_loop_notice,
     newest_users_group,
     prompt_budget,
+    prompt_ceiling,
     reply_lends,
     truncate_oldest_messages,
     window_groups,
@@ -50,6 +53,7 @@ from core.inference.instruction_pin import (
 )
 from core.inference.instruction_pin import _text_of as _user_text
 from core.inference.mcp_images import is_synthetic_image_turn
+from core.inference.tool_call_parser import without_loop_notice
 
 if TYPE_CHECKING:
     from core.inference.turn_record import TurnRecord
@@ -355,7 +359,7 @@ def _select_items(
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = _user_text(head)
+        text = without_loop_notice(_user_text(head))
         attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
@@ -369,10 +373,10 @@ def _select_items(
 
     groups = group_turns(evicted)
     worked: set[int] = set()
-    request: Optional[int] = None
+    request = typed = None
     for index, group in enumerate(groups):
         if group[0].get("role") == "user":
-            request = index
+            request = typed = typed if is_loop_notice(group[0]) else index
         elif request is not None and group[0].get("tool_calls"):
             names = {(call.get("function") or {}).get("name") for call in group[0]["tool_calls"]}
             # Notes and chat search are no work: Studio adds the latter to any turn.
@@ -468,7 +472,7 @@ def _block_lines(text: str) -> list[str]:
 
 def _block_items(text: str) -> list[str]:
     lines = (line for line in _block_lines(text) if not line.startswith((_FILES, _PARTS)))
-    return [item for line in lines if (item := _said(line[2:]))]
+    return [item for line in lines if (item := without_loop_notice(_said(line[2:])))]
 
 
 def _said(item: str) -> str:
@@ -727,7 +731,7 @@ def _result_excerpt(message: dict) -> str:
 
 
 def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
-    copies = [dict(messages[index]) for index in span]
+    copies = [copy(messages[index]) for index in span]
     if len(span) > 2:
         exchange, _ = compact_completed_tool_arguments(copies[1:-1])
         copies[1:-1] = [
@@ -756,8 +760,8 @@ def _with_turns(
         last = order.get(id(message), last)
         rows.append((last, len(rows), message))
     for span in spans:
-        for position, copy in _restated(messages, span):
-            rows.append((position, len(rows), copy))
+        for position, restated in _restated(messages, span):
+            rows.append((position, len(rows), restated))
     out: list[dict] = []
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
         if out and out[-1].get("role") == "user" and message.get("role") == "user":
@@ -959,8 +963,8 @@ def _notes(
     alive = {id(message) for message in kept}
     given = {id(message) for message in messages}
     # A look-up or a notice joined to a kept message makes a copy of it.
-    for copy in reversed([m for m in kept if m.get("role") == "user" and id(m) not in given]):
-        lines = f"\n{_text_of(copy)}\n"
+    for joined in reversed([m for m in kept if m.get("role") == "user" and id(m) not in given]):
+        lines = f"\n{_text_of(joined)}\n"
         for message in reversed(messages):
             if message.get("role") == "user" and id(message) not in alive:
                 raw = _text_of(message).strip()
@@ -968,7 +972,7 @@ def _notes(
                     alive.add(id(message))
                     break
     names: dict[str, None] = {}
-    # The first long message often holds the rules of the whole chat, the last one the newest.
+    # The first long message often holds the chat's rules, the last the newest.
     older, long = 0, []
     said: list[str] = []
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
@@ -980,19 +984,19 @@ def _notes(
             names.update(dict.fromkeys(listed))
             older += len(listed) - len(set(listed)) + sum(map(int, _OLDER_FILES.findall(line)))
         else:
-            said.append(_said(line[2:]))
+            said.append(without_loop_notice(_said(line[2:])))
     carried = {line for line, _ in long}
     for message in messages:
-        if message.get("role") != "user" or id(message) in alive:
+        if message.get("role") != "user" or id(message) in alive or is_loop_notice(message):
             continue
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
             if long:
-                said.append(_user_text(message).strip())
+                said.append(without_loop_notice(_user_text(message)).strip())
             continue
         if not is_substantive(message, min_chars = 0):
             continue
-        text = _user_text(message)
+        text = without_loop_notice(_user_text(message))
         for name in _attached_names(text):
             names.pop(name, None)
             names[name] = None
@@ -1121,6 +1125,8 @@ def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
         return False
 
 
+# Share of the prompt that old thoughts must free.
+_WORTH_READING_AGAIN = 0.08
 # "<think></think>" and newlines: 4 as own tokens, 12 with Llama 2's tokenizer.
 _EMPTY_TAGS_TOKENS = 12
 
@@ -1136,19 +1142,9 @@ def fit_old_thoughts_first(
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
+    most = prompt_ceiling(window, kwargs.get("max_tokens"), kwargs.get("attachment_window"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
-    before = None
-    if not (
-        sticky_thoughts
-        or kwargs.get("sticky_dropped")
-        or kwargs.get("force_reset")
-        or _counted_overflow(messages, target, count_tokens, estimate, protected)
-    ):
-        before = count_tokens(messages)
-        if before <= target:
-            return messages, None
-
     # Turn end for each thought that may leave; what already left stays out.
     ends = {id(m.source): 0 for m in messages if isinstance(m, WithoutThought)}
     stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
@@ -1181,19 +1177,50 @@ def fit_old_thoughts_first(
             for row in given
         ]
 
+    as_whole = lambda row: estimate(whole(row))
+
+    counted: dict[tuple, tuple[list, int]] = {}
+
     def count_off(given: list[dict]) -> int:
-        token = counted_without_thoughts.set(True)
-        try:
-            return count_tokens(given)
-        finally:
-            counted_without_thoughts.reset(token)
+        # The fit may cut a file inside its message. `held` stays, so no id is used again.
+        held = [part for row in given for part in (row, row.get("content"))]
+        key = tuple(map(id, held))
+        if key not in counted:
+            token = counted_without_thoughts.set(True)
+            try:
+                counted[key] = held, count_tokens(given)
+            finally:
+                counted_without_thoughts.reset(token)
+        return counted[key][1]
 
     def fit_off(given: list[dict]):
-        as_whole = lambda row: estimate(whole(row))
         options = {**kwargs, "count_tokens": count_off, "estimate_message": as_whole}
         return fit(given, **options) or (given, None)
 
     bare = leaving_out(messages, len(messages))
+
+    def over_without_thoughts() -> bool:
+        """Tags in place of a thought can be longer than it, hence the margin per answer."""
+        window, _, size = _counted_overflow(bare, target, count_off, as_whole, protected) or (
+            (),
+            0,
+            0,
+        )
+        return (
+            size - _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in window) > target
+        )
+
+    before = None
+    if not (
+        sticky_thoughts
+        or kwargs.get("sticky_dropped")
+        or kwargs.get("force_reset")
+        or over_without_thoughts()
+        or _counted_overflow(messages, target, count_tokens, estimate, protected)
+    ):
+        before = count_tokens(messages)
+        if before <= target:
+            return messages, None
     fitted, truncation = fit_off(bare)
     if truncation and not truncation["fits"]:
         return (messages if fitted is bare else fitted), truncation
@@ -1209,7 +1236,10 @@ def fit_old_thoughts_first(
         shown = leaving_out(fitted, sticky_thoughts)
         size = count_tokens(shown)
         before = size if before is None else before
-        if size > target:
+        # Leaving out has the whole prompt read again: not for little while the reply has room.
+        if size > most or (
+            size > target and size - count_tokens(fitted) >= size * _WORTH_READING_AGAIN
+        ):
             line = _with_headroom(target, kwargs.get("headroom_ratio"))
             shown, low, high = None, 1, len(steps)
             while low < high:
@@ -1485,7 +1515,7 @@ def fit_checkpoint_context(
             return projected, block, tokens
         if not 0 < cost <= line:
             return projected, block, tokens
-        # Their size may differ by a token when the lines beside them change.
+        # Their size may differ by a token beside other lines.
         notes, notes_size = added, cost - tokens + 1
         return candidate, text, cost
 
@@ -1611,7 +1641,11 @@ def fit_checkpoint_context(
     draft = None
     live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
-    if (current_tokens > _most() or force_reset or lost_tail) and _resolved(can_reset):
+    # In a tool run the shorter block alone would have everything read again for a few tokens.
+    barely = not dropped and hold_target < current_tokens <= prompt_target
+    barely = barely and initial_tokens > prompt_target + held and messages[-1].get("role") == "tool"
+    over = current_tokens > _most() or force_reset or lost_tail or barely
+    if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         notes, notes_size = [], 0
@@ -1765,6 +1799,10 @@ def fit_checkpoint_context(
         projected, block, current_tokens = _attach_notes(
             projected, block, current_tokens, receipt_limit
         )
+    if is_new_epoch and turn_record is not None:
+        known = prompt_target if initial_tokens > prompt_target else 0
+        boundary = {"boundary_exchanges": retained, "boundary_notes": notes_size}
+        turn_record.remember(messages, fitted, projected, checkpoint_source, boundary, known)
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,

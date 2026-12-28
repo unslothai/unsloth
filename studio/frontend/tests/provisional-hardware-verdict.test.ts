@@ -14,7 +14,7 @@ import {
 
 registerBundlerResolver();
 
-const { isDetectionDeferred, isProvisionalVerdict, resolveVerdict, videoNavHint } = await import(
+const { isDetectionDeferred, isProvisionalVerdict, resolveVerdict } = await import(
   "../src/config/hardware-verdict.ts"
 );
 
@@ -275,7 +275,7 @@ test("a deferred verdict stays unknown without leaving navigation pending", asyn
   );
 });
 
-test("the sidebar gates Train and Video on a measured verdict", async () => {
+test("the sidebar gates Train on a measured verdict", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
     APP_SIDEBAR,
@@ -291,8 +291,8 @@ test("the sidebar gates Train and Video on a measured verdict", async () => {
   }
   assert.equal(
     APP_SIDEBAR.match(/pending: capabilitiesUnknown && !detectionDeferred,/g)?.length,
-    2,
-    "Train and Video do not both mark themselves pending while the verdict is out",
+    1,
+    "Train does not mark itself pending while the verdict is out",
   );
 });
 
@@ -340,63 +340,11 @@ test("the Video page gates on the backend's own capability answer", async () => 
   );
 });
 
-test("the Video hint names the reason the host has no video device", () => {
-  assert.equal(videoNavHint(false, null), undefined, "a capable host is disabled");
-  assert.equal(videoNavHint(false, "no_gpu"), undefined, "an unmeasured host is disabled");
-  assert.equal(videoNavHint(false, "intel_mac"), undefined, "an unmeasured host is disabled");
-  assert.equal(
-    videoNavHint(true, "no_gpu"),
-    "Video generation needs an NVIDIA or AMD GPU.",
-    "a GPU-less host is not told why",
-  );
-  assert.match(
-    videoNavHint(true, "intel_mac") ?? "",
-    /Apple Silicon/,
-    "an Intel Mac is not told what video actually needs",
-  );
-  assert.ok(
-    !/gpu|graphics|coming soon/i.test(videoNavHint(true, "intel_mac") ?? ""),
-    "an Intel Mac is pointed at graphics hardware that cannot run video",
-  );
-  assert.match(videoNavHint(true, "rosetta") ?? "", /arm64/, "a Rosetta host is not told the fix");
-});
-
-// Video runs on Metal, not MLX, so a broken MLX stack must not disable the row.
-test("a chat-only Apple Silicon host keeps Video navigable", () => {
-  assert.equal(
-    videoNavHint(true, "mlx_unavailable"),
-    undefined,
-    "a repairable MLX stack disables video, which does not use MLX",
-  );
-  assert.equal(videoNavHint(true, "detection_failed"), undefined);
-  assert.equal(videoNavHint(true, null), undefined);
-});
-
-test("the Video row is disabled exactly when the hint has something to say", async () => {
-  const { readFile } = await import("node:fs/promises");
-  assert.match(
-    APP_SIDEBAR,
-    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\)/,
-    "the Video hint no longer comes from the shared derivation",
-  );
-  assert.match(
-    APP_SIDEBAR,
-    /const videoDisabled = videoDisabledHint !== undefined/,
-    "the Video row's disabled state is no longer derived from its hint",
-  );
+test("the Video row is open on every host", () => {
   const videoRow = APP_SIDEBAR.slice(APP_SIDEBAR.indexOf("    video: {"));
-  const videoBody = videoRow.slice(0, videoRow.indexOf("},"));
-  assert.match(
-    videoBody,
-    /disabled: videoDisabled,/,
-    "the Video row is gated on the training verdict again",
-  );
-  assert.match(
-    videoBody,
-    /tooltip: videoDisabledHint,/,
-    "the Video row is disabled with no reason shown",
-  );
-  assert.ok(!/coming soon/.test(APP_SIDEBAR), "the Video row still promises macOS support that has shipped");
+  const videoBody = videoRow.slice(0, videoRow.indexOf("\n    },"));
+  assert.ok(videoBody.includes('navigateFromRow({ to: "/video" })'), "this is not the Video row");
+  assert.doesNotMatch(videoBody, /\b(?:disabled|dimmed|pending):/);
 });
 
 test("a failed hardware probe is retried, not left unloaded", async () => {

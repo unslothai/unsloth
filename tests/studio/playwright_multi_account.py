@@ -24,6 +24,8 @@ OWNER_PASSWORD = os.environ.get("STUDIO_E2E_OWNER_PASSWORD")
 ENGINE = os.environ.get("PW_ENGINE", "chromium")
 STEP_TIMEOUT_MS = 30_000
 ART_DIR = os.environ.get("PW_ART_DIR")
+# Playwright words an aborted navigation either way, depending on when the other one starts.
+ABORTED = ("ERR_ABORTED", "interrupted by another navigation")
 
 
 def api(
@@ -70,7 +72,7 @@ def open_login(page: Page) -> None:
             record_stalled_login(page, sorted(pending.values()))
         except PlaywrightError as error:
             aborts += 1
-            if "ERR_ABORTED" not in str(error) or aborts == 2:
+            if not any(text in str(error) for text in ABORTED) or aborts == 2:
                 raise
             page.wait_for_load_state()
             if urlsplit(page.url).path == "/login":

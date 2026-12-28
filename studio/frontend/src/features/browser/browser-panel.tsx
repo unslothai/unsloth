@@ -49,6 +49,7 @@ import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
+  projectPlaceOf,
   useChatRuntimeStore,
   withProjectPlace,
 } from "@/features/chat";
@@ -2144,14 +2145,13 @@ function RequestEditsButton({
     <IconButton
       label={t("browser.file.requestEdits")}
       pressed={canAnnotate ? annotating : undefined}
-      onClick={() =>
-        canAnnotate
-          ? useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)
-          : (requestEdits ?? stageEditsPrompt)(
-              t("browser.file.requestEditsPrompt", { name: entry.name }),
-              fileOf(tabDownload(tab)),
-            )
-      }
+      onClick={() => {
+        if (canAnnotate) return useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
+        const file = fileOf(tabDownload(tab));
+        // Given a bare name, small models save a second file.
+        const name = (requestEdits && projectPlaceOf(file)?.file) ?? entry.name;
+        (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name }), file);
+      }}
       className={cn(className, annotating && activeClassName)}
     >
       <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />
@@ -2775,6 +2775,11 @@ function panelTabs(state: { tabs: BrowserTab[]; chat: string }, open: boolean): 
   return state.tabs.filter((tab) => (tab.chat === state.chat ? open : tab.typedAt !== undefined));
 }
 
+function runsPage(tab: BrowserTab): boolean {
+  const entry = currentEntry(tab);
+  return entry.kind === "web" || (entry.kind === "file" && fileBarKind(entry.name, entry.contentType, entry.plainText) === "html");
+}
+
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
@@ -2806,7 +2811,7 @@ function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId:
   for (const id of [...mounted].reverse()) {
     const tab = byId.get(id);
     if (!tab) continue;
-    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id) && !loading.has(id)) {
+    if (id !== activeTabId && runsPage(tab) && !typed.has(id) && !loading.has(id)) {
       if (hiddenWeb >= MAX_HIDDEN_WEB_PAGES) continue;
       hiddenWeb += 1;
     }
@@ -2821,10 +2826,10 @@ function retainedTabs(mounted: readonly string[], tabs: BrowserTab[], activeTabI
   if (pendingDrafts.length) {
     // The pending draft takes the ordinary hidden page's slot while the reader decides.
     for (const tab of tabs) {
-      if (tab.id !== activeTabId && tab.typedAt === undefined && currentEntry(tab).kind === "web") live.delete(tab.id);
+      if (tab.id !== activeTabId && tab.typedAt === undefined && runsPage(tab)) live.delete(tab.id);
     }
     for (const tab of pendingDrafts) live.add(tab.id);
-    if (tabs.filter((tab) => live.has(tab.id) && currentEntry(tab).kind === "web").length > MAX_TYPED_PAGES + MAX_HIDDEN_WEB_PAGES + 1 && activeTabId) {
+    if (tabs.filter((tab) => live.has(tab.id) && runsPage(tab)).length > MAX_TYPED_PAGES + MAX_HIDDEN_WEB_PAGES + 1 && activeTabId) {
       live.delete(activeTabId);
     }
   }
@@ -2845,6 +2850,13 @@ export const BrowserPanel = memo(function BrowserPanel({
   const tabs = useBrowserStore(useShallow(chatTabs));
   const keepable = useBrowserStore(useShallow((state) => panelTabs(state, open)));
   const activeTabId = useBrowserStore((state) => (open ? state.activeTabId : null));
+  const shownChat = useBrowserStore((state) => (open ? state.chat : null));
+  useEffect(() => {
+    for (const tab of keepable) {
+      const on = tab.chat !== shownChat;
+      if (currentEntry(tab).kind === "file" && (on || tab.id === activeTabId)) sendFrameCommand(tab.id, { command: "pause", on });
+    }
+  }, [keepable, shownChat, activeTabId]);
   const device = useBrowserStore((state) => state.device);
   const annotateTabId = useBrowserStore((state) => state.annotateTabId);
   const fileMode = useBrowserStore((state) => state.fileViews[state.activeTabId ?? ""]?.mode) ?? DEFAULT_FILE_VIEW.mode;
@@ -2903,10 +2915,11 @@ export const BrowserPanel = memo(function BrowserPanel({
     if (previous) {
       setMounted(selection.mounted);
       const { chat, revealIn } = useBrowserStore.getState();
-      revealIn(previous.chat, previous.id);
-      if (previous.chat === chat) return;
-      const thread = threadOfChatKey(previous.chat);
-      void navigate({ to: "/chat", search: thread ? { thread } : { compare: previous.chat.slice("compare:".length) } });
+      const owner = previous.keptFor ?? previous.chat;
+      revealIn(owner, previous.id);
+      if (owner === chat) return;
+      const thread = threadOfChatKey(owner);
+      void navigate({ to: "/chat", search: thread ? { thread } : { compare: owner.slice("compare:".length) } });
     }
   };
   const fileTab = activeEntry?.kind === "file";
@@ -2966,6 +2979,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={(event) => {
               event.preventDefault();
+              setMounted(mounted.filter((id) => !pendingDrafts.some((tab) => tab.id === id)));
               for (const tab of pendingDrafts) useBrowserStore.getState().updateTab(tab.id, { typedAt: undefined });
             }}>
               {t("browser.drafts.confirm")}
@@ -3046,7 +3060,8 @@ export const BrowserPanel = memo(function BrowserPanel({
             }
           >
             <NewTabSearchContext.Provider value={NewTabSearch}>
-              {keepable.map((tab) =>
+              {/* Fixed order: a moved iframe reloads. */}
+              {[...keepable].sort((a, b) => (a.id < b.id ? -1 : 1)).map((tab) =>
                 live.has(tab.id) ? (
                   <TabView
                     key={tab.id}
