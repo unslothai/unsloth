@@ -21382,9 +21382,7 @@ _PIN_OPT_INS = (
         free_mib = _QWEN4_4090_FREE_MIB,
         cuda_sms = frozenset({89}),
     ),
-    # A short prompt beside a chat with a long context took a mask over the whole chat memory: up to 1.8 GB in one
-    # step, kept until the server ends. 64 still covers a step of four chats with 7 drafts. ROCm builds do this alone.
-    # Not yet with a part of the model in RAM: the expert cache leaves room for the mask, and the speed is not known.
+    # The mask over the whole chat memory took up to 1.8 GB a step; 64 covers four chats with 7 drafts.
     _PinOptIn(
         "LLAMA_QSA_ALLFIT_MAX_TOKENS",
         "UNSLOTH_QSA_ALLFIT_LIMIT",
