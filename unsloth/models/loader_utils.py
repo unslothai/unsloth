@@ -5813,8 +5813,12 @@ def _compressed_tensors_input_forward(original_forward, module):
         (None, None),
     )
 
+    from_class = type(module).forward is original_forward
+
     @wraps(original_forward)
     def forward(module, *args, **kwargs):
+        # Resolve the class forward per call: block compile swaps it in after load.
+        run = type(module).forward if from_class else original_forward
         if (
             mapping_name is not None
             and len(args) == 1
@@ -5826,11 +5830,11 @@ def _compressed_tensors_input_forward(original_forward, module):
                 value = args[0]
                 if value.device != reference.device:
                     value = value.to(device = reference.device)
-                return original_forward(module, value)
+                return run(module, value)
         aligned = _align_compressed_tensors_inputs(module, args, kwargs)
         if aligned is not None:
             args, kwargs = aligned
-        return original_forward(module, *args, **kwargs)
+        return run(module, *args, **kwargs)
 
     return forward
 
