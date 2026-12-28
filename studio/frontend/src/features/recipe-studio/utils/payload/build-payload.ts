@@ -109,7 +109,6 @@ export function buildRecipePayload(
   const localProviderNames = new Set<string>();
   const modelProviders: Record<string, unknown>[] = [];
   const mcpProviders: Record<string, unknown>[] = [];
-  const modelConfigs: Record<string, unknown>[] = [];
   const toolConfigs: Record<string, unknown>[] = [];
   const modelProviderConfigs: ModelProviderConfig[] = [];
   const modelConfigConfigs: ModelConfig[] = [];
@@ -244,7 +243,6 @@ export function buildRecipePayload(
       }
       continue;
     }
-    modelConfigs.push(buildModelConfig(config, errors));
     modelConfigConfigs.push(config);
   }
 
@@ -253,14 +251,27 @@ export function buildRecipePayload(
   validateValidatorConfigs(configs, nameToConfig, errors);
   validateModelAliasLinks(modelAliases, modelConfigConfigs, errors);
   validateModelAliasKinds(configs, modelConfigConfigs, errors);
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   validateModelConfigProviders(
     modelConfigConfigs,
     modelAliases,
     modelProviderNames,
     localProviderNames,
     errors,
+    defaultProvider,
   );
-  validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
+  validateUsedProviders(
+    modelProviderConfigs,
+    modelConfigConfigs,
+    errors,
+    modelAliases,
+  );
+  const modelConfigs = modelConfigConfigs.map((config) =>
+    buildModelConfig(config, errors, {
+      local: localProviderNames.has(config.provider.trim() || defaultProvider),
+      used: modelAliases.has(config.name),
+    }),
+  );
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);

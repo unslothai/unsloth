@@ -1588,6 +1588,7 @@ class _MergedLoraRig:
 
         def held(loras):
             state = host._load("fp8", loras)
+            d._record_load_lora_specs(state.pipe, loras)
             for k, v in dict(repo_id = "org/x", base_repo = "org/x", gguf_filename = None).items():
                 setattr(state, k, v)
             return state
@@ -1596,7 +1597,7 @@ class _MergedLoraRig:
             # as DiffusionBackend.generate: the pin first, then the request's LoRAs
             pin = kw.get("expected_load_loras")
             if pin is not None and tuple(pin) != load_lora_signature(
-                d._load_lora_specs(state.pipe)
+                d._default_lora_specs(state.pipe)
             ):
                 loaded = load_identity(state.repo_id, state.base_repo, state.family.name)
                 raise DiffusionModelReplacedError(loaded, loaded)
@@ -1632,12 +1633,13 @@ class _MergedLoraRig:
         )
 
     def default(self, prompt):
-        """What the routes send for a request that names no LoRA: the loaded set, pinned."""
+        """A request for the set in the model now, pinned to the load."""
         from core.inference import diffusion as d
         from core.inference.diffusion_families import load_lora_signature
 
         held = load_lora_signature(d._load_lora_specs(self.state.pipe))
-        return dict(prompt = prompt, loras = list(held), expected_load_loras = held)
+        pin = load_lora_signature(d._default_lora_specs(self.state.pipe))
+        return dict(prompt = prompt, loras = list(held), expected_load_loras = pin)
 
     def beside_a_slow_render(self, **kw):
         """The card that renders ``kw`` while the first card is busy."""

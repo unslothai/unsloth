@@ -146,20 +146,7 @@ export function pickUnconfirmed(connections: ImageConnections, picked: string | 
   return connections.checking === null || connections.checking.includes(providerId);
 }
 
-/** Never falls to a billed provider while the last computer is merely off. */
-export function connectionToOpen(
-  options: readonly { id: string; providerId: string }[],
-  unreachable: readonly UnreachableComputer[],
-  last: string | null,
-): string | null {
-  const providerId = last ? parseExternalModelId(last)?.providerId : null;
-  if (options.some((option) => option.id === last)) return last;
-  const same = options.find((option) => option.providerId === providerId);
-  if (same) return same.id;
-  if (lostComputer(unreachable, last)) return last;
-  return options[0]?.id ?? null;
-}
-
+/** The picked computer when it cannot draw now: running here instead would be a surprise. */
 export function lostComputer(
   unreachable: readonly UnreachableComputer[],
   picked: string | null,

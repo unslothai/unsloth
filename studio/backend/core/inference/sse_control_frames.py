@@ -40,6 +40,7 @@ _CONTROL_KEYS = (
     "_mcp_provenance",
     "quote_cut",
     "repeating",
+    "token_limit",
 )
 
 _SUBSTANTIVE_KEYS = ("choices", "usage", "error")

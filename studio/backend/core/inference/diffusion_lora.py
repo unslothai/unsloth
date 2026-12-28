@@ -1133,8 +1133,28 @@ _KOHYA_LAYER_NAMES = {
 _KREA2_UNNAMED_PARAM_RE = re.compile(
     r"(\.qnorm|\.knorm|\.prenorm|\.postnorm|txtmlp\.0|last\.norm|\.mod|last\.modulation)(?=\.(?:lora[._]|(?:alpha|scale|diff)$))"
 )
+# XLabs' lora1 is the picture's layer, lora2 the prompt's (PyTorch's _convert_xlabs_flux_lora_to_diffusers).
+_XLABS_KEY_RE = re.compile(
+    r"double_blocks\.(\d+)\.processor\.(qkv|proj)_lora([12])\.(down|up)\.weight"
+)
+# sd.cpp does not split these underscores for FLUX.1.
+_FLUX1_KOHYA_LAYERS = {
+    name.replace(".", "_"): name
+    for name in (
+        "img_in",
+        "txt_in",
+        *(f"{part}_in.{layer}_layer" for part in ("time", "vector", "guidance") for layer in ("in", "out")),
+        "final_layer.linear",
+        "final_layer.adaLN_modulation.1",
+    )
+}  # fmt: skip
 # A file adapting none of these layers would render the plain model without an error.
 _NATIVE_LORA_LAYER_RE = {
+    "flux.1": re.compile(
+        r"(?:lora_unet_|lycoris_)?(?:(?:(?:double|single)_blocks|(?:single_)?transformer_blocks)[._]\d+[._]"
+        r"(?!processor)|img_in|txt_in|time_in|vector_in|guidance_in|final_layer|(?:x|context)_embedder"
+        r"|time_text_embed|norm_out|proj_out)"
+    ),
     "flux.2": re.compile(
         r"(?:double_blocks|single_blocks|transformer_blocks\.[0-7]\.attn|(?:double|single)_stream_modulation\w*|img_in|txt_in"
         r"|time_in|guidance_in|final_layer)\."
@@ -1166,7 +1186,13 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-_NATIVE_LORA_WIDTH = {"qwen-image": 3072, "qwen-image-2.1": 4096, "krea-2": 6144}
+_NATIVE_LORA_WIDTH = {"flux.1": 3072, "qwen-image": 3072, "qwen-image-2.1": 4096, "krea-2": 6144}
+_FLUX1_BLOCK_RE = re.compile(
+    r"(?:lora_unet_|lycoris_)?(?:(single)_(?:transformer_)?|double_|transformer_)blocks[._](\d+)[._](.+)"
+)
+_FLUX1_ATTENTION_RE = re.compile(
+    r"(?:img|txt)_attn[._]qkv|linear1|attn[._](?:to_[qkv]|add_[qkv]_proj)"
+)
 _ATTENTION_INPUT_RE = re.compile(
     r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
 )
@@ -1180,7 +1206,7 @@ _BLOCK_KEY_RE = re.compile(
 _ADAPTER_KEY_RE = re.compile(r"\.(?:lora[._]|(?:lokr|hada|loha|oft)_)")
 _TEXT_ENCODER_KEY_RE = re.compile(r"(?:lora_te|text_encoder|te\d?\.)")
 _FULL_WEIGHT_KEY_RE = re.compile(
-    r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
+    r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_|processor\.)).*\.(?:weight|bias)$"
 )
 # Older diffusers files write lora.down / lora.up.
 _LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.(?:lora_(?:A|down)(?:\.default)?|lora\.down)\.weight$")
@@ -1244,8 +1270,18 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
         return f"transformer.{name}" if _NATIVE_LORA_LAYER_RE[fam].match(name) else key
     elif fam in _NATIVE_LORA_LAYER_RE:
         key = key.removeprefix("base_model.model.")
+        if fam == "flux.1":
+            key = key.removeprefix("unet.")
+        xlabs = fam == "flux.1" and _XLABS_KEY_RE.fullmatch(_strip(key))
+        if xlabs:
+            block, layer, stream, part = xlabs.groups()
+            stream = "img" if stream == "1" else "txt"
+            return f"transformer.double_blocks.{block}.{stream}_attn.{layer}.lora_{part}.weight"
         if key.startswith(_KOHYA_LORA_PREFIXES):
-            return key  # sd.cpp reads the underscores itself
+            stem, dot, part = key.removeprefix("lora_unet_").partition(".")
+            if fam == "flux.1" and stem in _FLUX1_KOHYA_LAYERS:
+                return f"transformer.{_FLUX1_KOHYA_LAYERS[stem]}{dot}{part}"
+            return key  # sd.cpp reads the other underscores itself
         if fam == "krea-2":
             key = re.sub(r"(txtfusion\.(?:layerwise|refiner))\.blocks\.", r"\1_blocks.", key)
             key = _KREA2_UNNAMED_PARAM_RE.sub(
@@ -1256,10 +1292,30 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
 
 
+def _is_not_a_flux1_layer(key: str, info: dict) -> bool:
+    """Qwen-Image, SD3 and FLUX.2 share FLUX.1's block names, with more blocks or other sizes."""
+    from .diffusion_lora_files import _strip
+
+    name = _strip(native_lora_key(key, "flux.1"))
+    block = _FLUX1_BLOCK_RE.match(name)
+    if not block:
+        return False
+    if int(block[2]) >= (38 if block[1] else 19) or "to_qkv_mlp_proj" in name:
+        return True
+    down, width = _LORA_DOWN_KEY_RE.match(block[3]), _NATIVE_LORA_WIDTH.get("flux.1")
+    if not down or not width:
+        return False
+    if block[1] and down[1] == "linear2":
+        return info["shape"][1] != 5 * width
+    return bool(_FLUX1_ATTENTION_RE.fullmatch(down[1])) and info["shape"][1] != width
+
+
 def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    if fam == "flux.1":
+        return any(_is_not_a_flux1_layer(key, info) for key, info in header.items())
     width = _NATIVE_LORA_WIDTH.get(fam)
     if width is None and fam not in _KOHYA_LAYER_NAMES:
         return False
@@ -1275,6 +1331,30 @@ def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
         if down and _ATTENTION_INPUT_RE.fullmatch(down[1]) and info["shape"][1] != width:
             return True
     return False
+
+
+def _check_flux1_lora(header: dict, stems: list[str], family: Optional[str], name: str) -> None:
+    if any(re.search(r"single_blocks\.\d+\.processor\.", key) for key in header):
+        raise LoraSelectionError(
+            f"{name} names FLUX.1's single blocks as XLabs does, which the native sd.cpp engine cannot apply."
+        )
+    picture = (_LORA_DOWN_KEY_RE.match(key) for key in stems)
+    # FLUX.1 reads 64 values per patch: a depth or edge LoRA adds a second picture, FLUX.2 reads 128.
+    if any(
+        down and down[1].endswith(("img_in", "x_embedder")) and header[down[0]]["shape"][1] == 128
+        for down in picture
+    ):
+        if any(
+            re.search(r"img_mod[._]|norm1[._]linear|single_\w+[._]\d+[._]attn[._]to_[qkv]\.", key)
+            for key in stems
+        ):
+            raise LoraSelectionError(
+                f"{name} needs a depth or edge picture as a second input, which the native sd.cpp engine"
+                f" cannot give to {family}."
+            )
+        raise LoraSelectionError(
+            f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
+        )
 
 
 def _check_flux2_size(header: dict, family: Optional[str], name: str, inner_dim: int) -> None:
@@ -1318,12 +1398,17 @@ def _check_native_lora(
             f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
         )
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
+    flux1 = _native_lora_family(family) == "flux.1"
+    if flux1 and all(_TEXT_ENCODER_KEY_RE.match(key) for key in header if key != "__metadata__"):
+        return
     if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
     if _is_for_another_model(header, family):
         raise LoraSelectionError(
             f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
         )
+    if flux1:
+        _check_flux1_lora(header, stems, family, name)
     if family == "flux.2-dev":
         flux2_inner_dim = 6144
     if flux2_inner_dim and _native_lora_family(family) == "flux.2":
@@ -1452,14 +1537,17 @@ def write_native_lora_copy(
     name = name or Path(src).name
     source = _kept_source(src, family)
     before = file_identity(src)
-    strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
+    known = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
+    strict = (
+        known and _native_lora_family(family) != "flux.1"
+    )  # sd.cpp reports a damaged FLUX.1 file itself
     try:
         header_len, original = _read_safetensors_header(src)
         data_end = _tensor_data_end(original, os.path.getsize(src) - 8 - header_len)
         header = {native_lora_key(key, family): info for key, info in original.items()}
         if len(header) != len(original):
             raise ValueError("two tensors name the same layer")
-        if strict:
+        if known:
             _check_native_lora(original, family, name, flux2_inner_dim)
         extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
         scales = {

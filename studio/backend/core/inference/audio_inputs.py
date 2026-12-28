@@ -22,6 +22,7 @@ from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
 from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.code_integrity import refused_library_message
+from utils.media_tracks import UnreadableTrack, sound_track as default_audio_stream
 from utils.paths.storage_roots import account_path
 from utils.upload_limits import audio_input_max_bytes
 
@@ -178,12 +179,6 @@ def _av_open(av, source):
         return av.open(source, mode = "r", format = None, container_options = options)
 
 
-def default_audio_stream(container):
-    # PyAV < 13 has no streams.best, so it reads the first track.
-    best = getattr(container.streams, "best", None)
-    return best("audio") if best is not None else container.streams.audio[0]
-
-
 def _decoded_frames(av, container):
     for packet in container.demux(default_audio_stream(container)):
         try:
@@ -269,6 +264,8 @@ def transcode(
                         write(resampler.resample(None))
             except AudioInputError:
                 raise
+            except UnreadableTrack as exc:
+                raise AudioInputError(400, str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - a corrupt stream mid-file keeps what decoded
                 if not frames:
                     raise AudioInputError(400, "This file is not audio Unsloth can read.") from exc

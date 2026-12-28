@@ -173,8 +173,8 @@ def test_order_pages_and_flags_match_a_fresh_read():
     (directory / "folder.mp4").mkdir()
     (directory / "folder.json").write_text(json.dumps(_meta()), encoding = "utf-8")
     with gallery_flags.exclusive(directory):
-        gallery_flags.set_flags_locked(directory, "c03", pinned = True)
         gallery_flags.set_flags_locked(directory, "c07", archived = True)
+    gallery.move("c03", None)
     gallery.move("c00", "c03")
     for archived in (False, True):
         for limit, offset in ((None, 0), (4, 0), (4, 4), (51, 0), (3, 100)):
@@ -251,7 +251,7 @@ def test_only_the_requested_shelf_is_statted(monkeypatch):
     directory = gallery.gallery_dir()
     for i in range(4):
         _clip(directory, f"c{i}", 1_700_000_000 + i)
-    gallery_flags.set_flags_locked(directory, "c0", pinned = None, archived = True)
+    gallery_flags.set_flags_locked(directory, "c0", archived = True)
     real = os.scandir
     statted = []
 

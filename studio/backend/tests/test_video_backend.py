@@ -999,6 +999,12 @@ def test_validate_rejects_gguf_repo_as_pipeline():
         backend.validate_load_request("unsloth/Wan2.2-TI2V-5B-GGUF/")
 
 
+def test_validate_cosmos3_gguf_repo_says_gguf_cannot_load():
+    with pytest.raises(ValueError, match = "no single-file loader") as exc:
+        VideoBackend().validate_load_request("Hob-forge/Cosmos3-Nano-GGUF")
+    assert "pick one of its .gguf files" not in str(exc.value)
+
+
 def test_detect_load_family_filename_fallback():
     fam = _detect_load_family("Lightricks/LTX-2", None, None)
     assert fam is not None and fam.name == "ltx-2"
@@ -2382,7 +2388,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
         family_override = "ltx-2",
     )
 
-    assert status["gguf_variant"] == "Q4_K_M"
+    assert (status["gguf_variant"], status["gguf_filename"]) == ("Q4_K_M", filename)
     quant = status["resolved"]["transformer_quant"]
     assert (quant["value"], quant["source"]) == ("off", "auto")
     assert (

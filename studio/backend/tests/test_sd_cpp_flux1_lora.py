@@ -19,6 +19,11 @@ RANK = 2
 ALPHA = 2.0
 
 
+@pytest.fixture(autouse = True)
+def _small_layers(monkeypatch):
+    monkeypatch.setattr(dl, "_NATIVE_LORA_WIDTH", {})
+
+
 def _write_safetensors(
     path,
     tensors,

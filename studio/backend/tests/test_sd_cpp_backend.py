@@ -2672,6 +2672,50 @@ def test_native_strength_runs_the_steps_that_diffusers_runs(steps):
         assert server.seen["total_steps"] == ran
 
 
+def _start(shift, share):
+    return shift * share / (1 + (shift - 1) * share)
+
+
+@pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])
+def test_native_upscale_with_flux3_klein_starts_where_z_image_starts(steps):
+    b, server = _redraw_backend("flux.3-klein")
+    job = dict(prompt = "x", steps = steps, seed = 1, init_image = _RED, upscale = 2.0)
+    before = [0.0]
+    for strength in (n / 20 for n in range(2, 20)):
+        out = b.generate(**job, strength = strength)
+        sent = server.payloads[-1]
+        levels = sent["sample_params"]["custom_sigmas"]
+        assert sent["strength"] == 1.0 and out["workflow"] == "upscale"
+        assert levels[0] == pytest.approx(_start(3, strength)) and levels[-1] == 0.0
+        assert levels == sorted(levels, reverse = True)
+        # One step into the model's own schedule, then as many as it spends below that level.
+        own = [_start(16, 1 - i / steps) for i in range(steps)]
+        assert len(levels) - 1 == 1 + sum(level < levels[0] - 1e-9 for level in own)
+        assert len(levels) - 1 <= bk._redraw_steps(steps, strength)
+        assert sent["sample_params"]["sample_steps"] == len(levels) - 1
+        assert server.seen["total_steps"] == len(levels) - 1
+        assert levels[0] > before[0] and len(levels) >= len(before)
+        before = levels
+    b.generate(**job, strength = 1.0)
+    full = server.payloads[-1]
+    assert (full["strength"], full["sample_params"]["sample_steps"]) == (1.0, steps)
+    assert "custom_sigmas" not in full["sample_params"]
+
+
+def test_native_upscale_levels_are_for_flux3_klein_upscale_only():
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, strength = 0.6)
+    assert "custom_sigmas" not in server.payloads[-1]["sample_params"]
+    b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, upscale = 2.0)
+    levels = server.payloads[-1]["sample_params"]["custom_sigmas"]
+    assert levels == pytest.approx([0.6176, 0.4347, 0.0], abs = 1e-4)
+    for family in ("z-image", "qwen-image", "flux.1"):
+        b, server = _redraw_backend(family)
+        b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, upscale = 2.0)
+        assert "custom_sigmas" not in server.payloads[-1]["sample_params"]
+        assert _server_redraw_steps(server.payloads[-1]) == 6
+
+
 def test_native_inpaint_restores_everything_outside_the_mask():
     mask = Image.new("L", (512, 384), 0)
     mask.paste(255, (0, 0, 200, 384))

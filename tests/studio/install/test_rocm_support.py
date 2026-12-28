@@ -4032,7 +4032,7 @@ class TestIsRdnaExpansion:
     def test_is_cdna_not_changed(self):
         utils_path = PACKAGE_ROOT / "unsloth" / "kernels" / "utils.py"
         source = utils_path.read_text(encoding = "utf-8")
-        func_start = source.find("def is_cdna()")
+        func_start = source.index("def _hip_warp_settings_at(")
         func_body = source[func_start : source.find("\ndef ", func_start + 1)]
         assert "gfx940" in func_body
         assert "gfx941" in func_body

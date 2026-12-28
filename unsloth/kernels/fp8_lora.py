@@ -620,7 +620,7 @@ if triton is not None:
         offset = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         row, col = offset // N, offset % N
         mask = offset < numel
-        raw = tl.load(raw_ptr + row * raw_s0 + col * raw_s1, mask, other = 0)
+        raw = tl.load(raw_ptr + row * raw_s0 + col * raw_s1, mask, other = 0).to(tl.float32)
         sx = tl.load(x_inv_ptr + tl.where(ROW_SCALE, row, 0), mask, other = 0)
         sw = tl.load(w_inv_ptr + tl.where(ROW_SCALE, col, 0), mask, other = 0)
         delta = tl.load(delta_ptr + row * delta_s0 + col * delta_s1, mask, other = 0).to(tl.float32)
