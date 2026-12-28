@@ -1434,6 +1434,65 @@ def _mps_glue_status() -> Optional[dict]:
         return None
 
 
+HIDDEN_LORA = "another account's LoRA"
+# file -> (id, account), of the LoRAs that a request put in the place of the load's
+_REQUEST_LORAS_ATTR = "_unsloth_request_loras"
+
+
+def _record_request_loras(pipe: Any, specs: Any, desired: tuple) -> None:
+    load = {spec["id"] for spec in _default_lora_specs(pipe)}
+    ids = [str(i) for (i, weight) in specs if weight]
+    brought = {
+        path: (lora_id, current_account_id())
+        for lora_id, (_n, path, _w) in zip(ids, desired)
+        if lora_id not in load
+    }
+    setattr(pipe, _REQUEST_LORAS_ATTR, {**getattr(pipe, _REQUEST_LORAS_ATTR, {}), **brought})
+
+
+def _hidden_request_loras(pipe: Any) -> dict:
+    """file -> id of the LoRAs that this account neither brought nor may use."""
+    brought = getattr(pipe, "__dict__", {}).get(_REQUEST_LORAS_ATTR)
+    if not brought:
+        return {}
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    if not account_access.managed_account():
+        return {}
+
+    def may_use(lora_id: str) -> bool:
+        pick = types.SimpleNamespace(loras = [types.SimpleNamespace(id = lora_id)])
+        try:
+            for reference in account_access.media_adapter_references(pick):
+                account_access.require_model_access(reference, offline = True)
+        except HTTPException:
+            return False
+        return True
+
+    return {
+        path: lora_id
+        for path, (lora_id, account) in brought.items()
+        if account != current_account_id() and not may_use(lora_id)
+    }
+
+
+def _visible_baked_loras(pipe: Any) -> tuple[list, list]:
+    """Names and specs for this account; one it may not know keeps its place without its name."""
+    names, specs = _baked_lora_names(pipe), _baked_lora_specs(pipe)
+    hidden = _hidden_request_loras(pipe) if names else {}
+    if hidden:
+        held = [e for e in pipe._unsloth_loras if e[0]]
+        # an entry without a file is one that a failed change left half written
+        names = [
+            HIDDEN_LORA if path in hidden or not path else name
+            for name, (_n, path, _w) in zip(names, held)
+        ]
+        ids = set(hidden.values())
+        specs = [{**spec, "id": HIDDEN_LORA} if spec["id"] in ids else spec for spec in specs]
+    return names, specs
+
+
 def _baked_lora_names(pipe: Any) -> list:
     """A baked adapter at scale 0 is not the same pipeline as none, so the recipe must record it."""
     if not getattr(pipe, "_unsloth_loras_baked", False):
@@ -20588,6 +20647,7 @@ class DiffusionBackend:
                 return False
             raise
         else:
+            _record_request_loras(pipe, specs, desired)
             pipe._unsloth_loras = now
             setattr(
                 pipe,
@@ -20742,6 +20802,7 @@ class DiffusionBackend:
             logger.warning("diffusion.lora_merge: the new set needs a reload: %s", exc)
             return False
         else:
+            _record_request_loras(pipe, specs, desired)
             pipe._unsloth_loras = desired
             _record_baked_lora_specs(pipe, specs)
             logger.info(
@@ -22918,7 +22979,7 @@ class DiffusionBackend:
                         "transformer_cache": state.transformer_cache,
                         "cpu_offload": state.cpu_offload,
                         # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
-                        "baked_loras": _baked_lora_names(state.pipe),
+                        "baked_loras": _visible_baked_loras(state.pipe)[0],
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
@@ -24710,6 +24771,7 @@ class DiffusionBackend:
         lora_reason = lora_block or diffusion_lora.lora_unavailable_reason(
             compiled = compiled, **lora_gate
         )
+        baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -24745,8 +24807,8 @@ class DiffusionBackend:
             "render_engagement": _render_engagement(state.pipe),
             "mps_glue": _mps_glue_status(),
             "digest_gates": _digest_gate_status(),
-            "baked_loras": _baked_lora_names(state.pipe),
-            "baked_lora_specs": _baked_lora_specs(state.pipe),
+            "baked_loras": baked_loras,
+            "baked_lora_specs": baked_lora_specs,
             "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _default_lora_specs(state.pipe),

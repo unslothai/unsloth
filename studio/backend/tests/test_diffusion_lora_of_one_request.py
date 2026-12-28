@@ -203,3 +203,60 @@ def test_another_account_never_gets_the_lora_it_may_not_use(engine, monkeypatch)
             r = c.post(path, json = {**BODY, **body})
             assert r.status_code == 200, r.text
             assert _used(engine) == ONE
+
+
+def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, monkeypatch):
+    """Alice loaded the model with "one"; the owner's private "two" goes in for one picture."""
+    from core.inference import gpu_arbiter
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    def allowed(reference, *_a, **_k):
+        if "two" in Path(str(reference)).name:
+            raise HTTPException(status_code = 404, detail = "Model not found")
+
+    recipes = []
+    save = _make_client(engine)[2]
+    monkeypatch.setattr(account_access, "require_model_access", allowed)
+    monkeypatch.setattr(gpu_arbiter, "_owner", "diffusion")
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", ALICE.account_id)
+    monkeypatch.setattr(gallery, "save", lambda *a, **k: recipes.append(a[1]) or save(*a, **k))
+    monkeypatch.setattr(gallery, "image_b64", lambda i: "QUJD")
+    size = {"width": 256, "height": 256}
+
+    def draw(account, *loras):
+        body = {**BODY, **size, "loras": [{"id": i, "weight": w} for i, w in loras]}
+        with client_for(account) as c:
+            r = c.post("/api/inference/images/generate", json = body)
+        assert r.status_code == 200, r.text
+        return recipes[-1]["baked_loras"]
+
+    def seen(account):
+        with client_for(account) as c:
+            r = c.get("/api/inference/images/status")
+        body = r.json()
+        names, specs = body["baked_loras"], body["baked_lora_specs"]
+        return names, [(s["id"], s["weight"]) for s in specs], body["lora_slots"], r.text
+
+    draw(OWNER, *ONE)
+    before = seen(ALICE)
+    assert before[:3] == (["one"], ONE, 1)
+    assert draw(OWNER, *TWO) == ["two"]
+    assert seen(OWNER)[:3] == (["two"], TWO, 1)
+    names, specs, slots, text = seen(ALICE)
+    assert '"two"' not in text
+    # not the LoRA of the load, and there is still one: the page has to know both
+    assert (names, specs, slots) == ([d.HIDDEN_LORA], [(d.HIDDEN_LORA, 1.0)], 1)
+    # switched off it stays part of the build that the recipe records
+    assert draw(ALICE) == [d.HIDDEN_LORA]
+    assert seen(ALICE)[:2] == (names, specs)
+    assert draw(ALICE, *ONE) == ["one"]
+    assert seen(ALICE)[:3] == before[:3]
+
+    # the one who brought it, and everybody who may use the file, see the name
+    assert draw(OWNER, *TWO) == ["two"]
+    monkeypatch.setattr(account_access, "require_model_access", lambda *_a, **_k: None)
+    assert seen(ALICE)[:2] == (["two"], TWO)
+    assert draw(ALICE, *ONE) == ["one"] and draw(ALICE, *TWO) == ["two"]
+    monkeypatch.setattr(account_access, "require_model_access", allowed)
+    assert seen(ALICE)[:2] == (["two"], TWO)
