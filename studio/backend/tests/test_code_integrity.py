@@ -42,7 +42,7 @@ def test_smart_app_control_is_read_from_the_registry(monkeypatch, platform, stat
         return state, 4
 
     winreg = types.SimpleNamespace(
-        HKEY_LOCAL_MACHINE=0, OpenKey=lambda *_: contextlib.nullcontext(), QueryValueEx=query
+        HKEY_LOCAL_MACHINE = 0, OpenKey = lambda *_: contextlib.nullcontext(), QueryValueEx = query
     )
     monkeypatch.setitem(sys.modules, "winreg", winreg)
     monkeypatch.setattr(code_integrity.sys, "platform", platform)
@@ -169,24 +169,24 @@ def test_a_blocked_start_is_explained_to_the_user_not_blamed_on_the_model():
     from core.inference.llama_cpp import LlamaCppBackend
 
     message = LlamaCppBackend._classify_start_failure_text(
-        output=(
+        output = (
             r"C:\Users\x\.unsloth\llama.cpp\build\bin\Release\llama-common.dll is either "
             r"not designed to run on Windows or it contains an error. Error status 0xc0e90002."
         ),
-        gguf_path="C:\\models\\qwen.gguf",
-        model_identifier="unsloth/Qwen3.5-2B-MTP-GGUF",
-        binary=r"C:\Users\x\.unsloth\llama.cpp",
+        gguf_path = "C:\\models\\qwen.gguf",
+        model_identifier = "unsloth/Qwen3.5-2B-MTP-GGUF",
+        binary = r"C:\Users\x\.unsloth\llama.cpp",
     )
     assert "Smart App Control" in message
     assert "reinstalling" in message
     assert "out of memory" not in message.lower()
 
     by_status = LlamaCppBackend._classify_start_failure_text(
-        output="",
-        gguf_path=None,
-        model_identifier=None,
-        returncode=0xC0E90002,
-        binary=r"C:\Users\x\.unsloth\llama.cpp",
+        output = "",
+        gguf_path = None,
+        model_identifier = None,
+        returncode = 0xC0E90002,
+        binary = r"C:\Users\x\.unsloth\llama.cpp",
     )
     assert "Smart App Control" in by_status
 
@@ -197,7 +197,7 @@ _REFUSED = (
 
 
 def test_a_refused_library_is_named_and_the_rest_still_works():
-    message = refused_library_message(ImportError(_REFUSED, name="_duckdb"), "Data Recipes")
+    message = refused_library_message(ImportError(_REFUSED, name = "_duckdb"), "Data Recipes")
     assert message.startswith("Data Recipes is not available: Windows blocked a library (_duckdb)")
     assert "try again" in message and "The rest of Unsloth still works" in message
 
@@ -205,7 +205,7 @@ def test_a_refused_library_is_named_and_the_rest_still_works():
 def test_a_refused_library_is_found_behind_another_error():
     try:
         try:
-            raise ImportError(_REFUSED, path=r"C:\env\Lib\site-packages\lxml\etree.pyd")
+            raise ImportError(_REFUSED, path = r"C:\env\Lib\site-packages\lxml\etree.pyd")
         except ImportError as exc:
             raise ValueError("bad recipe") from exc
     except ValueError as exc:
@@ -239,13 +239,13 @@ def test_the_translated_text_comes_from_windows(monkeypatch):
 
     monkeypatch.setattr(sys, "platform", "win32")
     for said, kept in (("Datei blockiert.\r\n", "datei blockiert"), ("<no description>", "")):
-        monkeypatch.setattr(ctypes, "FormatError", lambda code, said=said: said, raising=False)
+        monkeypatch.setattr(ctypes, "FormatError", lambda code, said = said: said, raising = False)
         code_integrity._local_violation_text.cache_clear()
         assert code_integrity._local_violation_text() == kept
     code_integrity._local_violation_text.cache_clear()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="asks Windows for its own text")
+@pytest.mark.skipif(sys.platform != "win32", reason = "asks Windows for its own text")
 def test_windows_own_text_is_recognised():
     import ctypes
 
@@ -274,7 +274,7 @@ def test_a_failed_import_names_a_library_that_was_refused_before_it(monkeypatch)
 
 
 def test_a_failed_import_that_is_a_refusal_itself_keeps_the_short_message():
-    refused = ImportError("An Application Control policy has blocked this file.", name="numpy")
+    refused = ImportError("An Application Control policy has blocked this file.", name = "numpy")
     assert failed_import_message(refused, "Training").startswith(
         "Training is not available: Windows blocked"
     )

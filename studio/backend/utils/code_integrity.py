@@ -56,7 +56,6 @@ def smart_app_control_is_on() -> bool:
         return False
     try:
         import winreg
-
         key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
             return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
@@ -64,14 +63,13 @@ def smart_app_control_is_on() -> bool:
         return False
 
 
-@functools.lru_cache(maxsize=1)
+@functools.lru_cache(maxsize = 1)
 def _local_violation_text() -> str:
     """A failed import carries only Windows' translated 4551 text, no code."""
     if sys.platform != "win32":
         return ""
     try:
         import ctypes
-
         text = ctypes.FormatError(4551).strip().rstrip(".").lower()
     except Exception:  # noqa: BLE001
         return ""
