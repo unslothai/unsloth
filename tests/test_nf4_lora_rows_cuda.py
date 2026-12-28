@@ -440,6 +440,11 @@ def card(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = 7))
+    monkeypatch.setattr(L, "_CURRENT_DEVICE", lambda: 0)
+    monkeypatch.setattr(
+        L, "_CURRENT_STREAM", lambda index: (torch.cuda.current_stream().cuda_stream, index, 1)
+    )
+    monkeypatch.setattr(L, "_STREAMS", {})
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
@@ -558,6 +563,18 @@ def test_another_stream_waits_for_the_scratch(card, before, monkeypatch):
         monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: recording)
         L.nf4_lora_linear(_on_card(8, 1, 128), w, state, A, B, 0.5)
     assert [w[:2] for w in waits] == ([(7, 8)] if before else [])
+
+
+def test_the_base_alone_follows_the_current_stream(card, monkeypatch):
+    w, state = _layer(128, 128)
+    streams = []
+    monkeypatch.setattr(L._Arguments, "__call__", lambda self, stream: streams.append(stream))
+    for number in (7, 8, 7, 8):
+        monkeypatch.setattr(
+            torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = number)
+        )
+        L.nf4_base_linear(_on_card(8, 1, 128), w, state)
+    assert streams == [7, 8, 7, 8]
 
 
 def test_two_threads_do_not_mix_their_launches(card, before):

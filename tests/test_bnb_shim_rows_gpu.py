@@ -237,7 +237,6 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
         major, minor = torch.cuda.get_device_capability()
         U._SHIM_ONE_LAUNCH = (10 * major + minor,)
         U._gemv_rows_cap = lambda device: 4
-        U._PYTHON_DECIDES = 0
         res = {}
         for biased in (False, True):
             lin = bnb.nn.Linear4bit(1152, 1024, bias = biased, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
@@ -269,8 +268,7 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
         assert same_buffer and err < 2**-6, (case, err)
 
 
-def test_a_small_layer_takes_the_one_launch_first_and_in_recorded_steps():
-    # In a plain step a layer this small waits for Python: a dequantized weight needs less of it.
+def test_plain_and_recorded_steps_take_the_one_launch():
     out = run(
         """
         major, minor = torch.cuda.get_device_capability()
@@ -289,7 +287,7 @@ def test_a_small_layer_takes_the_one_launch_first_and_in_recorded_steps():
                         before = U.SHIM_ROWS_STATS["one"]
                         if step == 2:
                             graph = torch.cuda.CUDAGraph()
-                            with torch.cuda.graph(graph): U.recording(True); U.fast_linear_forward(lin, X, out = buffer); U.recording(False)
+                            with torch.cuda.graph(graph): U.fast_linear_forward(lin, X, out = buffer)
                             took.append(U.SHIM_ROWS_STATS["one"] - before)
                             X.copy_(torch.randn_like(X)); graph.replay(); errs.append(far(buffer)); continue
                         errs.append(far(U.fast_linear_forward(lin, X, out = buffer)))
@@ -299,7 +297,7 @@ def test_a_small_layer_takes_the_one_launch_first_and_in_recorded_steps():
         """
     )
     for case, (took, err) in out.items():
-        assert took == ([1, 0, 1, 0] if case.startswith("1024") else [1, 1, 1, 1]), (case, took)
+        assert took == [1, 1, 1, 1], (case, took)
         assert err < 2**-6, (case, err)
 
 
