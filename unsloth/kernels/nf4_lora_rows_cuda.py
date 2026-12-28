@@ -387,7 +387,7 @@ _STREAMS = {}
 
 
 def _stream():
-    """The current stream's handle. torch builds a Stream object for every question, which takes longer than a launch."""
+    """Cached stream handle: torch builds a Stream object per call, slower than a launch."""
     key = _CURRENT_STREAM(_CURRENT_DEVICE())
     handle = _STREAMS.get(key)
     if handle is None:

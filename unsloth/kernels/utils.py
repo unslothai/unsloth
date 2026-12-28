@@ -2486,14 +2486,13 @@ def _shim_remember(X, W, quant_state, bias):
             kept[X.numel()] = plan
 
 
-_UNPACK_SMALL = None  # the thread that is about to record
+_UNPACK_SMALL = None
 
 
 @contextlib.contextmanager
 def small_layers_unpacked():
-    """For the plain step before the decode loop records one: weights of up to 4 million values are unpacked in it.
-    On an RTX 5060 Ti the recorded steps of SmolLM2-360M with 8 prompts are 6% faster after it. The recorded kernels
-    are the same, an RTX 3060 shows no difference, and the reason is not known."""
+    """Unpacks weights up to 2**22 values in the plain step before a decode graph records.
+    6% faster recorded steps on an RTX 5060 Ti, no change on an RTX 3060; the cause is unknown."""
     global _UNPACK_SMALL
     _UNPACK_SMALL = threading.get_ident()
     try:
@@ -2531,7 +2530,7 @@ def shim_one_launch_again(
         cls,
     ) = kept["of"]
     if type(W) is cls and cls is not torch_Tensor:
-        # Its class was asked when the launch was kept. Its own methods go through its slow __torch_function__.
+        # The class was checked when the launch was kept: skip its slow __torch_function__.
         with _PLAIN_METHODS():
             at = W.data_ptr()
     elif _shim_weight_declined(W):
