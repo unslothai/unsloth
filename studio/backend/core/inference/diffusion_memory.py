@@ -1553,7 +1553,6 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
 
     if device == "cuda":
         from .diffusion_device import cuda_image_plan
-
         if cuda_image_plan() and backend != "rocm":
             free, total, kind, basis = _cuda_memory_reading(
                 backend, ordinal = getattr(target, "ordinal", None), preview = True
@@ -1975,7 +1974,10 @@ def _cuda_memory(backend: str) -> tuple[Optional[int], Optional[int], str]:
 
 
 def _cuda_memory_reading(
-    backend: str, *, ordinal: Optional[int] = None, preview: bool = False
+    backend: str,
+    *,
+    ordinal: Optional[int] = None,
+    preview: bool = False,
 ) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
     try:
         import torch
@@ -1985,12 +1987,13 @@ def _cuda_memory_reading(
 
         if preview:
             from .diffusion_device import preview_memory
-
             if ordinal is None:
                 ordinal = torch.cuda.current_device()
             free, total = preview_memory(ordinal)
         else:
-            free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+            free, total = (
+                trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+            )
             own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
             if own is not None:
                 free, total = min(free, own[0]), own[1]

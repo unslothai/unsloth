@@ -7007,7 +7007,11 @@ def _note_small_host_hosted_int8(pipe: Any, reason: str, *, picked: bool) -> Non
 
 
 def _plan_device(target: Any) -> str:
-    if cuda_image_plan() and target.device == "cuda" and getattr(target, "ordinal", None) is not None:
+    if (
+        cuda_image_plan()
+        and target.device == "cuda"
+        and getattr(target, "ordinal", None) is not None
+    ):
         return target.torch_device
     return target.device
 
@@ -7016,7 +7020,9 @@ def _plan_reserved_mib(target: Any) -> int:
     import torch
 
     ordinal = getattr(target, "ordinal", None) if cuda_image_plan() else None
-    reserved = torch.cuda.memory_reserved() if ordinal is None else torch.cuda.memory_reserved(ordinal)
+    reserved = (
+        torch.cuda.memory_reserved() if ordinal is None else torch.cuda.memory_reserved(ordinal)
+    )
     return int(reserved) >> 20
 
 

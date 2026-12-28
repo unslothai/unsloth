@@ -9205,9 +9205,7 @@ def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
         "_target_for_ordinal",
         lambda self, fam, ordinal: dd._cuda_or_rocm_target(torch, is_rocm = False, ordinal = ordinal),
     )
-    plan = _h3_image_download_plan(
-        monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1
-    )
+    plan = _h3_image_download_plan(monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1)
     assert plan["plan_failed"] is False
     assert any(entry["repo_id"] == "unsloth/MiniMax-H3-FP8" for entry in plan["entries"])
     assert set(seen) == {1}

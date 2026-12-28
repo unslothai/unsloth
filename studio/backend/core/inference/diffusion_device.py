@@ -1024,7 +1024,6 @@ def cuda_image_plan() -> bool:
     if not _IMAGE_PLAN.get():
         return False
     from core._torchao_stub import torch_is_rocm
-
     return not torch_is_rocm()
 
 

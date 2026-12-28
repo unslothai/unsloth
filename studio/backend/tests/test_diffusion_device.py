@@ -1263,7 +1263,9 @@ def test_preview_ranks_cards_without_entering_cuda(monkeypatch):
     monkeypatch.setattr(dd, "_outgoing_vram_bytes", lambda: {})
     monkeypatch.setattr(dd, "physical_gpu_id_for_ordinal", lambda i: i)
     monkeypatch.setattr(memory, "_user_budget_reserve_mib", lambda _: 0)
-    monkeypatch.setattr(hardware, "_context_free_cuda_memory_info", lambda i, total: [2 << 30, 9 << 30, None][i])
+    monkeypatch.setattr(
+        hardware, "_context_free_cuda_memory_info", lambda i, total: [2 << 30, 9 << 30, None][i]
+    )
     target = types.SimpleNamespace(device = "cuda", backend = "cuda", ordinal = 2)
     with dd.image_plan_scope():
         assert dd._rank_by_free_vram([2, 0, 1]) == [1, 0, 2]
