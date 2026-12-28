@@ -25189,7 +25189,6 @@ def _pick_cached_while_hub_unreachable(
         manifest = _base_manifest_name(fam)
         if not (
             (bool(base) and _is_local_path(base))
-            # The access check also finds a base in the cache folder from before a change.
             or bool(base_snapshot)
             or any(
                 _cached_while_hub_unreachable(repo, manifest)

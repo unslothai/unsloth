@@ -194,7 +194,6 @@ def _tiny_krea2():
 
 
 def _tiny_moss(folder: Path):
-    """MOSS-Image has no diffusers pipeline class to save, so its base folder is written by hand."""
     import json
 
     from core.inference import diffusion_moss_image as moss
@@ -316,7 +315,6 @@ def _write_model(
     path: Path,
     prefix = "",
 ):
-    """A safetensors file, or a GGUF with Q8_0 matrices."""
     state = {prefix + name: value for name, value in module.state_dict().items()}
     if path.suffix != ".gguf":
         from safetensors.torch import save_file
@@ -371,7 +369,6 @@ def two_roots(monkeypatch, tmp_path, tmp_cache_home_allowed):
 
 
 def _hub_does_not_connect(monkeypatch):
-    """No offline setting: the Hub just failed to connect."""
     from huggingface_hub import constants
 
     from core.inference import hub_reachability
@@ -550,7 +547,6 @@ def test_a_single_file_finds_its_companions_after_a_cache_change(
 def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
     two_roots, monkeypatch, tmp_path, suffix, companions_in
 ):
-    """No tiny SDXL checkpoint here: the load stops where diffusers takes over, then both configs are opened."""
     import json
     import struct
 
@@ -591,7 +587,6 @@ def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
         speed_mode = "off",
     )
     assert "far enough" in progress["error"]
-    # As diffusers does it: the pipeline honours cache_dir, a model's from_single_file does not.
     diffusers.StableDiffusionXLPipeline.load_config(
         seen["config"], cache_dir = seen["cache_dir"], local_files_only = True
     )
@@ -603,7 +598,6 @@ def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
 
 @pytest.fixture
 def video_backend(monkeypatch):
-    """The size checks look at the family, not at the tiny files."""
     from core.inference import diffusion_content
     from core.inference import video as v
 
@@ -654,7 +648,6 @@ def _base_copy(
     marker: float,
     state: str = "whole",
 ):
-    """``no_ref``: as a download pinned to a commit leaves it. ``partial``: an interrupted one."""
     import shutil
 
     with torch.no_grad():
@@ -750,7 +743,6 @@ def test_online_and_local_bases_are_passed_on_unchanged(two_roots, monkeypatch, 
     cached = _base_copy(source, two_roots[1], "org/base", "a" * 40, 1.0)
     assert offline_config_source("org/base", str(cached), local_files_only = False) == "org/base"
     assert offline_config_source("org/base", local_files_only = True) == str(cached)
-    # A folder of the user's that is named like a cached repo.
     source.save_pretrained(tmp_path / "work" / "org" / "base")
     monkeypatch.chdir(tmp_path / "work")
     assert offline_config_source("org/base", local_files_only = True) == "org/base"
@@ -782,7 +774,6 @@ def test_an_ltx23_file_finds_its_companions_after_a_cache_change(
         index[name] = [library, type(part).__name__]
     (base / "model_index.json").write_text(json.dumps(index))
     _tiny_ltx2().save_pretrained(base / "transformer")
-    # The file itself brings these three, full size.
     monkeypatch.setattr(video_ltx2, "load_ltx23_connectors", lambda *a, **k: None)
     monkeypatch.setattr(video_ltx2, "load_ltx23_vae", lambda *a, **k: None)
     monkeypatch.setattr(

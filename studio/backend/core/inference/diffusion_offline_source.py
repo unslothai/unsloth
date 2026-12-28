@@ -72,8 +72,7 @@ def offline_base_snapshot(
     skip: Sequence[str] = (),
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """Offline, the folder of a base the Hub cache cannot name itself; None keeps the repo id. A complete copy wins, the
-    current cache folder before the one Studio started with. ``denoisers`` come from the user's file: config only."""
+    """Offline, the base's cached folder or None. ``denoisers`` come from the user's file: config only."""
     from .diffusion import hub_cache_dir
     from .diffusion_families import (
         _cached_revisions,
@@ -113,13 +112,12 @@ def offline_base_snapshot(
                 ]
                 whole = [rev for rev in found if complete(rev)]
                 if len(whole) == 1:
-                    # refs/main or the revision already leads there.
                     named = root == active and (revision or (folder / "refs" / "main").is_file())
                     return None if named else str(whole[0])
                 partial += [(root, rev) for rev in found]
         if partial and partial[0][0] != active:
             return str(partial[0][1])
-    except Exception:  # noqa: BLE001 -- an unreadable cache: keep the repo id
+    except Exception:  # noqa: BLE001
         pass
     return None
 
@@ -132,8 +130,7 @@ def offline_config_source(
     revision: Optional[str] = None,
     subfolder: str = "transformer",
 ) -> str:
-    """Offline, the folder with the base's denoiser config, else ``base``. After a cache folder change diffusers'
-    ``from_single_file``, which ignores ``cache_dir``, looks in the old folder only and our own loaders in the new one."""
+    """Offline, the base's denoiser config folder, else ``base``: ``from_single_file`` ignores ``cache_dir``."""
     from .diffusion import hub_cache_dir
     from .diffusion_families import _is_local_path
     from .hub_reachability import hub_unreachable
@@ -147,7 +144,7 @@ def offline_config_source(
         hit = try_to_load_from_cache(
             base, f"{subfolder}/config.json", cache_dir = hub_cache_dir(), revision = revision
         )
-    except Exception:  # noqa: BLE001 -- a local path or an unreadable cache: keep the caller's source
+    except Exception:  # noqa: BLE001
         return base
     return str(Path(hit).parents[1]) if isinstance(hit, str) else base
 
