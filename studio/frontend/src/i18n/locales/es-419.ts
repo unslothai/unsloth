@@ -8086,7 +8086,7 @@ export const es419 = {
       reconnecting: "Reconectando...",
       openPage: "Abrir la página del monitor",
       options: "Opciones",
-      moreSettings: "Más en los configuración del sistema",
+      moreSettings: "Más en la configuración del sistema",
       modelSpeed: "Velocidad del modelo",
       gpuReadings: "Carga, temperatura y consumo de la GPU",
       speedChart: "Tokens por segundo en el último minuto",

@@ -142,7 +142,6 @@ def test_windows_rocm_sensors_are_read_for_the_monitor_only(monkeypatch):
     monkeypatch.setattr(hw, "_smi_visible_utilization", lambda spec: None)
     monkeypatch.setattr(hw, "_get_parent_visible_gpu_spec", lambda: {"numeric_ids": [0]})
     monkeypatch.setattr(hw, "_rocm_windows_per_device_vram", lambda ids: ([card], 11.0))
-    monkeypatch.setattr(hw, "_rocm_windows_pdh_prune", lambda live: None)
     monkeypatch.setattr(
         hw, "_rocm_windows_perf_counter_gpu_util_pct", lambda luid: reads.append(luid) or 87.0
     )
@@ -154,6 +153,62 @@ def test_windows_rocm_sensors_are_read_for_the_monitor_only(monkeypatch):
         (device,) = hw.get_visible_gpu_utilization()["devices"]
     assert (device["gpu_utilization_pct"], device["temperature_c"]) == (87.0, 71.0)
     assert "luid" not in device
+
+
+def test_a_rocm_card_without_amd_smi_reads_its_own_pci_device(monkeypatch):
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    monkeypatch.setattr(hw, "IS_ROCM", True)
+    monkeypatch.setattr(
+        hw, "_rocm_linux_pci_by_index", lambda devices, allow_numeric_mask: {1: "0000:0a:00.0"}
+    )
+    heat = {"0000:0a:00.0": {"temperature_c": 61.0}}
+    monkeypatch.setattr(gpu_sensors, "linux_card", lambda pci_id: heat.get(pci_id, {}))
+    devices = [{"index": n, "index_kind": "physical"} for n in (0, 1)]
+    hw._add_torch_card_sensors(devices, [])
+    assert not any("temperature_c" in device for device in devices)
+    with gpu_sensors.card_sensors():
+        hw._add_torch_card_sensors(devices, [])
+    assert [device.get("temperature_c") for device in devices] == [None, 61.0]
+
+
+@posix_only
+def test_an_intel_card_is_named_only_when_it_is_the_only_one(monkeypatch, tmp_path):
+    def add(card, vendor):
+        device = tmp_path / f"0000:0{card}:00.0"
+        device.mkdir()
+        (device / "vendor").write_text(vendor)
+        (tmp_path / "drm" / f"card{card}").mkdir(parents = True)
+        (tmp_path / "drm" / f"card{card}" / "device").symlink_to(device)
+
+    monkeypatch.setattr(hw, "_intel_pci_device_is_xpu_class", lambda device: True)
+    root = str(tmp_path / "drm")
+    assert hw._lone_intel_xpu_pci_id(root) is None
+    add(0, "0x10de")
+    add(1, "0x8086")
+    assert hw._lone_intel_xpu_pci_id(root) == "0000:01:00.0"
+    add(2, "0x8086")
+    assert hw._lone_intel_xpu_pci_id(root) is None
+
+
+def test_the_system_info_asks_for_sensors_and_fills_the_llama_cpp_cards(monkeypatch):
+    import main
+    import utils.hardware as package
+
+    asked = []
+    vulkan = {"available": True, "backend": "vulkan", "devices": [_vulkan("AMD Radeon", "")]}
+    monkeypatch.setattr(main, "_system_gpu_cache", None)
+    monkeypatch.setattr(package, "get_vulkan_inference_gpu_info", lambda: vulkan)
+    monkeypatch.setattr(
+        package, "get_visible_gpu_utilization", lambda: asked.append(gpu_sensors.wanted())
+    )
+    monkeypatch.setattr(
+        gpu_sensors,
+        "fill_vulkan_devices",
+        lambda info: info["devices"][0].update(temperature_c = 58.0),
+    )
+    _, inference = main._get_cached_system_gpu_info(gpu_sensors.logger)
+    assert (asked, inference["devices"][0]["temperature_c"]) == ([True], 58.0)
+    assert not gpu_sensors.wanted()
 
 
 def test_mig_slices_share_their_cards_temperature(monkeypatch):
