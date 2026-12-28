@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Tool calls whose own tags the model wrote wrong, read where Studio reads the call itself."""
+
 import json
 import time
 
@@ -224,6 +226,7 @@ def test_the_words_name_the_fault_and_are_known_as_our_own():
 
 
 _ASKS = [
+    # (replies, how many of them the loop asks for, the good call runs)
     ([_UNREAD, "good", "Done."], 3, 1),
     ([_UNREAD, _UNREAD, "good", "Done."], 4, 1),
     ([_UNREAD] * 3 + ["good", "Done."], 5, 1),
