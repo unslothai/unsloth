@@ -457,6 +457,8 @@ def test_an_import_waiting_to_index_does_not_hold_up_an_upload(
     rag_home, stub_embeddings, monkeypatch
 ):
     monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 2)
+    # A worker an earlier test left behind still holds its own entry in the shared one.
+    monkeypatch.setattr(ingestion, "_upload_slots", weakref.WeakValueDictionary())
     imported = threading.Semaphore(0)
     scopes = [store.kb_scope("A"), store.kb_scope("A"), store.kb_scope("B")]
     waiting = [
