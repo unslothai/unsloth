@@ -216,13 +216,15 @@ def _frames(saved, video_id):
     return np.asarray(saved[video_id][0])
 
 
-def _frames_are_exact_here() -> bool:
-    """arm64 torch rounds float32 GEMMs by batch size, so final frames may differ in last bits; x86 matches."""
-    import platform
-    return platform.machine().lower() in ("x86_64", "amd64")
+def _assert_same_clip(saved, video_id, solo_id):
+    """CPU matmuls round by batch size, so an 8-bit value may land one level off; other noise moves over 20%."""
+    import numpy as np
+
+    off = np.abs(_frames(saved, video_id).astype(int) - _frames(saved, solo_id).astype(int))
+    assert off.max() <= 1 and (off > 0).mean() < 0.01, (video_id, off.max(), (off > 0).mean())
 
 
-def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
+def test_each_batched_clip_matches_its_solo_render(monkeypatch, saved):
     import torch
 
     backend = _backend(monkeypatch)
@@ -278,9 +280,8 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
             batch_prompts[row : row + 1], solo_prompts
         ), f"{solo}: prompt embedding differs"
     assert (_frames(saved, "solo-cat") != _frames(saved, "solo-dog")).any()
-    if _frames_are_exact_here():
-        assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-        assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
     assert rows_seen and set(rows_seen) == {2}
     assert decodes == [1, 1]
     assert saved["b-dog"][1]["prompt"] == "a dog in the snow"
@@ -334,8 +335,8 @@ def test_two_experts_switch_together_and_each_clip_matches_its_solo_render(monke
     assert experts.index("transformer_2") > experts.index("transformer")
     assert experts[experts.index("transformer_2") :].count("transformer") == 0
     assert {rows for _, rows in seen} == {2}
-    assert (_frames(saved, "b-a") == _frames(saved, "solo-a")).all()
-    assert (_frames(saved, "b-b") == _frames(saved, "solo-b")).all()
+    _assert_same_clip(saved, "b-a", "solo-a")
+    _assert_same_clip(saved, "b-b", "solo-b")
 
 
 def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, saved):
@@ -367,8 +368,6 @@ def test_an_oom_retry_after_streaming_redraws_every_clips_own_noise(monkeypatch,
     from core.inference import video_stream_residency
 
     backend = _backend(monkeypatch)
-    _solo(backend, "a cat", 1, "solo-cat")
-    _solo(backend, "a dog", 2, "solo-dog")
     monkeypatch.setattr(video_stream_residency, "may_stream_after_oom", lambda pipe: True)
     streamed: list = []
     monkeypatch.setattr(
@@ -379,22 +378,33 @@ def test_an_oom_retry_after_streaming_redraws_every_clips_own_noise(monkeypatch,
     pipe_cls = type(backend._state.pipe)
     real_call = pipe_cls.__call__
     calls: list = []
+    first_latents: list = []
+
+    def _record(module, args, kwargs):
+        if len(first_latents) < len(calls):
+            first_latents.append(kwargs.get("hidden_states", args[0] if args else None).clone())
+
+    backend._state.pipe.transformer.register_forward_pre_hook(_record, with_kwargs = True)
 
     def _call(self, *args, **kwargs):
-        calls.append(kwargs.get("prompt"))
         generator = kwargs.get("generator")
-        if len(calls) == 1 and isinstance(generator, list):
+        if isinstance(generator, list) and not streamed:
             # The failed attempt consumed noise from every row's generator before running out of memory.
             for row_generator in generator:
                 torch.randn(64, generator = row_generator)
             raise RuntimeError("CUDA out of memory. Tried to allocate 9.00 GiB")
+        calls.append(kwargs.get("prompt"))
         return real_call(self, *args, **kwargs)
 
     monkeypatch.setattr(pipe_cls, "__call__", _call)
+    _solo(backend, "a cat", 1, "solo-cat")
+    _solo(backend, "a dog", 2, "solo-dog")
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
-    assert calls == [["a cat", "a dog"], ["a cat", "a dog"]] and streamed == [1]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    assert calls == ["a cat", "a dog", ["a cat", "a dog"]] and streamed == [1]
+    # The noise is exact on every CPU.
+    assert torch.equal(first_latents[2], torch.cat(first_latents[:2]))
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
     assert saved["b-dog"][1]["seed"] == 2
 
 

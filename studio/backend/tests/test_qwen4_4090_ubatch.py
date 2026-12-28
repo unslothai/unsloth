@@ -161,8 +161,10 @@ def test_picked_8_bit_kv_keeps_every_setting_of_the_default_launch(plans):
     assert [H.flag(r[2], "--ubatch-size") for r in (auto, new, old)] == ["2048", "2048", "1536"]
     assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == "233728"
     assert H.flag(new[2], "--cache-type-k") == "q8_0"
-    assert new[0]["env_added"] == auto[0]["env_added"] != old[0]["env_added"]
-    assert "LLAMA_MOE_PROMPT_CHAIN" in new[0]["env_added"]
+    env = new[0]["env_added"]
+    # This switch belongs to 8-bit K/V; Auto takes 16-bit K/V on this card.
+    assert env == {**auto[0]["env_added"], "LLAMA_QSA_PROMPT_RANGE": "1"} != old[0]["env_added"]
+    assert "LLAMA_MOE_PROMPT_CHAIN" in env
     assert typed[2] == new[2] and typed[0]["env_added"] == new[0]["env_added"]
 
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_account_inference_isolation import ALICE, OWNER, client_for  # noqa: E402
+from test_account_inference_isolation import ALICE, BOB, OWNER, client_for  # noqa: E402
 from test_diffusion_gguf_int8_real_load import DIM, _transformer, _write_base  # noqa: E402
 from test_diffusion_routes import client  # noqa: E402,F401
 from test_openai_images_generations_route import _make_client  # noqa: E402
@@ -30,6 +31,7 @@ from core.inference.diffusion_torchao_patches import (  # noqa: E402
 
 LAYERS = [f"layers.0.attention.to_{x}" for x in "qkv"]
 ONE, TWO = [("one", 1.0)], [("two", 1.0)]
+HIDDEN = "another account's LoRA"
 
 
 @pytest.fixture
@@ -203,3 +205,138 @@ def test_another_account_never_gets_the_lora_it_may_not_use(engine, monkeypatch)
             r = c.post(path, json = {**BODY, **body})
             assert r.status_code == 200, r.text
             assert _used(engine) == ONE
+
+
+def test_another_accounts_private_lora_is_in_the_model_without_its_name(engine, monkeypatch):
+    from core.inference import gpu_arbiter
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    def allowed(reference, *_a, **_k):
+        if "two" in Path(str(reference)).name:
+            raise HTTPException(status_code = 404, detail = "Model not found")
+
+    recipes = []
+    save = _make_client(engine)[2]
+    monkeypatch.setattr(account_access, "require_model_access", allowed)
+    monkeypatch.setattr(gpu_arbiter, "_owner", "diffusion")
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", ALICE.account_id)
+    monkeypatch.setattr(gallery, "save", lambda *a, **k: recipes.append(a[1]) or save(*a, **k))
+    monkeypatch.setattr(gallery, "image_b64", lambda i: "QUJD")
+    size = {"width": 256, "height": 256}
+
+    def draw(account, *loras):
+        body = {**BODY, **size, "loras": [{"id": i, "weight": w} for i, w in loras]}
+        with client_for(account) as c:
+            r = c.post("/api/inference/images/generate", json = body)
+        assert r.status_code == 200, r.text
+        return recipes[-1]["baked_loras"]
+
+    def seen(account):
+        with client_for(account) as c:
+            r = c.get("/api/inference/images/status")
+        body = r.json()
+        names, specs = body["baked_loras"], body["baked_lora_specs"]
+        return names, [(s["id"], s["weight"]) for s in specs], body["lora_slots"], r.text
+
+    draw(OWNER, *ONE)
+    before = seen(ALICE)
+    assert before[:3] == (["one"], ONE, 1)
+    assert draw(OWNER, *TWO) == ["two"]
+    assert seen(OWNER)[:3] == (["two"], TWO, 1)
+    names, specs, slots, text = seen(ALICE)
+    assert '"two"' not in text
+    assert (names, specs, slots) == ([HIDDEN], [(HIDDEN, 1.0)], 1)
+    assert draw(ALICE) == draw(BOB) == [HIDDEN]
+    assert seen(ALICE)[:2] == (names, specs)
+    assert draw(ALICE, *ONE) == ["one"]
+    assert seen(ALICE)[:3] == before[:3]
+
+    assert draw(OWNER, *TWO) == ["two"]
+    monkeypatch.setattr(account_access, "require_model_access", lambda *_a, **_k: None)
+    assert seen(ALICE)[:2] == (["two"], TWO)
+    assert draw(ALICE, *ONE) == ["one"] and draw(ALICE, *TWO) == ["two"]
+    monkeypatch.setattr(account_access, "require_model_access", allowed)
+    assert seen(ALICE)[:2] == (["two"], TWO)
+
+
+def test_a_status_read_during_a_change_never_names_the_old_lora(engine, monkeypatch):
+    from utils.account_context import run_as
+
+    _draw(engine, TWO)
+    check, asked = dl.hidden_loras, []
+
+    def meanwhile(brought):
+        ids = check(brought)
+        asked.append(ids)
+        if len(asked) == 1:
+            run_as(ALICE, _draw, engine, ONE)
+        return ids
+
+    monkeypatch.setattr(dl, "may_use", lambda lora_id: lora_id == "one")
+    monkeypatch.setattr(dl, "hidden_loras", meanwhile)
+    status = run_as(ALICE, engine.status)
+    assert _used(engine) == ONE and asked[0] == {"two"}
+    assert (status["baked_loras"], status["baked_lora_specs"]) == (
+        [HIDDEN],
+        [{"id": HIDDEN, "weight": 1.0}],
+    )
+
+
+def test_a_folder_that_cannot_be_read_hides_the_name(engine, monkeypatch):
+    from utils.account_context import run_as
+
+    def broken(**_):
+        raise PermissionError("loras")
+
+    monkeypatch.setattr(dl, "list_loras", broken)
+    assert run_as(ALICE, engine.status)["baked_loras"] == [HIDDEN]
+    assert engine.status()["baked_loras"] == ["one"]
+
+
+def test_accounts_in_one_batch_do_not_record_the_leaders_lora_name(engine):
+    from core.inference.image_request_batching import _Member, _split
+
+    def batch(*owners):
+        members = [_Member(owner = o, seeds = [i], **rest) for i, o in enumerate(owners)]
+        return [part["baked_loras"] for part in _split(dict(result), members)]
+
+    fields = {f.name for f in dataclasses.fields(_Member)} - {"owner", "seeds"}
+    rest = {name: None for name in fields}
+    _draw(engine, TWO)
+    result = engine.generate(
+        prompt = "a cat", loras = [], width = 256, height = 256, steps = 2, seed = 0, batch_size = 2
+    )
+    assert batch("owner", "owner") == [["two"], ["two"]]
+    assert batch("owner", "alice") == [[HIDDEN]] * 2
+    _draw(engine, ONE)
+    result = engine.generate(
+        prompt = "a cat", loras = [], width = 256, height = 256, steps = 2, seed = 0, batch_size = 2
+    )
+    assert batch("owner", "alice") == [["one"], ["one"]]
+
+
+def test_a_load_over_another_accounts_model_does_not_name_its_lora(engine, monkeypatch):
+    from core.inference import gpu_arbiter
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    def refuse(*_a, **_k):
+        raise HTTPException(status_code = 404, detail = "Model not found")
+
+    monkeypatch.setattr(dl, "list_loras", lambda **_: [])
+    monkeypatch.setattr(gpu_arbiter, "_owner", "diffusion")
+    monkeypatch.setattr(gpu_arbiter, "_owner_account", ALICE.account_id)
+
+    def seen():
+        with client_for(ALICE) as c:
+            status = c.get("/api/inference/images/status")
+            offers = c.get("/api/inference/images/loaded-loras").json()["loras"]
+        return status.json()["baked_lora_specs"], [o["id"] for o in offers], status.text
+
+    monkeypatch.setattr(account_access, "require_model_access", lambda *_a, **_k: None)
+    assert seen()[:2] == ([{"id": "one", "weight": 1.0}], ["one"])
+    monkeypatch.setattr(account_access, "require_model_access", refuse)
+    specs, offers, text = seen()
+    assert (specs, offers) == ([{"id": HIDDEN, "weight": 1.0}], [])
+    assert '"one"' not in text

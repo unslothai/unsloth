@@ -1415,6 +1415,7 @@ class _WriteJob:
         self.held_bytes = nbytes
         self.pinned_map_bytes = 0
         self.file_bytes = 0
+        self.names_at: dict = {}
 
     def tensors(self) -> Iterable[Any]:
         return self.flat.values() if self.flat is not None else ()
@@ -1476,6 +1477,33 @@ class _WriteJob:
                 t = t.detach().to("cpu")
             out[name] = t
         self.flat = out
+
+    def index_host_tensors(self) -> None:
+        self.names_at = {
+            int(t.data_ptr()): name
+            for name, t in self.flat.items()
+            if not isinstance(t, (_FileSlice, _FlatRef))
+            and getattr(getattr(t, "device", None), "type", None) == "cpu"
+            and t.numel()
+            and t.is_contiguous()
+        }
+
+    def adopt(self, src: Any, copy: Any) -> bool:
+        flat, at = self.flat, int(src.data_ptr())
+        name = self.names_at.get(at)
+        held = flat.get(name) if flat is not None and name is not None else None
+        if (
+            held is None
+            or isinstance(held, _FileSlice)
+            or int(held.data_ptr()) != at  # freed, and the address was reused
+            or held.dtype != copy.dtype
+            or held.shape != copy.shape
+        ):
+            return False
+        flat[name] = copy
+        self.names_at.pop(at, None)
+        self.names_at[int(copy.data_ptr())] = name
+        return True
 
     def close(self) -> None:
         fds, self.fds = self.fds, {}
@@ -1573,6 +1601,17 @@ def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     return best
 
 
+def _windows_commit_room_bytes() -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    try:
+        from .diffusion_fast_load import _commit_room_mib
+        room = _commit_room_mib()
+    except Exception:  # noqa: BLE001
+        return None
+    return None if room is None else int(room) << 20
+
+
 def _host_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     try:
         from .diffusion_memory import _system_memory_mib
@@ -1582,6 +1621,10 @@ def _host_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     if total is None or avail is None:
         return None, None
     total, avail = int(total) << 20, int(avail) << 20
+    # Windows' limit (RAM plus page file, card memory included) is not visible in free RAM.
+    room = _windows_commit_room_bytes()
+    if room is not None:
+        avail = min(avail, room)
     limit, cg_avail = _cgroup_memory_bytes()
     if limit is not None:
         total, avail = min(total, limit), min(avail, cg_avail)
@@ -1650,6 +1693,7 @@ class PendingWrite:
         self._finished = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.result: Optional[str] = None
+        job.index_host_tensors()
         with _lock:
             _BACKGROUND.add(self)
 
@@ -1703,6 +1747,9 @@ class PendingWrite:
         job, self._job = self._job, None
         if job is not None:
             job.close()
+            # Dropped here, so an unload that waits on this write frees the page-locked memory.
+            job.flat = None
+            job.names_at = {}
         job = None
         stack, self._stack = self._stack, None
         if stack is not None:
@@ -1729,6 +1776,29 @@ class PendingWrite:
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         return self._finished.wait(timeout)
+
+
+def adopt_pinned(src: Any, copy: Any) -> None:
+    """Not on Linux: the last owner of registered memory syncs the card, which the writer must not do in a capture."""
+    if sys.platform != "win32" or not _BACKGROUND:
+        return
+    with _lock:
+        for pending in _BACKGROUND:
+            job = getattr(pending, "_job", None)
+            try:
+                if job is not None and job.adopt(src, copy):
+                    return
+            except Exception:  # noqa: BLE001 - the write keeps its own tensor
+                pass
+
+
+def before_host_weights_change(logger: Any = None) -> None:
+    """Writers read live weights (a cast write even on the card): end them before a weight changes in place."""
+    with _lock:
+        running = [p.key for p in _BACKGROUND]
+    if running:
+        _log(logger, "info", f"stopping the write of {', '.join(running)}: the weights change now")
+        cancel_background_writes()
 
 
 def cancel_background_writes(timeout: float = 30.0) -> bool:

@@ -32,6 +32,7 @@ import {
   subscribeMountedRows,
 } from "@/components/assistant-ui/progressive-messages";
 import {
+  opensTurn,
   threadTurns,
   turnOpenerIdAt,
 } from "@/components/assistant-ui/thread-turns";
@@ -279,6 +280,7 @@ function previewText(content: readonly PreviewPart[], maxChars: number) {
 type PreviewMessage = {
   id: string;
   role: string;
+  metadata?: unknown;
   content: readonly PreviewPart[];
 };
 
@@ -288,7 +290,7 @@ function turnReplyText(
 ): string {
   for (let index = start + 1; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role === "user") {
+    if (opensTurn(message)) {
       break;
     }
     if (message.role === "assistant") {
@@ -349,7 +351,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     }
     const messages = thread.messages;
     for (let index = messages.length - 1; index >= 0; index--) {
-      if (messages[index].role === "user") {
+      if (opensTurn(messages[index])) {
         return messages[index].id === previewOpenerId
           ? turnReplyText(messages, index)
           : null;
