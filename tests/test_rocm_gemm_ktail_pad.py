@@ -386,6 +386,36 @@ def test_a_narrow_input_gets_a_kilobyte_behind_it(wide):
     assert torch.equal(x, y) and y.untyped_storage().nbytes() - y.nbytes >= 1024
 
 
+@pytest.mark.parametrize("wide", [1024, 4096])
+@pytest.mark.parametrize(
+    "layout, copied",
+    [
+        ("dense", False),
+        ("sliced", False),
+        ("stepped_rows", False),
+        ("expanded", True),
+        ("stepped_columns", True),
+        ("stored_by_token", True),
+    ],
+)
+def test_the_width_limit_needs_whole_rows_in_memory(ktail, layout, copied, wide):
+    x = {
+        "dense": lambda: torch.randn(77, wide),
+        "sliced": lambda: torch.randn(77, wide + 9)[:, 3 : wide + 3],
+        "stepped_rows": lambda: torch.randn(154, wide)[::2],
+        "expanded": lambda: torch.randn(1, wide).expand(77, wide),
+        "stepped_columns": lambda: torch.randn(77, 2 * wide)[:, ::2],
+        "stored_by_token": lambda: torch.randn(wide, 77).t(),
+    }[layout]()
+    ktail(True)
+    y = torch.randn(77, 512)
+    for a, b in ((x.t(), y), (y.t(), x)):
+        with _Ops() as rec:
+            out = fast_lora.tokens_mm(a, b)
+        assert rec.ops.count("cat") == copied, rec.ops
+        assert _rel(out, a.double() @ b.double()) < 1e-5
+
+
 class _FreeBytes(TorchDispatchMode):
     def __init__(self):
         super().__init__()

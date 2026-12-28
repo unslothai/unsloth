@@ -489,14 +489,13 @@ def tokens_mm(a, b):
     if torch.is_autocast_enabled(a.device.type):  # mm would cast the copies to new, tight ones
         dtype = torch.get_autocast_dtype(a.device.type)
         a, b = a.to(dtype), b.to(dtype)
-    if a.shape[0] % _KWIDTH:
-        a = _spare_rows(a.t()).t()
-    if b.shape[1] % _KWIDTH:
-        b = _spare_rows(b)
-    return torch.mm(a, b)
+    return torch.mm(_spare_rows(a.t()).t(), _spare_rows(b))
 
 
 def _spare_rows(x):
+    # The width limit needs whole rows in memory: mm clones an expanded or stepped x, maybe along the tokens.
+    if x.shape[1] % _KWIDTH == 0 and x.stride(1) == 1 and x.stride(0) >= x.shape[1]:
+        return x
     # Not a no-op: the kernel reads on to the end of its tile, at most 512 values (1 KB) past x.
     rows = max(_KTAIL, -(-512 // x.shape[1]))
     return torch.cat((x, x.new_zeros((rows, x.shape[1]))))[: x.shape[0]]
