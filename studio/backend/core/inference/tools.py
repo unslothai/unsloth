@@ -240,6 +240,8 @@ _DDGS_RESET_MARKERS = (
 _DDGS_HTTP1_RETRY_LOCK = threading.Lock()
 # Per-engine connect cap: a blocked tier 1 must not spend the whole tool budget (#15143).
 _SEARCH_CONNECT_TIMEOUT = 10
+# Longest silence from a connected engine; a slow answer that keeps arriving is not cut (#27701).
+_SEARCH_READ_TIMEOUT = 20
 # primp's and httpx's wording for a connect timeout; a read timeout is "operation timed out".
 _DDGS_CONNECT_TIMEOUT_MARKERS = ("connection timed out", "connecttimeout")
 _DDGS_CONNECT_TIMEOUT_LOCK = threading.Lock()
@@ -20803,7 +20805,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             'directly with {"url": "<URL>"}.'
         )
     if name == "TimeoutException":
-        budget = f" within {timeout}s" if timeout else ""
+        budget = f" within {_search_read_timeout(timeout):g}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
     if _is_ddgs_servfail(exc):
         return (
@@ -20820,6 +20822,10 @@ def _search_connect_timeout(timeout) -> float:
     return min(timeout, _SEARCH_CONNECT_TIMEOUT) if timeout else _SEARCH_CONNECT_TIMEOUT
 
 
+def _search_read_timeout(timeout) -> float:
+    return min(timeout, _SEARCH_READ_TIMEOUT) if timeout else _SEARCH_READ_TIMEOUT
+
+
 class _PrimpWithConnectTimeout:
     _unsloth_connect_timeout = True
 
@@ -20830,7 +20836,11 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        timeout = kwargs.get("timeout")
+        ours = {
+            "connect_timeout": _search_connect_timeout(timeout),
+            "read_timeout": _search_read_timeout(timeout),
+        }
         if sys.platform == "win32":
             # primp's own lookup binds UDP on every address, triggering a Windows Firewall prompt.
             ours["dns_resolver"] = "system"
@@ -20911,7 +20921,7 @@ def _install_ddgs_connect_timeout() -> None:
                 current = self.client.timeout
                 self.client.timeout = httpx.Timeout(
                     connect = _search_connect_timeout(current.connect),
-                    read = current.read,
+                    read = _search_read_timeout(current.read),
                     write = current.write,
                     pool = current.pool,
                 )
