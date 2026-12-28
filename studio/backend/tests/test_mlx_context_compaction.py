@@ -12,6 +12,7 @@ from core.inference import llama_cpp
 from core.inference.context_window import retrieval_budget
 from core.inference.mcp_images import count_image_parts
 from core.inference.orchestrator import InferenceOrchestrator
+from core.rag import conversation_archive
 
 INSTRUCTION = "Standing instruction for the rest of this task: always answer in a markdown table."
 SEARCH = {"type": "function", "function": {"name": "search_conversation"}}
@@ -66,6 +67,7 @@ def archive_calls(monkeypatch):
     monkeypatch.setattr(llama_cpp, "_archive_and_recall", _archive)
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", _can_reset)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(conversation_archive, "can_archive", bool)
     return calls
 
 
@@ -619,11 +621,12 @@ def _read_logs(
         yield "".join(call % i for i in range(done, min(12, done + per_reply))) or "Done."
 
     def _execute(_name, arguments, **kwargs):
-        rooms.append(kwargs["result_budget_tokens"])
-        token = tools_mod._REQUEST_RESULT_BUDGET.set(rooms[-1])
+        token = tools_mod._REQUEST_RESULT_BUDGET.set(kwargs["result_budget_tokens"])
         try:
             text = _log(int(arguments["command"][7:]), window // 2)
-            return tools_mod._fit_result_to_room(text, "terminal")
+            fitted = tools_mod._fit_result_to_room(text, "terminal")
+            rooms.append(tools_mod._request_result_room())
+            return fitted
         finally:
             tools_mod._REQUEST_RESULT_BUDGET.reset(token)
 

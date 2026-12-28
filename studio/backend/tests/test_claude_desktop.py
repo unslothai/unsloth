@@ -108,12 +108,14 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
 
     profile = _json(library / f"{desktop.PROFILE_ID}.json")
     assert profile["inferenceProvider"] == "gateway"
+    assert profile["deploymentMode"] == "3p"
     assert profile["inferenceGatewayBaseUrl"] == BASE
     assert profile["inferenceGatewayApiKey"] == "sk-unsloth-key"
     assert profile["inferenceModels"] == [
         {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
     ]
     assert profile["toolSearchEnabled"] is True
+    assert profile["autoModeEnabled"] is False
     assert _json(library / "_meta.json")["appliedId"] == desktop.PROFILE_ID
     assert desktop.connected()
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}
@@ -557,17 +559,41 @@ def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkey
     assert desktop.state()["key_id"] == 2
 
 
-def test_windows_quit_never_escalates_to_force(monkeypatch):
-    commands = []
-    monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt"))
-    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
-    monkeypatch.setattr(desktop, "pids", lambda: [4242])
+@pytest.mark.parametrize(
+    "platform,after_close",
+    [
+        (system, remaining)
+        for system in ("win32", "darwin", "linux")
+        for remaining in ([], [91000001])
+    ]
+    + [("win32", [91000002])],
+)
+def test_quit_only_forces_the_original_windows_app(monkeypatch, platform, after_close):
+    commands, clock = [], [0]
+    windows = platform == "win32"
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt" if windows else "posix"))
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = platform))
+    monkeypatch.setattr(desktop, "_linux_main_pid", lambda running: running[0])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
-    ticks = iter([0, 6, 11])
-    monkeypatch.setattr(desktop.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
-    assert not desktop.quit_app(10)
-    assert commands == [["taskkill", "/PID", "4242"]]
+
+    def sleep(_):
+        clock[0] += 1
+
+    def pids():
+        forced = any("/F" in command for command in commands)
+        if not commands:
+            return [91000001]
+        return [] if forced else after_close
+
+    monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic = lambda: clock[0], sleep = sleep))
+    monkeypatch.setattr(desktop, "pids", pids)
+
+    tray = windows and after_close == [91000001]
+    assert desktop.quit_app(30) is (not after_close or tray)
+    asked = ["taskkill", "/PID", "91000001"] if windows else ["kill", "-TERM", "91000001"]
+    forced = ["taskkill", "/F", "/T", "/PID", "91000001"]
+    assert commands == ([asked, forced] if tray else [asked])
+    assert clock[0] >= (desktop._TRAY_GRACE_S if len(commands) == 2 else 0)
 
 
 DEAD = {"pid": 2**22 + 7, "started": 1.0}
@@ -880,6 +906,21 @@ def test_open_relaunches_with_the_current_model_and_keeps_the_key(client, librar
     assert _json(library / f"{desktop.PROFILE_ID}.json") == profile
     calls["running"] = [4242]
     assert http.get("/claude-desktop").json()["notice"] is None
+
+
+def test_open_repairs_a_profile_without_deployment_mode(client, library):
+    http, _ = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    profile = library / f"{desktop.PROFILE_ID}.json"
+    before = _json(profile)
+    before.pop("deploymentMode", None)
+    before.pop("autoModeEnabled", None)
+    profile.write_text(json.dumps(before), encoding = "utf-8")
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 200, response.text
+    assert _json(profile) == {**before, "deploymentMode": "3p", "autoModeEnabled": False}
 
 
 @pytest.mark.parametrize(

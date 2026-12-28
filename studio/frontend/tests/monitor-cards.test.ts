@@ -5,13 +5,21 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
-import { holdsModelsInVram, npuActive, npuCard, shortCardName, vramCards } from "../src/components/monitor-cards.ts";
+import {
+  holdsModelsInVram,
+  monitorGpus,
+  npuActive,
+  npuCard,
+  shortCardName,
+  unusableGpuNames,
+  vramCards,
+} from "../src/components/monitor-cards.ts";
 import type { LoadedModelEntry } from "../src/features/loaded-models/loaded-models-sources.ts";
 import type { NpuStatus } from "../src/features/npu/api.ts";
 import type { GpuDevice } from "../src/hooks/use-system.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-// GR33N as /api/system reported it (Windows ROCm): two R9700s and the iGPU, which has no usage reading.
+// As /api/system reports on Windows ROCm; the iGPU has no usage reading.
 const r9700 = (index: number, used: number): GpuDevice =>
   ({ index, index_kind: "physical", name: "AMD Radeon AI PRO R9700", memory_total_gb: 31.86,
      shared_memory: false, unified_memory: false, vram_used_gb: used, vram_free_gb: 31.86 - used }) as GpuDevice;
@@ -46,7 +54,6 @@ test("shared-only hosts keep their devices: there is nothing dedicated to prefer
 test("the floating monitor and Settings both read VRAM through vramCards", () => {
   assert.match(readSrc("components/floating-monitor.tsx"), /vramCards\(devices, memoryDisplay\.usageGpu\)/);
   assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /vramCards\(memoryDisplay\.usageDevices, memoryDisplay\.usageGpu\)/);
-  // Each card is a full-size MeterRow, not a smaller sub-list.
   const monitor = readSrc("components/floating-monitor.tsx");
   assert.match(monitor, /vram\.rows\.map\(\(row, position\) => \{[\s\S]*?<MeterRow[\s\S]*?testId="floating-monitor-gpu-card"/);
   assert.doesNotMatch(monitor, /CardRows/);
@@ -66,7 +73,6 @@ test("an aggregate the cards cannot split keeps its own row (Windows ROCm, #7452
   assert.equal(vram.usedGb, 9.5);
   assert.deepEqual(vram.rows.map((row) => row.usedGb), [null, null]);
   assert.equal(vram.showTotal, true);
-  // Every card read: the per-card rows say it all.
   const read = [r9700(0, 4), r9700(1, 2)];
   assert.equal(vramCards(read, { devices: read }).showTotal, false);
   assert.equal(vramCards([r9700(0, 4)], { devices: [r9700(0, 4)] }).showTotal, true);
@@ -74,7 +80,7 @@ test("an aggregate the cards cannot split keeps its own row (Windows ROCm, #7452
 });
 
 test("an APU's carve-out keeps its models in the RAM split, in the monitor and in Settings alike", () => {
-  // Strix Halo on Windows ROCm: a reserved carve-out is dedicated memory, but it is still host RAM.
+  // Strix Halo on Windows ROCm: a reserved carve-out is dedicated memory but still host RAM.
   const apu = { ...igpu, memory_total_gb: 96, shared_memory: true } as GpuDevice;
   assert.equal(holdsModelsInVram(vramCards([apu], { devices: [apu] }).cards), false);
   assert.equal(holdsModelsInVram(vramCards([r9700(0, 6.62), igpu], undefined).cards), true);
@@ -88,7 +94,6 @@ test("card rows use the visible ordinal the detail rows use", () => {
   assert.deepEqual(vramCards(masked, { devices: masked }).rows.map((row) => row.label), ["GPU 0", "GPU 1"]);
 });
 
-// A Ryzen AI 9 HX 370 laptop as /api/npu/status reports it on Windows.
 const hx370 = {
   supported: true,
   ready: true,
@@ -131,7 +136,7 @@ test("the NPU card only takes the NPU's own row, and a missing load stays unknow
   assert.equal(card?.residentGb, null);
   assert.equal(card?.loadPercent, null);
   assert.equal(npuCard(hx370, [], Number.NaN)?.loadPercent, null);
-  // Unsized (an older /status): the model is named, its size is not guessed.
+  // Unsized means an older /status.
   assert.equal(npuCard(hx370, [npuRow({ residentMib: undefined })], 0)?.residentGb, null);
   assert.equal(npuCard(hx370, [], 0)?.loadPercent, 0);
 });
@@ -161,4 +166,71 @@ test("every locale labels the NPU card", () => {
       assert.match(source, new RegExp(String.raw`\n\s+${key}: "`), `${name} lacks liveMonitor.${key}`);
     }
   }
+});
+
+const gpuInfo = (backend: string, devices: GpuDevice[], extra = {}) => ({
+  available: devices.length > 0,
+  backend,
+  devices,
+  ...extra,
+});
+const rtx = { index: 0, index_kind: "physical", name: "NVIDIA GeForce RTX 4090", memory_total_gb: 24, vram_used_gb: 1.2 } as GpuDevice;
+const radeon = { index: 1, index_kind: "vulkan", name: "AMD Radeon RX 7900 XTX (RADV NAVI31)", memory_total_gb: 24, vram_used_gb: 22.6 } as GpuDevice;
+
+test("a card only llama.cpp can use gets its own entry, once", () => {
+  const gpus = monitorGpus({
+    gpu: gpuInfo("cuda", [rtx]),
+    inference_gpu: gpuInfo("cuda+vulkan", [rtx, radeon]),
+  });
+  assert.deepEqual(
+    gpus.map(({ key, name, ggufOnly, vramTotalGb }) => ({ key, name, ggufOnly, vramTotalGb })),
+    [
+      { key: "0", name: "RTX 4090", ggufOnly: false, vramTotalGb: 24 },
+      { key: "gguf-1", name: "RX 7900 XTX", ggufOnly: true, vramTotalGb: 24 },
+    ],
+  );
+  const vulkan = (displayed: boolean | null) =>
+    monitorGpus({
+      gpu: gpuInfo("cuda", [rtx]),
+      inference_gpu: gpuInfo("vulkan", [{ ...radeon, is_displayed_gpu: displayed }]),
+    }).length;
+  assert.deepEqual([vulkan(true), vulkan(null), vulkan(false)], [1, 1, 2]);
+});
+
+test("beside ROCm training the CUDA card is the extra one, and the Radeon shows once", () => {
+  const trained = { ...radeon, index: 0, index_kind: "physical", name: "AMD Radeon RX 7900 XTX" } as GpuDevice;
+  const gpus = monitorGpus({
+    gpu: gpuInfo("rocm", [trained]),
+    inference_gpu: gpuInfo("cuda+vulkan", [rtx, radeon]),
+  });
+  assert.deepEqual(gpus.map(({ name, ggufOnly }) => [name, ggufOnly]), [
+    ["RX 7900 XTX", false],
+    ["RTX 4090", true],
+  ]);
+});
+
+test("memory an iGPU borrows from the system is never called VRAM", () => {
+  const vram = (total: number, borrowed: number) =>
+    monitorGpus({
+      gpu: gpuInfo("rocm", [
+        { ...igpu, memory_total_gb: total, shared_memory_host_backed_gb: borrowed },
+      ]),
+    })[0].vramTotalGb;
+  assert.deepEqual([vram(36.23, 36.23), vram(36.23, 34.26), vram(112, 16)], [null, null, 96]);
+  const gpus = monitorGpus({ gpu: gpuInfo("rocm", [r9700(0, 14.6), igpu]) });
+  assert.deepEqual(
+    gpus.map((gpu) => [gpu.label, gpu.vramTotalGb]),
+    [
+      ["GPU 0", 31.86],
+      ["GPU 2", null],
+    ],
+  );
+});
+
+test("a card PyTorch cannot use is named, not reported as missing", () => {
+  const mismatch = { reason: "torch_cpu_build" };
+  const gpu = gpuInfo("cpu", [], { mismatch, physical_devices: [{ name: "NVIDIA GeForce RTX 4090" }] });
+  assert.deepEqual(unusableGpuNames({ gpu }), ["NVIDIA GeForce RTX 4090"]);
+  assert.deepEqual(unusableGpuNames({ gpu, inference_gpu: gpuInfo("vulkan", [radeon]) }), []);
+  assert.deepEqual(unusableGpuNames({ gpu: gpuInfo("cpu", []) }), []);
 });

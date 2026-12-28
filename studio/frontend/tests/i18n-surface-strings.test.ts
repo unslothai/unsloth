@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// locales/en.ts is the one English catalog. src/i18n/en/split.ts derives a startup part and a
-// lazy-surface part from it; builds inline each part so en.ts never joins the startup bundle.
-// translate() is synchronous, so a module that names a lazy key must import en/surfaces itself.
+// Builds inline en.ts parts; translate() is sync, so lazy-key users must import en/surfaces.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -61,7 +59,6 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/** A key, or a `prefix.${...}` template, that reaches into the lazy-surface part. */
 function namesSurfaceKey(path: string[]): boolean {
   let node: string | Tree = enSurfaces;
   for (const segment of path) {
@@ -79,8 +76,7 @@ const KEY_LITERAL = new RegExp(
   `["'\`]((?:${LAZY_NAMESPACES})(?:\\.[A-Za-z0-9_]+)+)(?=["'\`]|\\.\\$\\{)`,
   "g",
 );
-// A template key: `skills.${name}` (prefix is the namespace) or `skills.section${suffix}`
-// (the last segment is partial, so its parent is the key that must exist).
+// A template's last segment may be partial, so then its parent is the key that must exist.
 const KEY_TEMPLATE = new RegExp(
   `\`((?:${LAZY_NAMESPACES})(?:\\.[A-Za-z0-9_]+)*)(\\.?)\\$\\{`,
   "g",
@@ -145,7 +141,6 @@ test("the build inlines the same parts the runtime split computes", async () => 
   assert.equal(startupCode, startupModule(enStartup));
   assert.equal(surfacesCode, surfacesModule(enSurfaces));
   assert.equal(transform("", "/repo/studio/frontend/src/i18n/english.ts"), null);
-  // The inlined modules carry no import of the complete catalog.
   assert.doesNotMatch(startupCode + surfacesCode, /locales\/en/);
   const literal = (code: string) =>
     JSON.parse(code.slice(code.indexOf(" = ") + 3, code.indexOf(";\n", code.indexOf(" = "))));
@@ -155,7 +150,7 @@ test("the build inlines the same parts the runtime split computes", async () => 
 });
 
 test("importing the surfaces part makes its strings readable", () => {
-  // A fresh process, so the live catalog is observed before en/surfaces.ts has ever loaded.
+  // A fresh process observes the live catalog before en/surfaces.ts has ever loaded.
   const english = pathToFileURL(join(SRC, "i18n", "english.ts")).href;
   const surfaces = pathToFileURL(join(SRC, "i18n", "en", "surfaces.ts")).href;
   const script = `
@@ -175,7 +170,6 @@ test("importing the surfaces part makes its strings readable", () => {
   const { before, after } = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}");
   assert.equal(before, leaves(enStartup as Tree).length);
   assert.equal(after, leaves(en as Tree).length);
-  // Registering the same part again is a no-op, not a "both define" error.
   addEnglishMessages(enSurfaces);
   assert.equal(leaves(currentEnglishMessages() as Tree).length, after);
 });

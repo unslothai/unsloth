@@ -142,7 +142,7 @@ test("a rewrite behind the live tail keeps the blocks it cannot reach", () => {
 });
 
 test("a closing fence rewrites its own body without a rebuild", () => {
-  // An open fence lexes to one live block, so the opener is never behind the commit boundary.
+  // An open fence lexes to one live block, so its opener is never committed.
   const lead = Array.from(
     { length: 40 },
     (_, index) =>
@@ -190,8 +190,7 @@ test("retaining across a rewrite still matches a full Streamdown split", () => {
 
   const twice = `${spanning}${spanning}`;
 
-  // Marked reads a run of blank lines as ONE separator block, so the closing `\n$$\n`
-  // re-segments the block before the opener though its characters never moved.
+  // Marked merges blank lines into one block, so a closing `$$` can re-segment earlier blocks.
   const displayBody = `${Array.from(
     { length: 5 },
     (_, index) => `s${index}\n\n`,
@@ -243,8 +242,7 @@ test("a rewind restores the repair context of the commit it lands on", () => {
 });
 
 test("an edit that closes up a blank line cannot keep the block before it", () => {
-  // Marked reads `paragraph 0\n` plus new text as a lazy continuation, so an edit at a
-  // commit boundary re-segments the previous paragraph.
+  // Marked's lazy continuation lets an edit at a commit boundary re-segment the previous paragraph.
   const paragraphs = Array.from(
     { length: 60 },
     (_, index) => `paragraph ${index}\n\n`,
@@ -296,7 +294,7 @@ test("a reply with math streams near the cost of one without", () => {
 
   const fastest = (values: number[]): number => Math.min(...values);
   const ratio = fastest(mathTimes) / fastest(plainTimes);
-  // Measured 9.8x before the rewind and 1.1-1.2x after; 4 leaves room on a loaded host.
+  // The loose ratio bound leaves room for a loaded host.
   assert.ok(
     ratio < 4,
     `math reply cost ${ratio.toFixed(1)}x the plain reply ` +

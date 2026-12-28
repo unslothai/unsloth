@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An unbaked LoRA selection on an INT8 / FP8 build makes Generate reload first; a backend refusal offers the same.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -13,6 +11,8 @@ import {
   isLoraEngineRefusal,
   isLoraReloadRefusal,
   loraReloadReason,
+  lorasMayFit,
+  LORA_MAY_FIT_NOTE,
   waitingLorasNote,
 } from "../src/features/images/lib/lora-reload.ts";
 import { RELOAD_AND_GENERATE_LABEL, generateGate } from "../src/features/images/lib/generate-gate.ts";
@@ -109,14 +109,40 @@ test("Generate offers the reload rather than a refused run", () => {
   assert.match(gate.notice ?? "", /takes LoRAs only when it loads/);
 });
 
+test("another LoRA is tried in the place of the loaded one, and more of them than it holds reload", () => {
+  const held = { ...int8([{ id: "tarot", weight: 1 }]), lora_slots: 1 };
+  assert.equal(lorasMayFit(held, [{ id: "ink", weight: 1 }]), true);
+  assert.equal(lorasMayFit(held, [{ id: "tarot", weight: 0.4 }]), false);
+  assert.equal(lorasMayFit(held, []), false);
+  assert.equal(lorasMayFit(held, [{ id: "tarot", weight: 1 }, { id: "ink", weight: 1 }]), false);
+  assert.equal(lorasMayFit({ ...held, lora_slots: 0 }, [{ id: "ink", weight: 1 }]), false);
+  assert.equal(lorasMayFit(int8([{ id: "tarot", weight: 1 }]), [{ id: "ink", weight: 1 }]), false);
+  const gate = generateGate({
+    busy: null, presetsHydrated: true, loaded: true, canRecallModel: true, external: false, switching: false,
+    loraReload: null, loraNote: LORA_MAY_FIT_NOTE, queueWaiting: false, canQueue: true,
+  });
+  assert.deepEqual([gate.action, gate.label, gate.notice], ["generate", "Generate", LORA_MAY_FIT_NOTE]);
+});
+
+test("a tried LoRA that does not fit reloads and generates by itself", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /const tryLoras = loraCapable && !queueWaiting && lorasMayFit\(status, loras\);/);
+  assert.match(page, /err instanceof LoraReloadRefusalError && !compare && !vary\) \{\s*setLoraRefusal\(msg\);/);
+  assert.match(page, /setLoraRefusal\(null\);\s*if \(tryLoras\) reloadWithLoras\(true\);\s*else offerLoraReload\(loraRefusal\);/);
+  // A queued run cannot reload the model.
+  const queue = page.slice(page.indexOf("const handleQueue = useCallback("));
+  assert.match(queue.slice(0, queue.indexOf("handleGenerate(true)")), /if \(tryLoras\) \{\s*offerLoraReload\(/);
+  const models = readText("../../backend/models/inference.py");
+  const start = models.indexOf("class DiffusionStatusResponse(BaseModel):");
+  assert.match(models.slice(start, models.indexOf("\nclass ", start + 1)), /\n    lora_slots: int = Field\(/);
+});
+
 test("the Images page routes Generate, Queue, Compare and refusals through the reload", () => {
   const page = readSrc("features/images/images-page.tsx");
-  // Generate: reload with the selection baked, then generate.
   assert.match(page, /if \(status\?\.loaded && loraReload\) \{\s*reloadWithLoras\(true\);/);
   // The Reapply load keeps the selection even for a resident model another client loaded.
-  assert.match(page, /currentLoadAdvanced\(l\.repoId, true, keepLoras\)/);
+  assert.match(page, /currentLoadAdvanced\(l\.repoId, true, keepLoras, l\)/);
   assert.match(page, /if \(!reapplyLoad\(true\)\)/);
-  // Every other caller of handleGenerate is stopped before the request.
   assert.match(page, /if \(!external && loraReload\) \{\s*toast\.error\(LORA_RELOAD_TITLE/);
   assert.match(page, /err instanceof LoraReloadRefusalError/);
   const api = readSrc("features/images/api.ts");
@@ -125,27 +151,24 @@ test("the Images page routes Generate, Queue, Compare and refusals through the r
 
 test("Reload and generate survives a staged engine reload and binds to the load when it starts", () => {
   const page = readSrc("features/images/images-page.tsx");
-  // Planning / companion downloads bump no load sequence, so the request waits as "next" ...
+  // Planning and companion downloads bump no load sequence, so the request waits as "next".
   const reload = page.slice(page.indexOf("const reloadWithLoras = useCallback("));
   assert.match(reload.slice(0, reload.indexOf("reapplyLoad(true)")), /load: "next"/);
-  // ... the pending effect keeps it instead of clearing it on a sequence mismatch ...
   assert.match(page, /pending\.load !== "next" && pending\.load !== loadSeq\.current/);
-  // ... handleLoad binds it to the load it starts ...
   assert.match(
     page,
     /const startLoad = \+\+loadSeq\.current;\n\s*if \(pendingRecalledGeneration\.current\?\.load === "next"\) pendingRecalledGeneration\.current\.load = startLoad;/,
   );
-  // ... and a stage that never loads drops it.
   const reapply = page.slice(page.indexOf("const reapplyLoad = useCallback("));
   assert.match(reapply.slice(0, reapply.indexOf("const handleReapply")), /!started && pendingRecalledGeneration\.current\?\.load === "next"/);
 });
 
 test("a status without the baked set never asks for a reload, and the backend reports that set", () => {
-  // Absent, the page cannot tell a baked LoRA from a new one; reading it as none baked made every Generate a reload.
+  // Reading an absent baked set as empty made every Generate a reload.
   const { baked_lora_specs: _omitted, ...noSpecs } = int8([{ id: "tarot", weight: 1 }]);
   assert.equal(loraReloadReason(noSpecs, [{ id: "tarot", weight: 1 }]), null);
   assert.equal(loraReloadReason({ ...noSpecs, baked_lora_specs: null }, [{ id: "tarot", weight: 1 }]), null);
-  // The /images/status response model must declare the field, or pydantic drops it from every answer.
+  // DiffusionStatusResponse must declare the field, or pydantic drops it.
   const models = readText("../../backend/models/inference.py");
   const start = models.indexOf("class DiffusionStatusResponse(BaseModel):");
   const end = models.indexOf("\nclass ", start + 1);
@@ -154,7 +177,7 @@ test("a status without the baked set never asks for a reload, and the backend re
 });
 
 test("a tensor-parallel load that carries LoRAs on its shards runs a new selection without a reload", () => {
-  // the backend skips the bake on such a load; a reload would bake at load and drop tensor parallelism
+  // The backend skips the bake on such a load; a reload would bake and drop tensor parallelism.
   const tp = { ...int8(), tp_lora: true };
   assert.equal(bakesLorasAtLoad(tp), false);
   assert.equal(loraReloadReason(tp, [{ id: "tarot", weight: 1 }]), null);

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch.optim.Muon on Shard(0) DTensors (native FSDP2 / tensor parallel parameters) steps the whole matrix,
-which is why the registry lets it through: a step on the local shards alone lands far from it."""
+"""Muon steps the whole matrix on native FSDP2."""
 
 import multiprocessing
 import os
@@ -58,5 +57,5 @@ def test_torch_muon_steps_dtensor_shards_as_whole_matrices():
             p.join(300)
         assert [p.exitcode for p in procs] == [0, 0]
         dtensor, per_shard = torch.load(os.path.join(tmp, "r0.pt"))
-    # Newton-Schulz runs in bfloat16: the DTensor step matches the whole-matrix step to bf16 noise, the shard step does not.
+    # Newton-Schulz runs in bfloat16, so allow noise.
     assert dtensor < 0.05 and per_shard > 0.2, (dtensor, per_shard)

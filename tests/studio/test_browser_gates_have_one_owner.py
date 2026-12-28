@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Browser checks that need no backend run once per OS and engine for one change, never less.
-
-The long-chat typing gate builds the frontend and takes 7 to 9 minutes on Linux. It used to run in three
-workflows for the same change, with the same script, browser and inputs.
-"""
-
 import ast
 import fnmatch
 import re
@@ -76,7 +70,7 @@ def _legs(job: dict) -> list[dict]:
 
 
 def _step_runs(condition, leg: dict, os_name: str) -> bool:
-    """Only `matrix.x == 'y'` and `runner.os == 'y'` terms joined by && can switch a leg off."""
+    """Only `matrix.x` and `runner.os` terms joined by && can switch a leg off."""
     text = str(condition or "").strip()
     if "||" in text:
         return True
@@ -93,7 +87,6 @@ def _step_runs(condition, leg: dict, os_name: str) -> bool:
 
 
 def _runs_of(script: str) -> list[tuple[str, str, str]]:
-    """(OS, workflow, job) for each runner that executes the script."""
     pattern = re.compile(rf"python3?\s+tests/studio/{re.escape(script)}\b")
     found = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
@@ -129,7 +122,6 @@ def _matches(path: str, patterns: list[str]) -> bool:
 
 
 def _modules(script: str) -> set[str]:
-    """The script and every tests/studio module it imports, directly or not."""
     seen: set[str] = set()
     todo = [script]
     while todo:

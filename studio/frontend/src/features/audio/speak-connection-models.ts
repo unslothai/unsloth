@@ -4,7 +4,6 @@
 const SELF_HOSTED_TYPES = new Set(["custom", "vllm", "llama_cpp", "lemonade", "unsloth_studio"]);
 const SPEECH_MODEL_ID =
   /kokoro|tts|speech|orpheus|piper|chatterbox|parler|zonos|cosyvoice|(?:^|[\W_])(?:f5|csm|dia|bark|melo|sesame)(?:[\W_\d]|$)/i;
-// A self-hosted server such as speaches lists its speech-to-text models beside its voices.
 const TRANSCRIBE_MODEL_ID =
   /whisper|transcri|parakeet|(?:^|[\W_])(?:asr|stt)(?:[\W_]|$)/i;
 
@@ -14,14 +13,37 @@ export interface ConnectionSpeechModel {
   shutdown_date?: string | null;
 }
 
-// Until the live catalog loads, or when it fails (e.g. a key without Models: Read).
-// Dates from https://developers.openai.com/api/docs/deprecations
+// Shutdown dates: https://developers.openai.com/api/docs/deprecations
 export const OPENAI_FALLBACK_SPEECH_MODELS: readonly ConnectionSpeechModel[] = [
   { id: "gpt-realtime-2.1-mini", max_speed: 1.5 },
   { id: "gpt-4o-mini-tts", max_speed: 4, shutdown_date: "2027-01-06" },
   { id: "tts-1", max_speed: 4, shutdown_date: "2027-01-06" },
   { id: "tts-1-hd", max_speed: 4, shutdown_date: "2027-01-06" },
 ];
+
+const OPENAI_ABOUT: Readonly<Record<string, string>> = {
+  "gpt-realtime-2.1-mini": "The newest. Follows your style notes.",
+  "gpt-4o-mini-tts": "Follows your style notes.",
+  "tts-1": "Quick, for drafts.",
+  "tts-1-hd": "Clearer sound, but slower.",
+};
+
+export function speechModelAbout({ id, shutdown_date }: ConnectionSpeechModel): string | undefined {
+  const ends = shutdown_date
+    ? `Ends ${new Date(shutdown_date).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" })}.`
+    : undefined;
+  return [OPENAI_ABOUT[id], ends].filter(Boolean).join(" ") || undefined;
+}
+
+export function speechModelOrder(id: string): number | undefined {
+  const at = OPENAI_FALLBACK_SPEECH_MODELS.findIndex((model) => model.id === id);
+  return at < 0 ? undefined : at;
+}
+
+export const DEFAULT_VOICE = "alloy";
+
+export const firstVoice = (voices: readonly { id: string }[]): string =>
+  voices.some(({ id }) => id === DEFAULT_VOICE) ? DEFAULT_VOICE : (voices[0]?.id ?? DEFAULT_VOICE);
 
 interface SpeechProvider {
   providerType: string;
@@ -47,13 +69,12 @@ export function connectionSpeechModels(
   now = Date.now(),
 ): ConnectionSpeechModel[] {
   if (isDirectOpenAISpeechProvider(connection)) {
-    // The catalog may be cached in this tab when a model reaches its shutdown date.
     return openAIModels.filter((model) =>
       (!model.shutdown_date || now < Date.parse(model.shutdown_date)) &&
       (!connection.sharedByOwner || connection.models.includes(model.id)),
     );
   }
-  // Azure and other OpenAI-typed endpoints name models by deployment.
+  // Azure uses deployment names.
   return connection.providerType === "openai" ||
     SELF_HOSTED_TYPES.has(connection.providerType)
     ? connection.models

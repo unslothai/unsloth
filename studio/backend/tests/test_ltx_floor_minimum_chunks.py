@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed minimum spatial tile can still shrink its temporal convolution workspace."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -74,7 +72,6 @@ def test_floor_failure_propagates(monkeypatch, oom, count):
 
 
 def _real_floor_vae():
-    """The real Diffusers LTX-2 decoder at fixture size, with the fused modules installed as on a card."""
     mod = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_ltx2")
     torch.manual_seed(0)
     dec = mod.LTX2VideoDecoder3d(
@@ -99,7 +96,7 @@ def _real_floor_vae():
 
 
 def _wide_conv_oom(monkeypatch):
-    """Simulate an allocator refusal for any kT=3 conv over more than one minimum chunk (3 frames + 2 halo)."""
+    """Refuse any kT=3 conv over more than one minimum chunk (3 frames + 2 halo)."""
     real = torch.nn.functional.conv3d
     seen = []
 
@@ -124,7 +121,6 @@ def test_real_decoder_floor_oom_recovers_with_minimum_chunks(monkeypatch):
     with torch.inference_mode():
         ref = vae.decoder(z, None, causal = False)
         ok = tiles.tiled_decode(vae, z, causal = False, return_dict = False)[0]
-        # success path: one attempt, same result as before, no retry
         assert torch.equal(ok, ref)
         assert fused.ENGAGED.get("ltx2_floor_min_chunks", 0) == 0
         seen = _wide_conv_oom(monkeypatch)

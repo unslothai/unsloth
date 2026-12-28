@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Wan2.2 video families resolve their hosted fp8 / int8 denoiser artifacts, so a conventional load seeds them
-instead of quantising the released fp32 shards at load. Hermetic: registry reads only, no torch, no Hub."""
-
 from __future__ import annotations
 
 import pytest
@@ -34,7 +31,6 @@ def test_ti2v_5b_resolves_its_hosted_artifact(scheme):
     assert sources is not None and set(sources) == {"transformer"}
     names = _names(sources["transformer"])
     stem = f"Wan2.2-TI2V-5B-{scheme.upper()}"
-    # A safetensors twin, once hosted, is tried first; today's pickle is next.
     assert names[:2] == (f"{stem}.safetensors", f"{stem}.pt")
 
 
@@ -46,7 +42,7 @@ def test_t2v_a14b_seeds_both_experts_from_their_own_files(scheme):
     assert sources is not None and set(sources) == {"transformer", "transformer_2"}
     tag = scheme.upper()
     assert f"Wan2.2-T2V-A14B-{tag}.pt" in _names(sources["transformer"])
-    # Expert 2 is served by its own row only: falling back to expert 1's name would load the wrong weights.
+    # Expert 2 must not fall back to expert 1's name: that loads the wrong weights.
     assert _names(sources["transformer_2"]) == (
         f"Wan2.2-T2V-A14B-{tag}-2.safetensors",
         f"Wan2.2-T2V-A14B-{tag}-2.pt",
@@ -68,7 +64,7 @@ def test_resident_sizes_price_the_artifact(repo, scheme, gb):
 
 
 def test_nvfp4_rows_are_unchanged():
-    # Raw rows: the NVFP4 switch hides the scheme from the resolver, not from the table.
+    # Raw rows: the NVFP4 switch hides the scheme from the resolver, not the table.
     assert ("nvfp4", "unsloth/Wan2.2-TI2V-5B-NVFP4") in detect_video_family(TI2V_5B).prequant_repos
     a14b = detect_video_family(T2V_A14B)
     assert ("nvfp4", "unsloth/Wan2.2-T2V-A14B-NVFP4") in a14b.prequant_repos
@@ -88,7 +84,6 @@ def test_nvfp4_rows_are_unchanged():
 )
 @pytest.mark.parametrize("scheme", ["fp8", "int8"])
 def test_families_without_a_hosted_artifact_resolve_none(repo, scheme):
-    """HunyuanVideo-1.5 hosts no fp8/int8 denoiser, so nothing may be seeded (it would 404)."""
     fam = detect_video_family(repo)
     assert video_family_prequant_repo(fam, scheme, repo) is None
     assert denoiser_prequant_sources(fam, scheme, repo) is None

@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A consumer install must succeed with no Xcode Command Line Tools, while `--local` must still
-# fail loudly: unsloth-zoo comes from a git+https URL.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -28,10 +26,9 @@ HARNESS
 
 _BIN=$(mktemp -d)
 
-# Each tool is absent, a working stub, or a broken stub like the CLT shim (exists, exits non-zero).
 _mk() { printf '#!/bin/sh\n%s\n' "$2" > "$_BIN/$1"; chmod +x "$_BIN/$1"; }
 
-# PATH is ONLY the sandbox so host /usr/bin/git cannot leak in; bash is invoked absolutely.
+# PATH is ONLY the sandbox so host /usr/bin/git cannot leak in.
 _SH="${BASH:-/bin/bash}"
 
 _run_gate() {
@@ -47,7 +44,6 @@ assert_contains "says CLT are not required"          "$_out" "not required"
 assert_not_contains "never claims CLT are required"  "$_out" "are required"
 
 echo "=== clean Mac: CLT stubs present but non-functional (the real virgin-Mac shape) ==="
-# With no CLT, /usr/bin/git exists and fails when run, so `command -v git` succeeds.
 rm -f "$_BIN"/*
 _mk xcode-select 'exit 1'
 _mk git 'echo "xcrun: error: invalid active developer path" >&2; exit 1'
@@ -88,7 +84,6 @@ assert_contains "uses prebuilt llama.cpp"            "$_out" "using prebuilt lla
 assert_contains "rc 0"                               "$_out" "RC=0"
 
 echo "=== the gate never fires the GUI installer on the consumer path ==="
-# The dialog needs a GUI session a piped or Tauri-spawned install lacks.
 rm -f "$_BIN"/*
 _mk xcode-select 'if [ "$1" = "--install" ]; then echo "GUI-DIALOG-FIRED"; fi; exit 1'
 _out="$(_run_gate false)"
@@ -106,13 +101,13 @@ rm -f "$_BIN"/git
 _r="$(PATH="$_BIN" "$_SH" -c ". '$_FN_FILE'; _has_working_git && echo yes || echo no")"
 assert_eq "absent git -> no" "no" "$_r"
 
-# Never run /usr/bin/git on macOS (CLT shim raises a GUI dialog); an empty marker proves it.
+# Never run /usr/bin/git on macOS, because the CLT shim raises a GUI dialog.
 echo "=== macOS: the CLT git shim is never executed ==="
 rm -f "$_BIN"/*
 _RAN="$(mktemp -u)"
 rm -f "$_RAN"
 _mk git "echo ran >> '$_RAN'; exit 1"
-_mk xcode-select 'exit 1'          # no toolchain selected == a clean Mac
+_mk xcode-select 'exit 1'
 _r="$(PATH="$_BIN" OS=macos _CLT_GIT_SHIM="$_BIN/git" "$_SH" -c \
     ". '$_FN_FILE'; _has_working_git && echo yes || echo no")"
 assert_eq "clean Mac + shim git -> no" "no" "$_r"
@@ -122,7 +117,7 @@ else
     assert_eq "shim git was NOT executed (no GUI dialog)" "not-executed" "not-executed"
 fi
 
-# Intel runners can have a real /usr/bin/git without CLT selected, so real Intel probes it.
+# Intel Macs can have a real git without CLT selected, so it is probed.
 rm -f "$_RAN"
 _mk git "echo ran >> '$_RAN'; exit 0"
 _r="$(PATH="$_BIN" OS=macos MAC_INTEL=true _CLT_GIT_SHIM="$_BIN/git" "$_SH" -c \
@@ -134,7 +129,7 @@ else
     assert_eq "Intel system git WAS executed" "executed" "not-executed"
 fi
 
-# Under Rosetta MAC_INTEL is set but /usr/bin/git is still the shim: _MAC_ROSETTA wins.
+# Under Rosetta MAC_INTEL is set but git is still the shim, so _MAC_ROSETTA wins.
 rm -f "$_RAN"
 _mk git "echo ran >> '$_RAN'; exit 1"
 _r="$(PATH="$_BIN" OS=macos MAC_INTEL=true _MAC_ROSETTA=true _CLT_GIT_SHIM="$_BIN/git" "$_SH" -c \
@@ -146,11 +141,9 @@ else
     assert_eq "Rosetta shim git was NOT executed (no GUI dialog)" "not-executed" "not-executed"
 fi
 
-# Pin the _MAC_ROSETTA assignment: a rename would silently fall back to executing the shim.
 assert_contains "install.sh sets _MAC_ROSETTA when sysctl reports arm64 hardware" \
     "$(sed -n '/^MAC_INTEL=false$/,/^fi$/p' "$INSTALL_SH")" "_MAC_ROSETTA=true"
 
-# A real git elsewhere on PATH (Homebrew) is still probed by executing it.
 rm -f "$_RAN"
 _mk git "echo ran >> '$_RAN'; exit 1"
 _r="$(PATH="$_BIN" OS=macos _CLT_GIT_SHIM=/usr/bin/git "$_SH" -c \

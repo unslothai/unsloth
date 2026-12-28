@@ -27,6 +27,37 @@ LTX25_FILES = [
         for q in ("BF16", "Q2_K", "Q4_K_M", "UD-Q4_K_XL", "Q8_0")
     ),
 ]
+LTX23_FILES = [
+    f"{folder}ltx-2.3-22b-{build}-{q}.gguf"
+    for folder, build in (
+        ("", "dev"),
+        ("distilled/", "distilled"),
+        ("distilled-1.1/", "distilled-1.1"),
+    )
+    for q in ("BF16", "Q2_K", "Q4_K_M", "UD-Q4_K_M", "Q8_0")
+]
+LTX23 = "unsloth/LTX-2.3-GGUF"
+LTX23_PICK = "distilled/ltx-2.3-22b-distilled-Q4_K_M.gguf"
+
+
+def _hub_and_disk(
+    monkeypatch,
+    tmp_path,
+    listed,
+    on_disk = (),
+):
+    """The Hub lists ``listed`` for LTX-2.3; ``on_disk`` is in the only cache."""
+    import huggingface_hub
+    import hub.utils.hf_cache_state as cs
+
+    snap = tmp_path / "models--unsloth--LTX-2.3-GGUF" / "snapshots" / "abc"
+    for name in on_disk:
+        (snap / name).parent.mkdir(parents = True, exist_ok = True)
+        (snap / name).write_bytes(b"GGUF")
+    monkeypatch.setattr(cs, "hf_cache_roots", lambda scan_errors = None: [tmp_path])
+    monkeypatch.setattr(
+        huggingface_hub.HfApi, "list_repo_files", lambda self, *a, **k: list(listed)
+    )
 
 
 def test_h3_default_is_a_keyframes_denoiser_never_the_encoder():
@@ -46,6 +77,43 @@ def test_ltx25_default_is_the_distilled_build():
         gd.pick_default_denoiser("unsloth/LTX-2.5-GGUF", LTX25_FILES)
         == "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf"
     )
+
+
+def test_ltx23_default_is_the_distilled_build_with_its_recipe():
+    from core.inference.video_families import default_video_generation_params
+    from core.inference.video_ltx2 import ltx2_distilled_ids
+
+    pick = gd.pick_default_denoiser(LTX23, LTX23_FILES)
+    assert pick == LTX23_PICK
+    # 8 single passes; the dev files run 40 steps with guidance, STG and modality passes.
+    assert default_video_generation_params(pick, LTX23, family = "ltx-2") == (8, 1.0)
+    assert ltx2_distilled_ids(pick, LTX23)
+
+
+@pytest.mark.parametrize(
+    "on_disk, want",
+    [
+        ((), LTX23_PICK),
+        (("ltx-2.3-22b-dev-Q8_0.gguf",), "ltx-2.3-22b-dev-Q8_0.gguf"),
+        (("ltx-2.3-22b-dev-Q8_0.gguf", LTX23_PICK), LTX23_PICK),
+        (("vae/ltx-2.3-22b-dev_video_vae.safetensors",), LTX23_PICK),
+    ],
+)
+def test_a_pc_with_only_dev_files_downloads_nothing_new(monkeypatch, tmp_path, on_disk, want):
+    _hub_and_disk(monkeypatch, tmp_path, LTX23_FILES, on_disk)
+    assert gd.resolve_default_video_gguf(LTX23) == want
+
+
+def test_a_dev_link_without_its_blob_is_not_on_disk(monkeypatch, tmp_path):
+    dev = "ltx-2.3-22b-dev-Q8_0.gguf"
+    _hub_and_disk(monkeypatch, tmp_path, LTX23_FILES, (dev,))
+    link = next(tmp_path.rglob(dev))
+    link.unlink()
+    try:
+        link.symlink_to(tmp_path / "deleted-blob")
+    except OSError:
+        pytest.skip("this account cannot create symlinks")
+    assert gd.resolve_default_video_gguf(LTX23) == LTX23_PICK
 
 
 def test_companion_files_are_never_a_default():
@@ -182,3 +250,25 @@ def test_begin_load_validates_the_filled_pick(monkeypatch):
         v.VideoBackend.begin_load(backend, "unsloth/MiniMax-H3-GGUF", gpu_ids = [0])
     assert seen["gguf_filename"] == "minimax_h3_fl2va_pruned-Q4_K.gguf"
     assert seen["model_kind"] == "gguf"
+
+
+def test_begin_load_of_the_bare_ltx23_repo_takes_the_distilled_file(monkeypatch, tmp_path):
+    import core.inference.video as v
+
+    _hub_and_disk(monkeypatch, tmp_path, LTX23_FILES)
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _validate(self, repo_id, **kw):
+        seen.update(kw)
+        raise _Stop
+
+    monkeypatch.setattr(v.VideoBackend, "validate_load_request", _validate)
+    monkeypatch.setattr(
+        "core.inference.diffusion_nvfp4_route.plan_nvfp4_route", lambda **k: None, raising = False
+    )
+    with pytest.raises(_Stop):
+        v.VideoBackend().begin_load(LTX23, gpu_ids = [0])
+    assert (seen["gguf_filename"], seen["model_kind"]) == (LTX23_PICK, "gguf")

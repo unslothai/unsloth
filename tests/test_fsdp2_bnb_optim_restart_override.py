@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A restart must keep the 32-bit embedding override: resolve overrides before load_state_dict allocates state."""
+"""Overrides must resolve before load_state_dict allocates state."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def test_local_shard_bnb_restart_keeps_32bit_embedding_override(
     bnb = pytest.importorskip("bitsandbytes")
     import torch
 
-    # On CUDA Unsloth's own 8-bit kernel gives Trainer embeddings 8-bit state by default; keep the 32-bit override.
+    # On CUDA, Unsloth's kernel gives Trainer embeddings 8-bit state by default; keep the 32-bit override.
     monkeypatch.setenv("UNSLOTH_OWN_8BIT_EMBEDDING_STATE", "0")
 
     if device == "cuda" and not torch.cuda.is_available():

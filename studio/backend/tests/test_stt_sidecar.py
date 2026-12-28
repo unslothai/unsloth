@@ -321,6 +321,11 @@ def test_accurate_transcription_keeps_beam_search_default(monkeypatch):
         ("ar-SA", "ar"),
         ("iw-IL", "he"),
         ("nb-NO", "no"),
+        ("Japanese", "ja"),
+        ("english", "en"),
+        ("Haitian Creole", "ht"),
+        ("Tagalog", "tl"),
+        ("klingon", "klingon"),
     ],
 )
 def test_normalize_whisper_language_accepts_bcp47(language, expected):
@@ -1776,8 +1781,7 @@ def test_snapshot_selection_includes_every_indexed_shard():
 
 
 def test_snapshot_selection_rejects_pickle_only_weights():
-    # A custom repo shipping only pytorch_model.bin (pickle) must fail closed:
-    # selecting it would download a checkpoint that runs code at load time.
+    # Pickle weights run code at load time.
     info = SimpleNamespace(
         siblings = [
             _sibling("config.json", 10, "config"),

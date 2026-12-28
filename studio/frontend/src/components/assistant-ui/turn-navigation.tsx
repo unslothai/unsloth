@@ -32,6 +32,7 @@ import {
   subscribeMountedRows,
 } from "@/components/assistant-ui/progressive-messages";
 import {
+  opensTurn,
   threadTurns,
   turnOpenerIdAt,
 } from "@/components/assistant-ui/thread-turns";
@@ -142,7 +143,7 @@ async function jumpToMessageIn(
 ): Promise<void> {
   const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
   let target = viewport.querySelector<HTMLElement>(selector);
-  // The thread mounts only the rows near the reader; ask for this one rather than for all.
+  // Only rows near the reader are mounted; reveal this one, not all.
   if (!target && revealProgressiveRow(viewport, messageId)) {
     target = viewport.querySelector<HTMLElement>(selector);
   }
@@ -279,6 +280,7 @@ function previewText(content: readonly PreviewPart[], maxChars: number) {
 type PreviewMessage = {
   id: string;
   role: string;
+  metadata?: unknown;
   content: readonly PreviewPart[];
 };
 
@@ -288,7 +290,7 @@ function turnReplyText(
 ): string {
   for (let index = start + 1; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role === "user") {
+    if (opensTurn(message)) {
       break;
     }
     if (message.role === "assistant") {
@@ -349,7 +351,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     }
     const messages = thread.messages;
     for (let index = messages.length - 1; index >= 0; index--) {
-      if (messages[index].role === "user") {
+      if (opensTurn(messages[index])) {
         return messages[index].id === previewOpenerId
           ? turnReplyText(messages, index)
           : null;
@@ -753,7 +755,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     <div
       ref={anchorRef}
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
-      // Sticky top-1/2 measures below the viewport's top padding; take half back to centre on the page.
+      // Sticky top-1/2 sits below the viewport's top padding; take half back to centre.
       className="aui-turn-navigator-anchor pointer-events-none select-none sticky top-[calc(50%_-_var(--thread-header-offset,1rem)/2)] z-10 h-0 w-full shrink-0"
     >
       <div

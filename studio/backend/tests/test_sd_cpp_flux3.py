@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native (sd.cpp) FLUX.3 Klein and Klein Base: the single-file assets sd-cli is handed, the text-encoder flag,
-the companion-repo classification, and the architecture gate that keeps a pre-FLUX.3 build off the native route."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -48,12 +45,12 @@ def test_the_gguf_repo_maps_to_its_native_assets(repo, gguf, name, fp8_repo):
     assert fam is not None and fam.name == name
     assert family_sd_cpp_supported(fam)
     assert fam.sd_cpp_vae == (fp8_repo, _VAE_FILE)
-    # sd.cpp detects the FLUX.2 VAE layout itself; the shift is passed since its built-in is still 6.93.
+    # The flow shift is passed because sd.cpp's built-in value is still 6.93.
     assert fam.sd_cpp_vae_format is None
     assert fam.sd_cpp_flow_shift == 16.0
     assert fam.sd_cpp_sampling_method == "euler"
     assert sd_cpp_text_encoders_for(fam, repo, gguf) == (_TE,)
-    # References go through the VAE: no projector is planned, so text-to-image and editing fetch the same files.
+    # References go through the VAE, so no vision projector is planned.
     assert not any(kind == "llm_vision" for _r, _f, kind in fam.sd_cpp_text_encoders)
     assert text_encoder_flags_for_family(name) == ("--llm",)
 
@@ -70,7 +67,7 @@ def test_the_load_plans_the_vae_and_the_encoder(repo, gguf, name, fp8_repo):
 def test_the_encoder_repo_is_a_companion_and_the_fp8_repos_stay_loadable():
     companions = sd_cpp_companion_only_repo_ids()
     assert "unsloth/qwen3-vl-4b-instruct-gguf" in companions
-    # The VAE lives in the prequant repos, which carry real denoisers and must stay in the catalog.
+    # The VAE's prequant repos carry real denoisers and must stay in the catalog.
     assert "unsloth/flux-3-image-klein-fp8" not in companions
     assert "unsloth/flux-3-image-klein-base-fp8" not in companions
 
@@ -177,7 +174,6 @@ def _ref_png(color):
 
 @pytest.mark.parametrize("name", ["flux.3-klein", "flux.3-klein-base"])
 def test_flux3_references_run_natively_without_a_projector(monkeypatch, name):
-    # sd.cpp feeds FLUX.3 references through the VAE: no vision projector, no edit marker. Edit is that same call.
     from PIL import Image
 
     engine = _FakeEngine()
@@ -230,8 +226,7 @@ def test_flux3_references_run_natively_without_a_projector(monkeypatch, name):
 
 
 def test_the_native_load_refuses_the_other_flux3_variant():
-    # The diffusers loader's variant refusal runs on the native path too, right after the assets resolve and before
-    # the sigmas and the native state are built.
+    # The variant check must run after assets resolve and before sigmas and native state are built.
     import inspect
 
     import core.inference.sd_cpp_backend as bk

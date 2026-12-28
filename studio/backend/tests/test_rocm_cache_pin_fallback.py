@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: where the pinned load has no room for the expert cache but RAM holds the memory-mapped one, the
-launch takes that instead of none."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +24,7 @@ WINDOWS = (
     (QWEN, 16, 64, (28, 36), (30, 33)),
     (GEMMA, 16, 64, (21, 29), (24, 27)),
 )
-# RAM short of the mapped experts: the pinned load without the cache stays.
+# RAM short of the mapped experts: the pinned cacheless load stays.
 SHORT = (24, 26)
 
 
@@ -111,3 +108,71 @@ def test_the_mapped_plan_takes_the_prompt_cache_beside_registered_experts(plans)
         for avail in (28, 30, 33)
     ]
     assert sizes == sorted(sizes) and sizes[0] < 4096 < sizes[-1] < 8192, sizes
+
+
+def test_iq3_experts_stay_mapped_where_the_pin_leaves_little_for_saved_chats(tmp_path):
+    card = {"card": "AMD Radeon RX 9070 GRE", "total_mib": 12272, "free_mib": 11891}
+    base = {**card, "ram_mib": 32268, "rocm_answered": True}
+    off = {"env": {"UNSLOTH_ROCM_PIN_KEEPS_CHATS": "0"}}
+    arms = {}
+    for free in (27, 27.5, 28, 29, 30):
+        arms[f"chats{free}"] = {**base, "avail_mib": int(free * 1024)}
+        arms[f"chatsoff{free}"] = {**arms[f"chats{free}"], **off}
+    named = {"extra_args": ["--cache-ram", "1024"]}
+    arms["chatsnamed"] = {**arms["chats28"], **named}
+    arms["chatsnamedoff"] = {**arms["chats28"], **named, **off}
+    ids = {
+        (group, model, arm): f"{group}|{model}|v12|g4|r32|{arm}"
+        for group in ("rocm-linux", "rocm-win")
+        for model in ("qwen4_35b_a3b_iq3xxs", QWEN, GEMMA)
+        for arm in arms
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(list(ids.values()), {}, release)], {**H.PROFILES, **arms})[
+        0
+    ]
+    for group in ("rocm-linux", "rocm-win"):
+        saved = {}
+        for free in (27, 27.5, 28, 29, 30):
+            for model in ("qwen4_35b_a3b_iq3xxs", QWEN, GEMMA):
+                new, old = (
+                    plans[ids[group, model, f"{a}{free}"]][2] for a in ("chats", "chatsoff")
+                )
+                if model == "qwen4_35b_a3b_iq3xxs":
+                    saved[free] = int(H.flag(new, "--cache-ram"))
+                    for flag in (
+                        "-c",
+                        "--parallel",
+                        "--spec-type",
+                        "--moe-cache-mib",
+                        "--fit-target",
+                    ):
+                        assert H.flag(new, flag) == H.flag(old, flag), (group, free, flag)
+                    if 27 < free < 30:
+                        assert H.flag(old, "--load-mode") == "none", (group, free)
+                        assert int(H.flag(old, "--cache-ram")) < 2048, (group, free)
+                        assert H.flag(new, "--load-mode") is None, (group, free)
+                        continue
+                assert new == old, (group, model, free)
+        assert min(saved.values()) >= 2048, (group, saved)
+        named_rows = [
+            plans[ids[group, "qwen4_35b_a3b_iq3xxs", a]][2] for a in ("chatsnamed", "chatsnamedoff")
+        ]
+        assert named_rows[0] == named_rows[1], group
+
+
+def test_the_expert_copy_on_windows_leaves_the_saved_chats_their_room(tmp_path):
+    arms = {}
+    for vram, free in ((8, 30.5), (12, 30.5), (16, 31)):
+        arms[f"copy{vram}"] = {
+            "total_mib": vram * 1024 - 16,
+            "free_mib": vram * 1024 - 400,
+            "ram_mib": 48384,
+            "avail_mib": int(free * 1024),
+            "rocm_answered": True,
+        }
+    ids = [f"rocm-win|qwen4_35b_a3b_iq3xxs|v{arm[4:]}|g4|r64|{arm}" for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for cid in ids:
+        assert int(H.flag(plans[cid][2], "--cache-ram")) >= 2048, (cid, plans[cid][1])

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unset speed on an int8 load of a card without bfloat16 (T4, RTX 20) resolves `eager`, not `off` (no GPU)."""
-
 from __future__ import annotations
 
 import ast
@@ -91,7 +89,7 @@ def test_the_env_switch_keeps_off(turing, monkeypatch, value):
 
 
 def test_the_load_keeps_the_int8_attention_rule_of_an_unset_speed():
-    """INT8 attention stays limited to the models measured for an unset speed (FLUX.2 klein is not one of them)."""
+    """INT8 attention at an unset speed stays limited to measured models; FLUX.2 klein is not one."""
     src = (Path(speed.__file__).resolve().parent / "diffusion.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     line = {

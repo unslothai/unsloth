@@ -68,7 +68,7 @@ def test_ctx_checkpoints_and_cache_ram_bounds():
         LoadRequest(model_path = "owner/repo", ctx_checkpoints = CTX_CHECKPOINTS_MAX).ctx_checkpoints
         == CTX_CHECKPOINTS_MAX
     )
-    # -1 is "no limit" and 0 disables the cache, so both are inside the range
+    # -1 means no limit and 0 disables the cache.
     assert LoadRequest(model_path = "owner/repo", cache_ram = -1).cache_ram == -1
     assert LoadRequest(model_path = "owner/repo", cache_ram = 0).cache_ram == 0
     for field, bad in (
@@ -91,7 +91,6 @@ def test_integer_fields_reject_json_booleans(field):
 
 @pytest.fixture
 def memory_settings(monkeypatch):
-    """Stand in for utils.model_memory_settings, which needs the settings DB."""
     state = {"keep_resident": False, "no_ram_reserve": False}
     module = _types.ModuleType("utils.model_memory_settings")
     module.get_model_memory_settings = lambda: (
@@ -118,7 +117,7 @@ def test_auto_and_unknown_modes_emit_nothing(memory_settings):
 
 
 def test_an_explicitly_typed_load_mode_still_wins(memory_settings):
-    # The control emits before the extras, so a flag typed for this load is appended after it and wins.
+    # The control emits before extras, so a flag typed for this load wins.
     managed, extras = apply_load_mode_policy(
         ["--load-mode", "dio", "--top-k", "20"],
         supports_load_mode = True,
@@ -129,7 +128,7 @@ def test_an_explicitly_typed_load_mode_still_wins(memory_settings):
 
 
 def test_the_route_strips_an_inherited_load_mode(memory_settings):
-    # A trailing alias resets the whole mode in llama.cpp, so the route drops an inherited copy.
+    # A trailing alias resets the whole load mode in llama.cpp.
     inherited = ["--no-mmap", "--mlock", "--top-k", "20"]
     assert strip_shadowing_flags(
         inherited,
@@ -182,7 +181,7 @@ def test_a_build_without_load_mode_falls_back_to_the_deprecated_spellings(memory
     assert apply_load_mode_policy([], supports_load_mode = False, requested_load_mode = "none")[0] == [
         "--no-mmap"
     ]
-    # No pre-enum spelling for these two, so they are skipped rather than approximated
+    # mmap and dio have no pre-enum spelling.
     for mode in ("mmap", "dio"):
         assert (
             apply_load_mode_policy([], supports_load_mode = False, requested_load_mode = mode)[0] == []
@@ -231,7 +230,7 @@ def test_swa_checkpoints_is_the_same_setting():
 
 
 def test_the_effective_checkpoint_count_comes_from_the_extras():
-    """Extras override the typed flag (llama.cpp is last-wins), so the budget must read the extras."""
+    """llama.cpp is last-wins, so the budget must read the extras."""
     assert parse_ctx_checkpoints_override(["--ctx-checkpoints", "256"]) == 256
     assert parse_ctx_checkpoints_override(["--swa-checkpoints=8"]) == 8
     assert parse_ctx_checkpoints_override(["-ctxcp", "4", "--ctx-checkpoints", "16"]) == 16
@@ -244,7 +243,6 @@ def test_the_effective_checkpoint_count_comes_from_the_extras():
 
 
 def test_the_checkpoint_flag_falls_back_to_the_legacy_spelling():
-    """Older builds expose only --swa-checkpoints, so the probe must fall back to the legacy spelling."""
     import inspect
 
     from core.inference import llama_cpp
@@ -255,12 +253,12 @@ def test_the_checkpoint_flag_falls_back_to_the_legacy_spelling():
     assert "supports_ctx_checkpoints = ctx_checkpoints_flag is not None" in probe
     load = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
     assert "cmd.extend([str(_ctxcp_flag), str(int(ctx_checkpoints))])" in load
-    # The Windows tuning goes through the list the arch-crash respawn strips, not cmd.
+    # Windows tuning goes through the list the arch-crash respawn strips.
     assert "cmd.extend(_cache_flags_emitted)" in load
 
 
 def test_an_unsupported_draft_cache_dtype_is_dropped_not_launched():
-    """llama-server exits on a dtype it cannot map, and by then the old model is gone."""
+    """llama-server exits on an unmappable dtype, after the old model is gone."""
     import inspect
 
     from core.inference import llama_cpp
@@ -322,7 +320,7 @@ def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped, env_p
         else:
             monkeypatch.delenv(name, raising = False)
     backend = _loaded_backend()
-    # Auto and a pinned f16 both record (f16, f16), whatever the launch ran.
+    # Auto and pinned f16 both record (f16, f16), whatever the launch ran.
     backend._requested_cache_types = ("f16", "f16")
     backend._cache_type_kv_auto_stepped = stepped
     assert backend._runtime_matches_intent(_intent(), None) is True
@@ -369,7 +367,7 @@ def test_dedupe_reloads_on_a_tuning_change(changed):
 
 
 def test_dedupe_reloads_when_the_draft_cache_is_cleared():
-    # Clearing back to the f16 default must relaunch; both sides hold what was REQUESTED.
+    # Both sides hold the REQUESTED draft cache type.
     backend = _loaded_backend()
     backend._requested_spec_draft_cache_type = "q8_0"
     assert backend._runtime_matches_intent(_intent(), None) is False
@@ -388,7 +386,6 @@ def test_dedupe_ignores_the_tuning_for_diffusion():
 
 
 def test_the_coexistence_estimate_charges_the_requested_checkpoints():
-    """Checkpoint size scales with slot context, so the training guard must charge the requested count."""
     import inspect
 
     from routes import inference as inference_routes
@@ -401,7 +398,6 @@ def test_the_coexistence_estimate_charges_the_requested_checkpoints():
     assert "ctx_checkpoints" in inspect.signature(inference_routes._gguf_runtime_bytes).parameters
     source = inspect.getsource(inference_routes._guard_chat_load_against_training)
     assert 'ctx_checkpoints = getattr(request, "ctx_checkpoints", None)' in source
-    # _estimate_gguf_kv_gb wraps _gguf_runtime_bytes; both links are asserted.
     assert "ctx_checkpoints = ctx_checkpoints" in inspect.getsource(
         inference_routes._estimate_gguf_kv_gb
     )
@@ -421,7 +417,7 @@ def test_override_store_round_trip():
         }
     )
     assert entry["load_mode"] == "mmap+mlock"
-    # 0 and -1 are values, not "unset", so both are stored
+    # 0 and -1 are values, not "unset".
     assert entry["ctx_checkpoints"] == 0
     assert entry["cache_ram"] == -1
     assert entry["spec_draft_cache_type"] == "q8_0"
@@ -441,7 +437,6 @@ def test_override_store_drops_values_the_loader_would_refuse():
 
 
 def test_override_store_drops_a_draft_dtype_without_a_separate_drafter():
-    # ngram loads no draft model, so a draft cache dtype is meaningless.
     entry = normalize_model_override({"speculative_type": "ngram", "spec_draft_cache_type": "q8_0"})
     assert "spec_draft_cache_type" not in entry
 
@@ -456,5 +451,5 @@ def test_override_kwargs_forward_only_what_the_load_reads():
     kwargs = model_override_load_kwargs(override, is_gguf = True)
     for key, value in override.items():
         assert kwargs[key] == value
-    # Of these, an MLX load reads only the prompt cache size.
+    # An MLX load reads only the prompt cache size.
     assert model_override_load_kwargs(override, is_gguf = False) == {"cache_ram": 2048}

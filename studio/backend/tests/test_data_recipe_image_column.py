@@ -199,7 +199,7 @@ def test_a_full_run_writes_images_that_dataset_pages_show(tmp_path, provider, mo
         zip_path.unlink()
         assert filename.endswith(".zip")
         assert sorted(n for n in names if n.startswith("images/")) == [
-            str(p.relative_to(dataset_dir)) for p in images
+            p.relative_to(dataset_dir).as_posix() for p in images
         ]
 
 
@@ -315,13 +315,25 @@ def test_an_image_only_local_recipe_gets_a_key_and_the_image_route(inject):
     assert painter["skip_health_check"] is True
     assert painter["inference_parameters"] == {
         "generation_type": "image",
-        "timeout": 600,
+        "timeout": 2400,
         "extra_body": {"steps": 1, "response_format": "b64_json"},
     }
     writer = recipe["model_configs"][1]
     assert writer["inference_parameters"]["extra_body"] == {
         "chat_template_kwargs": {"enable_thinking": False}
     }
+
+
+def test_the_image_timeout_covers_the_requests_queued_ahead(inject):
+    recipe = _local_recipe()
+    recipe["model_configs"][0]["inference_parameters"].update(max_parallel_requests = 2, timeout = None)
+    inject(recipe, chat_loaded = False)
+    assert recipe["model_configs"][0]["inference_parameters"]["timeout"] == 1200
+
+    recipe = _local_recipe()
+    recipe["model_configs"][0]["inference_parameters"]["timeout"] = 30
+    inject(recipe, chat_loaded = False)
+    assert recipe["model_configs"][0]["inference_parameters"]["timeout"] == 30
 
 
 def test_a_local_image_column_with_no_image_model_loaded_is_refused(inject):
