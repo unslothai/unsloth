@@ -9,6 +9,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, List, Optional, Union
 from loggers import get_logger
+from utils.upright import open_upright
 
 logger = get_logger(__name__)
 
@@ -153,9 +154,9 @@ class DeepSeekOCRDataCollator:
         if isinstance(image, Image.Image):
             return image.convert("RGB")
         if isinstance(image, dict) and image.get("bytes") is not None:
-            return Image.open(io.BytesIO(image["bytes"])).convert("RGB")
+            return open_upright(io.BytesIO(image["bytes"])).convert("RGB")
         if isinstance(image, (str, bytes, os.PathLike)):
-            return Image.open(image).convert("RGB")
+            return open_upright(image).convert("RGB")
         raise ValueError(f"Unsupported image for DeepSeek OCR: {type(image).__name__}")
 
     def _process_image(self, image):
@@ -274,59 +275,3 @@ class DeepSeekOCRDataCollator:
             "images_seq_mask": images_seq_mask,
             "images_spatial_crop": torch.cat([row["images_spatial_crop"] for row in rows], dim = 0),
         }
-
-
-@dataclass
-class VLMDataCollator:
-    """Generic VLM data collator for various processors (Qwen2VL, LLaVA, etc.)."""
-
-    processor: Any
-    max_length: int = 2048
-    ignore_index: int = -100
-    mask_input_tokens: bool = True
-
-    def __call__(self, batch: List[dict]) -> dict:
-        """Collate a batch of VLM samples."""
-        all_messages = []
-        all_images = []
-
-        for sample in batch:
-            messages = sample.get("messages", [])
-            all_messages.append(messages)
-
-            for msg in messages:
-                content = msg.get("content", [])
-                if isinstance(content, list):
-                    for item in content:
-                        if isinstance(item, dict):
-                            img = item.get("image")
-                            if img is not None:
-                                all_images.append(img)
-
-        texts = [
-            self.processor.apply_chat_template(msgs, tokenize = False, add_generation_prompt = False)
-            for msgs in all_messages
-        ]
-
-        inputs = self.processor(
-            text = texts,
-            images = all_images if all_images else None,
-            return_tensors = "pt",
-            padding = True,
-            truncation = True,
-            max_length = self.max_length,
-        )
-
-        labels = inputs["input_ids"].clone()
-
-        if hasattr(self.processor, "tokenizer"):
-            pad_token_id = self.processor.tokenizer.pad_token_id
-        else:
-            pad_token_id = self.processor.pad_token_id
-
-        if pad_token_id is not None:
-            labels[labels == pad_token_id] = self.ignore_index
-
-        inputs["labels"] = labels
-
-        return inputs

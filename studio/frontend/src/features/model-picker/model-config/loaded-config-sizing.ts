@@ -6,7 +6,6 @@ import type { PerModelConfig } from "./per-model-config";
 const sizing = (c: PerModelConfig) =>
   [c.customContextLength ?? null, c.maxSeqLength ?? null, c.nParallel ?? null].join();
 
-/** A one-time load's Auto sizing is kept. */
 export function withSavedSizing(
   loaded: PerModelConfig,
   saved: PerModelConfig | null,

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_PARALLEL="ep=N,tp=M" on gloo CPU ranks: losses, gradients and the saved adapter match one process."""
 
 from __future__ import annotations
 
@@ -48,7 +47,7 @@ def work(tmp_path_factory):
         num_key_value_heads = 2,
         head_dim = 32,
         num_experts = 8,
-        # Every expert gets a token each step: per-expert modules skip an idle expert, one process steps it at zero.
+        # Every expert gets a token each step; one process steps an idle per-expert module at zero.
         num_experts_per_tok = 4,
         decoder_sparse_step = 1,
         mlp_only_layers = [],
@@ -73,7 +72,7 @@ def work(tmp_path_factory):
         ("loaded", "ep=2,tp=2", 4, 2),
         ("loaded-qlora", "ep=2,tp=2", 4, 2),
         ("plain", "ep=2,dp=4,tp=2", 8, 4),
-        # Without clipping, expert replicas are summed only right before the optimizer step.
+        # Unclipped, expert replicas are summed only just before the optimizer step.
         ("noclip", "ep=2,dp=4,tp=2", 8, 4),
     ],
     ids = [
@@ -91,7 +90,7 @@ def test_matches_one_process(work, mode, layout, world, dp):
     if "qlora" in mode:
         pytest.importorskip("bitsandbytes")
     if "qlora" in mode:
-        # One process keeps 4-bit experts in 16 or 32 bits: the reference is dp=2,tp=2 with whole experts.
+        # One process keeps 4-bit experts in 16 or 32 bits, so the reference is dp=2,tp=2.
         one = _run(work, "whole-qlora", 4, "dp=2,tp=2", mode = "qlora", family = _FAMILY)[0]
     else:
         whole = mode.replace("loaded", "plain")
@@ -104,7 +103,7 @@ def test_matches_one_process(work, mode, layout, world, dp):
         held = r["frozen"] if mode == "attention" else r["experts"]
         assert held
         ids = {n.split(".experts.")[1].split(".")[0] for n in held}
-        if any(i.isdigit() for i in ids):  # one module per expert (Transformers 4.x)
+        if any(i.isdigit() for i in ids):
             assert len(ids) == 2, ids
         else:
             assert mode != "attention" or all(shape[0] == 2 for shape in held.values())
@@ -114,7 +113,7 @@ def test_matches_one_process(work, mode, layout, world, dp):
     if "qlora" in mode:
         _close_adapter(work, "whole-qlora", f"{layout}-{mode}")
     else:
-        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}", 5e-4)
+        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}")
 
 
 def test_a_head_split_by_vocabulary_is_saved_whole(work):
@@ -130,7 +129,6 @@ def test_a_head_split_by_vocabulary_is_saved_whole(work):
 
 @pytest.mark.parametrize("mode", ["loaded-logits", "loaded-logits-qlora"], ids = ["16bit", "4bit"])
 def test_the_saved_adapter_answers_as_the_trained_model(work, monkeypatch, mode):
-    """Losses that look right say nothing about the file: load it in one process and compare logits."""
     if "qlora" in mode:
         pytest.importorskip("bitsandbytes")
         if _fused_experts():
@@ -170,9 +168,7 @@ def test_multimodal_families_match_one_process(work, family, mode):
         assert r["loss"] == pytest.approx(one["loss"], abs = 1e-2 if rounding else 2e-4)
     if "qlora" not in mode:
         assert all(r["norm"][0] == pytest.approx(one["norm"][0], rel = 1e-3) for r in ranks)
-        _same_adapter(
-            work, f"{family}-one-{mode}", f"{family}-{mode}", 2e-3
-        )  # AdamW scales up rounding noise
+        _same_adapter(work, f"{family}-one-{mode}", f"{family}-{mode}")
 
 
 @pytest.mark.parametrize(
@@ -192,7 +188,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     saved = work / "ep=2,tp=2-plain" / "checkpoint-2"
     resumed = _run(work, f"resumed-{name}", world, layout, accumulate, resume = saved, **kwargs)[0]
     assert resumed["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4)
-    _same_adapter(work, "one2-plain", f"resumed-{name}", 5e-4)
+    _same_adapter(work, "one2-plain", f"resumed-{name}")
 
 
 @pytest.mark.parametrize(
@@ -200,7 +196,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     [
         ("ep=2,tp=2,cp=2", "8", "both tp=2 and cp=2"),
         ("ep=2,tp=2,fsdp=1", "4", "both tp=2 and fsdp=1"),
-        ("ep=2,pp=2,tp=2", "8", "cannot be combined with pp=2"),
+        ("ep=2,pp=2,tp=2", "8", "both tp=2 and pp=2"),
         ("ep=4,tp=2", "4", "must divide the number of ranks"),
         ("ep=2,tp=3", "4", "must divide the number of ranks"),
     ],
@@ -243,7 +239,7 @@ def test_a_token_part_and_its_inverse():
 
 
 def test_experts_that_are_the_layers_own_child_are_left_to_expert_parallel(monkeypatch):
-    """Gemma 4's block is the experts' LoRA wrapper: a GPU load cut it for expert parallel, so tensor parallel skips it."""
+    """A GPU load already cut these for EP."""
     torch = pytest.importorskip("torch")
     from unsloth.models import tp_native as tpn
 

@@ -6,6 +6,7 @@
 import { Button } from "@/components/ui/button";
 import { openImageViewer } from "@/components/image-viewer";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
@@ -36,6 +37,8 @@ import {
   ToolFallbackTrigger,
 } from "./tool-fallback";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
+import { VersionNote } from "./version-note";
 
 function ImageGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={ImageIcon} {...props} />;
@@ -122,13 +125,14 @@ const imageFilenameFromPrompt = (prompt: string, mime: string): string => {
   return `${slug || "generated-image"}.${extensionForMime(mime)}`;
 };
 
-const formatGeneratedImageLabel = (prompt: string): string => {
+const formatGeneratedImageLabel = (prompt: string, edited: boolean): string => {
+  const did = edited ? "Edited picture" : "Generated image";
   if (!prompt) {
-    return "Generated image";
+    return did;
   }
   return prompt.length > 80
-    ? `Generated image: ${prompt.slice(0, 80)}…`
-    : `Generated image: ${prompt}`;
+    ? `${did}: ${prompt.slice(0, 80)}…`
+    : `${did}: ${prompt}`;
 };
 
 // Takes text: `size?.match` guards only nullish, and a number has no .match.
@@ -270,6 +274,7 @@ function SandboxMediaFigure({
           </div>
         ) : null}
       </div>
+      <VersionNote state={state} url={url} />
       {caption ? (
         <figcaption className="line-clamp-4 w-full whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
           {caption}
@@ -299,6 +304,7 @@ function GeneratedImagePlaceholder({ label }: { label: string }) {
 
 const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   toolCallId,
+  toolName,
   args,
   result,
   status,
@@ -314,6 +320,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     typeof (result as ImageGenerationResult).image_b64 === "string";
   const imageResult = isImageResult ? (result as ImageGenerationResult) : null;
   const localResult = isImageResult ? null : sandboxMediaResult(result);
+  const sessionId = useSideSession(localResult ? folderSession(localResult) : "");
   const localImageName = localResult?.images.find(
     (name): name is string => typeof name === "string" && name.length > 0,
   );
@@ -365,6 +372,9 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     canExpand: boolean;
   } | null>(null);
   const captionRef = useRef<HTMLDivElement | null>(null);
+  const waitsForAnswer = useChatRuntimeStore((state) =>
+    Object.prototype.hasOwnProperty.call(state.toolConfirmations, toolCallId),
+  );
   const isPendingImage = !imagePart && !localImageName && isRunning;
 
   const promptOverflowMeasured = promptOverflow?.prompt === captionPrompt;
@@ -413,10 +423,10 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     (promptOverflowMeasured ? promptCanExpand : promptLikelyNeedsExpansion) &&
     !promptExpanded;
 
-  const runningLabel = "Generating image…";
+  const runningLabel = toolName === "edit_picture" ? "Editing picture…" : "Generating image…";
   const completedLabel = errorText
     ? notGeneratedLabel("Image", errorText)
-    : formatGeneratedImageLabel(prompt);
+    : formatGeneratedImageLabel(prompt, toolName === "edit_picture");
 
   const showPreview = () => {
     if (!imagePart) {
@@ -452,6 +462,15 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     showPreview();
   };
 
+  if (isPendingImage && waitsForAnswer) {
+    return (
+      <div className="aui-tool-fallback-root flex w-full items-start gap-2 py-1 text-sm text-muted-foreground" data-slot="picture-asked-for">
+        <ImageGlyph className="mt-0.5 size-4 shrink-0" />
+        <span className="line-clamp-4 min-w-0 break-words">{prompt}</span>
+      </div>
+    );
+  }
+
   if (isPendingImage) {
     return (
       <div className="aui-tool-fallback-root w-full py-1">
@@ -479,7 +498,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && localImageName ? (
           <SandboxMediaFigure
             kind="image"
-            url={sandboxFilePath(folderSession(localResult), localImageName)}
+            url={sandboxFilePath(sessionId, localImageName)}
             filename={baseName(localImageName)}
             title={imageTitle}
             caption={captionPrompt}
@@ -594,6 +613,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   const prompt = toolArgText((args as { prompt?: unknown })?.prompt).trim();
   const isRunning = isToolCallRunning(status);
   const localResult = sandboxMediaResult(result);
+  const sessionId = useSideSession(localResult ? folderSession(localResult) : "");
   const videoFile = localResult?.files?.find((file) =>
     VIDEO_FILE.test(file.name),
   );
@@ -633,7 +653,7 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         {localResult && videoFile ? (
           <SandboxMediaFigure
             kind="video"
-            url={sandboxFilePath(folderSession(localResult), videoFile.name)}
+            url={sandboxFilePath(sessionId, videoFile.name)}
             filename={baseName(videoFile.name)}
             title={prompt || "Generated video"}
             caption={prompt}

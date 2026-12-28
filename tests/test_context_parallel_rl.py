@@ -172,7 +172,6 @@ def _args(**kw):
         ("dpo_trainer", {"padding_free": True}, "padding_free"),
         ("dpo_trainer", {"precompute_ref_log_probs": True}, "precompute_ref_log_probs"),
         ("dpo_trainer", {"generate_during_eval": True}, "generate_during_eval"),
-        ("grpo_trainer", {"use_vllm": True}, "vLLM"),
         ("grpo_trainer", {"per_device_train_batch_size": 3}, "multiples of num_generations"),
         ("grpo_trainer", {"scale_rewards": "batch"}, "per-group reward scaling"),
         ("grpo_trainer", {"multi_objective_aggregation": "normalize_then_sum"}, "per-group"),
@@ -182,6 +181,36 @@ def test_unsupported_rl_configs_are_refused(kind, attrs, message):
     trainer = types.SimpleNamespace(args = _args(**attrs), _generate = None, eval_dataset = None)
     with pytest.raises(NotImplementedError, match = message):
         cp._check_rl_config(trainer, kind)
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [{"vllm_mode": "colocate"}, {"vllm_mode": "server"}, {"vllm_tensor_parallel_size": 2}],
+    ids = ["own", "server", "tensor_parallel_size"],
+)
+def test_grpo_with_vllm_splits_the_rows_over_the_peers(engine):
+    args = _args(use_vllm = True, **engine)
+    trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None, use_vllm = True)
+    cp._check_rl_config(trainer, "grpo_trainer")
+    prompts = [f"p{i // 4}" for i in range(8)]
+    assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) == slice(4, 8)
+    trainer.model = types.SimpleNamespace(
+        vllm_engine = types.SimpleNamespace(_unsloth_tensor_parallel = 2), training = True
+    )
+    assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) is None
+    with pytest.raises(NotImplementedError, match = "cp alone or with dp"):
+        cp._check_rl_config(trainer, "grpo_trainer")
+
+
+@pytest.mark.parametrize("axis", ["UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE"])
+def test_grpo_with_vllm_beside_model_shards_is_refused(axis, monkeypatch):
+    monkeypatch.setenv(axis, "2")
+    args = _args(use_vllm = True, vllm_mode = "server")
+    trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None)
+    with pytest.raises(NotImplementedError, match = "cp alone or with dp"):
+        cp._check_rl_config(trainer, "grpo_trainer")
+    args.use_vllm = False
+    cp._check_rl_config(trainer, "grpo_trainer")
 
 
 def test_grpo_without_generate_hook_is_refused():
@@ -199,7 +228,9 @@ def _fake_trainer_class(log):
         def __init__(self, args):
             self.args = args
             self.model = torch.nn.Linear(1, 1)
-            self.accelerator = types.SimpleNamespace(device = torch.device("cpu"))
+            self.accelerator = types.SimpleNamespace(
+                device = torch.device("cpu"), gather_for_metrics = lambda x: x
+            )
 
         def training_step(self, model, inputs):
             self._prepare_inputs(inputs)
@@ -270,6 +301,39 @@ def test_rl_scopes_keep_generation_unsharded(monkeypatch, kind):
         assert ("same", ["p"]) in log
 
 
+@pytest.mark.parametrize("kind", ["dpo_trainer", "grpo_trainer"])
+def test_rl_neftune_uses_width_before_decoder_sharding(monkeypatch, kind):
+    manager = _manager(0)
+    monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a: None)
+    monkeypatch.setattr(cp, "_check_cp_trainer", lambda *a: None)
+    monkeypatch.setattr(cp, "ContextParallelManager", lambda size, backend: manager)
+    monkeypatch.setattr(cp, "gather_sequence", lambda x, manager: torch.cat([x, x], dim = 1))
+
+    class Decoder(_Decoder):
+        def forward(
+            self,
+            input_ids = None,
+            **kwargs,
+        ):
+            return (self.embed_tokens(input_ids),)
+
+    class Trainer(_fake_trainer_class([])):
+        def __init__(self, args):
+            super().__init__(args)
+            self.model = Decoder()
+
+    cp.patch_rl_trainer(Trainer, kind)
+    model = Trainer(_args(neftune_noise_alpha = 5.0)).model
+    embed = model.embed_tokens
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_pre_hook(lambda m, args: seen.append(m.neftune_noise_alpha))
+    with cp._manager_scope(manager):
+        model(input_ids = torch.arange(7)[None])
+    model(input_ids = torch.arange(7)[None])
+    assert seen == [pytest.approx(5.0 * (4 / 7) ** 0.5), 5.0]
+
+
 def test_rl_trainers_refuse_ring(monkeypatch):
     Trainer = _fake_trainer_class([])
     cp.patch_rl_trainer(Trainer, "dpo_trainer")
@@ -290,6 +354,7 @@ def _accelerate_cp_accelerator(monkeypatch, cp_size):
         def __init__(self):
             self.state = types.SimpleNamespace(parallelism_config = ParallelismConfig())
             self.device = torch.device("cpu")
+            self.gather_for_metrics = lambda x: x
 
     return _Accelerator()
 
@@ -303,7 +368,9 @@ def test_rl_trainers_refuse_transformers_cp(monkeypatch, kind, route, cp_size, u
     monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a: None)
     monkeypatch.setattr(cp, "_check_cp_trainer", lambda *a: None)
     monkeypatch.setattr(cp, "attach_rl_hooks", lambda *a: None)
-    monkeypatch.setattr(cp, "ContextParallelManager", lambda size, backend: object())
+    monkeypatch.setattr(
+        cp, "ContextParallelManager", lambda size, backend: types.SimpleNamespace(size = size)
+    )
     accelerator = _accelerate_cp_accelerator(monkeypatch, cp_size)
     args_pc = accelerator.state.parallelism_config if route == "parallelism_config" else None
 

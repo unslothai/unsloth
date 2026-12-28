@@ -8618,7 +8618,9 @@ def test_an_mlx_count_merges_memory_into_the_normalized_developer_turn(monkeypat
     from core import chat_memory
 
     monkeypatch.setattr(
-        chat_memory, "context", lambda *_: {"text": "Remembered preference: concise answers"}
+        chat_memory,
+        "context",
+        lambda *_, persist = False: {"text": "Remembered preference: concise answers"},
     )
     backend = _RenderRecordingBackend()
     _count_route(
@@ -9089,6 +9091,7 @@ def test_a_screenshot_request_lifts_the_soft_token_budget_for_its_own_calls_only
     assert backend.count_chat_tokens(turn, images = [object()], computer_use = True) == 1122
     assert backend.count_chat_tokens(turn, images = [object()]) == 282
     assert backend.image_tokens(1008, 560) == 1120
+    assert backend.image_tokens(1008, 560, screenshot = False) == 280
     for computer_use in (True, False):
         assert list(backend.generate_chat_response(turn, computer_use = computer_use)) == ["done"]
     assert streamed == [1121, 281]

@@ -23,6 +23,7 @@ from typing import Any, Callable
 import httpx
 
 from utils import gpu_stop
+from utils.windows_power import full_speed_without_window
 
 DEFAULT_CTX = 16384
 LOAD_TIMEOUT_S = 1800.0
@@ -326,7 +327,11 @@ class NativeClefAgent:
         cancelled: Callable[[], bool] | None = None,
         clef_answers: bool = True,
     ):
-        from core.inference.llama_cpp import LlamaCppBackend, _llama_server_key_via_env
+        from core.inference.llama_cpp import (
+            LlamaCppBackend,
+            _llama_server_key_via_env,
+            keep_vulkan_kernels,
+        )
         from utils.process_lifetime import (
             adopt_pid,
             child_popen_kwargs,
@@ -350,6 +355,7 @@ class NativeClefAgent:
         LlamaCppBackend._clear_device_placement_env(env)
         if gpu:
             self.device = _pick_device(binary, env)
+            keep_vulkan_kernels(env, binary)
             placement = ["-ngl", "-1", "--device", self.device]
         else:
             self.device = "cpu"
@@ -423,6 +429,7 @@ class NativeClefAgent:
             raise
         finally:
             log.close()
+        full_speed_without_window(self._process)
         adopt_pid(self._process.pid)
         self._client = httpx.Client(trust_env = False, timeout = DECIDE_TIMEOUT_S)
         try:

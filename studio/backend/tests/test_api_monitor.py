@@ -81,7 +81,6 @@ def test_partial_terminal_api_usage_is_emitted_once(terminal, status):
 
 def test_terminal_callback_runs_outside_monitor_lock():
     lock_was_free = []
-    monitor = ApiMonitor()
 
     def callback(_receipt):
         acquired = monitor._lock.acquire(blocking = False)
@@ -90,7 +89,7 @@ def test_terminal_callback_runs_outside_monitor_lock():
             monitor._lock.release()
         assert monitor.snapshot()
 
-    monitor.set_terminal_callback(callback)
+    monitor = ApiMonitor(terminal_callback = callback)
     entry_id = _start(
         monitor,
         endpoint = "/v1/messages",

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows stand-ins for SciPy, scikit-learn and Numba, for _USERS only. Stdlib only: Studio loads this by path."""
+"""SciPy/scikit-learn/Numba stand-ins for _USERS where missing; stdlib only, as Studio loads this by path."""
 
 import builtins
 import copy
 import functools
+import importlib.machinery
+import pkgutil
 import sys
 import threading
 import types
@@ -24,17 +26,50 @@ _USERS = {
     "sentence_transformers.": ("scipy", "sklearn"),
     "whisper.timing": ("numba",),
 }
+# Only where Studio can install what they ask for.
+_USERS_WITH_FETCH = {
+    "audiotools.core.audio_signal": ("scipy", "librosa"),
+    "audiotools.core.display": ("librosa",),
+    "audiotools.core.util": ("librosa",),
+}
 _PIP_NAMES = {"sklearn": "scikit-learn"}
+# Studio on Linux and macOS: installs a package, returns why it is still missing or None.
+_fetch = None
+
+
+def _real(name):
+    problem = _fetch(name.partition(".")[0])
+    if problem:
+        raise ImportError(problem)
+    return pkgutil.resolve_name(name)
+
+
+class _OnDemand:
+    """A function or class whose package is installed when it is first used."""
+
+    def __init__(self, name):
+        self.__name__ = self.__qualname__ = name
+
+    def __call__(self, *args, **kwargs):
+        return _real(self.__name__)(*args, **kwargs)
+
+    def __getattr__(self, attribute):
+        if attribute.startswith("_"):
+            raise AttributeError(attribute)
+        return getattr(_real(self.__name__), attribute)
 
 
 def _not_here(name):
+    if _fetch is not None:
+        return _OnDemand(name)
     package = name.partition(".")[0]
     package = _PIP_NAMES.get(package, package)
+    why = " on Windows because Smart App Control can refuse it" if sys.platform == "win32" else ""
 
     def use(*args, **kwargs):
         raise ImportError(
-            f"{name} needs {package}, which Unsloth Studio does not install on Windows because Smart App Control "
-            f"can refuse it. To add it, run: pip install {package}"
+            f"{name} needs {package}, which Unsloth Studio does not install{why}. "
+            f"To add it, run: pip install {package}"
         )
 
     use.__name__ = use.__qualname__ = name
@@ -301,11 +336,23 @@ class _Loader:
         _finish(module.__name__, module)
 
 
+def _is_installed(package):
+    if sys.modules.get(package, package) is None:  # leave_installed_ones_out
+        return False
+    spec = importlib.machinery.PathFinder.find_spec(package)
+    return spec is not None and spec.origin is not None  # None: a folder that an uninstall left
+
+
 class _Finder:
     unsloth_without_scipy = True
 
     def __init__(self):
         self._busy = threading.local()
+
+    def fetch_with(self, fetch):
+        global _fetch
+        _fetch = fetch
+        _USERS.update(_USERS_WITH_FETCH)
 
     def find_spec(
         self,
@@ -315,6 +362,8 @@ class _Finder:
     ):
         packages = _packages_for(name)
         if packages is None or getattr(self._busy, "name", None) == name:
+            return None
+        if sys.platform != "win32" and all(map(_is_installed, packages)):
             return None
         self._busy.name = name
         try:
@@ -338,11 +387,13 @@ def leave_installed_ones_out():
         sys.modules.setdefault(name, None)
 
 
-def install():
+def install(fetch = None):
     """Call before the packages above are imported. Safe to call again, also from a second copy of this file."""
-    if sys.platform != "win32":
+    ours = [finder for finder in sys.meta_path if getattr(finder, "unsloth_without_scipy", False)]
+    finder = ours[0] if ours else _Finder()
+    if fetch is not None:
+        finder.fetch_with(fetch)
+    if ours:
         return False
-    if any(getattr(finder, "unsloth_without_scipy", False) for finder in sys.meta_path):
-        return False
-    sys.meta_path.insert(0, _Finder())
+    sys.meta_path.insert(0, finder)
     return True

@@ -18,6 +18,13 @@ OWN = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 ADAM_TORCH = os.path.join(REPO, "unsloth", "bnb_shim", "bitsandbytes", "optim", "_adam_torch.py")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)

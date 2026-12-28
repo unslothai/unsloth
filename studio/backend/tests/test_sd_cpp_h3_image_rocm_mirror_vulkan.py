@@ -94,6 +94,7 @@ def amd_host(monkeypatch, tmp_path, fake_settings):
     for env in _ENVS:
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(sd_backend, "_image_mirror_vulkan_logged", set(), raising = False)
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
 
     def _make(
         system = "Linux",

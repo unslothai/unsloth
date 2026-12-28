@@ -180,6 +180,16 @@ test("tool-loop truncation metadata accumulates across stream events", () => {
   });
 });
 
+test("a fit that only left out thoughts does not rename the policy of the cut", () => {
+  const rolling = { dropped_messages: 2, boundary_messages: 2, fits: true };
+  const reset = { ...rolling, checkpoint: true };
+  const thoughts = { ...reset, dropped_messages: 0 };
+  assert.ok(!("checkpoint" in mergeContextTruncation(rolling, thoughts)));
+  assert.ok(!("checkpoint" in mergeContextTruncation(thoughts, rolling)));
+  assert.equal(mergeContextTruncation(reset, thoughts).checkpoint, true);
+  assert.equal(mergeContextTruncation(thoughts, thoughts).checkpoint, true);
+});
+
 test("compaction counts accumulate and stay absent on a plain rolling window", () => {
   const plain = mergeContextTruncation(
     { dropped_messages: 1, fits: true },

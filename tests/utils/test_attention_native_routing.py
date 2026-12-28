@@ -97,7 +97,7 @@ def _dense(monkeypatch, dtype, mask):
 
 
 def _gqa_falls_to_math(Q, K, masked):
-    # Expand K/V if there is no enable_gqa, or GQA gets only math or nothing and expanding gets a faster kernel.
+    # Expand K/V without enable_gqa, or if GQA gets only math or nothing and expanding is faster.
     if not ad.SDPA_HAS_GQA:
         return True
     mask = (
@@ -172,7 +172,7 @@ def test_bf16_causal_gqa_keeps_flash_gqa(monkeypatch):
     [((10, 0), False), ((10, 3), False), ((9, 0), True), ((12, 0), True), ((8, 0), True)],
 )
 def test_cudnn_over_varlen_only_on_the_measured_arch(monkeypatch, capability, expect_varlen):
-    # At mean segment length 1767, cuDNN per segment beats varlen on B200 but is much slower on H100.
+    # cuDNN per segment beats varlen on B200 for long segments, not on H100.
     monkeypatch.setattr(ad, "_sdpa_backend_state", lambda *a: (True, CUDNN))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
     lengths = (1500, 2000, 1800)
@@ -208,7 +208,7 @@ def test_select_prefers_native_over_xformers(monkeypatch, use_varlen):
     monkeypatch.setattr(ad, "HAS_XFORMERS", True)
     monkeypatch.setattr(ad, "_NATIVE_BEATS_XFORMERS", True)
     monkeypatch.setattr(ad, "_SDPA_PACKED_SEGMENTS", True)
-    # Dense calls keep xformers: block-diagonal causal_mask, no KV-cache expansion on fp32 decode.
+    # Dense calls keep xformers: block-diagonal mask, no KV expansion on fp32 decode.
     assert ad.select_attention_backend(use_varlen) == (ad.SDPA if use_varlen else ad.XFORMERS)
     monkeypatch.setattr(ad, "_NATIVE_BEATS_XFORMERS", False)
     assert ad.select_attention_backend(use_varlen) == ad.XFORMERS
@@ -292,7 +292,7 @@ def test_packed_segments_opt_out_keeps_xformers_for_packed_calls(monkeypatch):
 def test_sentence_unpadding_keeps_xformers_when_training_prefers_native(monkeypatch):
     from unsloth.models import _sentence_transformer_unpadding as unpad
 
-    # _XFormersBidirectionalMask is read from unsloth.utils.packing at call time.
+    # Patched in packing, where it is read at call time.
     monkeypatch.setattr(packing, "_XFormersBidirectionalMask", object())
     monkeypatch.setattr(ad, "_ring_attention_active", lambda: False)
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", False)

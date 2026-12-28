@@ -1415,6 +1415,17 @@ def test_prose_citations_without_code_are_unchanged():
     )
 
 
+@pytest.mark.parametrize("gap", ["", " ", "\n"])
+def test_a_cube_root_is_not_a_citation(gap):
+    sources = [{"url": f"https://{name}.com", "title": name} for name in "abc"]
+    root = r"$\sqrt" + gap + "[3]{V}$"
+    report = f"The radius is {root} [3], and \\[ d = \\sqrt[2]{{A}} \\] holds [2]."
+    assert _validate_report_sources(report, sources) == (
+        f"The radius is {root} [c](https://c.com), "
+        "and \\[ d = \\sqrt[2]{A} \\] holds [b](https://b.com)."
+    )
+
+
 def _install_probe_backends(monkeypatch, llama, native) -> None:
     """Pass an exception as a backend to make its probe raise."""
 
@@ -1773,6 +1784,39 @@ def test_a_bare_read_timeout_is_reported_as_a_named_stall(monkeypatch, lines, ex
                 _waiting_run(0), [{"role": "user"}], report_progress = False
             )
         )
+
+
+class _LongThoughtResponse(_ReadTimeoutResponse):
+    async def aiter_lines(self):
+        yield "data: " + json.dumps({"choices": [{"delta": self._lines[0]}]})
+        await asyncio.sleep(0.8)
+        yield 'data: {"choices": [{"delta": {"content": "report"}}]}'
+
+
+@pytest.mark.parametrize(
+    "delta",
+    (
+        {"reasoning_content": "plan"},
+        {
+            "content": "",
+            "reasoning": "plan",
+            "reasoning_details": [{"type": "reasoning.text", "text": "plan"}],
+        },
+    ),
+    ids = ("canonical", "openrouter"),
+)
+def test_thinking_past_the_first_output_budget_is_not_a_silent_model(monkeypatch, delta):
+    """#8838: OpenRouter streams the thought in reasoning_details, not reasoning_content."""
+    _install_fake_client(monkeypatch, [_LongThoughtResponse([delta])])
+    monkeypatch.setattr(research_runs.db, "append_worker_event", lambda *_a, **_k: 1)
+    supervisor = _make_supervisor(_noop_check_active)
+    run = _waiting_run(30.0)
+    run["config"]["budgets"]["firstOutputTimeoutSeconds"] = 0.4
+
+    report, reasoning, _finish, _usage = asyncio.run(
+        supervisor._stream_completion(run, [{"role": "user"}], report_progress = False)
+    )
+    assert (report, reasoning) == ("report", "plan")
 
 
 def test_model_wait_budget_stays_bounded_for_any_request_budget():

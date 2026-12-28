@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+from functools import partial
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -14,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -44,7 +46,7 @@ from core.inference.llama_server_args import (
 from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
-from utils.account_context import is_owner_context, via_api_key_context
+from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
@@ -156,6 +158,9 @@ class ChatRagKnowledgeBaseSource(BaseModel):
 
     type: Literal["kb"]
     kbId: str = Field(min_length = 1, max_length = 256)
+    moreKbIds: Optional[list[Annotated[str, Field(min_length = 1, max_length = 256)]]] = Field(
+        None, max_length = 50
+    )
 
 
 class ChatCompareSettings(BaseModel):
@@ -410,10 +415,19 @@ _SkillName = Annotated[str, Field(max_length = 64)]
 SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
 
 
+def _instructions_file(value: Optional[str]) -> Optional[str]:
+    from core.project_instructions import normalize_instructions_file
+    return normalize_instructions_file(value)
+
+
+InstructionsFile = Annotated[Optional[str], AfterValidator(_instructions_file)]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
+    instructionsFile: InstructionsFile = None
     # None inherits account defaults; an empty list disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
     skillChoices: SkillChoices = Field(default_factory = dict)
@@ -515,6 +529,13 @@ class ProjectFileDiff(BaseModel):
 
 class ChatAgentsMd(BaseModel):
     text: str = ""
+    projectInstructions: Optional[str] = None
+
+
+class ChatProjectInstructions(BaseModel):
+    text: str
+    source: Literal["text", "file"]
+    fileError: Optional[str]
 
 
 class ChatProjectDeleted(ChatProject):
@@ -526,6 +547,8 @@ class ChatProjectDeleted(ChatProject):
 class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
+    instructionsFile: InstructionsFile = None
+    instructionsFileFor: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     # Merged into the saved ones; null restores the skill's switch in Settings.
     skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
@@ -773,6 +796,10 @@ class ChatSettingsPayload(BaseModel):
     artifactsEnabled: Optional[bool] = None
     showCanvasMenuItem: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    # The apps new chats start with; [] means every enabled one.
+    mcpChatServerIds: Optional[list[Annotated[str, Field(max_length = 256)]]] = Field(
+        default = None, max_length = 64
+    )
     confirmToolCalls: Optional[bool] = None
     # "full" (Full access) is session-only by design and never persisted.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
@@ -1188,34 +1215,6 @@ def _cancel_deleted_research_runs(request: Request, run_ids: list[str]) -> None:
             )
 
 
-def _cancel_active_research(request: Request, thread_ids: list[str]) -> None:
-    if not thread_ids:
-        return
-    try:
-        from storage import research_runs_db
-    except Exception:  # noqa: BLE001 - research storage optional/unavailable
-        return
-    supervisor = getattr(request.app.state, "research_supervisor", None)
-    for thread_id in thread_ids:
-        try:
-            active = research_runs_db.list_active(thread_id)
-        except Exception:  # noqa: BLE001
-            continue
-        for run in active:
-            try:
-                status = research_runs_db.request_cancel(run["id"])
-                if status == "cancelling" and (
-                    supervisor is not None or policy.installation_has_managed_accounts()
-                ):
-                    cancel_account_run(request, run["id"], supervisor_name = "research_supervisor")
-            except Exception:  # noqa: BLE001
-                logger.warning(
-                    "chat_history.cancel_active_research_failed run_id=%s",
-                    run.get("id"),
-                    exc_info = True,
-                )
-
-
 def _cancel_research_runs(request: Request, run_ids: list[str]) -> None:
     if not run_ids:
         return
@@ -1292,9 +1291,40 @@ async def delete_threads(
     await run_in_threadpool(drop_attachment_copies, files)
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(_forget_claude_agent_sessions, payload.ids)
+    await run_in_threadpool(_forget_prompts, payload.ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+class TemporaryChatsEnded(BaseModel):
+    ids: list[str] = Field(max_length = 1000)
+
+
+@router.post("/temporary/ended")
+def end_temporary_chats(
+    payload: TemporaryChatsEnded, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list[str]]:
+    from core.inference.tools import remove_tool_outputs
+    from state.active_generations import active_thread_ids
+
+    busy = set(active_thread_ids(current_account_id()))
+    kept = []
+    for thread_id in dict.fromkeys(payload.ids):
+        if get_chat_thread(thread_id) is not None:
+            continue
+        if thread_id in busy or not remove_tool_outputs(thread_id):
+            kept.append(thread_id)
+        _forget_prompts([thread_id])
+    return {"kept": kept}
+
+
+def _forget_prompts(thread_ids) -> None:
+    """A reply that still runs would put them back, so its chat is forgotten when it ends."""
+    from core.inference.llama_cpp import forget_chats
+    from state.active_generations import when_idle
+
+    when_idle(thread_ids, partial(forget_chats, current_account_id()))
 
 
 def _forget_claude_agent_sessions(thread_ids) -> None:
@@ -1669,11 +1699,20 @@ def _require_ui_for_project_skills() -> None:
         )
 
 
+def _require_instructions_owner() -> None:
+    if not is_owner_context() or via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Choose the file in the owner's Studio session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    if payload.instructionsFile:
+        _require_instructions_owner()
     if payload.skillChoices and get_chat_project(payload.id) is None:
         _require_ui_for_project_skills()
     try:
@@ -1754,8 +1793,26 @@ def get_agents_md(
     project_id: Optional[str] = Query(None), current_subject: str = Depends(get_current_subject)
 ):
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
+
     project = get_chat_project(project_id) if project_id else None
-    return ChatAgentsMd(text = agents_md_text(project))
+    return ChatAgentsMd(
+        text = agents_md_text(project),
+        projectInstructions = project_instructions_text(project) if project else None,
+    )
+
+
+@router.get("/projects/{project_id}/instructions", response_model = ChatProjectInstructions)
+def get_project_instructions(project_id: str, current_subject: str = Depends(get_current_subject)):
+    from core.project_instructions import resolve_instructions
+
+    project = get_chat_project(project_id)
+    if project is None:
+        raise HTTPException(status_code = 404, detail = "Project not found")
+    text, from_file, error = resolve_instructions(project)
+    return ChatProjectInstructions(
+        text = text, source = "file" if from_file else "text", fileError = error
+    )
 
 
 @router.patch("/projects/{project_id}", response_model = ChatProject)
@@ -1782,6 +1839,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
+    if "instructionsFile" in patch:
+        _require_instructions_owner()
     if {"skillChoices", "folderSkills"} & patch.keys():
         _require_ui_for_project_skills()
     try:
@@ -1789,7 +1848,10 @@ def patch_project(
     except ProjectWorkspaceUnavailableError as exc:
         raise _project_workspace_unavailable_error(exc) from exc
     if project is not None:
-        project = update_chat_project(project_id, patch)
+        try:
+            project = update_chat_project(project_id, patch)
+        except ProjectWorkingFolderConflictError as exc:
+            raise HTTPException(status_code = 409, detail = str(exc)) from exc
     if project is None:
         raise HTTPException(
             status_code = 404,
@@ -2206,6 +2268,7 @@ async def delete_project(
         logger.warning("failed to delete RAG sources for project %s", project_id, exc_info = True)
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
     await run_in_threadpool(_forget_claude_agent_sessions, member_ids)
+    await run_in_threadpool(_forget_prompts, member_ids)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
@@ -2857,6 +2920,7 @@ async def clear_history(
     await run_in_threadpool(
         _forget_claude_agent_sessions, list(dict.fromkeys(thread_ids + cleared))
     )
+    await run_in_threadpool(_forget_prompts, thread_ids + cleared)
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
@@ -2981,6 +3045,9 @@ def _drop_file_history(thread_id: str) -> None:
 class ChatRewindRequest(BaseModel):
     # The rewound user messages, from the chosen one to the selected branch's tip.
     turn_ids: list[Annotated[str, Field(min_length = 1, max_length = 256)]] = Field(max_length = 5000)
+    hidden_turn_ids: list[Annotated[str, Field(min_length = 1, max_length = 256)]] = Field(
+        default = [], max_length = 5000
+    )
     dry_run: bool = False
     force: bool = False
 
@@ -3011,9 +3078,13 @@ def rewind_thread_files(
             return any(os.path.realpath(w) == workdir for w in tools._workdir_calls)
 
     try:
-        report = file_history.store().rewind(
+        history = file_history.store()
+        turn_ids = history.with_hidden_turns(
+            thread_id, payload.turn_ids, payload.hidden_turn_ids, tools._history_walk, busy
+        )
+        report = history.rewind(
             thread_id,
-            payload.turn_ids,
+            turn_ids,
             tools._history_walk,
             dry_run = payload.dry_run,
             force = payload.force,

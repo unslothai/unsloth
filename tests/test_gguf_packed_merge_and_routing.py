@@ -56,7 +56,7 @@ class _Block(nn.Module):
 @pytest.mark.parametrize("targets", (["q"], ["q", "k"]))
 @pytest.mark.parametrize("permuted", (False, True))
 def test_merge_adapter_then_export_writes_the_unmerged_base(targets, permuted):
-    # After merge_adapter(), the dense copy must stay the base, or exports add the delta twice.
+    # merge_adapter() must leave the dense copy as base, or exports add the delta twice.
     peft = pytest.importorskip("peft")
     permutation = (
         torch.randperm(64, generator = torch.Generator().manual_seed(3)) if permuted else None
@@ -113,7 +113,7 @@ def test_a_second_lora_after_unload_keeps_the_merged_weights(unload):
 
 
 def test_overlapping_recomputes_on_two_threads_leave_the_flag_off():
-    # Autograd runs each device's backward on its own thread, so recomputes overlap without nesting.
+    # Each device's autograd backward has its own thread: recomputes overlap without nesting.
     zoo_gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
     if not hasattr(zoo_gc, "_gradient_checkpoint_recompute_marker"):
         pytest.skip("this unsloth_zoo has no recompute marker")
@@ -221,7 +221,7 @@ def test_the_planner_measures_what_a_kept_packed_layer_holds(dtype, reuse):
 
 @pytest.mark.parametrize("cached", (False, True))
 def test_the_fused_lora_replay_counts_the_weight_it_keeps(cached, monkeypatch):
-    # A dequant-cache entry predates the measurement, so nothing is counted while the cache holds any.
+    # A dequant-cache entry predates the measurement: count nothing while the cache holds any.
     if not torch.cuda.is_available() or not has_real_cuda():
         pytest.skip("counts CUDA allocations")
     from unsloth.kernels.utils import matmul_lora
@@ -436,14 +436,13 @@ def test_zoo_linear_takes_a_bias_of_another_dtype_like_the_reference():
 
 @pytest.mark.parametrize("pre_merged", (False, True))
 def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypatch, pre_merged):
-    # The merge must decode the base in float32, not round it through bf16 first.
     peft = pytest.importorskip("peft")
     from transformers import LlamaConfig, LlamaForCausalLM
 
     from unsloth.save import unsloth_generic_save
 
     if not torch.cuda.is_available():
-        # A GPU-less runner may report a CUDA build, but the merge asks for the GPU name.
+        # GPU-less runners may report a CUDA build, but the merge asks the GPU name.
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "")
     config = LlamaConfig(
         hidden_size = 64,

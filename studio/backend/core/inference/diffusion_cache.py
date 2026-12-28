@@ -84,7 +84,7 @@ def auto_static_skip_entry(*identifiers: Optional[str]) -> Optional[dict]:
 
 
 def skip_tier(requested: Optional[str], effective: Optional[str]) -> Optional[str]:
-    """An explicit off/eager stays lossless even when quant forces a compile."""
+    """Explicit off/eager stays lossless even if quant forces a compile."""
     asked = str(requested or "").strip().lower()
     return asked if asked in ("off", "eager") else effective
 
@@ -95,7 +95,7 @@ def auto_static_skip_plan(
     default_steps: Optional[int],
     env: Optional[dict] = None,
 ) -> Optional[dict]:
-    """speed_mode is the tier the user asked for; the skip is lossy."""
+    """speed_mode is the user's requested tier; the skip is lossy."""
     if auto_step_skip_disabled(env):
         return None
     if isinstance(identifiers, str) or identifiers is None:
@@ -432,7 +432,7 @@ def _compile_hooked_block_inners(transformer: Any, logger: Any = None) -> int:
 
 
 def _unhook_first_block_cache(transformer: Any) -> bool:
-    """False means cannot verify, so the caller must keep the marker."""
+    """False: cannot verify, so the caller must keep the marker."""
     # Another CacheMixin cache (MagCache/PAB) is not ours to tear down.
     config = getattr(transformer, "_cache_config", None)
     if config is not None and type(config).__name__ != "FirstBlockCacheConfig":
@@ -468,7 +468,7 @@ def _first_block_cache_is_hooked(transformer: Any) -> bool:
 
 
 def _restore_hooked_block_inners(transformer: Any) -> None:
-    """Must run before disable_cache, or a stale compiled wrapper stays on the forward path."""
+    """Must run before disable_cache, or a stale compiled wrapper stays."""
     try:
         modules = list(transformer.modules())
     except Exception:  # noqa: BLE001 -- not a torch module (tests/fakes): nothing armed
@@ -594,7 +594,7 @@ def install_fbcache_counter() -> bool:
         if counts is None:
             counts = {"computed": 0, "skipped": 0}
             self.__dict__[_FBC_COUNTS_ATTR] = counts
-        # A non-bool decision is not coerced: that would sync on a device tensor.
+        # Coercing a non-bool would sync on a device tensor.
         if compute is True:
             counts["computed"] += 1
         elif compute is False:
@@ -658,7 +658,7 @@ def fbcache_counts(pipe: Any, *, reset: bool = False) -> Optional[dict]:
 
 
 def _register_layer_split_blocks(transformer: Any) -> bool:
-    """Register a copy of the base's metadata: register writes _cls into it."""
+    """Register a copy of base metadata: register writes _cls into it."""
     try:
         import dataclasses
 
@@ -707,7 +707,7 @@ def _first_device(obj: Any) -> Any:
 
 
 def install_fbcache_split_guard() -> bool:
-    """Must run before enable_cache, which binds new_forward at hook registration."""
+    """Must run before enable_cache, which binds new_forward."""
     try:
         from diffusers.hooks.first_block_cache import FBCBlockHook
     except Exception:  # noqa: BLE001 - no FBCache in this diffusers
@@ -770,7 +770,7 @@ def _split_mixed_stream_tail_residuals(tail_hidden: Any, head_output: Any) -> Op
 
 
 def _rebind_fbcache_block_hooks(transformer: Any) -> None:
-    """register_hook binds new_forward at registration, so adopted hooks must be rebound."""
+    """register_hook binds new_forward, so adopted hooks must be rebound."""
     try:
         import functools
 
@@ -883,7 +883,7 @@ def apply_step_cache(
     if is_layer_split(transformer) and not (
         install_fbcache_split_guard() and _register_layer_split_blocks(transformer)
     ):
-        # Without the guard the tail hook subtracts tensors on two different cards.
+        # Without the guard the tail hook subtracts tensors on two cards.
         _warn(logger, mode, RuntimeError("denoiser is split across cards; running uncached"))
         return None
     # Must precede enable_cache, which raises on unregistered block classes.
@@ -914,7 +914,6 @@ def apply_step_cache(
             logger, mode, RuntimeError("pipeline __call__ opens no cache_context; running uncached")
         )
         return None
-    # Prefix-KV shortens the sequence after step 1, which would fail at step 2.
     if _reuses_prefix_kv(pipe, transformer) and not (
         length_changes_ok and install_fbcache_length_guard()
     ):
@@ -957,7 +956,7 @@ def apply_step_cache(
             except Exception:  # noqa: BLE001 - marker is best-effort
                 pass
     install_fbcache_counter()
-    # Before the engage: afterwards partial and foreign installs look identical.
+    # Before engaging: afterwards partial and foreign installs look alike.
     hooked_before = _first_block_cache_is_hooked(transformer)
     try:
         try:

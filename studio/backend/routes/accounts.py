@@ -17,6 +17,7 @@ from models.auth import (
     AccountActiveRequest,
     AccountListResponse,
     AccountModelAccessRequest,
+    AccountPermissionsRequest,
     AccountResponse,
     AccountSetupResponse,
     CreateAccountRequest,
@@ -115,6 +116,16 @@ def retire_account_roots(account: AccountContext):
     from core.inference import page_read_ahead
 
     page_read_ahead.forget(account.account_id)
+    from core.inference.llama_cpp import forget_chats
+
+    # None: replies without a chat id. Each one still ending would put its prompt back.
+    running = [None, *active_generations.active_thread_ids(account.account_id)]
+    run_as(
+        account,
+        active_generations.when_idle,
+        running,
+        lambda _ids: forget_chats(account.account_id),
+    )
     run_as(account, close_mcp_sessions)
     run_as(account, invalidate_tool_cache)
     from storage.studio_db import close_wal_keeper_for
@@ -263,6 +274,19 @@ def set_account_model_access(account_id: str, payload: AccountModelAccessRequest
         result = storage.set_account_model_allowlist(account_id, payload.model_allowlist)
     # A shared resident it may no longer use needs a fresh, gated load to join again.
     account_access.retire_resident_shares(account_id)
+    return result
+
+
+@router.put("/{account_id}/permissions", response_model = AccountResponse)
+def set_account_permissions(account_id: str, payload: AccountPermissionsRequest):
+    with _account_errors():
+        result = storage.set_account_permissions(account_id, payload.permissions)
+    if payload.permissions.get("mcp") is False:
+        from core.inference.mcp_client import close_mcp_sessions, invalidate_tool_cache
+
+        account = AccountContext(result["account_id"], result["username"], result["role"])
+        run_as(account, close_mcp_sessions)
+        run_as(account, invalidate_tool_cache)
     return result
 
 

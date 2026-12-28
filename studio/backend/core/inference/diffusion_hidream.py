@@ -7,6 +7,8 @@ from typing import Any, Optional
 
 from loggers import get_logger
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 logger = get_logger(__name__)
 
 HIDREAM_FAMILY_NAME = "hidream-i1"
@@ -55,7 +57,7 @@ def hidream_te4_kwargs(
             mode = normalize_te_quant(te_quant_mode)
             denied = getattr(precision, "_te_family_denied", None)
             allowed = not (callable(denied) and denied(getattr(fam, "name", None), mode))
-            # fp8 needs fp8 support; int8 ConvRot file runs as plain tensors on Apple Silicon.
+            # The int8 ConvRot file runs as plain tensors on Apple Silicon.
             fp8_engages = (
                 mode in (TE_QUANT_FP8, "int8")
                 and te_quant_supported(target, TE_QUANT_FP8)
@@ -92,7 +94,6 @@ def hidream_te4_kwargs(
                 hf_token = hf_token,
                 scheme = scheme,
                 logger = logger,
-                # The int8 file carries no lm_head.
                 trim_lm_head = scheme == "int8",
                 config_subfolder = "",
                 config_overrides = {
@@ -152,6 +153,7 @@ def hidream_te4_kwargs(
             setattr(text_encoder_4, TE_RUNTIME_SCHEME_ATTR, "fp8")
             logger.info("diffusion.hidream: TE4 layerwise fp8 cast engaged")
         except Exception as exc:  # noqa: BLE001 -- best-effort like the generic TE pass
+            raise_if_load_stopped()
             # A half-cast encoder cannot run dense.
             logger.warning("diffusion.hidream: TE4 fp8 cast failed, reloading dense: %s", exc)
             text_encoder_4 = LlamaForCausalLM.from_pretrained(

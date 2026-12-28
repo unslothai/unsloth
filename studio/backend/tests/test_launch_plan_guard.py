@@ -113,6 +113,20 @@ def _report(bad, what):
     assert not bad, f"{len(bad)} cells {what}:\n" + "\n".join(bad[:40])
 
 
+def test_qwen4_parks_only_two_slots_on_nvidia_linux(plan):
+    parked = [
+        (cid, cell["model"][:6], cell["group"], _int(_flag(argv, "--parallel", "-np")))
+        for cid, _, cell, argv, _ in _launches(plan)
+        if cell["model"].startswith(("qwen4_", "qwen38_flash_next"))
+        and _int(_flag(argv, "--preempt-ram"))
+    ]
+    assert parked
+    _report(
+        [cid for cid, *where in parked if where != ["qwen4_", "cuda-linux", 2]],
+        "park chats never measured",
+    )
+
+
 def test_every_cell_launches(plan):
     missing = [
         f"{cid}: {row.get('error')}"
@@ -404,7 +418,7 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
         cell = f"{group}|qwen4_35b_a3b_q4kxl|v100|g4|r128|"
         for name in ("gfx1151_hip", "gfx1151_torch"):
             old, new = cell + name, cell + name + "_pk"
-            on = (group, name) == ("rocm-linux", "gfx1151_torch")
+            on = name == "gfx1151_torch"
             assert added(new) - added(old) == (kernels if on else set()), new
             assert (
                 H.summary(res[new], plan["models_dir"]).split(" env")[0]
@@ -414,9 +428,9 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
     assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
     assert not kernels & added("rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pk")
     five = kernels - {"GGML_HIP_LI_WMMA", "GGML_HIP_HC_UPMIX"}
-    for group, want in (("rocm-linux", five), ("rocm-win", set())):
+    for group in ("rocm-linux", "rocm-win"):
         old = f"{group}|qwen36_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
-        assert added(old + "_pk") - added(old) == want
+        assert added(old + "_pk") - added(old) == five
         assert (
             H.summary(res[old + "_pk"], plan["models_dir"]).split(" env")[0]
             == (H.summary(res[old], plan["models_dir"]).split(" env")[0])

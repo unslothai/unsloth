@@ -24,7 +24,7 @@ export function useKeylessExampleAccess(isOwner: boolean): KeylessExampleAccess 
   });
   const cloudflareUrl = usePlatformStore((state) => state.cloudflareUrl);
   const settingsOpen = useSettingsDialogStore((state) => state.open);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cloudflareUrl and settingsOpen are triggers, not inputs
+  // biome-ignore lint/correctness/useExhaustiveDependencies: triggers
   useEffect(() => {
     if (!isOwner) {
       return;

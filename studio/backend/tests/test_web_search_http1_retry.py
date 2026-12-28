@@ -9,6 +9,7 @@ import sys
 import types
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 from core.inference import tools
 
@@ -273,7 +274,7 @@ def test_dns_replay_keeps_the_connect_cap_and_remaining_budget(
     fake_ddgs.state["error"] = DNS_FAILURE
     client = fake_ddgs.HttpClient(timeout = budget)
     clock = iter([100.0, 102.0])
-    monkeypatch.setattr(tools.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, tools.time, "monotonic", lambda: next(clock))
     client.request("GET", "https://x/")
     [(_, _, config)] = fake_ddgs.replays
     assert config["timeout"].connect == connect
@@ -304,7 +305,7 @@ def test_duckduckgo_reset_replays_without_following_redirects(fake_ddgs):
 def test_error_after_the_timeout_is_spent_is_not_replayed(fake_ddgs, monkeypatch, error):
     fake_ddgs.state["error"] = error
     clock = iter([100.0, 104.5])
-    monkeypatch.setattr(tools.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, tools.time, "monotonic", lambda: next(clock))
     with pytest.raises(FakeDDGSException) as caught:
         fake_ddgs.HttpClient(timeout = 4).request("GET", "https://x/")
     assert caught.value is error

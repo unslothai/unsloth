@@ -75,23 +75,20 @@ def _engine(
     pipe._unsloth_loras_baked = True
     object.__setattr__(engine._state, "transformer_quant", "int8")
     assert D._pin_baked_lora_scales(pipe, torch.device("cpu")) == len(layers) * len(names)
-    if router is not None:
-
-        def second_card():
-            copy = mg.build_replica(dit, torch.device("cpu"))
-            # On a real second card a copy never shares the source's memory; built outside inference mode, as there.
-            with torch.inference_mode(False):
-                for layer in _lora_layers(copy):
-                    layer.scaling = {n: s.clone() for n, s in layer.scaling.items()}
-            return copy
-
-        router.replica_factory = second_card
     monkeypatch.setattr(
         engine,
         "_resolve_lora_set",
         lambda specs, **_kw: tuple((n, PATHS[n], float(w)) for n, w in specs),
     )
     return engine, pipe, router
+
+
+def test_the_copy_holds_scales_of_its_own_that_can_be_written(monkeypatch):
+    engine, pipe, router = _engine(monkeypatch, two_cards = True)
+    _sweep(engine, GRID[:1], batch_size = 2)  # built at the first step, inside inference mode
+    for mine, first in zip(_lora_layers(router.replica), _lora_layers(pipe.transformer)):
+        assert not mine.scaling["style"].is_inference()
+        assert mine.scaling["style"].data_ptr() != first.scaling["style"].data_ptr()
 
 
 def _sweep(engine, strengths, **call):
@@ -176,7 +173,9 @@ def test_the_compiled_calls_stay_warm_for_a_new_strength_only(monkeypatch):
     assert not router.warm_replica  # the layers' off flag is one
 
 
-@pytest.mark.parametrize("why", ["switch", "copy out of date", "scale is no tensor", "lokr"])
+@pytest.mark.parametrize(
+    "why", ["switch", "copy out of date", "scale is no tensor", "lokr", "norms"]
+)
 def test_a_copy_that_cannot_follow_is_built_again(monkeypatch, why):
     alone, _pipe, _none = _engine(monkeypatch, two_cards = False)
     engine, pipe, router = _engine(monkeypatch, two_cards = True)
@@ -191,6 +190,18 @@ def test_a_copy_that_cannot_follow_is_built_again(monkeypatch, why):
                 weight.mul_(3.0)
     elif why == "lokr":
         monkeypatch.setattr(D.lora_files, "kron_names", lambda _pipe: ("lokr",))
+    elif why == "norms":  # the LoRA changes a norm as well, by its strength
+        for each in (engine, alone):
+            dit = each._state.pipe.transformer
+            name = next(n for n, _p in dit.named_parameters() if "norm" in n)
+            change = torch.full_like(dit.get_parameter(name), 0.5)
+            D.lora_changes.attach(each._state.pipe, "style", {name: change})
+            D.lora_changes.set_weights(each._state.pipe, {"style": 0.8})
+        _equal(
+            _sweep(engine, GRID[:1], batch_size = 2),
+            _sweep(alone, GRID[:1], batch_size = 2),
+        )
+        router.stats["replica_rebuilds"] = 0
     else:
         _lora_layers(router.replica)[-1].scaling["style"] = 0.8
     got = _sweep(engine, GRID[1:2], batch_size = 2)

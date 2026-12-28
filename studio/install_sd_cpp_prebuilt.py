@@ -36,34 +36,34 @@ else:
 DEFAULT_REPO = "unslothai/stable-diffusion.cpp"
 UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # UNSLOTH_SD_CPP_TAG overrides. The base needs every family's sd_cpp_*_marker, as some hosts use upstream.
-DEFAULT_TAG = "master-982-0518b34-ube8c516"
+DEFAULT_TAG = "master-982-0518b34-ua1f8282"
 
 # sha256 pins let DEFAULT_TAG install without the releases API; refresh them with the tag.
 PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     DEFAULT_TAG: {
-        "sd-master-982-0518b34-ube8c516-bin-Darwin-macOS-arm64.zip": "1fb2392372fe40ac930d5278953c43a1f157c767bca93e2485160d09502cd7de",
-        "sd-master-982-0518b34-ube8c516-bin-Darwin-macOS-x86_64.zip": "3aa014cfb924776acb993f4e4d12647374e1a7e52cd92940cbe33c9b456d72b1",
-        "sd-master-982-0518b34-ube8c516-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "7eb19494da83ad8e795e4f87616a5409f56dfe6a5bf61e6d5c27f22e5e0d4c0f",
-        "sd-master-982-0518b34-ube8c516-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "4181140ff4e5450e1345a1a59cf7059698eda86f5a9f2b89541c2e847e0eae1b",
-        "sd-master-982-0518b34-ube8c516-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "19c66089b311f019f05f242ab23709b4c0e5b10c79ec6c8ad9691960e3a1423f",
-        "sd-master-982-0518b34-ube8c516-bin-Linux-Ubuntu-22.04-x86_64.zip": "8d7ad35566c1b1cd23e8b3f6fe0b30bd4ba16d18c254ea7aa165a7780296e657",
-        "sd-master-982-0518b34-ube8c516-bin-Linux-Ubuntu-24.04-aarch64.zip": "d0cab491510a4d7968fbc790a4e3c2d82cf530fcc2295a231a160247eea980a4",
-        "sd-master-982-0518b34-ube8c516-bin-win-cpu-arm64.zip": "78460d3979d245789487a286318869553e80715bf0ba450fc3a9435b033426d0",
-        "sd-master-982-0518b34-ube8c516-bin-win-cpu-x64.zip": "457e7ef285d798fdbdf84d6470b74008d07c9af326fd92ac7709dda2d6930140",
-        "sd-master-982-0518b34-ube8c516-bin-win-cuda12-x64.zip": "bdb3fd0735bed8b15d9e668c9526ccc5ec3ab005c8ae1e43b0c5b02998e2daa8",
-        "sd-master-982-0518b34-ube8c516-bin-win-cuda13-x64.zip": "09148a8a94d9b8b3f8499c70cfd31947078e46ad4539fdff6ff66976a8cb58e7",
-        "sd-master-982-0518b34-ube8c516-bin-win-vulkan-arm64.zip": "1b80a3c5b5fc9979efd4c84b0561b16617232cdb4d15348ea6fc84828d083852",
-        "sd-master-982-0518b34-ube8c516-bin-win-vulkan-x64.zip": "274e140c37411ef3bca25e5832ad0aac8e84164f63b7ac8ec757e40987264ff1",
-        "sd-master-982-0518b34-ube8c516-linux-x64-cuda12-newer.tar.gz": "cfd463fb7a8737d44080c6132e2a3a88ba834596450a58f4180c6dc95878e886",
-        "sd-master-982-0518b34-ube8c516-linux-x64-cuda12-older.tar.gz": "ef182345dac011598798495a7378893fe9f6fa3401b013449c9650d9ef7f6435",
-        "sd-master-982-0518b34-ube8c516-linux-x64-cuda13-newer.tar.gz": "b9874a87f30ad3f8805c1460b98a898af037b957eb4536c1052c9cb8f8aa81f8",
-        "sd-master-982-0518b34-ube8c516-linux-x64-cuda13-older.tar.gz": "3862f6a578755283d1eb45b04c0c35da237a9143caf1daae92fd3ab9e3c74db8",
-        "sd-master-982-0518b34-ube8c516-windows-x64-cuda12-newer.zip": "4373bad0f89aba358a1371d527bf8815320c51f90eeaff880cbd92e4d8ce00aa",
-        "sd-master-982-0518b34-ube8c516-windows-x64-cuda12-older.zip": "d204be0823c6e4266702dcaa0134322a87010995b322fd9680f8c0817183434a",
-        "sd-master-982-0518b34-ube8c516-windows-x64-cuda13-newer.zip": "f3caae6c4a98d0120a1402237919c5b5d739355a4210ea56c3d357fd8feb87af",
-        "sd-master-982-0518b34-ube8c516-windows-x64-cuda13-older.zip": "61a0037aa9234949cef259357c596df27621fb0e819eb1bb7eee1aac8d0f3acf",
-        "sd-prebuilt-manifest.json": "cf7bce56cfd53d0ad07012c171169248f47a5d5324b01dd62b8c9acc7b31489c",
-        "sd-prebuilt-sha256.json": "6d98de37c1b2b298a97160d0a90293d7d16f30cabd41ab1cda1af3b6fdd3eeb7",
+        "sd-master-982-0518b34-ua1f8282-bin-Darwin-macOS-arm64.zip": "475d22efa7fa870b2b1ace7ca1d1765da7b869d53c80e1d4d2bfbaf8f6ff1fb3",
+        "sd-master-982-0518b34-ua1f8282-bin-Darwin-macOS-x86_64.zip": "a844e11f8964a8f4655895528c511bab4e84958066b08924b4d32d8f4fbddd4c",
+        "sd-master-982-0518b34-ua1f8282-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "8344b521eb1f91c6c2507153c71f13d0f55009e00f92634751f04a6ec33ff589",
+        "sd-master-982-0518b34-ua1f8282-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "6afa7f32dc207afa05d94bf8a27da4e2eb506a4aacb7b93ad37c87ad46d2bafa",
+        "sd-master-982-0518b34-ua1f8282-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "61fd870210572badfb0ad40660322e1863b23ee106b1cf31a4102050a0e8be8f",
+        "sd-master-982-0518b34-ua1f8282-bin-Linux-Ubuntu-22.04-x86_64.zip": "33dccd06427d9b717d74f8cd47974919b51409ccc4df9f2569f95a951123d79d",
+        "sd-master-982-0518b34-ua1f8282-bin-Linux-Ubuntu-24.04-aarch64.zip": "2320467275e0c33291b0586273934656223c9f5515704414b1b03aef62a72c1d",
+        "sd-master-982-0518b34-ua1f8282-bin-win-cpu-arm64.zip": "0f55e371c791270e1d5d5281cbe6f495baea31c1210d72506bb8245676d97a7e",
+        "sd-master-982-0518b34-ua1f8282-bin-win-cpu-x64.zip": "ffe587f5b36b8478e709731b464f08a614daac3a993e528b9581aee881d091af",
+        "sd-master-982-0518b34-ua1f8282-bin-win-cuda12-x64.zip": "74a26d52b94f0c7b8a9b37fe2637ce2a773e537587528825136ff15b91c56a2d",
+        "sd-master-982-0518b34-ua1f8282-bin-win-cuda13-x64.zip": "88c8197dee36c647e4f74c3135ceb064294b935eaf52278341c12227b624dc99",
+        "sd-master-982-0518b34-ua1f8282-bin-win-vulkan-arm64.zip": "9a7d2bcd9fe22d9b2f2b8ea4a787b09ff40f18346e88f3711ba01ce685286101",
+        "sd-master-982-0518b34-ua1f8282-bin-win-vulkan-x64.zip": "d94e6933183d7858f48d3f4d78041a14a0bf783a529d622052835d19205bac0d",
+        "sd-master-982-0518b34-ua1f8282-linux-x64-cuda12-newer.tar.gz": "5270295bd7b5bf6753d6b241b8a6662075878afb05236aac8d7914fbfeed2dcf",
+        "sd-master-982-0518b34-ua1f8282-linux-x64-cuda12-older.tar.gz": "b797c03ae864c9d5a4f5f0b56091abc8f4b976727b7419304098e4dc4fad74fc",
+        "sd-master-982-0518b34-ua1f8282-linux-x64-cuda13-newer.tar.gz": "b3221c4427b4344ce317f1decda0db5b18580b7ecd7594fb4af474fcdd17007c",
+        "sd-master-982-0518b34-ua1f8282-linux-x64-cuda13-older.tar.gz": "9b59d265054d6008e52bcde4d906ac139d849ff07991d9a9f5753e6eafc443e1",
+        "sd-master-982-0518b34-ua1f8282-windows-x64-cuda12-newer.zip": "f92645865133e466d50c2009f1a26d5dee30a0feac30888e70d2290bcc365e2a",
+        "sd-master-982-0518b34-ua1f8282-windows-x64-cuda12-older.zip": "ab66b0778e8db228bca34a84cb47d3bfdb8fa675f80d217e7c72a78d90e2df85",
+        "sd-master-982-0518b34-ua1f8282-windows-x64-cuda13-newer.zip": "13e3f11db0416658cb5fdce4b43d0b1dc464eebc4c000a94b6e309d8ed554ca2",
+        "sd-master-982-0518b34-ua1f8282-windows-x64-cuda13-older.zip": "27f0cc88a905a42ca9f28f9f6e13a9a56bcc19feef861f460608d7540d5aa744",
+        "sd-prebuilt-manifest.json": "dcc4c25145d5c4fdd98cc42e03255cba27112060be7f644bf025398247391eab",
+        "sd-prebuilt-sha256.json": "3612fd243f6346d4e8dd71fb08ba7d45aa42f0df3b813c9b537ae04b3ec8fbf1",
     },
 }
 
@@ -348,6 +348,22 @@ def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Opti
     names = list(PINNED_RELEASE_ASSETS[tag])
     chosen = resolve_release_asset(names, system = system, machine = machine, accelerator = accelerator)
     return chosen is not None
+
+
+_UPSTREAM_PACKAGES = {
+    ("linux", "x64"): ("auto", "cpu", "vulkan", "rocm"),
+    ("windows", "x64"): ("auto", "cpu", "cuda", "vulkan", "rocm"),
+    ("darwin", "arm64"): ("auto", "cpu"),
+}
+
+
+def host_has_package(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+    """Whether an install can find a build for this host; None when only the release itself knows."""
+    ships = pinned_release_ships(system = system, machine = machine, accelerator = accelerator)
+    if ships is not False:
+        return ships
+    host = (system.lower(), _MANIFEST_ARCH.get(machine.lower(), machine.lower()))
+    return accelerator_class(accelerator) in _UPSTREAM_PACKAGES.get(host, ())
 
 
 # Per-GPU CUDA bundles follow linux_cuda_choice_from_release in install_llama_prebuilt.py.
@@ -806,6 +822,42 @@ def _discard_superseded_binaries(root: Path, supplied: set[Path]) -> None:
                     f"this bundle, and leaving it would keep serving the previous accelerator."
                 ) from exc
             print(f"removed a superseded binary -> {found}", flush = True)
+
+
+_LIBRARY_RE = re.compile(r"\.(?:dll|dylib|so(?:\.\d+)*)$", re.IGNORECASE)
+
+
+def _library_stamps(root: Path) -> dict[Path, tuple[int, int, int]]:
+    stamps = {}
+    for path in root.rglob("*"):
+        if not _LIBRARY_RE.search(path.name):
+            continue
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            stamps[path] = (info.st_mtime_ns, info.st_size, info.st_ino)
+    return stamps
+
+
+def _discard_superseded_libraries(
+    root: Path, before: dict[Path, tuple[int, int, int]], supplied: list[str]
+) -> None:
+    """Libraries only the previous bundle had. Best effort, nothing loads them."""
+    now = _library_stamps(root)
+    keys = {_binary_key(root / name) for name in supplied if _LIBRARY_RE.search(name)}
+    freed = 0
+    for path, stamp in before.items():
+        if now.get(path) != stamp or _binary_key(path) in keys:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        freed += stamp[1]
+    if freed:
+        print(f"removed the previous build's libraries ({freed >> 20} MiB)", flush = True)
 
 
 def _locate_sd_server(root: Path) -> Optional[Path]:
@@ -1530,6 +1582,7 @@ def install(
         print("extracting ...", flush = True)
         with zipfile.ZipFile(archive) as zf:
             supplied = _archive_binary_paths(zf, target)
+            old_libraries = _library_stamps(target) if _may_own else {}
             # zipfile rewrites in place, so overwriting already counts as replacing.
             replacing = bool(supplied) and _tree_has_binaries(target)
             _safe_extractall(zf, target)
@@ -1541,6 +1594,7 @@ def install(
         if _may_own:
             replacing = True
             _discard_superseded_binaries(target, supplied)
+            _discard_superseded_libraries(target, old_libraries, zf.namelist())
     except SupersededBinaryError:
         raise
     except Exception as exc:  # noqa: BLE001 -- past the boundary, every failure is a mixed tree

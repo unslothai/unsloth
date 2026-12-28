@@ -43,6 +43,9 @@ class _FakeBackend:
     def loading_repo_ids(self) -> tuple:
         return tuple(self.loading)
 
+    def prepare_beside_download(self, fam, **kwargs) -> None:
+        pass
+
     def validate_load_request(
         self,
         model_path,
@@ -765,6 +768,34 @@ def test_generate_oom_names_what_lowers_the_input_images_memory(
     assert resp.json()["detail"].startswith(
         f"Image generation failed. The device ran out of memory. Try {remedies}"
     )
+
+
+@pytest.mark.parametrize(
+    "words, name",
+    [
+        ("unspecified launch failure", "cudaErrorLaunchFailure"),
+        ("device-side assert triggered", "cudaErrorAssert"),
+        ("misaligned address", "cudaErrorMisalignedAddress"),
+        ("the launch timed out and was terminated", "cudaErrorLaunchTimeout"),
+    ],
+)
+def test_a_lost_card_says_that_studio_must_be_restarted(client, monkeypatch, words, name):
+    from core.inference.video import video_failure_detail
+
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    lost = f"CUDA error: {words}\nSearch for `{name}' in https://docs.nvidia.com/"
+
+    def _fail(**kwargs):
+        raise RuntimeError(lost)
+
+    monkeypatch.setattr(backend, "generate", _fail)
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    assert resp.status_code == 500 and "Restart Studio" in resp.json()["detail"]
+    assert "Restart Studio" in video_failure_detail(RuntimeError(lost))
+    # the native renderer's own process: Studio starts a new one
+    native = f"sd-server connection lost. CUDA error: {words}"
+    assert "Restart Studio" not in video_failure_detail(RuntimeError(native))
 
 
 def test_generate_non_oom_failure_with_input_images_skips_the_status_read(client, monkeypatch):
@@ -3317,7 +3348,7 @@ def test_stop_cancels_a_connection_run_and_progress_shows_it(client, monkeypatch
     # A page that resumed this run reads its Stop target from progress.
     assert progress["target"] == "connection"
     assert local == {"cancelled": False}
-    assert stop == {"cancelled": True}
+    assert stop == {"cancelled": True, "ordered": 0}
     assert resp.status_code == 409
     assert after["active"] is False
     assert after["target"] is None
@@ -3359,7 +3390,7 @@ def test_stop_reaches_a_connection_run_after_the_account_scope_moves(client, mon
 
     progress, stop, resp = asyncio.run(run())
     assert progress["active"] is True
-    assert stop == {"cancelled": True}
+    assert stop == {"cancelled": True, "ordered": 0}
     assert resp.status_code == 409
 
 
@@ -3556,10 +3587,10 @@ def test_stop_during_source_normalization_cancels_a_connection_edit(client, monk
     entered, release = threading.Event(), threading.Event()
     real = inference_routes._external_edit_uploads
 
-    def slow_uploads(sources):
+    def slow_uploads(sources, **options):
         entered.set()
         release.wait(5)
-        return real(sources)
+        return real(sources, **options)
 
     monkeypatch.setattr(inference_routes, "_external_edit_uploads", slow_uploads)
 
@@ -3587,7 +3618,7 @@ def test_stop_during_source_normalization_cancels_a_connection_edit(client, monk
 
     progress, stop, resp = asyncio.run(run())
     assert progress["target"] == "connection"
-    assert stop == {"cancelled": True}
+    assert stop == {"cancelled": True, "ordered": 0}
     assert resp.status_code == 409
     assert sent == []
     assert client.get("/api/inference/images/gallery").json()["images"] == []
@@ -3638,10 +3669,40 @@ def test_a_connection_run_reports_active_even_when_local_progress_is_hidden(clie
     assert client.get("/api/inference/images/generate-progress").json()["active"] is False
     from utils.account_context import current_account_id
 
-    monkeypatch.setitem(inference_routes._external_image_runs, current_account_id(), {object()})
+    order = type("Order", (), {})()
+    monkeypatch.setitem(inference_routes._external_image_runs, current_account_id(), {order})
     progress = client.get("/api/inference/images/generate-progress").json()
     assert progress["active"] is True
     assert progress["target"] == "connection"
+
+
+def test_a_page_that_reloaded_finds_its_own_connection_run(client, monkeypatch):
+    """Also while this computer draws for another tab: Stop must not end that one instead."""
+    from utils.account_context import current_account_id
+
+    class Order:
+        pass
+
+    mine, stopped = Order(), Order()
+    monkeypatch.setitem(
+        inference_routes._external_image_runs, current_account_id(), {mine, stopped}
+    )
+    monkeypatch.setitem(inference_routes._external_image_run_sequences, mine, "tab-1")
+    monkeypatch.setitem(inference_routes._ordered_external_images, stopped, 2)
+    monkeypatch.setattr(inference_routes, "_stopped_external_image_runs", {stopped})
+    url = "/api/inference/images/generate-progress"
+    told = client.get(url, params = {"run": "tab-1"}).json()
+    assert (told["active"], told["target"], told["run"], told["arriving"]) == (
+        True,
+        "connection",
+        "tab-1",
+        2,
+    )
+    monkeypatch.setattr(inference_routes, "_diffusion_persist_active", 1)
+    assert client.get(url, params = {"run": "tab-1"}).json()["target"] == "connection"
+    inference_routes._external_image_runs[current_account_id()] = {stopped}
+    told = client.get(url, params = {"run": "tab-1"}).json()
+    assert (told["target"], told["run"], told["arriving"]) == (None, None, 2)
 
 
 def test_a_connection_call_leaves_the_media_tracker(client, monkeypatch):
@@ -3689,7 +3750,7 @@ def test_stop_after_the_connection_answered_is_not_acknowledged(client, monkeypa
         await task
         inference_routes._external_image_runs[current_account_id()] = {task}
         try:
-            return inference_routes._stop_external_image_runs()
+            return inference_routes._stop_external_image_runs()["cancelled"]
         finally:
             inference_routes._external_image_runs.clear()
 

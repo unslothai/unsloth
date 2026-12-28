@@ -11,6 +11,8 @@ import {
   isLoraEngineRefusal,
   isLoraReloadRefusal,
   loraReloadReason,
+  lorasMayFit,
+  LORA_MAY_FIT_NOTE,
   waitingLorasNote,
 } from "../src/features/images/lib/lora-reload.ts";
 import { RELOAD_AND_GENERATE_LABEL, generateGate } from "../src/features/images/lib/generate-gate.ts";
@@ -105,6 +107,34 @@ test("Generate offers the reload rather than a refused run", () => {
   assert.equal(gate.action, "reload");
   assert.equal(gate.label, RELOAD_AND_GENERATE_LABEL);
   assert.match(gate.notice ?? "", /takes LoRAs only when it loads/);
+});
+
+test("another LoRA is tried in the place of the loaded one, and more of them than it holds reload", () => {
+  const held = { ...int8([{ id: "tarot", weight: 1 }]), lora_slots: 1 };
+  assert.equal(lorasMayFit(held, [{ id: "ink", weight: 1 }]), true);
+  assert.equal(lorasMayFit(held, [{ id: "tarot", weight: 0.4 }]), false);
+  assert.equal(lorasMayFit(held, []), false);
+  assert.equal(lorasMayFit(held, [{ id: "tarot", weight: 1 }, { id: "ink", weight: 1 }]), false);
+  assert.equal(lorasMayFit({ ...held, lora_slots: 0 }, [{ id: "ink", weight: 1 }]), false);
+  assert.equal(lorasMayFit(int8([{ id: "tarot", weight: 1 }]), [{ id: "ink", weight: 1 }]), false);
+  const gate = generateGate({
+    busy: null, presetsHydrated: true, loaded: true, canRecallModel: true, external: false, switching: false,
+    loraReload: null, loraNote: LORA_MAY_FIT_NOTE, queueWaiting: false, canQueue: true,
+  });
+  assert.deepEqual([gate.action, gate.label, gate.notice], ["generate", "Generate", LORA_MAY_FIT_NOTE]);
+});
+
+test("a tried LoRA that does not fit reloads and generates by itself", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /const tryLoras = loraCapable && !queueWaiting && lorasMayFit\(status, loras\);/);
+  assert.match(page, /err instanceof LoraReloadRefusalError && !compare && !vary\) \{\s*setLoraRefusal\(msg\);/);
+  assert.match(page, /setLoraRefusal\(null\);\s*if \(tryLoras\) reloadWithLoras\(true\);\s*else offerLoraReload\(loraRefusal\);/);
+  // A queued run cannot reload the model.
+  const queue = page.slice(page.indexOf("const handleQueue = useCallback("));
+  assert.match(queue.slice(0, queue.indexOf("handleGenerate(true)")), /if \(tryLoras\) \{\s*offerLoraReload\(/);
+  const models = readText("../../backend/models/inference.py");
+  const start = models.indexOf("class DiffusionStatusResponse(BaseModel):");
+  assert.match(models.slice(start, models.indexOf("\nclass ", start + 1)), /\n    lora_slots: int = Field\(/);
 });
 
 test("the Images page routes Generate, Queue, Compare and refusals through the reload", () => {

@@ -4,6 +4,7 @@
 import contextlib
 import math
 import os
+import shutil
 import struct
 
 import torch
@@ -853,6 +854,27 @@ def plan_stream_merge(
         if getattr(module, "_unsloth_initial_lora", None):
             return None, "LoRA relative to a rewritten base"
     infos = {info["name"]: info for info in layout["tensors"]}
+    # Qwen4's loader exposes two packed linears over consecutive rows of one GGUF tensor.
+    pairs = {}
+    if values.get("general.architecture") == "qwen4exp":
+        from .gguf_packed import _FUSED_ROW_SPLITS, _block_leaf
+        identity = getattr(base, "_unsloth_gguf_base", None) or {}
+        for source, rows in identity.get("fused", {}).items():
+            index, leaf = _block_leaf(source)
+            if leaf != "attn_qkv_gate.weight" or source not in infos:
+                continue
+            info = infos[source]
+            stem = source.removesuffix(".weight")
+            if f"{stem}.scale" in infos or f"{stem}.input_scale" in infos:
+                continue
+            if len(rows) != 2 or min(rows) <= 0 or info["ne"][1:] != [sum(rows)]:
+                continue
+            halves = tuple(f"blk.{index}.{key}" for key in _FUSED_ROW_SPLITS[leaf][:2])
+            if any(key in infos for key in halves):
+                return None, f"{source} overlaps an unfused tensor"
+            for key, count in zip(halves, rows):
+                infos[key] = dict(info, name = key, ne = [info["ne"][0], count])
+            pairs[source] = halves
     header = type("H", (), {})()
     header.architecture = values.get("general.architecture")
     header.tensors = [type("T", (), {"name": name})() for name in infos]
@@ -897,6 +919,19 @@ def plan_stream_merge(
         return None, "no LoRA layer to merge"
     if len({info["name"] for info, *_ in targets}) != len(targets):
         return None, "two LoRA layers share one GGUF tensor"
+    if pairs:
+        by_name = {t[0]["name"]: t for t in targets}
+        for source, (first, second) in pairs.items():
+            if first not in by_name and second not in by_name:
+                continue
+            if first not in by_name or second not in by_name:
+                return None, f"only one half of {source} is adapted"
+            parts = (by_name.pop(first), by_name.pop(second))
+            info = dict(infos[source], parts = parts)
+            if sum(_tensor_nbytes(t[0]) for t in parts) != _tensor_nbytes(info):
+                return None, f"{source} is not split on block boundaries"
+            by_name[source] = (info, *parts[0][1:])
+        targets = list(by_name.values())
     embed = infos.get("token_embd.weight")
     embedding = base.get_input_embeddings() if hasattr(base, "get_input_embeddings") else None
     if embed is not None and embedding is not None and getattr(embedding, "num_embeddings", None):
@@ -1274,6 +1309,16 @@ def _write_merged_tensor(
     resident = None,
     owner = None,
 ):
+    if "parts" in info:
+        offset, written = info["offset"], 0
+        for part, name, sublayer, active in info["parts"]:
+            # Input offsets advance by the packed size even when out_type is widened.
+            piece = dict(part, offset = offset, out_type = _out_type(info))
+            written += _write_merged_tensor(
+                dst, src, piece, sublayer, active, config, resident, f"{name}.base_layer"
+            )
+            offset += _tensor_nbytes(part)
+        return written
     nbytes = _tensor_nbytes(info)
     if info["name"].endswith(_ROTARY_TENSORS) or info.get("model_rows") is not None:
         if layer.get_base_layer().input_permutation is not None:
@@ -1404,11 +1449,40 @@ def _unsplit_header(
     return head + b"".join(kvs) + b"".join(infos), offsets
 
 
+def _check_stream_merge_disk(output_path, required):
+    if os.environ.get("UNSLOTH_DISK_PREFLIGHT", "1").strip().lower() in ("0", "false", "off", "no"):
+        return
+    # Overwriting a partial file gives its space back.
+    if os.path.lexists(output_path):
+        return
+    directory = os.path.dirname(os.fspath(output_path)) or "."
+    try:
+        usage = shutil.disk_usage(directory)
+    except OSError:
+        return
+    free = usage.free
+    # ext4 reserves blocks that only root can fill; `free` leaves them out.
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        free = max(free, usage.total - usage.used)
+    # Network drives can report 0; a disk that is really full fails on the first write.
+    if 0 < free < required:
+        # StreamMergeFallback would retry via a much larger dense checkpoint.
+        raise RuntimeError(
+            f"Unsloth: the merged GGUF needs {required / 2**30:.1f} GiB in {directory}, and {free / 2**30:.1f} GiB are free. "
+            "Save the LoRA adapter instead, or save to a larger disk. UNSLOTH_DISK_PREFLIGHT=0 skips this check."
+        )
+
+
 def _write_split_source(plan, output_path, chat_template):
     layout = plan["layout"]
     shards = layout["shards"]
     alignment = layout["alignment"]
     header, offsets = _unsplit_header(layout, chat_template, plan.get("header_flags"))
+    required = _pad(len(header), alignment)
+    if offsets:
+        last = layout["tensors"][-1]
+        required += offsets[-1] + _pad(_tensor_nbytes(last, _out_type(last)), alignment)
+    _check_stream_merge_disk(output_path, required)
     targets = {
         info["name"]: (info, layer, adapters, name)
         for info, name, layer, adapters in plan["targets"]
@@ -1475,6 +1549,7 @@ def write_stream_merged_gguf(
     header = _rewritten_header(layout, chat_template, plan.get("header_flags"))
     alignment = layout["alignment"]
     data_start = -(-len(header) // alignment) * alignment
+    _check_stream_merge_disk(output_path, data_start + layout["file_size"] - layout["data_start"])
     identity = plan.get("source_identity")
     resident = _resident_layers(plan)
     with contextlib.ExitStack() as stack:

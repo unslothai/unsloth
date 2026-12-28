@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Ported from OpenMOSS-Team's pipeline_moss_image.py (Apache-2.0), keeping state-dict names and numerics.
+# Ported from OpenMOSS-Team's pipeline_moss_image.py (Apache-2.0, https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT), keeping state-dict names and numerics.
 
 from __future__ import annotations
 
@@ -888,11 +888,12 @@ class MOSSImagePipeline(DiffusionPipeline):
         metadata = None
         if not isinstance(state_dict, dict):
             from diffusers.utils.state_dict_utils import _load_sft_state_dict_metadata
-            from safetensors.torch import load_file
+
+            from .diffusion_lora_files import read_lora_file
 
             # lora_alpha / rank of a diffusers-saved adapter live only in the file's metadata.
             metadata = _load_sft_state_dict_metadata(str(state_dict))
-            state_dict = load_file(str(state_dict))
+            state_dict = read_lora_file(state_dict)
         converted = {}
         for key, value in state_dict.items():
             for prefix in ("diffusion_model.", "model.diffusion_model.", "transformer."):
