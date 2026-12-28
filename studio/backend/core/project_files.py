@@ -751,7 +751,7 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     """The equal (old index, new index, length) runs of a shortest diff, by Myers' algorithm; None
     when finding it takes too long."""
     # A line only one side has is never in a run, so leaving it out changes nothing but the time.
-    shared = set(old) & set(new)
+    shared = set(old).intersection(new)
     left = array("q", (index for index, line in enumerate(old) if line in shared))
     right = array("q", (index for index, line in enumerate(new) if line in shared))
     ends, trace, steps = {1: 0}, [], 0
@@ -788,6 +788,21 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     return runs[::-1]
 
 
+def _diff_rows(old: list[str], new: list[str], runs: list[tuple]):
+    """The rows of a unified diff, from the equal runs of ``old`` and ``new``."""
+    matcher = difflib.SequenceMatcher()
+    matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
+    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
+        (_, a, _, c, _), (_, _, b, _, d) = group[0], group[-1]
+        yield f"@@ -{a + (b > a)},{b - a} +{c + (d > c)},{d - c} @@\n"
+        for tag, a, b, c, d in group:
+            if tag == "equal":
+                yield from (f" {old[at]}\n" for at in range(a, b))
+            else:
+                yield from (f"-{old[at]}\n" for at in range(a, b))
+                yield from (f"+{new[at]}\n" for at in range(c, d))
+
+
 def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> dict:
     """Status, line counts and diff between two contents of a file, None meaning no file. The diff is
     None when there is no line to show, as in a binary or empty file or when only line endings changed,
@@ -807,34 +822,26 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
     runs = _fewest_changes(old[head:old_end], new[head:new_end])
     if runs is None:
         return unclear
-    matcher = difflib.SequenceMatcher()
-    matcher.matching_blocks = [
+    runs = [
         (0, 0, head),
         *((head + i, head + j, size) for i, j, size in runs),
         (old_end, new_end, tail),
-        (len(old), len(new), 0),
     ]
-    rows: list[str] = []
-    added = removed = 0
-    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
-        (_, a, _, c, _), (_, _, b, _, d) = group[0], group[-1]
-        rows.append(f"@@ -{a + (b > a)},{b - a} +{c + (d > c)},{d - c} @@")
-        for tag, a, b, c, d in group:
-            if tag == "equal":
-                rows += [f" {line}" for line in old[a:b]]
-                continue
-            rows += [f"-{line}" for line in old[a:b]]
-            rows += [f"+{line}" for line in new[c:d]]
-            removed += b - a
-            added += d - c
+    rows, size = [], 0
+    for row in _diff_rows(old, new, runs):
+        rows.append(row)
+        size += len(row)
+        if size > DIFF_MAX_BYTES:
+            break
     if not rows:
         return unclear
-    text, truncated = _capped_text("".join(f"{row}\n" for row in rows).encode())
+    text, truncated = _capped_text("".join(rows).encode())
+    kept = sum(run[2] for run in runs)
     return {
         "path": path,
         "status": status,
-        "added": added,
-        "removed": removed,
+        "added": len(new) - kept,
+        "removed": len(old) - kept,
         "diff": text,
         "truncated": truncated,
     }

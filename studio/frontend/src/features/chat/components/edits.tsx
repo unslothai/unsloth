@@ -36,6 +36,7 @@ import {
   useFilesProjectTurns,
   withCutOffNote,
 } from "./chat-files-menu";
+import { useChatTasks } from "./task-controls";
 
 // The server finishes a comparison even if nobody waits for it, so only one is asked for at a time.
 let comparing: Promise<void> | undefined;
@@ -71,6 +72,10 @@ export function EditsBridge() {
       sandboxUploadListeners.delete(listener);
     };
   }, []);
+  const running = useChatTasks()
+    .filter(({ state }) => state === "running")
+    .map(({ id }) => id)
+    .join();
   const files = useMemo(
     () => (shown ? editsByFile(found, session, folder, unmarkedFolder) : []),
     [found, session, shown, folder, unmarkedFolder],
@@ -79,7 +84,7 @@ export function EditsBridge() {
   const reply = useAuiState(({ thread }) =>
     turnId === undefined ? "" : replyIds(thread.messages, turnId).join("\n"),
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: finished, turns and uploads only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished, turns, uploads and running only ask again
   useEffect(() => {
     const listed = {
       files,
@@ -112,7 +117,7 @@ export function EditsBridge() {
     return () => {
       current = false;
     };
-  }, [files, turnId, reply, session, threadId, folder, finished, turns, uploads]);
+  }, [files, turnId, reply, session, threadId, folder, finished, turns, uploads, running]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }

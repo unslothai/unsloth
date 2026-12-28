@@ -2657,6 +2657,26 @@ def test_a_diff_of_a_very_long_file_does_not_hold_every_unchanged_line(monkeypat
     assert project_files.net_file_diff("a.txt", before, after)["diff"] is None
 
 
+def test_a_cut_off_diff_still_counts_every_line(monkeypatch):
+    from core import project_files
+
+    before, after = (
+        b"".join(b"%s %d\n" % (side, at) for at in range(500)) for side in (b"a", b"b")
+    )
+    whole = project_files.net_file_diff("a.txt", before, after)
+    built = []
+    rows = project_files._diff_rows
+    monkeypatch.setattr(
+        project_files,
+        "_diff_rows",
+        lambda *args: (built.append(row) or row for row in rows(*args)),
+    )
+    monkeypatch.setattr(project_files, "DIFF_MAX_BYTES", 100)
+    cut = project_files.net_file_diff("a.txt", before, after)
+    assert (cut["added"], cut["removed"], cut["truncated"]) == (500, 500, True)
+    assert whole["diff"].startswith(cut["diff"]) and len(built) < 30
+
+
 def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")
