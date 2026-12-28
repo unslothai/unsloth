@@ -2892,9 +2892,14 @@ class FastLanguageModel(FastLlamaModel):
             snapshot_download(modelscope_pending_download)
 
         if _torchao_offload and _loaded_quant_method(model_config) != "torchao":
-            # Packed layers have no `weight` for the llama path; other compressed-tensors formats stay on it.
-            from .compressed_tensors_bnb import compressed_tensors_bnb_plan
-            _torchao_offload = compressed_tensors_bnb_plan(model_config) is not None
+            # Packed layers loaded in 4-bit have no `weight` for the llama path. FastModel unpacks all others after
+            # the load, when a layer on disk has no values left.
+            import copy
+            from .compressed_tensors_bnb import arm_compressed_tensors_bnb_loading
+            _torchao_offload = load_in_4bit and (
+                arm_compressed_tensors_bnb_loading(copy.deepcopy(model_config), verbose = False)
+                is not None
+            )
         if _torchao_offload:
             model_type = None
         if model_type == "llama":

@@ -30,6 +30,7 @@ def calls(monkeypatch):
 
     monkeypatch.setattr(loader.FastModel, "from_pretrained", staticmethod(fast_model))
     monkeypatch.setattr(loader, "_mark_requested_float32", lambda model, *args: model)
+    monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)
     for name in ("FastLlamaModel", "FastMistralModel", "FastQwen3Model"):
         monkeypatch.setattr(getattr(loader, name), "from_pretrained", staticmethod(llama_path))
     monkeypatch.setattr(_utils, "_block_swap_wrapper_bytes", lambda p: p.nbytes)
@@ -73,9 +74,13 @@ def _checkpoint(
     return str(folder)
 
 
-def _load(name, **kwargs):
+def _load(
+    name,
+    load_in_4bit = False,
+    **kwargs,
+):
     return loader.FastLanguageModel.from_pretrained(
-        name, load_in_4bit = False, use_gradient_checkpointing = False, **kwargs
+        name, load_in_4bit = load_in_4bit, use_gradient_checkpointing = False, **kwargs
     )
 
 
@@ -92,11 +97,17 @@ def test_load_in_fp8_goes_to_fastmodel(calls, fp8, layers):
 def test_quantized_checkpoint_goes_to_fastmodel_only_when_offloaded(
     calls, tmp_path, model_type, quantization
 ):
+    four = quantization is _INT4
+    if four:
+        pytest.importorskip("compressed_tensors")
+        from unsloth.models import compressed_tensors_bnb
+        if not compressed_tensors_bnb._transformers_supports_weight_converters():
+            pytest.skip("transformers 4 loads packed checkpoints as published")
     name = _checkpoint(tmp_path, model_type, quantization)
-    model, _ = _load(name, offload_layers = 1)
+    model, _ = _load(name, four, offload_layers = 1)
     assert [c["offload_layers"] for c in calls] == [1] and model._unsloth_llama_train_padding
     with pytest.raises(_Reached):
-        _load(name)
+        _load(name, four)
     assert len(calls) == 1
 
 
@@ -113,9 +124,16 @@ _FP8 = {
 
 
 @pytest.mark.parametrize("layers", [1, "auto"])
-def test_compressed_tensors_that_is_not_packed_keeps_the_old_route(calls, tmp_path, layers):
+@pytest.mark.parametrize(
+    "quantization, four",
+    [(_FP8, True), (_FP8, False), (_INT4, False)],
+    ids = ["fp8-4bit", "fp8", "int4-16bit"],
+)
+def test_other_compressed_tensors_loads_keep_the_old_route(
+    calls, tmp_path, quantization, four, layers
+):
     with pytest.raises(_Reached):
-        _load(_checkpoint(tmp_path, "llama", _FP8), offload_layers = layers)
+        _load(_checkpoint(tmp_path, "llama", quantization), four, offload_layers = layers)
     assert not calls
 
 
