@@ -19473,7 +19473,7 @@ def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _is_qwen4_iq3_xxs(cmd):
-        # RTX 3060 behind PCIe 3 x16, writing 1.05x. Not timed beside the prompt chain, nor under WSL2.
+        # Not timed beside the prompt chain, nor under WSL2.
         timed = (
             not _is_wsl()
             and _lends_kv(env)
