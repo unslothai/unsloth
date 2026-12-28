@@ -27,7 +27,7 @@ function between(text: string, start: string, end: string): string {
 const page = source("../src/features/images/images-page.tsx");
 
 test("strip tiles fetch and show thumbnails, falling back to a cached original", () => {
-  const strip = between(page, "{images.map((image) => (", "{hasMore && (");
+  const strip = between(page, "{stacks.map(({ image, versions }) => (", "{hasMore && (");
   assert.ok(strip.includes("src={thumbById[image.id] ?? srcById[image.id]}"));
   const tile = between(page, "const GalleryStripTile = memo(", "{/* Selection marker");
   assert.ok(tile.includes("{src ? ("));
@@ -88,7 +88,7 @@ test("an image picked during a run takes the stage from the live preview until t
   const pick = between(page, "const pickImage = useCallback((id: string) => {", "}, []);");
   assert.ok(pick.includes("galleryCache.selectedId = id;"));
   assert.ok(pick.includes("setSelectedId(id);") && pick.includes("setPickedDuringRun(true);"));
-  assert.ok(page.includes("select: pickImage,"));
+  assert.ok(page.includes("else pickImage(id);"));
   assert.ok(page.includes("pickImage(routedItem);"));
   assert.ok(page.includes("() => galleryCache.selectedId,"));
   const liveTile = between(page, 'data-testid="images-live-tile"', "</button>");
@@ -98,7 +98,7 @@ test("an image picked during a run takes the stage from the live preview until t
     page,
     /pickedDuringRun &&\s*pickReleased\(\{\s*statusKnown: generateProbed && imageQueue\.polled,\s*generating: busy === "generating",\s*queueBusy: queueBusy\(imageQueue\.jobs\),/,
   );
-  assert.match(page, /const archived = await setGalleryImageFlags\(id, \{ archived: true \}\);[\s\S]{0,180}pendingGallery\.current\?\.remove\(id, archived\)/);
+  assert.ok(page.includes("pendingGallery.current?.remove(id, result.value ?? undefined);"));
   assert.ok(page.includes("if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);"));
   assert.ok(page.includes('if (finished.some((job) => job.status === "done")) refreshLoadedGallery();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
@@ -108,7 +108,7 @@ test("an image picked during a run takes the stage from the live preview until t
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(attempt > 0\) await serializeById\("image-pin", async \(\) => \{\}\);[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
   );
   assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
-  assert.ok(page.includes("selected={!stagePreviewShown && image.id === selected?.id}"));
+  assert.ok(page.includes("selected={!stagePreviewShown && versions.some((version) => version.id === selected?.id)}"));
 });
 
 test("the strips' spinners rest while they are scrolled out of view", () => {

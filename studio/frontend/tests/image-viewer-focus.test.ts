@@ -20,65 +20,61 @@ function find(node: unknown, type: unknown): Props | null {
   return own === type ? (props as Props) : find((props as Props | undefined)?.children, type);
 }
 
-const parts = () => new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` });
 const anything = () =>
   new Proxy({}, { get: (_, name) => (name === "__esModule" ? undefined : String(name)), has: () => true });
+const withDefaults = (stubs: Record<string, unknown>) =>
+  new Proxy(stubs, { has: () => true, get: (own, name) => own[name as string] ?? anything() });
 
-function loadViewer() {
-  const state: Record<string, unknown> = {};
-  const viewer = loadWithStubs<{
-    ImageViewer: () => unknown;
-    useImageViewerStore: { getState: () => { open: boolean } };
-    openImageViewer: (images: unknown[]) => void;
-  }>(
-    new URL("../src/components/image-viewer.tsx", import.meta.url),
-    new Proxy(
-      {
-        react: {
-          useEffect: () => undefined,
-          useLayoutEffect: () => undefined,
-          useRef: (current: unknown) => ({ current }),
-          useState: (value: unknown) => [value, () => undefined],
-        },
-        "react/jsx-runtime": stubJsxRuntime(),
-        "radix-ui": { Dialog: parts() },
-        "@tanstack/react-router": { useRouterState: () => "/" },
-        "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
-        "@/lib/utils": { cn: (...classes: unknown[]) => classes.join(" ") },
-        zustand: {
-          create: (init: (set: unknown, get: unknown) => object) => {
-            const get = () => state;
-            const set = (next: object) => Object.assign(state, next);
-            Object.assign(state, init(set, get));
-            return Object.assign((select: (s: object) => unknown) => select(state), {
-              getState: get,
-              setState: set,
-            });
-          },
-        },
-      } as Record<string, unknown>,
-      { has: () => true, get: (stubs, name) => stubs[name as string] ?? anything() },
-    ),
+const react = {
+  lazy: () => null,
+  useEffect: () => undefined,
+  useRef: (current: unknown) => ({ current }),
+  useState: (value: unknown) => [typeof value === "function" ? value() : value, () => undefined],
+};
+
+function dialogContent(): Props {
+  const { MediaViewer } = loadWithStubs<{ MediaViewer: (props: object) => unknown }>(
+    new URL("../src/components/media-viewer.tsx", import.meta.url),
+    withDefaults({
+      react,
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
+      "@/lib/utils": { cn: (...classes: unknown[]) => classes.join(" ") },
+      "./project-submenu": { useProjectSubmenu: () => ({ submenu: null, dialog: null }) },
+    }),
   );
-  return viewer;
+  const content = find(
+    MediaViewer({ open: true, title: "A", media: true, noun: "image", actions: {}, children: null }),
+    "DialogContent",
+  );
+  assert.ok(content);
+  return content;
 }
 
 function closeWith(activeAfterClose: "body" | "composer", ring = false): string[] {
   const focused: string[] = [];
-  const el = (name: string) => ({
-    focus: (options: { focusVisible: boolean }) =>
-      focused.push(options.focusVisible ? `${name} with ring` : name),
-    matches: () => ring,
-  });
-  const body = el("body");
-  const doc = { body, activeElement: el("opener") as object };
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  class Element {
+    isConnected = true;
+    name: string;
+    constructor(name: string) {
+      this.name = name;
+    }
+    focus(options: { focusVisible: boolean }) {
+      focused.push(options.focusVisible ? `${this.name} with ring` : this.name);
+    }
+    matches() {
+      return ring;
+    }
+  }
+  const body = new Element("body");
+  const doc = { body, activeElement: new Element("opener") };
+  const previous = ["document", "HTMLElement"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
   Object.defineProperty(globalThis, "document", { value: doc, configurable: true });
+  Object.defineProperty(globalThis, "HTMLElement", { value: Element, configurable: true });
   try {
-    const content = find(loadViewer().ImageViewer(), "Dialog.Content");
-    assert.ok(content);
+    const content = dialogContent();
     (content.onOpenAutoFocus as () => void)();
-    doc.activeElement = activeAfterClose === "body" ? body : el("composer");
+    doc.activeElement = activeAfterClose === "body" ? body : new Element("composer");
     let prevented = false;
     (content.onCloseAutoFocus as (event: object) => void)({
       preventDefault: () => {
@@ -87,8 +83,10 @@ function closeWith(activeAfterClose: "body" | "composer", ring = false): string[
     });
     assert.equal(prevented, true);
   } finally {
-    if (previous) Object.defineProperty(globalThis, "document", previous);
-    else Reflect.deleteProperty(globalThis, "document");
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
   }
   return focused;
 }
@@ -102,22 +100,64 @@ test("closing the viewer leaves focus where a toast's action already moved it", 
   assert.deepEqual(closeWith("composer"), []);
 });
 
-test("Escape on a toolbar tooltip closes the viewer", () => {
-  const viewer = loadViewer();
-  viewer.openImageViewer([{ key: "a", title: "A", fileName: "a.png", load: async () => new Blob() }]);
-  const body = find(viewer.ImageViewer(), "Dialog.Content")?.children as StubElement;
-  const tree = (body.type as () => unknown)();
-  const roundButton = (function findFn(node: unknown): StubElement | null {
-    if (Array.isArray(node)) return node.map(findFn).find(Boolean) ?? null;
-    if (!node || typeof node !== "object") return null;
-    const element = node as StubElement;
-    if (typeof element.type === "function" && element.props.label === "imageViewer.close") return element;
-    return findFn(element.props?.children);
-  })(tree);
-  assert.ok(roundButton);
-  const tooltip = find((roundButton.type as (p: object) => unknown)(roundButton.props), "TooltipContent");
-  assert.ok(tooltip?.onEscapeKeyDown, "Escape stops at the tooltip");
-  assert.equal(viewer.useImageViewerStore.getState().open, true);
-  (tooltip.onEscapeKeyDown as () => void)();
-  assert.equal(viewer.useImageViewerStore.getState().open, false);
+type Picture = { key: string };
+type Viewer = {
+  images: Picture[];
+  index: number;
+  open: boolean;
+  show: (images: Picture[], index?: number) => void;
+  step: (delta: 1 | -1) => void;
+  pick: (key: string) => void;
+  extend: (images: Picture[]) => void;
+  drop: (key: string) => void;
+};
+
+function viewerStore(): Viewer {
+  const state = {} as Viewer;
+  loadWithStubs(
+    new URL("../src/components/image-viewer.tsx", import.meta.url),
+    withDefaults({
+      react,
+      "react/jsx-runtime": stubJsxRuntime(),
+      zustand: {
+        create: (init: (set: unknown, get: unknown) => object) => {
+          Object.assign(state, init((next: object) => Object.assign(state, next), () => state));
+          return Object.assign(() => undefined, { getState: () => state });
+        },
+      },
+    }),
+  );
+  return state;
+}
+
+const shown = (state: Viewer) => [state.images[state.index]?.key, state.images.map((image) => image.key).join("")];
+
+const list = (names: string) => [...names].map((key) => ({ key }));
+
+test("the rest of a long chat joins the list without moving off the open picture", () => {
+  const state = viewerStore();
+  state.show(list("cd"));
+  const [open] = state.images;
+  state.extend(list("abcd"));
+  assert.deepEqual(shown(state), ["c", "abcd"]);
+  assert.equal(state.images[2], open, "the same object, or it would load again");
+});
+
+test("removing the open picture shows its neighbour, and removing the last closes the viewer", () => {
+  const state = viewerStore();
+  state.show(list("ab"), 1);
+  state.drop("b");
+  assert.deepEqual(shown(state), ["a", "a"]);
+  state.drop("a");
+  assert.equal(state.open, false);
+});
+
+test("a picture opens at its own place among the chat's, once each", () => {
+  const { withOwnImages } = loadWithStubs<{ withOwnImages: (session: Picture[], own: Picture[]) => Picture[] }>(
+    new URL("../src/components/assistant-ui/session-images.ts", import.meta.url),
+    withDefaults({ react }),
+  );
+  const keys = (session: string, own: string) =>
+    withOwnImages(list(session), list(own)).map((image) => image.key).join("");
+  assert.deepEqual([keys("abcab", "b"), keys("axd", "xyz"), keys("ab", "q")], ["abc", "axyzd", "abq"]);
 });

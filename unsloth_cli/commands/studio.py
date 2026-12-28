@@ -5213,3 +5213,37 @@ def reset_password(
         "Sessions and API keys revoked. A running Unsloth takes it on the next request, "
         "though repeated failed logins can hold the rate limit shut for up to a minute."
     )
+
+
+@studio_app.command("reset-token-limit-password")
+def reset_token_limit_password(
+    username: Optional[str] = typer.Option(
+        None, "--username", help = "Account to reset; required with multiple active accounts."
+    ),
+):
+    """Remove a forgotten token limit password. The limit itself and what was used stay as they are."""
+    try:
+        with contextlib.closing(_connect_auth_db()) as auth_db:
+            target = _reset_password_username(auth_db, username)
+            home = STUDIO_HOME
+            if target != DEFAULT_ADMIN_USERNAME:
+                (account_id,) = auth_db.execute(
+                    "SELECT account_id FROM auth_user WHERE username = ?", (target,)
+                ).fetchone()
+                home = home / "accounts" / account_id
+        removed = 0
+        if (home / "studio.db").is_file():
+            with contextlib.closing(sqlite3.connect(home / "studio.db", timeout = 30)) as conn, conn:
+                if conn.execute("PRAGMA table_info(usage_cap)").fetchone():
+                    removed = conn.execute(
+                        "UPDATE usage_cap SET lock_salt = NULL, lock_hash = NULL"
+                        " WHERE lock_hash IS NOT NULL"
+                    ).rowcount
+    except (OSError, sqlite3.Error) as exc:
+        typer.echo(f"Error: could not remove the token limit password ({exc}).", err = True)
+        raise typer.Exit(1)
+    typer.echo(
+        f"Removed the token limit password for '{target}'."
+        if removed
+        else f"'{target}' has no token limit password."
+    )

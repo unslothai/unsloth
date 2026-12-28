@@ -265,6 +265,7 @@ class VideoFamily:
     ui_default_resolution: Optional[tuple[int, int]] = None
     accepts_last_frame: bool = True
     i2v_pipeline_class: Optional[str] = None
+    native_frames: tuple[str, ...] = ()
     # False: the pipeline fits the first frame itself, so Studio passes the source image.
     i2v_fits_first_frame: bool = True
     i2v_pipeline_config: tuple[tuple[str, object], ...] = field(default_factory = tuple)
@@ -1167,9 +1168,14 @@ def video_family_capabilities(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     # Idle status must not import torch, so provisional and measured catalogs are cached separately.
     from .diffusion_device import resolve_diffusion_device_target
+    from .torch_free import torch_absent
 
     device = resolve_diffusion_device_target().device if detect_device else None
     available = pipeline_available_video_families(device = device)
+    if torch_absent():
+        from .video_sd_cpp import native_family_names
+        native = (*native_family_names(), "minimax-h3")
+        available = tuple(fam for fam in available if fam.name in native)
     return (
         tuple(fam.name for fam in available),
         tuple(fam.name for fam in available if fam.modular_workflow),
@@ -1436,20 +1442,24 @@ def validate_video_request_shape(
 
 def video_family_accepts_first_frame(fam: VideoFamily) -> bool:
     return bool(
-        getattr(fam, "supports_keyframes", False) or getattr(fam, "i2v_pipeline_class", None)
+        getattr(fam, "supports_keyframes", False)
+        or getattr(fam, "i2v_pipeline_class", None)
+        or "first" in (getattr(fam, "native_frames", None) or ())
     )
 
 
 def video_family_accepts_last_frame(fam: VideoFamily) -> bool:
+    if "last" in (getattr(fam, "native_frames", None) or ()):
+        return True
     return bool(getattr(fam, "supports_keyframes", False)) and bool(
         getattr(fam, "accepts_last_frame", True)
     )
 
 
 def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
-    return bool(getattr(fam, "i2v_pipeline_class", None)) and not getattr(
-        fam, "supports_keyframes", False
-    )
+    return bool(
+        getattr(fam, "i2v_pipeline_class", None) or getattr(fam, "native_frames", None)
+    ) and not getattr(fam, "supports_keyframes", False)
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:

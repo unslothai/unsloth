@@ -1473,6 +1473,8 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
+      network: (partId, request, requestId) =>
+        useChatRuntimeStore.getState().setToolNetworkRequest(partId, request, requestId),
     }, history, unmarkedFolder);
     // Settled before disarmAll so no arm lands after the run ends.
     let seededApprovals: Promise<void> | null = null;
@@ -1506,6 +1508,9 @@ function scheduleGenerationRecovery(
     let repeating =
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "repeating";
+    let tokenLimit =
+      (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
+      "token_limit";
     let currentMetadata = { ...metadata };
     let stopped = false;
     const serverCancel = () => {
@@ -1626,6 +1631,7 @@ function scheduleGenerationRecovery(
         lengthLimited,
         quoteCut,
         repeating,
+        tokenLimit,
         firstChunkAt,
         totalChunks,
         usage: recoveryUsage,
@@ -1769,6 +1775,7 @@ function scheduleGenerationRecovery(
                 context_truncated?: OpenAIChatChunk["context_truncated"];
                 quote_cut?: boolean;
                 repeating?: boolean;
+                token_limit?: boolean;
               };
               if (
                 caughtUp(update.run) &&
@@ -1881,6 +1888,7 @@ function scheduleGenerationRecovery(
               }
               if (chunk.quote_cut === true) quoteCut = true;
               if (chunk.repeating === true) repeating = true;
+              if (chunk.token_limit === true) tokenLimit = true;
               if (chunk.usage) recoveryUsage = chunk.usage;
               if (chunk.timings) recoveryTimings = chunk.timings;
               if (typeof chunk.usage?.completion_tokens === "number") {
@@ -1937,7 +1945,7 @@ function scheduleGenerationRecovery(
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
-      if (followStalled) notifyPromptQueueRunFailed(threadId);
+      if (followStalled || tokenLimit) notifyPromptQueueRunFailed(threadId);
       if (
         researchQuestion !== null &&
         !followStalled && !stopped &&
