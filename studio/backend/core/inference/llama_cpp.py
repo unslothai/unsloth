@@ -14209,6 +14209,8 @@ _ROCM_REGISTERED_FREE_MIB = 2048
 _ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
 # On ROCm, a pinned load without room for the expert cache takes the memory-mapped cache; "0" disables this.
 _ROCM_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_ROCM_CACHE_PIN_FALLBACK"
+_ROCM_PIN_KEEPS_CHATS_ENV = "UNSLOTH_ROCM_PIN_KEEPS_CHATS"
+_ROCM_PIN_MIN_PROMPT_CACHE_MIB = 2048
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -18821,15 +18823,19 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 832,
         hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
     ),
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[1],
-        (11 * 1024, _KV_LEND_FREE_MIB[1]),
-        544,
-        416,
-        launch = ((96000, 145000), 1024, "q8_0", "draft-mtp"),
-        fit_target = 864,
-        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[1],
+            (11 * 1024, _KV_LEND_FREE_MIB[1]),
+            floor,
+            416,
+            launch = ((96000, 145000), 1024, "q8_0", "draft-mtp"),
+            pinned = pinned,
+            fit_target = 864,
+            hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        )
+        for pinned, floor in ((True, 544), (False, 512))
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -47670,6 +47676,7 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap = _moe_cache_uncopied = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
+                _rocm_pin_spare_bytes = 0
                 _moe_cache_copy_cuda = False
                 _moe_copied_bytes = 0
                 _moe_cache_fixed_mib: Optional[int] = None
@@ -57400,14 +57407,13 @@ class LlamaCppBackend:
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
+                        _prompt_cache_is_named = bool(
+                            cache_ram is not None
+                            or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
+                            or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
+                        )
                         _named_prompt_cache = (
-                            _moe_prompt_cache_bytes
-                            if (
-                                cache_ram is not None
-                                or _extra_args_set_any_flag(_fit_extras, _CACHE_RAM_FLAGS)
-                                or str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
-                            )
-                            else 0
+                            _moe_prompt_cache_bytes if _prompt_cache_is_named else 0
                         )
 
                         def _price_moe_cache_ram():
@@ -57551,7 +57557,31 @@ class LlamaCppBackend:
                             + _ckpt_host_bytes,
                         )
 
-                        def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
+                        _rocm_pin_spare_bytes = (
+                            _ROCM_PIN_MIN_PROMPT_CACHE_MIB * 1024**2
+                            if _moe_on_rocm
+                            and getattr(self, "_architecture", None) in _QWEN4_ARCHS
+                            and os.path.basename(model_path or "")
+                            .lower()
+                            .startswith(_QWEN4_LONG_CTX_QUANTS[1])
+                            and not _prompt_cache_is_named
+                            and _moe_prompt_cache_bytes is not None
+                            and _moe_map_for_cache
+                            and _moe_expert_bytes > 0
+                            and _moe_switch(_ROCM_PIN_KEEPS_CHATS_ENV, env = _fit_env) != "off"
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and self._moe_cache_pageable_admits(
+                                binary,
+                                rocm = True,
+                                is_vulkan_backend = is_vulkan_backend,
+                                host_expert_bytes = _moe_host_expert_bytes,
+                                growth_bytes = _cache_growth_floor,
+                                env = _fit_env,
+                            )
+                            else 0
+                        )
+
+                        def _rocm_cached_pin_keeps(lazy_table: bool, spare_bytes: int = 0) -> bool:
                             _table = _moe_table_bytes if lazy_table else 0
                             return self._pinned_load_mode_keeps(
                                 {
@@ -57567,7 +57597,7 @@ class LlamaCppBackend:
                                     # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
                                 },
-                                _cache_growth_floor,
+                                _cache_growth_floor + spare_bytes,
                                 announce = False,
                             )
 
@@ -57586,6 +57616,12 @@ class LlamaCppBackend:
                                     not _rocm_pin_for_cache_only
                                     or _rocm_cached_pin_keeps(_moe_cache_lazy_table)
                                     or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
+                                )
+                                and (
+                                    not _rocm_pin_spare_bytes
+                                    or _rocm_cached_pin_keeps(
+                                        _moe_table_bytes > 0, _rocm_pin_spare_bytes
+                                    )
                                 )
                             )
                         )
@@ -57652,7 +57688,8 @@ class LlamaCppBackend:
                                     if _pin_sized_cache
                                     else 0,
                                 )
-                                * 1024**2,
+                                * 1024**2
+                                + _rocm_pin_spare_bytes,
                                 announce = False,
                             )
                         ):
@@ -61332,7 +61369,7 @@ class LlamaCppBackend:
                                     table_bytes = _copy_table - _copy_surplus + extra,
                                     min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
                                     if _moe_cache_copy_cuda
-                                    else 0,
+                                    else _rocm_pin_spare_bytes // 1024**2,
                                 )
 
                             _cache_mib = _cache_cap_with(_copy_extra)
