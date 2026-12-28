@@ -18620,7 +18620,6 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
-    # 8 GB kept 128 MiB. RTX 3070 Ti: 416 MiB, 16K prompts 1.46x, a whole turn at 31K 0.965x (2026-12-27).
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -45425,7 +45424,7 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
             )
-        # Not on ROCm: the drafter would stay without its room.
+        # Typed-target clause is CUDA-only: on ROCm the drafter would stay without its room.
         if margin is not None or (
             _pin_backend() == "cuda" and self._typed_fit_target_stays(cmd, _env)
         ):
@@ -45621,7 +45620,6 @@ class LlamaCppBackend:
         return {**env, _CUDA_MMQ_PREC_ENV: value}
 
     def _typed_fit_target_stays(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-        """The user typed the target of Auto's plan: raising it would cost them that plan."""
         typed = getattr(self, "_as_auto_fit_target", None)
         return typed is not None and typed == _single_device_fit_margin(cmd, env)
 

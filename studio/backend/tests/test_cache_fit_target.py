@@ -598,7 +598,6 @@ def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
     assert H.flag(off[0], "--fit-target") == "512" and not room.keys() & off[1].keys()
     want = ["864" if f == "--fit-target" else x for f, x in zip(["", *off[0]], off[0])]
     assert auto == (want, {**off[1], **room})
-    # The reserve of today or of before, typed, keeps the rest of the plan (the processor's share of the experts too).
     assert new == auto and old == off
     assert "--moe-cache-cpu-share" in old[0]
 

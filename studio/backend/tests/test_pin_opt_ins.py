@@ -881,8 +881,8 @@ def _but(launch, **changed):
         (Q4_8, ("416", "416"), "864"),
         (_but(Q4_8, free = 8192), ("416", "416"), "864"),
         (IQ3_8, ("416", "416"), "864"),
-        (_but(IQ3_8, free = 7169), (None, None), None),  # drafts from here on
-        (_but(Q4_8, more = Q8_ALONE), ("416", "416"), "864"),  # 32 GB of RAM: the file stays mapped
+        (_but(IQ3_8, free = 7169), (None, None), None),
+        (_but(Q4_8, more = Q8_ALONE), ("416", "416"), "864"),
         (_but(IQ3_8, more = Q8_ALONE), (None, None), None),
         (_but(Q4_8, ubatch = "512"), (None, None), None),
         (_but(Q4_8, target = "768"), (None, None), None),
