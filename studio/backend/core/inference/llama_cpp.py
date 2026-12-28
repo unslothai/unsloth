@@ -19462,13 +19462,29 @@ _QWEN4_24GB_DESKTOP_LAUNCH = (
 )
 
 
-def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # Timed here with UD-Q4_K_XL only.
+def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
-        not _is_qwen4_iq3_xxs(cmd)
-        and env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
-        and _qwen4_step_kernels(cmd, env)
+        _extra_args_requests_mtp(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
     )
+
+
+def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if _is_qwen4_iq3_xxs(cmd):
+        # Not timed beside the prompt chain, nor under WSL2.
+        timed = (
+            not _is_wsl()
+            and _lends_kv(env)
+            and env.get(_KV_LEND_KEEP_ENV) == "2"
+            and "LLAMA_MOE_PROMPT_CHAIN" not in env
+            and _qwen4_iq3_12gb_mtp_launch(cmd, env)
+        )
+    else:
+        timed = env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
+    return timed and _qwen4_step_kernels(cmd, env)
 
 
 _QWEN4_STEP_CARDS = (
