@@ -21,67 +21,34 @@ const CreateNewsDialog = lazy(() =>
   })),
 );
 
-const WAVE = [28, 52, 80, 44, 100, 66, 88, 40, 60, 30];
+const WAVE = [34, 62, 100, 72, 46, 84, 38];
 
 const SOUND =
-  "radial-gradient(90% 60% at 20% 0%, #8fd6fb, transparent), radial-gradient(90% 65% at 90% 100%, #e486dc, transparent), radial-gradient(90% 70% at 10% 80%, #a77ef4, transparent), #7c8bf9";
+  "radial-gradient(80% 66% at 14% 72%, #ffd08a, #ffd08abf 28%, #ffd08a66 54%, #ffd08a21 78%, transparent), radial-gradient(76% 90% at 94% 34%, #b86ada, #b86adabf 28%, #b86ada66 54%, #b86ada21 78%, transparent), radial-gradient(100% 84% at 52% 8%, #f7668c, #f7668cbf 28%, #f7668c66 54%, #f7668c21 78%, transparent), #fd8962";
 
-const TILE =
-  "absolute overflow-hidden rounded-[calc(14px*var(--ui-space-scale,1))] border-[2.5px] border-white bg-white shadow-[0_8px_20px_-6px_rgb(6_60_44/0.35),0_1px_3px_rgb(6_60_44/0.18)] transition-transform duration-300 ease-out motion-reduce:transition-none dark:border-[#e9efec]";
-const SIDE =
-  "top-[calc(23px*var(--ui-space-scale,1))] h-[calc(66px*var(--ui-space-scale,1))] w-[calc(54px*var(--ui-space-scale,1))]";
+const SHADOW = "shadow-[0_10px_24px_-8px_rgb(6_40_32/0.45)]";
+const TILE = cn(
+  SHADOW,
+  "absolute inset-y-0 my-auto h-[calc(76px*var(--ui-space-scale,1))] w-[calc(64px*var(--ui-space-scale,1))] overflow-hidden rounded-[calc(16px*var(--ui-space-scale,1))] transition-transform duration-300 ease-out motion-reduce:transition-none",
+);
 
 const Art: FC = () => (
   <span
     aria-hidden="true"
-    className="absolute inset-y-0 end-0 block w-[calc(196px*var(--ui-space-scale,1))]"
+    className="absolute inset-y-0 end-0 block w-[calc(260px*var(--ui-space-scale,1))] max-[28rem]:w-3/5"
   >
     <Backdrop
       art="card"
-      className="[mask-image:linear-gradient(to_right,transparent,black_60%)]"
+      className="[mask-image:linear-gradient(to_right,transparent,rgb(0_0_0/0.12)_22%,rgb(0_0_0/0.5)_50%,black_90%)]"
     />
     <span
       dir="ltr"
-      className="absolute inset-y-0 end-[calc(36px*var(--ui-space-scale,1))] origin-right max-[25rem]:scale-80 w-[calc(142px*var(--ui-space-scale,1))]"
+      className="absolute inset-y-0 end-[calc(38px*var(--ui-space-scale,1))] w-[calc(152px*var(--ui-space-scale,1))] origin-right max-[28rem]:end-[calc(20px*var(--ui-space-scale,1))] max-[28rem]:translate-y-[calc(11px*var(--ui-space-scale,1))] max-[28rem]:scale-75"
     >
       <span
         className={cn(
           TILE,
-          SIDE,
-          "left-0 flex -rotate-[9deg] items-center gap-[2px] pl-1.5 group-hover/card:-translate-x-1 group-hover/card:-rotate-[13deg]",
-        )}
-        style={{ background: SOUND }}
-      >
-        {WAVE.map((height, index) => (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: fixed bars
-            key={index}
-            style={{ height: `${height * 0.42}%` }}
-            className="w-[2.5px] rounded-full bg-white"
-          />
-        ))}
-      </span>
-      <span
-        className={cn(
-          TILE,
-          SIDE,
-          "right-0 rotate-[9deg] group-hover/card:translate-x-1 group-hover/card:rotate-[13deg]",
-        )}
-      >
-        <img
-          src={balloon}
-          alt=""
-          draggable={false}
-          className="size-full object-cover"
-        />
-        <span className="absolute right-1.5 bottom-1.5 flex size-4.5 items-center justify-center rounded-full bg-black/55 text-white">
-          <Icon icon={PlayIcon} className="size-2.5 [&_path]:fill-current" />
-        </span>
-      </span>
-      <span
-        className={cn(
-          TILE,
-          "top-[calc(14px*var(--ui-space-scale,1))] left-1/2 h-[calc(80px*var(--ui-space-scale,1))] w-[calc(64px*var(--ui-space-scale,1))] -translate-x-1/2 group-hover/card:-translate-y-0.5",
+          "left-0 -rotate-8 group-hover/card:-rotate-10",
         )}
       >
         <img
@@ -90,6 +57,37 @@ const Art: FC = () => (
           draggable={false}
           className="size-full object-cover"
         />
+      </span>
+      <span
+        className={cn(
+          TILE,
+          "right-0 rotate-8 group-hover/card:rotate-10",
+        )}
+      >
+        <img
+          src={balloon}
+          alt=""
+          draggable={false}
+          className="size-full object-cover object-[50%_70%]"
+        />
+        <span className="absolute right-1.5 bottom-1.5 flex size-4.5 items-center justify-center rounded-full bg-black/50 text-white">
+          <Icon icon={PlayIcon} className="size-2.5 [&_path]:fill-current" />
+        </span>
+      </span>
+      <span
+        className={cn(
+          SHADOW,
+          "absolute inset-0 m-auto flex size-[calc(58px*var(--ui-space-scale,1))] items-center justify-center gap-[2.5px] rounded-full transition-transform duration-300 ease-out group-hover/card:scale-105 motion-reduce:transition-none",
+        )}
+        style={{ background: SOUND }}
+      >
+        {WAVE.map((height) => (
+          <span
+            key={height}
+            style={{ height: `${height * 0.4}%` }}
+            className="w-[2.5px] rounded-full bg-white"
+          />
+        ))}
       </span>
     </span>
   </span>

@@ -169,6 +169,7 @@ ALL = (
     "LLAMA_INKLING_DENSE_NMAX",
     "LLAMA_INKLING_DENSE_NMAX",
     "GGML_HIP_FA_STEP_SKIP",
+    "GGML_HIP_FA_STEP_SKIP",
     "LLAMA_MOE_BORROW_VISITS",
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
@@ -2182,6 +2183,33 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     assert _run(binary, args, **card) == before
 
 
+def test_inkling_strix_halo_skips_masked_cells_only_in_the_timed_launch(tmp_path, monkeypatch, x86):
+    dense, skip = "LLAMA_INKLING_DENSE_NMAX", "GGML_HIP_FA_STEP_SKIP"
+    binary = _build(tmp_path, {"libllama.so": (dense,), "libggml-hip.so": (skip,)})
+    args = [
+        "-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--parallel", "4", "--kv-unified",
+        "--flash-attn", "on", "-ngl", "-1", "--fit", "off", *DSPARK, "--spec-draft-n-max", "2",
+    ]  # fmt: skip
+    pool = dict(arch = "inkling2_loop", hip_arch = "gfx1151", gpu_free_mib = [100418])
+    want = ([dense, skip], {dense: "8", skip: "1"})
+    for backend in ("unified", "rocm"):
+        card = {**pool, "backend": backend}
+        for ubatch in ([], ["--ubatch-size", "512"], ["--ubatch-size", "1024"]):
+            assert _run(binary, args + ubatch, **card) == want
+        alone = args[: args.index(DSPARK[0])]
+        for other in (
+            alone, args + ["--parallel", "2"], args + ["--ubatch-size", "2048"],
+            args + ["-m", "other.gguf"], args + ["--cache-type-v", "q8_0"],
+        ):  # fmt: skip
+            assert skip not in _run(binary, other, **card)[1]
+        for free in ([47843], None):
+            assert skip not in _run(binary, args, **{**card, "gpu_free_mib": free})[1]
+        assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
+    assert skip not in _run(binary, args, **{**pool, "backend": "vulkan"})[1]
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    assert skip not in _run(binary, args, **{**pool, "backend": "unified"})[1]
+
+
 def test_inkling_on_a_16gb_radeon_borrows_once_visited_layers_first(tmp_path, monkeypatch, x86):
     key = "LLAMA_MOE_BORROW_VISITS"
     binary = _build(tmp_path, {"libllama.so": (key,)})
@@ -3443,14 +3471,17 @@ def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_s
         return {k: v for k, v in env.items() if k in every}
 
     monkeypatch.setattr(sys, "platform", "win32")
-    for free in (11521, 11700, 12288):
+    for free in (10600, 11700, 12288):
         assert run(gpu_free_mib = (free,)) == every, free
     q4 = ("-m", Q4_GGUF, "--fit-target", "1024", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
-    assert run(q4) == every
+    few = (*q4, "--fit-target", "1280", "--spec-draft-n-ubatch", "256")
+    assert run(q4) == run(few) == every
+    assert run(q4, cuda_sm = 89) == {}
+    assert run((*q4, "--fit-target", "1280")) == run((*few, "--fit-target", "1024")) == {}
     for kw in (
         {"env": {}},
         {"env": {"LLAMA_KV_LEND": "0"}},
-        {"gpu_free_mib": (11520,)},
+        {"gpu_free_mib": (10599,)},
         {"gpu_free_mib": (12289,)},
         {"link_gbps": 7.88},
         {"cuda_sm": 89},

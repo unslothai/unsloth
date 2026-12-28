@@ -10,6 +10,7 @@ import math
 import os
 import sys
 import threading
+import time
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
@@ -10447,6 +10448,37 @@ def wsl2_pin_refused(exc: BaseException, logger: Any = None) -> bool:
     return True
 
 
+_PIN_REFUSED_MARKS = (
+    "cuda error: out of memory",
+    "cuda out of memory",
+    "resource already mapped",  # Windows drivers answer this when no more memory can be promised
+    "hip error: out of memory",
+    "hip out of memory",
+    "cumemhostalloc",
+)
+_PIN_REFUSED_LOG_SECONDS = 60.0
+_PIN_REFUSED_LOGGED = [float("-inf")]
+
+
+def pin_refused(exc: BaseException, logger: Any = None) -> bool:
+    if wsl2_pin_refused(exc, logger):
+        return True
+    if not isinstance(exc, RuntimeError):
+        return False
+    text = str(exc)
+    if not any(mark in text.lower() for mark in _PIN_REFUSED_MARKS):
+        return False
+    now = time.monotonic()
+    if now - _PIN_REFUSED_LOGGED[0] >= _PIN_REFUSED_LOG_SECONDS:
+        import logging
+        _PIN_REFUSED_LOGGED[0] = now
+        (logger or logging.getLogger(__name__)).warning(
+            "diffusion.memory: the system refused to page-lock more RAM (%s); copying from ordinary memory",
+            text.splitlines()[0],
+        )
+    return True
+
+
 # Small staging buffers must still pin after the weights hit WSL2's limit.
 _WSL2_PIN_HEADROOM_BYTES = 512 << 20
 
@@ -12782,12 +12814,13 @@ def _pin_top_level_group(
         already = pinned_mib[0] if pinned_mib else 0
         if budget is None or already + need_mib > budget:
             return False
+        from .diffusion_offload_prefetch import _pin_or_pageable
+
         host = {
-            t: (t.data if t.data.device.type == "cpu" else t.data.cpu()).pin_memory()
+            t: _pin_or_pageable(t.data if t.data.device.type == "cpu" else t.data.cpu())
             for t in tensors
         }
         device = group.onload_device
-        from .diffusion_offload_prefetch import _pin_or_pageable
 
         def onload_() -> None:
             for tensor, pinned in list(host.items()):
