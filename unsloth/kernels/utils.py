@@ -452,21 +452,6 @@ def _has_active_lora_bias(proj):
     return any(adapter in lora_B and lora_B[adapter].bias is not None for adapter in adapters)
 
 
-def _has_lora_dropout_module(proj):
-    dropout = getattr(proj, "lora_dropout", None)
-    if not dropout:
-        return False
-    adapters = getattr(proj, "active_adapters", None)
-    if adapters is None:
-        adapters = getattr(proj, "active_adapter", ())
-    if isinstance(adapters, str):
-        adapters = (adapters,)
-    return any(
-        adapter in dropout and type(dropout[adapter]) is not torch.nn.Identity
-        for adapter in adapters
-    )
-
-
 def has_mxfp4_base(*projs):
     """A packed MXFP4 base that cannot hand its bytes to the fused LoRA kernels must use PEFT's forward."""
     return any(
@@ -2623,10 +2608,7 @@ def fast_linear_forward(
     bsz, q_len, in_dim = X.shape
     # Forward AD: the decode kernels below drop or reject tangents.
     if q_len != 1 or _forward_ad_active():
-        # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
-        result = matmul_lora(
-            X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
-        )
+        result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S)
         # matmul_lora is bias-free.
         if bias is not None:
             result += bias
@@ -2743,8 +2725,6 @@ def fast_linear_forward(
             lora_A is not None
             and lora_B is not None
             and _decode_lora_first_ok(X, W, lora_A, lora_B, out)
-            # Training and prefill keep the old order for these adapters: decode must sample from the same model.
-            and not _has_lora_dropout_module(proj)
         ):
             # The LoRA goes first and the base GEMM adds onto it: a rounded base product would lose most of a young adapter.
             if lora_cast is None:
