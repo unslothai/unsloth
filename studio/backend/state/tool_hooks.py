@@ -323,6 +323,38 @@ def _shell_forms(text: str) -> Iterator[str]:
                 yield " ".join(words[start:])
 
 
+# `{rm,-rf,x}` runs `rm -rf x`: bash turns pre{a,b}post into the words prea... preb...
+_SHELL_WORD = re.compile(r"[^\s;&|()<>'\"`]+")
+_MAX_BRACE_WORDS = 256
+
+
+def _brace_words(word: str) -> list[str]:
+    depth, start, commas = 0, -1, []
+    for i, char in enumerate(word):
+        if char == "{" and (i == 0 or word[i - 1] != "$"):
+            if depth == 0:
+                start, commas = i, []
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0 and commas:
+                pre, post = word[:start], word[i + 1 :]
+                cuts = [start, *commas, i]
+                words = []
+                for left, right in zip(cuts, cuts[1:]):
+                    words.extend(_brace_words(pre + word[left + 1 : right] + post))
+                    if len(words) > _MAX_BRACE_WORDS:
+                        break
+                return [w for w in words if w][: _MAX_BRACE_WORDS]
+        elif char == "," and depth == 1:
+            commas.append(i)
+    return [word]
+
+
+def _expand_braces(text: str) -> str:
+    return _SHELL_WORD.sub(lambda m: " ".join(_brace_words(m[0])), text)
+
+
 _EXPANDED = "\x00"
 _NAME_CHAR = re.compile(r"[A-Za-z0-9_]")
 
@@ -391,11 +423,15 @@ def _arguments_match(
     for text in _strings(arguments):
         if _pattern_matches(rule, text):
             return True
-        if shell and any(_pattern_matches(rule, form) for form in _shell_forms(text)):
-            return True
-        if shell and any(_could_start_match(rule, lead) for lead in _words_before_expansion(text)):
+        if shell and any(_shell_line_matches(rule, line) for line in {text, _expand_braces(text)}):
             return True
     return False
+
+
+def _shell_line_matches(rule: _Rule, line: str) -> bool:
+    return any(_pattern_matches(rule, form) for form in _shell_forms(line)) or any(
+        _could_start_match(rule, lead) for lead in _words_before_expansion(line)
+    )
 
 
 def _in_scope(rule: _Rule, session_id: Optional[str]) -> bool:

@@ -239,6 +239,17 @@ class TestEvaluate:
         rules([{"tool": "terminal", "field": "command", "pattern": "^git push", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": command}) is None
 
+    @pytest.mark.parametrize(
+        "command", ["{rm,-rf,/tmp/x}", "r{m,} -rf x", "{r{m,x},} -rf x", "sudo {rm,-rf} x"]
+    )
+    def test_brace_expansion_is_expanded_before_matching(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    def test_brace_expansion_elsewhere_is_left_alone(self, rules, owner):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": "ls {a,b}.txt ${HOME}"}) is None
+
     def test_shell_forms_stay_limited_to_the_terminal(self, rules, owner):
         rules([{"tool": "*", "pattern": "^rm -rf", "action": "deny"}])
         assert hooks.evaluate("python", {"code": "x = 1; rm -rf"}) is None
