@@ -26,7 +26,7 @@ test("turning RAG on, picking a source or switching chats shows the panel again"
   assert.match(store, /ragEnabled,\n\s*ragPanelHidden: false,/);
   assert.match(store, /ragSource,\n\s*ragPanelHidden: false,/);
   assert.match(thread, /usePaneFiles\(runtimeThreadId, threadId, chatActive, hideComposer\)/);
-  assert.match(thread, /usePaneFiles\(id, null, useChatActive\(\)\)/);
+  assert.match(thread, /usePaneFiles\(id, useShownThreadId\(\), useChatActive\(\)\)/);
   assert.match(thread, /const filesPanel = useMemo\(.*\[runtimeThreadId\]\)/);
   assert.match(thread, /setRagPanelHidden\(filesPanel\.hidden\)/);
   assert.match(bar, /const current = focused && paired;/);

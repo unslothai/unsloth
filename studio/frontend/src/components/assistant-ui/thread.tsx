@@ -3595,7 +3595,7 @@ export const ProjectComposer: FC<{
   placeholder?: string;
 }> = ({ disabled, placeholder }) => {
   const id = useAuiState(({ threadListItem }) => threadListItem.id);
-  const { attachFile, dropZone } = usePaneFiles(id, null, useChatActive());
+  const { attachFile, dropZone } = usePaneFiles(id, useShownThreadId(), useChatActive());
   return (
     <PaneAttachment.Provider value={attachFile}>
     <GeneratedImageOverlayProvider>
