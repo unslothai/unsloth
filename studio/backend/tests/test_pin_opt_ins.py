@@ -163,6 +163,8 @@ ALL = (
     "LLAMA_SWA_KV_MAX",
     "LLAMA_INKLING_DENSE_NMAX",
     "LLAMA_INKLING_DENSE_NMAX",
+    "GGML_HIP_FA_STEP_SKIP",
+    "LLAMA_MOE_BORROW_VISITS",
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
@@ -2044,6 +2046,71 @@ def test_swa_kv_max_three_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch)
     monkeypatch.delenv("UNSLOTH_SWA_KV_MAX")
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, [*fa, *model], **rocm) == off
+
+
+def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, monkeypatch, x86):
+    dense, skip = "LLAMA_INKLING_DENSE_NMAX", "GGML_HIP_FA_STEP_SKIP"
+    binary = _build(tmp_path, {"libllama.so": (dense,), "libggml-hip.so": (skip,)})
+    args = [
+        "-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--parallel", "2", "--kv-unified",
+        "--flash-attn", "on", "-ngl", "-1", "--fit", "off", *DSPARK, "--spec-draft-n-max", "2",
+    ]  # fmt: skip
+    card = dict(arch = "inkling2_loop", backend = "rocm", hip_arch = "gfx1201", gpu_free_mib = [32558])
+    want = ([dense, skip], {dense: "8", skip: "1"})
+    assert _run(binary, args, **card) == want
+    assert _run(binary, args + ["--ubatch-size", "512"], **card) == want
+    for change in (
+        dict(hip_arch = "gfx1200"), dict(gpu_free_mib = [16000]), dict(backend = "cuda"),
+        dict(arch = "gemma4"), dict(n_gpus = 2), dict(weights_on_cpu = True),
+    ):  # fmt: skip
+        assert skip not in _run(binary, args, **{**card, **change})[1]
+    for extra in (
+        ["--parallel", "4"], ["--fit", "on"], ["--no-kv-unified"], ["--ubatch-size", "1024"],
+        ["--spec-draft-n-max", "4"], ["-m", "other.gguf"], ["--cache-type-v", "q8_0"],
+        ["--flash-attn", "off"], CACHE, MTP,
+    ):  # fmt: skip
+        assert skip not in _run(binary, args + extra, **card)[1]
+    assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
+    for extra in (["--cache-type-v", "q8_0"], ["--fit", "on"], ["--flash-attn", "off"]):
+        assert skip not in _run(binary, args + extra, env = {dense: "8"}, **card)[1]
+    assert _run(binary, args, env = {skip: "0"}, **card)[1][skip] == "0"
+    old = tmp_path / "old"
+    old.mkdir()
+    before = ([dense], {dense: "8"})
+    assert _run(_build(old, {"libllama.so": (dense,)}), args, **card) == before
+    monkeypatch.setenv("UNSLOTH_HIP_FA_STEP_SKIP", "off")
+    assert _run(binary, args, **card) == before
+
+
+def test_inkling_on_a_16gb_radeon_borrows_once_visited_layers_first(tmp_path, monkeypatch, x86):
+    key = "LLAMA_MOE_BORROW_VISITS"
+    binary = _build(tmp_path, {"libllama.so": (key,)})
+    args = [
+        "-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--parallel", "2", "--kv-unified", "--fit", "on",
+        "--ubatch-size", "2048", "--load-mode", "none", "--moe-cache-mib", "auto",
+        "--spec-type", "ngram-mod",
+    ]  # fmt: skip
+    card = dict(arch = "inkling2_loop", backend = "rocm", hip_arch = "gfx1200", gpu_free_mib = [16200])
+    assert _run(binary, args, **card) == ([key], {key: "1"})
+    for change in (
+        dict(hip_arch = "gfx1201"), dict(gpu_free_mib = [12000]), dict(gpu_free_mib = [24000]),
+        dict(backend = "cuda"), dict(backend = "vulkan"), dict(arch = "qwen4exp"), dict(n_gpus = 2),
+    ):  # fmt: skip
+        assert key not in _run(binary, args, **{**card, **change})[1]
+    for extra in (
+        ["--parallel", "1"], ["--ubatch-size", "1024"], ["--load-mode", "mmap"],
+        ["--moe-cache-mib", "4096"], ["-m", "other.gguf"], DSPARK,
+    ):  # fmt: skip
+        assert key not in _run(binary, args + extra, **card)[1]
+    assert _run(binary, args, env = {key: "0"}, **card) == ([], {key: "0"})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libllama.so": ()}), args, **card) == ([], {})
+    monkeypatch.setattr(lc.platform, "machine", lambda: "aarch64")
+    assert _run(binary, args, **card) == ([], {})
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setenv("UNSLOTH_MOE_BORROW_VISITS", "off")
+    assert _run(binary, args, **card) == ([], {})
 
 
 def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, monkeypatch):
