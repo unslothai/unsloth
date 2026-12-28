@@ -1779,7 +1779,7 @@ class PendingWrite:
 
 
 def adopt_pinned(src: Any, copy: Any) -> None:
-    """Windows: a page-locked copy replaces a weight that a write still holds, so a first load holds the model once."""
+    """Not on Linux: the last owner of registered memory syncs the card, which the writer must not do in a capture."""
     if sys.platform != "win32" or not _BACKGROUND:
         return
     with _lock:
@@ -1793,6 +1793,7 @@ def adopt_pinned(src: Any, copy: Any) -> None:
 
 
 def before_host_weights_change(logger: Any = None) -> None:
+    """Writers read live weights (a cast write even on the card): end them before a weight changes in place."""
     with _lock:
         running = [p.key for p in _BACKGROUND]
     if running:
