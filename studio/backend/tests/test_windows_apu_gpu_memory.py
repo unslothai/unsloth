@@ -67,7 +67,6 @@ def _child_env(
             mp.setattr(LlamaCppBackend, attr, staticmethod(fake))
         mp.setattr(llama_cpp_module, "_llama_lib_dir", lambda *_a, **_kw: lib_dir)
         mp.setattr(llama_cpp_module.sys, "platform", "win32")
-        # shutil.which needs the real winapi module under a faked win32.
         mp.setattr(shutil, "which", lambda *_a, **_kw: None)
         mp.setattr(llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 64 * 1024)
         mp.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)

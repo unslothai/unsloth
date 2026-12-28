@@ -13830,10 +13830,10 @@ _VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
 _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
 
-# "2" takes GPU-only memory; otherwise llama.cpp takes CPU-visible memory, which Windows moves out while the screen is off.
+# "2" uses GPU-only memory: CPU-visible memory, the default, is moved out while the screen is off.
 _VULKAN_APU_GPU_MEMORY_ENV = "GGML_VK_UMA_DEVICE_LOCAL"
 _VULKAN_APU_GPU_MEMORY_SWITCH_ENV = "UNSLOTH_VULKAN_APU_GPU_MEMORY"
-# Measured with 96 GiB of fixed graphics memory; less than this was not measured.
+# Measured at 96 GiB of fixed graphics memory; smaller sizes are untested.
 _VULKAN_APU_GPU_MEMORY_MIN_MIB = 16 * 1024
 
 
