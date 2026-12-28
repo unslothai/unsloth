@@ -246,6 +246,8 @@ def _converter_harness(monkeypatch, tmp_path, with_converter):
     import sys
     import types
 
+    from core._lora_gguf_converter import LORA_CONVERTER_RUNNER
+
     llama = tmp_path / "home" / "llama.cpp"
     llama.mkdir(parents = True)
     if with_converter:
@@ -265,8 +267,8 @@ def _converter_harness(monkeypatch, tmp_path, with_converter):
         env = None,
         **kwargs,
     ):
-        if cmd[1] == "-c":  # the converter runs inside Unsloth's runner
-            cmd = [cmd[0], *cmd[3:]]
+        assert cmd[1:3] == ["-c", LORA_CONVERTER_RUNNER]
+        cmd = [cmd[0], *cmd[3:]]
         calls.append((cmd, env))
         with open(cmd[cmd.index("--outfile") + 1], "wb") as f:
             f.write(b"GGUF")
