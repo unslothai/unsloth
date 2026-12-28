@@ -782,7 +782,6 @@ A14B_MIB = {"HighNoise": 9203, "LowNoise": 9203, "umt5": 5760, "wan_2.1_vae": 24
 
 @pytest.fixture
 def small_pc(served, monkeypatch):
-    """``small_pc(free)``: the models' real file sizes on a PC with ``free`` GiB of its 32 GiB of RAM left."""
     from core.inference import diffusion_small_host, sd_cpp_backend, sd_cpp_multigpu
 
     sizes = {**LTX25_MIB, **A14B_MIB}
@@ -809,9 +808,7 @@ def small_pc(served, monkeypatch):
         (LTX25, "low_vram", 60, None, False),
         (LTX25, "low_vram", 22, None, True),
         (LTX25, "balanced", 22, None, True),
-        # Windows: enough free RAM, too little left to promise.
         (LTX25, "low_vram", 60, 20, True),
-        # Only with its second expert is Wan 2.2 A14B too large.
         (WAN_MOE, "balanced", 22, None, True),
         (LTX25, "auto", 9, None, False),
     ],
@@ -824,7 +821,6 @@ def test_low_vram_reads_from_disk_what_the_ram_cannot_hold(
     size = dict(width = 832, height = 480) if pick is WAN_MOE else dict(width = 768, height = 512)
     for seed in (1, 2):
         assert pc.backend.generate(prompt = "x", seed = seed, steps = 2, num_frames = 9, **size)
-        # What the loaded engine holds is no reason to start it again.
         small_pc(1, commit)
     (start,) = pc.seen("start")
     assert ("--offload-to-cpu" in start[1]) == (mode != "auto")
@@ -852,7 +848,6 @@ def test_an_engine_that_starts_again_checks_the_ram_again(small_pc, monkeypatch)
     monkeypatch.setenv("FAKE_SD_SERVER", "leaving")
     pc = small_pc(60)
     pc.load(LTX25, memory_mode = "low_vram")
-    # Another program takes the RAM once the first engine runs.
     monkeypatch.setattr(
         diffusion_small_host,
         "host_ram_mib",
