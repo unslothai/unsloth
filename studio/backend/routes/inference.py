@@ -32210,7 +32210,7 @@ def _decode_audio_mono_with_soundfile(raw: bytes) -> "tuple[np.ndarray, int]":
             # One append-only buffer keeps decode order.
             joined[sample_count - len(block) : sample_count] = block
     if not sample_count:
-        raise ValueError("audio container decoded to no samples")
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
     # A slice keeps the whole allocation alive; copy when oversized.
     if sample_count * 2 < len(joined):
         return joined[:sample_count].copy(), sample_rate
@@ -32313,7 +32313,7 @@ def _decode_audio_mono_with_av(
             for resampled in resampler.resample(None):
                 append_resampled(resampled)
     if not sample_count:
-        raise ValueError("audio container decoded to no samples")
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
     # A slice pins the whole buffer, so copy when under half used.
     if sample_count * 2 < len(joined):
         return joined[:sample_count].copy(), sample_rate
@@ -32330,12 +32330,15 @@ def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
         arr, sr = _decode_audio_mono_with_soundfile(raw)
     except _DecodedAudioTooLongError:
         raise
-    except Exception:
+    except Exception as soundfile_error:
         try:
             arr, sr = _decode_audio_mono_with_av(raw)
-        except _DecodedAudioTooLongError:
+        except (_DecodedAudioTooLongError, _AudioTooShortError):
             raise
         except Exception as av_error:
+            # Empty audio is a client error, with or without librosa installed.
+            if isinstance(soundfile_error, _AudioTooShortError):
+                raise soundfile_error from av_error
             try:
                 import librosa
             except ModuleNotFoundError:
