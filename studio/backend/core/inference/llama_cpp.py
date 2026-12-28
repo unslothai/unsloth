@@ -18759,6 +18759,13 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return "ud-q4_k_xl" in os.path.basename(model).lower() and _kv_lend_launch(cmd, env)
 
 
+def _kv_lend_q4_k_m_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Only the launch timed on an RX 9060 XT: lending comes with its prompt room, never alone."""
+    return _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) != "off" and _prompt_free_floor_launch(
+        cmd, env, row = _QWEN4_Q4_K_M_RADEON_FLOOR
+    )
+
+
 def _lends_kv(env: Mapping[str, str]) -> bool:
     """llama.cpp lends for a positive number only, so 0 is the same as unset."""
     try:
@@ -18775,7 +18782,7 @@ def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         sys.platform.startswith("linux")
         and _extra_args_requests_mtp(cmd, env)
-        and _kv_lend_q4_k_xl_launch(cmd, env)
+        and (_kv_lend_q4_k_xl_launch(cmd, env) or _kv_lend_q4_k_m_launch(cmd, env))
         and _kv_lend_carry_launch(cmd, env)
     )
 
@@ -18872,6 +18879,18 @@ _QWEN4_SMALL_RADEON_ARCHS = frozenset(
     }
 )
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
+# Writing 1.05x, 636 instead of 256 MiB free with a full context.
+_QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
+    _QWEN4_ARCHS,
+    _QWEN4_Q4_K_M,
+    _KV_LEND_FREE_MIB_16,
+    544,
+    384,
+    launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
+    fit_target = 1184,
+    hip_archs = frozenset({"gfx1200"}),
+)
+
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -19072,6 +19091,7 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 1184,
         hip_archs = frozenset({"gfx1200", "gfx1201"}),
     ),
+    _QWEN4_Q4_K_M_RADEON_FLOOR,
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
@@ -19978,6 +19998,20 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_q4_k_m_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
+        hip_archs = frozenset({"gfx1200"}),
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
