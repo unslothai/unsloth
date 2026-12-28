@@ -110,6 +110,7 @@ __all__ = [
     "auto_plan_depth",
     "block_swap_load_device",
     "begin_block_swap_load",
+    "check_layers_on_disk",
     "finish_block_swap_load",
     "planned_prefetch_depth",
     "trim_config_for_block_swap",
@@ -229,6 +230,10 @@ try:
     from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
 except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
     _block_swap_wrapper_bytes = None
+try:
+    from unsloth_zoo.block_swap import _stays_in_ram, _swappable
+except ImportError:
+    _stays_in_ram = _swappable = None
 try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
@@ -13660,6 +13665,33 @@ def _block_swap_shaped_fallback(swapper):
         for b, p, e in held:
             if not b.resident:
                 p.data = e
+
+
+def check_layers_on_disk(state):
+    if _swappable is None or not getattr(state, "disk", None):
+        return
+    import sys
+
+    owners = {}
+    for i, layer in enumerate(state.layers):
+        for _, p in _swappable(layer):
+            owners.setdefault(id(p), set()).add(i)
+    for i in sorted(state.disk):
+        for name, p in _swappable(state.layers[i]):
+            if (
+                _stays_in_ram(p)
+                or len(owners[id(p)]) > 1
+                or getattr(p, "_unsloth_disk", None) is not None
+            ):
+                continue
+            compressors = sys.modules.get("compressed_tensors.compressors")
+            old = compressors is not None and not hasattr(compressors, "decompress_module")
+            raise RuntimeError(
+                f"Unsloth: offload_layers put layer {i} on disk while the model loaded, because host RAM is too "
+                f"small for it, and a later load step then replaced its weight {name}. Load this checkpoint without "
+                "offload_layers, or on a machine with more free RAM"
+                + (", or update compressed-tensors to 0.15 or newer." if old else ".")
+            )
 
 
 def finish_block_swap_load(
