@@ -861,11 +861,14 @@ def _network_gate(
     output_callback,
     cancel_event,
     task = None,
+    agreed_site = None,
 ):
     if not firewalled:
         return None
     from .network_gate import NetworkGate
-    return NetworkGate(tool, session_id, thread_id, output_callback, cancel_event, task)
+    return NetworkGate(
+        tool, session_id, thread_id, output_callback, cancel_event, task, agreed_site
+    )
 
 
 def _watched_network(gate, env):
@@ -16729,6 +16732,7 @@ def execute_tool(
     page_out: dict | None = None,
     request_text: str = "",
     count_text = None,
+    agreed_site: "Callable[[str], bool] | None" = None,
 ) -> str:
     """disable_sandbox skips python/terminal checks, blocklist and caps; secrets stay stripped."""
     from state.tool_policy import require_tool_access
@@ -17131,6 +17135,7 @@ def execute_tool(
                 thread_id,
                 output_callback,
                 cancel_event,
+                agreed_site = agreed_site,
             )
         )
         try:

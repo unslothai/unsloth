@@ -616,6 +616,21 @@ class TestDecisionRoute:
             assert self._post(http, request_id, "allow").status_code == 200
         assert "example.org" not in firewall.get_network_firewall()["allowed_sites"]
 
+    @pytest.mark.parametrize("clicked", [False, True])
+    @pytest.mark.parametrize("via_api_key", [False, True])
+    def test_only_a_click_in_the_ui_is_kept_as_one(self, client, clicked, via_api_key):
+        request_id, slot = network_requests.begin_request(
+            "session-1", OWNER.account_id, "example.org"
+        )
+        answer = {"request_id": request_id, "session_id": "session-1", "decision": "allow"}
+        with client(OWNER, via_api_key) as http:
+            reply = http.post(
+                "/api/inference/network-decision",
+                json = {**answer, **({"clicked": True} if clicked else {})},
+            )
+        assert reply.status_code == 200 and slot["decision"] == "allow"
+        assert slot["clicked"] is (clicked and not via_api_key)
+
     def test_always_allow_never_lifts_a_block_added_while_the_card_was_open(self, client):
         request_id, slot = network_requests.begin_request(
             "session-1", OWNER.account_id, "example.org"
