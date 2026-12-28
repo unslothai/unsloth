@@ -67832,7 +67832,6 @@ class LlamaCppBackend:
         return survivors
 
     def _watched_gpu_ids(self, detected_gpus, child_env: Optional[Mapping[str, str]]) -> list[int]:
-        """Only the cards the child sees: Auto pins its pick, a CPU child gets none."""
         from core.inference import gpu_idle_clocks
 
         child_ids = getattr(self, "_child_gpu_physical_ids", None)
@@ -67844,7 +67843,6 @@ class LlamaCppBackend:
         )
 
     def _watch_probes(self) -> "tuple[Callable[[], Any], Callable[[], bool]]":
-        """(GET /slots, is this child still the served one) for the checks that run beside the model."""
         proc = self._process
         base_url = self.base_url
         headers = self._auth_headers
@@ -67866,7 +67864,6 @@ class LlamaCppBackend:
 
     @property
     def gpu_memory_squeezed(self) -> Optional[bool]:
-        """Whether another program pushes this model into RAM; None where nothing watches it."""
         monitor = getattr(self, "_memory_squeeze_monitor", None)
         return monitor.squeezed if monitor is not None and self.is_loaded else None
 

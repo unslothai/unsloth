@@ -48,7 +48,6 @@ def _monitor(
     return monitor
 
 
-# Measured on an RTX 5090 (Qwen4, 1 GiB program after the start): 528 MiB in RAM alone, 976 beside it, 528 after.
 ALONE, BESIDE = _use(528, 700), _use(976, 1750)
 
 
@@ -71,14 +70,10 @@ def test_a_short_squeeze_is_not_told():
 @pytest.mark.parametrize(
     "uses, slots, free",
     [
-        # Nobody waits for an idle server.
         ([ALONE] + [BESIDE] * 6, IDLE, 22),
-        # The server's own growth, for example a first picture, is no other program.
         ([ALONE] + [_use(1400, 700)] * 6, BUSY, 22),
-        # A program that found room moved nothing out.
         ([ALONE] + [_use(528, 5000)] * 6, BUSY, 22),
         ([ALONE] + [BESIDE] * 6, BUSY, 9000),
-        # A program that ran before the load is part of the plan.
         ([_use(528, 1750)] * 7, BUSY, 22),
     ],
 )

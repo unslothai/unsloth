@@ -24,10 +24,8 @@ export function watchGpuMemory(
   notify: () => void,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  // Each start and end of a run makes the checks of the one before stale.
   let turn = 0;
   let running = false;
-  // False once the backend said that it does not watch: only Windows with an NVIDIA card.
   let watched = true;
   let toldFor: string | null = null;
 

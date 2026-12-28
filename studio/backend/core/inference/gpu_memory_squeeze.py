@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Notices a program that takes graphics memory after the model loaded. Windows then moves a part of the model
-into system RAM: on a full RTX 5090, 1 GiB elsewhere cut writing to 0.87x and 8K prompts to 0.38x. Both come
-back by themselves once the other program ends."""
+"""Warns when another program's GPU memory use makes Windows move part of the model into system RAM and slow it."""
 
 from __future__ import annotations
 
@@ -18,7 +16,6 @@ logger = get_logger(__name__)
 
 SQUEEZE_NOTICE_ENV = "UNSLOTH_GPU_MEMORY_NOTICE"
 _MIB = 1024 * 1024
-# Both the server's own memory in RAM and the other programs' memory on the card must grow by this much.
 _GROWTH_BYTES = 256 * _MIB
 _CARD_FULL_FREE_MIB = 512
 _CHECK_INTERVAL_S = 10.0
@@ -65,7 +62,6 @@ def card_use(
     server_pid: int,
     own_pids: Iterable[int],
 ) -> Optional[CardUse]:
-    """Reads the counters of the cards the server has memory on; None while it has none."""
     on_card = _by_process(dedicated)
     cards = {luid for (pid, luid), used in on_card.items() if pid == server_pid and used > 0}
     if not cards:
