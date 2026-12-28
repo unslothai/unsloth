@@ -146,6 +146,38 @@ def test_the_background_watch_leaves_only_a_lone_card_asleep(poll, monkeypatch):
     assert _watch_reads(poll, monkeypatch) == 3
 
 
+def test_the_watch_hurries_only_to_confirm_a_drop(poll):
+    waits = []
+    for rows in [(A, B, C), (A, B), (A, B), (A, B), (A, B, C)]:
+        poll(*rows)
+        waits.append(gpu_dropout._watch_wait_s())
+    assert waits == [60.0, 30.0, 60.0, 60.0, 60.0]
+
+
+def test_a_lone_card_is_read_off_the_request_thread(poll, monkeypatch):
+    poll(A)
+    started = []
+    monkeypatch.setattr(
+        gpu_dropout.threading,
+        "Thread",
+        lambda **kwargs: SimpleNamespace(start = lambda: started.append(kwargs["target"])),
+    )
+    gpu_dropout.dropouts()
+    poll.clock["now"] += 30
+    gpu_dropout.dropouts()
+    assert started == [gpu_dropout.check]
+
+
+@pytest.mark.parametrize("drops", [[], [{**C_CARD, "lost_at": 1.0, "returned_at": None}]])
+def test_the_system_info_carries_drops_only_when_there_are_some(monkeypatch, drops):
+    import main
+
+    monkeypatch.setattr(main, "_system_gpu_cache", None)
+    monkeypatch.setattr(gpu_dropout, "dropouts", lambda: drops)
+    gpu, _ = main._get_cached_system_gpu_info(gpu_dropout.logger)
+    assert gpu.get("dropouts", []) == drops and ("dropouts" in gpu) == bool(drops)
+
+
 def test_a_failed_first_read_is_retried(poll, monkeypatch):
     poll(code = 255)
     assert _watch_reads(poll, monkeypatch) == 3

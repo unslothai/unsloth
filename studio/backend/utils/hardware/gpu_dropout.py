@@ -130,8 +130,9 @@ def check(timeout: float = 5) -> bool:
 
 
 def dropouts() -> list[dict[str, Any]]:
-    if _most_listed == 1:
-        check()
+    # Off the request: the caller holds the /api/system lock and a stuck driver takes seconds.
+    if _most_listed == 1 and time.monotonic() >= _next_check:
+        threading.Thread(target = check, name = "gpu-dropout-check", daemon = True).start()
     with _lock:
         return [
             {"name": _seen[uuid]["name"], "pci_id": _seen[uuid]["pci_id"], **drop}
@@ -139,9 +140,15 @@ def dropouts() -> list[dict[str, Any]]:
         ]
 
 
+def _watch_wait_s() -> float:
+    with _lock:
+        reported = {uuid for uuid, drop in _drops.items() if drop["returned_at"] is None}
+        return _CHECK_EVERY_S if _suspects.keys() - reported else _WATCH_EVERY_S
+
+
 def _watch(stop: threading.Event) -> None:
     present = check(timeout = 20)
-    while present and not stop.wait(_CHECK_EVERY_S if _suspects else _WATCH_EVERY_S):
+    while present and not stop.wait(_watch_wait_s()):
         # nvidia-smi wakes a sleeping laptop GPU.
         if _most_listed != 1:
             present = check(timeout = 20)

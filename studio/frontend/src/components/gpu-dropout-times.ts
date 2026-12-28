@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { GpuDropout } from "@/hooks/use-system";
-import { withTimeFormat } from "../lib/time-format.ts";
+import { displayDay, withTimeFormat } from "../lib/time-format.ts";
 
 export function dropoutKey(drop: GpuDropout): string {
   return `${drop.pci_id}@${drop.lost_at}`;
@@ -17,7 +17,7 @@ export function shownDropouts(
 
 export function dropoutTime(seconds: number, now = new Date()): string {
   const at = new Date(seconds * 1000);
-  const today = at.toDateString() === now.toDateString();
+  const today = displayDay(at.getTime()).toDateString() === displayDay(now.getTime()).toDateString();
   return at.toLocaleString(
     [],
     withTimeFormat({
