@@ -195,28 +195,28 @@ jobs:
               --ignore-glob=tests/test_diffusio[!n]*.py
           - python: '3.13'
             scope: full
-            shard: a+g-k+q+r
+            shard: a+g-h+j-k+r
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!ag-kqr]*.py
+              --ignore-glob=tests/test_[!aghjkr]*.py
           - python: '3.13'
             scope: full
-            shard: l+n-p
+            shard: i+l+n-p
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!ln-p]*.py
+              --ignore-glob=tests/test_[!iln-p]*.py
           - python: '3.13'
             scope: full
-            shard: m+u-z
+            shard: m+q+u-z
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!mu-z]*.py
+              --ignore-glob=tests/test_[!mqu-z]*.py
           - python: '3.13'
             scope: full
             shard: rest
