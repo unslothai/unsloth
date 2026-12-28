@@ -703,7 +703,13 @@ class ReplicaPool:
                 or lane.status == "ready"
                 and (lane.server is None or not lane.server.is_alive())
             ]
-        return any(self._price_lane(lane, host_room_mib()).fits for lane in lost)
+        return any(
+            self._room_is_back(lane) and self._price_lane(lane, host_room_mib()).fits
+            for lane in lost
+        )
+
+    def _room_is_back(self, lane: Any) -> bool:
+        return True
 
     def _release(self, target: Any) -> None:
         with self._cond:
