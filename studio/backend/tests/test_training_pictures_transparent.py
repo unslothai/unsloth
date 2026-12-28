@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""See-through parts of a training picture must reach the image processor, which shows them white in chat."""
-
 import io
 
 import pytest
@@ -105,7 +103,7 @@ def test_opaque_pictures_are_rgb(mode, tmp_path):
     path = tmp_path / "photo"
     Image.new("RGB", (8, 8), (10, 200, 30)).convert(mode).save(path, "TIFF")
     picture = upright.open_training_picture(path)
-    path.unlink()  # Windows refuses while the file is open
+    path.unlink()
     assert picture.mode == "RGB" and picture.size == (8, 8)
 
 

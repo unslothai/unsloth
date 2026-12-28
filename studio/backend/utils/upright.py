@@ -43,7 +43,7 @@ def open_upright(source: Any) -> Any:
 
 
 def keep_transparency(image: Any) -> Any:
-    """RGB, unless a part of the picture is see-through: the model's image processor picks the background."""
+    """RGB, unless a part is see-through: the alpha is kept so the image processor can pick the background."""
     clear = image.info.get("transparency") is not None
     if "A" in image.getbands():
         clear = image.getchannel("A").getextrema()[0] < 255
@@ -59,6 +59,6 @@ def open_training_picture(source: Any) -> Any:
 def training_rgb(image: Any, image_processor: Any) -> Any:
     try:
         from unsloth_zoo.image_alpha import picture_to_rgb
-    except ImportError:  # an older unsloth_zoo
+    except ImportError:
         return image.convert("RGB")
     return picture_to_rgb(image, image_processor)
