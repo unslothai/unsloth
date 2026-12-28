@@ -528,7 +528,9 @@ export function useAudioModelSlot({
           );
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
-          selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
+          const loadedId = res.model || request.model_path;
+          selectedSpeaker.current =
+            res.is_audio && res.gguf_variant ? `${loadedId}:${res.gguf_variant}` : loadedId;
           lastTtsLoad.current = (device) => loadAgain(device);
           lastTtsLoadRequest.current = request;
           lastTtsLoadVariant.current = ggufVariant ?? null;

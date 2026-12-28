@@ -23488,6 +23488,7 @@ async def _load_model_impl(
                     is_gguf = False,
                     is_local_model = native_grant_backed or is_local_path(backend.active_model_name),
                     is_audio = _model_info.get("is_audio", False),
+                    gguf_variant = _model_info.get("gguf_variant"),
                     audio_type = _model_info.get("audio_type"),
                     has_audio_input = _model_info.get("has_audio_input", False),
                     has_video_input = _model_info.get("has_video_input", False),
@@ -24381,6 +24382,7 @@ async def _load_model_impl(
             is_local_model = config.is_local,
             # Post-load classification from the worker wins.
             is_audio = _model_info.get("is_audio", config.is_audio),
+            gguf_variant = _model_info.get("gguf_variant"),
             audio_type = _model_info.get("audio_type", config.audio_type),
             has_audio_input = _model_info.get("has_audio_input", config.has_audio_input),
             has_video_input = _model_info.get("has_video_input", False),

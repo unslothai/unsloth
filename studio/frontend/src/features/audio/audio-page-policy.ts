@@ -677,7 +677,16 @@ export async function describeAudioSlot(
   let dedicated: AudioSlot | null = primary.is_audio ? active : null;
   let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   const primaryId = primary.model_identifier || primary.active_model;
-  if (speakingChat && selectedSpeaker === primaryId) return speakingChat;
+  // A load names an audio.cpp file folder:variant; status names the bare folder while only one is loaded.
+  const isSelected = (status: InferenceStatusResponse, id?: string | null) =>
+    Boolean(selectedSpeaker) &&
+    [
+      id,
+      status.model_identifier,
+      status.active_model,
+      `${status.active_model}:${status.gguf_variant}`,
+    ].includes(selectedSpeaker);
+  if ((speakingChat || dedicated) && isSelected(primary)) return active;
   if (dedicated && !selectedSpeaker) return dedicated;
   for (let i = 0; i < serving.length; i++) {
     const checkpoint = checkpoints[i];
@@ -698,10 +707,10 @@ export async function describeAudioSlot(
     if (slotId === primaryId) continue;
     const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
     if (slot.is_audio) {
-      if (!selectedSpeaker) return view;
+      if (!selectedSpeaker || isSelected(slot, id)) return view;
       dedicated ??= view;
     } else if (chatModelReadsAloud(slot)) {
-      if (slotId === selectedSpeaker || id === selectedSpeaker) return view;
+      if (isSelected(slot, id)) return view;
       speakingChat ??= view;
     }
   }

@@ -1243,6 +1243,27 @@ test("picking another variant of an audio.cpp folder replaces the resident varia
   assert.equal(audioModelToReplace({ ...single, audio_type: "snac", gguf_variant: "Q4_K_M" }, moss, "Q8_0"), null);
 });
 
+test("the Audio page stays on the model just loaded when others are kept", async () => {
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  const slot = (variant: string) => ({ ...kokoroSlot, active_model: moss, model_identifier: `${moss}:${variant}`, audio_type: "audiocpp_sep", gguf_variant: variant });
+  const kokoro = kokoroSlot.active_model as string;
+  const slots: Record<string, typeof kokoroSlot> = {
+    [kokoro]: kokoroSlot,
+    [`${moss}:se-48k/F32`]: slot("se-48k/F32"),
+    [`${moss}:ss-16k/F16`]: slot("ss-16k/F16"),
+  };
+  const chat = { ...chatPrimary, serving: [chatPrimary.active_model as string, kokoro, moss, moss], serving_checkpoints: [chatPrimary.active_model as string, ...Object.keys(slots)] };
+  const probe = async (id: string) => slots[id] ?? chat;
+  for (const id of Object.keys(slots))
+    assert.equal((await describeAudioSlot(chat, probe, id)).slotModel, id);
+  assert.equal((await describeAudioSlot(chat, probe, "gone/model")).slotModel, kokoro);
+
+  // Alone, the variant is reported under the bare folder; as the main model it needs no slot.
+  const main = { ...slot("ss-16k/F16"), model_identifier: moss, serving: [moss, kokoro], serving_checkpoints: [moss, kokoro] };
+  assert.equal((await describeAudioSlot(main, probe, `${moss}:ss-16k/F16`)).slotModel, null);
+  assert.equal((await describeAudioSlot(main, async () => kokoroSlot, kokoro)).slotModel, kokoro);
+});
+
 test("Eject names the audio.cpp variant shown, and any other model as before", () => {
   const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
   const twin = { ...kokoroSlot, active_model: moss, model_identifier: `${moss}:sr-48k/F16`, audio_type: "audiocpp_sep" };
