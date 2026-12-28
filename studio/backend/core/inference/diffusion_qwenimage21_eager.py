@@ -411,6 +411,7 @@ def install(logger: Any = None) -> bool:
     except Exception:  # noqa: BLE001 - no CUDA, or diffusers without Qwen-Image 2.1
         return False
     from . import diffusion_qwenimage21_fused as q21f
+    from .diffusion_compiling import one_wrapper
 
     # Holding both locks stops the fused helper installing between the read and the swap.
     with _LOCK, q21f._LOCK:
@@ -428,7 +429,9 @@ def install(logger: Any = None) -> bool:
             return False
         _STOCK["prepare"] = current
         _STOCK["rmsnorm_forward"] = _unpatched_rmsnorm_forward(mod.RMSNorm.forward)
-        _STOCK["installed"] = mod._qwenimage21_prepare_qkv = _make_prepare(mod, current)
+        _STOCK["installed"] = mod._qwenimage21_prepare_qkv = one_wrapper(
+            _make_prepare, mod, current
+        )
     return True
 
 

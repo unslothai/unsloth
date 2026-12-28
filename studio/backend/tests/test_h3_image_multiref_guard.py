@@ -153,5 +153,5 @@ def test_generate_passes_reference_sizes():
         encoding = "utf-8"
     )
     call = src.index("guard_condition_pixels = _guard_condition_pixels(")
-    assert "ref_resolution, ref_sizes" in src[call : call + 200]
+    assert "ref_resolution, ref_sizes" in " ".join(src[call : call + 400].split())
     assert "ref_sizes = [tuple(im.size) for im in ref_extra]" in src[call - 120 : call]

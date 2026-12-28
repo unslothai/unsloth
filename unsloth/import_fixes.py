@@ -7320,7 +7320,7 @@ def patch_trainer_resume_converted_weights():
             is_peft
             and original is load_from_checkpoint
             and isinstance(checkpoint_dir, (str, os.PathLike))
-            and "ref" in peft.peft_config
+            and len(peft.peft_config) > 1
             and peft.active_adapters == ["default"]
             and any(
                 os.path.isfile(os.path.join(checkpoint_dir, name))
@@ -7352,7 +7352,7 @@ def patch_trainer_resume_converted_weights():
                 peft.load_adapter = load_adapter
                 try:
                     result = call()
-                    if root_policy and "ref" in loaded and "default" not in loaded:
+                    if root_policy and loaded and "default" not in loaded:
                         load_adapter(checkpoint_dir, "default", is_trainable = True)
                     return result
                 finally:
@@ -10940,6 +10940,23 @@ class _AudioResampler:
                         records.clear()
 
 
+_UNREADABLE_SOUND = "Unsloth cannot read the sound of this file. Save it with AAC, MP3 or WAV sound and add it again."
+
+
+# Keep these two identical to studio/backend/utils/media_tracks.py.
+def _audio_readable(stream):
+    return getattr(stream, "codec_context", stream) is not None
+
+
+def _audio_sound_track(container):
+    best = getattr(container.streams, "best", None)
+    stream = best("audio") if best is not None else container.streams.audio[0]
+    for track in (stream, *container.streams.audio) if stream is not None else ():
+        if _audio_readable(track):
+            return track
+    raise ValueError(_UNREADABLE_SOUND)
+
+
 def _audio_decode_with_av(source, stream_index = None):
     """Mono float32 at the native rate. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     import av
@@ -10954,9 +10971,7 @@ def _audio_decode_with_av(source, stream_index = None):
         # stream_index is the container's absolute stream index, as torchcodec reads it; None is the best audio stream.
         try:
             if stream_index is None:
-                # torchcodec also uses av_find_best_stream; PyAV < 13 has no wrapper, so take the first audio track there.
-                best = getattr(container.streams, "best", None)
-                stream = best("audio") if best is not None else container.streams.audio[0]
+                stream = _audio_sound_track(container)
             else:
                 stream = container.streams[stream_index]
         except IndexError:
@@ -10965,6 +10980,8 @@ def _audio_decode_with_av(source, stream_index = None):
             ) from None
         if stream.type != "audio":
             raise ValueError(f"stream {stream_index} is not an audio stream")
+        if not _audio_readable(stream):
+            raise ValueError(_UNREADABLE_SOUND)
         for frame in container.decode(stream):
             if resampler is None:
                 rate = int(frame.sample_rate or 0)
@@ -11000,6 +11017,9 @@ def _audio_read_mono(source, stream_index = None):
         try:
             return _audio_decode_with_av(source, stream_index)
         except Exception as av_error:  # noqa: BLE001
+            if str(av_error) == _UNREADABLE_SOUND:
+                name = f"{os.path.basename(source)}: " if isinstance(source, str) else ""
+                raise ValueError(name + _UNREADABLE_SOUND) from av_error
             raise RuntimeError(
                 f"audio could not be decoded by soundfile ({sf_error}) or PyAV ({av_error})"
             ) from av_error
@@ -12320,6 +12340,42 @@ def patch_peft_normed_embeddings():
         out = original(self, x, active_adapters, *args, **kwargs)
         return out if self.disable_adapters or self.merged or not active_adapters else norm(out)
 
+    TrainableTokensLayer.forward_adapters = forward_adapters
+
+
+def patch_peft_token_rows_head_bias():
+    """trainable_token_indices: PEFT hides the output head's bias (TRL's fused DPO / KTO loss reads it), and before 0.22 its forward drops it."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return
+    if not hasattr(TrainableTokensWrapper, "bias"):
+        # An embedding has no bias: the AttributeError then goes on to PEFT's own lookup.
+        TrainableTokensWrapper.bias = property(lambda self: self.original_module.bias)
+
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(inspect.unwrap(original), "__code__", None), "co_names", ())
+    if (
+        "get_merged_weights" not in names
+        or "bias" in names
+        or getattr(original, "_unsloth_head_bias", False)
+    ):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        out = original(self, x, active_adapters, *args, **kwargs)
+        base = self.base_layer
+        # Disabled, merged or without an adapter, PEFT calls the head itself, bias included.
+        if self.disable_adapters or self.merged or not active_adapters:
+            return out
+        if not isinstance(base, torch.nn.Linear) or base.bias is None:
+            return out
+        return out + base.bias.to(out.dtype)
+
+    forward_adapters._unsloth_head_bias = True
     TrainableTokensLayer.forward_adapters = forward_adapters
 
 

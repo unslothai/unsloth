@@ -795,13 +795,12 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   const page = readAudioWorkspaceSource();
   assert.match(
     page,
-    // Advanced always renders because the load device lives there.
-    /<AdvancedDisclosure[\s\S]*?ariaLabel="Load model into"[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider/,
+    /<RailAdvanced>[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider[\s\S]*?ariaLabel="Load model into"/,
   );
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);
   assert.match(page, /\{ audio_options: requestOptions \}/);
-  assert.match(page, /"Voice or style description"/);
+  assert.match(page, /"Voice and style"/);
 });
 
 test("pickers, toasts, downloads and loaded models show no engine name", () => {

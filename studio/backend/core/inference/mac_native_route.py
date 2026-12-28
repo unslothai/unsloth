@@ -71,7 +71,6 @@ _LISTED_GGUFS = (
 )
 _LISTED_UP_TO_RAM_MIB = 20480
 
-# Cached so the plan and the load of one pick answer alike.
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
 
 
@@ -87,13 +86,17 @@ def _hub_bytes(repo_id: str, name: str, hf_token: Optional[str]) -> int:
 def _gguf_bytes(repo_id: str, name: str, hf_token: Optional[str], allow_network: bool) -> int:
     from core.inference.gpu_residency import _cached_pick
 
+    # A local file or Hub snapshot can be replaced between loads. Cache only remote lookups.
+    path = _cached_pick(repo_id, name)
+    size = Path(path).stat().st_size if path is not None else 0
+    if size:
+        return int(size)
     key = (str(repo_id), str(name))
     if key in _GGUF_BYTES:
         return _GGUF_BYTES[key]
-    path = _cached_pick(repo_id, name)
-    size = Path(path).stat().st_size if path is not None else 0
-    if not size and allow_network and not Path(repo_id).expanduser().exists():
-        size = _hub_bytes(repo_id, name, hf_token)
+    if not allow_network or Path(repo_id).expanduser().exists():
+        return 0
+    size = _hub_bytes(repo_id, name, hf_token)
     if size:
         _GGUF_BYTES[key] = int(size)
     return int(size)

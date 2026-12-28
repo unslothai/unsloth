@@ -5754,11 +5754,14 @@ def _swap_on(
     return count
 
 
-def after_layer_split(transformer: Any, logger: Any = None) -> dict:
-    """Run once a layer split placed the blocks, before the first forward; idempotent, no-op when not split."""
+def after_layer_split(
+    transformer: Any,
+    logger: Any = None,
+    copy_card: Optional[int] = None,
+) -> dict:
     out: dict = {"cards": (), "gemm": 0}
-    cards = _split_cards(transformer)
-    if len(cards) < 2:
+    cards = _split_cards(transformer) if copy_card is None else (int(copy_card),)
+    if copy_card is None and len(cards) < 2:
         return out
     out["cards"] = cards
     try:
@@ -5791,6 +5794,13 @@ def after_layer_split(transformer: Any, logger: Any = None) -> dict:
                 logger.warning(
                     "diffusion.int8_gemm: per-card swap after the layer split failed (%s)", exc
                 )
+    try:
+        # last: it reads what the swap above decided
+        from .diffusion_flux_convrot_fused import arm_after_placement
+        out["producer_cards"] = arm_after_placement(transformer, logger)
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("diffusion.int8_gemm: fused rotation not armed per card (%s)", exc)
     return out
 
 

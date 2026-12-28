@@ -8,10 +8,10 @@ from typing import Any, Optional, Tuple
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
-import jwt
 from starlette.concurrency import run_in_threadpool
 
 from utils.account_context import OWNER, AccountContext, as_api_caller, bind_account
+from utils.encryption_support import import_jwt
 
 from .storage import (
     get_account,
@@ -29,6 +29,8 @@ from .storage import (
     validate_api_key_account,
     validate_api_key_with_credential,
 )
+
+jwt = import_jwt()
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60

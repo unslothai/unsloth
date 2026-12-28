@@ -6,6 +6,7 @@ from .. import _fp8_copies
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
+from ._load_env import remember_load_env
 import hashlib
 import json
 import importlib
@@ -1352,12 +1353,17 @@ def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
     try:
         return plan_block_swap(*args, **kwargs), None
     except Exception as error:
-        if type(error).__name__ != "DeviceMapInfeasible" or "prefetch_depth" in kwargs:
+        if type(error).__name__ != "DeviceMapInfeasible":
             raise
-        try:
-            return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
-        except Exception:
-            raise error from None
+        if "prefetch_depth" not in kwargs:
+            try:
+                return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
+            except Exception:
+                pass
+        if kwargs.get("margin_bytes"):
+            # A plan without the margin of Windows is better than none.
+            return _plan_with_fewest_slots(plan_block_swap, *args, **{**kwargs, "margin_bytes": 0})
+        raise error from None
 
 
 def resolve_auto_block_swap(
@@ -1465,6 +1471,9 @@ def resolve_auto_block_swap(
         planner_parameters = {}
     if offload_embedding and not multi and "offload_embedding" in planner_parameters:
         options["offload_embedding"] = True
+    if "margin_bytes" in planner_parameters:
+        from unsloth._windows_card_limit import plan_margin
+        options["margin_bytes"] = max(map(plan_margin, devices))
     if placement != "tail":
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
@@ -3255,7 +3264,9 @@ def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
         need = sum(2 * p.numel() for p in model.parameters())
     except Exception:
         return None  # from_pretrained reports what is wrong with the model
-    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    from ._uma_safetensors import cuda_mem_get_info
+
+    free = {card: cuda_mem_get_info(card)[0] for card in cards}
     if sum(free.values()) >= 1.15 * need:
         return None
     return max(free, key = free.get)
@@ -3298,8 +3309,10 @@ def _experts_split_in_host_ram(model, free = None):
         cards = {p.device for p in stacks if p.device.type == "cuda"}
         if not cards:
             return False
+        from ._uma_safetensors import cuda_mem_get_info
+
         free = min(
-            torch.cuda.mem_get_info(card)[0]
+            cuda_mem_get_info(card)[0]
             + torch.cuda.memory_reserved(card)
             - torch.cuda.memory_allocated(card)
             for card in cards
@@ -4072,26 +4085,113 @@ class _Float8TensorLinear(torch.autograd.Function):
 def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's backward-less path: an error beats a silently missing gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
-        return _Float8TensorLinear.apply(input, self.weight, self.bias)
+        out = _Float8TensorLinear.apply(input, self.weight, self.bias)
+        # Falcon adds to the result in place, which autograd refuses on a view.
+        return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
         return torch.nn.functional.linear(input, self.weight, self.bias)
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
+def _torchao_storage(tensor):
+    if not hasattr(tensor, "__tensor_flatten__"):
+        return [(tensor.device, tensor.dtype, tensor.data_ptr())]
+    names = tensor.__tensor_flatten__()[0]
+    return [place for name in names for place in _torchao_storage(getattr(tensor, name))]
+
+
+def _torchao_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """Keep the torchao weight when nothing moves: torch refuses to swap it once a compiled graph holds a weak ref."""
+    from torchao.utils import TorchAOBaseTensor
+
+    weight = self._parameters.get("weight")
+    if not isinstance(weight, TorchAOBaseTensor):
+        return type(self)._apply(self, fn, recurse)
+    with torch.no_grad():
+        moved = fn(weight)
+    if (
+        type(moved) is not type(weight)
+        or moved.dtype != weight.dtype
+        or _torchao_storage(moved) != _torchao_storage(weight)
+    ):
+        return type(self)._apply(self, lambda t: moved if t is weight else fn(t), recurse)
+    self._parameters["weight"] = None
+    try:
+        return type(self)._apply(self, fn, recurse)
+    finally:
+        self._parameters["weight"] = weight
+
+
+# Pickle looks a method up by name: a loaded layer then has its own _apply.
+_torchao_apply.__name__ = "_apply"
+
+
+class _Float8TensorLinearAdd(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, delta, X, weight):
+        from ..kernels.fp8 import fp8_linear_onto
+        from ..kernels.utils import _fp8_add_operands
+
+        ctx.weight = weight
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, X, codes, scale, product = torch.bfloat16)
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = dY @ ctx.weight.dequantize().to(dY.dtype) if ctx.needs_input_grad[1] else None
+        return dY, dX, None
+
+
+def _float8_tensor_lora_add(self, x):
+    from ..kernels.fp8 import fp8_linear_onto
+    from ..kernels.utils import _fp8_add_operands
+
+    weight = self.weight
+    if (
+        weight.requires_grad
+        or x.dtype is not torch.bfloat16
+        or weight.device != x.device
+        or _fp8_add_operands(weight, None) is None
+    ):
+        return None
+
+    def add(delta):
+        if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
+            return _Float8TensorLinearAdd.apply(delta, x, weight)
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, x, codes, scale, product = torch.bfloat16)
+
+    return add
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
-    from ._mamba_lora import decode_raw_read_leaves
+    from ._mamba_lora import (
+        _is_torchao,
+        decode_raw_read_leaves,
+        forward_slot,
+        runs_as_plain_linear,
+    )
 
     decode_raw_read_leaves(model)
     for module in model.modules():
+        if _is_torchao(module._parameters.get("weight")):
+            module._apply = types.MethodType(_torchao_apply, module)
+        if not runs_as_plain_linear(module):
+            continue
         weight = getattr(module, "weight", None)
-        if type(module) is torch.nn.Linear and isinstance(
-            getattr(weight, "data", weight), Float8Tensor
+        own_forward = type(module).forward is not torch.nn.Linear.forward
+        if isinstance(getattr(weight, "data", weight), Float8Tensor) or (
+            own_forward and _is_torchao(weight)
         ):
-            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
-            slots = module.__dict__
-            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
-            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
+            forward = types.MethodType(_float8_tensor_linear_forward, module)
+            setattr(module, forward_slot(module), forward)
+            if isinstance(getattr(weight, "data", weight), Float8Tensor):
+                module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -7668,22 +7768,47 @@ def _note_offline_retry(error, retry_error):
         pass
 
 
-# If these stay set, a later load of another family gets float32 norms beside 16 bit projections and fails.
-LOAD_SCOPED_ENV_VARS = ("UNSLOTH_HIGH_PRECISION_LAYERNORM",)
+# If left set past their load, they give the next model family wrong dtypes or uncompiled training.
+LOAD_SCOPED_ENV_VARS = (
+    "UNSLOTH_HIGH_PRECISION_LAYERNORM",
+    "UNSLOTH_FORCE_CUSTOM_DTYPE",
+    "UNSLOTH_COMPILE_DISABLE",
+    "UNSLOTH_DISABLE_STATIC_GENERATION",
+)
+# The loaded model still reads these, so the next load restores them: {name: (before, after)}.
+_LAST_LOAD_ENV = {}
+_NEXT_LOAD_RESETS = (
+    "UNSLOTH_FORCE_FLOAT32",
+    "UNSLOTH_ENABLE_FULL_FINETUNING",
+    "UNSLOTH_BFLOAT16_MIXED_PRECISION",
+)
+
+
+def _put_env(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 def _restore_load_scoped_env(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
+        for name, (before, after) in _LAST_LOAD_ENV.items():
+            if os.environ.get(name) == after:
+                _put_env(name, before)
+        _LAST_LOAD_ENV.clear()
         saved = {name: os.environ.get(name) for name in LOAD_SCOPED_ENV_VARS}
+        kept = {name: os.environ.get(name) for name in _NEXT_LOAD_RESETS}
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            remember_load_env(result[0] if isinstance(result, tuple) else result, saved)
+            return result
         finally:
             for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+                _put_env(name, value)
+            for name, value in kept.items():
+                _LAST_LOAD_ENV[name] = (value, os.environ.get(name))
 
     return _wrapper
 

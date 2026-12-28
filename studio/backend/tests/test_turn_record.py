@@ -348,6 +348,8 @@ def test_every_hint_studio_writes_is_known_as_its_own(monkeypatch):
 
     monkeypatch.setattr(science_packages, "_problem", "ERROR: no network\n[notice] update pip\nbye")
     monkeypatch.setattr(science_packages, "_add", lambda *_: None)
+    # packaging reads the system once per process: on Windows no row counts after the patch below.
+    monkeypatch.setattr(science_packages, "_specs", lambda: science_packages._PACKAGES)
     installed = iter([False, True])
     monkeypatch.setattr(science_packages, "_installed", lambda name: next(installed))
     missing = "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/data/a.csv'"

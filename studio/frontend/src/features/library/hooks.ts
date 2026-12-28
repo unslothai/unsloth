@@ -143,7 +143,7 @@ export function useLibraryThumbnail(
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    const { url: next, release } = acquireObjectUrl(key, () => fetchLibraryThumbnail(item));
+    const { url: next, release } = acquireObjectUrl(key, (signal) => fetchLibraryThumbnail(item, signal));
     next.then(
       (url) => !cancelled && setState({ key, url }),
       () => !cancelled && setState({ key, url: null }),

@@ -51,6 +51,7 @@ def build_varlen_layout(
     *,
     max_row_length = None,
     bucket = None,
+    max_flat_length = None,
 ):
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
         return None
@@ -74,11 +75,13 @@ def build_varlen_layout(
     if max_row_length is not None and max(n_list) > max_row_length:
         return None
     real = sum(n_list)
+    extra = 0 if bucket is None else max(int(bucket(real)) - real, 0)
+    if max_flat_length is not None and real + extra > max_flat_length:
+        return None
     flat = keep.reshape(-1).nonzero().squeeze(1)
     flat_ids = input_ids.reshape(-1).index_select(0, flat).unsqueeze(0)
     position_ids = (keep.cumsum(dim = 1) - 1).reshape(-1).index_select(0, flat).unsqueeze(0)
     lengths = n.to(torch.int32)
-    extra = 0 if bucket is None else max(int(bucket(real)) - real, 0)
     if extra:
         flat_ids = torch.nn.functional.pad(flat_ids, (0, extra))
         tail = torch.arange(extra, device = device, dtype = position_ids.dtype).unsqueeze(0)
@@ -184,9 +187,11 @@ def rows_alone_mode() -> str:
 def together_fits(causal_lm, tokens, device) -> bool:
     try:
         from unsloth_zoo.block_swap import training_step_bytes
-        from ._utils import usable_cuda_bytes
+        from ._utils import _kept_decoded_bytes, usable_cuda_bytes
 
-        need = training_step_bytes(causal_lm.config, tokens, device = device)
+        decoded = _kept_decoded_bytes(causal_lm)
+        known = {"decoded_bytes": decoded} if decoded else {}
+        need = training_step_bytes(causal_lm.config, tokens, device = device, **known)
         return need <= usable_cuda_bytes(device)
     except Exception:
         return True

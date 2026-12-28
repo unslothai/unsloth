@@ -189,10 +189,11 @@ def load_picture(path: str, resolution: int):
     """Float [1, H, W, 3] in [0, 1], cover-resized and centre-cropped onto its canvas."""
     import numpy as np
     import torch
-    from PIL import Image, ImageOps
+    from PIL import Image
+    from utils.upright import open_upright
 
-    with Image.open(path) as im:
-        image = ImageOps.exif_transpose(im).convert("RGB")
+    with open_upright(path) as im:
+        image = im.convert("RGB")
     w, h = canvas_for(image.width, image.height, resolution)
     scale = max(w / image.width, h / image.height)
     sw, sh = max(w, math.ceil(image.width * scale)), max(h, math.ceil(image.height * scale))

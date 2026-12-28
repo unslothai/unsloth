@@ -32,6 +32,7 @@ from core.inference.context_window import (
     compact_refused_tool_arguments,
     estimate_message_tokens,
     prompt_budget,
+    prompt_ceiling,
     source_of,
 )
 from core.inference.cut_thought import notes_alone
@@ -1187,7 +1188,7 @@ class _Sent(NamedTuple):
     boundary: dict
     # The chat is longer than this many tokens.
     over: int
-    thinking: Optional[tuple]
+    settings: Optional[str]
 
 
 # By account and chat; in memory, as the server's prompt cache dies with the process.
@@ -1201,14 +1202,16 @@ class TurnRecord:
         self,
         branch: Callable[[], list[dict]],
         chat: Optional[tuple] = None,
-        extends: Callable[[bool, Optional[tuple]], bool] = lambda _thought, _then: True,
-        thinking: Optional[tuple] = None,
+        extends: Callable[[bool, Optional[str]], bool] = lambda _thought, _then: True,
+        settings: Optional[str] = None,
     ):
         """``extends``: whether the next prompt starts with a run that had thoughts or not and was sent with these settings."""
         self._branch = branch
         self._chat = chat
         self._extends = extends
-        self._thinking = thinking
+        # A tool offered once per run leaves these while it runs.
+        self.sent_as = settings
+        self._left: Optional[_Sent] = None
         # Only its opening identifies an unsaved chat, so its calls must match too.
         self._unsaved = chat is not None and chat[1] == ""
         self._sent: Optional[_Sent] = None
@@ -1217,6 +1220,7 @@ class TurnRecord:
         self.over = 0
         # The first message after a run that lost calls, and whether it goes on from the run.
         self.first_after = self.looks_back = False
+        self.look_up_room = 0
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction reads all removed results again; what they say stays.
@@ -1267,7 +1271,7 @@ class TurnRecord:
                 sent[start + 1 : end],
                 boundary or {},
                 over,
-                self._thinking,
+                self.sent_as,
             )
         self._store()
 
@@ -1288,6 +1292,7 @@ class TurnRecord:
     ) -> tuple[Optional[dict], list[dict]]:
         """The last call the cut took, and what the running turn is sent with after it."""
         if self._sent is None:
+            self.leave_run()
             at = next((i for i, m in enumerate(prompt) if source_of(m) is request), len(prompt))
             return None, prompt[at + 1 :]
         if self._request is not None and not any(m is self._request for m in prompt):
@@ -1305,13 +1310,24 @@ class TurnRecord:
                 before = prompt[:asked],
                 request = prompt[asked],
                 between = prompt[asked + 1 : place + 1],
+                settings = self.sent_as,
             )
             self._store()
-        if not self._stays(prompt[place + 1 :], self._thinking):
+        if not self._stays(prompt[place + 1 :], self.sent_as):
             return None, []
         return self._sent.cut, prompt[place + 1 :]
 
-    def _stays(self, run: list[dict], then: Optional[tuple]) -> bool:
+    def leave_run(self) -> None:
+        """This message did not go on from the run, so no later one returns to its prompt."""
+        if self._left is not None:
+            self._drop(self._left)
+
+    def _drop(self, sent: _Sent) -> None:
+        with _SENT_LOCK:
+            if _SENT.get(self._chat) is sent:
+                del _SENT[self._chat]
+
+    def _stays(self, run: list[dict], then: Optional[str]) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
         return self._extends(any(message.get("reasoning_content") for message in run), then)
 
@@ -1332,9 +1348,7 @@ class TurnRecord:
             return None
         if asked + 1 == len(messages):
             # Made again: the calls of the new run can have the same ids.
-            with _SENT_LOCK:
-                if _SENT.get(self._chat) is sent:
-                    del _SENT[self._chat]
+            self._drop(sent)
             return None
         rows = messages[asked + 1 :]
         run = rows_after_cut(rows, sent.cut)
@@ -1343,7 +1357,10 @@ class TurnRecord:
             call = next(c for m in reversed(gone) for c in reversed(m.get("tool_calls") or ()))
             if (_named(call), _printed_by(call, gone)) != (_named(sent.cut), sent.printed):
                 return None
-        return (sent, asked, run) if run and self._stays(run, sent.thinking) else None
+        if run and not self._stays(run, sent.settings):
+            self._left = sent
+            return None
+        return (sent, asked, run) if run else None
 
     def request_of_run(self, messages: list[dict]) -> Optional[int]:
         found = self._run(messages)
@@ -1596,18 +1613,22 @@ def fit_as_sent(
     checkpoint: bool,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
     reserve_tokens: int = 0,
+    attachment_window: Optional[tuple[int, Optional[int]]] = None,
     **_other_fits,
 ) -> Optional[tuple[list[dict], dict]]:
     """A message after a run that was compacted while it worked: its prompt goes on while it fits."""
+    turn_record.look_up_room = 0
     if any(map(turn_record.owns, messages)):
         return None  # A later step of the same message.
     prompt = turn_record.goes_on(messages)
     target = prompt_budget(context_length, max_tokens)
     if prompt is None:
         return None
+    # Built anew, all of it is read again: it stays while the reply can lend it the room.
+    most = prompt_ceiling(context_length, max_tokens, attachment_window)
     # Its first message may ask for lost calls and needs room to look them up.
     looks_back = turn_record.first_after
-    if (after := count_tokens(prompt)) > target - (reserve_tokens if looks_back else 0):
+    if (after := count_tokens(prompt)) > most - (reserve_tokens if looks_back else 0):
         return None
     before = max(target + 1, sum(map(estimate_message, messages)))
     if turn_record.over < target:
@@ -1615,6 +1636,7 @@ def fit_as_sent(
         if before <= target:
             return None
     turn_record.looks_back = looks_back
+    turn_record.look_up_room = reserve_tokens if looks_back else 0
     alive = {id(message) for message in prompt}
     dropped = sum(
         id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages
