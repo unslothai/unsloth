@@ -625,7 +625,11 @@ def test_stop_returns_within_one_short_step_once_a_posix_server_exits(monkeypatc
     assert "stopped (1)" in result.output
 
 
-def _fake_psutil(argv, exe = "C:/Windows/System32/notepad.exe", cwd = "/home/u/unsloth/studio/backend"):
+def _fake_psutil(
+    argv,
+    exe = "C:/Windows/System32/notepad.exe",
+    cwd = "/home/u/unsloth/studio/backend",
+):
     class _FakeProcess:
         def __init__(self, pid):
             self.pid = pid
@@ -646,7 +650,10 @@ def _fake_psutil(argv, exe = "C:/Windows/System32/notepad.exe", cwd = "/home/u/u
     "argv",
     [
         ["python", "run.py", "--port", "8901"],
-        ["python", "C:/Users/u/.unsloth/studio/unsloth_studio/Lib/site-packages/studio/backend/run.py"],
+        [
+            "python",
+            "C:/Users/u/.unsloth/studio/unsloth_studio/Lib/site-packages/studio/backend/run.py",
+        ],
         ["C:/venv/Scripts/python.exe", "C:/venv/Scripts/unsloth.exe", "studio", "-p", "8888"],
         ["/venv/bin/python3", "/venv/bin/unsloth", "studio"],
         ["python", "-m", "unsloth_cli", "studio", "--api-only"],
