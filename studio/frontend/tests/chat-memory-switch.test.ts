@@ -11,6 +11,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 register("./store-settings-resolver.mjs", import.meta.url);
 const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 
+const splitStore = await import("../src/features/chat/stores/chat-split-store.ts");
 const store = () => useChatRuntimeStore.getState();
 
 function memorySwitch(enabled = true, pair: string[] = []) {
@@ -27,6 +28,7 @@ function memorySwitch(enabled = true, pair: string[] = []) {
         },
       },
       "../stores/chat-runtime-store": { useChatRuntimeStore },
+      "../stores/chat-split-store": splitStore,
       "../stores/context-report-store": { useContextReportStore: { getState: () => ({ setBreakdown() {} }) } },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => undefined,
@@ -72,6 +74,25 @@ test("focusing a saved chat beside a draft does not reset the draft's memory cho
   assert.deepEqual(store().draftMemoryOff, [""]);
   store().setActiveThreadId("elsewhere");
   assert.deepEqual(store().draftMemoryOff, []);
+});
+
+test("Undo restores memory only on the same unsent draft behind a split", async () => {
+  const { changeSplit, focusPane, retainSavedDraft } = splitStore;
+  for (const action of ["park", "replace", "save"]) {
+    store().setActiveThreadId(null);
+    const memory = memorySwitch(false);
+    await memory.turnMemoryOffForChat({});
+    const undo = await memory.turnMemoryOn({}, { enabled: false, thread_enabled: false });
+    changeSplit(store(), { threadId: "saved", projectId: null, title: null });
+    focusPane(store(), true);
+    if (action === "replace") store().giveUpDraft();
+    if (action === "save") retainSavedDraft("saved", "materialized");
+    await undo?.();
+    assert.equal(memory.account.enabled, false);
+    assert.equal(store().draftMemoryOff.includes(""), action === "park", action);
+    changeSplit(store(), null);
+    store().setActiveThreadId("elsewhere");
+  }
 });
 
 test("a document can give a parked draft its first saved ID", async () => {

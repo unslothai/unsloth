@@ -310,7 +310,8 @@ test("mirroring follows live updates without undoing a branch selection", () => 
   const code = provider.slice(selected < 0 ? start : selected, provider.indexOf("const unsubscribe = source.subscribe", start));
   const source = new MessageRepository();
   const local = new MessageRepository();
-  const mirror = new Function("source", "local", "releaseIfIdle", "revisionOf", stripTypeScriptTypes(code) + ";return mirror;")(
+  const connect = (previous?: { lastSourceHead: string; branched: boolean }) =>
+    new Function("source", "local", "releaseIfIdle", "revisionOf", "previous", stripTypeScriptTypes(code) + ";return mirror;")(
     source, {
       export: () => local.export(),
       import: (data: ReturnType<MessageRepository["export"]>) => {
@@ -318,8 +319,9 @@ test("mirroring follows live updates without undoing a branch selection", () => 
         local.import(data);
       },
       getState: () => ({ messages: local.getMessages() }),
-    }, () => {}, revisionOf,
+    }, () => {}, revisionOf, previous,
   );
+  let mirror = connect();
   const add = (id: string, parentId: string | null) => {
     source.addOrUpdateMessage(parentId, {
       id, role: "user", createdAt: new Date(0), content: [{ type: "text", text: id }],
@@ -339,6 +341,9 @@ test("mirroring follows live updates without undoing a branch selection", () => 
   mirror();
   assert.equal(local.headId, "old");
   assert.deepEqual(local.getMessages()[0].content, [{ type: "text", text: "edited" }]);
+  mirror = connect({ lastSourceHead: "live", branched: true });
+  mirror();
+  assert.equal(local.headId, "old");
   local.switchToBranch("live");
   add("next", "live");
   assert.equal(local.headId, "next");

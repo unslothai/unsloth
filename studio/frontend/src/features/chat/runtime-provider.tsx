@@ -4596,7 +4596,11 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
   const splitRunning = useChatSplitStore((s) =>
     !splitPane && s.split?.threadId === (remoteThreadId ?? mainThreadId) && s.runtimeRunning,
   );
-  const finishing = useRef(new Map<string, () => void>()).current;
+  const finishing = useRef(new Map<string, {
+    stop: () => void;
+    lastSourceHead?: string | null;
+    branched: boolean;
+  }>()).current;
   const loading = useAuiState(({ thread }) => thread.isLoading);
   useEffect(() => {
     if (!mainThreadId || loading) return;
@@ -4619,7 +4623,8 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       }
     };
     const id = remoteThreadId ?? mainThreadId;
-    finishing.get(id)?.();
+    const previous = finishing.get(id);
+    previous?.stop();
     finishing.delete(id);
     const local = runtime?.threads.getById(mainThreadId);
     const register = () => {
@@ -4642,8 +4647,8 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
           register();
         }
       };
-      let lastSourceHead: string | null | undefined;
-      let branched = false;
+      let lastSourceHead = previous?.lastSourceHead;
+      let branched = previous?.branched ?? false;
       const mirror = () => {
         const snapshot = source.export();
         const selected = local.getState().messages.at(-1)?.id;
@@ -4685,7 +4690,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
             finishing.delete(id);
             if (runtime?.threads.getState().threadIds.includes(mainThreadId)) mirror();
           });
-          finishing.set(id, stop);
+          finishing.set(id, { stop, lastSourceHead, branched });
         }
       };
       mirror();
@@ -4730,7 +4735,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     };
   }, [aui, finishing, loading, mainThreadId, remoteThreadId, splitPane, splitRunning]);
   useEffect(() => () => {
-    for (const stop of finishing.values()) stop();
+    for (const { stop } of finishing.values()) stop();
     finishing.clear();
   }, [finishing]);
 
