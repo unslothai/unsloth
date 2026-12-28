@@ -492,6 +492,9 @@
 :root:not([data-palette], .dark) .announcement-surface {
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 }
+.announcement-surface {
+	--font-heading: var(--custom-heading-font, "Hellix", "Space Grotesk Variable", var(--font-sans));
+}
 
 html.client-mac {
 	--font-sans-default: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Inter Variable", ui-sans-serif, sans-serif;

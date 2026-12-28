@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import importlib.machinery
 import os
 import sys
 
@@ -90,10 +91,23 @@ def build_gpu_code_on_several_threads(environ = None):
     return threads
 
 
+def _runs_bitsandbytes(environ):
+    """The package, not Unsloth's stand-in (bnb_shim), without importing it."""
+    stand_in = environ.get("UNSLOTH_BNB_SHIM", "").strip().lower()
+    if stand_in in ("1", "true", "yes", "on", "force", "always"):
+        return False
+    if sys.platform == "win32" and stand_in not in ("0", "false", "no", "off", "never"):
+        return False
+    return importlib.machinery.PathFinder.find_spec("bitsandbytes") is not None
+
+
 def patch_gpu_code_instead_of_rebuilding(environ = None):
     """Lets NVIDIA's driver patch GPU code from an older CUDA, not rebuild it; any value already set wins."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(_REBUILD_ENV, "").strip():
+        return False
+    if _runs_bitsandbytes(environ):
+        # Patched, its 4-bit product takes longer on an RTX 50: 8 prompts at once were answered 15% slower.
         return False
     environ[_REBUILD_ENV] = "DISABLED"
     return True
