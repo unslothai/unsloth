@@ -17518,7 +17518,11 @@ def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _inkling2_step_skip(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    ubatches: Sequence = (None, 512),
+) -> bool:
     slots = _extra_args_n_parallel(cmd, env)
     if (
         env.get("LLAMA_INKLING_DENSE_NMAX") != "8"
@@ -17526,7 +17530,7 @@ def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         or Path(last_flag_text(cmd, ("-m", "--model")) or "").name != _INKLING_HIP_W1_MODEL
         or slots not in (2, 4)
         or not _kv_unified_from_args(cmd, env = env)
-        or _extra_args_n_ubatch(cmd, env) not in (None, 512)
+        or _extra_args_n_ubatch(cmd, env) not in ubatches
     ):
         return False
     if _args_run_a_draft_context(cmd, env):
@@ -17535,6 +17539,14 @@ def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             and _extra_args_spec_draft_n_max(cmd) == 2
         )
     return slots == 4
+
+
+def _inkling2_step_skip_strix(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _extra_args_n_parallel(cmd, env) == 4
+        and _args_run_a_draft_context(cmd, env)
+        and _inkling2_step_skip(cmd, env, (None, 512, 1024))
+    )
 
 
 def _inkling2_16gb_prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -17814,6 +17826,7 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
+_STRIX_HALO_128GB_FREE_MIB = (88 * 1024, 128 * 1024)
 # Archs that passed on Strix Halo under Windows.
 _HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe", "qwen35moe", "qwen4exp"})
 
@@ -20724,6 +20737,17 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = (30 * 1024, 32 * 1024),
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_HIP_FA_STEP_SKIP",
+        "UNSLOTH_HIP_FA_STEP_SKIP",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _INKLING2_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _inkling2_step_skip_strix,
+        host = _x86_64_linux,
+        free_mib = _STRIX_HALO_128GB_FREE_MIB,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
     # RX 9060 XT: 8K to 32K prompts 1.07 to 1.11x; layers visited once lend their cache first.
     _PinOptIn(
