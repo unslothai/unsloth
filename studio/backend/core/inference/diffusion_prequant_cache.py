@@ -1415,6 +1415,7 @@ class _WriteJob:
         self.held_bytes = nbytes
         self.pinned_map_bytes = 0
         self.file_bytes = 0
+        self.names_at: dict = {}  # host address -> name in flat, for adopt()
 
     def tensors(self) -> Iterable[Any]:
         return self.flat.values() if self.flat is not None else ()
@@ -1476,6 +1477,35 @@ class _WriteJob:
                 t = t.detach().to("cpu")
             out[name] = t
         self.flat = out
+
+    def index_host_tensors(self) -> None:
+        self.names_at = {
+            int(t.data_ptr()): name
+            for name, t in self.flat.items()
+            if not isinstance(t, (_FileSlice, _FlatRef))
+            and getattr(t.device, "type", None) == "cpu"
+            and t.numel()
+            and t.is_contiguous()
+        }
+
+    def adopt(self, src: Any, copy: Any) -> bool:
+        """Write ``copy`` (same bytes, page-locked, held by the model) instead of ``src``, so ``src`` can go."""
+        flat, at = self.flat, int(src.data_ptr())
+        name = self.names_at.get(at)
+        held = flat.get(name) if flat is not None and name is not None else None
+        if (
+            held is None
+            or isinstance(held, _FileSlice)
+            or int(held.data_ptr())
+            != at  # written and freed: the address belongs to another tensor
+            or held.dtype != copy.dtype
+            or held.shape != copy.shape
+        ):
+            return False
+        flat[name] = copy
+        self.names_at.pop(at, None)
+        self.names_at[int(copy.data_ptr())] = name
+        return True
 
     def close(self) -> None:
         fds, self.fds = self.fds, {}
@@ -1573,6 +1603,17 @@ def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     return best
 
 
+def _windows_commit_room_bytes() -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    try:
+        from .diffusion_fast_load import _commit_room_mib
+        room = _commit_room_mib()
+    except Exception:  # noqa: BLE001 - unreadable: free RAM alone decides
+        return None
+    return None if room is None else int(room) << 20
+
+
 def _host_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     try:
         from .diffusion_memory import _system_memory_mib
@@ -1582,6 +1623,10 @@ def _host_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     if total is None or avail is None:
         return None, None
     total, avail = int(total) << 20, int(avail) << 20
+    # Windows promises RAM plus page file, card memory included; free RAM does not show that limit.
+    room = _windows_commit_room_bytes()
+    if room is not None:
+        avail = min(avail, room)
     limit, cg_avail = _cgroup_memory_bytes()
     if limit is not None:
         total, avail = min(total, limit), min(avail, cg_avail)
@@ -1650,6 +1695,7 @@ class PendingWrite:
         self._finished = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.result: Optional[str] = None
+        job.index_host_tensors()
         with _lock:
             _BACKGROUND.add(self)
 
@@ -1729,6 +1775,31 @@ class PendingWrite:
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         return self._finished.wait(timeout)
+
+
+def adopt_pinned(src: Any, copy: Any) -> None:
+    """Placement page-locked a weight that a write still holds: without this a first load holds the model twice.
+
+    Windows only: there both copies count against RAM plus page file. Elsewhere ``_defer_blocker`` has left the room."""
+    if sys.platform != "win32" or not _BACKGROUND:
+        return
+    with _lock:
+        for pending in _BACKGROUND:
+            job = getattr(pending, "_job", None)
+            try:
+                if job is not None and job.adopt(src, copy):
+                    return
+            except Exception:  # noqa: BLE001 - the write keeps its own tensor
+                pass
+
+
+def before_host_weights_change(logger: Any = None) -> None:
+    """The writer reads the model's own host tensors: end it before one is written in place."""
+    with _lock:
+        running = [p.key for p in _BACKGROUND]
+    if running:
+        _log(logger, "info", f"stopping the write of {', '.join(running)}: the weights change now")
+        cancel_background_writes()
 
 
 def cancel_background_writes(timeout: float = 30.0) -> bool:
