@@ -37,6 +37,7 @@ ALL = (
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "GGML_CUDA_GRAPH_RESERVE_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
@@ -241,6 +242,7 @@ ALL = (
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
+    "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
@@ -1057,6 +1059,91 @@ def test_qwen36_prompt_groups_stop_sooner(tmp_path, monkeypatch, args, free, wan
     assert value() is None
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert value() is None
+
+
+def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp_path, monkeypatch):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
+
+    def value(
+        slots = "2",
+        more = (),
+        fit = "off",
+        **kw,
+    ):
+        args = [*(["--parallel", slots] if slots else []), "--fit", fit, *more]
+        return _run(binary, args, **{"arch": "qwen4exp", **kw})[1].get(name)
+
+    assert value() == value("4") == value(n_gpus = 2) == "64"
+    assert value("1") is value("") is None
+    assert value("", env = {"LLAMA_ARG_N_PARALLEL": "4"}) == "64"
+    assert value(env = {name: "0"}) == "0"
+    assert value(arch = "gemma4") is None
+    assert (
+        value(fit = "on")
+        is value(more = CACHE)
+        is value(more = CPU_EXPERTS)
+        is value(more = ["--cpu-moe"])
+        is None
+    )
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert value(backend = backend) is None
+    monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", "0")
+    assert value() is None
+
+
+def _whole(
+    quant = "Q4_K_M",
+    slots = "4",
+    more = DFLASH,
+):
+    model = f"/m/Qwen4-35B-A3B-UD-{quant}-00001-of-00002.gguf"
+    return ["-m", model, "--parallel", slots, "-ngl", "-1", "--fit", "off", *more]
+
+
+@pytest.mark.parametrize(
+    "args,free,sm,want",
+    [
+        (_whole(), 24109, 89, "320"),
+        (_whole(slots = "2"), 24109, 89, "320"),
+        (_whole(slots = "1"), 24109, 89, None),
+        (_whole(), 24109, 86, None),
+        (_whole(), 24109, 120, None),
+        (_whole(), 31800, 89, None),
+        (_whole("Q4_K_S"), 24109, 89, "320"),
+        (_whole("Q4_K_S", slots = "1"), 24109, 89, "320"),
+        (_whole("Q4_K_S"), 24109, 86, None),
+        (_whole("IQ4_XS"), 24109, 89, None),
+        (_whole("Q4_K_XL"), 24109, 89, None),
+        (_whole(more = []), 24109, 89, None),
+        (_whole(more = MTP), 24109, 89, None),
+        (_whole(more = [*DFLASH, *CACHE]), 24109, 89, None),
+        (_whole(more = [*DFLASH, "--fit", "on"]), 24109, 89, None),
+        (_whole(more = [*DFLASH, "--n-cpu-moe", "8"]), 24109, 89, None),
+        (_whole("Q4_K_S", more = [*DFLASH, "-ot", "exps=CPU"]), 24109, 89, None),
+    ],
+)
+def test_four_long_chats_leave_memory_beside_a_whole_model_and_drafter(
+    tmp_path, monkeypatch, args, free, sm, want
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _build(tmp_path, GRAPH_LIBS)
+
+    def value(**kw):
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], "cuda_sm": sm, **kw}
+        return _run(binary, args, **kw)[1].get(GRAPHS)
+
+    assert value() == want
+    assert value(env = {GRAPHS: "128"}) == "128"
+    assert value(backend = "rocm") is None
+    assert value(gpu_free_mib = [free, free], n_gpus = 2) is None
+    for name, there in (("_x86_64_linux", False), ("_is_wsl", True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(lc, name, lambda there = there: there)
+            assert value() is None
+    monkeypatch.setenv("UNSLOTH_DFLASH_BESIDE_GRAPH_RESERVE", "0")
     assert value() is None
 
 
@@ -4958,23 +5045,8 @@ def _one_pass(
     return env if ONE_PASS in done else None
 
 
-@pytest.fixture
-def one_pass_row():
-    row = next(row for row in lc._PIN_OPT_INS if row.env == ONE_PASS)
-    off = row.max_link_gbps
-    object.__setattr__(row, "max_link_gbps", lc._SLOW_LINK_MAX_GBPS)
-    yield
-    object.__setattr__(row, "max_link_gbps", off)
-
-
-def test_long_prompts_in_one_pass_only_when_asked(tmp_path, linux, monkeypatch):
-    assert _one_pass(tmp_path) is None
-    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
-    assert _one_pass(tmp_path)[ONE_PASS] == "auto"
-
-
 @pytest.mark.parametrize("link", [PCIE_3_X8, PCIE_4_X4, PCIE_3_X4])
-def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, one_pass_row, link):
+def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
     env = _one_pass(tmp_path, link = link)
     assert env == {**env, ONE_PASS: "auto", **ONE_PASS_SETS}
 
@@ -5005,11 +5077,11 @@ def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, one_pass_r
         {"env": {ONE_PASS: "9000"}},
     ],
 )
-def test_no_one_pass_prompts_elsewhere(tmp_path, linux, one_pass_row, case):
+def test_no_one_pass_prompts_elsewhere(tmp_path, linux, case):
     assert _one_pass(tmp_path, **case) is None
 
 
-def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch, one_pass_row):
+def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "off")
     assert _one_pass(tmp_path) is None
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
@@ -5034,7 +5106,7 @@ def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch, one_pass_row):
     ],
 )
 def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
-    tmp_path, linux, monkeypatch, one_pass_row, gib, lazy, once, scanned, on
+    tmp_path, linux, monkeypatch, gib, lazy, once, scanned, on
 ):
     cls, mib = lc.LlamaCppBackend, 1024 * 1024
     named = {"per_layer_token_embd.weight": 10986 * mib, "token_embd.weight": 273 * mib}
