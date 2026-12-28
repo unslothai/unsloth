@@ -74,8 +74,28 @@ def _mlx_serves():
     )
 
 
+def _zoo_loads_16bit_first():
+    """On a CPU 4-bit serves only where 16-bit does not fit. An older unsloth_zoo does not know that rule."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("unsloth_zoo")
+    except (ImportError, ValueError):
+        return False
+    return any(
+        os.path.isfile(os.path.join(root, "cpu", "without_bitsandbytes.py"))
+        for root in getattr(spec, "submodule_search_locations", None) or ()
+    )
+
+
 def replaces_missing():
-    return _mode() == "auto" and not _real_installed() and _torch_not_intel() and not _mlx_serves()
+    return (
+        _mode() == "auto"
+        and not _real_installed()
+        and _torch_not_intel()
+        and not _mlx_serves()
+        and _zoo_loads_16bit_first()
+    )
 
 
 class _ShimDistribution(importlib.metadata.Distribution):

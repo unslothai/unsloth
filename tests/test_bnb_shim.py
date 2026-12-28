@@ -13,7 +13,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 
 PRELUDE = f"""
-import importlib.util, json, os, sys
+import importlib.machinery, importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("_unsloth_bnb_shim", {SHIM_INIT!r})
 shim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shim)
@@ -530,8 +530,14 @@ def test_torch_adam_steps_small_weights_together_with_the_same_bits():
 
 @pytest.mark.parametrize("case, stand_in", [
     ("missing", True), ("installed", False), ("intel", False), ("mac", True), ("mac_mlx", False), ("off", False),
+    ("old_zoo", False), ("no_zoo", False), ("old_zoo_card", True),
 ])  # fmt: skip
-def test_auto_without_gpu_replaces_only_a_missing_package(case, stand_in):
+def test_auto_without_gpu_replaces_only_a_missing_package(tmp_path, case, stand_in):
+    # Without a card the stand-in waits for an unsloth_zoo that loads 16-bit wherever it fits.
+    zoo = tmp_path / "unsloth_zoo" / "cpu"
+    zoo.mkdir(parents = True)
+    if not case.startswith("old_zoo"):
+        (zoo / "without_bitsandbytes.py").write_text("", encoding = "utf-8")
     out = run(
         f"""
         import importlib.metadata as metadata, platform
@@ -542,9 +548,13 @@ def test_auto_without_gpu_replaces_only_a_missing_package(case, stand_in):
         def spec(name, *a):
             if name == "bitsandbytes": return object() if case == "installed" else None
             if name == "mlx": return object() if case == "mac_mlx" else None
+            if name == "unsloth_zoo":
+                found = importlib.machinery.ModuleSpec(name, None, is_package = True)
+                found.submodule_search_locations = [{str(tmp_path / "unsloth_zoo")!r}]
+                return None if case == "no_zoo" else found
             return real_spec(name, *a)
         importlib.util.find_spec = spec
-        shim._has_gpu = lambda: False
+        shim._has_gpu = lambda: case == "old_zoo_card"
         real = sys.platform
         if case.startswith("mac"):
             sys.platform, platform.machine = "darwin", lambda: "arm64"
@@ -581,6 +591,7 @@ def test_auto_without_gpu_looks_into_the_folder_it_finds(tmp_path, kind, stand_i
         machinery.PathFinder.find_spec = only_here
         shim._has_gpu = lambda: False
         shim._mlx_serves = lambda: False
+        shim._zoo_loads_16bit_first = lambda: True
         got = shim.install()
         import bitsandbytes
         print("OUT " + json.dumps([got, getattr(bitsandbytes, "__unsloth_shim__", False)]))
