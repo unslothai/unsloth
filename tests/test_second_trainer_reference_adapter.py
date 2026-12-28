@@ -11,6 +11,8 @@ from peft import LoraConfig, get_peft_model
 
 from unsloth.models import lora_init
 
+PEFT = Version(peft.__version__)
+
 
 @pytest.fixture(autouse = True)
 def _guard():
@@ -73,7 +75,7 @@ def _add_ref_again(model, config, monkeypatch):
     """Unsloth must not delete it: PEFT 0.21+ refuses the name, older PEFT overwrites."""
     before, deleted = model.peft_config["ref"], []
     monkeypatch.setattr(model, "delete_adapter", deleted.append)
-    if Version(peft.__version__) >= Version("0.21.0"):
+    if PEFT >= Version("0.21.0"):
         with pytest.raises(ValueError, match = "already exists"):
             model.add_adapter("ref", config)
         assert model.peft_config["ref"] is before
@@ -102,13 +104,69 @@ def test_a_user_ref_after_the_trainer_copy_was_deleted_is_kept(monkeypatch):
     _add_ref_again(model, model.peft_config["default"], monkeypatch)
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_a_second_adapter_gets_the_dtype_of_the_first(dtype):
+HALF = pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+
+
+def _half(dtype, **kwargs):
     torch.manual_seed(0)
-    config = LoraConfig(r = 4, target_modules = ["0"])
-    model = get_peft_model(torch.nn.Sequential(torch.nn.Linear(16, 8)).to(dtype), config)
+    model = torch.nn.Sequential(torch.nn.Linear(16, 8)).to(dtype)
+    return get_peft_model(model, LoraConfig(r = 4, target_modules = ["0"]), **kwargs)
+
+
+def _lora(model, adapter):
+    return {
+        n.replace(f".{adapter}.", "."): p.detach().clone()
+        for n, p in model.named_parameters()
+        if ".lora_" in n and f".{adapter}." in n
+    }
+
+
+def _dtypes(model, adapter):
+    return {p.dtype for p in _lora(model, adapter).values()}
+
+
+@HALF
+def test_a_second_adapter_gets_the_dtype_of_the_first(dtype):
+    model = _half(dtype)
+    _train(model)
     model.add_adapter("second", LoraConfig(r = 4, target_modules = ["0"]))
     _trl_reference(model)
-    dtypes = {n: p.dtype for n, p in model.named_parameters()}
-    assert {d for n, d in dtypes.items() if "lora_" in n} == {torch.float32}
-    assert {d for n, d in dtypes.items() if "lora_" not in n} == {dtype}
+    for adapter in ("default", "second", "ref"):
+        assert _dtypes(model, adapter) == {torch.float32}
+    assert {p.dtype for n, p in model.named_parameters() if ".lora_" not in n} == {dtype}
+    first, ref = _lora(model, "default"), _lora(model, "ref")
+    assert first.keys() == ref.keys() and all(torch.equal(first[n], ref[n]) for n in first)
+
+
+@pytest.mark.skipif(PEFT >= Version("0.19.0"), reason = "PEFT 0.19+ casts it by its own argument")
+@HALF
+def test_a_first_adapter_kept_in_16_bits_keeps_the_next_ones_there(dtype):
+    model = _half(dtype, autocast_adapter_dtype = False)
+    _train(model)
+    model.add_adapter("second", LoraConfig(r = 4, target_modules = ["0"]))
+    _trl_reference(model)
+    for adapter in ("default", "second", "ref"):
+        assert _dtypes(model, adapter) == {dtype}
+    first, ref = _lora(model, "default"), _lora(model, "ref")
+    assert all(torch.equal(first[n], ref[n]) for n in first)
+
+
+@HALF
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("autocast", [None, True, False])
+def test_load_adapter_follows_its_own_autocast_setting(dtype, first, autocast, tmp_path):
+    saved = _half(dtype)
+    _train(saved)
+    saved.save_pretrained(tmp_path)
+    model = _half(dtype, autocast_adapter_dtype = first)
+    # Positional on purpose: is_trainable, torch_device, autocast_adapter_dtype.
+    args = () if autocast is None else (False, "cpu", autocast)
+    model.load_adapter(str(tmp_path), "second", *args)
+    want, got = _lora(saved, "default"), _lora(model, "second")
+    kept = dtype if autocast is False else torch.float32
+    assert want.keys() == got.keys()
+    assert all(torch.equal(got[n], want[n].to(kept)) and got[n].dtype == kept for n in want)
+    assert _dtypes(model, "default") == {torch.float32 if first else dtype}
+    model.add_adapter("third", LoraConfig(r = 4, target_modules = ["0"]))
+    kept = torch.float32 if first or PEFT >= Version("0.19.0") else dtype
+    assert _dtypes(model, "third") == {kept}

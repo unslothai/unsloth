@@ -294,6 +294,22 @@ def _rewrites_base(init):
     )
 
 
+def _in_16_bits(model, adapter_name):
+    from peft.tuners.tuners_utils import BaseTunerLayer
+    for module in model.modules():
+        if not isinstance(module, BaseTunerLayer):
+            continue
+        for name in module.adapter_layer_names:
+            layer = getattr(module, name, None)
+            if not isinstance(layer, torch.nn.Module) or adapter_name not in layer:
+                continue
+            item = layer[adapter_name]
+            params = item.parameters() if isinstance(item, torch.nn.Module) else (item,)
+            if any(p.is_floating_point() and p.element_size() < 4 for p in params):
+                return True
+    return False
+
+
 def guard_copied_adapter_init():
     """Init a copied config without rewriting the base; a copied "ref" replaces the last copy (PEFT refuses duplicates)."""
     try:
@@ -317,9 +333,15 @@ def guard_copied_adapter_init():
         is_reference = copied and adapter_name == "ref"
         if is_reference and "ref" in configs and getattr(self, "_unsloth_copied_ref", False):
             self.delete_adapter("ref")
+        # PEFT below 0.19 casts only the first adapter; one kept in 16 bits keeps the next ones there.
+        cast = not casts and hasattr(self.base_model, "_cast_adapter_dtype")
+        if cast:
+            cast = getattr(self, "_unsloth_load_autocast", None)
+            if cast is None:
+                first = next(iter(getattr(self, "peft_config", None) or ()), None)
+                cast = first is None or not _in_16_bits(self, first)
         result = original(self, adapter_name, peft_config, *args, **kwargs)
-        # PEFT below 0.19 leaves it in the base's 16 bits; it casts the first adapter only.
-        if not casts and hasattr(self.base_model, "_cast_adapter_dtype"):
+        if cast:
             self.base_model._cast_adapter_dtype(adapter_name)
         if adapter_name == "ref":
             self._unsloth_copied_ref = is_reference
@@ -327,10 +349,20 @@ def guard_copied_adapter_init():
         return result
 
     load = PeftModel.load_adapter
+    load_signature = inspect.signature(load)
 
     @functools.wraps(load)
     def load_adapter(self, model_id, adapter_name, *args, **kwargs):
-        result = load(self, model_id, adapter_name, *args, **kwargs)
+        if casts:
+            result = load(self, model_id, adapter_name, *args, **kwargs)
+        else:
+            # PEFT below 0.19 does not pass this setting on to add_adapter.
+            bound = load_signature.bind(self, model_id, adapter_name, *args, **kwargs)
+            self._unsloth_load_autocast = bound.arguments.get("autocast_adapter_dtype", True)
+            try:
+                result = load(self, model_id, adapter_name, *args, **kwargs)
+            finally:
+                del self._unsloth_load_autocast
         if adapter_name == "ref":
             self._unsloth_trainer_ref = False
         return result
