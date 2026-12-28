@@ -533,9 +533,9 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    q4_k_m = rows.pop(11)
+    q4_k_m = rows.pop(12)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
-    assert q4_k_m == dataclasses.replace(rows[10], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
+    assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
     q4_rtx50 = rows.pop(6)
     assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
     assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
