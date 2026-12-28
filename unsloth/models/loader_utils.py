@@ -5904,11 +5904,12 @@ def _count_unpacked_weights(state, i):
     owned = getattr(state, "owned_names", {}).get(i)
     declared = getattr(state, "decl", {}).get(i)
     for name, _ in state.layers[i].named_parameters():
-        packed = f"{name}_packed"
-        if owned is not None and packed in owned:
+        # ModelOpt weights load as `weight` and may stay packed.
+        old = name.removesuffix("_packed") if name.endswith("_packed") else f"{name}_packed"
+        if owned is not None and old in owned:
             owned.add(name)
-        if declared is not None and packed in declared:
-            declared[name] = declared.pop(packed)
+        if declared is not None and old in declared:
+            declared[name] = declared.pop(old)
 
 
 def unpack_compressed_tensors_while_loading(state):
@@ -5925,6 +5926,10 @@ def unpack_compressed_tensors_while_loading(state):
                 state.evict = evict
             else:
                 with torch.inference_mode(False), torch.no_grad():
+                    # ModelOpt layers get compressed-tensors' names and scales first.
+                    hooks = getattr(state.model_ref(), "_unsloth_before_spill", None) or {}
+                    for finish in tuple(hooks.values()):
+                        finish(layer)
                     for module in [m for m in layer.modules() if _is_compressed(m)]:
                         unpacker[0](module)
                         if _is_compressed(module):
