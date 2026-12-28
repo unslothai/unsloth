@@ -17424,7 +17424,6 @@ def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _inkling2_step_skip(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launches timed on an R9700: DSpark drafts two tokens for two or four chats, or four chats without a drafter."""
     slots = _extra_args_n_parallel(cmd, env)
     if (
         env.get("LLAMA_INKLING_DENSE_NMAX") != "8"
@@ -17456,7 +17455,6 @@ def _inkling2_16gb_prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) 
 
 
 def _gemma4_26b_mtp_four_chats(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launch timed on an R9700: whole on the card, 16-bit K/V, prompt groups of 1,120 tokens."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "")
     return (
         model == "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
@@ -20501,7 +20499,6 @@ _PIN_OPT_INS = (
         value = "8",
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
-    # R9700: 1.05x to 1.07x per step after a 16K prompt with DSpark, 1.02x without a drafter.
     _PinOptIn(
         "GGML_HIP_FA_STEP_SKIP",
         "UNSLOTH_HIP_FA_STEP_SKIP",
