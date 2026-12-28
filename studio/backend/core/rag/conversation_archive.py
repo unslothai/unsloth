@@ -805,10 +805,13 @@ def _prewarm_thread(
         if early or not _loaded(model):
             _early_loading.set()
             try:
-                warm = embeddings.warm_if_cheap(model, lambda: _gap_closed() or stopped())
+                # Turns wait for their vectors: with little free memory too, as a question would load it.
+                warm = embeddings.warm_if_cheap(
+                    model, lambda: _gap_closed() or stopped(), any_memory = not early
+                )
             finally:
                 _early_loading.clear()
-            if early and not warm:
+            if not warm and (early or _gap_closed()):
                 return
         _prewarm_turns(thread_id, messages, stopped, model, early, evicted)
     except embeddings.EmbedderTimeoutError as exc:
@@ -2978,6 +2981,13 @@ def _give_vectors(conn, thread_id: str, scope: str, model: str) -> bool:
     if many and not _has_vectors(conn, scope, model):
         return False
     archive_turns(thread_id, *evicted, job[3], rest_later = True, load = True)
+    if many and not _loaded(model) and not known_degraded():
+        # More turns than a question embeds: the vectors from earlier are searched.
+        try:
+            embeddings.warm(model)
+        except Exception as exc:
+            _rest_if_hung(exc, model)
+            logger.debug("conversation_archive.load_failed", exc_info = True)
     return True
 
 
@@ -2994,7 +3004,8 @@ def _candidates(
     lexical = _focused_lexical(conn, scope, query, model, fetch)[:fetch]
     dense: list = []
     more: list = []
-    # Waits for the embedder only if words miss the turn, few turns share a word, and vectors exist.
+    # Without a compaction a question waits for the embedder only if words miss the turn, few turns
+    # share a word, and vectors exist.
     few = len(lexical) < fetch
     if (_loaded(model) and (few or not by_words)) or (
         few and not by_words and _has_vectors(conn, scope, model)
@@ -3644,12 +3655,7 @@ def _recall(
         if by_words is None:
             by_words = known[asked] = _asks_by_words(conn, scope, query, on_branch)
         most = limit * _BRANCH_FILTER_OVERFETCH
-        if (
-            not by_words
-            and not _loaded(model)
-            and len(_focused_lexical(conn, scope, query, model, most)[:most]) < most
-            and _give_vectors(conn, thread_id, scope, model)
-        ):
+        if not by_words and not _loaded(model) and _give_vectors(conn, thread_id, scope, model):
             session = _active_session()
         rows: dict = {}
 

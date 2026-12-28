@@ -35,7 +35,7 @@ def _words(messages) -> int:
 @pytest.fixture
 def conn(rag_home, rag_conn, stub_embeddings, monkeypatch):
     monkeypatch.setattr(archive, "_EARLY_SETTLE_S", 0.0, raising = False)
-    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_args: True, raising = False)
+    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_a, **_k: True, raising = False)
     archive._noted_branches.clear()
     archive._vector_cache.clear()
     yield rag_conn
@@ -262,7 +262,7 @@ def test_a_quick_tool_call_is_not_an_idle_gap(conn, encoded, monkeypatch):
 def test_nobody_waits_for_the_embedder_to_load(conn, encoded, monkeypatch):
     loading, loaded = threading.Event(), threading.Event()
 
-    def slow_load(*_args):
+    def slow_load(*_args, **_kwargs):
         loading.set()
         return loaded.wait(20)
 
@@ -282,10 +282,43 @@ def test_nobody_waits_for_the_embedder_to_load(conn, encoded, monkeypatch):
     assert waited < 5.0
 
 
+def test_nobody_waits_for_the_load_after_a_compaction_with_little_memory(
+    conn, encoded, monkeypatch
+):
+    loading, loaded = threading.Event(), threading.Event()
+
+    def load(
+        *_args,
+        any_memory = False,
+        **_kwargs,
+    ):
+        if any_memory:
+            loading.set()
+            loaded.wait(20)
+        return any_memory and not archive._gap_closed()
+
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: False)
+    monkeypatch.setattr(embeddings, "warm_if_cheap", load)
+    turns = _chat(800)
+    _save_thread("loads", turns)
+    archive.note_branch("loads", turns, evicted = (turns, None, None))
+    archive._start_prewarm()
+    assert loading.wait(5)
+    started = time.monotonic()
+    with archive.inference_running():
+        waited = time.monotonic() - started
+        loaded.set()
+        _end_gap()
+        assert encoded == []
+        assert [key[1] for key in archive._noted_branches] == ["loads"]
+    _end_gap()
+    assert waited < 5.0 and encoded
+
+
 def test_a_gap_that_opens_while_the_stopped_worker_still_loads_is_used(conn, encoded, monkeypatch):
     loading, loaded = threading.Event(), threading.Event()
 
-    def slow_load(*_args):
+    def slow_load(*_args, **_kwargs):
         loading.set()
         return loaded.wait(20)
 
@@ -396,7 +429,7 @@ def test_the_chat_belongs_to_the_account_that_noted_it(conn, monkeypatch):
 def test_an_embedder_that_costs_the_user_something_waits_for_the_compaction(
     conn, encoded, monkeypatch
 ):
-    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_args: False)
+    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_a, **_k: False)
     turns = _chat(LINE - 600)
     _save_thread("costly", turns)
     archive.note_branch("costly", turns, early = True)
@@ -508,6 +541,9 @@ def test_a_cold_embedder_is_left_alone_when_it_is_not(cold_embedder, monkeypatch
         monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
     assert embeddings.warm_if_cheap() is False
     assert cold_embedder == []
+    memory = "RAM" in case or case.startswith("Windows")
+    assert embeddings.warm_if_cheap(any_memory = True) is memory
+    assert len(cold_embedder) == memory
 
 
 def test_every_part_of_a_split_gguf_counts(cold_embedder, monkeypatch, tmp_path):
@@ -618,7 +654,7 @@ def cold(conn, monkeypatch):
     for name in ("encode_with_identity", "encode", "token_counter", "max_tokens"):
         loading(name)
     monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: bool(loads))
-    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_args: False)
+    monkeypatch.setattr(embeddings, "warm_if_cheap", lambda *_a, **_k: False)
     return loads
 
 
@@ -663,6 +699,21 @@ def test_a_question_in_other_words_waits_for_the_embedder_while_few_turns_went(
 
     (loads, vectors), *_ = asked_at
     assert loads == [threading.current_thread().name] and vectors
+
+
+def test_a_word_that_stands_in_every_turn_does_not_answer_the_question(conn, cold, monkeypatch):
+    turns = [m for n in range(60) for m in _turn(f"point {n} of the plan", f"item{n} " * 70)]
+    _save_thread("cold", turns)
+    asked_at = []
+    cut = _ask(
+        monkeypatch,
+        "cold",
+        _next_question(turns, "Does the plan mention a zebra xylophone?"),
+        posted = lambda: asked_at.append((list(cold), _vectors(conn, "cold"))),
+    )
+
+    (loads, vectors), *_ = asked_at
+    assert cut and loads == [threading.current_thread().name] and vectors
 
 
 def test_a_question_does_not_wait_for_vectors_that_are_not_there(conn, cold, monkeypatch):
