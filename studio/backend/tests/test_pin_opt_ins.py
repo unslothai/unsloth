@@ -4373,8 +4373,7 @@ QWEN4_FILES = {
     *(QWEN4_Q4, QWEN4_IQ3, "UD-IQ2_M", "UD-Q3_K_XL", "UD-IQ4_XS", "UD-Q4_K_M"),
     *("UD-Q5_K_XL", "UD-Q6_K", "UD-Q8_K_XL"),
 }
-# Every row of the step kernels under Linux: (kernels, card generations, free MiB, files that may have them).
-# A new row needs its line here, with the files it was timed with. QWEN4_FILES: rows from before, not timed file by file.
+# Rows using QWEN4_FILES predate per-file timing; a new row lists the files it was timed with.
 STEP_FILES = (
     (STEP, {89}, lc._KV_LEND_FREE_MIB_24, QWEN4_FILES),
     (STEP, {89}, lc._QWEN4_4090_FREE_MIB, {QWEN4_Q4}),
