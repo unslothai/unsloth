@@ -97,7 +97,6 @@ export function samplesInWindow(
   return samples.filter((sample) => sample.t >= now - windowMs);
 }
 
-/** Idle wait only: a slow answer or a new refresh rate is not a gap. */
 export function isPollingGap(
   waitedMs: number,
   intervalMs: number,

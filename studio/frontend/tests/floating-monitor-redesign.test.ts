@@ -100,3 +100,10 @@ test("Escape leaves the options before it closes the popup, and they never scrol
   assert.match(floatingMonitor, /if \(optionsOpen\) showOptions\(false\);\s*else onClose\(\);/);
   assert.match(floatingMonitor, /<Switch\s+size="sm"\s+className="after:hidden"/);
 });
+
+test("a queued request is not called generating", () => {
+  assert.match(
+    floatingMonitor,
+    /phase\.kind === "generating"\s+\? t\("floatingPanels\.monitor\.generating"\)\s+: t\("generationStats\.working"\)/,
+  );
+});

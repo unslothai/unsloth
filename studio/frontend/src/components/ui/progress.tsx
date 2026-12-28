@@ -62,7 +62,6 @@ function UsageProgress({
   ...props
 }: Pick<React.ComponentProps<typeof Progress>, "aria-label" | "className"> & {
   value: number;
-  /** False where full is normal, like VRAM. */
   warns?: boolean;
 }) {
   return (

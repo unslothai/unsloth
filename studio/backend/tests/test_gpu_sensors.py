@@ -241,6 +241,11 @@ def test_disk_rate_counts_a_write_once_under_luks_and_lvm(monkeypatch):
             "linux", ("lo", "eth0", "docker0", "veth12", "tun0"), "eth0", marks = posix_only
         ),
         ("darwin", ("lo0", "en0", "utun3", "bridge0"), None),
+        (
+            "win32",
+            ("Loopback Pseudo-Interface 1", "Ethernet", "vEthernet (WSL (Hyper-V firewall))"),
+            None,
+        ),
     ],
 )
 def test_network_rate_leaves_out_tunnels_and_bridges(monkeypatch, platform, nics, real):

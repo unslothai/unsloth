@@ -17,7 +17,7 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 _PCI_ROOT = "/sys/bus/pci/devices"
-# Kernel ABI docs (sysfs-driver-intel-{i915,xe}-hwmon): xe puts the package sensor at temp2.
+# xe puts the package sensor at temp2 (sysfs-driver-intel-{i915,xe}-hwmon ABI).
 _TEMPERATURE_FILE = {"amdgpu": "temp1_input", "i915": "temp1_input", "xe": "temp2_input"}
 _POWER_LIMIT_FILE = {"amdgpu": "power1_cap", "i915": "power1_max", "xe": "power1_max"}
 _ENERGY_MIN_WINDOW_S = 0.5
@@ -30,7 +30,6 @@ _energy: dict[str, tuple[float, int, Optional[float]]] = {}
 
 @contextlib.contextmanager
 def card_sensors() -> Iterator[None]:
-    """Placement and fit reads skip the cost of sensors."""
     token = _wanted.set(True)
     try:
         yield
@@ -88,7 +87,6 @@ def _energy_watts(path: str) -> Optional[float]:
         if before is not None and now - before[0] < _ENERGY_MIN_WINDOW_S:
             return before[2]
         watts = None
-        # Watts average since the last read, if that read is recent.
         recent = before is not None and now - before[0] <= _ENERGY_MAX_WINDOW_S
         if recent and joules >= before[1]:
             watts = round((joules - before[1]) / 1e6 / (now - before[0]), 1)

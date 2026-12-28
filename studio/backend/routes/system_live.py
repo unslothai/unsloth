@@ -85,7 +85,7 @@ def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
         if not sys.platform.startswith("linux"):
             counters = psutil.disk_io_counters()
             return None if counters is None else (counters.read_bytes, counters.write_bytes)
-        # psutil's total counts a write again on every LUKS, LVM and RAID layer.
+        # psutil's total double-counts writes through LUKS, LVM and RAID layers.
         disks = {
             name: disk
             for name, disk in (psutil.disk_io_counters(perdisk = True) or {}).items()
@@ -102,7 +102,10 @@ def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
 
 # lo (Linux), lo0 (macOS), "Loopback Pseudo-Interface 1" (Windows); not "Local Area Connection".
 _LOOPBACK = re.compile(r"^lo\d*$|loopback", re.IGNORECASE)
-_MAC_TUNNEL = re.compile(r"^(?:utun|ipsec|ppp|bridge|vmnet|feth|vmenet)\d+$")
+_VIRTUAL_NIC = {
+    "darwin": re.compile(r"^(?:utun|ipsec|ppp|bridge|vmnet|feth|vmenet)\d+$"),
+    "win32": re.compile(r"^vEthernet \("),
+}
 
 
 def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
@@ -116,8 +119,9 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
         return None
     names = [name for name in per_nic if not _LOOPBACK.search(name)]
     # The physical card already counts VPN and bridge traffic.
-    if sys.platform == "darwin":
-        names = [name for name in names if not _MAC_TUNNEL.match(name)] or names
+    virtual = _VIRTUAL_NIC.get(sys.platform)
+    if virtual:
+        names = [name for name in names if not virtual.match(name)] or names
     received = sent = 0
     for name in _linux_hardware_names("/sys/class/net", names):
         counters = per_nic[name]
