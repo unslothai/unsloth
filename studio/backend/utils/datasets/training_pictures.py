@@ -9,7 +9,7 @@ from utils.upright import open_upright
 
 
 def keep_transparency(image: Any) -> Any:
-    """RGB, unless a part is see-through: the alpha is kept so the image processor can pick the background."""
+    """See-through pictures keep their transparency so the image processor can pick the background."""
     clear = image.info.get("transparency") is not None
     if "A" in image.getbands():
         clear = image.getchannel("A").getextrema()[0] < 255
