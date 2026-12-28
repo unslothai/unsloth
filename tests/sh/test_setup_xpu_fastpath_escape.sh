@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The manifest fast path must not strand an Intel venv: the pin is one-shot, and only a bare
-# `xpu` leaf is the curated family. Executed against built venv trees, no interpreter.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +8,7 @@ SETUP_SH="${1:-$SCRIPT_DIR/../../studio/setup.sh}"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# Sliced to _fast_path_escapes()'s closing brace; counting assignments truncates on new arms.
+# Slice to the closing brace; counting assignments truncates on new arms.
 awk '/_setup_pin="\$\{UNSLOTH_TORCH_INDEX_URL/{on=1} on && /^}$/{exit} on{print}' \
     "$SETUP_SH" > "$WORK/blk.sh"
 [ -s "$WORK/blk.sh" ] || { echo "FATAL: escape block not found in $SETUP_SH" >&2; exit 1; }
@@ -38,7 +36,6 @@ check() {
     fi
 }
 
-# venv with torch label $1 (empty for none) and generic triton present when $2 is yes.
 make_venv() {
     _v="$WORK/venv_$3"
     rm -rf "$_v"
@@ -54,7 +51,6 @@ make_venv() {
     printf '%s' "$_v"
 }
 
-# Echoes the resulting _SKIP_PYTHON_DEPS. $2 is the pin (empty for none).
 escape() {
     (
         VENV_DIR="$1"
@@ -76,10 +72,9 @@ check "no pin, +xpu wheel, generic triton" \
     "$(escape "$(make_venv '2.9.1+xpu' yes a)" "")" false
 check "no pin, +xpu wheel, clean venv" \
     "$(escape "$(make_venv '2.9.1+xpu' no b)" "")" true
-# Only the generic distribution shadows; torch's own XPU builds must not retrigger forever.
+# torch's own XPU triton builds must not retrigger the escape forever.
 check "no pin, +xpu wheel, xpu triton only" \
     "$(escape "$(make_venv '2.9.1+xpu' xpuonly c)" "")" true
-# A CUDA or CPU venv owns its generic triton; removing it would break torch.compile there.
 check "no pin, cuda wheel, generic triton" \
     "$(escape "$(make_venv '2.9.1+cu128' yes d)" "")" true
 check "no pin, cpu wheel, generic triton" \
@@ -102,7 +97,6 @@ check "cu128 URL pin, +cpu wheel"      "$(escape "$(make_venv '2.9.1+cpu' no p)"
 echo "an explicit xpu pin still repairs a mismatched wheel"
 check "pin + cpu wheel"        "$(escape "$(make_venv '2.9.1+cpu' no h)" "$XPU")" false
 check "pin + no torch"         "$(escape "$(make_venv '' no i)" "$XPU")" false
-# 2.6 is the floor (unsloth raises below it on XPU) and 2.11 the ceiling.
 check "pin + 2.5+xpu below floor" "$(escape "$(make_venv '2.5.1+xpu' no j)" "$XPU")" false
 check "pin + 2.11+xpu above ceiling" "$(escape "$(make_venv '2.11.0+xpu' no k)" "$XPU")" false
 check "pin + supported wheel, clean" "$(escape "$(make_venv '2.9.1+xpu' no l)" "$XPU")" true
@@ -112,14 +106,12 @@ check "FAMILY=xpu + cpu wheel" "$(escape "$(make_venv '2.9.1+cpu' no n)" "" "xpu
 check "pin with query"    "$(escape "$(make_venv '2.9.1+cpu' no o)" "$XPU?token=x")" false
 check "pin with fragment" "$(escape "$(make_venv '2.9.1+cpu' no p)" "$XPU#f")" false
 check "pin with two trailing slashes" "$(escape "$(make_venv '2.9.1+cpu' no q)" "$XPU//")" false
-# Other leaf parsers lowercase, so this one must accept FAMILY=XPU too.
 check "FAMILY=XPU uppercase"  "$(escape "$(make_venv '2.9.1+cpu' no w)" "" "XPU")" false
 check "FAMILY=Xpu mixed case" "$(escape "$(make_venv '2.9.1+cpu' no x)" "" "Xpu")" false
 check "pin URL ending /XPU"   "$(escape "$(make_venv '2.9.1+cpu' no y)" "https://download.pytorch.org/whl/XPU")" false
 check "custom leaf PRIVATE-XPU" "$(escape "$(make_venv '2.9.1+cpu' no z)" "https://mirror/simple/PRIVATE-XPU")" true
 
 echo "migrating AWAY from xpu escapes too -- the pin is authoritative"
-# Only install_python_stack applies a changed pin, so a family switch must escape.
 check "cu128 pin over xpu wheel"  "$(escape "$(make_venv '2.9.1+xpu' no A)" "https://download.pytorch.org/whl/cu128")" false
 check "rocm pin over xpu wheel"   "$(escape "$(make_venv '2.9.1+xpu' no B)" "https://download.pytorch.org/whl/rocm6.4")" false
 check "cpu pin over xpu wheel"    "$(escape "$(make_venv '2.9.1+xpu' no C)" "https://download.pytorch.org/whl/cpu")" false
@@ -128,7 +120,7 @@ check "FAMILY=cu128 over xpu wheel" "$(escape "$(make_venv '2.9.1+xpu' no E)" ""
 check "rocm7.2 dotted pin over xpu wheel" "$(escape "$(make_venv '2.9.1+xpu' no B2)" "https://download.pytorch.org/whl/rocm7.2")" false
 # gfx is a PREFIX family because gfx120x-all is a real Radeon index leaf.
 check "gfx120x-all pin over xpu wheel" "$(escape "$(make_venv '2.9.1+xpu' no D2)" "https://repo.radeon.com/whl/gfx120x-all")" false
-# EXACT families only: a leaf that merely starts with one is a custom pin never repaired.
+# A leaf that merely starts with a family name is a custom pin.
 check "custom rocm-current over xpu"    "$(escape "$(make_venv '2.9.1+xpu' no F)" "https://mirror/whl/rocm-current")" true
 check "custom cu-private over xpu"      "$(escape "$(make_venv '2.9.1+xpu' no G)" "https://mirror/whl/cu-private")" true
 check "custom cu128-private over xpu"   "$(escape "$(make_venv '2.9.1+xpu' no G2)" "https://mirror/whl/cu128-private")" true
@@ -140,7 +132,6 @@ check "custom cpu-private over xpu"     "$(escape "$(make_venv '2.9.1+xpu' no F5
 check "cu128 pin over cuda wheel"  "$(escape "$(make_venv '2.9.1+cu128' no H)" "https://download.pytorch.org/whl/cu128")" true
 
 echo "a leaf that merely ends in xpu is NOT the curated family"
-# Unknown family to the shared parsers, so clearing the skip flag would repair nothing.
 for _odd in "https://mirror/simple/private-xpu" "https://mirror/whl/cu128-xpu" "https://mirror/whl/rocm-xpu"; do
     check "custom leaf $(basename "$_odd") + cpu wheel" \
         "$(escape "$(make_venv '2.9.1+cpu' no r)" "$_odd")" true
@@ -151,7 +142,7 @@ check "cuda pin + cuda wheel"  "$(escape "$(make_venv '2.9.1+cu128' yes t)" "htt
 check "rocm pin + rocm wheel"  "$(escape "$(make_venv '2.9.1+rocm6.4' yes u)" "https://download.pytorch.org/whl/rocm6.4")" true
 check "cpu pin + cpu wheel"    "$(escape "$(make_venv '2.9.1+cpu' yes v)" "https://download.pytorch.org/whl/cpu")" true
 
-# Parity: the leaf this calls known must be one install_python_stack acts on.
+# Parity: a leaf called known here must be one install_python_stack acts on.
 PY_STACK="$SCRIPT_DIR/../../studio/install_python_stack.py"
 if [ -f "$PY_STACK" ] && command -v python3 >/dev/null 2>&1; then
     awk '/^    _setup_known_nonxpu_leaf\(\) \{/{on=1} on{print} on && /^    \}$/{exit}' \

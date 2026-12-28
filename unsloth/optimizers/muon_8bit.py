@@ -36,8 +36,7 @@ def _matrices(t):
 
 
 def q8_row_absmax(codes, absmax):
-    """absmax laid out as q8_state lays it out now: a 2-D weight whose rows are whole blocks keeps one absmax row per
-    weight row. Momentum saved before that layout holds the same blocks in one row; other states pass through."""
+    """Old checkpoints hold a 2-D weight's absmax in one row: reshape to one row per weight row."""
     if (
         type(codes) is torch.Tensor
         and type(absmax) is torch.Tensor
@@ -71,8 +70,7 @@ def q8_row_absmax_state(state_dict):
 def q8_state(like):
     codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
     if like.ndim == 2 and like.shape[1] % BLOCK == 0:
-        # Rows of whole blocks: one absmax row per weight row (the same blocks), so FSDP2 row shards tile it and a
-        # sharded checkpoint loads into one process and back.
+        # One absmax row per weight row lets FSDP2 row shards tile it.
         absmax = torch.zeros(
             (like.shape[0], like.shape[1] // BLOCK), dtype = torch.float32, device = like.device
         )
@@ -216,8 +214,7 @@ _PACK_BLOCKS = 16384
 
 
 def q8_pack_momentum_(codes, absmax, values):
-    """q8_quantize_ (round to nearest) of a dense momentum buffer into its 8-bit state, bitwise equal, in tiles of
-    whole blocks: float32 work stays at one tile instead of several full-size copies."""
+    """Bitwise equal to q8_quantize_, in tiles to bound float32 memory."""
     if (
         absmax.numel() <= _PACK_BLOCKS
         or codes.numel() != absmax.numel() * BLOCK
@@ -306,8 +303,7 @@ def _row(t, k, j):
 
 
 def q8_read(grad, codes, absmax, beta, nesterov, out):
-    """q8_update's output from momentum it already advanced, written into out in bounded passes: the stored value,
-    Nesterov-mixed with the gradient, in the same float32 math as q8_update, so results match it exactly."""
+    """q8_update's output, read from momentum it already advanced; must match q8_update exactly."""
     if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
         absmax = absmax.view(1, -1)
     k, nb = absmax.shape

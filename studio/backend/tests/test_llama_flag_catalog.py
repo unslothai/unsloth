@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Flags come from the installed binary's --help; a failed probe is unverifiable, not a missing flag."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +21,6 @@ def _call(
     *,
     raises = False,
 ):
-    """Run the route with a stubbed probe, returning the response model."""
     import routes.inference as inference_route
 
     class _Backend:
@@ -105,7 +102,6 @@ def _probe_with_help(
     help_text: str,
     returncode: int = 0,
 ):
-    """Run the real capability probe over a canned --help."""
     import types
 
     from core.inference.llama_cpp import LlamaCppBackend
@@ -168,7 +164,7 @@ def test_a_clean_help_run_says_so(monkeypatch, tmp_path):
 
 
 def test_the_denylist_can_be_read_without_probing(monkeypatch):
-    # A cold --help can take ~10s, so sanitizing must not wait for the probe.
+    # A cold --help can be slow, so sanitizing must not wait for the probe.
 
     import routes.inference as inference_route
 
@@ -226,7 +222,6 @@ def test_an_unreadable_probe_keeps_the_asked_for_slot_count(monkeypatch):
 
 
 def test_the_slot_probe_never_runs_on_the_event_loop(monkeypatch):
-    # Clamp probes --help with a 10s timeout; computing it inline stalled other requests.
     import routes.inference as inference_route
 
     import threading

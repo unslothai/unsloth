@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA on a discrete Radeon card whose 16-bit model does not fit: AUTO keeps INT8, as it does without the LoRA."""
-
 from __future__ import annotations
 
 import sys
@@ -41,7 +39,7 @@ STREAMS = [
 
 @pytest.fixture
 def load(fake_runtime, monkeypatch, tmp_path):
-    """``load_pipeline`` as a Radeon PC runs it: real choice of precision, real planner, stand-in weights."""
+    """Real precision choice and planner, stand-in weights."""
     from core.inference import diffusion_layer_split_plan as lsp
     from core.inference import diffusion_rocm_compile as rc
     from core.inference import rocm_bf16
@@ -104,7 +102,7 @@ def load(fake_runtime, monkeypatch, tmp_path):
         monkeypatch.setattr(rc, "rocm_block_compile_works", lambda *a: True)
         for name in ("settled_snapshot_device_memory", "snapshot_device_memory"):
             monkeypatch.setattr(d, name, lambda *a, **k: memory)
-        attached = []  # how many layers were int8 when each adapter came
+        attached = []  # Count of int8 layers when each adapter came.
         monkeypatch.setattr(
             d.DiffusionBackend, "_resolve_lora_set", staticmethod(lambda *a, **k: SAVED)
         )
@@ -133,7 +131,7 @@ def test_auto_builds_the_same_int8_with_a_lora_as_without(load, repo, card):
     assert (plain["transformer_quant"], len(build), none) == ("int8", 1, [])
     status, with_lora, attached = load(repo, card, LORA)
     assert status["transformer_quant"] == "int8"
-    assert with_lora == build  # the same kernels
+    assert with_lora == build
     assert attached == [0]  # before the layers turn int8
     assert status["resolved"]["transformer_quant"]["source"] == "auto"
     assert status["offload_policy"] == plain["offload_policy"]

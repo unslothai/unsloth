@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""llama.cpp adds `alpha / r * B @ A` to the original base, so the adapter the GGUF converter reads must mean that."""
 
 import copy
 import json
@@ -19,7 +18,6 @@ from transformers import LlamaConfig, LlamaForCausalLM
 R = 4
 TARGETS = ("v_proj", "o_proj")
 
-# Stands in for llama.cpp's converter: keeps what it was handed next to the output.
 _CONVERTER = """
 import shutil, sys
 out = sys.argv[sys.argv.index("--outfile") + 1]
@@ -55,14 +53,13 @@ def _trained_model(
     if snapshot:
         snapshot_residual_lora_init(model, lora.init_lora_weights if snapshot is True else snapshot)
     if snapshot in ("loftq", "lora_ga"):
-        # The base these inits leave behind: W - s0 * B0 @ A0 (LoftQ fits B0 @ A0 unscaled, so its s0 is 1).
+        # These inits leave base W - s0 * B0 @ A0; LoftQ fits B0 @ A0 unscaled, so its s0 is 1.
         with torch.no_grad():
             for module in model.modules():
                 for A0, B0, scaling0 in getattr(module, "_unsloth_initial_lora", {}).values():
                     module.get_base_layer().weight.sub_(scaling0 * (B0 @ A0))
     model.peft_config["default"].base_model_name_or_path = base_dir
     if set_scale is not None:
-        # Rescaled after init: the live scale no longer matches the configured one or the initial one.
         for module in model.modules():
             if hasattr(module, "set_scale") and "default" in getattr(module, "scaling", {}):
                 module.set_scale("default", set_scale)
@@ -136,7 +133,6 @@ def test_converter_input_applies_to_the_original_base(tmp_path, monkeypatch, con
         B = weights[f"base_model.model.{key}.lora_B.weight"]
         applied = original[f"{key}.weight"] + config["lora_alpha"] / A.shape[0] * (B @ A)
         torch.testing.assert_close(applied, trained[f"{key}.weight"], atol = 1e-5, rtol = 1e-4)
-    # The adapter saved for PEFT and the live model stay as trained.
     native = _config(out)
     assert (native["r"], native["lora_alpha"]) == (R, 8)
     assert native.get("alpha_pattern", {}) == config_kwargs.get("alpha_pattern", {})
@@ -173,7 +169,7 @@ def _with_second_adapter(
 
 @pytest.mark.parametrize("fold", [False, True], ids = ["as-saved", "rescaled"])
 def test_the_active_adapter_is_exported_not_default(tmp_path, monkeypatch, fold):
-    # PEFT saves "default" at the root and "sft" under sft/; the GGUF must hold the active one.
+    # The GGUF must hold the active adapter, not PEFT's root "default".
     model, original = _trained_model(tmp_path)
     model = _with_second_adapter(model, str(tmp_path / "base"), lora_alpha = 4 if fold else 2 * R)
     trained = copy.deepcopy(model).merge_and_unload(adapter_names = ["sft"]).state_dict()
@@ -218,7 +214,7 @@ def test_residual_adapter_without_original_base_form_is_refused(
 
 
 def test_inkling2_adapter_folds_the_scale_itself(tmp_path, monkeypatch):
-    # inkling2_lora_gguf_adapter scales lora_B from the live model, so it must get the unscaled adapter.
+    # inkling2_lora_gguf_adapter scales lora_B itself, so it needs the unscaled adapter.
     import shutil
 
     model, _ = _trained_model(tmp_path, use_rslora = True)
@@ -239,7 +235,6 @@ def test_inkling2_adapter_folds_the_scale_itself(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("init", ["pissa", "olora"])
 def test_reloaded_residual_adapter_exports_on_the_original_base(tmp_path, monkeypatch, init):
-    # The loader's reload wrapper records the initial factors, so a reloaded adapter exports like a fresh one.
     from peft import PeftConfig, PeftModel
     from unsloth.models._utils import snapshot_residual_lora_load
 
@@ -248,7 +243,7 @@ def test_reloaded_residual_adapter_exports_on_the_original_base(tmp_path, monkey
     adapter = str(tmp_path / "adapter")
     model.save_pretrained(adapter)
     with snapshot_residual_lora_load(PeftConfig.from_pretrained(adapter)):
-        # The base is on CPU; left to infer, PEFT reads the spoofed CUDA probe and loads the adapter onto cuda.
+        # Without torch_device, PEFT reads the spoofed CUDA probe and loads the adapter onto cuda.
         reloaded = PeftModel.from_pretrained(
             LlamaForCausalLM.from_pretrained(str(tmp_path / "base")), adapter, torch_device = "cpu"
         )
@@ -264,7 +259,7 @@ def test_reloaded_residual_adapter_exports_on_the_original_base(tmp_path, monkey
 
 
 def test_lora_ga_converted_save_keeps_its_scale(tmp_path, monkeypatch):
-    # LoRA-GA saves relative to the original base on its own; a later set_scale is already in those factors.
+    # A later set_scale is already in LoRA-GA's saved factors.
     model, original = _trained_model(
         tmp_path, init_lora_weights = False, snapshot = "lora_ga", set_scale = 2.0
     )
@@ -282,7 +277,7 @@ def test_lora_ga_converted_save_keeps_its_scale(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("init", ["pissa", "olora"])
 def test_inkling2_keeps_the_configured_scale_on_converted_rows(tmp_path, monkeypatch, init):
-    # Inkling 2's own fold reads the live scale; rows converted to the original base carry it already.
+    # Rows converted to the original base already carry the live scale.
     model, original = _trained_model(tmp_path, init_lora_weights = init, set_scale = 2.0)
     trained = copy.deepcopy(model).merge_and_unload().state_dict()
     monkeypatch.setattr(save_mod, "is_inkling2_config", lambda config: True)

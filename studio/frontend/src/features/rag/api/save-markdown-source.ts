@@ -11,10 +11,10 @@ import {
   uploadProjectDocument,
 } from "./rag-api";
 
-// Windows reserves these device names with any extension; ISO-8859-1 superscripts count as digits.
+// Windows reserves these device names with any extension; ¹²³ count as digits.
 const RESERVED_DEVICE_NAME =
   /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i;
-// Filesystems cap components in bytes (usually 255), so CJK or emoji titles need a byte budget.
+// Filesystems cap names in bytes, not characters.
 const MAX_STEM_BYTES = 180;
 
 function clampToBytes(text: string, maxBytes: number): string {
@@ -31,13 +31,11 @@ function clampToBytes(text: string, maxBytes: number): string {
   return out;
 }
 
-/** For display in the sources panel only; the backend stores under a uuid and re-sanitises. */
 export function projectSourceFileName(title: string): string {
   const stem = clampToBytes(
     Array.from(title, (char) => {
       const code = char.codePointAt(0) ?? 0;
       if (code < 0x20 || code === 0x7f) return " ";
-      // Array.from yields whole code points, so a surrogate here is unpaired.
       if (code >= 0xd800 && code <= 0xdfff) return "";
       return "\\/:*?\"<>|".includes(char) ? "_" : char;
     })
@@ -46,11 +44,9 @@ export function projectSourceFileName(title: string): string {
       .trim(),
     MAX_STEM_BYTES,
   )
-    // Windows drops a trailing period or space.
     .replace(/[\s.]+$/, "");
-  // The backend collapses non [A-Za-z0-9._-] characters to "_", so use a generic name instead.
   if (!/[A-Za-z0-9]/.test(stem)) return "chat.md";
-  // Windows reads the device name as the part before the first dot.
+  // Windows matches device names before the first dot.
   const dot = stem.indexOf(".");
   const head = dot === -1 ? stem : stem.slice(0, dot);
   return RESERVED_DEVICE_NAME.test(head)
@@ -58,7 +54,6 @@ export function projectSourceFileName(title: string): string {
     : `${stem}.md`;
 }
 
-// A save has no chip to show failure, so poll the ingest to warn when indexing fails.
 const INGEST_POLL_MS = 2_000;
 const INGEST_POLL_ATTEMPTS = 150;
 
@@ -78,7 +73,6 @@ export async function watchIngestion(
     const terminal = terminalJobStatus(job.status);
     if (!terminal) continue;
     if (terminal === "failed") {
-      // The panel hides failed documents, so the source would silently never appear.
       toast.error(`Couldn't index ${filename}`, {
         description: job.error ?? "Indexing failed",
       });
@@ -119,7 +113,6 @@ export async function saveMarkdownAsProjectSource(
 ): Promise<boolean> {
   const filename = projectSourceFileName(title);
   const file = new File([markdown], filename, { type: "text/markdown" });
-  // Invalidate before and after the upload: a chat sent mid-upload must not cache "no sources".
   invalidateProjectSources(projectId);
   try {
     const result = await uploadProjectDocument(projectId, file);

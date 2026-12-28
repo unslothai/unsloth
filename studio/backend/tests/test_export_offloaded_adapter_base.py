@@ -246,3 +246,12 @@ def test_an_optimizer_sidecar_is_not_counted_as_the_weights(monkeypatch, tmp_pat
     (base / "pytorch_model.bin").write_bytes(b"\0" * 500)
     (base / "optimizer.safetensors").write_bytes(b"\0" * 900)
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 500
+
+
+def test_other_programs_on_a_windows_card_never_refuse_the_merge(monkeypatch, tmp_path):
+    monkeypatch.setattr("core.inference.diffusion_memory.other_programs_mib", lambda: 15 * 1024)
+    mod, backend = _backend(monkeypatch, 16 * GB, (8 * GB, 8 * GB))
+    ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
+    assert ok, message
+    assert "offload_layers" not in _Loader.calls[0]
+    assert backend._merge_refusal is None

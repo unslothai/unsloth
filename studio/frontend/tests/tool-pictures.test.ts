@@ -176,11 +176,13 @@ function picturesOnPage(onPage: Record<string, Blob | "deleted">) {
       if (blob === "deleted") return { ref: null, state: { status: "failed" } };
       return { ref: null, state: blob ? { status: "loaded", url: name, blob } : { status: "idle" } };
     },
+    VersionNote: () => null,
     loadSandboxFile: async (_session: string, name: string) => {
       if (name.startsWith("deleted")) throw new Error("HTTP 404");
       return new Blob(["now"]);
     },
     urlToBlob: async (url: string) => new Blob([url]),
+    temporaryChatOf: () => null,
     openImageViewer: (images: typeof viewer) => {
       viewer = images;
     },

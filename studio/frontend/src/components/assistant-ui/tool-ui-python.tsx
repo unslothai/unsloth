@@ -29,6 +29,7 @@ import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
+import { temporaryChatOf } from "./session-images";
 import {
   MAX_PICTURES_BELOW_CARD,
   type PictureCopy,
@@ -37,6 +38,7 @@ import {
 } from "./tool-pictures";
 import { useMessageMemo } from "./use-message-memo";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
 import {
@@ -46,6 +48,7 @@ import {
 } from "./tool-fallback";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
+import { VersionNote } from "./version-note";
 import { BackgroundTaskPanel } from "./background-task-panel";
 
 interface StructuredResult {
@@ -66,14 +69,13 @@ function isStructuredResult(val: unknown): val is StructuredResult {
     "text" in val &&
     "images" in val &&
     "sessionId" in val &&
-    // Persisted content can carry anything, and the card reads name off each entry.
+    // Persisted content can carry anything, and the card reads each entry's name.
     isSandboxFileList(v.files)
   );
 }
 
 type RecordedPicture = { size?: number | null; copy?: PictureCopy };
 
-/** The copy to show once the file, null when it did not load, is no longer the one the run wrote. */
 function keptCopy(file: Blob | null, { size, copy }: RecordedPicture): string | undefined {
   const same = file !== null && (size == null || file.size === size);
   return same || !copy ? undefined : `data:${copy.mimeType};base64,${copy.data}`;
@@ -93,7 +95,6 @@ function PythonToolImage({
   onOpen: () => void;
 }) {
   const t = useT();
-  // Shared hook: authed fetch, object URL lifetime, keyed by url so stale responses cannot land.
   const path = pythonToolImagePath(sessionId, filename);
   const { ref, state } = useSandboxImage(path);
   const blob = state.status === "loaded" ? state.blob : null;
@@ -126,6 +127,7 @@ function PythonToolImage({
         loading="lazy"
         className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
       />
+      {kept ? null : <VersionNote state={state} url={path} />}
     </button>
   );
 }
@@ -144,6 +146,7 @@ export function ToolPictures({
   className?: string;
 }) {
   const loaded = useRef(new Map<string, Blob | string>());
+  const root = useRef<HTMLDivElement>(null);
   if (!sessionId || images.length === 0) return null;
   const recorded = (index: number): RecordedPicture => ({
     size: files?.find((file) => file.name === images[index])?.size,
@@ -159,10 +162,11 @@ export function ToolPictures({
   const open = (start: number) =>
     openImageViewer(
       images.map((name, index) => {
-        // A later run can overwrite the file: open the picture on the page, not the file as it is now.
+        // A later run can overwrite the file, so open the picture shown on the page.
         const shown = loaded.current.get(name);
         return {
-          key: name,
+          key: `${sessionId}/${name}`,
+          temporaryChat: temporaryChatOf(root.current),
           title: name,
           fileName: name.slice(name.lastIndexOf("/") + 1),
           load: async () => {
@@ -174,7 +178,7 @@ export function ToolPictures({
       start,
     );
   return (
-    <div className={cn("mt-2 flex flex-col items-start gap-2", className)}>
+    <div ref={root} className={cn("mt-2 flex flex-col items-start gap-2", className)}>
       {images.map((filename, index) => (
         <PythonToolImage
           key={filename}
@@ -233,27 +237,27 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   const code = toolArgText((args as { code?: unknown })?.code);
   const firstLine = code.split("\n")[0]?.slice(0, 60) ?? "";
   const isRunning = isToolCallRunning(status);
-  // Args still streaming = the model is WRITING the code, not running it yet.
+  // Streaming args mean the model is still writing the code, not running it.
   const { propStatus } = useToolArgsStatus();
   const isWritingCode = isRunning && propStatus.code === "streaming";
 
   let output: string;
   let images: string[] = [];
   let files: SandboxFile[] = [];
-  let sessionId = "";
+  let ranIn = "";
 
   if (isStructuredResult(result)) {
     output = result.text;
     images = result.images;
     files = result.files ?? [];
-    sessionId = folderSession(result);
+    ranIn = folderSession(result);
   } else if (result != null) {
     output = toolResultText(result);
   } else {
     output = "";
   }
+  const sessionId = useSideSession(ranIn);
 
-  // Prefer the fuller live stream over a truncated result; after a reload only the result remains.
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   const displayOutput = useMemo(
     () => preferSanitizedFullToolOutput(fullOutput, output),
@@ -282,8 +286,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   ) : null;
 
   return (
-    // The script renders outside ToolFallbackContent so it stays visible on reopen, except with
-    // tool calls set to collapsed; awaiting approval always shows it. Created files stay outside.
+    // Script is outside ToolFallbackContent: shown on reopen unless tool calls are collapsed; approval shows it.
     <ToolFallbackRoot
       data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
@@ -311,7 +314,6 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
                       : "Running…"}
                 </span>
               </div>
-              {/* Live stdout streamed via tool_output SSE events. */}
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
           ) : taskLabel ? (

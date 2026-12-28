@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 int8 / fp8 files where torchao does not run: routing per host, the 1-byte twins, hosted fp8."""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +55,6 @@ def _target(device = "cuda"):
 
 
 def _host(monkeypatch, kind):
-    """Studio's host predicates as ``kind`` answers them."""
     rocm = kind == "rocm"
     monkeypatch.setattr(dtq, "torch_is_rocm", lambda: rocm)
     monkeypatch.setattr(dtq, "is_stubbed", lambda name: False)
@@ -81,15 +78,12 @@ def _host(monkeypatch, kind):
     return _target("mps" if kind == "mps" else "cuda")
 
 
-# ── routing per host ──
-
-
 @pytest.mark.parametrize(
     "kind,int8,fp8,storage",
     [
-        ("sm89", "torchao", "torchao", False),  # unchanged: torchao for both
+        ("sm89", "torchao", "torchao", False),
         ("sm80", "torchao", None, True),  # A100 / RTX 3090: fp8 stored at 1 byte
-        ("rocm", "native", "native", False),  # the torchao-free twin for both
+        ("rocm", "native", "native", False),
         ("mps", "native", None, True),  # Metal int8; fp8 codes stored (no fp8 cast on MPS)
     ],
 )
@@ -137,9 +131,6 @@ def test_hosted_fp8_native_only_where_torchao_fp8_does_not_run_on_cuda(monkeypat
     assert nq.h3_hosted_fp8_native(target) is False
 
 
-# ── a tiny H3 single file through the real loader ──
-
-
 def _tiny(seed = 0):
     torch.manual_seed(seed)
     model = diffusers.MiniMaxH3Transformer3DModel(**TINY)
@@ -171,7 +162,7 @@ def _quant(w, fmt):
 
 
 def _write(tmp_path, model, name, fmt):
-    """An original-layout H3 file (fused qkv, [gate; value] fc1), block Linears as ``fmt`` codes."""
+    """Original-layout H3 file: fused qkv, [gate; value] fc1."""
     sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
     out = {}
     for key in list(sd):
@@ -353,9 +344,6 @@ def test_fp8_file_on_rocm_keeps_fp8_codes(tmp_path, monkeypatch):
     torch.testing.assert_close(_forward(model), _forward(reference), rtol = 0, atol = 0)
 
 
-# ── the hosted torchao fp8 checkpoint ──
-
-
 def test_hosted_float8tensor_layers_become_stored_fp8_with_identical_output():
     quant = pytest.importorskip("torchao.quantization")
     model = _tiny().to(torch.bfloat16)
@@ -385,7 +373,7 @@ def test_hosted_float8tensor_layers_become_stored_fp8_with_identical_output():
         assert layer.weight_q.element_size() == 1
         torch.testing.assert_close(layer.weight, want, rtol = 0, atol = 0)
     assert getattr(model, cq.FP8_STORED_ATTR) == built
-    _forward(model)  # runs with no torchao fp8 GEMM
+    _forward(model)
 
 
 def test_hosted_conversion_refuses_a_layout_it_cannot_hold():
@@ -398,9 +386,6 @@ def test_hosted_conversion_refuses_a_layout_it_cannot_hold():
     lin._parameters["weight"] = Float8Tensor()
     with pytest.raises(ValueError, match = "cannot hold"):
         nq.h3_hosted_fp8_to_native(torch.nn.Sequential(lin))
-
-
-# ── on this host's real GPU (CUDA / ROCm / MPS): the backends it picks, run there ──
 
 
 def _gpu_target():

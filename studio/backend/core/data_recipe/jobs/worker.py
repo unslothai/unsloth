@@ -102,6 +102,7 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
 
     from utils.security.dataset_media import install as guard_dataset_media
     from utils.security.fsspec_reference import install as guard_fsspec_references
+    from core.data_recipe import token_meter
 
     install_public_egress_guard()
     guard_dataset_media()
@@ -149,6 +150,8 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
 
         from data_designer.config.run_config import RunConfig
 
+        token_meter.install()
+
         builder = build_config_builder(recipe)
         designer = create_data_designer(recipe, artifact_path = str(_ARTIFACT_ROOT))
 
@@ -195,6 +198,7 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
                     "dataset": dataset,
                     "processor_artifacts": processor_artifacts,
                     "artifact_path": None,
+                    "error": token_meter.refusal(),
                     "execution_type": execution_type,
                 }
             )
@@ -212,6 +216,7 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
                     "ts": time.time(),
                     "analysis": analysis,
                     "artifact_path": artifact_path,
+                    "error": token_meter.refusal(),
                     "execution_type": execution_type,
                 }
             )
@@ -220,7 +225,8 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
             {
                 "type": EVENT_JOB_ERROR,
                 "ts": time.time(),
-                "error": refused_library_message(exc, "Data Recipes")
+                "error": token_meter.refusal()
+                or refused_library_message(exc, "Data Recipes")
                 or _sanitize_log_message(str(exc)),
                 "stack": _sanitize_log_message(traceback.format_exc(limit = 20)),
             }
@@ -228,8 +234,6 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
 
 
 def _unify_batch_schemas(base_dataset_path: Path) -> None:
-    """Unify all batch files to one schema; per-batch inference made mixed types (JSON text vs
-    object) unloadable."""
     parquet_dir = base_dataset_path / "parquet-files"
     parquet_files = drop_appledouble_metadata(sorted(parquet_dir.glob("*.parquet")))
     if len(parquet_files) <= 1:
@@ -245,8 +249,7 @@ def _unify_batch_schemas(base_dataset_path: Path) -> None:
     staged = [path.with_name(path.name + ".unifying") for path in parquet_files]
     try:
         names = list(dict.fromkeys(name for schema in schemas for name in schema.names))
-        # Only differing columns change. Arrow-promotable ones are cast per file while writing; struct vs text
-        # needs every row at once (which fields turn into JSON text depends on all of them), so only those are held.
+        # Struct vs text needs every row at once, so only those columns are held in memory.
         targets: dict[str, Any] = {}
         rebuilt: dict[str, list[Any]] = {}
         for name in names:

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Thread } from "@/components/assistant-ui/thread";
+import { ComposerModelPickerContext, useSideChatModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
 import { chatKeyOfThread, currentEntry, onChatAdopted, reopenedFrom } from "@/features/browser/store";
@@ -26,7 +27,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { repoWhileRunning, repoWithDates, sideChatHistory } from "../lib/side-chat";
+import { repoWhileRunning, repoWithDates, sameRepo, sideChatHistory } from "../lib/side-chat";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
@@ -198,6 +199,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     };
     name();
     let last = "";
+    let checked: { repo: unknown; customTitle: string | null } | null = null;
     let askedSaved = false;
     let titled: string | null = null;
     // A closed tab leaves the store before the last save.
@@ -214,7 +216,10 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       const repo = repoWhileRunning(aui.thread().export(), leaving);
       if (repo.messages.length === 0) return;
       const customTitle = tabTitle();
+      // Runs on every key press, and writing out a side chat with photos takes tens of milliseconds.
+      if (!leaving && checked?.customTitle === customTitle && sameRepo(repo, checked.repo)) return;
       const key = JSON.stringify([repo, customTitle]);
+      checked = { repo, customTitle };
       if (key === last) return;
       last = key;
       let sessionId = useSideChatHistory.getState().open[tabId];
@@ -241,6 +246,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       if (temporary || !state.incognito || !shown() || mainThreadMessages().length > 0) return;
       temporary = true;
       last = "";
+      checked = null;
       name();
       save();
     });
@@ -478,8 +484,9 @@ export function SideChatPanel() {
   );
 }
 
-function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string; chat: string }) {
+function SideChatView({ active, tabId, chat, onPickerOpen }: { active: boolean; tabId: string; chat: string; onPickerOpen: () => void }) {
   const aui = useAui();
+  const pickerSource = useSideChatModelPickerSource(active, onPickerOpen);
   const { ref: nativeDrop } = useNativeFileDrop({
     onFiles: async (files) => {
       await Promise.all(files.map((file) => aui.composer().addAttachment(file)));
@@ -506,13 +513,15 @@ function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string;
       >
         <SideChatEmpty tabId={tabId} chat={chat} />
         <SideChatBar tabId={tabId} chat={chat} />
-        <Thread hideWelcome={true} />
+        <ComposerModelPickerContext.Provider value={pickerSource}>
+          <Thread hideWelcome={true} />
+        </ComposerModelPickerContext.Provider>
       </div>
     </ChatActiveContext.Provider>
   );
 }
 
-function SideChatInstance({ tabId, chat, projectId, active }: { tabId: string; chat: string; projectId?: string | null; active: boolean }) {
+function SideChatInstance({ tabId, chat, projectId, active, onPickerOpen }: { tabId: string; chat: string; projectId?: string | null; active: boolean; onPickerOpen: () => void }) {
   const slot = useSideChatSlots((state) => state.slots[tabId]);
   const chatRef = useRef(chat);
   chatRef.current = chat;
@@ -523,10 +532,14 @@ function SideChatInstance({ tabId, chat, projectId, active }: { tabId: string; c
         : [],
     [],
   );
+  const readMessages = useCallback(
+    () => (useBrowserStore.getState().chat === chatRef.current ? mainThreadMessages() : []),
+    [],
+  );
   const origin = useCallback(() => chatRef.current, []);
   const side = useMemo(
-    () => ({ context: readContext, chat: origin }),
-    [readContext, origin],
+    () => ({ context: readContext, messages: readMessages, chat: origin }),
+    [readContext, readMessages, origin],
   );
   return (
     <ChatRuntimeProvider
@@ -541,7 +554,7 @@ function SideChatInstance({ tabId, chat, projectId, active }: { tabId: string; c
       <SideChatInboxReader tabId={tabId} />
       <SideChatMemory tabId={tabId} chat={chat} />
       <SideChatOriginContext.Provider value={origin}>
-        {slot ? createPortal(<SideChatView active={active} tabId={tabId} chat={chat} />, slot) : null}
+        {slot ? createPortal(<SideChatView active={active} tabId={tabId} chat={chat} onPickerOpen={onPickerOpen} />, slot) : null}
       </SideChatOriginContext.Provider>
     </ChatRuntimeProvider>
   );
@@ -557,7 +570,7 @@ const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
     })
     .join("\u0000");
 
-export function SideChatHost({ active, projectId }: { active: boolean; projectId?: string | null }) {
+export function SideChatHost({ active, projectId, onPickerOpen }: { active: boolean; projectId?: string | null; onPickerOpen: () => void }) {
   const tabs = useBrowserStore(sideChatTabs);
   const ready = useSideChatHistory((state) => state.ready);
   return (
@@ -565,7 +578,7 @@ export function SideChatHost({ active, projectId }: { active: boolean; projectId
       {tabs && ready
         ? tabs.split("\u0000").map((pair) => {
             const [tabId, chat = ""] = pair.split("\u0001");
-            return <SideChatInstance key={tabId} tabId={tabId} chat={chat} projectId={projectId} active={active} />;
+            return <SideChatInstance key={tabId} tabId={tabId} chat={chat} projectId={projectId} active={active} onPickerOpen={onPickerOpen} />;
           })
         : null}
     </>

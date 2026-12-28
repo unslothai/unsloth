@@ -228,6 +228,58 @@ def test_a_call_only_answer_with_no_budget_left_says_so(monkeypatch):
     assert "its tools ran out" in shown and "tool_call_start" not in shown, shown
 
 
+FAILING = "Failed to fetch URL: HTTP 404 Not Found"
+STOPPED = "Its last calls failed, were declined or brought nothing new."
+
+
+def test_a_run_stopped_for_repeats_does_not_blame_the_call_limit(monkeypatch):
+    call = {"name": "web_fetch", "arguments": json.dumps({"url": "https://example.com/lfm"})}
+    delta = {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": call}]}
+
+    class Streams(list):
+        def pop(self, _index):
+            offered = payloads[-1].get("tools") and payloads[-1].get("tool_choice") != "none"
+            return [_sse(delta if offered else {"content": CALL}), _done()]
+
+    backend, payloads = _backend_and_payloads(monkeypatch, Streams())
+    ran = _record_tool_calls(monkeypatch, FAILING)
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Research LFM2.5."}],
+        [{"type": "function", "function": {"name": "web_fetch"}}],
+        max_tool_iterations = 9999,
+    )
+    shown = _route_shown(events)
+    assert 1 < len(ran) < 30
+    assert STOPPED in shown and "Max Tool Calls" not in shown, shown
+
+
+def test_safetensors_run_stopped_for_repeats_does_not_blame_the_call_limit():
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    ran = []
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = lambda _messages: iter([CALL]),
+            messages = [{"role": "user", "content": "Research LFM2.5."}],
+            tools = [{"type": "function", "function": {"name": "web_fetch"}}],
+            execute_tool = lambda name, arguments, **_: ran.append(name) or FAILING,
+            max_tool_iterations = 9999,
+        )
+    )
+    shown = [e["text"] for e in events if e["type"] == "content"][-1]
+    assert 1 < len(ran) < 30
+    assert STOPPED in shown and "Max Tool Calls" not in shown, shown
+
+
+def test_a_model_without_tools_left_is_not_told_to_raise_the_limit():
+    from core.inference.tool_call_parser import no_answer_message
+
+    assert "Max Tool Calls" in no_answer_message(limit_reached = True, stopped = False)
+    shown = no_answer_message(limit_reached = False, stopped = False)
+    assert "Max Tool Calls" not in shown and "Its last calls" not in shown
+
+
 def test_safetensors_loop_runs_lfm_calls_and_explains_a_call_only_final_turn():
     from core.inference.safetensors_agentic import run_safetensors_tool_loop
 
@@ -382,7 +434,7 @@ def test_safetensors_loop_explains_a_reasoning_then_call_final_turn():
     contents = [e["text"] for e in events if e["type"] == "content"]
     assert (
         contents
-        and contents[-1].endswith("if it hit that limit.")
+        and contents[-1].endswith("raise that limit.")
         and "tool_call_start" not in contents[-1]
     ), contents
 
@@ -533,7 +585,7 @@ def test_safetensors_loop_explains_a_call_after_prefilled_reasoning():
         )
     )
     contents = [e["text"] for e in events if e["type"] == "content"]
-    assert contents and contents[-1].endswith("if it hit that limit."), contents
+    assert contents and contents[-1].endswith("raise that limit."), contents
 
 
 def test_inline_reasoning_then_call_final_answer_is_retried(monkeypatch):

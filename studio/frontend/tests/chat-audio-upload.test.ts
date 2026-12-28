@@ -564,6 +564,7 @@ async function transcribing() {
         sttQuantDownloaded: async () => true,
       },
       "../adapters/studio-web-speech-dictation-adapter": { resolveDictationChatId: () => undefined },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito: false }) } },
       "../utils/chat-audio-upload": chatAudioUpload,
       "../utils/recording-transcript": recordingTranscript,
     },
@@ -722,7 +723,7 @@ for (const [what, threadId, remoteId, dropped] of [
 test("the composer drops the held send of a new chat only, and Temporary chat does not stop a recording", () => {
   assert.match(threadSource, /onRecordingLost: draftEmpty \? cancelHeldSend : undefined,/);
   assert.match(threadSource, /const cancelHeldSend = useCallback\(\(\) => cancelQueuedSendRef\.current\?\.\(\), \[\]\);/);
-  assert.match(threadSource, /useChatAudioUpload\(\{\s*owner: composerIdentity,/);
+  assert.match(threadSource, /useChatAudioUpload\(\{\s*owner: draftEmpty && !inSideChat \? `\$\{composerIdentity\}:\$\{draftEpoch\}` : composerIdentity,/);
   assert.match(
     threadSource,
     /useDraftReplaced\(\s*\{ thread: requestedThread, nonce: newChatNonce, temporary: incognito, empty: draftEmpty \},\s*cancelQueuedSend,/,

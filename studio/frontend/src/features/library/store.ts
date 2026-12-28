@@ -11,6 +11,7 @@ import {
 import { usePinnedModelsStore } from "@/features/model-picker";
 import { translate } from "@/i18n";
 import { type GalleryKind, notifyGalleryChanged } from "@/lib/gallery-flags";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   type LibraryFolder,
   type LibraryItem,
@@ -38,6 +39,13 @@ interface LibraryState {
   error: string | null;
   refresh: () => Promise<void>;
   patchItem: (id: string, patch: ItemPatch) => Promise<void>;
+  /** Files an edit in the folder of the picture it was made from (an item or a gallery id). */
+  keepBeside: (id: string, from: string) => void;
+  patchMedia: (
+    ids: readonly string[],
+    patch: { archived?: boolean; orderAt?: number },
+    request: () => Promise<void>,
+  ) => Promise<void>;
   removeItem: (id: string, fingerprint: string | undefined) => Promise<void>;
   markOpened: (id: string) => void;
   upload: (batch: LibraryUploadBatch, folderId: string | null) => Promise<string[]>;
@@ -76,18 +84,6 @@ function undoEdit<T extends { id: string }>(now: T[], before: T[], after: T[] | 
     }
   }
   return restored;
-}
-
-/** The page asks again on every return to the window, and new objects would redraw every card. */
-export function keepUnchanged<T extends { id: string }>(next: T[], before: T[]): T[] {
-  const known = new Map(before.map((entry) => [entry.id, entry]));
-  const kept = next.map((entry) => {
-    const was = known.get(entry.id);
-    return was && JSON.stringify(was) === JSON.stringify(entry) ? was : entry;
-  });
-  return kept.length === before.length && kept.every((entry, index) => entry === before[index])
-    ? before
-    : kept;
 }
 
 // Optimistic edits: a snapshot fetched during or before an in-flight edit is dropped and
@@ -200,6 +196,29 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         () => updateLibraryItem(id, patch).finally(star?.settle),
         star?.undo,
       );
+    },
+    patchMedia: (ids, { archived, ...media }, request) => {
+      const changed = new Set(ids);
+      return optimistic(
+        (state) => ({
+          items: state.items.map((item) =>
+            changed.has(item.id)
+              ? {
+                  ...item,
+                  archived: archived ?? item.archived,
+                  media: item.media && { ...item.media, ...media },
+                }
+              : item,
+          ),
+        }),
+        request,
+      );
+    },
+    keepBeside: (id, from) => {
+      const { items, patchItem } = get();
+      const folderId = items.find((item) => item.id === from || item.id === `image:${from}`)?.folderId;
+      const made = items.find((item) => item.id === id);
+      if (folderId && made && !made.folderId) void patchItem(id, { folderId }).catch(() => undefined);
     },
     // A refresh since the confirmation opened may list a replacement file.
     removeItem: (id, fingerprint) => {

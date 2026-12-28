@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1 block 0 takes the slice layout of blocks 1..37 so one compiled graph serves all 38;
-copying its inputs into one buffer is value-identical; UNSLOTH_DIFFUSION_BLOCK_RESTRIDE=0
-disables"""
+"""FLUX.1 block 0 gets blocks 1..37's slice layout to share one graph; UNSLOTH_DIFFUSION_BLOCK_RESTRIDE=0 is off."""
 
 from __future__ import annotations
 
@@ -32,7 +30,6 @@ def _takes_both_streams(block: Any) -> bool:
 
 
 def _restrided(hidden: Any, encoder: Any) -> Any:
-    """``(hidden, encoder)`` as slices of one buffer, or None when the pair is not the shape this targets."""
     import torch
 
     if not (isinstance(hidden, torch.Tensor) and isinstance(encoder, torch.Tensor)):
@@ -56,7 +53,7 @@ def _restrided(hidden: Any, encoder: Any) -> Any:
 
 
 def wrap(compiled: Any) -> Any:
-    """``compiled`` behind the restride: its block-0 inputs arrive as slices of one buffer."""
+    """Block-0 inputs are copied into one buffer as slices, which is value-identical."""
 
     def restride(*args: Any, **kwargs: Any) -> Any:
         if not args and "hidden_states" in kwargs and "encoder_hidden_states" in kwargs:
@@ -75,7 +72,6 @@ def is_wrapped(fn: Any) -> bool:
 
 
 def install(transformer: Any, logger: Any = None) -> bool:
-    """Wrap the first single block's compiled call. Idempotent; True when installed. Never raises."""
     if not enabled():
         return False
     try:
@@ -95,7 +91,7 @@ def install(transformer: Any, logger: Any = None) -> bool:
         if getattr(compiled, _MARK, False):
             return True
         restride = wrap(compiled)
-        # Keep the guard's identity visible: guard_compiled_blocks skips modules already wrapped.
+        # Keep the guard visible: guard_compiled_blocks skips modules already wrapped.
         guard = getattr(compiled, "_unsloth_compile_guard", None)
         if guard is not None:
             restride._unsloth_compile_guard = guard  # type: ignore[attr-defined]

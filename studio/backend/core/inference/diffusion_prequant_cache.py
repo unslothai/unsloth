@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runtime-quantized denoiser cache, hosted artifact format; only Studio writes it (safetensors, no
-pickle), so files under its exact realpath are allowlisted; manifest is commit point"""
+"""Quantized denoiser cache only Studio writes (no pickle); its exact realpath is allowlisted. Manifest commits."""
 
 from __future__ import annotations
 
@@ -30,19 +29,18 @@ ENV_MAX_GB = "UNSLOTH_DIFFUSION_PREQUANT_CACHE_MAX_GB"
 ENV_ASYNC = "UNSLOTH_DIFFUSION_PREQUANT_CACHE_ASYNC"
 DEFAULT_MAX_GB = 40.0
 
-# Bump when anything about how Studio quantizes at load changes in a way the key below does not already see.
+# Bump when load-time quantization changes in a way the cache key does not see.
 POLICY_VERSION = 1
 
 FILE_NAME = "model.safetensors"
 MANIFEST_NAME = "manifest.json"
 LAST_USED_NAME = "last_used"
-# sha256 of the artifact, recorded with the stat it was last checked against (save, or the first load after a change).
+# sha256 of the artifact plus the stat it was last checked against.
 VERIFIED_NAME = "verified"
 _HASH_CHUNK = 16 << 20
 _TEMP_SUFFIX = ".tmp"
 _TOMBSTONE_SUFFIX = ".evicting"
-# Keys used within the grace window are spared (another process may be loading them) unless still over budget,
-# then only the last _EVICT_ACTIVE_SECONDS (lookup to open), so fresh saves cannot grow past the budget.
+# Eviction spares keys used in the grace window (maybe loading elsewhere); if over budget, only just-used ones.
 _EVICT_GRACE_SECONDS = 600.0
 _EVICT_ACTIVE_SECONDS = 60.0
 # Free space kept after a save: max(this, 5% of the artifact).
@@ -51,7 +49,7 @@ _MAX_HEADER_BYTES = 100 << 20
 
 _LEGACY_ROOT = Path.home() / ".cache" / "unsloth" / "diffusion_prequant_cache"
 
-# torch dtype name -> safetensors dtype tag (the reverse of prequant_safetensors._ST_DTYPES).
+# Reverse of prequant_safetensors._ST_DTYPES.
 _DTYPE_TAGS = {
     "bfloat16": "BF16",
     "float16": "F16",
@@ -74,11 +72,10 @@ _DTYPE_TAGS = {
 
 _lock = threading.Lock()
 _HEADER_MEMO: dict[tuple, str] = {}
-# Realpaths of entries a load in this process resolved but could not use: the next save of that key replaces them.
+# Entries this process could not use; the next save of that key replaces them.
 _REJECTED: set[str] = set()
 
 
-# ------------------------------------------------------------------------------------------------- settings
 def enabled() -> bool:
     raw = (os.environ.get(ENV_MODE) or "").strip().lower()
     return raw not in ("0", "off", "false", "no", "none")
@@ -114,7 +111,6 @@ def max_cache_bytes() -> Optional[int]:
 
 
 def path_in_cache(path: Any) -> bool:
-    """True when ``path`` really resolves to an artifact inside the cache root (symlinks resolved on both sides)."""
     try:
         real = os.path.realpath(os.path.expanduser(str(path)))
         root = os.path.realpath(str(cache_root()))
@@ -126,7 +122,6 @@ def path_in_cache(path: Any) -> bool:
     return len(rel) == 2 and rel[1] == FILE_NAME
 
 
-# ------------------------------------------------------------------------------------------------- key
 def _minor(version: Any) -> str:
     parts = str(version or "").split("+")[0].split(".")
     return ".".join(parts[:2])
@@ -148,7 +143,6 @@ def _toolchain() -> dict:
 
 
 def read_header_bytes(path: Any) -> Optional[bytes]:
-    """The 8-byte length plus the JSON header of a safetensors file, or None."""
     try:
         with open(path, "rb") as fh:
             head = fh.read(8)
@@ -174,8 +168,6 @@ def _content_identity(real: str, st: Any) -> str:
 
 
 def source_fingerprint(shards: Iterable[Any]) -> Optional[str]:
-    """Order-independent sha256 over (basename, header, content identity) of every shard; None if any is unreadable.
-    Memoised: planners resolve sources several times per load."""
     digest = hashlib.sha256()
     entries = []
     for shard in shards:
@@ -213,7 +205,6 @@ def _hub_cache_dir() -> Optional[str]:
 
 
 def _hub_cache_roots() -> list:
-    """The live Hub cache root, plus huggingface_hub's import-time root when it differs (``cache_dir = None``)."""
     roots = [_hub_cache_dir()]
     try:
         from huggingface_hub import constants
@@ -231,7 +222,7 @@ def _local_file(
     cache_dir: Optional[str],
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """``filename`` of a local directory or a Hub repo already in the cache; never a network call."""
+    """Never a network call."""
     if os.path.isdir(os.path.expanduser(repo_or_dir)):
         path = os.path.join(os.path.expanduser(repo_or_dir), filename)
         return path if os.path.isfile(path) else None
@@ -244,8 +235,7 @@ def _local_file(
 
 
 def _unreferenced_revisions(repo: str, cache_dir: Optional[str]) -> list:
-    """Cached snapshot commits of ``repo``, newest first, only when there is no ``refs/main`` (a commit-pinned
-    download writes no ref, so ``try_to_load_from_cache`` cannot see it). Never raises."""
+    """A commit-pinned download writes no refs/main, so try_to_load_from_cache cannot see it."""
     if os.path.isdir(os.path.expanduser(repo)):
         return []
     try:
@@ -267,13 +257,12 @@ def _shard_sets(
     component: str,
     cache_dir: Optional[str] = None,
 ):
-    """Every complete local shard set of ``base``'s ``component``, in preference order (see ``source_shards``)."""
     if not base:
         return
     if cache_dir is not None:
         yield from _shard_sets_in(base, component, cache_dir)
         return
-    # Loaders fetch with reuse_other_cache_root, so the shards may sit in the live or the import-time root.
+    # Loaders reuse either cache root, so shards may sit in the live or import-time one.
     roots = [r for r in _hub_cache_roots() if r] or [None]
     for root in roots:
         yield from _shard_sets_in(base, component, root)
@@ -285,7 +274,6 @@ def source_shards(
     *,
     cache_dir: Optional[str] = None,
 ) -> Optional[list[str]]:
-    """Local paths of the dense safetensors shards of ``base``'s ``component``, or None when not all are local."""
     for found in _shard_sets(base, component, cache_dir):
         return found
     return None
@@ -322,7 +310,7 @@ def _shard_sets_in(base: str, component: str, cache_dir: Optional[str]):
 
 
 def base_identity(base: Optional[str]) -> str:
-    """The base as ``_same_base_model`` compares it; keyed so byte-identical bases that fail that check never share."""
+    """Keyed so byte-identical bases that fail _same_base_model never share an entry."""
     raw = str(base or "").strip()
     if not raw:
         return ""
@@ -344,7 +332,6 @@ def key_parts(
     base: Optional[str] = None,
     quant_device: Optional[str] = None,
 ) -> dict:
-    """Everything besides the source weights that changes the quantized bytes this cache would hold."""
     from .diffusion_int8_text_input import cache_key_parts
     from .diffusion_transformer_quant import (
         DEFAULT_MIN_LINEAR_FEATURES,
@@ -359,7 +346,7 @@ def key_parts(
     )
 
     group, suffixes = convrot_spec_for_scheme(scheme, family)
-    # Only when set (streamed qwen-image int8), so every other build keeps its existing key.
+    # Only when set, so every other build keeps its existing key.
     extra = streamed_weight_only_layout(scheme, family)
     return {
         "policy": POLICY_VERSION,
@@ -385,9 +372,7 @@ def key_parts(
 
 
 def _nvfp4_parts(scheme: str, quant_device: Optional[str] = None) -> dict:
-    """The NVFP4 converter's identity: the weight quantiser's method, byte version and the device type it ran on
-    (4over6 compares fp32 reductions, so a CPU and a CUDA build differ in a few blocks). Empty for every other scheme,
-    so int8 / fp8 entries keep their keys."""
+    """CPU and CUDA nvfp4 builds differ in a few blocks, so the device type is keyed."""
     if scheme != "nvfp4":
         return {}
     from .diffusion_nvfp4_weight_quant import QUANTIZER_VERSION, resolve_method
@@ -403,8 +388,7 @@ _NVFP4_QUANT_DEVICES = ("cpu", "cuda")
 
 
 def _nvfp4_policy_build(fam: Any, base: Optional[str]) -> bool:
-    """Whether an nvfp4 load of ``fam`` on ``base`` takes a per-layer policy (mixed nvfp4 / fp8 / bf16). Those builds
-    are not cached; only the whole-model build is. Unanswerable counts as a policy build, so it is not cached."""
+    """Policy builds are not cached; an unanswerable check counts as one."""
     try:
         from .diffusion_nvfp4_policy import resolve_policy
         name = getattr(fam, "name", fam if isinstance(fam, str) else None)
@@ -419,9 +403,7 @@ def cache_key(parts: dict) -> str:
     ).hexdigest()[:32]
 
 
-# Schemes whose runtime build round-trips through the hosted loader bit for bit (mxfp8 has no twin). nvfp4 is the
-# whole-model build only: a family with a per-layer nvfp4 policy is not cached (``_nvfp4_policy_build``), and its key
-# carries the weight quantiser's method and version (``_nvfp4_parts``).
+# Schemes whose build round-trips the hosted loader bit for bit; nvfp4 only as a whole-model build.
 CACHEABLE_SCHEMES = ("int8", "fp8", "nvfp4")
 
 
@@ -434,9 +416,7 @@ def _key_for(
     shards: Optional[list] = None,
     quant_device: Optional[str] = None,
 ) -> Optional[tuple[str, dict]]:
-    """``base`` is where the dense shards are found (or ``shards`` themselves); ``base_id`` the base model the artifact
-    is recorded and validated against (default ``base``). ``quant_device``: the device type an nvfp4 quantize runs on
-    ("cpu" / "cuda"); nvfp4 is keyed only with one."""
+    """base locates the dense shards; base_id is the base model recorded and validated."""
     if scheme not in CACHEABLE_SCHEMES:
         return None
     if scheme == "nvfp4":
@@ -466,9 +446,7 @@ def _key_for(
     return cache_key(parts), parts
 
 
-# ------------------------------------------------------------------------------------------------- lookup
 def _entry(key: str) -> Optional[Path]:
-    """The artifact of ``key`` when its manifest commits to it, else None."""
     kdir = cache_root() / key
     manifest = kdir / MANIFEST_NAME
     artifact = kdir / FILE_NAME
@@ -493,16 +471,15 @@ def lookup(
     source_base: Optional[str] = None,
     quant_device: Optional[str] = None,
 ) -> Optional[str]:
-    """Path of a cached artifact for this exact source + scheme, or None. Local reads only, never raises.
-    ``quant_device``: where this load would quantize nvfp4 ("cpu" / "cuda"); without it nvfp4 is a miss."""
+    """Never raises; nvfp4 without quant_device is a miss."""
     if not enabled() or scheme not in CACHEABLE_SCHEMES:
         return None
     try:
         source = base_repo or getattr(fam, "base_repo", None)
         key = shards = None
-        # Every shard set: a repo without refs/main may hold several commit-pinned snapshots.
+        # A repo without refs/main may hold several commit-pinned snapshots.
         seen: set = set()
-        # Serve only a build of the exact shards already loaded; other snapshots may differ under the same keys.
+        # Other snapshots may differ under the same keys, so match the shards already loaded.
         candidates = (
             (source_shards(source_base, component),)
             if source_base
@@ -515,7 +492,7 @@ def lookup(
             keyed = _key_for(
                 fam, scheme, source, component, shards = candidate, quant_device = quant_device
             )
-            # Ask the Hub only when there is an entry to serve (a manifest), never on a plain miss.
+            # Ask the Hub only when there is an entry to serve.
             if keyed is not None and (cache_root() / keyed[0] / MANIFEST_NAME).is_file():
                 key, shards = keyed[0], candidate
                 break
@@ -523,7 +500,7 @@ def lookup(
             return None
         if _hub_source_stale(shards, logger):
             return None
-        # Check + touch under eviction's lock, so no process removes the entry before the loader opens it.
+        # Check and touch under eviction's lock, so no process removes the entry before it is opened.
         with _cache_lock():
             artifact = _entry(key)
             if artifact is None:
@@ -531,11 +508,9 @@ def lookup(
             with _lock:
                 rejected = os.path.realpath(str(artifact)) in _REJECTED
             if rejected:
-                # Refused earlier in this process: a miss until replaced, so retries don't pick it again.
                 return None
             _touch(artifact.parent)
-        # The planner's header probe drops such an entry before the loader's rejection hook runs: record it
-        # here, or the dense build would see it as already cached and never replace it.
+        # The planner drops a wrong-scheme entry before the loader's rejection hook runs, so record it here.
         from .diffusion_prequant import local_prequant_scheme
 
         if local_prequant_scheme(str(artifact)) != scheme:
@@ -572,8 +547,7 @@ def verify_entry(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> bool:
-    """Whether the artifact still hashes to its manifest sha256 (skipped when the stat matches the last check); no
-    digest fails. Raises only when system memory runs out, which says nothing about the entry."""
+    """Raises only when system memory runs out, which says nothing about the entry."""
     try:
         artifact = Path(os.path.realpath(str(path)))
         kdir = artifact.parent
@@ -617,7 +591,6 @@ def verify_entry(
 
 
 def note_rejected(path: Any, logger: Any = None) -> None:
-    """Mark an unusable entry so the dense fallback's save replaces it. Never raises."""
     try:
         if not path_in_cache(path):
             return
@@ -632,20 +605,18 @@ def note_rejected(path: Any, logger: Any = None) -> None:
         pass
 
 
-# ------------------------------------------------------------------------------------------------- hub revision
 # A remote answer is reused this long: planners resolve the source several times per load.
 _REMOTE_TTL_SECONDS = 300.0
 _REMOTE_TIMEOUT_SECONDS = 5.0
 _REMOTE_MEMO: dict[tuple, tuple] = {}
 _GONE = "gone"
-# Shared hub_reachability verdict: after one failure, lookups answer "unknown" (local snapshot stands) for the TTL.
+# After one failure, lookups answer unknown for the TTL.
 _UNREACHABLE = _reach._UNREACHABLE
 _endpoint = _reach.endpoint
 
 
 def _hub_coords(path: Any) -> Optional[tuple[str, str, str, str]]:
-    """``(repo_id, filename, blob, commit)`` of a Hub snapshot path, else None. ``blob`` is the plain filename in a
-    symlink-less cache (Windows without Developer Mode)."""
+    """blob is the plain filename in a symlink-less cache (Windows without Developer Mode)."""
     parts = Path(str(path)).parts
     try:
         i = len(parts) - 1 - parts[::-1].index("snapshots")
@@ -663,8 +634,7 @@ def _hub_coords(path: Any) -> Optional[tuple[str, str, str, str]]:
 
 
 def _plain_link_target(target: str) -> str:
-    """``os.readlink`` on Windows returns an absolute target as an extended-length path (``\\\\?\\C:\\...``), and
-    ``realpath`` keeps that prefix, so it never equals the plain ``blobs`` directory. Strip it back to the plain form."""
+    """os.readlink on Windows returns an extended-length path, which never equals the plain blobs dir."""
     if target.startswith("\\\\?\\UNC\\"):
         return "\\\\" + target[8:]
     if target.startswith("\\\\?\\"):
@@ -673,8 +643,7 @@ def _plain_link_target(target: str) -> str:
 
 
 def _repo_blob_name(path: str, blobs_dir: str) -> str:
-    """Name of the ``<repo>/blobs`` entry a snapshot file links to, i.e. its etag. huggingface_hub >= 1.32 links that
-    entry on to a shared store (``<cache>/blobs/<xx>/<xet hash>``), so only the first hop into ``blobs_dir`` counts."""
+    """huggingface_hub >= 1.32 links blobs on to a shared store, so only the first hop is the etag."""
     blobs = os.path.normcase(os.path.realpath(blobs_dir))
     current = path
     for _ in range(8):
@@ -683,7 +652,7 @@ def _repo_blob_name(path: str, blobs_dir: str) -> str:
         try:
             target = _plain_link_target(os.readlink(current))
         except (OSError, ValueError):
-            break  # not a link: a copied file (no symlinks) or the chain's end
+            break  # not a link: a copied file or the chain's end
         current = os.path.join(os.path.dirname(current), target)
     return os.path.basename(os.path.realpath(path))
 
@@ -697,7 +666,7 @@ def _remote_etag(
     filename: str,
     revision: str = "main",
 ) -> Optional[str]:
-    """The Hub etag of ``filename`` at ``revision``, ``_GONE`` if absent, None if unanswerable (treated as offline)."""
+    """Returns _GONE if absent, None if unanswerable (treated as offline)."""
     memo = (repo, filename, revision)
     with _lock:
         hit = _REMOTE_MEMO.get(memo)
@@ -705,7 +674,7 @@ def _remote_etag(
         return hit[1]
     endpoint = _endpoint()
     if _reach.hub_unreachable(endpoint):
-        return None  # the Hub did not answer moments ago: unanswerable, without another timeout
+        return None
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.utils import EntryNotFoundError
@@ -716,12 +685,15 @@ def _remote_etag(
         token = _LOAD_HF_TOKEN.get()  # a gated / private base answers only to the load's own token
     except Exception:  # noqa: BLE001
         token = None
+    asked = time.monotonic()
+    head = None
     try:
-        etag = get_hf_file_metadata(
+        metadata = get_hf_file_metadata(
             hf_hub_url(repo, filename, revision = revision),
             token = token or None,
             timeout = _REMOTE_TIMEOUT_SECONDS,
-        ).etag
+        )
+        etag, head = metadata.etag, getattr(metadata, "commit_hash", None)
         value = str(etag) if etag else None  # already normalized (no quotes, no W/ prefix)
     except EntryNotFoundError:
         value = _GONE
@@ -732,12 +704,23 @@ def _remote_etag(
     with _lock:
         _UNREACHABLE.pop(endpoint, None)
         _REMOTE_MEMO[memo] = (time.monotonic(), value)
+        # Answers can arrive out of order: keep the one asked for last.
+        newest = _REMOTE_MEMO.get((repo, None, revision))
+        if revision == "main" and (newest is None or newest[0] < asked):
+            _REMOTE_MEMO[(repo, None, revision)] = (asked, head)
     return value
 
 
+def _main_is_at(repo: str, commit: str) -> bool:
+    if not _is_content_hash(commit):
+        return False  # a mirror can send a branch name here, which proves nothing about main
+    with _lock:
+        hit = _REMOTE_MEMO.get((repo, None, "main"))
+    return hit is not None and hit[1] == commit and time.monotonic() - hit[0] < _REMOTE_TTL_SECONDS
+
+
 def _hub_source_stale(shards: Optional[list], logger: Any = None) -> bool:
-    """Whether Hub ``main`` moved past these shards' snapshot: a cache hit skips the ``from_pretrained`` request that
-    would advance the ref. Offline loads keep the local snapshot."""
+    """A cache hit skips the from_pretrained request that would advance the ref."""
     if not shards:
         return False
     try:
@@ -751,12 +734,16 @@ def _hub_source_stale(shards: Optional[list], logger: Any = None) -> bool:
         if coords is None:
             continue
         repo, filename, blob, commit = coords
+        if _main_is_at(repo, commit):
+            continue
         etag = _remote_etag(repo, filename)
+        if _main_is_at(repo, commit):
+            continue
         if etag is not None and not _is_content_hash(blob):
             # No symlink content hash: ask what the snapshot's own commit serves.
             blob = _remote_etag(repo, filename, revision = commit)
             if blob is None or blob == _GONE:
-                continue  # unanswerable: the local snapshot stands, as offline
+                continue  # unanswerable: the local snapshot stands
         if etag is not None and etag != blob:
             _log(logger, "info", f"miss ({repo}:{filename} changed on the Hub since it was cached)")
             return True
@@ -764,7 +751,6 @@ def _hub_source_stale(shards: Optional[list], logger: Any = None) -> bool:
 
 
 def note_hit(path: Any, logger: Any = None) -> None:
-    """Called once the loader really used ``path``."""
     _log(logger, "info", f"hit ({Path(str(path)).parent.name})")
 
 
@@ -780,7 +766,6 @@ _WINDOWS_LOCK_ATTEMPTS = 6
 
 
 def _lock_file(fh: Any) -> Optional[str]:
-    """Exclusive flock, else msvcrt lock; returns the kind taken or None."""
     try:
         import fcntl
     except ImportError:
@@ -813,7 +798,7 @@ def _unlock_file(fh: Any, kind: Optional[str]) -> None:
 
 @contextmanager
 def _cache_lock(root: Optional[Path] = None):
-    """Cross-process lock over the root for short check-and-act sections; runs unlocked if no lock exists."""
+    """Cross-process lock; runs unlocked if locking is unavailable."""
     fh = None
     kind = None
     try:
@@ -848,7 +833,7 @@ def _writer_lock_path(root: Path, key: str) -> Path:
 
 
 def _try_lock_file(fh: Any) -> Optional[bool]:
-    """Non-blocking lock: True taken, False held elsewhere, None unsupported."""
+    """True taken, False held elsewhere, None unsupported."""
     try:
         import fcntl
     except ImportError:
@@ -873,8 +858,7 @@ def _try_lock_file(fh: Any) -> Optional[bool]:
 
 @contextmanager
 def _writer_lock(root: Path, key: str):
-    """Per-key cross-process build lease from the "already cached?" check through publication; yields False when no
-    lock can be taken (caller skips rather than publishing unlocked)."""
+    """Yields False when no lock can be taken: the caller must skip publishing."""
     fh = None
     kind = None
     try:
@@ -898,7 +882,6 @@ def _writer_lock(root: Path, key: str):
 
 
 def _writer_active(root: Path, key: str) -> bool:
-    """Whether a build of ``key`` is in progress in some process (its lease is held). Never raises."""
     path = _writer_lock_path(root, key)
     if not path.exists():
         return False
@@ -913,7 +896,6 @@ def _writer_active(root: Path, key: str) -> bool:
 
 
 def _reclaim(kdir: Path) -> None:
-    """Remove a key dir: renamed to a tombstone under the cache lock, then deleted. Never raises."""
     tomb = kdir.with_name(f"{kdir.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}{_TOMBSTONE_SUFFIX}")
     try:
         with _cache_lock(kdir.parent):
@@ -932,7 +914,6 @@ def _touch(kdir: Path) -> None:
         pass
 
 
-# ------------------------------------------------------------------------------------------------- writer
 def _tensor_bytes(tensor: Any) -> int:
     return int(tensor.numel()) * int(tensor.element_size())
 
@@ -945,9 +926,7 @@ def write_streaming_safetensors(
     hasher: Optional[Any] = None,
     release: bool = False,
 ) -> int:
-    """Write ``tensors`` as safetensors one tensor at a time on the host; returns the file size.
-    Ordered like ``save_file`` (dtype size desc, then name) so every tensor stays aligned for mmap. ``release`` pops
-    each tensor from ``tensors`` once written, so a caller's last reference frees it during the write."""
+    """Dtype size descending keeps tensors aligned for mmap; ``release`` pops each from ``tensors`` once written."""
     import torch
 
     order = sorted(tensors.items(), key = lambda kv: (-kv[1].element_size(), kv[0]))
@@ -1018,8 +997,7 @@ def _atomic_bytes(path: Path, data: bytes) -> None:
 
 
 class _FlatRef:
-    """A flat entry read from the live module at write time: torchao's flatten clones every quantized tensor on
-    device, a second full VRAM copy when the card is fullest."""
+    """Read from the live module at write time: torchao's flatten clones every quantized tensor on device."""
 
     __slots__ = ("_get", "dtype", "shape", "_numel", "_esize")
 
@@ -1041,8 +1019,7 @@ class _FlatRef:
 
 
 class _FileSlice:
-    """A view of an mmapped shard held as (fd, offset, size), not a reference that would pin the whole mapping.
-    Read back with ``pread`` from the same inode; a changed size / mtime fails the write."""
+    """Held as (fd, offset, size): a reference to the mmapped shard would pin the whole mapping."""
 
     __slots__ = ("fd", "offset", "nbytes", "dtype", "shape", "_numel", "_esize", "stamp")
 
@@ -1113,7 +1090,7 @@ def _region_of(regions: list, ptr: int, nbytes: int) -> Optional[tuple]:
 
 
 def _flatten(state_dict: dict) -> tuple[dict, dict]:
-    """``(flat tensors, header)`` in ``save_prequant_safetensors``'s layout; peak extra VRAM is one param's clone."""
+    """Must match ``save_prequant_safetensors``'s layout; peak extra VRAM is one param's clone."""
     from .prequant_safetensors import (
         UNSLOTH_ROOT_KEYS_KEY,
         UNSLOTH_ROOT_PREFIX,
@@ -1191,11 +1168,7 @@ def save_runtime_quant(
     host_snapshot: bool = False,
     nvfp4_readback: bool = False,
 ) -> Any:
-    """Persist a just-quantized transformer; returns the artifact path or None (logged). Never raises.
-    ``base_repo`` is recorded as ``base_model_id``; ``source_base`` is where the dense weights were read (a mirror).
-    ``defer`` runs every check now and returns a ``PendingWrite`` owning host tensors only; falls back to the
-    synchronous write when the build is off-host, RAM is short, another write runs, or ASYNC=0.
-    ``host_snapshot``: copy a device build to host now and write after the load; if it cannot defer, skip it."""
+    """``base_repo`` is recorded as ``base_model_id``; ``source_base`` is where the dense weights were read."""
     if not enabled():
         return None
     t0 = time.perf_counter()
@@ -1223,7 +1196,7 @@ def save_runtime_quant(
         if info.get("native"):
             _log(logger, "info", "skipped (native weight-only layers have no safetensors layout)")
             return None
-        # A video load's bake merges adapters into the dense weights before quantising: same keys, different model.
+        # A video load's bake merges adapters into the dense weights: same keys, different model.
         if info.get("lora") or getattr(transformer, "_unsloth_loras_baked", False):
             _log(logger, "info", "skipped (baked LoRA adapters)")
             return None
@@ -1254,7 +1227,7 @@ def save_runtime_quant(
             _log(logger, "info", "skipped (dense source shards not found locally)")
             return None
         key, parts = keyed
-        # The runtime filter must be the one the key describes, or the artifact would not match a fresh quantize.
+        # A runtime filter differing from the key's would store an artifact unlike a fresh quantize.
         for name in ("min_features", "require_bf16", "require_divisible"):
             if name in info and info[name] != parts[name]:
                 _log(logger, "info", f"skipped (runtime {name} {info[name]!r} != {parts[name]!r})")
@@ -1267,7 +1240,7 @@ def save_runtime_quant(
             _log(logger, "info", "skipped (runtime exclusion list differs)")
             return None
         if parts["fast_accum"] is not None:
-            # Entries bake the auto accumulate like hosted fp8; a forced-mode build would be mislabelled as auto.
+            # Entries bake the auto accumulate mode; a forced-mode build would be mislabelled as auto.
             from .diffusion_transformer_quant import _resolve_fast_accum
             if _resolve_fast_accum(info.get("fast_accum")) != parts["fast_accum"]:
                 _log(
@@ -1327,7 +1300,7 @@ def save_runtime_quant(
         root = cache_root()
         root.mkdir(parents = True, exist_ok = True)
         if replacing is not None:
-            # Reclaim the rejected artifact first: eviction keeps ``key``, so it would hold a second copy's disk.
+            # Reclaim first: eviction keeps ``key``, so the rejected artifact would hold a second copy's disk.
             _reclaim(root / key)
             with _lock:
                 _REJECTED.discard(replacing)
@@ -1418,8 +1391,6 @@ def save_runtime_quant(
 
 
 class _WriteJob:
-    """One prepared artifact; ``run`` raises on any failure with no entry published."""
-
     def __init__(
         self,
         key: str,
@@ -1449,7 +1420,7 @@ class _WriteJob:
         return self.flat.values() if self.flat is not None else ()
 
     def resolve(self) -> None:
-        """Materialize ``_FlatRef``s and turn mmap views into ``_FileSlice``s so the snapshot pins no mapping."""
+        """Turns mmap views into ``_FileSlice``s so the snapshot pins no mapping."""
         regions = _file_regions()
         out: dict = {}
         held = file_bytes = 0
@@ -1494,7 +1465,7 @@ class _WriteJob:
         return _FileSlice(fd, file_offset + int(t.data_ptr()) - lo, t, stamp)
 
     def snapshot_to_host(self, cancel_check: Optional[Any] = None) -> None:
-        """Copy to host so the writer never touches the device (a render may be capturing a CUDA graph)."""
+        """The writer must never touch the device: a render may be capturing a CUDA graph."""
         out: dict = {}
         for name, t in self.flat.items():
             if cancel_check is not None:
@@ -1520,7 +1491,7 @@ class _WriteJob:
         fd, tmp = tempfile.mkstemp(dir = str(kdir), prefix = f".{FILE_NAME}.", suffix = _TEMP_SUFFIX)
         os.close(fd)
         try:
-            # Hashed during the write (no second pass); the loader verifies it.
+            # The loader verifies this hash.
             hasher = hashlib.sha256()
             extra = {"release": True} if self.release else {}
             size = write_streaming_safetensors(
@@ -1558,7 +1529,7 @@ class _WriteJob:
         return str(kdir / FILE_NAME)
 
 
-# Host RAM a deferred write must leave free beyond the build it keeps alive (the rest of the load pins encoders).
+# Host RAM a deferred write must leave free beyond the build it keeps alive.
 _ASYNC_RESERVE_BYTES = 4 << 30
 _ASYNC_RESERVE_FRACTION = 0.10
 _BACKGROUND: set = set()
@@ -1566,6 +1537,8 @@ _BACKGROUND: set = set()
 
 def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     """Tightest cgroup v2 ``(limit, available)``; available adds back reclaimable file pages."""
+    from utils.host_memory import cgroup_path_in_mount
+
     try:
         with open("/proc/self/cgroup", "r", encoding = "utf-8") as fh:
             rel = next((ln.split("::", 1)[1].strip() for ln in fh if ln.startswith("0::")), None)
@@ -1574,7 +1547,7 @@ def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     if rel is None:
         return None, None
     best: tuple[Optional[int], Optional[int]] = (None, None)
-    node = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    node = Path("/sys/fs/cgroup") / cgroup_path_in_mount("/sys/fs/cgroup", rel).lstrip("/")
     root = Path("/sys/fs/cgroup")
     while True:
         try:
@@ -1587,7 +1560,7 @@ def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
                     for ln in (node / "memory.stat").read_text(encoding = "utf-8").splitlines()
                     if ln.strip()
                 )
-                # ``file`` counts tmpfs / shared memory too (cgroup-v2 docs); only the rest is reclaimable page cache.
+                # ``file`` also counts tmpfs / shared memory (cgroup-v2 docs), which is not reclaimable.
                 reclaimable = max(0, int(stat.get("file", 0)) - int(stat.get("shmem", 0)))
                 avail = max(0, limit - used + reclaimable)
                 if best[1] is None or avail < best[1]:
@@ -1620,7 +1593,7 @@ def _defer_blocker(
     host_snapshot: bool = False,
     cancel_check: Optional[Any] = None,
 ) -> Optional[str]:
-    """Why ``job`` must be written now, or None: it must be wholly on the host and what it keeps alive must fit."""
+    """Returns why ``job`` must be written now, or None when it may be deferred."""
     if not async_enabled():
         return f"{ENV_ASYNC}=0"
     with _lock:
@@ -1665,7 +1638,7 @@ class _WriteCancelled(Exception):
 
 
 class PendingWrite:
-    """Threaded prepared write holding only the lease and host tensors; the manifest is the commit point."""
+    """The manifest is the commit point."""
 
     def __init__(self, job: _WriteJob, stack: contextlib.ExitStack) -> None:
         self._job: Optional[_WriteJob] = job
@@ -1782,7 +1755,7 @@ FINISH_TIMEOUT_SECONDS = 600.0
 
 
 def finish_background_writes(timeout: float = FINISH_TIMEOUT_SECONDS, logger: Any = None) -> bool:
-    """Bounded wait, then cancel the rest, so the next load never shares host RAM with a held build."""
+    """Bounded wait, then cancel, so the next load never shares host RAM with a held build."""
     with _lock:
         running = [p for p in _BACKGROUND if p._thread is not None and not p.done()]
     if running:
@@ -1812,7 +1785,6 @@ def _release_device_cache() -> None:
         pass
 
 
-# ------------------------------------------------------------------------------------------------- eviction
 def _dir_bytes(path: Path) -> int:
     total = 0
     for dirpath, _dirs, files in os.walk(path, followlinks = False):
@@ -1848,7 +1820,7 @@ def evict(
     extra_free_bytes: int = 0,
     logger: Any = None,
 ) -> list[str]:
-    """LRU-evict until under budget and ``extra_free_bytes`` freed; a disabled budget never evicts. Never raises."""
+    """A disabled budget never evicts."""
     removed: list[str] = []
     try:
         root = root if root is not None else cache_root()

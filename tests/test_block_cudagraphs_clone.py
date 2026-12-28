@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs (opt-in) must copy block outputs and input gradients out of the graph pool.
-
-Under Unsloth checkpointing every block call starts a new cudagraph tree generation, so a
-tensor the checkpoint keeps (the saved block input, the gradient handed to the previous
-block) would be overwritten by the next replay.
-"""
-
 import importlib.util
 import os
 import sys
@@ -23,7 +16,6 @@ _DIR = os.path.join(
 
 
 def _load():
-    # By file path: importing the unsloth package needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         "_ublock_compile_cg", os.path.join(_DIR, "_block_compile.py")
     )
@@ -38,11 +30,9 @@ bc = _load()
 
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
-    # The CPU rest shard runs with UNSLOTH_COMPILE_DISABLE=1, which makes every wrapped block take
-    # the eager path, so the graph-cap test would see no compiled call at all.
+    # UNSLOTH_COMPILE_DISABLE=1 (set by the CPU rest shard) makes wrapped blocks run eager.
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(key, raising = False)
-    # Graphs go off process wide; every test starts with them on.
     monkeypatch.setattr(
         bc,
         "_CUDAGRAPH_STATE",
@@ -112,7 +102,7 @@ def _cap_layer_step(monkeypatch, unsloth_forward = False):
             return self.proj(hidden_states)
 
     if unsloth_forward:
-        # A legacy Unsloth block forward: packed rows with no traceable varlen kernel stay stock.
+        # Legacy Unsloth forward: packed rows with no traceable varlen kernel stay stock.
         CapDecoderLayer.forward.__module__ = "unsloth.models.legacy"
         monkeypatch.delitem(sys.modules, bc._DISPATCH_MODULE, raising = False)
     bc._wrap(CapDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
@@ -131,14 +121,12 @@ def _cap_layer_step(monkeypatch, unsloth_forward = False):
 
 
 def test_new_shapes_past_the_cap_skip_graphs(monkeypatch):
-    """Variable lengths recorded a graph set per new length: 3.5x slower steps and a pool that
-    grew every step on an L4. One shape past the cap runs every later call without graphs."""
     step = _cap_layer_step(monkeypatch)
     assert step(16) == {"graphs"}
     assert step(24) == {"graphs"}
     assert step(16) == {"graphs"}
-    assert step(32) == {"plain"}  # third shape: over the cap
-    assert step(16) == {"plain"}  # graphs stay off, also for admitted shapes
+    assert step(32) == {"plain"}
+    assert step(16) == {"plain"}
     assert step(40) == {"plain"}
 
 
@@ -149,7 +137,6 @@ def test_cap_reads_the_environment(monkeypatch):
         monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_MAX_SHAPES", "junk")
         assert _load()._CUDAGRAPH_MAX_SHAPES == 2
         monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS_MAX_SHAPES")
-        # One fixed length plus a short last batch; T4 variable lengths paid 15-65 s for 8.
         assert _load()._CUDAGRAPH_MAX_SHAPES == 2
     finally:
         monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS_MAX_SHAPES", raising = False)
@@ -157,13 +144,12 @@ def test_cap_reads_the_environment(monkeypatch):
 
 
 def test_compile_disable_still_bypasses_the_block(monkeypatch):
-    # The kill switch is read per call, so it also turns off a block wrapped before it was set.
     step = _cap_layer_step(monkeypatch)
     monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "1")
     assert step(16) == set()
 
 
-# Replayed-backward stand-in: one reused weight grad buffer per shape, like the cudagraph pool.
+# Stands in for the cudagraph pool: one reused weight grad buffer per shape.
 _POOL = {}
 
 
@@ -215,7 +201,6 @@ def _reference_grads(refs, xs):
 
 @pytest.mark.parametrize("micro_steps", [1, 2])
 def test_param_grads_are_copied_out_of_the_graph_pool(monkeypatch, micro_steps):
-    """Reentrant checkpointing: a .grad left in the replay buffer is overwritten by the next replay."""
     from torch.utils.checkpoint import checkpoint
 
     layers, refs = _pool_layers(monkeypatch, graphs = True)
@@ -259,8 +244,6 @@ def test_graphs_off_removes_the_param_grad_hooks(monkeypatch):
 
 
 def test_packed_stock_forward_removes_the_param_grad_hooks(monkeypatch):
-    """Packed rows on a legacy Unsloth block turn graphs off on its stock forward and every later packed call
-    stays there: the pool release and the hook removal happen on that path too."""
     step = _cap_layer_step(monkeypatch, unsloth_forward = True)
     assert step(16) == {"graphs"}
     layer = step.layer
@@ -285,7 +268,7 @@ def test_graphs_off_keeps_the_param_grad_hooks_while_a_backward_is_pending(monke
 
 
 def test_preallocated_grads_are_accumulated_in_place(monkeypatch):
-    # An existing .grad (zero_grad(set_to_none=False), DDP bucket views) is not replaced.
+    # An existing .grad (set_to_none=False, DDP bucket views) is not replaced.
     layers, refs = _pool_layers(monkeypatch, graphs = True)
     for layer in layers:
         layer.weight.grad = torch.zeros_like(layer.weight)
@@ -312,7 +295,6 @@ def test_param_grads_hooked_only_with_graphs(monkeypatch):
 
 
 def test_nonreentrant_checkpoint_runs_without_graphs(monkeypatch):
-    """Non-reentrant checkpoint forward and recompute skip graphs; reentrant keeps them."""
     if not hasattr(torch._C._autograd, "_top_saved_tensors_default_hooks"):
         pytest.skip("torch < 2.8 cannot read the saved tensor hooks stack")
     from torch.utils.checkpoint import checkpoint
@@ -376,8 +358,6 @@ def _linear_layer_class(name, module = None):
 
 
 def test_past_the_cap_every_block_class_goes_off_and_the_pool_is_released(monkeypatch):
-    """One cudagraph tree (one pool) per device serves every block class: graphs go off for all of
-    them together, so the release can free the whole pool."""
     calls, released = [], []
     _tagging_compile(monkeypatch, calls)
     monkeypatch.setattr(bc, "_CUDAGRAPH_MAX_SHAPES", 1)
@@ -400,7 +380,7 @@ def test_past_the_cap_every_block_class_goes_off_and_the_pool_is_released(monkey
     assert step(16) == ["graphs", "graphs"]
     assert step(16) == ["graphs", "graphs"]
     assert not released
-    assert step(24) == ["plain", "plain"]  # A saw the new length first: B is off too
+    assert step(24) == ["plain", "plain"]
     assert bc._CUDAGRAPH_STATE["off"] == "shapes"
     assert released == [1]
     assert step(16) == ["plain", "plain"]
@@ -423,7 +403,6 @@ def test_cap_notice_is_printed_once(monkeypatch, capsys):
 
 @pytest.mark.parametrize("key", ["packed_seq_lengths", "cu_seq_lens_q"])
 def test_packed_rows_turn_graphs_off_before_any_recording(monkeypatch, capsys, key):
-    """Packed / padding-free rows change total length every step: decide before recording."""
     calls = []
     _tagging_compile(monkeypatch, calls)
     A = _linear_layer_class("PackedDecoderLayer")
@@ -434,13 +413,12 @@ def test_packed_rows_turn_graphs_off_before_any_recording(monkeypatch, capsys, k
     assert calls == ["plain"]
     assert bc._CUDAGRAPH_STATE["off"] == "packed"
     calls.clear()
-    layer(torch.randn(2, 16, 8, requires_grad = True)).sum().backward()  # later padded rows too
+    layer(torch.randn(2, 16, 8, requires_grad = True)).sum().backward()
     assert calls == ["plain"]
     assert capsys.readouterr().out.count("packed / padding-free rows") == 1
 
 
 def test_packed_rows_on_unsloth_forward_say_graphs_do_not_apply(monkeypatch, capsys):
-    # Unsloth's own forwards run packed rows stock (no compiled call at all): say so once.
     calls = []
     _tagging_compile(monkeypatch, calls)
     A = _linear_layer_class("UPackedDecoderLayer", module = "unsloth.models.fake")
@@ -487,8 +465,7 @@ def _counting_clones(monkeypatch):
 
 @pytest.mark.parametrize("trainable_input", [True, False])
 def test_no_pool_copies_outside_checkpointing(monkeypatch, trainable_input):
-    """A grad-mode block call outside backward leaves a forward pending, so cudagraph trees keep
-    the next block and the backward in the same generation: its outputs need no copy."""
+    """A forward pending outside backward keeps the next block in the same generation: no copy."""
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
     seen = _counting_clones(monkeypatch)
     A = _linear_layer_class("FreeDecoderLayer")
@@ -509,8 +486,7 @@ def test_no_pool_copies_outside_checkpointing(monkeypatch, trainable_input):
     "through", ["view", "view_add", "cat", "addmm_input", "addmm_bias", "embedding"]
 )
 def test_input_viewing_a_trainable_param_copies_its_gradient(monkeypatch, through):
-    """inputs_embeds = param.view(...) passes the pool gradient straight to AccumulateGrad, so the
-    parameter's first .grad would alias the pool; an embedding lookup needs no copy."""
+    """A param view passes the pool gradient to AccumulateGrad; an embedding lookup needs no copy."""
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
     seen = _counting_clones(monkeypatch)
     A = _linear_layer_class("ViewInputDecoderLayer")
@@ -540,12 +516,9 @@ def test_input_viewing_a_trainable_param_copies_its_gradient(monkeypatch, throug
 
 @pytest.mark.parametrize("source", ["block", "foreign"])
 def test_only_graphed_block_regions_stop_the_input_gradient_walk(monkeypatch, source):
-    """A previous graphed block decided its own input gradient, so the walk stops at its compiled
-    node. Any other compiled function (a compiled prompt preprocessor) can hand the incoming
-    gradient straight to a trainable leaf, so its first .grad would alias the pool: copy it."""
     real_compile = torch.compile
     torch._dynamo.reset()
-    # aot_eager gives the real CompiledFunctionBackward nodes on CPU; graphs themselves are faked.
+    # aot_eager gives real CompiledFunctionBackward nodes on CPU; graphs are faked.
     monkeypatch.setattr(
         torch, "compile", lambda fn, **kwargs: real_compile(fn, backend = "aot_eager")
     )
@@ -561,7 +534,6 @@ def test_only_graphed_block_regions_stop_the_input_gradient_walk(monkeypatch, so
         assert seen["grad"] == 1, seen
         assert prompt.grad is not None
     else:
-        # block-to-block hand-off: no copy, the memory win stays
         y = layers[0](torch.randn(2, 4, 8))
         assert type(y.grad_fn).__name__.startswith("CompiledFunction")
         layers[1](y).sum().backward()
@@ -572,8 +544,6 @@ def test_only_graphed_block_regions_stop_the_input_gradient_walk(monkeypatch, so
 
 @pytest.mark.parametrize("exposed", ["kwarg", "config", None])
 def test_returned_hidden_states_keep_their_pool_copies(monkeypatch, exposed):
-    """output_hidden_states hands every block output to the caller, who may keep it past the
-    generation: those calls copy out of the pool as before; other calls still skip the copies."""
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
     monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
     seen = _counting_clones(monkeypatch)
@@ -609,8 +579,7 @@ def test_returned_hidden_states_keep_their_pool_copies(monkeypatch, exposed):
 
 @pytest.mark.parametrize("use_reentrant", [True])
 def test_block_after_a_checkpointed_block_copies_its_input_gradient(monkeypatch, use_reentrant):
-    """Checkpointed blocks then an uncheckpointed one: the checkpoint's backward recomputes (a new
-    torch.compile invocation, a new generation) before it reads the gradient handed to it."""
+    """The checkpoint's backward recomputes, a new generation, before reading the gradient handed to it."""
     from torch.utils.checkpoint import checkpoint
 
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
@@ -624,7 +593,6 @@ def test_block_after_a_checkpointed_block_copies_its_input_gradient(monkeypatch,
         y = checkpoint(layer, y, use_reentrant = use_reentrant)
     before = dict(seen)
     out = layers[2](y)
-    # the last block (grad mode, outside backward) still routes its input gradient out of the pool
     assert seen == {"outputs": before["outputs"], "grad": before["grad"] + 1}
     out.sum().backward()
     assert x.grad is not None
@@ -650,7 +618,7 @@ def test_pool_copies_kept_where_a_block_call_starts_a_generation(monkeypatch, re
     for layer in layers:
         y = checkpoint(layer, y, use_reentrant = True)
     y.sum().backward()
-    # Trial + no-grad forward + recompute inside backward: every call copies (main did the same).
+    # Trial, no-grad forward and recompute inside backward: every call copies.
     assert seen == {"outputs": 9, "grad": 6}
 
 
@@ -714,7 +682,7 @@ def test_release_resets_the_trees_only_when_every_function_is_ours(monkeypatch, 
     else:
         assert resets == [] and bc._CUDAGRAPH_STATE["release"] == "kept"
         assert "stays allocated" in out
-    bc._release_graph_pool()  # decided: never again
+    bc._release_graph_pool()
     assert len(resets) == (1 if ids == ["a", "a"] else 0)
 
 
@@ -752,7 +720,6 @@ def test_block_marked_by_fsdp2_runs_without_graphs(monkeypatch):
 
 
 def test_graphed_call_records_the_compile_ids_it_created(monkeypatch):
-    # The first call creates the tree (and its manager); later calls read the cached manager only.
     manager = _FakeManager([])
     lookups = []
 
@@ -769,7 +736,7 @@ def test_graphed_call_records_the_compile_ids_it_created(monkeypatch):
 
     monkeypatch.setattr(bc, "_tree_manager", tree_manager)
     bc._CUDAGRAPH_STATE["built"].update({"a", "b", "x", "y"})
-    manager.ids_to_funcs[0], manager.id_to_compile_id[0] = None, "foreign"  # made before us
+    manager.ids_to_funcs[0], manager.id_to_compile_id[0] = None, "foreign"
     assert bc._graphed_call(compiled, 0, 0, "x") == 0
     bc._graphed_call(compiled, 0, 2, "a")
     bc._graphed_call(compiled, 0, 0, "y")
@@ -780,7 +747,6 @@ def test_graphed_call_records_the_compile_ids_it_created(monkeypatch):
 
 
 def test_foreign_function_first_called_inside_a_block_is_not_ours(monkeypatch):
-    # A foreign region behind a graph break registers a tree function during the block call.
     manager = _FakeManager([])
     monkeypatch.setattr(bc, "_tree_manager", lambda device: manager)
     bc._CUDAGRAPH_STATE["built"].add("block")
@@ -830,8 +796,7 @@ def test_only_the_graphs_on_compile_gets_the_owning_backend(monkeypatch):
 
 
 def test_grad_trial_of_a_checkpointed_block_takes_the_recompute_path(monkeypatch):
-    # The first no-grad call (checkpoint forward) runs a grad-mode trial first; it stands in for the
-    # recompute, so it copies like the recompute does.
+    # The grad trial stands in for the recompute, so it copies like the recompute does.
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
     seen = _counting_clones(monkeypatch)
     A = _linear_layer_class("TrialDecoderLayer")
@@ -839,7 +804,7 @@ def test_grad_trial_of_a_checkpointed_block_takes_the_recompute_path(monkeypatch
     layer = A().train()
     with torch.no_grad():
         layer(torch.randn(2, 4, 8, requires_grad = True))
-    assert seen == {"outputs": 2, "grad": 1}  # trial (outputs + input grad) and the no-grad call
+    assert seen == {"outputs": 2, "grad": 1}
     assert bc._IN_TRIAL == [False]
 
 
@@ -864,7 +829,7 @@ class FakeSparseMoeBlock(torch.nn.Module):
 
 
 class FakeRoutedMoe(torch.nn.Module):
-    # transformers 4.57 DeepSeek-V2 / V3, GLM4-MoE: n_routed_experts, num_experts only on the gate.
+    # transformers 4.57 DeepSeek-V2/V3, GLM4-MoE: n_routed_experts; num_experts only on gate.
     def __init__(self):
         super().__init__()
         self.n_routed_experts = 2
@@ -880,7 +845,6 @@ class FakeRoutedMoe(torch.nn.Module):
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("moe", [None, FakeMoeExperts, FakeSparseMoeBlock, FakeRoutedMoe])
 def test_moe_layers_run_without_graphs(monkeypatch, moe, enabled):
-    """Qwen3-MoE broke under block CUDA graphs inside gradient checkpointing (replay-overwritten routing)."""
     monkeypatch.setattr(bc, "_MOE_GRAPHS", enabled)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
     monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
@@ -922,15 +886,12 @@ def test_moe_layers_run_without_graphs(monkeypatch, moe, enabled):
 
 
 class BlockMask:
-    """Stand-in for torch.nn.attention.flex_attention.BlockMask (matched by class name)."""
-
     def __init__(self):
         self.kv_num_blocks = torch.ones(1, 1, 1, dtype = torch.int32)
 
 
 @pytest.mark.parametrize("mask", [None, "tensor", "block_mask"])
 def test_flex_block_mask_calls_run_without_graphs(monkeypatch, mask):
-    """Flex BlockMask calls re-record block graphs every step."""
     seen = []
 
     def fake_compile(fn, **kwargs):
@@ -968,7 +929,6 @@ def test_flex_block_mask_calls_run_without_graphs(monkeypatch, mask):
 
 
 def test_block_mask_calls_are_recorded_for_the_fsdp2_keep(monkeypatch):
-    """The observer runs on the first BlockMask call and again once a non-BlockMask call regraphs."""
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
 
     class FlexKeepDecoderLayer(torch.nn.Module):
@@ -999,4 +959,4 @@ def test_block_mask_calls_are_recorded_for_the_fsdp2_keep(monkeypatch):
     dense.__dict__["_unsloth_block_flex_observer"] = lambda m: calls.append("dense")
     for mask in (None, BlockMask()):
         dense(torch.randn(2, 16, 8, requires_grad = True), attention_mask = mask).sum().backward()
-    assert calls == [True, False]  # graphed first: never dropped from the keep set
+    assert calls == [True, False]

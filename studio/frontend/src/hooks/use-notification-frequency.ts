@@ -3,7 +3,8 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-// How often each update notification may appear (Settings -> General -> Notifications).
+import { pageInPicture } from "../lib/page-picture.ts";
+
 export const NOTIFICATION_FREQUENCIES = [
   "always",
   "daily",
@@ -30,7 +31,6 @@ const PERIOD_MS: Partial<Record<NotificationFrequency, number>> = {
   monthly: 30 * DAY_MS,
 };
 
-// whisper.cpp and audio.cpp only matter to speech and Audio users, so they ask less often.
 const DEFAULT_FREQUENCY: Partial<
   Record<NotificationChannel, NotificationFrequency>
 > = {
@@ -40,7 +40,6 @@ const DEFAULT_FREQUENCY: Partial<
 // setTimeout overflows past 2^31 - 1 ms.
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
-// These were on/off switches; only "false" was ever stored, and it means off.
 const LEGACY_SWITCH_KEYS: Partial<Record<NotificationChannel, string>> = {
   llama: "unsloth_show_llama_update_banner",
   whisper: "unsloth_show_whisper_update_banner",
@@ -52,7 +51,6 @@ const frequencyKey = (channel: NotificationChannel) =>
 const lastShownKey = (channel: NotificationChannel) =>
   `unsloth_${channel}_notification_last_shown`;
 
-/** Every key this module owns, for "Reset all local preferences". */
 export const NOTIFICATION_PREF_KEYS: readonly string[] = [
   ...NOTIFICATION_CHANNELS.flatMap((c) => [frequencyKey(c), lastShownKey(c)]),
   ...Object.values(LEGACY_SWITCH_KEYS),
@@ -74,7 +72,7 @@ export function getNotificationFrequency(
     const legacy = LEGACY_SWITCH_KEYS[channel];
     if (legacy && localStorage.getItem(legacy) === "false") return "off";
   } catch {
-    // storage unavailable
+    // no storage
   }
   return DEFAULT_FREQUENCY[channel] ?? "always";
 }
@@ -88,7 +86,7 @@ export function setNotificationFrequency(
     const legacy = LEGACY_SWITCH_KEYS[channel];
     if (legacy) localStorage.removeItem(legacy);
   } catch {
-    // storage unavailable
+    // no storage
   }
   for (const listener of listeners) listener();
 }
@@ -109,12 +107,11 @@ export function markNotificationShown(
   try {
     localStorage.setItem(lastShownKey(channel), String(now));
   } catch {
-    // storage unavailable
+    // no storage
   }
   for (const listener of listeners) listener();
 }
 
-/** Whether a notification last shown at `lastShown` may appear again at `now`. */
 export function notificationDue(
   frequency: NotificationFrequency,
   lastShown: number | null,
@@ -122,7 +119,7 @@ export function notificationDue(
 ): boolean {
   if (frequency === "off") return false;
   const period = PERIOD_MS[frequency];
-  // A clock moved backwards reads as due rather than silencing it for good.
+  // A backwards clock reads as due, not muted forever.
   return (
     period == null ||
     lastShown == null ||
@@ -151,7 +148,6 @@ export function useNotificationFrequency(
   );
 }
 
-/** Whether `channel` may show now; re-renders when its quiet period ends. */
 export function useNotificationDue(channel: NotificationChannel): boolean {
   const frequency = useNotificationFrequency(channel);
   const lastShown = useSyncExternalStore(subscribe, () =>
@@ -159,7 +155,7 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   );
   const [tick, setTick] = useState(0);
   const due = notificationDue(frequency, lastShown, Date.now());
-  // `tick` re-arms the timer after a capped wake-up, which a monthly wait needs.
+  // `tick` re-arms the timer after a capped wake.
   useEffect(() => {
     const period = PERIOD_MS[frequency];
     if (tick < 0 || due || period == null || lastShown == null) return;
@@ -173,24 +169,34 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   return due;
 }
 
-function subscribeVisibility(listener: () => void): () => void {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
+const GLIMPSE_MS = 500;
 
-/** Whether the user can see this tab; a hidden tab must not use up the quiet period. */
+const pageVisible = () =>
+  typeof document === "undefined" || document.visibilityState !== "hidden";
+
+/** Hidden tabs must not use up quiet periods. */
 export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(
-    subscribeVisibility,
-    () =>
-      typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
+  const [visible, setVisible] = useState(pageVisible);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      clearTimeout(timer);
+      if (pageVisible()) timer = setTimeout(settled, GLIMPSE_MS);
+      else setVisible(false);
+    };
+    // A picture of a hidden window makes the page visible to nobody.
+    const settled = () => (pageInPicture() ? changed() : setVisible(true));
+    changed();
+    document.addEventListener("visibilitychange", changed);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", changed);
+    };
+  }, []);
+  return visible;
 }
 
-/**
- * Whether a notification that wanted to show may show; opening it in a visible tab records the
- * time, and it stays open until wanted drops (dismiss, snooze, update) or the channel is off.
- */
 export function useNotificationGate(
   channel: NotificationChannel,
   wanted: boolean,
@@ -206,7 +212,7 @@ export function useNotificationGate(
       markNotificationShown(channel);
       setHeldFor(channel);
     } else if ((!wanted || frequency === "off") && heldFor !== null) {
-      // Off releases the hold, so a later quiet period applies from the last showing.
+      // Off releases the hold: later quiet periods count from last showing.
       setHeldFor(null);
     }
   }, [open, held, visible, wanted, heldFor, channel, frequency]);

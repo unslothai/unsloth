@@ -138,7 +138,8 @@ def test_generate_marks_area_priced_references_priced():
     at = src.index("guard_unpriced_refs = bool(")
     assert 'and not getattr(fam, "reference_area", 0)' in src[at : at + 500]
     call = src.index("guard_condition_pixels = _guard_condition_pixels(")
-    assert "fam, init_pil is not None, len(ref_extra), ref_resolution" in src[call : call + 200]
+    args = " ".join(src[call : call + 400].split())
+    assert "fam, init_pil is not None, len(ref_extra), ref_resolution" in args
 
 
 def test_flux2_weight_covers_its_measured_denoise_slope():

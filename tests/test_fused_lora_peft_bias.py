@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PEFT's bias = "all" / "lora_only" keeps the fused LoRA kernels on projections without a base bias."""
-
 from __future__ import annotations
 
 import pytest

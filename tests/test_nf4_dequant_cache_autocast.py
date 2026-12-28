@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compiled NF4 matmul_lora (the traced unsloth::nf4_cached_matmul route) must keep autocast's semantics of the
-torch.matmul it replaces: under autocast both operands are cast to the autocast dtype, whatever X's dtype. The
-eager path (fast_dequantize + torch.matmul) is the reference. Needs CUDA, bitsandbytes and the Triton NF4 path."""
+"""Under autocast, compiled NF4 matmul_lora must cast both operands as torch.matmul does."""
 
 import pytest
 import torch
@@ -67,7 +65,7 @@ def test_fp16_input_under_bf16_autocast_does_not_overflow(_route, compile_option
     [
         (torch.bfloat16, torch.bfloat16, torch.float16),
         (torch.float32, torch.bfloat16, torch.bfloat16),
-        (torch.float16, torch.float16, torch.float16),  # unchanged: already the autocast dtype
+        (torch.float16, torch.float16, torch.float16),
     ],
 )
 def test_compiled_matches_eager_autocast_dtype(_route, x_dtype, weight_dtype, autocast_dtype):

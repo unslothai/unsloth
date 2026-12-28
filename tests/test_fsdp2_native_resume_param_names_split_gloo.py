@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A one-GPU (int-keyed) optimizer.pt whose groups carry param_names and the AdamW4bit embedding_bits = 32
-marker resumes into a native FSDP2 torch AdamW: the names map every id exactly, so the split guard lets it
-through and the regroup drops the saved param_names the live groups do not have."""
+"""An int-keyed optimizer.pt with param_names and the embedding_bits = 32 marker resumes into FSDP2."""
 
 import multiprocessing
 import os

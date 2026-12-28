@@ -167,7 +167,7 @@ test("Audio sends model-specific duration and instruction payloads", () => {
     audioPageSource,
     /instructionsKind !== null && instructions[\s\S]*audio_instructions: instructions/,
   );
-  assert.match(audioPageSource, /\? "Scene description"/);
+  assert.match(audioPageSource, /\? "Scene"/);
 });
 
 test("Mac rejects safetensors-only TTS and redirects sibling families", () => {
@@ -370,7 +370,10 @@ test("routed picks wait in the URL until Audio is idle", () => {
 });
 
 test("picking a file cannot overlap a recording on the same card", () => {
-  assert.match(audioSourceInput, /disabled=\{disabled \|\| recording\}/);
+  assert.match(
+    audioSourceInput,
+    /\{recording \? \(\s*<Button[\s\S]*?source\.stopRecording\(\)[\s\S]*?\) : \(\s*<span[\s\S]*?fileRef\.current\?\.click\(\)/,
+  );
 });
 
 test("gallery refresh preserves fallback selection and pagination identity", () => {
@@ -388,7 +391,7 @@ test("gallery refresh preserves fallback selection and pagination identity", () 
   );
 });
 
-test("a refresh that overlaps a pin or move is dropped and rerun after it", () => {
+test("a refresh that overlaps a move is dropped and rerun after it", () => {
   assert.match(
     audioPageSource,
     /const writeEpoch = orderWrites\.current\.epoch;[\s\S]*listAudioGallery\(\s*0,[\s\S]*orderWrites\.current\.inFlight > 0 \|\| orderWrites\.current\.epoch !== writeEpoch[\s\S]*orderWrites\.current\.deferred = true;\s*return page\.audio;/,
@@ -397,11 +400,7 @@ test("a refresh that overlaps a pin or move is dropped and rerun after it", () =
     audioPageSource,
     /writes\.inFlight === 0 && writes\.deferred\) \{\s*writes\.deferred = false;\s*void refreshGallery\(/,
   );
-  assert.match(
-    audioPageSource,
-    /setAudioClipFlags\(id, \{ pinned \}\)\);\s*\/\/[^\n]*\n\s*if \(!pinned && galleryCache\.hasMore\) orderWrites\.current\.deferred = true;/,
-  );
-  for (const call of ["setAudioClipFlags(id, { pinned })", "moveAudioClip(id, afterId)"]) {
+  for (const call of ["moveAudioClip(id, afterId)"]) {
     const at = audioPageSource.indexOf(call);
     const before = audioPageSource.lastIndexOf("beginOrderWrite();", at);
     const after = audioPageSource.indexOf("endOrderWrite();", at);
@@ -529,7 +528,7 @@ test("Record is offered only where the browser can capture audio", () => {
   );
   assert.match(
     audioSourceInput,
-    /\.\.\.\(recordingSupported\(\) \? \[\{ value: "record", label: "Record" \}\] : \[\]\)/,
+    /\{recordingSupported\(\) \? \(\s*<Button[\s\S]*?aria-label="Start recording"/,
   );
   assert.match(audioPageSource, /<AudioSourceInput/);
 });
@@ -586,7 +585,7 @@ test("the refresh passes the page's completeness into the merge", () => {
 test("generating waits for the transcribe release the mode switch started", () => {
   assert.match(
     audioPageSource,
-    /const handleGenerate = useCallback\(async \(\) => \{[\s\S]{0,1100}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
+    /if \(busyRef\.current\) return;[\s\S]{0,500}?const releaseInFlight = pendingTranscribeRelease\.current;[\s\S]{0,240}?if \(releaseInFlight && !\(await releaseInFlight\)\) \{[\s\S]{0,160}?setMode\("transcribe"\);/,
   );
 });
 
@@ -623,11 +622,11 @@ test("a gguf selection served by Transformers still reads as resident", () => {
 test("generation is claimed before the transcribe release is awaited", () => {
   assert.match(
     audioPageSource,
-    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);\s*updateGenerationPhase\("preparing"\);\s*const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
+    /if \(busyRef\.current\) return;\s*busyRef\.current = "generating";\s*setBusy\("generating"\);[\s\S]{0,400}?const releaseInFlight = pendingTranscribeRelease\.current;\s*if \(releaseInFlight/,
   );
   assert.match(
     audioPageSource,
-    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\);\s*setMode\("transcribe"\);/,
+    /if \(releaseInFlight && !\(await releaseInFlight\)\) \{\s*release\(\);\s*setMode\("transcribe"\);/,
   );
 });
 
@@ -1064,7 +1063,6 @@ test("deleting the audio.cpp package forgets the folders remembered from it", ()
   );
 });
 
-
 test("Eject is offered only for a resident Transcribe model, and never while loading or unloading", () => {
   const idle = { busy: null, hasValue: true, showLastPageModel: false } as const;
   assert.equal(audioEjectAvailable({ ...idle, mode: "transcribe", sttReady: true }), true);
@@ -1193,8 +1191,6 @@ test("reconcile keeps the same repo id when only the resident engine changed", (
   );
 });
 
-// The Audio page with a speech model loaded beside the chat model: it shows, generates with and
-// ejects the speech model, never the chat model.
 const chatPrimary = {
   active_model: "unsloth/Qwen3-1.7B-GGUF",
   model_identifier: "unsloth/Qwen3-1.7B-GGUF",
@@ -1290,8 +1286,7 @@ test("a kept local speech model is routed by its path, not its short name", asyn
 });
 
 test("a local speech model is replaced by its path, not its short name", () => {
-  // Loaded first with the chat model kept beside it, it is the active model: its status shows the
-  // file stem and model_identifier holds the path the unload needs.
+  // Loaded first, it is the active model: model_identifier holds the path unload needs.
   const local = {
     ...kokoroSlot,
     active_model: "MyVoice",

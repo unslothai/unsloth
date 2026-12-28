@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One decode step of a 4-bit layer with LoRA on AMD Radeon in a single launch:
-out[M, N] = X[M, K] @ dequant(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 16 rows.
-
-Base and LoRA one by one are three launches and a copy per layer, and at a few rows a launch costs more than the
-arithmetic. One pass over K multiplies the packed weight and sums X @ A; the LoRA part joins the fp32 sum before the one
-rounding. The 16-bit NF4 levels enter the products unscaled and each block's scale multiplies its fp32 sum, so the weight
-is never rounded after scaling. UNSLOTH_NF4_LORA_ROWS_HIP=0 turns it off, =all takes every RDNA 3 to 4 card."""
+"""out = X @ dequant(W).T + scale * (X @ A.T) @ B.T (+ bias); UNSLOTH_NF4_LORA_ROWS_HIP=0 turns it off."""
 
 import ctypes
 import os
@@ -267,9 +261,7 @@ def nf4_lora_rows(
     bias = None,
     out = None,
 ):
-    """X [M, K], A [R, K], B [N, R] (and bias [N]) in one 16-bit dtype. X and out [M, N] may have a row stride (X a
-    multiple of 64), the rest is contiguous. W the packed bytes, absmax fp32 or, with code2 / absmax2 / offset, its
-    8-bit codes; blocks of 64. None where the kernel does not apply."""
+    """X [M, K], A [R, K], B [N, R], out [M, N] in one 16-bit dtype; an X row stride must be a multiple of 64."""
     M, K = X.shape
     R = A.shape[0]
     index = X.device.index
@@ -349,8 +341,7 @@ def nf4_lora_linear(
     bias = None,
     out = None,
 ):
-    """X [M, 1, K] through a bitsandbytes NF4 weight with LoRA A [R, K], B [N, R], or None: the caller runs base and
-    LoRA one by one. Written to `out` [M, 1, N] if given. No gradient flows through it."""
+    """X [M, 1, K] -> [M, 1, N] without gradients, or None: the caller then runs base and LoRA one by one."""
     if (
         X.device.index in _FAILED
         or X.shape[0] > MAX_ROWS

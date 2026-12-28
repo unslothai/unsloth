@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { steady } from "@/lib/steady";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import {
   type ComposerModelPickerSource,
@@ -77,7 +78,7 @@ export function useTaskModelMissing(value: string | null): boolean {
   }, [value, localModels, cachedGguf, cachedModels, unslothModels, loras]);
 }
 
-export function TaskModelPicker({
+export const TaskModelPicker = steady(function TaskModelPicker({
   value,
   onChange,
   disabled,
@@ -206,4 +207,4 @@ export function TaskModelPicker({
       <ComposerModelPicker side="bottom" align={align} />
     </ComposerModelPickerContext.Provider>
   );
-}
+}, ["onChange"]);

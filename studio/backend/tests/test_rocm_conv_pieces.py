@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete Radeon cards: a VAE convolution whose workspace is refused runs in pieces with the same result."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -16,8 +14,6 @@ from core.inference import rocm_conv_pieces as P
 
 
 class _Memory:
-    """A card that hands out blocks of up to ``largest`` bytes; every convolution on it is counted."""
-
     def __init__(self, monkeypatch):
         self.largest, self.asked, self.frames, self.rows = 1 << 60, [], [], []
         empty = torch.empty
@@ -117,7 +113,7 @@ _MEASURED = [
 def test_it_tries_what_miopen_asks_for_and_the_pieces_need_far_less(
     monkeypatch, shape, channels, last, workspace
 ):
-    """Never less than the real request: a try that passes and a request that is refused is the slow method again."""
+    """Never below the real request, or a try passes and the refused request is the slow method again."""
     monkeypatch.setattr(P, "_on_card", lambda x: True)
     monkeypatch.setattr(rocm_card_room, "discrete_rocm_card", lambda device: 0)
     conv = torch.nn.Conv3d(
@@ -165,7 +161,6 @@ def test_smaller_pieces_when_a_quarter_does_not_fit_either(memory):
 
 
 def test_a_card_with_no_room_at_all_goes_pytorchs_own_way(memory):
-    """It takes the slow solution, or raises for the output and the decode's own retries take over."""
     conv, x = torch.nn.Conv3d(4, 4, 3, padding = 1), torch.randn(1, 4, 33, 8, 8)
     P.install(torch.nn.Sequential(conv))
     memory.largest = 0

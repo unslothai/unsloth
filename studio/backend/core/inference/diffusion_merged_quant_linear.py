@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row fp8 Linears on one activation as one GEMM: exact up to accumulation order (per-row scales).
-Parts' weights are views of the merged codes (in-place writes reach both). int8 is not merged: it rounded differently."""
+"""Merges fp8 Linears sharing one input into one GEMM; int8 is not merged because it rounded differently."""
 
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ MERGED_QUANT_LINEARS_ENV = "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS"
 _KIND = "Float8Tensor"
 _OFF = ("0", "off", "false", "no")
 _FORCE = ("1", "on", "true", "yes", "force")
-# Auto: Blackwell only (major >= 10): L4 (sm_89) rounded the wider GEMM differently, LPIPS 0.0698 -> 0.0735.
+# Auto: Blackwell only (major >= 10); L4 (sm_89) rounded the wider GEMM differently.
 _AUTO_MIN_MAJOR = 10
 
 
@@ -178,8 +177,7 @@ def run(rec: MergedLinears, x: Any) -> list:
     return list(torch.split(rec.module(x), rec.splits, dim = -1))
 
 
-# Shared act quant where the merge is off (sm_89: the wider GEMM rounds differently). Eager is bit-identical;
-# Inductor fuses the quant differently (L4 LPIPS vs bf16 0.0713 -> 0.0655, change 95% CI [-0.018, +0.005], 16 prompts).
+# Shared act quant where the merge is off; bit-identical in eager, but Inductor fuses the quant differently.
 SHARED_FP8_ACT_QUANT_ENV = "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT"
 
 
@@ -246,7 +244,7 @@ def shared_live(rec: Any, linears: tuple, device: Any) -> bool:
     for part, lin, w, (qdata, scale) in zip(rec.parts, linears, rec.weights, rec.payloads):
         if part is not lin or lin.weight is not w or not _plain(lin):
             return False
-        # eager only, as ``live``: a ``param.data`` swap leaves the Parameter but new payloads
+        # Eager only: a ``param.data`` swap leaves the Parameter but new payloads.
         if eager and (w.qdata is not qdata or w.scale is not scale):
             return False
     return rec.weights[0].qdata.device == device

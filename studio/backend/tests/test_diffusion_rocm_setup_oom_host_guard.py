@@ -61,6 +61,8 @@ def _plan():
 
 @pytest.fixture
 def rocm_host(monkeypatch):
+    # a memory limit of the machine that runs the tests must not replace the reading below
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
     monkeypatch.setattr(dm, "is_rocm_torch", lambda *a, **k: True)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 15 * GIB)
     monkeypatch.setattr(dm, "keep_cpu_weights_on_offload", lambda pipe, logger: 0)

@@ -97,7 +97,7 @@ test("a tool picture keeps its own size, capped, and opens in the image viewer",
     /\bh-auto\b.*max-h-\[min\(70dvh,620px\)\].*\bmax-w-full\b/,
   );
   assert.equal(onClick, "{() => open(i)}");
-  assert.match(images.getText(source), /openImageViewer\(/);
+  assert.match(images.getText(source), /openSessionImage\(/);
 });
 
 test("a downloaded tool picture is named for its real type, never one the server made up", () => {
@@ -145,25 +145,20 @@ test("an image from Studio's own image model opens in the viewer, and a video ke
   const card = readSrc("components/assistant-ui/tool-ui-image-generation.tsx");
   const figure = card.slice(card.indexOf("function SandboxMediaFigure("), card.indexOf("function GeneratedImagePlaceholder("));
   // The blob outlives the card's object URL, which is revoked on unmount.
-  assert.match(figure, /openImageViewer\(\[\{[^\]]*load: \(\) => Promise\.resolve\(blob\)/);
+  assert.match(figure, /if \(state\.status === "loaded"\) return state\.blob;/);
+  assert.match(figure, /openSessionImage\(figure\.current, images\)/);
   assert.match(figure, /kind === "image" \? \(\s*<button[^]*?onClick=\{handleOpen\}[^]*?<img[^]*?<\/button>\s*\) : \(\s*<video/);
 });
 
 test("the viewer says so when a file doesn't decode, and doesn't offer it for download", () => {
-  const viewer = readSrc("components/image-viewer.tsx");
+  const viewer = readSrc("components/image-viewer-dialog.tsx");
   assert.match(viewer, /fetched\.url === brokenUrl\s*\? \{ key: fetched\.key, failed: true \}/);
   assert.match(viewer, /onError=\{\(\) => setBrokenUrl\(loaded\.url\)\}/);
-  assert.match(viewer, /disabled=\{!loaded \|\| "failed" in loaded \|\| !loaded\.blob\}/);
+  assert.match(viewer, /if \(image && blob\) \{[^]*?actions\.onDownload = /);
 });
 
 test("the viewer closes for a toast's action and when another page opens, not for a toast's close button", () => {
-  const viewer = readSrc("components/image-viewer.tsx");
-  assert.match(viewer, /!target\.closest\("\[data-sonner-toast\] \[data-action\]"\)\s*\) \{\s*event\.preventDefault\(\);/);
-  assert.match(viewer, /if \(pathname !== openedOn\) close\(\);/);
-});
-
-test("the viewer covers the Mac window's top, so it carries the drag strip under its buttons", () => {
-  const viewer = readSrc("components/image-viewer.tsx");
-  const strip = viewer.indexOf("<ModalDragStrip />");
-  assert.ok(strip > 0 && strip < viewer.indexOf("<RoundButton", viewer.indexOf("function ViewerBody")));
+  const viewer = readSrc("components/image-viewer-dialog.tsx");
+  assert.match(viewer, /closest\?\.\("\[data-sonner-toast\] \[data-action\]"\) && close\(\)/);
+  assert.match(viewer, /if \(open && pathname !== openedOn\) close\(\);/);
 });

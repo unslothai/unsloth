@@ -88,7 +88,7 @@ class ConstraintSpec:
         return GrammarConstraint(
             grammar,
             tokenizer,
-            # A header needs the reasoning normalizer too, even with no thought before the reply.
+            # A header alone needs the reasoning normalizer too.
             allows_reasoning = prelude is not None,
             strips_special_tokens = strips_special_tokens,
             json_document = self.gbnf is None,
@@ -545,8 +545,7 @@ def make_grammar_logits_processor(constraint: GrammarConstraint):
             import mlx.core as mx
 
             unseen = None if seen is None else tokens[seen:]
-            # Queued apart, so reading the new tokens waits for the last sample but not for this forward,
-            # which then runs on the GPU while the host advances the matcher and fills the mask.
+            # Queued apart so reading tokens does not wait for this forward.
             if unseen is not None:
                 mx.async_eval(unseen)
             mx.async_eval(logits)
@@ -866,17 +865,20 @@ def _reply_header_lark(
     """Muse Glimmer's prompt stops at ``<|start|>assistant``: the model writes each block's recipient."""
     from core.inference.chat_template_helpers import _ATEM_REASONING_RECIPIENT
 
-    if not markers or markers[0] != _ATEM_REASONING_RECIPIENT:
-        return None
-    if not (prompt or "").endswith("<|start|>assistant") or not all(
-        _marker_reference(tokenizer, t, reply_keeps_special_tokens = reply_keeps_special_tokens)
-        for t in ("<|start|>", "<|message|>", "<|eom|>")
+    if (
+        not markers
+        or markers[0] != _ATEM_REASONING_RECIPIENT
+        or not (prompt or "").endswith("<|start|>assistant")
+        or not all(
+            _marker_reference(tokenizer, t, reply_keeps_special_tokens = reply_keeps_special_tokens)
+            for t in ("<|start|>", "<|message|>", "<|eom|>")
+        )
     ):
         return None
     reply = ' " to=user" <|message|> doc\n'
     if not allows_thought:
         return "%llguidance {}\nstart:" + reply
-    # Later code finds these in the decoded text, so a thought must not spell one out.
+    # Later code finds these markers in the decoded text.
     return (
         "%llguidance {}\n"
         f"start: thought{{0,{_MAX_THOUGHT_BLOCKS}}}{reply}"

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRAs on the packed (GGUF) denoiser of LTX-2.x. Packed weights cannot take a merge, so each adapted layer computes
-``base(x) + (x @ A.T) @ B.T``: the packed weights, their INT8 multiply and their file mapping stay as they are.
-``UNSLOTH_VIDEO_GGUF_LORA=0`` refuses LoRAs on a GGUF as before."""
-
 from __future__ import annotations
 
 import os
@@ -12,7 +8,8 @@ from functools import lru_cache
 from typing import Any, Iterable, Optional
 
 GGUF_LORA_ENV = "UNSLOTH_VIDEO_GGUF_LORA"
-FAMILIES = frozenset({"ltx-2", "ltx-2.5"})
+WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b", "wan2.1-t2v-1.3b", "wan2.1-t2v-14b"})
+FAMILIES = frozenset({"ltx-2", "ltx-2.5", *WAN_FAMILIES})
 
 
 def supported(fam: Any, kind: Optional[str]) -> bool:
@@ -33,13 +30,16 @@ def layer_class() -> Any:
     from .video_lora import SIDE_BRANCH_ADAPTER as adapter
 
     class SideBranchLinear(LoraLinear):
-        """PEFT's plain LoRA Linear, whose multiply adds into the output the packed layer just made: no second
-        full-size tensor, and the sum is rounded once."""
+        """Adds into the packed layer's output: no second full-size tensor, and the sum is rounded once."""
+
+        # Every LoRA of this layer is at 0. Not in MiniMax-H3's layers: another set of skipped ones compiles again.
+        idle = False
 
         def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
             # An offload or cast hook on a factor only runs when the factor is called.
             if (
                 is_compiling()
+                or self.disable_adapters
                 or torch.is_grad_enabled()
                 or self.active_adapters != [adapter]
                 or self.merged
@@ -59,7 +59,6 @@ def layer_class() -> Any:
 
 
 def check(module: Any, deltas: dict, label: str) -> None:
-    """Raises ValueError unless every delta fits a Linear of ``module``; nothing has changed by then."""
     import torch
 
     layers = dict(module.named_modules())
@@ -81,42 +80,48 @@ def check(module: Any, deltas: dict, label: str) -> None:
 
 
 def attach_(module: Any, deltas: dict) -> None:
-    """Puts the checked ``deltas`` beside ``module``'s layers, one branch per layer; empties ``deltas`` on the way."""
+    """Run ``check`` first; this empties ``deltas``."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
     from . import video_lora
+    from .rocm_shared_mapping import shared_mapping_wanted
 
     if not deltas:
         return
     adapter, count = video_lora.SIDE_BRANCH_ADAPTER, len(deltas)
-    # Rank 1 everywhere, then each layer's own factors: PEFT searches a ``rank_pattern`` by regex for every layer,
-    # 150 s for the 1660 layers of an LTX-2.5 LoRA.
+    # Rank 1 first, then each layer's own factors: PEFT's regex search of a rank_pattern is very slow.
     config = LoraConfig(
         r = 1, lora_alpha = 1, target_modules = sorted(deltas), lora_dropout = 0.0, bias = "none"
     )
     config._register_custom_module({torch.nn.Linear: layer_class()})
     inject_adapter_in_model(config, module, adapter_name = adapter, low_cpu_mem_usage = True)
     layers = dict(module.named_modules())
+    # On ROCm the LoRA file's pages are read-only views, and a new strength writes the factors.
+    as_read = not shared_mapping_wanted()
     for name in list(deltas):
         layer, terms = layers[name], deltas.pop(name)
         base = layer.get_base_layer()
         dtype = getattr(base, "compute_dtype", None) or base.weight.dtype
-        a = torch.cat([t[0].to(dtype) for t in terms], dim = 0)
-        b = torch.cat([(t[1].float() * float(t[2])).to(dtype) for t in terms], dim = 1)
+        a, b, scale = terms[0]
+        if as_read and len(terms) == 1 and float(scale) == 1.0:
+            a, b = a.to(dtype), b.to(dtype)
+        else:
+            a = torch.cat([t[0].to(dtype) for t in terms], dim = 0)
+            b = torch.cat([(t[1].float() * float(t[2])).to(dtype) for t in terms], dim = 1)
         for held, value in ((layer.lora_A[adapter], a), (layer.lora_B[adapter], b)):
             value = value.to(base.weight.device).contiguous()
             held.weight = torch.nn.Parameter(value, requires_grad = False)
             held.out_features, held.in_features = value.shape
         layer.r[adapter] = layer.lora_alpha[adapter] = int(a.shape[0])
+        setattr(layer, video_lora.SIDE_BRANCH_DTYPE_ATTR, dtype)
     module.requires_grad_(False)
     setattr(module, video_lora.SIDE_BRANCH_ATTR, count)
-    # Read by every cache writer keyed on the base's files: an adapted denoiser is never served as the base.
+    # Cache writers read this, so an adapted denoiser is never served as the base.
     setattr(module, video_lora.LORAS_BAKED_ATTR, True)
 
 
 def resident_mib(paths: Iterable[str], dtype: Any) -> int:
-    """What the LoRAs' factors weigh in ``dtype``, from the file headers; 0 when a file is unreadable."""
     from safetensors import safe_open
 
     total = 0

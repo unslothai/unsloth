@@ -111,6 +111,7 @@ export { branchSignature, refreshContextUsage } from "./utils/refresh-context-us
 export { contextBreakdownKey, contextBreakdownScope } from "./utils/context-breakdown-key";
 export {
   ChatComposerFocusableContext,
+  mcpToolOnlyEnabled,
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
@@ -118,6 +119,8 @@ export {
   useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
+export { lacksPythonCopy } from "./sandbox-attachments";
+export { isMcpToolOnly } from "./api/mcp-image";
 export {
   CHAT_RAG_CAPTION_KEY,
   CHAT_RAG_OCR_KEY,
@@ -210,7 +213,9 @@ export {
   type RewindDialogRequest,
   useRewindDialogStore,
 } from "./stores/rewind-dialog-store";
+export { useDeleteMessageDialogStore } from "./stores/delete-message-dialog-store";
 export {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isRewindCommand,
@@ -471,7 +476,6 @@ export {
   parseAttachmentText,
   isTextAttachment,
   readAttachmentText,
-  repackDocxAttachmentArchive,
   repackDocxPreviewArchive,
   truncateAttachmentPreviewText,
 } from "./attachment-content";
@@ -484,7 +488,7 @@ export {
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
 export {
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 export {
@@ -589,7 +593,7 @@ export {
   markThreadIncognito,
   readBackendChatThread,
 } from "./utils/chat-history-storage";
-export { withProjectPlace } from "./utils/project-files";
+export { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 export { allRecordedSandboxSessionIds } from "./utils/recorded-sandbox-session";
 export {
   markChatThreadDeleted,
@@ -643,6 +647,9 @@ export {
   publishDraft,
   subscribeDraft,
   composerDraftKey,
+  draftMemoryIsOff,
+  moveDraftMemoryOff,
+  saveDraftFiles,
   composerPasteDraftKey,
   readComposerDraft,
   readPasteDraft,
@@ -733,6 +740,7 @@ export {
   SttModelNotDownloadedError,
   cancelSttDownload,
   fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineFor,
@@ -807,6 +815,7 @@ export {
   askUserDrafts,
   askUserOptions,
   askUserShown,
+  askUserSkipped,
   awaitsUserAnswer,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,

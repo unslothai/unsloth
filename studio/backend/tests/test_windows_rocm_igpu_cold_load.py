@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm integrated GPU (Strix Halo gfx1151) cold load.
-
-The stock per-tensor ``.to()`` of the placed pipeline is the slow part of a Windows load there (one thread faulting
-mapped weights, one device allocation per tensor), so the transient pinned upload ring runs on that device class only. Linux integrated
-GPUs and every other integrated device keep the stock copy. The first conv of a Windows ROCm process loads MIOpen's grouped-conv library, so a load with Studio's MIOpen db
-active runs one small conv on a background thread to take that load off the first image."""
+"""The pinned upload ring is for Windows ROCm integrated GPUs, where the stock .to() load is slow."""
 
 from __future__ import annotations
 
@@ -25,8 +20,6 @@ from core.inference import host_pinning  # noqa: E402
 
 @pytest.fixture
 def device(monkeypatch):
-    """``device(platform, integrated, rocm)`` stubs the host OS and the CUDA / ROCm device class."""
-
     def make(
         platform: str,
         integrated: bool,
@@ -54,7 +47,6 @@ def device(monkeypatch):
 
 @pytest.fixture
 def ring(monkeypatch):
-    """Records each ring upload (number of sources) and serves host clones as the device copies."""
     calls: list = []
 
     def fake_ring(sources, device):
@@ -111,7 +103,7 @@ def test_the_windows_igpu_ring_has_its_own_switch(device, ring, monkeypatch):
 
 def test_the_windows_igpu_ring_steps_aside_under_host_memory_pressure(device, ring, monkeypatch):
     device("win32", integrated = True)
-    # 20 GiB available of 128 GiB: under the max(16 GiB, 25% RAM) headroom once the weights are counted
+    # 20 of 128 GiB free is under the max(16 GiB, 25% RAM) headroom once the weights are counted.
     monkeypatch.setattr(
         "core.inference.safetensors_pread.host_memory", lambda: (20 << 30, 128 << 30)
     )
@@ -119,7 +111,6 @@ def test_the_windows_igpu_ring_steps_aside_under_host_memory_pressure(device, ri
     assert ring == []
 
 
-# --------------------------------------------------------------------------------------- MIOpen first-conv warm-up
 @pytest.fixture
 def warm(monkeypatch):
     ran: list = []
@@ -140,7 +131,7 @@ def test_windows_runs_one_background_conv_once_the_db_is_active(monkeypatch, war
     monkeypatch.setattr(miodb, "is_active", lambda: True)
     assert miodb.start_conv_warmup("cuda:0") is True
     _join_warm()
-    assert miodb.start_conv_warmup("cuda:0") is False  # once per process
+    assert miodb.start_conv_warmup("cuda:0") is False
     _join_warm()
     assert warm == ["cuda:0"]
 
@@ -177,7 +168,6 @@ def test_a_failing_warm_conv_never_raises(monkeypatch):
 
 @pytest.fixture
 def ahead(monkeypatch, warm):
-    """A Windows gfx1151 process whose stack has a shipped db; what ran, in order."""
     import core.inference.diffusion_speed as ds
 
     order: list = []
@@ -204,7 +194,7 @@ def test_the_early_warm_up_sets_db_and_immediate_mode_before_its_conv(ahead):
     _join_warm()
     assert ahead.order == ["db", "immediate", "conv cuda:0"]
     assert miodb.warm_ahead("cuda:0") is False
-    assert miodb.start_conv_warmup("cuda:0") is False  # the end of the load finds it done
+    assert miodb.start_conv_warmup("cuda:0") is False
     assert ahead.order == ["db", "immediate", "conv cuda:0"]
 
 
@@ -224,8 +214,8 @@ def test_no_early_warm_up(ahead, monkeypatch, case):
     _join_warm()
     assert not [step for step in ahead.order if step.startswith("conv")]
     if case == "auto_eager_off":
-        assert not ahead.order  # the tables stay closed
-    if case == "late":  # only the early place is off
+        assert not ahead.order
+    if case == "late":
         ahead.order.append("db")
         assert miodb.start_conv_warmup("cuda:0") is True
         _join_warm()
