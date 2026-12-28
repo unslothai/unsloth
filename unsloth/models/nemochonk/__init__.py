@@ -5,6 +5,7 @@ import os
 
 __all__ = [
     "NEMOCHONK_MODEL_TYPES",
+    "nemochonk_merge_base",
     "raise_if_merging_nemochonk",
     "register_nemochonk",
     "resolve_nemochonk",
@@ -31,16 +32,40 @@ def register_nemochonk():
     return NemoChonkConfig, NemoChonkForCausalLM
 
 
+def _merge_base(model):
+    model = model.get_base_model() if hasattr(model, "get_base_model") else model
+    return model.__dict__.get("_unsloth_merge_base")
+
+
 def raise_if_merging_nemochonk(model, save_method):
-    """Refuse merged saves up front: the generic merge finds no LoRA target in the released files and would save the untrained model."""
+    """Only the generic 16-bit merge can write this model. The rest is refused before any work."""
     if getattr(getattr(model, "config", None), "model_type", None) not in NEMOCHONK_MODEL_TYPES:
         return
-    if str(save_method).strip().lower() == "lora":
+    method = str(save_method).strip().lower()
+    if method == "lora":
         return
+    needs = ""
+    if method == "merged_16bit" and _merge_base(model) is not None:
+        from unsloth_zoo import saving_utils
+        if hasattr(saving_utils, "_merges_into_stacked_mxfp4"):
+            return
+        needs = (
+            " This needs a newer unsloth_zoo: `pip install --upgrade --no-cache-dir unsloth_zoo`."
+        )
     raise NotImplementedError(
-        f"Unsloth: a merged NemoChonk model cannot be saved as {save_method!r} yet. Save the LoRA adapter with "
+        f"Unsloth: a merged NemoChonk model cannot be saved as {save_method!r} yet.{needs} Save the LoRA adapter with "
         "`model.save_pretrained(...)` and load it on top of the released model."
     )
+
+
+def nemochonk_merge_base(model):
+    """The released files name their tensors differently, so the merge reads the converted copy the model came from."""
+    folder = _merge_base(model)
+    if folder is None or getattr(model.config, "model_type", None) not in NEMOCHONK_MODEL_TYPES:
+        return None
+    if not os.path.isdir(folder):
+        folder = resolve_nemochonk(model.config._name_or_path)
+    return lambda *args, **kwargs: folder
 
 
 def resolve_nemochonk(

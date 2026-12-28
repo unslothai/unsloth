@@ -108,6 +108,12 @@ class NemoChonkConfig(PretrainedConfig):
             **kwargs,
         )
 
+    def to_dict(self):
+        config = super().to_dict()
+        # The converted cache names the release it came from: a merged save must not.
+        config.pop("unsloth_source", None)
+        return config
+
     @property
     def blocks(self):
         return pattern_blocks(self.layer_pattern)

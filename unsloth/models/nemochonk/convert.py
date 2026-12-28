@@ -159,8 +159,6 @@ def convert_checkpoint(
             if target is not None:
                 plain[target] = name
     config = config_from_params(params, **({"unsloth_experts_format": "mxfp4"} if experts else {}))
-    if source is not None:
-        config.unsloth_source = str(source)
     os.makedirs(output, exist_ok = True)
     shard, size, files, total = {}, 0, [], 0
 
@@ -210,6 +208,13 @@ def convert_checkpoint(
     with open(os.path.join(output, "model.safetensors.index.json"), "w", encoding = "utf-8") as f:
         json.dump({"metadata": {"total_size": total}, "weight_map": weight_map}, f, indent = 1)
     config.save_pretrained(output)
+    if source is not None:
+        # Not in the config class: a merged save of this folder must not carry the name.
+        written = os.path.join(output, "config.json")
+        with open(written, encoding = "utf-8") as f:
+            saved = json.load(f)
+        with open(written, "w", encoding = "utf-8") as f:
+            json.dump({**saved, "unsloth_source": str(source)}, f, indent = 2)
     if os.path.isfile(os.path.join(path, "tekken.json")):
         from .chat_template import CHAT_TEMPLATE
         from .tokenizer import write_tokenizer

@@ -109,7 +109,7 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .models.nemochonk import raise_if_merging_nemochonk
+from .models.nemochonk import nemochonk_merge_base, raise_if_merging_nemochonk
 from .ollama_template_mappers import (
     OLLAMA_TEMPLATES,
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
@@ -1898,7 +1898,10 @@ def unsloth_save_model(
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
     raise_if_merging_nemochonk(model, save_method)
-    if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    if save_method == "merged_16bit" and (
+        nemochonk_merge_base(model) is not None
+        or is_inkling2_config(getattr(model, "config", None))
+    ):
         if not _inkling2_writer_saves(model):
             return unsloth_generic_save(
                 model,
@@ -9573,7 +9576,8 @@ def unsloth_generic_save(
                     )
                 )
             )
-            if _gguf_resolver is None:
+            _converted_base = None if in_place else nemochonk_merge_base(model)
+            if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
                     save_method = save_method,
@@ -9605,7 +9609,7 @@ def unsloth_generic_save(
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
-                    _gguf_resolver or _merge_base_resolver(in_place),
+                    _gguf_resolver or _converted_base or _merge_base_resolver(in_place),
                     model = model,
                     tokenizer = tokenizer,
                     save_directory = merge_directory,
@@ -11016,6 +11020,8 @@ def _unsloth_save_compressed_tensors(
     """Export an FP8/FP4 compressed-tensors checkpoint; the 16-bit merge in `save_directory` is kept."""
     import tempfile
 
+    raise_if_merging_nemochonk(model, suffix)
+
     if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
         tokenizer = patch_saving_functions(tokenizer)
     token = _clean_save_token(token)
@@ -11345,6 +11351,8 @@ def _unsloth_save_torchao(
 ):
     """Export a torchao FP8 (safetensors) or INT8 (.bin) checkpoint to `save_directory + "-" + suffix`."""
     import tempfile
+
+    raise_if_merging_nemochonk(model, suffix)
 
     from .import_fixes import require_torchao
 
