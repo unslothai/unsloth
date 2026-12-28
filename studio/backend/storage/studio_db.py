@@ -1601,7 +1601,7 @@ def _prompt_entry_from_row(row: sqlite3.Row) -> dict:
     }
 
 
-# kind and item_id keep what they had when a save leaves them out, as Chat's editor and older clients do.
+# kind and item_id keep their stored value when a save omits them.
 _UPSERT_PROMPT_ENTRY = """
     INSERT INTO prompt_entries (id, name, text, created_at, updated_at, kind, item_id)
     VALUES (?, ?, ?, ?, ?, ?, ?)

@@ -313,7 +313,6 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "closed", label: "Always collapsed" },
 ];
 
-/** How the tools at the side show their names; only where they are at the side. */
 export function ToolMenuChoice() {
   const { isMobile } = useSidebar();
   const toolMenu = useCreateView((s) => s.toolMenu);

@@ -64,7 +64,6 @@ export function useLibraryExamples(
   return wanted && loaded ? examplesFor(tab, items, marks, matches) : [];
 }
 
-/** What an example is called in the Library's selection. */
 export const exampleSelectKey = (id: string) => `example:${id}`;
 
 function LibraryExampleTile({

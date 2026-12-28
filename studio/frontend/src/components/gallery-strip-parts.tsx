@@ -50,7 +50,6 @@ export function TileTick({
   );
 }
 
-/** The same dot before anything is selected: it comes up on hover and starts a selection. */
 export function TileDot({
   label,
   tabIndex,
@@ -243,7 +242,6 @@ export function StripSelectionBar({
   onSelectNone: () => void;
   onFavorite: () => void;
   onDownload: () => void;
-  /** Null when nothing selected can be archived. */
   onArchive: (() => void) | null;
   onDelete: () => void;
   onClose: () => void;

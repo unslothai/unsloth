@@ -856,7 +856,6 @@ def list_videos(
 
 
 def set_flags(video_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
-    """Ownership check and write under one lock so a concurrent clear cannot delete the pair and leave this reporting success for a gone clip."""
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None

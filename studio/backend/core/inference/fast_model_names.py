@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Few-step checkpoints told by their own name ("...-Lightning-8step"); recipes.ts reads names the same way."""
-
 from __future__ import annotations
 
 import re
@@ -34,13 +32,11 @@ FAST_NAMES: dict[str, tuple[tuple[str, int], ...]] = {
 }
 FULL_LENGTH_STEPS = 20
 
-# Civitai spells names as one word: juggernautXL_v9Rdphoto2Lightning.
 _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-# "epoch-5-step-12000" counts training steps.
+# In "epoch-5-step-12000" the 5 is an epoch, not a step count.
 _STEP_COUNT = re.compile(
     r"(?<![a-z0-9.])([1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d))"
 )
-# De-Turbo is undistilled again; cfg-distilled keeps its full step count.
 _NEGATED = re.compile(r"(?<![a-z0-9])(?:de|un|non|no|not|pre|cfg|guidance)[^a-z0-9]+$")
 # "Hyper" and "Flash" are also plain words (Hyper-Realistic, flash photo).
 _PLAIN_WORDS = ("hyper", "flash")

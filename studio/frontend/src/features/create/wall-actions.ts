@@ -108,8 +108,7 @@ const setArchived = (
 
 const idsOf = (items: readonly LibraryItem[]) => items.map(({ id }) => id);
 
-// What was deleted when the page closed. The browser drops part of many last requests, and those pictures
-// would stay in the archive.
+// Deletes not confirmed before the page closed: the browser drops part of the last requests, and those pictures would stay archived.
 const UNFINISHED_KEY = "unsloth_create_unfinished_deletes";
 
 const readUnfinished = (): string[] => {

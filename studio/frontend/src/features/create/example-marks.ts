@@ -108,7 +108,6 @@ export async function markExamples(
   }
 }
 
-/** One change for all of them, with one Undo that gives each its star back. */
 export async function removeExamples(ids: readonly string[]) {
   if (ids.length === 0) return;
   const { marks } = useExampleMarks.getState();

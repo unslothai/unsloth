@@ -658,7 +658,6 @@ export interface ExamplePick {
   ticked: boolean;
   /** Whether the press was a selection, rather than an opening. */
   press: (event: MouseEvent<HTMLElement>) => boolean;
-  /** Pressed on its dot. */
   onPick: (event: MouseEvent<HTMLElement>) => void;
 }
 
@@ -1038,7 +1037,6 @@ export function MediaWall({
     },
     [navigate],
   );
-  /** Whether the press was a selection, rather than an opening; on the dot it always is. */
   const pick = useCallback(
     (id: string, event: MouseEvent<HTMLElement>, onDot = false) => {
       const { picked: now } = useCreateView.getState();

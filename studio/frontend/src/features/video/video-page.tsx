@@ -1173,8 +1173,7 @@ export function VideoPage({
     ? "Video generation was left out of this install (Chat only). Upgrade to the full install to add it."
     : (hardware.videoUnsupportedMessage ?? "Video generation is not supported on this machine.");
 
-  // Only an explicit false means unsupported; older backends send null. The page stays, for the clips
-  // there already are and for a cloud model.
+  // Only an explicit false means unsupported; older backends send null.
   const refused = hardware.videoSupported === false;
   return (
     <VideoGenerator
@@ -1463,7 +1462,6 @@ function VideoGenerator({
   const setViewing = useCreateView((s) => s.setViewing);
   const fullWidth = useCreateView((s) => s.fullWidth);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
-  // The page stays mounted across tab switches, so only a true unmount flips this.
   const isMounted = useRef(true);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [closedLoad, setClosedLoad] = useState<VideoLoadProgress | null>(null);
@@ -2753,7 +2751,6 @@ function VideoGenerator({
           startGenPoll(g.video_id ?? g.video?.id ?? null, g.provider ?? null);
         } else if (g.phase === "completed" && g.video) {
           if (savedJob) storeVideoJob(null, savedJob);
-          // The terminal record persists until the next job, covering a finish after the mount fetch.
           notifyGalleryChanged("videos");
         } else if (g.phase === "failed") {
           if (savedJob) storeVideoJob(null, savedJob);
@@ -4295,9 +4292,7 @@ function VideoGenerator({
           onOpenChange={(o) => setSelectorOpen(active && o)}
         />
       )}
-      {/* The load's own cancel, beside the selector rather than inside it: the selector's eject needs
-          a resident model, so it is hidden for exactly the span a first load runs. A real button,
-          so it is keyboard reachable. Says "load", never "download": that Cancel stops another job. */}
+      {/* Beside the selector, not inside it: its eject is hidden while a first load runs. Say "load", never "download": that Cancel stops another job. */}
       {stoppingLoad && busy === "unloading" && (
         <Button
           type="button"

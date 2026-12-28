@@ -550,7 +550,6 @@ def _media_details(record: dict) -> dict:
         "height": record.get("height"),
         "durationS": record.get("duration_s"),
         "prompt": prompt,
-        # Shortened for the tile: ask for the item's prompt before using it as one.
         "promptCut": prompt != full,
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),

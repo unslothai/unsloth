@@ -6,7 +6,6 @@ import { useEffect, useRef } from "react";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
-/** Put inside a menu or bar near the corner: update cards move above the ancestor that matches `of`, or wait. */
 export function ClearCornerCards({ of }: { of: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const uiSpaceScale = useUiSpaceScale();

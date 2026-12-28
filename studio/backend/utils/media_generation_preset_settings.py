@@ -131,5 +131,4 @@ def get_image_examples() -> dict[str, str]:
 
 
 def set_image_examples(changes: dict[str, Optional[str]]) -> dict[str, str]:
-    """Changes only the examples named, so two open pages keep each other's; None clears one."""
     return _change(_EXAMPLES_KEY, lambda stored: _marks({**_marks(stored), **changes}))

@@ -100,7 +100,6 @@ def _save(directory: Path, data: dict[str, Any]) -> None:
     tmp = directory / f".{_STORE_NAME}.tmp-{os.getpid()}"
     try:
         with open(tmp, "w", encoding = "utf-8") as f:
-            # In one piece: json.dump writes token by token, slow with thousands of entries.
             f.write(json.dumps(data))
         os.replace(tmp, path)
     except Exception as exc:
@@ -317,8 +316,7 @@ def set_flags_locked(
     *,
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
-    """Only inside ``exclusive()``, so the ownership check and the write are one step."""
-    # A write repairs the store: drop only unreadable entries so later clear() calls are not refused.
+    # A write repairs the store, so bad entries stop making clear() refuse.
     data = _load_repaired(directory)
     items = data["items"]
     entry = dict(_entry(items, item_id))

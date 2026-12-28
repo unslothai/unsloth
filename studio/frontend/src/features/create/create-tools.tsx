@@ -48,7 +48,6 @@ export interface ToolList {
 const SURFACE =
   "create-pane bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
 
-// Always open, the names need room of their own.
 const RAIL_NAMES =
   "has-[>[data-tool-menu=open]]:[--rail-names:calc(100px*var(--ui-space-scale,1))]";
 export const TOOL_RAIL_PANE = `-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
