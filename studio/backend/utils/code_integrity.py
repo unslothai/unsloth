@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import importlib.machinery
 import re
 import sys
 
@@ -55,6 +56,7 @@ def smart_app_control_is_on() -> bool:
         return False
     try:
         import winreg
+
         key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
             return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
@@ -62,13 +64,14 @@ def smart_app_control_is_on() -> bool:
         return False
 
 
-@functools.lru_cache(maxsize = 1)
+@functools.lru_cache(maxsize=1)
 def _local_violation_text() -> str:
     """A failed import carries only Windows' translated 4551 text, no code."""
     if sys.platform != "win32":
         return ""
     try:
         import ctypes
+
         text = ctypes.FormatError(4551).strip().rstrip(".").lower()
     except Exception:  # noqa: BLE001
         return ""
@@ -186,3 +189,25 @@ def refused_library_message(
             )
         current = current.__cause__ or current.__context__
     return None
+
+
+def _refused_in_this_process() -> list[str]:
+    """What the import hook (unsloth/_windows_refused_libraries.py) could not load, newest last."""
+    hook = importlib.machinery.ExtensionFileLoader.create_module
+    refused = getattr(hook, "__globals__", {}).get("_still_refused", ())
+    return list(dict.fromkeys(re.split(r"[\\/]", str(file))[-1] for _, file, _ in refused))
+
+
+def failed_import_message(error: BaseException, feature: str) -> str:
+    """A refused library can end in an ImportError further on that no longer names it."""
+    message = refused_library_message(error, feature)
+    if message is not None:
+        return message
+    message = f"Failed to import ML libraries: {error}"
+    refused = _refused_in_this_process()
+    if refused:
+        message += (
+            f". Windows Smart App Control blocked {', '.join(refused[-3:])}, which can be the cause. This is not a "
+            "broken install. Windows can allow a file after it has checked it, so try again in a few minutes."
+        )
+    return message
