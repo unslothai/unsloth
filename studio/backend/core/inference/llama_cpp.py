@@ -19212,6 +19212,13 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
+    # Windows: timed only with UD-Q4_K_XL, 8-bit K/V (16-bit: 0.64x).
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if sys.platform == "win32" and (
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+    ):
+        return False
     return (
         not _is_wsl()
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
@@ -20745,7 +20752,7 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             requires = requires,
             when = when,
-            host = _x86_64_linux,
+            host = _x86_64_linux_or_windows if sms == frozenset({120}) else _x86_64_linux,
             gpu_only = True,
             free_mib = free,
             cuda_sms = sms,
