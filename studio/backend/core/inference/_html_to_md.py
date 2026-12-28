@@ -92,6 +92,37 @@ def _is_hidden_element(attr_dict: dict) -> bool:
     return bool(style) and not tab_panel_shipped_hidden and _style_hides_element(style)
 
 
+_MAX_LABEL_CHARS = 200
+_LABEL_WRAPPERS = frozenset({"div", "span", "p", "h2", "h3", "h4", "h5", "h6"})
+_NUMBER = re.compile(r"\d+(?:[.,]\d+|[\s'’]\d{3}(?!\d))*")
+
+
+def _numbers(text: str) -> set[str]:
+    # 1 299,00 and 1299 are one price
+    return {re.sub(r"[.,]00$|\D", "", number) for number in _NUMBER.findall(text)}
+
+
+# Some shops hide the price they draw from screen readers and say it in an aria-label instead.
+class _NumberLabel:
+    __slots__ = ("at", "cell", "text", "numbers", "read", "hidden")
+
+    def __init__(self, at: int, cell: int, text: str, numbers: set[str]):
+        self.at = at
+        self.cell = cell
+        self.text = text
+        self.numbers = numbers
+        self.read: set[str] = set()
+        self.hidden: list[str] = []
+
+    def says_hidden_number(self) -> bool:
+        # joined too, as £12 and .50 can be two elements
+        for text in (*self.hidden, "".join(self.hidden)):
+            numbers = _numbers(text)
+            if numbers <= self.numbers and not numbers <= self.read:
+                return True
+        return False
+
+
 _MATH_INVISIBLE = {0x2061: " ", 0x2062: None, 0x2063: None, 0x2064: None}
 _MATH_SPECIALS = re.compile(r"[{}%#&_$]")
 _MATH_SCRIPTS = {"msup": "^", "msub": "_", "munder": "_"}
@@ -1156,6 +1187,10 @@ class _MarkdownRenderer(HTMLParser):
         self._open_at: dict[str, list[int]] = {}
         self._closable_open: int = 0
         self._hidden_marks: list[int] = []
+        # Hidden from screen readers only.
+        self._drawn: bool = False
+        self._labels: list[_NumberLabel] = []
+        self._label_beside: _NumberLabel | None = None
 
         self._strip_header = strip_header
         self._header_stack: list[_HeaderFrame] = []
@@ -1592,6 +1627,17 @@ class _MarkdownRenderer(HTMLParser):
             self._seg_heading_texts.append(heading_text)
 
     def _truncate_open_tags(self, index: int) -> None:
+        while self._labels and self._labels[-1].at >= index:
+            self._label_beside = self._labels.pop()
+            if self._label_beside.says_hidden_number():
+                self._emit(f" {self._label_beside.text} ")
+                self._label_beside.read |= self._label_beside.numbers
+        # One wrapper may close first: <div><a aria-label="Pan, $9"></a></div><div aria-hidden="true">$9</div>
+        if self._label_beside is not None and (
+            self._label_beside.at > index + 1
+            or (self._label_beside.at > index and self._open_tags[index] not in _LABEL_WRAPPERS)
+        ):
+            self._label_beside = None
         for name in self._open_tags[index:]:
             if positions := self._open_at.get(name):
                 positions.pop()
@@ -1800,7 +1846,11 @@ class _MarkdownRenderer(HTMLParser):
             if tag in _IMPLICIT_CLOSERS:
                 self._closable_open += 1
             if hidden:
-                self._hidden_marks.append(len(self._open_tags) - 1)
+                drawn = not _is_hidden_element({**attr_dict, "aria-hidden": None})
+                if not self._hidden_marks:
+                    self._drawn = drawn
+                if not self._hidden_marks or not drawn:
+                    self._hidden_marks.append(len(self._open_tags) - 1)
             if (
                 tag in _HEADING_TAGS
                 or tag == "hgroup"
@@ -1852,6 +1902,14 @@ class _MarkdownRenderer(HTMLParser):
             self.h1_starts.append(self.getpos())
         if self._scope_tags is not None and self._scope_depth == 0:
             return False
+        if (label := attr_dict.get("aria-label")) and tag not in _VOID_TAGS:
+            label = " ".join(label.split())
+            if len(label) <= _MAX_LABEL_CHARS and (numbers := _numbers(label)):
+                cell = self._cell_seq if self._in_cell else -1
+                if tag in _TABLE_CELL_TAGS:
+                    cell = self._next_cell_seq + 1
+                self._labels.append(_NumberLabel(len(self._open_tags) - 1, cell, label, numbers))
+                self._label_beside = None
         return True
 
     def _exit_tag(self, tag: str) -> bool:
@@ -2518,11 +2576,33 @@ class _MarkdownRenderer(HTMLParser):
             return True
         return self._scope_tags is not None and self._scope_depth == 0
 
+    def _match_labels(self, data: str) -> None:
+        beside, around = self._label_beside, self._labels[-1] if self._labels else None
+        numbers = _numbers(data)
+        if not self._hidden_marks:
+            for label in (beside, around):
+                if label is not None:
+                    label.read |= numbers
+            return
+        if not self._drawn or len(self._hidden_marks) > 1 or self._in_pre:
+            return
+        label = beside if beside is not None and numbers and numbers <= beside.numbers else around
+        if label is None:
+            return
+        # A label outside this cell would land outside the table, so the number stands for it.
+        if label is around and label.cell == (self._cell_seq if self._in_cell else -1):
+            label.hidden.append(data)
+        elif numbers <= label.numbers and not numbers <= label.read:
+            self._emit(f" {' '.join(data.split())} ")
+            label.read |= numbers
+
     def handle_data(self, data: str) -> None:
         if self._record is not None:
             self._record.append((2, data))
         if self._title_scan is not None:
             self._title_scan.data(data)
+        if (self._labels or self._label_beside is not None) and not self._skip_tags:
+            self._match_labels(data)
         if self._skip_tags or self._hidden_marks or self._text_suppressed():
             if self._svg_title is not None and self._skip_tags[1:] == ["title"]:
                 self._svg_title.append(data)
