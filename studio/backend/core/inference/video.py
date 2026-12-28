@@ -17760,10 +17760,10 @@ class VideoBackend:
             finally:
                 from .diffusion_cuda_graph import reset_all
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
-            setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
-            video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
             if weights is not None:
                 _reprice_clips(state, weights)
+            setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
+            video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
             len(baked),
