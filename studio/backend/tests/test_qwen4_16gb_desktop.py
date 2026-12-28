@@ -5,6 +5,7 @@ import pytest
 
 import _launch_plan_harness as H
 
+pytestmark = pytest.mark.xdist_group("test_qwen4_16gb_desktop")
 ROOM = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
 CHAIN = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
 MODELS = {"q4": "q4kxl", "iq3": "iq3xxs"}
