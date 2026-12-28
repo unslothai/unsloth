@@ -56530,6 +56530,7 @@ class LlamaCppBackend:
                             _QWEN4_WIN_GRAPH_ROOM_MIB
                             if _sysmem_fallback  # Windows CUDA only
                             and _res_arch == "qwen4exp"
+                            and len(_res_on) == 1
                             and _qwen4_vk_quant(gguf_path or model_path) == "q4"
                             and (
                                 (cache_type_kv or "").lower() == "q8_0"
@@ -56537,7 +56538,6 @@ class LlamaCppBackend:
                                     binary, gguf_path or model_path, _res_on[0], cache_type_kv
                                 )
                             )
-                            and len(_res_on) == 1
                             and not _res_ext_default
                             and not explicit_ctx
                             and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
