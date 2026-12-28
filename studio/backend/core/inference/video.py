@@ -232,6 +232,8 @@ from .diffusion_memory import (
     snapshot_device_memory,
     start_background_pins,
     stop_background_pins,
+    trim_host_heap_after_pins,
+    trim_host_heap_after_video_load,
 )
 from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
@@ -433,6 +435,8 @@ from .video_minimax_h3 import (
     fit_h3_reference_image,
     h3_conditioning_mode,
     h3_denoiser_component,
+    h3_keyframe_canvas,
+    h3_start_shape_enabled,
     h3_transformer_resident_gb,
     h3_transformer_task,
 )
@@ -17384,6 +17388,8 @@ class VideoBackend:
         )
         if fam.is_moe:
             defer_late_expert_pins(pipe, (getattr(pipe, "transformer_2", None),), logger)
+        # before the pins: they size themselves by the free RAM
+        trim_host_heap_after_video_load(logger)
         start_background_pins(pipe)
         if baked_loras:
             # Built from merged weights: never written back as a cache of the base model.
@@ -19231,10 +19237,13 @@ class VideoBackend:
                 if block_pinner is not None:
                     while not block_pinner.join(0.25):
                         stop_check()
+                # The pins above freed their pageable sources; untrimmed, that RAM reads as used.
+                freed_mib = trim_host_heap_after_video_load(logger)
                 keep_h3_te_resident(
                     getattr(pipe, "text_encoder", None),
                     logger = logger,
                     denoiser = getattr(pipe, denoiser_component, None),
+                    freed_heap_mib = freed_mib,
                 )
             install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(
@@ -19415,6 +19424,7 @@ class VideoBackend:
             transformer_quant_engaged or "off",
             text_encoder_quant_engaged or "off",
         )
+        trim_host_heap_after_video_load(logger)
         return self.status()
 
     @staticmethod
@@ -20800,6 +20810,7 @@ class VideoBackend:
                 waited = finish_background_pins(
                     getattr(state, "pipe", None), cancel, include_late = False
                 )
+                trim_host_heap_after_pins(getattr(state, "pipe", None), logger)
                 numpy_huge_pages.refresh()  # after the pins: they take the RAM
                 if cancel.is_set():
                     raise RuntimeError(VIDEO_CANCELLED_MSG)
@@ -22622,6 +22633,14 @@ class VideoBackend:
 
         if (width is None or height is None) and first is not None and i2v_pipeline:
             width, height = first_frame_canvas(fam, *first.size)
+        elif (
+            width is None
+            and height is None
+            and fam.keyframes_keep_canvas
+            and (first is not None or last is not None)
+            and h3_start_shape_enabled()
+        ):
+            width, height = h3_keyframe_canvas(first if first is not None else last)
         else:
             default_w, default_h = (
                 fam.resolution_presets[0] if fam.resolution_presets else (768, 512)
@@ -23831,6 +23850,8 @@ class VideoBackend:
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
                 "keyframe_keeps_canvas": bool(getattr(fam, "keyframes_keep_canvas", False)),
+                "keyframe_match_source": not getattr(fam, "keyframes_keep_canvas", False)
+                or h3_start_shape_enabled(),
                 "default_resolution": _ui_default_resolution(fam),
                 "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,

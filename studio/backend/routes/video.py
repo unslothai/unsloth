@@ -3661,8 +3661,8 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
-    if fam is not None and request.first_frame and not (width and height):
-        # Use the start frame's resolved canvas, so queued size and batch key match the clip's own.
+    if fam is not None and (request.first_frame or request.last_frame) and not (width and height):
+        # Use the picture's resolved canvas, so queued size and batch key match the clip's own.
         try:
             canvas = _keyframe_canvas(
                 fam, h3_task, request.first_frame, request.last_frame, (width, height)
