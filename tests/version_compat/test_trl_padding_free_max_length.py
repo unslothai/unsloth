@@ -791,6 +791,50 @@ def test_a_stream_without_column_names_is_truncated(
     assert "loss" in trainer.train().metrics or trainer.state.global_step == 1
 
 
+def test_a_shuffled_stream_fills_its_buffer_no_more_often_than_needed(tmp_path, trl_has_guard):
+    """Every read of the first row fills the shuffle buffer again."""
+    from datasets import IterableDataset
+
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    passes = []
+
+    def _rows():
+        passes.append(1)
+        for i in range(64):
+            yield {"input_ids": [3 + i] * (2 * _MODEL_MAX_SEQ_LENGTH)}
+
+    stream = IterableDataset.from_generator(_rows).shuffle(seed = 1, buffer_size = 32)
+    want = [row["input_ids"][:_MODEL_MAX_SEQ_LENGTH] for row in stream]
+    passes.clear()
+    trainer = _build(tmp_path, dataset = lambda tok: stream)
+    # One here; TRL and unsloth_zoo read it on their own.
+    assert len(passes) < 6
+    assert [row["input_ids"] for row in trainer.train_dataset] == want
+
+
+@pytest.mark.parametrize("column", ["labels", "assistant_masks"])
+def test_stream_rows_may_lack_a_column_of_the_first_row(tmp_path, trl_has_guard, column):
+    from datasets import IterableDataset
+    from unsloth_zoo import dataset_utils
+
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    if column == "assistant_masks" and not dataset_utils.trl_collator_applies_masks():
+        pytest.skip("this TRL builds labels from the masks and needs one in every row")
+
+    def _rows():
+        for i in range(8):
+            ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+            yield {"input_ids": ids} if i % 4 > 1 else {"input_ids": ids, column: ids}
+
+    trainer = _build(
+        tmp_path, dataset = lambda tok: IterableDataset.from_generator(_rows), padding_free = False
+    )
+    assert [len(row["input_ids"]) for row in trainer.train_dataset] == [_MODEL_MAX_SEQ_LENGTH] * 8
+    trainer.train()
+
+
 def test_an_unrewritable_stream_is_refused_not_assumed(tmp_path, trl_has_guard):
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
@@ -1187,10 +1231,7 @@ def test_the_codegen_carries_the_third_round_fixes():
         "_unsloth_supervision = (['labels'] if 'labels' in _unsloth_cols else []) + _unsloth_masks"
         in block
     )
-    assert (
-        "any(all((_x != -100) if _n == 'labels' else _x for _n, _x in zip(_c, _v)) "
-        "for _v in zip(*[_e[_n] for _n in _c]))" in block
-    )
+    assert "any(map(all, zip(*_cols)))" in block
 
     assert "if not _unsloth_skip_prepare and not (_unsloth_within_cap" not in block
     assert "if not (_unsloth_within_cap(train_dataset)" in block
@@ -2566,7 +2607,7 @@ def test_the_pretokenized_probe_does_not_eat_a_one_shot_row():
     assert (
         "_probe is _ds or _probe is iter(_ds)" in body
     ), "the pretokenized probe still reads a row off a one-shot stream"
-    assert body.index("column_names") < body.index(
+    assert body.index("_unsloth_names(_ds)") < body.index(
         "iter(_ds)"
     ), "the schema is not consulted before a row is taken"
 
@@ -2641,7 +2682,7 @@ def test_the_transform_rule_is_read_by_both_schema_probes():
     start = block.index("def _unsloth_pretokenized")
     body = block[start : block.index("def _unsloth_cap_split", start)]
     assert body.index("_unsloth_is_transformed(_ds)") < body.index(
-        "column_names"
+        "_unsloth_names(_ds)"
     ), "the late probe still trusts the backing columns of a transformed split"
 
 

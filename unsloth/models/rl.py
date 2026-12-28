@@ -3685,13 +3685,20 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    except Exception:\n"
                     "        _unsloth_prep_truncates = False\n"
                     "    if getattr(args, 'packing', False): _unsloth_prep_truncates = True\n"
-                    # A lazy map or a generator names no columns. Its first row does, and reading it uses up nothing.
+                    # A lazy map or a generator names no columns, but its first row does. Read it once: a shuffled stream
+                    # fills its whole buffer for that row.
+                    "    _unsloth_first_names = [(train_dataset, _unsloth_columns)] if locals().get('_unsloth_columns') else []\n"
                     "    def _unsloth_names(_ds):\n"
                     "        _cols = getattr(_ds, 'column_names', None)\n"
                     "        if isinstance(_cols, dict): return [_c for _v in _cols.values() for _c in (_v or [])]\n"
                     "        if _cols is None:\n"
                     "            from datasets import IterableDataset as _Stream\n"
-                    "            if isinstance(_ds, _Stream): _cols = list(next(iter(_ds), None) or ())\n"
+                    "            if not isinstance(_ds, _Stream): return None\n"
+                    "            for _seen, _cols in _unsloth_first_names:\n"
+                    "                if _seen is _ds: return _cols\n"
+                    "            _row = next(iter(_ds), None)\n"
+                    "            _cols = list(_row) if isinstance(_row, dict) else []\n"
+                    "            _unsloth_first_names.append((_ds, _cols))\n"
                     "        return _cols\n"
                     "    def _unsloth_truncatable(_ds):\n"
                     "        if _ds is None or not hasattr(_ds, 'map'): return False\n"
@@ -3728,7 +3735,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            _unsloth_fmt = _unsloth_fmt if isinstance(_unsloth_fmt, dict) else {}\n"
                     "            _unsloth_shown = _unsloth_fmt.get('columns')\n"
                     "            if _unsloth_fmt.get('output_all_columns') or not _unsloth_shown:\n"
-                    "                _unsloth_shown = getattr(train_dataset, 'column_names', None)\n"
+                    "                _unsloth_shown = _unsloth_names(train_dataset)\n"
                     "            _unsloth_train_sample = {} if _unsloth_is_transformed(train_dataset) else dict.fromkeys(\n"
                     "                _unsloth_shown or [])\n"
                     "            if not _unsloth_train_sample:\n"
@@ -3847,6 +3854,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            _ids = _row['input_ids']\n"
                     "            if len(_ids) <= _unsloth_cap: return {}\n"
                     "            return {_k: _unsloth_cut_value(_v, _ids) for _k, _v in _row.items() if not isinstance(_v, (str, bytes, dict))}\n"
+                    # Rows of one stream may differ in their columns; one that is not there masks nothing.
+                    "        def _unsloth_has_target(_row, _names):\n"
+                    "            _cols = [(_x != -100 for _x in _row[_n]) if _n == 'labels' else _row[_n] for _n in _names if _row.get(_n) is not None]\n"
+                    "            return not _cols or any(map(all, zip(*_cols)))\n"
                     # IterableDataset.map takes no num_proc and raises TypeError if given one.
                     "        def _unsloth_is_stream(_ds):\n"
                     "            try:    return not hasattr(_ds, '__len__')\n"
@@ -3854,9 +3865,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        def _unsloth_pretokenized(_ds):\n"
                     "            try:\n"
                     # A with_transform split reports backing columns, so probe a row; rows are rebuilt per read, voiding caps.
-                    "                _cols = None if _unsloth_is_transformed(_ds) else getattr(_ds, 'column_names', None)\n"
-                    "                if isinstance(_cols, dict):\n"
-                    "                    _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
+                    "                _cols = None if _unsloth_is_transformed(_ds) else _unsloth_names(_ds)\n"
                     "                if _cols is not None: return 'input_ids' in _cols\n"
                     "                _probe = iter(_ds)\n"
                     "                if _probe is _ds or _probe is iter(_ds): return True\n"
@@ -3897,7 +3906,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                _unsloth_supervision = _unsloth_columns_that_count(_unsloth_supervision)\n"
                     # A token is supervised only where labels and all active masks agree, so filter on their intersection.
                     "                if _unsloth_supervision:\n"
-                    "                    _new = _new.filter(lambda _e, _c = tuple(_unsloth_supervision): any(all((_x != -100) if _n == 'labels' else _x for _n, _x in zip(_c, _v)) for _v in zip(*[_e[_n] for _n in _c])), **_kw)\n"
+                    "                    _new = _new.filter(_unsloth_has_target, fn_kwargs = {'_names': _unsloth_supervision}, **_kw)\n"
                     "            except Exception:\n"
                     "                pass\n"
                     # Recorded, not raised: the caller's broad `except Exception` would swallow a raise here.
