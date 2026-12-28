@@ -217,7 +217,7 @@ def _frames(saved, video_id):
 
 
 def _assert_same_clip(saved, video_id, solo_id):
-    """CPU matmuls round by batch size, so an 8-bit value may land one level off; other noise moves 40% by up to 50."""
+    """CPU matmuls round by batch size, so an 8-bit value may land one level off; other noise moves over 20%."""
     import numpy as np
 
     off = np.abs(_frames(saved, video_id).astype(int) - _frames(saved, solo_id).astype(int))
