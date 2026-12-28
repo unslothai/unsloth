@@ -935,9 +935,10 @@ def _run_server(
     slot.begin_render()
     try:
         flags = slot.render_flags if slot.is_alive() else None
-        if flags is None:
-            flags = _mapped_when_ram_short(runtime, tuple(runtime.offload_flags), device, cancel)
+        flags = tuple(runtime.offload_flags) if flags is None else flags
         for _attempt in range(3):
+            if not slot.is_alive():
+                flags = _mapped_when_ram_short(runtime, flags, device, cancel)
             server = None
             try:
                 server = slot.get(
@@ -989,7 +990,7 @@ def _run_server(
                     retry = _tight_memory_flags(runtime, device, error)
                 if retry is not None and slot.restart_for_retry("retrying with other memory flags"):
                     logger.warning("video.native_server_retry with %s: %s", retry, error[:300])
-                    flags = _mapped_when_ram_short(runtime, tuple(retry), device, cancel)
+                    flags = tuple(retry)
                     restart()
                     continue
                 if alive:
@@ -1017,9 +1018,9 @@ def _run_cli(
     from .sd_cpp_args import build_sd_cpp_clip_command, device_backend_flags, metal_te_cpu_rung
     from .sd_cpp_backend import _explicit_threads, output_shows_vulkan_device_lost
 
-    flags = _mapped_when_ram_short(runtime, tuple(runtime.offload_flags), device, cancel)
-    lost = False
+    flags, lost = tuple(runtime.offload_flags), False
     for _attempt in range(3):
+        flags = _mapped_when_ram_short(runtime, flags, device, cancel)
         try:
             return (
                 runtime.engine.generate_video(
@@ -1052,7 +1053,7 @@ def _run_cli(
                 tight = _tight_memory_flags(runtime, device, error) if flags == () else None
                 if not tight:
                     raise
-                flags = _mapped_when_ram_short(runtime, tuple(tight), device, cancel)
+                flags = tight
                 logger.warning(
                     "video.native_oom_retry: out of memory; retrying with weights in RAM and a tiled decode: %s",
                     error[:300],

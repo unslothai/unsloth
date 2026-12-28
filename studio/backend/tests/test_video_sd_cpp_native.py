@@ -846,6 +846,22 @@ def test_a_retry_after_a_full_card_does_not_fill_the_ram(small_pc, monkeypatch, 
     ]
 
 
+def test_an_engine_that_starts_again_checks_the_ram_again(small_pc, monkeypatch):
+    from core.inference import diffusion_small_host
+
+    monkeypatch.setenv("FAKE_SD_SERVER", "leaving")
+    pc = small_pc(60)
+    pc.load(LTX25, memory_mode = "low_vram")
+    # Another program takes the RAM once the first engine runs.
+    monkeypatch.setattr(
+        diffusion_small_host,
+        "host_ram_mib",
+        lambda *_a: (32 * GIB, (9 if pc.seen("start") else 60) * GIB),
+    )
+    pc.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
+    assert ["--mmap" in e[1] for e in pc.seen("start")] == [False, True] and pc.cli_runs() == 0
+
+
 def test_a_server_that_would_ignore_a_setting_is_not_used(served, monkeypatch):
     monkeypatch.setenv("FAKE_SD_SERVER", "old")
     served.load(LTX23)
