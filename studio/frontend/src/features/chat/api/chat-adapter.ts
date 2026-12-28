@@ -580,6 +580,7 @@ import {
   agentsMdEditCount,
   composeChatInstructions,
   EMPTY_AGENTS_MD,
+  waitForProjectInstructions,
 } from "../utils/agents-md";
 import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
@@ -2831,21 +2832,19 @@ async function resolveProjectInstructions(
 }
 
 const AGENTS_MD_TTL_MS = 2_000;
-const agentsMdByProject = new Map<
-  string,
-  { at: number; edits: number; value: Promise<AgentsMdRecord> }
->();
+let globalAgentsMd: { at: number; edits: number; value: Promise<AgentsMdRecord> } | null = null;
 
 function resolveAgentsMd(projectId: string | null): Promise<AgentsMdRecord> {
-  const key = projectId ?? "";
+  // Project instructions can change on disk between the token count and the send.
+  if (projectId) return getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
   const now = Date.now();
   const edits = agentsMdEditCount();
-  const hit = agentsMdByProject.get(key);
+  const hit = globalAgentsMd;
   if (hit && hit.edits === edits && now - hit.at < AGENTS_MD_TTL_MS) {
     return hit.value;
   }
-  const value = getChatAgentsMd(projectId).catch(() => EMPTY_AGENTS_MD);
-  agentsMdByProject.set(key, { at: now, edits, value });
+  const value = getChatAgentsMd(null).catch(() => EMPTY_AGENTS_MD);
+  globalAgentsMd = { at: now, edits, value };
   return value;
 }
 
@@ -2915,17 +2914,22 @@ async function instructionParts(
   opts?: { agentsMd?: boolean; clock?: Date },
 ): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
+  if (projectId && opts?.agentsMd) await waitForProjectInstructions(projectId);
   const [projectInstructions, agentsMd] = await Promise.all([
     // Copies and exports need saved instructions even if the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
+  if (!agentsMd) return { projectInstructions, globalSystemPrompt: "" };
+  const clock = opts?.clock ?? systemPromptClock(threadId);
   return {
     agentsMd,
-    projectInstructions,
-    globalSystemPrompt: opts?.agentsMd
-      ? resolveGlobalSystemPrompt(opts.clock ?? systemPromptClock(threadId))
-      : "",
+    projectInstructions: resolveSystemPromptVariables(
+      agentsMd.projectInstructions ?? projectInstructions,
+      "",
+      clock,
+    ).trim(),
+    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
   };
 }
 
