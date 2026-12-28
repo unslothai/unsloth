@@ -5626,11 +5626,19 @@ const Composer: FC<{
 
   const sendWithoutFailedFiles = useCallback(async () => {
     const sameChat = () => stillOnScreen(composerIdentity);
-    if (!sameChat()) return;
+    const input = inputRef.current;
+    if (!input?.isConnected || !sameChat()) return;
+    if (useChatSplitStore.getState().split) {
+      input.focus();
+      if (document.activeElement !== input) return;
+    }
     const composer = aui.composer();
     const failed = composer.getState().attachments.filter((attachment) => attachmentFailure(attachment));
     await Promise.all(failed.map(({ id }) => composer.attachment({ id }).remove()));
-    setTimeout(() => sameChat() && formRef.current?.requestSubmit());
+    setTimeout(() => {
+      if (!sameChat() || (useChatSplitStore.getState().split && document.activeElement !== input)) return;
+      formRef.current?.requestSubmit();
+    });
   }, [aui, composerIdentity, stillOnScreen]);
 
   const parkIfWaitingOnAttachments = useCallback(() => {
@@ -5642,7 +5650,11 @@ const Composer: FC<{
         description: translate("chatComposer.toast.removeOrRetryFile"),
         action: {
           label: translate("chatComposer.toast.sendWithoutFile"),
-          onClick: () => void sendWithoutFailedFiles(),
+          onClick: (event) => {
+            // Sonner restores the previously focused pane on blur.
+            event.currentTarget.blur();
+            void sendWithoutFailedFiles();
+          },
         },
       });
       return;
@@ -9635,11 +9647,14 @@ const MessageStopReading: FC = () => {
 function useDeleteMessage() {
   const aui = useAui();
   const messageId = useAuiState(({ message }) => message.id);
-  const isRunning = useAuiState(({ thread }) => thread.isRunning);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
+  const mirroring = useChatSplitStore((s) => s.mirroredThreadId === threadId);
+  const isRunning = useAuiState(({ thread }) => thread.isRunning) || mirroring;
   const researchRunId = useResearchMessageRunId();
   const ownsResearchMessage = useOwnsResearchMessage();
 
   const handleDelete = async () => {
+    if (useChatSplitStore.getState().mirroredThreadId === threadId) return;
     const thread = aui.thread();
     // Deleting unmounts the only Stop reading control, so stop read-aloud first.
     const speakingId = thread.getState().speech?.messageId;

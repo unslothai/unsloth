@@ -4618,6 +4618,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     if (source?.getState().isRunning && local) {
       // Local live runs are excluded from backend history recovery.
       queueThreads.set(id, source);
+      useChatSplitStore.setState({ mirroredThreadId: id });
       const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
       const releaseIfIdle = () => {
         if (unsubscribeMirror && !source.getState().isRunning) {
@@ -4657,6 +4658,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         unsubscribe();
         unsubscribeLocal();
         if (queueThreads.get(id) === source) queueThreads.delete(id);
+        if (useChatSplitStore.getState().mirroredThreadId === id) useChatSplitStore.setState({ mirroredThreadId: null });
         unregisterStop();
         unsubscribeMirror = undefined;
         // Main caches the imported running state. Finish that snapshot without reclaiming controls.

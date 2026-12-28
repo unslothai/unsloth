@@ -27,6 +27,7 @@ type ChatSplitState = {
   returnTo: string | null | undefined;
   dragging: boolean;
   runtimeRunning: boolean;
+  mirroredThreadId: string | null;
   parked: boolean;
 };
 
@@ -35,6 +36,7 @@ export const useChatSplitStore = create<ChatSplitState>(() => ({
   returnTo: undefined,
   dragging: false,
   runtimeRunning: false,
+  mirroredThreadId: null,
   parked: false,
 }));
 

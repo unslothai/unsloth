@@ -249,6 +249,22 @@ test("only a response in the watched history can block remote changes", () => {
   assert.equal(editing(), "B1");
 });
 
+test("a mirror cannot delete a message on an idle branch until streaming ends", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const code = thread.slice(thread.indexOf("function useDeleteMessage()"), thread.indexOf("const DeleteMessageButton: FC"));
+  const state = { threadListItem: { remoteId: "B", id: "local" }, message: { id: "old" }, thread: { isRunning: false } };
+  const read = new Function("useAui", "useAuiState", "useChatSplitStore", "useResearchMessageRunId", "useOwnsResearchMessage",
+    stripTypeScriptTypes(code) + ";return useDeleteMessage;")(
+    () => ({}), (select: (s: typeof state) => unknown) => select(state),
+    (select: (s: ReturnType<typeof useChatSplitStore.getState>) => unknown) => select(useChatSplitStore.getState()),
+    () => null, () => false,
+  );
+  for (const mirroredThreadId of ["A", "B", null]) {
+    useChatSplitStore.setState({ mirroredThreadId });
+    assert.equal(read().isRunning, mirroredThreadId === "B");
+  }
+});
+
 test("mirroring follows live updates without undoing a branch selection", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   const start = provider.indexOf("const mirror = () =>");
