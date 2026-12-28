@@ -16,8 +16,8 @@ from core.inference.media_model_index import (
 )
 
 
-DRAWS = ("txt2img",)
-EDITS = ("edit", "reference")
+DRAWS = frozenset({"txt2img"})
+EDITS = frozenset({"edit", "reference"})
 
 
 @dataclass(frozen = True)
@@ -32,7 +32,7 @@ def generator_name(model: str, filename: Optional[str]) -> str:
     return f"{model}:{filename}" if filename else model
 
 
-def _loads_for_chat(pick: MediaModelPick, workflows: tuple[str, ...] = DRAWS) -> bool:
+def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> bool:
     from core.inference.diffusion import _family_workflows, get_diffusion_backend
     from core.inference.diffusion_content import assert_local_pick_is_dit
 
@@ -46,10 +46,10 @@ def _loads_for_chat(pick: MediaModelPick, workflows: tuple[str, ...] = DRAWS) ->
         )
     except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
         return False
-    return not set(workflows).isdisjoint(_family_workflows(family))
+    return not workflows.isdisjoint(_family_workflows(family))
 
 
-def chat_image_models(workflows: tuple[str, ...] = DRAWS) -> list[ChatImageModel]:
+def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]:
     from core.inference.media_locality import normalized_pick
 
     models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
