@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -1069,7 +1070,6 @@ def test_lora_gguf_export_preserves_capped_expert_and_pattern_deltas(
     checkpoint, tmp_path, monkeypatch, mode, use_rslora
 ):
     gguf = pytest.importorskip("gguf")
-    import re
     import tokenizers
     import unsloth.save as save
     from peft import LoraConfig, get_peft_model
@@ -1119,6 +1119,7 @@ def test_lora_gguf_export_preserves_capped_expert_and_pattern_deltas(
         }
         alpha_pattern = {
             "q_proj": 6,
+            "layers.0.self_attn.q_proj": 48,  # never used: q_proj matches first
             "mlp.experts.gate_up_proj": 6,
             "mlp.experts.down_proj": 12,
         }
@@ -1146,6 +1147,9 @@ def test_lora_gguf_export_preserves_capped_expert_and_pattern_deltas(
     )
     raw_dir = tmp_path / "raw_adapter"
     model.save_pretrained(str(raw_dir))
+    written = raw_dir / "adapter_config.json"
+    # PEFT before 0.22 sorts the patterns
+    written.write_text(json.dumps(json.loads(written.read_text()), sort_keys = True))
     direct_gguf = str(tmp_path / "direct.gguf")
     adapter_to_gguf(str(raw_dir), direct_gguf, model.base_model.model.config, model = model)
 
@@ -1186,3 +1190,99 @@ def test_lora_gguf_export_preserves_capped_expert_and_pattern_deltas(
                 atol = 2e-3 if is_bf16_exps else 1e-6,
                 msg = tensor_name,
             )
+
+
+def _one_rank_model(converted, **kwargs):
+    from peft import LoraConfig, get_peft_model
+
+    options = dict(
+        r = 8,
+        lora_alpha = 16,
+        target_modules = ["q_proj", "k_proj", "o_proj"],
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    model = get_peft_model(load(converted, torch.float32), LoraConfig(**{**options, **kwargs}))
+    generator = torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = generator) * 0.1)
+    return model
+
+
+def _export(
+    model,
+    tmp_path,
+    outtype = "f32",
+):
+    gguf = pytest.importorskip("gguf")
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
+
+    model.save_pretrained(str(tmp_path / "adapter"))
+    path = str(tmp_path / f"{outtype}.gguf")
+    config = model.base_model.model.config
+    adapter_to_gguf(str(tmp_path / "adapter"), path, config, model = model, outtype = outtype)
+    reader = gguf.GGUFReader(path)
+    tensors = {
+        t.name: torch.from_numpy(gguf.quants.dequantize(t.data, t.tensor_type).copy())
+        for t in reader.tensors
+    }
+    return float(reader.fields["adapter.lora.alpha"].contents()), tensors
+
+
+@pytest.mark.parametrize("use_rslora", [False, True])
+def test_lora_gguf_with_one_rank_stores_the_factors_unscaled(checkpoint, tmp_path, use_rslora):
+    from unsloth_zoo.temporary_patches.moe_utils import _extract_lora_from_wrapper
+
+    model = _one_rank_model(checkpoint[1], use_rslora = use_rslora)
+    alpha, tensors = _export(model, tmp_path)
+    assert alpha == pytest.approx(16 * 8**0.5 if use_rslora else 16)
+    compared = 0
+    for name, module in model.named_modules():
+        block = re.search(r"layers\.(\d+)\.", name)
+        if name.endswith("self_attn.o_proj"):
+            want = module.lora_B["default"].weight
+            stored = "attn_output"
+        elif getattr(module, "parameter_name", None) in ("gate_up_proj", "down_proj"):
+            want = _extract_lora_from_wrapper(module)[1].transpose(1, 2)
+            stored = "ffn_up_exps" if module.parameter_name == "gate_up_proj" else "ffn_down_exps"
+        else:
+            continue
+        assert torch.equal(tensors[f"blk.{block[1]}.{stored}.weight.lora_b"], want.detach().float())
+        compared += 1
+    assert compared > 4
+
+
+def test_lora_gguf_with_alpha_zero_changes_nothing(checkpoint, tmp_path):
+    alpha, tensors = _export(_one_rank_model(checkpoint[1], lora_alpha = 0), tmp_path)
+    assert alpha == 1.0  # llama.cpp reads 0 as "no scaling"
+    ups = [t for name, t in tensors.items() if name.endswith(".lora_b")]
+    assert ups and not any(t.any() for t in ups)
+
+
+@pytest.mark.parametrize("outtype", ["f16", "bf16", "q8_0"])
+def test_lora_gguf_outtypes_keep_the_scale_of_each_rank(checkpoint, tmp_path, outtype):
+    patterns = dict(
+        rank_pattern = {"o_proj": 32, "mlp.experts.down_proj": 2},
+        alpha_pattern = {"o_proj": 24, "mlp.experts.down_proj": 6},
+    )
+    model = _one_rank_model(checkpoint[1], **patterns)
+    _, want = _export(model, tmp_path)
+    _, got = _export(model, tmp_path, outtype)
+    assert want.keys() == got.keys()
+    for name, tensor in want.items():
+        assert (got[name] - tensor).abs().max() <= tensor.abs().max() / 100, name
+
+
+@pytest.mark.parametrize("name", ["use_dora", "modules_to_save", "fan_in_fan_out"])
+def test_lora_gguf_still_refuses_what_it_cannot_hold(checkpoint, tmp_path, name):
+    model = _one_rank_model(checkpoint[1], rank_pattern = {"q_proj": 2})
+    model.save_pretrained(str(tmp_path))
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
+
+    path = tmp_path / "adapter_config.json"
+    value = ["lm_head"] if name == "modules_to_save" else True
+    path.write_text(json.dumps({**json.loads(path.read_text()), name: value}))
+    with pytest.raises(ValueError, match = name):
+        adapter_to_gguf(str(tmp_path), str(tmp_path / "out.gguf"), model.config, model = model)
+    assert not (tmp_path / "out.gguf").exists()

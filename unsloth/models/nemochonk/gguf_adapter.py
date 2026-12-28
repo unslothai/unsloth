@@ -71,10 +71,7 @@ def _expert_loras(model, alpha):
         kind = "up" if parameter == "gate_up_proj" else "down"
         found[f"blk.{block[1]}.ffn_{kind}_exps.weight"] = (
             a,
-            b
-            * (
-                float(scaling) * a.shape[1] / alpha
-            ),  # llama.cpp scales by alpha / rank of this tensor
+            b * (float(scaling) / (alpha / a.shape[1])),
         )
     return found
 
@@ -129,9 +126,14 @@ def adapter_to_gguf(
         if match is None:
             raise ValueError(f"Unsloth: unexpected tensor {name!r} in the adapter.")
         pairs.setdefault(match[1], {})[match[2]] = tensor.float()
-    raw_alpha = float(adapter["lora_alpha"])
+    raw_alpha, rslora = float(adapter["lora_alpha"]), adapter.get("use_rslora")
     alphas = adapter.get("alpha_pattern") or {}
-    alpha = raw_alpha or 1.0  # llama.cpp scales each tensor by alpha / its rank
+    if alphas and model is not None:
+        # The first match wins, and PEFT before 0.22 saves the patterns sorted: use the order it trained with.
+        live = (c.alpha_pattern for c in model.peft_config.values())
+        alphas = next((p for p in live if p == alphas), alphas)
+    # llama.cpp scales each tensor by alpha / its own rank, and reads alpha = 0 as "no scaling".
+    alpha = raw_alpha * (adapter["r"] ** 0.5 if rslora else 1.0) or 1.0
     writer = gguf.GGUFWriter(str(output_file), "nemochonk")
     writer.add_type("adapter")
     writer.add_string("adapter.type", "lora")
@@ -144,11 +146,11 @@ def adapter_to_gguf(
 
     for module in sorted(pairs):
         a, b = pairs[module]["A"], pairs[module]["B"]
-        scale = float(alphas.get(get_pattern_key(alphas, module), raw_alpha)) / alpha
-        if adapter.get("use_rslora"):
+        scale = float(alphas.get(get_pattern_key(alphas, module), raw_alpha))
+        if rslora:
             scale *= a.shape[0] ** 0.5
-        if scale != 1.0:
-            b = b * scale
+        if scale != alpha:
+            b = b * (scale / alpha)
         name, block, leaf = gguf_tensor_name(module)
         if leaf in ("k_proj", "v_proj", "beta_proj") and config.blocks[block][0] == "M":
             b = b[updates_first(b.shape[0], config)]
