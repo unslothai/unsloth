@@ -114,6 +114,7 @@ except ImportError:
     from utils.paths import is_local_path, normalize_path, resolve_dataset_path
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import require_permission
 from hub.dependencies import get_hf_token, get_request_hf_token
 from hub.utils.host_paths import redact_host_paths
 from hub.utils.hf_tokens import HfTokenArg, cached_read_refused, hf_token_arg
@@ -1836,10 +1837,40 @@ def _normalized_optional_string(value: Any) -> Optional[str]:
     return value or None
 
 
+def _restore_multi_process_layout(request: TrainingStartRequest, stored: dict) -> None:
+    """config_json keeps the plan, not the request fields; without them a DDP run resumes as one process."""
+    plan = stored.get("parallel")
+    if not isinstance(plan, dict) or plan.get("launcher") != "multi_process":
+        return
+    if request.parallel_mode is not None or request.parallel_spec:
+        return
+    from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
+
+    request.parallel_mode = plan.get("mode")
+    if not request.gpu_ids:
+        request.gpu_ids = plan.get("gpu_ids")
+    request.parallel_spec = plan.get("spec") if request.parallel_mode == "custom" else None
+    request.fsdp2_row_sharded_embedding = (plan.get("env") or {}).get(
+        ROW_SHARDED_EMBEDDING_ENV
+    ) == "1"
+
+
+def _stored_local_gguf_variant(model_name: str, gguf_file: Any) -> Optional[str]:
+    if not isinstance(gguf_file, str) or not is_local_path(model_name):
+        return None
+    try:
+        folder = Path(normalize_path(model_name)).expanduser().resolve(strict = True)
+        path = Path(gguf_file)
+        if folder.is_dir() and path.is_file():
+            return path.relative_to(folder).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def _prepare_resume_resource_provenance(
     request: TrainingStartRequest, resume_run: dict
 ) -> tuple[Optional[str], bool, bool, bool, Optional[str], dict[str, Any]]:
-    stored = training_run_config(resume_run)
     from core.training.provenance import (
         ExactResumeResourcesUnavailable,
         RESOURCE_PROVENANCE_KEY,
@@ -1847,7 +1878,10 @@ def _prepare_resume_resource_provenance(
         local_model_resume_expectation,
         resource_provenance_is_complete,
         streamed_dataset_revision,
+        with_gguf_run_attestation,
     )
+
+    stored = with_gguf_run_attestation(training_run_config(resume_run))
 
     try:
         requires_exact_model, requires_exact_dataset = exact_resume_resource_requirements(stored)
@@ -1910,6 +1944,10 @@ def _prepare_resume_resource_provenance(
         )
 
     request.model_name = stored_model
+    _restore_multi_process_layout(request, stored)
+    local_gguf_variant = _stored_local_gguf_variant(stored_model, stored.get("gguf_file"))
+    if local_gguf_variant is not None:
+        request.gguf_variant = local_gguf_variant
     for field, default in _RESUME_DATASET_DEFAULTS.items():
         value = stored.get(field, default)
         setattr(request, field, list(value) if isinstance(value, list) else value)
@@ -1953,6 +1991,15 @@ def _prepare_resume_resource_provenance(
         if requires_exact_model and isinstance(marker, dict)
         else None
     )
+    if model_load_mode == "gguf_packed":
+        from utils.models.gguf_training import hf_cache_origin
+
+        overrides["gguf_file"] = stored["gguf_file"]
+        origin = hf_cache_origin(stored["gguf_file"])
+        request.gguf_variant = origin["filename"] if origin else None
+        # Without these the start asks the Hub for the format and searches only the active cache.
+        request.model_format = "gguf"
+        request.model_local_path = request.model_snapshot_path
     return (
         _normalized_optional_string(stored.get("actual_model_repo_id")),
         requires_exact_model,
@@ -3273,7 +3320,11 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
     )
 
 
-@router.post("/start", responses = _TRAINING_START_ERROR_RESPONSES)
+@router.post(
+    "/start",
+    responses = _TRAINING_START_ERROR_RESPONSES,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_training(
     request: TrainingStartRequest,
     current_subject: str = Depends(get_current_subject),
@@ -4748,7 +4799,11 @@ def _preflight_diffusion_resume(
         config["resume_from_checkpoint"] = path
 
 
-@router.post("/diffusion/start", response_model = DiffusionTrainingStartResponse)
+@router.post(
+    "/diffusion/start",
+    response_model = DiffusionTrainingStartResponse,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_diffusion_training(
     body: DiffusionTrainingStartRequest,
     current_subject: str = Depends(get_current_subject),

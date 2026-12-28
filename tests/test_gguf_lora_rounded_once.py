@@ -134,6 +134,30 @@ def test_peft_forward_keeps_a_small_lora_in_the_output(name):
     assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0  # not the fused operator: PEFT's own forward
 
 
+@pytest.mark.parametrize("reordered", [False, True])
+@pytest.mark.parametrize("name", list(BASES))
+@torch.no_grad()
+def test_peft_eval_and_prefill_keep_the_training_rounding(name, reordered):
+    base = BASES[name]()
+    if reordered:
+        order = torch.randperm(K, generator = torch.Generator().manual_seed(2))
+        base = gp.UnslothGGUFLinear.from_packed(
+            base.weight_packed,
+            base.ggml_type,
+            K,
+            N,
+            input_permutation = order,
+            compute_dtype = torch.bfloat16,
+        )
+    model, _ = _lora(base, enable = False)
+    for rows in (2, 4, 8, 16, 300):
+        x, _ = _data(rows)
+        with torch.autocast("cpu", dtype = torch.bfloat16):
+            expected = model.train()(x)
+            actual = model.eval()(x)
+        assert torch.equal(actual, expected)
+
+
 @pytest.mark.parametrize("name", list(BASES))
 def test_as_a_dense_base_of_the_same_weight(name):
     model, layer = _lora(BASES[name]())
@@ -258,3 +282,20 @@ def test_a_layer_the_active_adapter_does_not_target_runs_its_base(monkeypatch):
     first = model.base_model.model[0]
     with torch.autocast("cpu", dtype = torch.bfloat16):
         assert torch.equal(first(x), first.base_layer(x))
+
+
+@pytest.mark.parametrize("name", list(BASES))
+@torch.no_grad()
+def test_one_token_steps_of_generate_keep_a_small_lora(name):
+    from unsloth.kernels import gguf_generic_decode as gd
+
+    model, layer = _lora(BASES[name](), enable = False)
+    model.eval()
+    a, b = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    x = _data(2048)[0].transpose(0, 1)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        y = gd._lora_first(layer.base_layer, x, a, b, layer.scaling["default"])
+        y0 = gd._lora_first(layer.base_layer, x, a, torch.zeros_like(b), layer.scaling["default"])
+    assert y.shape == (2048, 1, N)
+    exact = (x.float() @ a.bfloat16().float().t()) @ b.bfloat16().float().t()
+    assert 0.9 < _share(y.float() - y0.float(), exact) < 1.1

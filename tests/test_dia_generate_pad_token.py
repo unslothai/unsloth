@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from packaging.version import Version
-from transformers import GenerationConfig, LlamaConfig, T5Config
+from transformers import BartConfig, GenerationConfig, LlamaConfig, T5Config
 
 
 VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
@@ -38,7 +38,11 @@ class _FakeTensor:
         return self
 
 
-def _captured_generate_kwargs(config, **generate_kwargs):
+def _captured_generate_kwargs(
+    config,
+    rollout = False,
+    **generate_kwargs,
+):
     namespace = {
         "torch": SimpleNamespace(
             Tensor = _FakeTensor,
@@ -64,11 +68,9 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "_clear_generation_caches": lambda model: None,
         "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": _load_function(
-            "_set_generate_param", {}, VISION_PATH.with_name("_utils.py")
+            "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
-        "_copy_generation_config": _load_function(
-            "_copy_generation_config", {"copy": copy}, VISION_PATH.with_name("_utils.py")
-        ),
+        "_decode_graphs": SimpleNamespace(rl_generating = lambda: rollout),
         "_is_text_seq2seq_config": _load_function(
             "_is_text_seq2seq_config", {"_multimodal_auto_classes": lambda: ()}
         ),
@@ -125,19 +127,16 @@ def test_other_models_still_default_to_eos():
         (_dia_config(), 1025),
         (T5Config(), 0),
         (T5Config(pad_token_id = None), 7),
+        (BartConfig(), 7),
         (LlamaConfig(pad_token_id = 0), 7),
     ],
 )
-def test_generation_config_pad_precedence(config, expected):
+def test_only_rollouts_replace_the_tokenizer_pad(config, expected):
     caller = GenerationConfig(pad_token_id = 7)
-    captured = _captured_generate_kwargs(config, generation_config = caller)
-    assert "pad_token_id" not in captured
-    assert captured["generation_config"].pad_token_id == expected
-    assert caller.pad_token_id == 7
-
-
-def test_explicit_pad_beats_both_model_and_generation_config():
-    caller = GenerationConfig(pad_token_id = 7)
-    captured = _captured_generate_kwargs(_dia_config(), generation_config = caller, pad_token_id = 11)
-    assert captured["pad_token_id"] == 11
-    assert caller.pad_token_id == 7
+    for rollout in (True, False, True):
+        captured = _captured_generate_kwargs(config, rollout, generation_config = caller)
+        assert "pad_token_id" not in captured
+        assert captured["generation_config"].pad_token_id == (expected if rollout else 7)
+        assert caller.pad_token_id == 7
+    explicit = _captured_generate_kwargs(config, True, generation_config = caller, pad_token_id = 11)
+    assert explicit["pad_token_id"] == 11

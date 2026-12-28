@@ -258,3 +258,16 @@ def test_buffers_that_do_not_allocate_retry_at_the_default(models, tmp_path, mon
         if "--lazy-mode" not in spawned[0][max(0, i - 1) : i + 1]
     ]
     assert _without_batch(first) == _without_batch(spawned[1])
+
+
+@pytest.mark.parametrize("ub", [1024, 1536])
+def test_a_smaller_step_set_by_hand_keeps_the_rest_of_autos_launch(
+    models, tmp_path, monkeypatch, ub
+):
+    auto, small = (
+        _launch(models, _matrix._subdir(tmp_path, name), monkeypatch, 64, **load)
+        for name, load in (("auto", {}), ("small", {"n_ubatch": ub}))
+    )
+    assert (_flag(auto, "--ubatch-size"), _flag(small, "--ubatch-size")) == ("2048", str(ub))
+    auto[auto.index("--ubatch-size") + 1] = str(ub)
+    assert _platforms._stable(small) == _platforms._stable(auto)

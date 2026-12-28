@@ -34,7 +34,7 @@ test("the staged plan pins its controls through the eventual load", () => {
     source.indexOf("const loadOrStage = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
   );
-  const advancedAt = flow.indexOf("const advanced = currentLoadAdvanced(opts.kind, familyOverrideRequired);");
+  const advancedAt = flow.indexOf("let advanced = currentLoadAdvanced(opts.kind, familyOverrideRequired);");
   const planAt = flow.indexOf("await getVideoDownloadPlan({");
   assert.ok(advancedAt >= 0, "the staged flow must compute the advanced snapshot");
   assert.ok(planAt >= 0, "the staged flow must request the download plan");
@@ -43,6 +43,15 @@ test("the staged plan pins its controls through the eventual load", () => {
   assert.ok(source.includes("pending.opts, pending.advanced"));
 
   assert.match(flow, /handleLoadRef\.current\(repoId, opts, advanced[,)]/);
+});
+
+test("nothing downloads before its size was accepted, or when no size could be read", () => {
+  const flow = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("// A GGUF pick can arrive"));
+  const asked = flow.indexOf("const choice = await requestConsent({");
+  assert.ok(asked > 0 && asked < flow.indexOf("const staged = stage(entries);"));
+  assert.match(flow, /if \(!choice\) \{\s*setPlannedPrecisionOptions\(null\);\s*return false;/);
+  assert.equal(flow.match(/advanced = \{ \.\.\.advanced, local_files_only: true \};/g)?.length, 2);
+  assert.ok(source.includes("local_files_only: advanced.local_files_only,"));
 });
 
 test("the video picker resolves the full GGUF footprint", () => {

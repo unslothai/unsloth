@@ -8,7 +8,7 @@ import { sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { createSsrServer } from "./helpers/vite-ssr.ts";
 
-installLocalStorageFake();
+const browser = installLocalStorageFake();
 Object.assign(window, { setTimeout, clearTimeout, dispatchEvent: () => true });
 Object.assign(window.location, { href: "http://localhost/", origin: "http://localhost" });
 Object.assign(document, {
@@ -53,6 +53,13 @@ saveExternalProviders([
 ]);
 useCharactersStore.setState({ indexLoaded: true });
 markThreadIncognito("side");
+
+test("a detached chat remembers a tool only in memory", () => {
+  const scope = "side:side";
+  useChatRuntimeStore.getState().allowToolAlways(scope, "read_file");
+  assert.ok(useChatRuntimeStore.getState().alwaysAllowToolsBySession.get(scope)?.has("read_file"));
+  assert.equal([...browser.store.keys()].some((key) => key.startsWith("unsloth_chat_always_allow")), false);
+});
 
 let ids = 0;
 const say = (role: string, text: string, extra = {}) =>
