@@ -1096,6 +1096,9 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
     for profile in ("gfx1151_hip_pin_oi", "gfx1151_torch_pin_oi"):
         add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, profile)
+    for model in ("qwen38_27b_q4kxl", "qwen4_35b_a3b_q4kxl"):
+        for group in ("rocm-linux", "rocm-win"):
+            add(group, model, 100, 4, 128, "gfx1151_torch_pin_oi")
     for group in ("vulkan-linux", "vulkan-win"):
         add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, "gfx1151_vk_pin_oi")
     for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
