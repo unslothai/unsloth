@@ -1749,6 +1749,9 @@ class PendingWrite:
         job, self._job = self._job, None
         if job is not None:
             job.close()
+            # Now: an unload that waits for this write next gives the page-locked memory back to the system.
+            job.flat = None
+            job.names_at = {}
         job = None
         stack, self._stack = self._stack, None
         if stack is not None:

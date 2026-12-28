@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gc
 import sys
+import threading
 import types
 import weakref
 
@@ -31,9 +32,13 @@ env = A.env
 REFUSED = "CUDA error: resource already mapped\nReturning 208 (CUDA_ERROR_ALREADY_MAPPED) from cuMemHostAlloc"
 
 
-def _page_lock(model, monkeypatch) -> None:
+def _page_lock(
+    model,
+    monkeypatch,
+    slab = lambda n: torch.empty(n, dtype = torch.uint8),
+) -> None:
     """What group offloading does with every weight, without a card."""
-    monkeypatch.setattr(arena_mod, "_alloc_slab", lambda n: torch.empty(n, dtype = torch.uint8))
+    monkeypatch.setattr(arena_mod, "_alloc_slab", slab)
     arena = arena_mod.PinnedArena(slab_bytes = 1 << 20)
     for t in [*model.parameters(), *model.buffers()]:
         arena_mod._repoint(t, arena.pin(t))
@@ -64,6 +69,74 @@ def test_the_write_takes_the_page_locked_copy_and_frees_its_own(
     assert held and not any(r() is not None and r().data_ptr() not in locked for r in held)
     assert pending.start() and pending.wait(60.0)
     assert A._sha(pending.result) == A._sha(ref)
+
+
+class _Finished(threading.Event):
+    """Notes what the write still holds at the moment an unload that waits for it goes on."""
+
+    def __init__(self, slabs):
+        super().__init__()
+        self.slabs, self.alive = slabs, None
+
+    def set(self):
+        gc.collect()
+        self.alive = [ref() is not None for ref in self.slabs]
+        super().set()
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_an_unload_during_the_write_leaves_a_whole_file_or_none_and_no_locked_memory(
+    env, tmp_path, monkeypatch, cancelled
+):
+    np = pytest.importorskip("numpy")
+    base, model, twin = A._two_builds(tmp_path, "int8")
+    ref = A._sync_reference(tmp_path, monkeypatch, base, twin)
+    monkeypatch.setenv(C.ENV_DIR, str(env))
+    pending = C.save_runtime_quant(model, T._fam(base), base_repo = str(base), defer = True)
+    slabs = []
+
+    def slab(nbytes):
+        room = np.zeros(nbytes, dtype = np.uint8)
+        slabs.append(weakref.ref(room))
+        return torch.from_numpy(room)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        _page_lock(model, patch, slab)
+    pending._finished = _Finished(slabs)
+    writing, unloading = threading.Event(), threading.Event()
+    real = C.write_streaming_safetensors
+
+    def held_up(
+        path,
+        tensors,
+        metadata = None,
+        cancel_check = None,
+        **kwargs,
+    ):
+        def check():
+            writing.set()
+            assert unloading.wait(30.0)
+            if cancel_check is not None:
+                cancel_check()
+
+        return real(path, tensors, metadata, cancel_check = check, **kwargs)
+
+    monkeypatch.setattr(C, "write_streaming_safetensors", held_up)
+    assert pending.start() and writing.wait(30.0)
+    del model  # what an unload does
+    gc.collect()
+    assert slabs and any(ref() is not None for ref in slabs)
+    if cancelled:
+        pending.cancel()
+    unloading.set()
+    assert (C.cancel_background_writes if cancelled else C.finish_background_writes)(30.0)
+    assert pending._finished.alive == [False] * len(slabs)
+    if cancelled:
+        assert pending.result is None and A._leftovers(env) == []
+        assert C.lookup(T._fam(base), "int8", base_repo = str(base)) is None
+    else:
+        assert A._sha(pending.result) == A._sha(ref)
 
 
 def test_page_locking_an_unrelated_tensor_leaves_the_write_alone(env, tmp_path, monkeypatch):
