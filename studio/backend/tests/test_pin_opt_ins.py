@@ -3690,7 +3690,7 @@ def test_qwen4_iq3_on_an_8_gb_card_gets_the_prompt_switches_together(tmp_path, l
         {},
         {"gpu_free_mib": (7690,)},
         {"gpu_free_mib": (8192,)},
-        {"cuda_sm": 89, "link_gbps": 15.752},  # RTX 4060: 8 lanes
+        {"cuda_sm": 89, "link_gbps": 15.752},
     ):
         assert get(args, **kw) == every, kw
     assert get(args, env = {WHOLE_MAX: "0.3"}) == {**every, WHOLE_MAX: "0.3"}
