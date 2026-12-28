@@ -2392,10 +2392,14 @@ def _json_response(parts: list[bytes]) -> Response:
 def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    # Read before the messages: a write in between then costs a re-read, never a missed change.
+    revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
     _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
     parts.append(b"}")
-    return _json_response(parts)
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    return response
 
 
 # Must match extractText in use-chat-search-index.ts.
