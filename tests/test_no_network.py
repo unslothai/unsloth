@@ -311,7 +311,7 @@ def none(host, *a, **k):
     if host in (None, "localhost", "127.0.0.1"): return real(host, *a, **k)
     looked.append(host); raise socket.gaierror(-3, "Temporary failure in name resolution")
 socket.getaddrinfo = none; reset()  # importing may have left a connection open
-t = time.time(); model, tokenizer = FastLanguageModel.from_pretrained("org/tiny", max_seq_length = 32, load_in_4bit = False, cache_dir = cache)
+t = time.time(); model, tokenizer = FastLanguageModel.from_pretrained("org/tiny", max_seq_length = 32, load_in_4bit = False)
 print("OUT " + json.dumps([looked, time.time() - t, constants.HF_HUB_OFFLINE, os.environ.get("HF_HUB_OFFLINE"),
                            bool(getattr(tokenizer, "_unsloth_local_files_only", False)), type(tokenizer).__name__]))
 """
@@ -325,13 +325,16 @@ def load(
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_ENDPOINT")
+        if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_ENDPOINT", "TRANSFORMERS_CACHE")
         and not k.startswith("UNSLOTH_")
         and not k.lower().endswith("_proxy")
     }
     env.update(
         PYTHONPATH = os.pathsep.join([ROOT, env.get("PYTHONPATH", "")]),
         PYTHONUTF8 = "1",
+        HF_HUB_CACHE = str(
+            tmp_path
+        ),  # not cache_dir: on a graphics card the config probe leaves it out
         UNSLOTH_FORCE_GPU_PATH = "1",
         **more,
     )
@@ -370,7 +373,7 @@ os.environ["HTTPS_PROXY"] = f"http://127.0.0.1:{server.getsockname()[1]}"
 """
         + LOAD[i:].split("\n")[0]
         + """
-try: FastLanguageModel.from_pretrained("org/tiny", max_seq_length = 32, load_in_4bit = False, cache_dir = cache)
+try: FastLanguageModel.from_pretrained("org/tiny", max_seq_length = 32, load_in_4bit = False)
 except Exception as error: pass  # as without this check
 print("OUT " + json.dumps([looked, [line for line in reached if line][:1]]))
 """
@@ -412,12 +415,10 @@ except Exception as error:
     (error, offline, lookups), said = load(tmp_path, code)
     assert offline is False and lookups > 3
     assert ("No network" in said) is (there == "no weights")
-    expected = (
-        "org/tiny does not appear"
-        if there == "no weights"
-        else "connect to 'https://huggingface.co'"
-    )
-    assert expected in error and "HF_HUB_OFFLINE" not in error, error
+    expected = ["connect to 'https://huggingface.co'"]
+    if there == "no weights":
+        expected = ["org/tiny does not appear", "incomplete snapshot"]  # without and with a card
+    assert any(text in error for text in expected) and "HF_HUB_OFFLINE" not in error, error
 
 
 @loads_models

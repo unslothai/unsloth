@@ -2215,6 +2215,8 @@ def _declares_no_sdpa(model_class):
 def _native_class_refuses_sdpa(model_class):
     # transformers raises on sdpa for its own classes without _supports_sdpa; remote code keeps the zoo's guess.
     module = getattr(model_class, "__module__", None) or ""
+    if module.startswith("unsloth_compiled_module"):
+        module = getattr(getattr(model_class, "config_class", None), "__module__", None) or ""
     if not (module == "transformers" or module.startswith("transformers.")):
         return False
     return getattr(model_class, "_supports_sdpa", None) is False
@@ -13434,6 +13436,9 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
     if args and args[0] == "auto" and not hasattr(BlockSwap, "stats"):
         # unsloth_zoo before prefetch_depth = "auto" takes a count only.
         args = (2,) + args[1:]
+    from .compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
+
+    save_swapped_int4_in_checkpoint_order(layers)
     try:
         return BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:

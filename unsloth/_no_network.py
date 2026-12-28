@@ -278,7 +278,7 @@ def loads_without_network(load = None, *, also = None):
                     raise
             # Outside the except, which keeps the failed load's frames and their tensors alive.
             print(
-                "Unsloth: Not all of the model is on this computer, so the Hub is asked for the rest."
+                "Unsloth: The load did not find every file it needs on this computer, so the Hub is asked."
             )
             gc.collect()
         with _this_thread(_ONLINE):

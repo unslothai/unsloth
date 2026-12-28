@@ -250,6 +250,38 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times, one_start):
     sys.modules.pop("torch", None)
 
 
+def test_each_large_torch_dll_gets_its_signed_copy_in_one_start(windows, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
+    package = tmp_path / "torch"
+    package.mkdir()
+    package.joinpath("__init__.py").write_text(
+        f"{_ONE_START}import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
+    )
+    unsigned = ["torch_cpu.dll", "torch_cuda.dll"]
+
+    def load():
+        if unsigned:
+            error = OSError(22, f'{GERMAN} Error loading "C:\\torch\\lib\\{unsigned[0]}".')
+            error.winerror = 4551
+            raise error
+
+    def sign(file, refused = False):
+        name = file.rpartition("\\")[2]
+        if not refused or name not in unsigned:
+            return False
+        unsigned.remove(name)
+        return True
+
+    monkeypatch.setattr(windows.module, "_signed_copy", sign)
+    monkeypatch.setattr(windows.module, "_try_again", lambda *a: pytest.fail("waited"))
+    for name in [name for name in sys.modules if name.partition(".")[0] == "torch"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "plan_of_torch", SimpleNamespace(load = load))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert importlib.import_module("torch").ready and not unsigned
+    sys.modules.pop("torch", None)
+
+
 @pytest.mark.parametrize(
     "package, python, named",
     [("torch", (3, 12), True), ("torch", (3, 13), False), ("scipy", (3, 12), False)],

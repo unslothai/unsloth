@@ -6,6 +6,7 @@ from .. import _fp8_copies
 from .._no_network import asked_for_offline
 from .._no_network import force_hf_offline as _force_hf_offline
 from .._no_network import reset_hf_sessions as _reset_hf_sessions  # noqa: F401  (re-exported)
+from .._rope_buffers import keep_rope_out_of_ddp
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
@@ -5919,11 +5920,12 @@ def _count_unpacked_weights(state, i):
     owned = getattr(state, "owned_names", {}).get(i)
     declared = getattr(state, "decl", {}).get(i)
     for name, _ in state.layers[i].named_parameters():
-        packed = f"{name}_packed"
-        if owned is not None and packed in owned:
+        # ModelOpt weights load as `weight` and may stay packed.
+        old = name.removesuffix("_packed") if name.endswith("_packed") else f"{name}_packed"
+        if owned is not None and old in owned:
             owned.add(name)
-        if declared is not None and packed in declared:
-            declared[name] = declared.pop(packed)
+        if declared is not None and old in declared:
+            declared[name] = declared.pop(old)
 
 
 def unpack_compressed_tensors_while_loading(state):
@@ -5940,6 +5942,10 @@ def unpack_compressed_tensors_while_loading(state):
                 state.evict = evict
             else:
                 with torch.inference_mode(False), torch.no_grad():
+                    # ModelOpt layers get compressed-tensors' names and scales first.
+                    hooks = getattr(state.model_ref(), "_unsloth_before_spill", None) or {}
+                    for finish in tuple(hooks.values()):
+                        finish(layer)
                     for module in [m for m in layer.modules() if _is_compressed(m)]:
                         unpacker[0](module)
                         if _is_compressed(module):
@@ -7453,10 +7459,6 @@ def _get_fp8_mode_and_check_settings(
     return fp8_mode
 
 
-# Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
-_ROTARY_INV_FREQ_BUFFER_NAMES = ("inv_freq", "short_inv_freq", "long_inv_freq")
-
-
 def _is_tensor_subclass_weight(t):
     """torchao.float8's training weights are not counted: they implement reshape and DDP trains them."""
     if type(t).__module__.startswith("torchao.float8"):
@@ -7522,13 +7524,9 @@ def _frozen_tensor_subclass_names_for_ddp(model, refuse_trainable = False):
 
 
 def _exclude_rope_inv_freq_from_ddp(model):
+    # Rotary inv_freq buffers stay on CPU, so DDP must skip them or NCCL crashes; redo after PEFT renames them.
+    keep_rope_out_of_ddp(model)
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
-    for module_name, module in model.named_modules():
-        for buffer_name, _ in module.named_buffers(recurse = False):
-            if buffer_name in _ROTARY_INV_FREQ_BUFFER_NAMES:
-                fqn = f"{module_name}.{buffer_name}" if module_name else buffer_name
-                if fqn not in ignored:
-                    ignored.append(fqn)
     try:
         for fqn in _frozen_tensor_subclass_names_for_ddp(model):
             if fqn not in ignored:
