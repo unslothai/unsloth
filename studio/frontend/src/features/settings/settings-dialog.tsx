@@ -330,14 +330,14 @@ const TABS: TabDef[] = [
     icon: ApiIcon,
   },
   {
-    id: "remote-lan",
-    labelKey: "settings.tabs.remoteLan",
-    icon: HomeWifiIcon,
-  },
-  {
     id: "connections",
     labelKey: "settings.tabs.connections",
     icon: CloudIcon,
+  },
+  {
+    id: "remote-lan",
+    labelKey: "settings.tabs.remoteLan",
+    icon: HomeWifiIcon,
   },
   {
     id: "accounts",
@@ -418,7 +418,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
+    ids: ["connectors", "api-keys", "connections", "remote-lan", "agents"],
   },
   {
     headingKey: "settings.navGroups.assistants",

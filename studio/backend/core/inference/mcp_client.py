@@ -694,11 +694,13 @@ _STDIO_STDERR: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar(
     "_STDIO_STDERR", default = None
 )
 _STDERR_TAIL_CHARS = 600
+_STDERR_LOG_CHARS = 4000
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class StdioStderr:
     tail = ""
+    log = ""
 
 
 @contextmanager
@@ -729,7 +731,10 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         from utils.native_path_leases import redact_native_paths
 
         # Redact first: whitespace folding or truncation can split a registered path.
-        text = " ".join(redact_native_paths(text).split())
+        text = redact_native_paths(text)
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        captured.log = "\n".join(lines)[-_STDERR_LOG_CHARS:]
+        text = " ".join(text.split())
         if len(text) > _STDERR_TAIL_CHARS:
             text = "..." + text[-_STDERR_TAIL_CHARS:]
         captured.tail = text

@@ -41,7 +41,9 @@ async function ask(init?: RequestInit): Promise<ExampleMarks> {
     },
   });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
-  return ((await response.json()) as { examples: ExampleMarks }).examples;
+  const { examples } = (await response.json()) as { examples?: ExampleMarks };
+  if (!examples) throw new Error("No examples in the answer");
+  return examples;
 }
 
 export function loadExampleMarks(): Promise<void> {
@@ -108,14 +110,19 @@ export async function markExamples(
   }
 }
 
-export async function removeExamples(ids: readonly string[]) {
+export async function removeExamples(
+  ids: readonly string[],
+  noun: "image" | "clip" = "image",
+) {
   if (ids.length === 0) return;
   const { marks } = useExampleMarks.getState();
   const before = Object.fromEntries(ids.map((id) => [id, marks[id] ?? null]));
   const gone = Object.fromEntries(ids.map((id) => [id, "removed" as const]));
   if (!(await markExamples(gone))) return;
   toast(
-    ids.length === 1 ? "Image deleted" : `${ids.length} images deleted`,
+    ids.length === 1
+      ? `${noun[0].toUpperCase()}${noun.slice(1)} deleted`
+      : `${ids.length} ${noun}s deleted`,
     {
       action: { label: "Undo", onClick: () => void markExamples(before) },
     },

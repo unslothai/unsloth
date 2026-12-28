@@ -256,6 +256,48 @@ def test_wheel_that_does_not_load_is_removed(uv, has_uv, uninstall):
     assert run.installer_calls[-1] == uninstall
 
 
+def test_a_kernel_that_smart_app_control_blocks_is_named_so(uv, capsys):
+    uv(True)
+    blocked = (
+        "ImportError: DLL load failed while importing causal_conv1d_cuda: "
+        "An Application Control policy has blocked this file."
+    )
+    run = _Runner([False, False])
+    refuse = lambda cmd, **kwargs: SimpleNamespace(
+        **{**vars(run(cmd, **kwargs)), "stderr": blocked}
+    )
+    assert (
+        kernel_install.install_kernel("causal_conv1d", _COLAB, run = refuse, exists = lambda url: True)
+        == 1
+    )
+    said = capsys.readouterr().out
+    assert "blocked by Windows Smart App Control" in said and "does not load with" not in said
+
+
+@pytest.mark.parametrize("has_uv", [True, False])
+@pytest.mark.parametrize("on, installed", [(True, 0), (True, 1), (False, 0)])
+def test_a_new_wheel_gets_its_signed_copies_before_it_is_tried(monkeypatch, has_uv, on, installed):
+    monkeypatch.setattr(wheel_utils.shutil, "which", lambda name: "uv" if has_uv else None)
+    monkeypatch.setattr(wheel_utils, "smart_app_control_is_on", lambda: on)
+    signed, tried = [], []
+    monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", "x")
+
+    def sign(cmd, env, **kwargs):
+        assert "UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET" not in env
+        signed.append((cmd[2:], len(tried)))
+
+    monkeypatch.setattr(wheel_utils.subprocess, "run", sign)
+
+    def run(cmd, **kwargs):
+        tried.append(cmd)
+        return SimpleNamespace(returncode = installed)
+
+    url = f"{_OURS}/causal_conv1d-1.7.0%2Bcu13torch2.14cxx11abiTRUE-cp313-cp313-win_amd64.whl"
+    wheel_utils.install_wheel(url, python_executable = "python", use_uv = has_uv, run = run)
+    client = str(_REPO / "unsloth" / "_windows_signed_files.py")
+    assert signed == ([([client, "causal_conv1d"], 1)] if on and not installed else [])
+
+
 def test_dry_run_prints_url_only(capsys):
     run = _Runner([])
     assert (

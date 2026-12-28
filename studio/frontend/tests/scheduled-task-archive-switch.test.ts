@@ -90,7 +90,7 @@ const { TaskDialog } = loadDialog(
       useChatRuntimeStore: (select: (state: unknown) => unknown) =>
         select({ params: { checkpoint: null }, supportsReasoning: false, reasoningStyle: "", reasoningAlwaysOn: false }),
       useExternalProvidersStore: (select: (state: unknown) => unknown) =>
-        select({ providers: [], connectionsEnabled: false }),
+        select({ providers: [] }),
     },
     "@/features/chat/components/thinking-note": { ThinkingNote: none },
     "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },

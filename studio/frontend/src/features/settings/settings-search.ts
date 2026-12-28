@@ -38,6 +38,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
     "settings.general.notifications.showLoadedModels",
+    "settings.general.notifications.showMiniPlayer",
     "settings.general.notifications.updateReminders",
     "settings.general.previewSharing.sectionTitle",
     "settings.general.previewSharing.enableLabel",

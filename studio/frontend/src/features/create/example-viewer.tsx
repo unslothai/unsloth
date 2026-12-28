@@ -27,6 +27,7 @@ export interface WallExample {
   name: string;
   src: string;
   size: readonly [number, number];
+  bytes: number;
   prompt: string;
   style: string;
   versions?: readonly { src: string; change: string; prompt: string }[];

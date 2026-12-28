@@ -55,6 +55,7 @@ import {
   useHfTokenStore,
   useHubModelSearch,
 } from "@/features/hub";
+import { soundStarted } from "@/features/library/audio-playback";
 import { useDebouncedValue, useWheelScrollRef } from "@/hooks";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -143,8 +144,23 @@ const DICTATION_LANGUAGES: { value: string; label: string }[] = [
   { value: "ru-RU", label: "Русский" },
   { value: "sv-SE", label: "Svenska" },
   { value: "da-DK", label: "Dansk" },
+  { value: "fi-FI", label: "Suomi" },
+  { value: "nl-NL", label: "Nederlands" },
+  { value: "pl-PL", label: "Polski" },
+  { value: "cs-CZ", label: "Čeština" },
+  { value: "hu-HU", label: "Magyar" },
+  { value: "ro-RO", label: "Română" },
+  { value: "mk-MK", label: "Македонски" },
+  { value: "uk-UA", label: "Українська" },
+  { value: "el-GR", label: "Ελληνικά" },
+  { value: "tr-TR", label: "Türkçe" },
+  { value: "id-ID", label: "Bahasa Indonesia" },
+  { value: "ms-MY", label: "Bahasa Melayu" },
+  { value: "vi-VN", label: "Tiếng Việt" },
+  { value: "th-TH", label: "ไทย" },
   { value: "hi-IN", label: "हिन्दी" },
   { value: "ar-SA", label: "العربية" },
+  { value: "fa-IR", label: "فارسی" },
   { value: "he-IL", label: "עברית" },
 ];
 
@@ -575,9 +591,6 @@ export function VoiceTab() {
   const ttsVolume = useVoiceSettingsStore((s) => s.ttsVolume);
   const setTtsVolume = useVoiceSettingsStore((s) => s.setTtsVolume);
   const sttConnections = ttsConnections;
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const hasSttConnections = sttConnections.length > 0;
   const hasSelectedSttConnection = sttConnections.some(
     (connection) => connection.id === sttProviderId,
@@ -1175,6 +1188,11 @@ export function VoiceTab() {
   };
 
   useEffect(() => stopPreview, [stopPreview]);
+  const sounding = previewing && !preparingPreview;
+  useEffect(
+    () => (sounding ? soundStarted(stopPreview) : undefined),
+    [sounding, stopPreview],
+  );
 
   if (subpage === "recents") {
     return (
@@ -1295,7 +1313,6 @@ export function VoiceTab() {
               <SelectItem
                 value="custom"
                 data-testid="dictation-engine-custom"
-                disabled={!connectionsEnabled}
               >
                 {t("settings.voice.dictation.engineCustom")}
               </SelectItem>
@@ -1312,7 +1329,7 @@ export function VoiceTab() {
               <Select
                 value={hasSelectedSttConnection ? sttProviderId : undefined}
                 onValueChange={setSttProviderId}
-                disabled={!connectionsEnabled || !hasSttConnections}
+                disabled={!hasSttConnections}
               >
                 <SelectTrigger
                   aria-label={t("settings.voice.dictation.connectionLabel")}

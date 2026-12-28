@@ -61,6 +61,7 @@ export type SettingsScrollTarget =
   | "remote-lan-cors"
   | "resources-caches"
   | "resources-engines"
+  | "resources-floating-window"
   | "resources-model-memory"
   | "sandbox-os"
   | "sandbox-permissions";
@@ -219,6 +220,7 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "remote-lan-cors": "remote-lan",
   "resources-caches": "resources",
   "resources-engines": "resources",
+  "resources-floating-window": "resources",
   "resources-model-memory": "resources",
   "sandbox-os": "sandbox",
   "sandbox-permissions": "sandbox",

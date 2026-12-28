@@ -107,9 +107,10 @@ def test_vision_loader_hooks_after_the_custom_dtype_code():
         if test != "custom_datatype is not None":
             continue
         body = ast.unparse(node)
-        if "exec(custom_datatype)" not in body:
+        run = "_run_custom_datatype(custom_datatype, model)"
+        if run not in body:
             continue
         assert "cast_mixed_linear_inputs(model, torch_dtype)" in body
-        assert body.index("exec(custom_datatype)") < body.index("cast_mixed_linear_inputs(")
+        assert body.index(run) < body.index("cast_mixed_linear_inputs(")
         return
-    pytest.fail("custom_datatype exec block not found in vision.py")
+    pytest.fail("custom_datatype block not found in vision.py")

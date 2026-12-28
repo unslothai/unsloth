@@ -149,7 +149,7 @@ function makeWorld() {
     useSkillsCatalog: () => ({ skills: [], initialized: true, error: null }),
     useChatProjects: () => ({ projects: [] }),
     useModelDisplayNamesVersion: () => 0,
-    useExternalProvidersStore: (select: any) => select({ providers: [], connectionsEnabled: false }),
+    useExternalProvidersStore: (select: any) => select({ providers: [] }),
     parseExternalModelId: () => null,
     subscribeModelCatalog: nothing,
     modelCatalogVersion: () => 0,

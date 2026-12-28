@@ -20,8 +20,10 @@ import inspect
 import math
 import os
 import re
+import shutil
 import sys
 import textwrap
+import threading
 import warnings
 import weakref
 import contextlib
@@ -43,6 +45,7 @@ from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
 from ._compute_device import compute_device
 from ._method_to_wrap import method_to_wrap
+from ._reference_marker import BASE_REFERENCE_MARKER, mark_base_reference, refuse_other_reference
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
@@ -474,7 +477,13 @@ def PatchRL(FastLanguageModel):
     from transformers.trainer_pt_utils import nested_detach
 
     @torch.no_grad()
-    def unsloth_prediction_step(self, model, inputs, prediction_loss_only, ignore_keys):
+    def unsloth_prediction_step(
+        self,
+        model,
+        inputs,
+        prediction_loss_only,
+        ignore_keys = None,
+    ):
         has_labels = (
             False
             if len(self.label_names) == 0
@@ -494,7 +503,12 @@ def PatchRL(FastLanguageModel):
                 inputs = {**inputs, "use_cache": False}
         if ignore_keys is None:
             if hasattr(self.model, "config"):
-                ignore_keys = getattr(self.model.config, "keys_to_ignore_at_inference", [])
+                # transformers 5 names the KV cache "cache".
+                ignore_keys = getattr(
+                    self.model.config,
+                    "keys_to_ignore_at_inference",
+                    ["past_key_values", "cache"],
+                )
             else:
                 ignore_keys = []
 
@@ -551,18 +565,20 @@ def PatchRL(FastLanguageModel):
                 else:
                     loss = None
                     with self.compute_loss_context_manager():
-                        tokenized_output = self.processing_class(
-                            inputs["prompt"],
-                            padding = True,
-                            truncation = True,
-                            return_tensors = "pt",
-                        ).to(model.device)
-                        outputs = model(**tokenized_output)
+                        if "prompt" in inputs:
+                            inputs = self.processing_class(
+                                inputs["prompt"],
+                                padding = True,
+                                truncation = True,
+                                return_tensors = "pt",
+                            ).to(model.device)
+                        outputs = model(**inputs)
                     if isinstance(outputs, dict):
                         logits = tuple(v for k, v in outputs.items() if k not in ignore_keys)
                     else:
                         logits = outputs
-                    if self.args.past_index >= 0:
+                    # transformers 5 has no past_index.
+                    if getattr(self.args, "past_index", -1) >= 0:
                         self._past = outputs[self.args.past_index - 1]
         finally:
             # A raising eval must not leave UNSLOTH_RETURN_LOGITS=1 on, which blocks packing and padding-free
@@ -5044,6 +5060,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap the vLLM LoRA rounding for {RLTrainer_name}: {e}")
 
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        from ._neftune import wrap_rollout_scoring
+        wrap_rollout_scoring(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+
     if trainer_file == "rloo_trainer":
         # Restore eval mode after generation's for_training(), or RLOO eval batches fill the training buffer.
         try:
@@ -5346,8 +5366,6 @@ def _patch_base_reference_resume(cls):
         return
     from .fsdp2_native import is_native_fsdp2
 
-    marker = "unsloth_base_reference"
-
     @functools.wraps(save)
     def _save(
         self,
@@ -5358,12 +5376,16 @@ def _patch_base_reference_resume(cls):
         result = save(self, output_dir, *args, **kwargs)
         folder = str(output_dir or self.args.output_dir)
         if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
-            path = os.path.join(folder, marker)
-            if getattr(self, "_unsloth_base_reference", False):
-                with open(path, "w", encoding = "utf-8") as f:
-                    f.write("1\n")
-            elif os.path.isfile(path):
-                os.remove(path)
+            mark_base_reference(self, folder)
+            if (
+                getattr(self, "_unsloth_base_reference", False)
+                and getattr(self.args, "should_save", True)
+                and is_native_fsdp2(self.model)
+                and "ref" in self.model.peft_config
+                and os.path.dirname(os.path.realpath(folder))
+                == os.path.realpath(self.args.output_dir)
+            ):
+                shutil.rmtree(os.path.join(folder, "ref"), ignore_errors = True)
         return result
 
     @functools.wraps(load)
@@ -5373,26 +5395,55 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
-        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
-        result = load(self, resume_from_checkpoint, model = model, **kwargs)
-        if trainer_ref:
-            self.model._unsloth_trainer_ref = True
-        # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
+        if model is not None:
+            refuse_other_reference(self, resume_from_checkpoint)
+        was_base = getattr(self, "_unsloth_base_reference", None)
+        configs = getattr(self.model, "peft_config", None)
         if (
-            model is None
-            and not is_native_fsdp2(self.model)
-            and getattr(self, "_unsloth_base_reference", None) is False
-            and getattr(self, "ref_model", None) is None
-            and "ref" in getattr(self.model, "peft_config", {})
-            and os.path.isfile(os.path.join(resume_from_checkpoint, marker))
-            and not os.path.isdir(os.path.join(resume_from_checkpoint, "ref"))
+            model is not None
+            or was_base is None
+            or not configs
+            or getattr(self, "ref_model", None) is not None
         ):
-            self.model.delete_adapter("ref")
+            return load(self, resume_from_checkpoint, model = model, **kwargs)
+        native = is_native_fsdp2(self.model)
+        folder = os.path.join(resume_from_checkpoint, "ref")
+        saved = os.path.isfile(os.path.join(folder, "adapter_config.json"))
+        # With the marker, "ref/" is left from an older run in the same output_dir.
+        base = os.path.isfile(os.path.join(resume_from_checkpoint, BASE_REFERENCE_MARKER)) or (
+            was_base and not saved
+        )
+        had_ref = "ref" in configs
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
+        added = saved and not had_ref and not (native and base)
+        if added:
+            # Add first: load fills only known adapters; transformers 4 would skip the policy beside an unknown one.
+            _add_frozen_adapter(self.model, "ref", folder)
+        before = None
+        if saved and not base and (added or getattr(self.args, "precompute_ref_log_probs", False)):
+            before = _reference_digest(self.model)
+        result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if added or trainer_ref:
+            self.model._unsloth_trainer_ref = True
+        if base:
             self._unsloth_base_reference = True
-            _rescore_base_reference(self)
-            logger.info(
-                "Unsloth: this checkpoint was trained against the base model, so the base stays the reference."
-            )
+            if "ref" in self.model.peft_config and not native:
+                self.model.delete_adapter("ref")
+            if had_ref:
+                _rescore_base_reference(self)
+                logger.info(
+                    "Unsloth: this checkpoint was trained against the base model, so the base stays the reference."
+                )
+        elif saved:
+            self._unsloth_base_reference = False
+            after = before and _reference_digest(self.model)
+            if added and after == before:
+                raise RuntimeError(
+                    f"Unsloth: could not load the reference adapter this run was trained against from {folder}. "
+                    "Start from the adapter the first run started from, then resume."
+                )
+            if after != before:
+                _rescore_base_reference(self, "-unsloth-saved-ref-" + after)
         return result
 
     _load_from_checkpoint._unsloth_base_resume = True
@@ -5400,12 +5451,39 @@ def _patch_base_reference_resume(cls):
     cls._load_from_checkpoint = _load_from_checkpoint
 
 
-def _rescore_base_reference(trainer):
+def _add_frozen_adapter(model, name, folder):
+    from peft import LoraConfig, PeftConfig
+
+    config = PeftConfig.from_pretrained(folder, local_files_only = True)
+    if isinstance(config, LoraConfig):
+        config.init_lora_weights = True  # PiSSA and friends would split the base weights again
+    config.inference_mode = True
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    model.add_adapter(name, config)
+    for p in trainable:
+        p.requires_grad_(True)
+
+
+def _reference_digest(model):
+    import hashlib
+
+    from accelerate.utils import gather_object
+
+    digest = hashlib.sha256()
+    for name, param in model.named_parameters():
+        if ".ref." in name or name.endswith(".ref"):
+            digest.update(name.encode())
+            _hash_in_pieces(digest, param.to_local() if hasattr(param, "to_local") else param)
+    ranks = gather_object([digest.hexdigest()])
+    return hashlib.sha256("".join(ranks).encode()).hexdigest()
+
+
+def _rescore_base_reference(trainer, reference = "-unsloth-base"):
     args = trainer.args
     if not getattr(args, "precompute_ref_log_probs", False):
         return
     if getattr(trainer, "_precompute_model_hash", None) is not None:
-        trainer._precompute_model_hash += "-unsloth-base"
+        trainer._precompute_model_hash += reference
 
     def rescore(dataset, name, batch_size):
         columns = [c for c in dataset.column_names if re.fullmatch(r"ref(erence)?_(\w+_)?logps", c)]
@@ -5642,6 +5720,33 @@ def _mask_hash_in_strings(source):
     for start, end in reversed(spans):
         source = source[:start] + source[start:end].replace("#", _HASH_IN_STRING) + source[end:]
     return source
+
+
+def _stop_rollouts_on_every_eos(source):
+    if "self.eos_token_ids =" in source:
+        return source
+    owner = r"(self\._tokenizer|tokenizer|self)\.eos_token_id"
+    generated, given = re.subn(
+        rf'"eos_token_id": {owner},',
+        r'"eos_token_id": _unsloth_rollout_stop_ids(self, \1, model),',
+        source,
+    )
+    trimmed, cut = re.subn(
+        rf"is_eos = completion_ids == {owner}",
+        r"is_eos = torch.isin(completion_ids, completion_ids.new_tensor(_unsloth_rollout_stop_ids(self, \1)))",
+        generated,
+    )
+    if (given, cut) != (1, 1):
+        return source
+    trimmed = re.sub(
+        rf"eos_and_pad = \[{owner},",
+        r"eos_and_pad = [*_unsloth_rollout_stop_ids(self, \1),",
+        trimmed,
+    )
+    return (
+        "from unsloth.models.rl_replacements import rollout_stop_ids as _unsloth_rollout_stop_ids\n"
+        + trimmed
+    )
 
 
 def patch_functions(
@@ -5947,6 +6052,8 @@ def patch_functions(
     RLTrainer_source = RLTrainer_source.replace(
         f"class {RLTrainer_name}", f"class _Unsloth{RLTrainer_name}", 1
     )
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_source = _stop_rollouts_on_every_eos(RLTrainer_source)
     return RLTrainer_source
 
 
@@ -6178,6 +6285,44 @@ def _first_tensor_device(args, kwargs):
     return None
 
 
+_ROUTER_LOSS = threading.local()
+
+
+def _router_loss_on_head_device():
+    """TRL adds the router loss, computed on the first router's GPU, to a loss on the head's GPU."""
+    from transformers.models.mixtral import modeling_mixtral as mixtral
+
+    router_loss = mixtral.load_balancing_loss_func
+    if getattr(router_loss, "_unsloth_on_head_device", False):
+        return
+
+    @functools.wraps(router_loss)
+    def load_balancing_loss_func(*args, **kwargs):
+        loss = router_loss(*args, **kwargs)
+        device = getattr(_ROUTER_LOSS, "device", None)
+        return loss.to(device) if device is not None and isinstance(loss, torch.Tensor) else loss
+
+    load_balancing_loss_func._unsloth_on_head_device = True
+    mixtral.load_balancing_loss_func = load_balancing_loss_func
+
+
+def _router_loss_device(model, kwargs):
+    try:
+        text_config = model.config.get_text_config()
+        wanted = getattr(text_config, "output_router_logits", False)
+        if not kwargs.get("output_router_logits", wanted):
+            return None
+        head = model.get_output_embeddings()
+        meta = getattr(head, "unsloth_weight_meta", None)  # a packed head would unpack for .weight
+        device = (meta() if callable(meta) else head.weight).device
+        if device.type == "meta" and getattr(head, "_hf_hook", None) is not None:
+            device = head._hf_hook.execution_device
+        _router_loss_on_head_device()
+    except (ImportError, AttributeError):
+        return None
+    return device
+
+
 class _ApplyOnInputDevice:
     # Triton launches on the current device, not the tensors': off it, TRL's log-prob kernel returns inf.
     _unsloth_device_patched = True
@@ -6259,9 +6404,14 @@ def patch_trl_fused_lm_head_devices():
 
         @functools.wraps(fused_forward)
         def forward(*f_args, **f_kwargs):
-            outputs = fused_forward(*f_args, **f_kwargs)
             if not f_kwargs.get("fused_lm_head", False):
-                return outputs
+                return fused_forward(*f_args, **f_kwargs)
+            outer = getattr(_ROUTER_LOSS, "device", None)
+            _ROUTER_LOSS.device = _router_loss_device(model, f_kwargs)
+            try:
+                outputs = fused_forward(*f_args, **f_kwargs)
+            finally:
+                _ROUTER_LOSS.device = outer
             device = _first_tensor_device(f_args, f_kwargs)
             if device is None:
                 return outputs
@@ -8734,6 +8884,9 @@ def PatchFastRL(
         return
     # Must run before patch_trl_rl_trainers: trl modules imported after the sys.modules walk keep the old binding.
     patch_trl_disable_gradient_checkpointing()
+    from ._neftune import patch_trl_use_adapter
+
+    patch_trl_use_adapter()
     try:
         import trl.trainer.utils  # noqa: F401
         from ..import_fixes import fix_trl_fused_lm_head_backbone

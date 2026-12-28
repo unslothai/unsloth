@@ -2666,7 +2666,6 @@ export const Thread: FC<{
   );
   const activeThreadId = useShownThreadId();
   const threadId = targetThreadId ?? activeThreadId ?? null;
-  // Turn ticks would count a character chat's hidden turns.
   const inCharacterChat = useInCharacterChat();
   const inClawThread = useInClawThread();
   const aui = useAui();
@@ -2906,7 +2905,7 @@ export const Thread: FC<{
             </AuiIf>
           )}
 
-          {inCharacterChat ? null : <TurnNavigator viewportRef={viewportElRef} />}
+          <TurnNavigator viewportRef={viewportElRef} />
 
           {/* Drop-in for ThreadPrimitive.Messages that mounts only the rows near the reader; completeProgressiveMounts mounts all. One shared element per row (#9042), see thread-window.ts. */}
           <ProgressiveMessages
@@ -7203,11 +7202,7 @@ const WebSearchToggle: FC = () => {
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null
@@ -7522,11 +7517,7 @@ const ComposerToolsMenu: FC<{
   );
   const [skillsSwitchOn] = useSkillsSwitch();
   const setReasoningEnabled = useChatRuntimeStore((s) => s.setReasoningEnabled);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const externalSelection = parseExternalModelId(checkpoint);
   const selectedExternalProvider =
     externalSelection != null

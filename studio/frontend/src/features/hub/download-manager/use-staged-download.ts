@@ -40,6 +40,7 @@ export interface StagedDownloadProgress {
   downloadedBytes: number;
   totalBytes: number;
   plan: number;
+  etaSeconds: number;
 }
 
 export interface StagedDownloadEntry {
@@ -298,10 +299,25 @@ export function useStagedDownload({
   const downloadedBytes = queue ? Math.max(0, staged.bytes - remainingBytes) + currentBytes : 0;
   const totalBytes = queue ? staged.bytes : 0;
   const plan = staged.plan;
+  const etaSeconds = Math.round(Math.max(0, ...jobs.map((job) => job?.etaSeconds ?? 0)));
   const progress = useMemo<StagedDownloadProgress | null>(
-    () => (totalBytes > 0 ? { downloadedBytes, totalBytes, plan } : null),
-    [downloadedBytes, totalBytes, plan],
+    () => (totalBytes > 0 ? { downloadedBytes, totalBytes, plan, etaSeconds } : null),
+    [downloadedBytes, totalBytes, plan, etaSeconds],
   );
+  const cancel = useCallback(() => {
+    const entries = queueRef.current;
+    if (!entries) return;
+    generation.current += 1;
+    run.current?.staged.cancel();
+    run.current = null;
+    for (const entry of entries) {
+      const { job } = entryJob(useDownloadManagerStore.getState(), entry, variantOf(entry));
+      if (job?.state === "running") void downloadManager.cancel(job.key);
+    }
+    queueRef.current = null;
+    setQueue(null);
+    onCancelledRef.current?.();
+  }, [variantOf]);
 
-  return { stage, remaining: queue, staging: queue !== null, progress };
+  return { stage, cancel, remaining: queue, staging: queue !== null, progress };
 }

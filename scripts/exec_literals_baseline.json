@@ -557,10 +557,17 @@
     },
     {
       "file": "unsloth/models/vision.py",
-      "sink": "exec",
-      "digest": "8859505e5f6b735d",
+      "sink": "compile",
+      "digest": "fe7cc9dd3720bd2b",
       "count": 1,
-      "reason": "The two code fields of UNSLOTH_FORCE_CUSTOM_DTYPE. Since #9777 they run only when this process is the one that set the variable; an inherited value is neutralised."
+      "reason": "The first code field of UNSLOTH_FORCE_CUSTOM_DTYPE. Since #9777 it runs only when this process is the one that set the variable; an inherited value is neutralised."
+    },
+    {
+      "file": "unsloth/models/vision.py",
+      "sink": "exec",
+      "digest": "99fea59312e48819",
+      "count": 1,
+      "reason": "The first code field of UNSLOTH_FORCE_CUSTOM_DTYPE. Since #9777 it runs only when this process is the one that set the variable; an inherited value is neutralised."
     },
     {
       "file": "unsloth/models/vision.py",

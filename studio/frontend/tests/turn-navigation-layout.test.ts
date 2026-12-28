@@ -57,10 +57,10 @@ test("scrolling restyles no rail markers: no colour transition, no inherited fad
 
 test("turn navigation is on by default and stays off once turned off", async () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  // A character chat hides it; everywhere else it sits right before the messages.
+  // Every chat has it, character and assistant chats included, right before the messages.
   assert.match(
     thread,
-    /\{inCharacterChat \? null : <TurnNavigator viewportRef=\{viewportElRef\} \/>\}\s*\{\/\* Drop-in for ThreadPrimitive\.Messages/,
+    /\n\s*<TurnNavigator viewportRef=\{viewportElRef\} \/>\s*\{\/\* Drop-in for ThreadPrimitive\.Messages/,
   );
   const prefs = readSrc("features/chat/stores/chat-preferences-store.ts");
   assert.match(prefs, /showTurnNavigation: true,/);

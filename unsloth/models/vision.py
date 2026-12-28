@@ -162,6 +162,14 @@ def _is_bare_feature_extractor(processor):
     return isinstance(processor, FeatureExtractionMixin)
 
 
+def _run_custom_datatype(code, root):
+    """Runs a model's registered dtype code (`register_custom_dtype`) with `name` and `module` of every module of `root`."""
+    code = compile(code, "<custom dtype>", "exec")
+    with torch.no_grad():
+        for name, module in root.named_modules():
+            exec(code, globals(), {"name": name, "module": module})
+
+
 def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs):
     """A BERT classifier counts positions from the left, so non-generating models keep their published side."""
     from ..save import _never_generates
@@ -321,6 +329,7 @@ from .loader_utils import (
     _restore_dropped_fp8_scales,
     _dequantize_multihead_attention_out_proj,
     _prepare_compressed_tensors_model,
+    unpack_compressed_tensors_while_loading,
     quantize_moe_experts_if_requested,
     _dequantize_bitsandbytes_for_full_finetuning,
     planner_class_mismatch_reason,
@@ -6352,6 +6361,13 @@ class FastBaseModel:
                             ),
                             keep_fp8_experts_below_sm89(_keep_fp8_experts),
                         ):
+                            if _block_swap_state is not None and _offload_layers:
+                                unpack_compressed_tensors_while_loading(_block_swap_state)
+                            if _block_swap_state is not None and custom_datatype is not None:
+                                # A layer that goes to disk while loading is cast first: later it has no values.
+                                _block_swap_state.before_spill = functools.partial(
+                                    _run_custom_datatype, custom_datatype
+                                )
                             try:
                                 model = auto_model.from_pretrained(
                                     model_name,
@@ -6696,9 +6712,8 @@ class FastBaseModel:
                 ) and hasattr(module, "weight"):
                     module._pre_set_compute_dtype = torch.float32
         if custom_datatype is not None:
+            _run_custom_datatype(custom_datatype, model)
             with torch.no_grad():
-                for jj, (name, module) in enumerate(model.named_modules()):
-                    exec(custom_datatype)
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
@@ -7193,6 +7208,7 @@ class FastBaseModel:
             _placement = gguf_offload_placement_message(_block_swap_state)
             if _placement is not None:
                 print(_placement)
+        check_layers_on_disk(_block_swap_state)
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model,

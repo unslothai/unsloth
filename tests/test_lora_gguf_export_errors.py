@@ -567,11 +567,14 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
 
     packed = types.ModuleType("unsloth.models.gguf_packed")
     packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
+    packed.is_gguf_dense_load = lambda model: getattr(model, "dense", False)
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
     model = _Peft()
     model.modules = lambda: []
     assert note(model, ["q4_k_m"]) is None
-    model.packed = True
+    model.dense = True
+    assert "q4_k_m" in note(model, ["q4_k_m"])
+    model.dense, model.packed = False, True
     for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):

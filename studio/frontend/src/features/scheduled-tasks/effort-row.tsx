@@ -55,9 +55,8 @@ type ConnectionChoice = { id: string; modelId: string; provider: ExternalProvide
 
 export function useTaskConnection(model: string | null): ConnectionChoice | undefined {
   const providers = useExternalProvidersStore((state) => state.providers);
-  const connectionsEnabled = useExternalProvidersStore((state) => state.connectionsEnabled);
   return useMemo(() => {
-    if (model === null || !connectionsEnabled) return undefined;
+    if (model === null) return undefined;
     for (const provider of providers) {
       for (const modelId of provider.models) {
         const id = buildExternalModelId(provider.id, modelId);
@@ -65,7 +64,7 @@ export function useTaskConnection(model: string | null): ConnectionChoice | unde
       }
     }
     return undefined;
-  }, [model, providers, connectionsEnabled]);
+  }, [model, providers]);
 }
 
 type EffortMenu = {

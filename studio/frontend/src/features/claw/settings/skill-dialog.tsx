@@ -7,5 +7,6 @@ import { ChatSkillsDialog } from "@/features/chat/components/chat-skills-dialog"
 export function SkillDialog({ skill, onClose }: { skill: string | null; onClose: () => void }): ReactElement | null {
   // The dialog starts over whenever its target is a new object.
   const target = useMemo(() => (skill ? { kind: "skill" as const, key: skill } : null), [skill]);
-  return target ? <ChatSkillsDialog target={target} onClose={onClose} /> : null;
+  // Only a new skill offers an import, and this dialog opens a saved one.
+  return target ? <ChatSkillsDialog target={target} onClose={onClose} onImport={onClose} /> : null;
 }
