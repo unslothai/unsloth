@@ -225,6 +225,14 @@ OOM = (
         (MemoryError(), "win32", 40_000, True),
         (MemoryError(), "linux", None, True),
         (RuntimeError(OOM), "win32", 700, True),
+        # what the driver answered on an RTX 5090 PC with 0 to 1.9 GB left to promise
+        (
+            RuntimeError("CUDA error: unknown error\nSearch for `cudaErrorUnknown'"),
+            "win32",
+            50,
+            True,
+        ),
+        (RuntimeError("CUDA error: resource already mapped"), "win32", 1900, True),
         (RuntimeError(OOM), "win32", 40_000, False),
         (RuntimeError(OOM), "win32", None, False),
         (RuntimeError(OOM), "linux", None, False),
@@ -240,6 +248,12 @@ def test_the_error_names_the_memory_that_ran_out(monkeypatch, exc, platform, roo
     monkeypatch.undo()
     assert [batched.HOST_MEMORY_DETAIL in t for t in texts] == [pc, pc]
     assert [("smaller" in t) for t in texts] == [not pc, not pc]
+
+
+def test_an_unknown_driver_error_with_memory_left_is_not_called_a_full_pc(monkeypatch):
+    monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: 40_000)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not batched.ran_out_of_host_memory(RuntimeError("CUDA error: unknown error"))
 
 
 def test_folding_a_lora_into_the_weights_ends_a_write_that_reads_them(env, tmp_path):

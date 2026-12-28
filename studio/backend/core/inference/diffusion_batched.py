@@ -149,8 +149,9 @@ HOST_MEMORY_DETAIL = (
     "The computer ran out of memory (RAM plus page file), not the graphics card. Close other programs, or enlarge the "
     "page file on Windows, then try again."
 )
-# Below this Windows refuses memory to the card's driver too, which reports it as the card being full.
+# Below this Windows refuses memory to the card's driver too, which answers with any of these.
 _COMMIT_EXHAUSTED_MIB = 2048
+_COMMIT_EXHAUSTED_MARKS = ("out of memory", "resource already mapped", "cuda error: unknown error")
 
 
 def ran_out_of_host_memory(exc: BaseException) -> bool:
@@ -160,7 +161,7 @@ def ran_out_of_host_memory(exc: BaseException) -> bool:
     text = str(exc).lower()
     if "cumemhostalloc" in text:
         return True
-    if sys.platform != "win32" or "out of memory" not in text:
+    if sys.platform != "win32" or not any(mark in text for mark in _COMMIT_EXHAUSTED_MARKS):
         return False
     try:
         from .diffusion_fast_load import _commit_room_mib
