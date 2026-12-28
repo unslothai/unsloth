@@ -19311,14 +19311,18 @@ _QWEN4_STEP_CARDS = (
 )
 
 
+# The block selection past 2,048 tokens of chat, and the projections beside it.
+_QWEN4_BLOCK_SELECTION = (
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
 # Timed only with the whole model on a 32 GB card. GGML_CUDA_HC_STEP_FUSE stays off: "1" does nothing there, "2" is slower.
 _QWEN4_STEP_RTX50_KERNELS = (
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
-    "GGML_CUDA_QSA_INDEX_STEP",
-    "GGML_CUDA_QSA_STEP_SELECT",
-    "GGML_CUDA_MIXER_STREAM_PAD",
+    *_QWEN4_BLOCK_SELECTION,
 )
 _QWEN4_PROJECTIONS_CTX = 300_000
 _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
@@ -19343,13 +19347,31 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
-def _qwen4_projections_beside_selection(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _qwen4_block_selection_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed with UD-Q4_K_XL only; WSL2 has no run.
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and not _is_wsl()
+        and _qwen4_step_kernels(cmd, env)
+    )
+
+
+def _qwen4_projections_beside_selection(
+    selection: Callable, cmd: Sequence[str], env: Mapping[str, str]
+) -> bool:
     # With 16-bit K/V it holds 0.8 MiB per 1,024 tokens of context: UD-IQ3_XXS at 520,960 fell to 137 MiB free.
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
-    return _qwen4_step_kernels_whole(cmd, env) and (
+    return selection(cmd, env) and (
         not {"f32", "f16", "bf16"} & {*_effective_main_cache_types(cmd, env)}
         or (ctx.isdigit() and 0 < int(ctx) <= _QWEN4_PROJECTIONS_CTX)
     )
+
+
+def _qwen4_block_selection(name: str, when: Callable) -> Callable:
+    if name != "GGML_CUDA_MIXER_STREAM_PAD":
+        return when
+    return functools.partial(_qwen4_projections_beside_selection, when)
 
 
 def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -20935,6 +20957,17 @@ _PIN_OPT_INS = (
             *(
                 (
                     name,
+                    _GGML_CUDA_LIB_GLOBS,
+                    (),
+                    _qwen4_block_selection(name, _qwen4_block_selection_24gb),
+                    frozenset({89}),
+                    _KV_LEND_FREE_MIB_24,
+                )
+                for name in _QWEN4_BLOCK_SELECTION
+            ),
+            *(
+                (
+                    name,
                     globs,
                     requires,
                     when,
@@ -20947,9 +20980,7 @@ _PIN_OPT_INS = (
                             n,
                             _GGML_CUDA_LIB_GLOBS,
                             (),
-                            _qwen4_projections_beside_selection
-                            if n == "GGML_CUDA_MIXER_STREAM_PAD"
-                            else _qwen4_step_kernels_whole,
+                            _qwen4_block_selection(n, _qwen4_step_kernels_whole),
                         )
                         for n in _QWEN4_STEP_RTX50_KERNELS
                     ),

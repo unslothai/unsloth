@@ -214,6 +214,9 @@ ALL = (
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -4367,6 +4370,34 @@ def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, mo
         assert _step(binary, CACHED) == set()
 
 
+def test_qwen4_block_selection_on_one_24gb_rtx40(tmp_path, x86, monkeypatch):
+    libs = {**STEP_LIBS, "libggml-cuda.so": (*STEP_CUDA, *QSA)}
+    binary, both = _build(tmp_path, libs), {*STEP, *QSA}
+    file = ["-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-c", "157184"]
+    dflash, q8 = [*file, *DFLASH], ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    for args in (dflash, [*dflash, *CACHE], [*file, *MTP], [*dflash, *q8]):
+        assert _step(binary, args) == both, args
+    long = [*dflash, "-c", "520960"]
+    assert _step(binary, long) == both - {"GGML_CUDA_MIXER_STREAM_PAD"}
+    assert _step(binary, [*long, *q8]) == both
+    for quant in ("UD-IQ3_XXS", "UD-Q4_K_M", "UD-Q5_K_XL"):
+        other = ["-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *DFLASH]
+        assert _step(binary, other) == STEP, quant
+    for other in (dict(sm = 86), dict(free = (16000,)), dict(arch = "gemma4"), dict(n_gpus = 2)):
+        assert not _step(binary, dflash, **other) & {*QSA}, other
+    with monkeypatch.context() as m:
+        m.setenv(STEP_SWITCH, "off")
+        assert _step(binary, dflash) == set()
+        m.delenv(STEP_SWITCH)
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert not _step(binary, dflash) & {*QSA}
+        m.setattr(lc, "_is_wsl", lambda: False)
+        m.setattr(lc.sys, "platform", "win32")
+        assert _step(binary, dflash) == set()
+    for name in QSA:
+        assert _step(binary, dflash, env = {name: "0"}) == both - {name}
+
+
 RTX50 = {
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
@@ -4450,6 +4481,7 @@ QWEN4_FILES = {
 # Rows using QWEN4_FILES predate per-file timing; a new row lists the files it was timed with.
 STEP_FILES = (
     (STEP, {89}, lc._KV_LEND_FREE_MIB_24, QWEN4_FILES),
+    ({*QSA}, {89}, lc._KV_LEND_FREE_MIB_24, {QWEN4_Q4}),
     (STEP, {89}, lc._QWEN4_4090_FREE_MIB, {QWEN4_Q4}),
     (STEP, {89}, (11136, 22528), {QWEN4_Q4, QWEN4_IQ3}),
     (STEP, {86}, lc._KV_LEND_FREE_MIB, QWEN4_FILES - {QWEN4_IQ3}),

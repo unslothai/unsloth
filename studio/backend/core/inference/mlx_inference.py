@@ -34,6 +34,7 @@ from core.inference.native_tool_tokens import (
     reasoning_control_tokens,
     stop_token_text,
 )
+from core.inference.prompt_count import PromptCounter
 from core.inference.runtime_context import (
     MAX_REQUESTABLE_CONTEXT,
     UNSET_GENERATION_BUDGET,
@@ -7811,13 +7812,25 @@ class MLXInferenceBackend:
     ):
         """Prompt length as generation tokenizes it; vision models follow mlx_vlm's marker rule."""
         if not self._reads_vision_input() and not (audio or videos):
-            return len(self._encode_prompt(prompt))
+            return self._count_text(prompt, lambda text: len(self._encode_prompt(text)))
         expanded = self._count_media_prompt_tokens(prompt, images, audio, videos)
         if expanded is not None:
             return expanded
         model_type = getattr(getattr(self._model, "config", None), "model_type", None)
         add_special = _vlm_add_special_tokens(model_type, self._processor)
-        return len(self._tokenizer.encode(prompt, add_special_tokens = add_special))
+        return self._count_text(
+            prompt, lambda text: len(self._tokenizer.encode(text, add_special_tokens = add_special))
+        )
+
+    def _count_text(self, prompt, whole):
+        # mlx-lm wraps the tokenizer; for mlx-vlm, _tokenizer would be the Rust one.
+        tokenizer = self._tokenizer
+        if not callable(tokenizer):
+            tokenizer = getattr(tokenizer, "_tokenizer", tokenizer)
+        counter = getattr(self, "_prompt_counter", None)
+        if counter is None or counter.tokenizer is not tokenizer:
+            counter = self._prompt_counter = PromptCounter(tokenizer)
+        return counter.count(prompt, whole)
 
     def _configure_memory_limits(self):
         """Caps are recorded so unload can lower wired_limit and release pinned RAM."""
