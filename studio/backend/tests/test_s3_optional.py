@@ -164,3 +164,56 @@ def test_training_installs_sdk_only_for_s3_then_continues(monkeypatch, s3_reques
     assert response.status_code == 200
     assert response.json()["message"].startswith("Training is already in progress")
     assert installed == ([True] if s3_requested else [])
+
+
+@pytest.mark.parametrize("installs", [True, False])
+def test_the_status_line_says_what_an_s3_start_installs(monkeypatch, installs):
+    import asyncio
+    from core.training import s3_dataset
+    from core.training.training import START_PENDING_MESSAGE, TrainingBackend
+    from routes import training
+    from utils import s3_runtime
+
+    backend = TrainingBackend()
+    seen = []
+
+    async def status():
+        record = await training.get_training_status(current_subject = "user", via_api_key = False)
+        return record.phase, record.message
+
+    def install():
+        seen.append(asyncio.run(status()))
+        if not installs:
+            raise s3_runtime.S3DependencyUnavailable("no SDK")
+
+    async def after_install(_backend):
+        seen.append(await status())
+        raise training.HTTPException(status_code = 409, detail = "stop here")
+
+    async def prepared(*_args):
+        return None
+
+    monkeypatch.setattr(training, "get_training_backend", lambda: backend)
+    monkeypatch.setattr(training, "_prepare_training_request", prepared)
+    monkeypatch.setattr(training, "_await_finished_worker_exit", after_install)
+    monkeypatch.setattr(s3_dataset, "boto3_available", lambda: False)
+    monkeypatch.setattr(s3_runtime, "ensure_boto3", install)
+    request = training.TrainingStartRequest.model_validate(
+        {
+            "model_name": "unsloth/test",
+            "training_type": "LoRA/QLoRA",
+            "format_type": "alpaca",
+            "start_request_id": "s3-start",
+            "s3_config": {"bucket": "test-bucket", "use_iam_role": True},
+        }
+    )
+    with pytest.raises(training.HTTPException) as error:
+        asyncio.run(training.start_training(request, current_subject = "user", via_api_key = False))
+    assert error.value.status_code == (409 if installs else 501)
+    assert seen[0] == ("configuring", s3_runtime.S3_INSTALLING_MESSAGE)
+    assert seen[1:] == ([("configuring", START_PENDING_MESSAGE)] if installs else [])
+    # The outcome stays: a late note must not reopen or relabel a resolved start.
+    outcome = backend.peek_start_request("s3-start")
+    backend.note_start_request("s3-start", "late")
+    assert outcome.state == "rejected"
+    assert backend.peek_start_request("s3-start") == outcome

@@ -31,6 +31,7 @@ class LoadKey:
     hf_token: Optional[str] = field(default = None, repr = False)
     # Copies on other cards, each with the first loader's token.
     replicas: bool = False
+    second_card_back: bool = False
     discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
 
 
@@ -138,6 +139,19 @@ def _sd_cpp_streamed(state: Any) -> bool:
     return bool(without_device_backend_flags(flags))
 
 
+def _second_card_back(engine: Any) -> bool:
+    for name in ("_card_replica_pool", "_replicas"):
+        lost = getattr(getattr(engine, name, None), "lost_a_server", None)
+        if lost is not None and lost():
+            return True
+    pipe = getattr(getattr(engine, "_state", None), "pipe", None)
+    if pipe is None:
+        return False
+    from core.inference.diffusion_multigpu import lost_card_is_back
+
+    return lost_card_is_back(pipe)
+
+
 def load_key(
     request: Any,
     ordinal: Optional[int],
@@ -179,6 +193,7 @@ def load_key(
                 getattr(engine, name, None) is not None
                 for name in ("_card_replica_pool", "_replicas", "_second_resident")
             ),
+            second_card_back = _second_card_back(engine),
         )
     except Exception:  # noqa: BLE001
         return None
@@ -209,6 +224,8 @@ def _difference(then: LoadKey, now: LoadKey, state: Any) -> Optional[str]:
     server = getattr(state, "server", None)
     if server is not None and not server.is_alive() and not getattr(server, "ended_for_job", False):
         return "sd-server ended"
+    if now.second_card_back:
+        return "the second card can be used again"
     if _sd_cpp_streamed(state):
         # Its own server counts as another program, so freed memory does not show.
         return "sd.cpp streams it"

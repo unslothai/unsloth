@@ -3171,6 +3171,8 @@ export const ja = {
         embeddingModelDescription: "ドキュメントのインデックス作成と検索に使用する Hugging Face モデルまたはローカルパス。デフォルトは {defaultModel} です。",
         searchPlaceholder: "HF 上の任意のモデルを検索",
         reindexWarning: "新しくインデックスされるドキュメントにのみ影響します。モデルを変更した後は、既存のドキュメントを再埋め込みしてください。",
+        largeCollections:
+          "非常に大きなコレクションでは、検索ライブラリ (最大 13 MB) を一度だけダウンロードします。",
         reembed: {
           label: "ドキュメントを再埋め込み",
           staleOne: "1 件のドキュメントが別の埋め込みモデルでインデックスされているため、セマンティック検索の対象外です。",
@@ -9914,7 +9916,7 @@ export const ja = {
   },
   recipePackages: {
     title: "Data Recipes を準備しています",
-    body: "Data Recipes には追加のパッケージがいくつか必要です。これは最初の 1 回だけで、約 30 秒かかります。その後、レシピが続行されます。",
+    body: "初回のみのセットアップです (約 100 MB)。その後、レシピが続行されます。",
     preparing: "準備中...",
     waiting: "別のインストールが終わるのを待っています...",
     downloading: "{packages} をダウンロード中...",

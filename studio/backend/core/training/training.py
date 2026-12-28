@@ -150,6 +150,9 @@ def _sweep_worker_folders(proc) -> None:
     _sweep_reap_staging_of(None)
 
 
+START_PENDING_MESSAGE = "Training start is being validated"
+
+
 @dataclass(frozen = True)
 class TrainingStartRequestRecord:
     start_request_id: str
@@ -1516,7 +1519,7 @@ class TrainingBackend:
                 start_request_id = start_request_id,
                 job_id = job_id,
                 state = "pending",
-                message = "Training start is being validated",
+                message = START_PENDING_MESSAGE,
             )
             self._start_requests[start_request_id] = record
             self._pending_start_request_id = start_request_id
@@ -1542,6 +1545,17 @@ class TrainingBackend:
                 record,
             )
             return record
+
+    def note_start_request(
+        self,
+        start_request_id: Optional[str],
+        message: str = START_PENDING_MESSAGE,
+    ) -> None:
+        """Status line of a start that is still pending; a resolved or cancelled one keeps its own."""
+        with self._lock:
+            record = self._start_requests.get(start_request_id)
+            if record is not None and record.state == "pending":
+                self._start_requests[start_request_id] = replace(record, message = message)
 
     @job_pump
     def resolve_start_request(
