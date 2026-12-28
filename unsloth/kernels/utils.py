@@ -2484,14 +2484,16 @@ def _shim_remember(X, W, quant_state, bias):
             kept[X.numel()] = plan
 
 
-def _python_decides(X, W, quant_state):
-    """A layer of up to 4 million weights waits for Python, not for the card, unless a recorded step replays it: two
-    launches with a dequantized weight need less Python. The first step takes the one launch, so a recording finds it ready."""
-    return (
-        W.numel() <= 1 << 21
-        and X.numel() in getattr(quant_state, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
-        and not torch.cuda.is_current_stream_capturing()
-    )
+# A layer of up to 4 million weights waits for Python, not for the card, unless a recorded step replays it. In plain
+# steps two launches with a dequantized weight need less Python than the one launch.
+_PYTHON_DECIDES = 1 << 21  # packed bytes
+_RECORDING = False
+
+
+def recording(on):
+    """The decode loop says when it records a step: asking torch for every layer takes longer than a launch."""
+    global _RECORDING
+    _RECORDING = on
 
 
 def shim_one_launch_again(
@@ -2831,7 +2833,12 @@ def fast_linear_forward(
 
     two_launches = False
     if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
-        two_launches = _python_decides(X, W, W_quant)
+        # The first step takes the one launch, so that a recording finds its kernel ready.
+        two_launches = (
+            not _RECORDING
+            and W.numel() <= _PYTHON_DECIDES
+            and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
+        )
         rows = None if two_launches else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
             return rows
@@ -3010,10 +3017,10 @@ def fast_linear_forward(
         out = rows
     elif (
         # bitsandbytes would run its fused gemm_4bit here; the stand-in has this kernel instead.
-        _SHIM_ROWS
+        not two_launches
+        and _SHIM_ROWS
         and not _is_compiling()
         and not (torch.is_grad_enabled() and X.requires_grad)
-        and not two_launches
         and 2 <= bsz <= shim_most_rows(X)
         and (rows := _shim_one_launch(X.view(bsz, in_dim), W, W_quant, bias, out)) is not None
     ):

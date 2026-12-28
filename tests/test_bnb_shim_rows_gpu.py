@@ -237,7 +237,7 @@ def test_fast_linear_forward_answers_several_prompts_in_one_launch():
         major, minor = torch.cuda.get_device_capability()
         U._SHIM_ONE_LAUNCH = (10 * major + minor,)
         U._gemv_rows_cap = lambda device: 4
-        U._python_decides = lambda *a: False
+        U._PYTHON_DECIDES = 0
         res = {}
         for biased in (False, True):
             lin = bnb.nn.Linear4bit(1152, 1024, bias = biased, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
@@ -289,7 +289,7 @@ def test_a_small_layer_takes_the_one_launch_first_and_in_recorded_steps():
                         before = U.SHIM_ROWS_STATS["one"]
                         if step == 2:
                             graph = torch.cuda.CUDAGraph()
-                            with torch.cuda.graph(graph): U.fast_linear_forward(lin, X, out = buffer)
+                            with torch.cuda.graph(graph): U.recording(True); U.fast_linear_forward(lin, X, out = buffer); U.recording(False)
                             took.append(U.SHIM_ROWS_STATS["one"] - before)
                             X.copy_(torch.randn_like(X)); graph.replay(); errs.append(far(buffer)); continue
                         errs.append(far(U.fast_linear_forward(lin, X, out = buffer)))
