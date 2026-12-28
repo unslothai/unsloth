@@ -10507,7 +10507,16 @@ const EditComposer: FC = () => {
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const editMultiline = useAuiState(({ composer }) => composer.text.includes("\n"));
   const { inputProps, isComposingRef } = useImeComposerInputHandlers();
-  const [resend, setResend] = useState<string | null>(null);
+  const [resend, setResend] = useState<{
+    itemId: string;
+    text: string;
+    files: string[];
+  } | null>(null);
+  const editChanged = useAuiState(({ composer }) => resend !== null && (
+    composer.text !== resend.text ||
+    composer.attachments.length !== resend.files.length ||
+    composer.attachments.some((file, i) => file.id !== resend.files[i])
+  ));
   const running = useAuiState(({ thread }) => thread.isRunning);
   const itemId = useAuiState(({ threadListItem }) => threadListItem.id);
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -10525,18 +10534,19 @@ const EditComposer: FC = () => {
 
   // A mirrored run updates the snapshot but emits no local runEnd.
   useEffect(() => {
-    if (!resend || running) return;
-    if (resend !== itemId) {
+    if (!resend) return;
+    if (resend.itemId !== itemId || editChanged) {
       setResend(null);
       return;
     }
-    if (!ready) {
+    if (running) return;
+    if (!ready || (split && useChatRuntimeStore.getState().threadScopedSettingsPending)) {
       if (!replySettings?.has(remoteId)) return;
       replySettings.bind();
     }
     setResend(null);
     aui.composer().send({ startRun: true });
-  }, [aui, itemId, remoteId, running, ready, replySettings, resend]);
+  }, [aui, itemId, remoteId, running, ready, split, replySettings, resend, editChanged]);
 
   // ComposerPrimitive.Root's Enter sends without startRun, dropping an unchanged edit.
   const submitEdit = useCallback(() => {
@@ -10544,7 +10554,8 @@ const EditComposer: FC = () => {
     const active = aui.thread().getState().isRunning;
     if (active || !ready) {
       if (split) replySettings?.capture(false);
-      setResend(itemId);
+      const { text, attachments } = aui.composer().getState();
+      setResend({ itemId, text, files: attachments.map((file) => file.id) });
       if (active && !stopRecoveredRun(remoteId, aui.thread().getState().messages.at(-1)?.id)) aui.thread().cancelRun();
       return;
     }

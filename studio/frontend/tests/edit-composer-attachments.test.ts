@@ -63,3 +63,26 @@ test("a paste opens like any attachment, and can go back in the box even once se
   assert.match(attachment, /<AttachmentPreviewDialog redactFromReload=\{isComposer\}>\{chip\}</);
   assert.match(attachment, /pastedTextOf\(file\) \?\? pastedTextContentBody\(sentText \?\? ""\)/);
 });
+
+test("a deferred edit is cancelled by changed text, attachments or thread", () => {
+  const changed = editComposer.slice(editComposer.indexOf("const editChanged ="), editComposer.indexOf("const running ="));
+  const effect = editComposer.slice(editComposer.indexOf("if (!resend)"), editComposer.indexOf("}, [aui, itemId, remoteId"));
+  const resume = new Function("itemId", "text", "files", "running", `
+    const resend = { itemId: "A", text: "sent", files: ["1", "2"] };
+    const useAuiState = read => read({ composer: { text, attachments: files.map(id => ({ id })) } });
+    const ready = true, split = false;
+    let result = "waiting";
+    const setResend = () => result = "cancel";
+    const aui = { composer: () => ({ send: () => result = "send" }) };
+    ${changed}
+    (() => { ${effect} })();
+    return result;
+  `);
+  assert.equal(resume("A", "sent", ["1", "2"], true), "waiting");
+  assert.equal(resume("A", "sent", ["1", "2"], false), "send");
+  assert.equal(resume("B", "sent", ["1", "2"], false), "cancel");
+  assert.equal(resume("A", "changed", ["1", "2"], true), "cancel");
+  for (const files of [["1"], ["1", "3"], ["2", "1"], ["1", "2", "3"]]) {
+    assert.equal(resume("A", "sent", files, false), "cancel");
+  }
+});
