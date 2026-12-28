@@ -21085,7 +21085,6 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             proxy = config.get("proxy")
             import httpx
 
-            # The replay gets the same cap on silence as the first try.
             read_timeout = _search_read_timeout(timeout)
             if dns_servfail:
                 # primp may have taken its proxy from the environment, so keep that proxy on the httpx retry.

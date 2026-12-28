@@ -190,7 +190,6 @@ def test_the_installed_primp_leaves_the_lookup_to_the_system(monkeypatch):
 
 
 def _serve(answer):
-    """A real local HTTP server; answer(connection) runs once the request has arrived."""
     import socket
     import threading
 
