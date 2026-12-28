@@ -1551,11 +1551,15 @@ def _ensure_character_schema(conn: sqlite3.Connection) -> None:
             avatar_type TEXT,
             avatar_rev INTEGER NOT NULL DEFAULT 0,
             is_default INTEGER NOT NULL DEFAULT 0,
+            character_id TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         )
         """
     )
+    # No foreign key: deleting a character leaves personas that still name it.
+    if "character_id" not in {row[1] for row in conn.execute("PRAGMA table_info(personas)")}:
+        conn.execute("ALTER TABLE personas ADD COLUMN character_id TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_cast (

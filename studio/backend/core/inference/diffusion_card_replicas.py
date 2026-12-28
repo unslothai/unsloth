@@ -862,11 +862,13 @@ class _PrimaryOwner:
                     ", ".join(moved),
                     lane.ordinal,
                 )
+        short = 0
         try:
             need = pool.plan.need_mib
             if need is not None:
                 limit = replica_card_limit_mib(lane.ordinal)
                 if limit is None or int(need) > int(limit):
+                    short = int(need) - int(limit or 0)
                     raise RuntimeError(
                         f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
                     )
@@ -881,6 +883,8 @@ class _PrimaryOwner:
         except BaseException:
             if moved:
                 self._restore_after_failed_start(pool, lane, server, moved)
+            if short:
+                pool.short[lane.ordinal] = (short, replica_card_limit_mib(lane.ordinal) or 0)
             raise
         pool.note_started(lane.ordinal, time.monotonic() - started, info)
         return ReplicaLaneBackend(
@@ -970,6 +974,8 @@ class ImageReplicaPool(ReplicaPool):
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
+        # card -> (MiB the copy missed, MiB free after the reserve with the model's own parts back)
+        self.short: dict[int, tuple[int, int]] = {}
 
     def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
         from core.inference.diffusion import _load_lora_specs
@@ -1086,6 +1092,13 @@ class ImageReplicaPool(ReplicaPool):
 
         # Another copy would refuse for the same reason.
         return isinstance(exc, LoraReloadRequiredError)
+
+    def _room_is_back(self, lane: Any) -> bool:
+        limit = replica_card_limit_mib(lane.ordinal) or 0
+        if lane.ordinal in self.started:  # its start moved the model's own parts off the card
+            return limit >= (self.plan.need_mib or 0)
+        short, then = self.short.get(lane.ordinal, (0, 0))
+        return not short or limit - then >= short
 
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
         card = f"cuda:{lane.ordinal}"

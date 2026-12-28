@@ -107,6 +107,7 @@ ALL = (
     "LLAMA_HIP_PROMPT_DOWN_DMA",
     "GGML_CUDA_POOL_CROSS_FLUSH",
     "GGML_HIP_MMVQ_WIDE",
+    "GGML_HIP_MMVQ_WIDE",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
@@ -114,6 +115,10 @@ ALL = (
     "GGML_HIP_STEP_FUSE",
     "LLAMA_RS_PENDING_FIRST",
     "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_HIP_STEP_FUSE",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_CUDA_INPUT_BATCH",
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
     "GGML_HIP_PROMPT_GFX11",
     # gfx1200 with the expert cache
@@ -194,17 +199,25 @@ ALL = (
         "LLAMA_RS_PENDING_FIRST",
         "GGML_CUDA_GET_ROWS_JOIN",
     )
-    * 2,
+    * 3,
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_Q8_1_ONCE",
+    "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
     "LLAMA_MOE_CACHE_IDS_IN_PLACE",
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
-    "LLAMA_DFLASH2_P_CUM",
+    *("LLAMA_DFLASH2_P_CUM",) * 2,
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -1765,7 +1778,7 @@ def test_hip_step_fuse_on_an_r9700_that_holds_the_whole_qwen4(tmp_path, monkeypa
     for args in ([*file, *MTP], gpu, [*gpu, *DFLASH], [*whole, "-ngl", "0"], other_file):
         assert _run(binary, args, **r9700) == off, args
     for other in (
-        *({"hip_arch": gfx} for gfx in ("gfx1200", "gfx1100", "gfx1151", "gfx1030", "", None)),
+        *({"hip_arch": gfx} for gfx in ("gfx1200", "gfx1100", "gfx1150", "gfx1030", "", None)),
         *({"arch": arch} for arch in ("gemma4", "inkling2", "nemochonk", "qwen35")),
         *({"backend": b} for b in ("cuda", "vulkan", "unified", "cpu", "unknown")),
         *({"gpu_free_mib": free} for free in ((16100,), None)),
@@ -1784,6 +1797,31 @@ def test_hip_step_fuse_on_an_r9700_that_holds_the_whole_qwen4(tmp_path, monkeypa
     assert _run(binary, whole, env = {STEP_FUSE[0]: "0"}, **r9700) == ([], {STEP_FUSE[0]: "0"})
     monkeypatch.setenv("UNSLOTH_HIP_STEP_FUSE", "off")
     assert _run(binary, whole, **r9700) == off
+
+
+def test_strix_halo_joins_the_small_jobs_of_qwen4_on_linux(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    joins = (*STEP_FUSE, "GGML_CUDA_INPUT_BATCH")
+    libs = {"libggml-hip.so": (joins[0], joins[2], joins[3]), "libllama.so": (joins[1],)}
+    binary = _build(tmp_path, libs)
+    file = ["-m", "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+    whole = [*file, "-ngl", "-1", "--fit", "off", *MTP]
+    strix = {"arch": "qwen4exp", "hip_arch": "gfx1151", "gpu_free_mib": (100418,)}
+    off = ([], {})
+    for backend in ("rocm", "unified"):
+        got = _run(binary, whole, backend = backend, **strix)
+        assert (set(got[0]), got[1]) == (set(joins), dict.fromkeys(joins, "1"))
+        for args in ([*file, *MTP, "--fit", "on"], whole[: -len(MTP)], [*whole, "-ngl", "0"]):
+            assert _run(binary, args, backend = backend, **strix) == off, args
+    assert _run(binary, whole, backend = "vulkan", **strix) == off
+    monkeypatch.setenv("UNSLOTH_HIP_INPUT_BATCH", "off")
+    assert set(_run(binary, whole, backend = "rocm", **strix)[0]) == set(STEP_FUSE)
+    monkeypatch.setenv("UNSLOTH_HIP_STEP_FUSE", "off")
+    assert _run(binary, whole, backend = "rocm", **strix) == off
+    monkeypatch.delenv("UNSLOTH_HIP_STEP_FUSE")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, whole, backend = "rocm", **strix) == off
 
 
 @pytest.mark.parametrize("free", [32554, 30000, 26000])
@@ -1832,7 +1870,7 @@ def test_hip_mmvq_wide_qwen38_27b_mtp_on_one_gfx1201_card_only(tmp_path, monkeyp
     for change in (
         {"hip_arch": "gfx1200"},
         {"hip_arch": "gfx1100"},
-        {"hip_arch": "gfx1151"},
+        {"hip_arch": "gfx1150"},
         {"hip_arch": None},
         {"backend": "vulkan"},
         {"backend": "cuda"},
@@ -1845,6 +1883,18 @@ def test_hip_mmvq_wide_qwen38_27b_mtp_on_one_gfx1201_card_only(tmp_path, monkeyp
     monkeypatch.delenv("UNSLOTH_HIP_MMVQ_WIDE")
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, [*MTP, *model], **r9700) == off
+
+
+def test_hip_mmvq_wide_qwen38_27b_mtp_on_strix_halo(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_WIDE, HIP_MULTI)})
+    model = [*WHOLE, "-m", _sized_gguf(tmp_path / "27b.gguf", "qwen35", 5120)]
+    small = [*WHOLE, "-m", _sized_gguf(tmp_path / "9b.gguf", "qwen35", 4096)]
+    for backend in ("rocm", "unified"):
+        strix = {"arch": "qwen35", "backend": backend, "hip_arch": "gfx1151"}
+        assert _run(binary, [*MTP, *model], **strix) == ([HIP_WIDE], {HIP_WIDE: "1"})
+        for args in (model, [*MTP, *small], [*MTP, *model, "--fit", "on"]):
+            assert _run(binary, args, **strix) == ([], {})
 
 
 def test_hip_mmvq_wide_leaves_the_other_models_as_they_were(tmp_path):
@@ -4136,6 +4186,11 @@ EXPERTS_CUDA = (
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
 )
 EXPERTS = {*EXPERTS_CUDA, *LOOKUP}
+QSA = (
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+)
 EXPERT_LIBS = {
     "libllama.so.1.1.1": ("LLAMA_RS_PENDING_FIRST", "LLAMA_MOE_CACHE_IDS_IN_PLACE"),
     "libggml-cuda.so": (*STEP_CUDA, *EXPERTS_CUDA),
@@ -4153,6 +4208,72 @@ def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, mo
     with monkeypatch.context() as m:
         m.setenv(STEP_SWITCH, "off")
         assert _step(binary, CACHED) == set()
+
+
+RTX50 = {
+    "GGML_CUDA_Q8_1_ONCE",
+    "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_MOE_STEP_TAIL",
+    *QSA,
+    *STEP_COPIES,
+}
+
+
+def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, x86, monkeypatch):
+    binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": (*STEP_CUDA, *EXPERTS_CUDA, *QSA)})
+    whole = dict(sm = 120, free = (31900,))
+    fixed = ["--fit", "off", "-c", "261888"]
+    mtp, dflash = [*fixed, *MTP], [*fixed, *DFLASH]
+    assert _step(binary, mtp, **whole) == _step(binary, dflash, **whole) == RTX50
+    for args in (
+        MTP,
+        ["--fit", "on", *MTP],
+        ["--fit", "off", *CACHE, *MTP],
+        ["--fit", "off"],
+        [*mtp, "--n-cpu-moe", "10"],
+        [*mtp, "-ot", "exps=CPU"],
+    ):
+        assert _step(binary, args, **whole) == set(), args
+    assert _step(binary, [*mtp, "--n-cpu-moe", "0"], **whole) == RTX50
+    for other in (
+        dict(sm = 121, free = (31900,)),
+        dict(sm = 120, free = (24100,)),
+        dict(sm = 120, free = (31900,), arch = "gemma4"),
+        dict(sm = 120, free = (31900,), n_gpus = 2),
+    ):
+        assert _step(binary, mtp, **other) == set(), other
+    assert _step(binary, mtp, sm = 89, free = (31900,)) == set()
+    pad, long = {"GGML_CUDA_MIXER_STREAM_PAD"}, ["--fit", "off", "-c", "520960", *MTP]
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    assert _step(binary, long, **whole) == _step(binary, ["--fit", "off", *MTP], **whole)
+    assert _step(binary, long, **whole) == _step(binary, [*long, *q8[:2]], **whole) == RTX50 - pad
+    assert _step(binary, [*long, *q8], **whole) == RTX50
+    with monkeypatch.context() as m:
+        m.setenv(STEP_SWITCH, "off")
+        assert _step(binary, mtp, **whole) == set()
+        m.delenv(STEP_SWITCH)
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _step(binary, mtp, **whole) == set()
+        m.setattr(lc, "_is_wsl", lambda: False)
+        m.setattr(lc.sys, "platform", "win32")
+        assert _step(binary, mtp, **whole) == set()
+    for name in RTX50:
+        left = RTX50 - (STEP_COPIES if name in STEP_COPIES else {name})
+        assert _step(binary, mtp, env = {name: "0"}, **whole) == left
+
+
+def test_qwen4_step_kernels_on_rtx50_not_with_some_layers_in_ram(tmp_path, x86):
+    binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": (*STEP_CUDA, *EXPERTS_CUDA, *QSA)})
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    b._detected_gpu_free_mib = (31900,)
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda idx: 120
+    b._n_layers = 41
+    for layers, want in (("-1", RTX50), ("42", RTX50), ("20", set())):
+        cmd = [binary, "-m", "m.gguf", "--fit", "off", "-c", "261888", "-ngl", layers, *MTP]
+        env = b._pin_opt_in_spawn_env(cmd, {}, (0,)) or {}
+        assert RTX50 & {*env} == want, layers
 
 
 def test_qwen4_step_experts_stand_on_the_first_four(tmp_path, x86, monkeypatch):
