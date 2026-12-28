@@ -43,7 +43,6 @@ async function requestFor(
     ...engines,
     ...launch,
     llamaServerLoadFields,
-    lastLoaded: candidate,
     autoLoadCancelled: false,
     loadAttempts: 0,
     validateFailures: 0,

@@ -4335,7 +4335,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const request: LoadModelRequest = {
       model_path: requestPath,
       engine,
-      ...(engine === "strata" && lastLoaded?.kind === "gguf" ? { strata_local_only: true } : {}),
+      ...(engine === "strata" ? { strata_local_only: true } : {}),
       engine_precision: config.enginePrecision ?? "auto",
       engine_parallelism: config.engineParallelism ?? "tensor",
       ...engineLaunchFieldsFromParams(config),
