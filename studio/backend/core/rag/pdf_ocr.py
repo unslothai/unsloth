@@ -19,17 +19,17 @@ class PDFOCRError(ValueError):
     """An incomplete PDF extraction that should be shown to the uploader."""
 
 
-def unreadable_pages_error(page_numbers) -> PDFOCRError:
+def unreadable_pages_error(page_numbers, reason: str | None = None) -> PDFOCRError:
     numbers = sorted(page_numbers)
     label = ", ".join(map(str, numbers[:20]))
     if len(numbers) > 20:
         label += f" (and {len(numbers) - 20} more)"
-    return PDFOCRError(
-        f"{_UNREADABLE_PAGES}{label}. "
+    remedy = reason or (
         "Enable OCR and configure Tesseract language data (TESSDATA_PREFIX), "
         "or upload a PDF with a searchable text layer. "
         f"OCR is limited to {config.OCR_MAX_PAGES} scanned pages per upload."
     )
+    return PDFOCRError(f"{_UNREADABLE_PAGES}{label}. {remedy}")
 
 
 def is_unreadable_pages_error(error: object) -> bool:

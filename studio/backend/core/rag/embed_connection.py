@@ -169,6 +169,7 @@ class ConnectionEmbeddingBackend:
         self._served = threading.local()
 
     def _post(self, model_name: str, texts: list[str]) -> tuple[list[list[float]], str]:
+        from core.inference import usage_cap
         from core.inference.external_provider import _append_provider_path
 
         client, provider, model = _client_for(model_name)
@@ -176,9 +177,27 @@ class ConnectionEmbeddingBackend:
         url = _append_provider_path(client.base_url, "embeddings")
         body = {"model": model, "input": texts, "encoding_format": "float"}
         label = provider.get("display_name") or provider.get("id")
+        with usage_cap.ModelCall(client.token_source(), {"prompt": texts}) as metered:
+            response = self._send(url, body, client._auth_headers(), label)
+            try:
+                data = response.json()
+                items = sorted(data["data"], key = lambda d: d.get("index", 0))
+                rows = [item["embedding"] for item in items]
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise ConnectionEmbedderError(
+                    f"The connection {label!r} did not return OpenAI-style embeddings for {model!r}."
+                ) from exc
+            if len(rows) != len(texts):
+                raise ConnectionEmbedderError(
+                    f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
+                )
+            metered.read(data)
+        return rows, connection_destination(provider)
+
+    def _send(self, url, body, headers, label) -> httpx.Response:
         for attempt in range(self._attempts):
             try:
-                response = self._http.post(url, json = body, headers = client._auth_headers())
+                response = self._http.post(url, json = body, headers = headers)
             except httpx.TransportError as exc:
                 if attempt + 1 == self._attempts:
                     raise ConnectionEmbedderError(
@@ -191,21 +210,10 @@ class ConnectionEmbeddingBackend:
         if response.status_code >= 400:
             detail = response.text.strip()[:300]
             raise ConnectionEmbedderError(
-                f"The connection {label!r} refused embeddings for {model!r} "
+                f"The connection {label!r} refused embeddings for {body['model']!r} "
                 f"(HTTP {response.status_code}): {detail}"
             )
-        try:
-            items = sorted(response.json()["data"], key = lambda d: d.get("index", 0))
-            rows = [item["embedding"] for item in items]
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise ConnectionEmbedderError(
-                f"The connection {label!r} did not return OpenAI-style embeddings for {model!r}."
-            ) from exc
-        if len(rows) != len(texts):
-            raise ConnectionEmbedderError(
-                f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
-            )
-        return rows, connection_destination(provider)
+        return response
 
     def encode(
         self,

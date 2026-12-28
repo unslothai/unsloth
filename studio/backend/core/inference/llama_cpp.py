@@ -4,6 +4,7 @@
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.inference import llama_server_preempt as _preempt
 from core.inference import pc_restart_guard
+from core.inference import usage_cap
 import ast
 import atexit
 import base64
@@ -70249,6 +70250,7 @@ class LlamaCppBackend:
         stream_timeout = httpx.Timeout(connect = 10, read = 0.5, write = 10, pool = 10)
         with (
             inference_running(),
+            usage_cap.ModelCall(usage_cap.LOCAL, payload) as metered,
             httpx.Client(
                 timeout = stream_timeout,
                 limits = httpx.Limits(max_keepalive_connections = 0),
@@ -70276,6 +70278,7 @@ class LlamaCppBackend:
                     )
                 if ticket.row_wait:
                     _preempt.grant_row_wait(response)
+                metered.follow(response)
                 yield response, first_token_deadline
 
     @staticmethod
@@ -72520,6 +72523,7 @@ class LlamaCppBackend:
         record_cut_thought: bool = True,
         client_tool_names: Optional[frozenset] = None,
         recovering_thought: Union[bool, str] = False,
+        token_limit_as_text: bool = False,
     ) -> Generator[dict, None, None]:
         _model_key = getattr(self, "_model_identifier", None)
         _incoming_digests = (
@@ -77240,6 +77244,12 @@ class LlamaCppBackend:
                 _last_sent_tools = None
                 _append_budget_exhausted_nudge = False
                 break
+            except usage_cap.TokenLimitReached as reached:
+                if not _accumulated_completion_tokens:
+                    raise
+                yield from reached.events(token_limit_as_text)
+                yield _build_metadata_event(None, None, "length")
+                return
             except _LlamaStreamCancelled:
                 _held = _cancelled_hold_text()
                 if _held:
@@ -78209,6 +78219,12 @@ class LlamaCppBackend:
                     continue
                 break
 
+            except usage_cap.TokenLimitReached as reached:
+                if not _accumulated_completion_tokens:
+                    raise
+                yield from reached.events(token_limit_as_text)
+                yield _build_metadata_event(None, None, "length")
+                return
             except _LlamaStreamCancelled:
                 return
             except httpx.ConnectError:
