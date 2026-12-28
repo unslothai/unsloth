@@ -16,6 +16,7 @@ from loggers import get_logger
 GGUF_READ_THREADS_ENV = "UNSLOTH_DIFFUSION_GGUF_READ_THREADS"
 _CHUNK_BYTES = 8 << 20
 _MAX_THREADS = 8
+_MAX_SET_THREADS = 64
 _STOP_POLL_S = 0.05
 
 logger = get_logger(__name__)
@@ -28,8 +29,8 @@ def read_threads(path: Any) -> int:
     raw = (os.environ.get(GGUF_READ_THREADS_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return 0
-    if raw.isdigit():
-        return int(raw)
+    if raw.isdecimal():
+        return min(_MAX_SET_THREADS, int(raw))
     from .page_read_ahead import _drive_is_fast
 
     return min(_MAX_THREADS, os.cpu_count() or 1) if _drive_is_fast(os.path.realpath(path)) else 1

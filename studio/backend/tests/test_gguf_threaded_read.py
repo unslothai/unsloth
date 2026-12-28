@@ -176,10 +176,9 @@ def test_threads_by_drive_cores_and_switch(monkeypatch):
     assert tr.read_threads("m.gguf") == tr._MAX_THREADS
     monkeypatch.setattr(page_read_ahead, "_drive_is_fast", lambda path: False)
     assert tr.read_threads("m.gguf") == 1
-    monkeypatch.setenv(tr.GGUF_READ_THREADS_ENV, "3")
-    assert tr.read_threads("m.gguf") == 3
-    monkeypatch.setenv(tr.GGUF_READ_THREADS_ENV, "0")
-    assert tr.read_threads("m.gguf") == 0
+    for value, threads in (("3", 3), ("0", 0), ("100000", 64), ("\u00b2", 1), ("-1", 1), ("x", 1)):
+        monkeypatch.setenv(tr.GGUF_READ_THREADS_ENV, value)
+        assert tr.read_threads("m.gguf") == threads, value
 
 
 def test_the_switch_gives_the_stock_reader_back(path, reads, monkeypatch):
@@ -188,6 +187,22 @@ def test_the_switch_gives_the_stock_reader_back(path, reads, monkeypatch):
     assert mlu.load_gguf_checkpoint(path) and not reads
     gm.uninstall_gguf_mmap()
     assert not getattr(sfu.load_state_dict, "_unsloth_stoppable", False)
+
+
+def test_uninstall_keeps_a_later_patch(monkeypatch):
+    before = sfu.load_state_dict
+    gm.install_gguf_mmap()
+    ours = sfu.load_state_dict
+
+    def later(*args, **kwargs):
+        return ours(*args, **kwargs)
+
+    monkeypatch.setattr(sfu, "load_state_dict", later)
+    gm.uninstall_gguf_mmap()
+    assert sfu.load_state_dict is later
+    sfu.load_state_dict = ours
+    gm.uninstall_gguf_mmap()
+    assert sfu.load_state_dict is before
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])

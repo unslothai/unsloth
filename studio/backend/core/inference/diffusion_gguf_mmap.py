@@ -187,8 +187,9 @@ def _install_threaded(mlu: Any) -> bool:
         mlu.load_gguf_checkpoint = _threaded_load_gguf_checkpoint
         outer = getattr(single_file_utils, "load_state_dict", None)
         if outer is not None and not getattr(outer, "_unsloth_stoppable", False):
-            _STATE["outer"] = outer
-            single_file_utils.load_state_dict = _stoppable_load_state_dict(outer)
+            ours = _stoppable_load_state_dict(outer)
+            _STATE["outer"] = (outer, ours)
+            single_file_utils.load_state_dict = ours
     return True
 
 
@@ -205,7 +206,9 @@ def uninstall_gguf_mmap() -> None:
             _threaded_load_gguf_checkpoint,
         ):
             mlu.load_gguf_checkpoint = stock
-        outer = _STATE.pop("outer", None)
-        if outer is not None:
+        if "outer" in _STATE:
             from diffusers.loaders import single_file_utils
-            single_file_utils.load_state_dict = outer
+            outer, ours = _STATE["outer"]
+            if single_file_utils.load_state_dict is ours:  # else another patch wraps it
+                single_file_utils.load_state_dict = outer
+                del _STATE["outer"]
