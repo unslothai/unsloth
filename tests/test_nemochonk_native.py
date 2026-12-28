@@ -1148,7 +1148,7 @@ def test_lora_gguf_export_preserves_capped_expert_and_pattern_deltas(
     raw_dir = tmp_path / "raw_adapter"
     model.save_pretrained(str(raw_dir))
     written = raw_dir / "adapter_config.json"
-    # PEFT before 0.22 sorts the patterns
+    # simulate PEFT before 0.22, which saves the patterns sorted
     written.write_text(json.dumps(json.loads(written.read_text()), sort_keys = True))
     direct_gguf = str(tmp_path / "direct.gguf")
     adapter_to_gguf(str(raw_dir), direct_gguf, model.base_model.model.config, model = model)
@@ -1255,7 +1255,7 @@ def test_lora_gguf_with_one_rank_stores_the_factors_unscaled(checkpoint, tmp_pat
 
 def test_lora_gguf_with_alpha_zero_changes_nothing(checkpoint, tmp_path):
     alpha, tensors = _export(_one_rank_model(checkpoint[1], lora_alpha = 0), tmp_path)
-    assert alpha == 1.0  # llama.cpp reads 0 as "no scaling"
+    assert alpha == 1.0
     ups = [t for name, t in tensors.items() if name.endswith(".lora_b")]
     assert ups and not any(t.any() for t in ups)
 

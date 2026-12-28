@@ -51,7 +51,6 @@ def gguf_tensor_name(module):
 
 
 def _expert_loras(model, alpha):
-    """{GGUF tensor: ([E, r, in], [E, out, r])} of the LoRAs on the expert stacks of a live PEFT model."""
     from unsloth_zoo.temporary_patches.moe_utils import _extract_lora_from_wrapper
 
     found = {}
@@ -129,7 +128,7 @@ def adapter_to_gguf(
     raw_alpha, rslora = float(adapter["lora_alpha"]), adapter.get("use_rslora")
     alphas = adapter.get("alpha_pattern") or {}
     if alphas and model is not None:
-        # The first match wins, and PEFT before 0.22 saves the patterns sorted: use the order it trained with.
+        # First match wins, and PEFT before 0.22 saves patterns sorted: reuse the trained order.
         live = (c.alpha_pattern for c in model.peft_config.values())
         alphas = next((p for p in live if p == alphas), alphas)
     # llama.cpp scales each tensor by alpha / its own rank, and reads alpha = 0 as "no scaling".
