@@ -699,6 +699,22 @@ def _refuse_random_experts(formats):
         )
 
 
+def _refuse_unscaled_experts(model, checkpoint_files):
+    """Before 5.13 transformers joins the codes of experts that are not read here and drops their scales."""
+    if _transformers_release() >= (5, 13):
+        return
+    scanned = _scan(checkpoint_files)
+    for name, _ in _fused_experts(model):
+        entries = scanned.get(_match_prefix(name, list(scanned)), {})
+        if any(
+            kind == "weight_scale" and (e, proj, "weight") in entries for e, proj, kind in entries
+        ):
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: this transformers release drops the scales of this checkpoint's routed experts, so they "
+                "would be wrong. Update transformers, or load a 16-bit version of this model."
+            )
+
+
 def _checkpoint_formats(checkpoint_files):
     try:
         return {_format_of(entries) for entries in _scan(checkpoint_files).values()}
@@ -720,10 +736,13 @@ def _transformers_joins_experts(model, stack) -> bool:
 
 def _transformers_scales_experts() -> bool:
     """Before 5.13 transformers joins bare FP8 codes without their scales; 5.13 and 5.14 fail without a base prefix."""
+    return _transformers_release() >= (5, 15)
+
+
+def _transformers_release() -> tuple:
     import transformers
     from packaging.version import Version
-
-    return Version(transformers.__version__).release >= (5, 15)
+    return Version(transformers.__version__).release
 
 
 def _before_loading(
@@ -747,6 +766,7 @@ def _before_loading(
     if not plan:
         if _fused_experts(model):
             _refuse_random_experts(_checkpoint_formats(checkpoint_files))
+            _refuse_unscaled_experts(model, checkpoint_files)
         return
     joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
     if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
