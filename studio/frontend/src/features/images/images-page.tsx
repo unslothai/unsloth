@@ -210,6 +210,7 @@ import {
   readPicture,
   showComposer,
   useCreateView,
+  wallMedia,
   usePromptHistory,
   useOverPictures,
   usePromptIdeas,
@@ -1409,7 +1410,7 @@ function RecipePopover({
   active: boolean;
 }) {
   // PopoverContent portals to body, escaping the inert page wrapper.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => useCreateView.getState().recipeOpen);
   const recipePlacement =
     image.offload_policy === "group" ? denoiserPlacement(image.denoiser_offload) : null;
   useEffect(() => {
@@ -1429,6 +1430,9 @@ function RecipePopover({
         align="end"
         side="top"
         collisionPadding={12}
+        onFocusOutside={(event) => {
+          if ((event.target as HTMLElement).matches("[role=menu], [role=dialog]")) event.preventDefault();
+        }}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-0 overflow-hidden p-0"
       >
         <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
@@ -7645,6 +7649,14 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
+                menuItems={(item) =>
+                  wallMedia(item.id) === "image" && !madeByHand(item.media ?? {}) ? (
+                    <DropdownMenuItem onClick={() => useCreateView.getState().viewRecipe(item.id)}>
+                      <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-icon" />
+                      Recipe
+                    </DropdownMenuItem>
+                  ) : null
+                }
                 toolStart={
                   workflow === "create"
                     ? undefined

@@ -45,6 +45,7 @@ import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
 import { MediaRail, type MediaRailItem } from "./media-rail";
 import { MediaTitle } from "./media-title";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
+import "@/features/create/create.css";
 
 export interface MediaViewerActions {
   primary?: { label: string; icon: IconSvgElement; onClick: () => void; disabled?: boolean };
@@ -103,7 +104,7 @@ export function ScaleMenu({
   fitScale,
   onChange,
   className,
-  contentClassName,
+  contentClassName = "unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu",
   floating = false,
 }: {
   value: MediaZoom;
@@ -424,7 +425,7 @@ export function MediaViewer({
               event.preventDefault();
               setRenaming(true);
             }}
-            className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-56"
+            className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu menu-flat-destructive w-56"
           >
             {moreItems && (
               <>
