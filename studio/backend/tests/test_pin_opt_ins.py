@@ -4162,7 +4162,11 @@ def test_a_12_gb_rtx_30_gets_the_step_kernels_with_the_prompt_switches_only(
 
     assert got() == {*prompts, *STEP, *EXPERTS}
     assert got(sm = 120) == {*prompts}
-    assert got([*_from_ram("1536", IQ3_GGUF), *MTP], env = ROOM) == {*prompts}
+    iq3 = [*_from_ram("1536", IQ3_GGUF), *MTP]
+    keeps = {**LENDS, "LLAMA_KV_LEND_KEEP": "2"}
+    assert got(iq3, env = ROOM) == {*prompts}
+    assert got([*iq3, "-c", "131072"], env = keeps) == {*prompts}
+    assert got(env = {**ROOM, LAYER: "1"}) == {*STEP, *EXPERTS}
     for other in (
         {"env": ROOM},
         {"link_gbps": 7.88},

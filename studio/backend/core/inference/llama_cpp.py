@@ -19025,8 +19025,9 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed here with UD-Q4_K_XL only.
     return (
-        _lends_kv(env)
+        not _is_qwen4_iq3_xxs(cmd)
         and env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1"
         and _qwen4_step_kernels(cmd, env)
     )
