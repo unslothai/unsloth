@@ -4573,7 +4573,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       modelsSettled.status === "fulfilled" ? modelsSettled.value : [];
     const localRows =
       localSettled.status === "fulfilled" ? localSettled.value.models : [];
-    const inventoryIncomplete = inventory.some((r) => r.status === "rejected");
+    let inventoryIncomplete = inventory.some((r) => r.status === "rejected");
     // Only managed-cache lookups: /api/hub/local also reports hf_cache rows.
     const cachedInventoryFailed =
       ggufSettled.status === "rejected" || modelsSettled.status === "rejected";
@@ -4617,7 +4617,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       const readLocal = () => resolveInitialConfig(id, ggufVariant).config;
       const config = await resolvePickConfig(id, id, ggufVariant, readLocal);
       if (config?.engine === "strata") {
-        const cached = await listCachedStrataModels(options?.abortSignal).catch(() => []);
+        const cached = await listCachedStrataModels(options?.abortSignal).catch(() => {
+          inventoryIncomplete = true;
+          hadNonTrustFailure = true;
+          return [];
+        });
         options?.abortSignal?.throwIfAborted();
         const row = cached.find(
           ({ repo_id, quant }) =>

@@ -2628,9 +2628,15 @@ def test_strata_reports_a_prepared_profile(strata_library, tmp_path, monkeypatch
         "--expert-profile",
         str(experts),
     ]
-    profile.write_text(json.dumps({"args": args, "tokenizer": str(tokenizer)}))
+    draft = folder / "mtp-rt"
+    draft.mkdir()
+    profile.write_text(
+        json.dumps({"args": args, "tokenizer": str(tokenizer), "qwen4_mtp": str(draft)})
+    )
     assert scan() == []
     (pack / "native_experts.txt").touch()
+    assert scan() == []
+    (draft / "dense.bin").touch()
     assert scan() == [_STRATA_ROW]
     build = _STRATA_ROW["quant"]
     gguf = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"

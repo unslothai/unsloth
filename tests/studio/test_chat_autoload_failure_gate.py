@@ -1759,10 +1759,10 @@ def _assert_missing_stand_in(out, loaded, missing):
     [
         ("auto", STRATA_MODELS, True),
         ("strata", "'throw'", True),
-        ("strata", "'throw'", False),
+        ("strata", "[]", False),
         ("strata", f"{STRATA_MODELS}.slice(0, 1)", True),
     ],
-    ids = ["other engine", "lookup failed", "lookup failed with empty cache", "other quant"],
+    ids = ["other engine", "lookup failed", "nothing found", "other quant"],
 )
 def test_an_unavailable_strata_selection_allows_a_stand_in(engine, inventory, cached):
     out = _run(
@@ -1775,6 +1775,14 @@ def test_an_unavailable_strata_selection_allows_a_stand_in(engine, inventory, ca
     )
     assert _downloads_started(out) == ([] if cached else [DEFAULT_MODEL])
     assert any(e["kind"] == "strata.list" for e in out["events"]) == (engine == "strata")
+
+
+def test_a_failed_strata_lookup_does_not_start_a_download():
+    out = _run(
+        f"scenario({{ lastLoaded: {STRATA_SELECTION}, strataModels: 'throw',"
+        " config: { engine: 'strata' }, serverRow: { engine: 'strata' } })"
+    )
+    assert _loaded_paths(out) == [] and _downloads_started(out) == []
 
 
 def test_a_missing_last_used_model_is_kept_after_the_default_loads():

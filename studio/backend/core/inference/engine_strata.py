@@ -171,7 +171,7 @@ def _prepared_model_dir(
         pack = Path(args[args.index("--pack") + 1])
         experts = Path(args[args.index("--expert-profile") + 1])
         tokenizer = Path(config["tokenizer"])
-        draft = args[args.index("--mtp") + 1] if "--mtp" in args else None
+        draft = config.get("qwen4_mtp")
         vision = (config.get("vision") or {}).get("mmproj")
         if (
             native.stat().st_size > 0
@@ -182,7 +182,7 @@ def _prepared_model_dir(
             and (pack / "native_experts.txt").is_file()
             and (tokenizer / "vocab.json").is_file()
             and experts.is_file()
-            and (not draft or str(draft).isdigit() or (Path(draft) / "dense.bin").is_file())
+            and (not draft or (Path(draft) / "dense.bin").is_file())
             and (not vision or Path(vision).is_file())
         ):
             return table.parent
