@@ -77559,6 +77559,7 @@ class LlamaCppBackend:
 
                                 _result_budget = _room(_result_max_tokens, _spent)
                                 _fit_frees_room = False
+                                _crosses = None
                                 if context_overflow == "truncate_oldest":
                                     _window_room = _result_budget
                                     _result_max_tokens = _iteration_max_tokens
@@ -77566,34 +77567,53 @@ class LlamaCppBackend:
                                     _share = int(
                                         self._effective_context_length * _PAGE_CONTEXT_SHARE
                                     )
+                                    # Trying out the next fit takes seconds in a large window: only for a result that would be cut.
+                                    _room_later = (
+                                        _result_budget >= ROOM_FOR_MOST
+                                        and decision.tool_name
+                                        not in ("search_conversation", "search_knowledge_base")
+                                    )
                                     # A result may cross the compaction threshold, up to the next fit's room or half what's left (#25533).
                                     if _result_budget < _share and (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         or _next_fit_drops()
                                     ):
-                                        _price = _after_next_fit(_size_probe, any_tool = True)
-                                        _kept = 0
-                                        if _price is not None:
-                                            _price = min(_spent, _price)
-                                            _kept = _room(_iteration_max_tokens, _price)
-                                            if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
+
+                                        @functools.cache
+                                        def _past_the_line(spent = _spent, window = _window_room):
+                                            """(room after the next fit, room of a result that crosses, its price)"""
+                                            price = _after_next_fit(_size_probe, any_tool = True)
+                                            kept = 0
+                                            if price is not None:
+                                                price = min(spent, price)
+                                                kept = _room(_iteration_max_tokens, price)
+                                                page = (
+                                                    _share
+                                                    if window < _MIN_USEFUL_RESULT_TOKENS
+                                                    else min(window, _share)
+                                                )
+                                                if kept < page:
+                                                    # The next fit drops more for a larger result: half the prompt leaves a page.
+                                                    larger = _after_larger_fit(_size_probe)
+                                                    if larger is not None:
+                                                        paged = _room(_iteration_max_tokens, larger)
+                                                        kept = max(kept, min(page, paged))
+                                            crossing = min(window, max(kept, window // 2))
+                                            if crossing < _MIN_USEFUL_RESULT_TOKENS:
+                                                crossing = min(kept, _share)
+                                            return kept, crossing, price
+
+                                        if _room_later and _turn_rescued[0] is None:
+                                            _crosses = _past_the_line
+                                        else:
+                                            _kept, _crossing, _price = _past_the_line()
+                                            if (
+                                                _price is not None
+                                                and _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                            ):
                                                 _spent = _price
-                                            _page = (
-                                                _share
-                                                if _window_room < _MIN_USEFUL_RESULT_TOKENS
-                                                else min(_window_room, _share)
-                                            )
-                                            if _kept < _page:
-                                                # The next fit drops more for a larger result: half the prompt leaves a page.
-                                                _larger = _after_larger_fit(_size_probe)
-                                                if _larger is not None:
-                                                    _paged = _room(_iteration_max_tokens, _larger)
-                                                    _kept = max(_kept, min(_page, _paged))
-                                        _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
-                                        _crossing = min(_window_room, max(_kept, _window_room // 2))
-                                        if _crossing < _MIN_USEFUL_RESULT_TOKENS:
-                                            _crossing = min(_kept, _share)
-                                        _result_budget = max(_result_budget, _crossing)
+                                            _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
+                                            _result_budget = max(_result_budget, _crossing)
                                 _prompt_beside = _exact_prompt_tokens
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted (#21522).
                                 if (
@@ -77669,7 +77689,13 @@ class LlamaCppBackend:
                                         price = _after_next_fit(_size_probe)
                                         return spent if price is None else min(spent, price)
 
-                                    def _grown(budget = _result_budget):
+                                    def _grown(budget = _result_budget, crosses = _crosses):
+                                        if crosses is not None:
+                                            budget = max(budget, crosses()[1])
+                                            if budget >= int(
+                                                self._effective_context_length * _PAGE_CONTEXT_SHARE
+                                            ):
+                                                return budget
                                         return max(
                                             budget, _room(_iteration_max_tokens, _price_after())
                                         )
