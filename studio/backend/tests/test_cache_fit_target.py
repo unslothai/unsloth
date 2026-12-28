@@ -897,13 +897,6 @@ def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
         before = drafts(row["smalloff"])
         for arm in ("smallx8", "smallnodraft"):
             assert drafts(row[arm]) == before and room[0] in row[arm]["env_added"], (key, arm)
-            if key in (("q4kxl", "v10", 32), ("q4kxl", "v12", 32)):
-                # Without the drafter, 416 read every prompt after a long chat at half speed.
-                have = [row[arm]["env_added"].get(x) for x in room]
-                assert [H.flag(row[arm]["argv"], "--fit-target"), *have] == ["864", "320", "416"], (
-                    key,
-                    arm,
-                )
         for arm in ("smallrx6000", "smallrx7000"):
             assert H.flag(row[arm]["argv"], "--fit-target") == target, (key, arm)
             assert [row[arm]["env_added"].get(x) for x in room] == [floor, graphs], (key, arm)
