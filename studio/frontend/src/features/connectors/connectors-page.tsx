@@ -38,7 +38,7 @@ import {
 import { isTauri } from "@/lib/api-base";
 import { AppIcon, ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
 import { appIconKey, useProviderIconsStore } from "@/features/chat/stores/provider-icons-store";
-import { ClipboardPasteIcon, McpServerIcon, Refresh01Icon, Scroll01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { McpServerIcon, Refresh01Icon, Scroll01Icon, Settings01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -89,7 +89,8 @@ import {
 } from "./connector-model";
 import { ConnectorRow } from "./connector-row";
 import { AddDialog, type AddMode } from "./add-dialog";
-import { ServerForm, ServerKindSwitch } from "./server-form";
+import { AddMenu } from "./add-menu";
+import { PasteField, ServerForm, ServerKindSwitch } from "./server-form";
 import { type ServerPick, needsFolder, pickForUrl, serverPicks } from "./server-picks";
 import { LocalAppRow } from "./local-app-row";
 import { AppIconFrame, UNSLOTH_APP_ID } from "./connector-layout";
@@ -325,7 +326,7 @@ export function ConnectorsPage() {
     if (!adding) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
     if (askedTab === "skills") setSkillsView({ kind: "new" });
-    else if (!askedTab) setTab("apps");
+    else if (askedTab !== "servers") setAddMode("app");
     setView(askedTab === "servers" ? { kind: "connect", entryId: null, local: true } : { kind: "list" });
     useConnectorsDeepLink.setState({ add: false });
   }, [adding, askedTab]);
@@ -1235,19 +1236,32 @@ export function ConnectorsPage() {
     const anotherFrom = shown.anotherOf ? (servers.find((row) => row.id === shown.anotherOf) ?? null) : null;
     const key = editing ? editing.id : `new:${entry?.id ?? "custom"}`;
     const kindSwitch = entry || editing || draft ? undefined : (name: string) => (
-      <ServerKindSwitch
-        value={shown.local ? "local" : "remote"}
-        onChange={(kind) => navigate({ kind: "connect", entryId: null, local: kind === "local", name })}
-      />
+      <>
+        <PasteField onPaste={(pasted) => leaveForm(() => pasteConfig(pasted))} />
+        <ServerKindSwitch
+          value={shown.local ? "local" : "remote"}
+          onChange={(kind) => navigate({ kind: "connect", entryId: null, local: kind === "local", name })}
+        />
+      </>
     );
     const pasteConfig = (pasted: string) => {
       setView({ kind: "list" });
       setAddMode({ pasted });
     };
     const footerStart = kindSwitch && (
-      <Button type="button" variant="ghost" size="sm" className="-ms-2 text-muted-foreground" onClick={() => leaveForm(() => pasteConfig(""))} data-paste-config="">
-        <HugeiconsIcon icon={ClipboardPasteIcon} data-icon="inline-start" />
-        {t("settings.connectors.pasteConfig")}
+      <Button asChild={true} variant="ghost" size="sm" className="-ms-2 cursor-pointer text-muted-foreground focus-within:ring-1 focus-within:ring-ring">
+        <label>
+          <HugeiconsIcon icon={Upload01Icon} data-icon="inline-start" />
+          {t("settings.connectors.dropConfig")}
+          <input
+            type="file" accept=".json,.jsonc,.toml" className="sr-only" data-paste-file=""
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              void file?.text().then((config) => leaveForm(() => pasteConfig(config)));
+            }}
+          />
+        </label>
       </Button>
     );
     subpage = shown.local ? (
@@ -1519,6 +1533,14 @@ export function ConnectorsPage() {
             {t(tab === "apps" ? "settings.connectors.aboutApps" : tab === "servers" ? "settings.connectors.aboutServers" : "settings.connectors.aboutSkills")}
           </p>
         </div>
+        <AddMenu
+          onConnectApp={() => setAddMode("app")}
+          onAddServer={setUpByHand}
+          onNewSkill={() => {
+            setTab("skills");
+            setSkillsView({ kind: "new" });
+          }}
+        />
       </header>
       <AddDialog
         mode={addMode}

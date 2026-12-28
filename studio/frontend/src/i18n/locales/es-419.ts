@@ -1651,6 +1651,14 @@ export const es419 = {
   },
   settings: {
     connectors: {
+      reviewServer: "Revisar servidor",
+      reviewHint: "Muestra qué ejecuta este servidor o a qué se conecta. Nada empieza hasta que presiones {connect}.",
+      skillMenuHint: "Enséñale al modelo cómo te gusta hacer las cosas",
+      serverMenuHint: "Sitios web, archivos, apps de diseño y más",
+      appMenuHint: "Gmail, Notion, GitHub y más",
+      connectApp: "Conectar una app",
+      pasteAny: "Pega un comando, un enlace o una configuración",
+      orByHand: "O complétalo tú",
       program: "Programa",
       args: "Argumentos",
       addArg: "Agregar argumento",
@@ -1682,7 +1690,6 @@ export const es419 = {
       aboutSkills: "Las skills son instrucciones que tu modelo sigue cuando una tarea encaja.",
       developers: "Para desarrolladores",
       design: "Diseño, 3D y juegos",
-      readHint: "Continúa para ver qué hace. Todavía no se ejecuta nada.",
       runsLocalHint: "Unsloth lo inicia cuando un chat lo necesita.",
       connectsToHint: "Solo recibe lo que tu modelo le envía.",
       asks: "Pregunta antes de cambiar nada",

@@ -1644,6 +1644,14 @@ export const id = {
   },
   settings: {
     connectors: {
+      reviewServer: "Tinjau server",
+      reviewHint: "Menampilkan apa yang dijalankan server ini atau ke mana ia terhubung. Tidak ada yang dimulai sampai Anda menekan {connect}.",
+      skillMenuHint: "Ajari model cara kerja yang Anda suka",
+      serverMenuHint: "Situs web, file, aplikasi desain, dan lainnya",
+      appMenuHint: "Gmail, Notion, GitHub, dan lainnya",
+      connectApp: "Hubungkan aplikasi",
+      pasteAny: "Tempel perintah, tautan, atau konfigurasi",
+      orByHand: "Atau isi sendiri",
       program: "Program",
       args: "Argumen",
       addArg: "Tambah argumen",
@@ -1675,7 +1683,6 @@ export const id = {
       aboutSkills: "Skill adalah petunjuk yang diikuti model Anda saat sebuah tugas cocok.",
       developers: "Untuk pengembang",
       design: "Desain, 3D, dan game",
-      readHint: "Lanjutkan untuk melihat apa fungsinya. Belum ada yang dijalankan.",
       runsLocalHint: "Unsloth menjalankannya saat sebuah chat membutuhkannya.",
       connectsToHint: "Server ini hanya menerima apa yang dikirim model Anda.",
       asks: "Bertanya sebelum mengubah apa pun",

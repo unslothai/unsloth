@@ -1540,6 +1540,14 @@ export const ja = {
   },
   settings: {
     connectors: {
+      reviewServer: "サーバーを確認",
+      reviewHint: "このサーバーが実行する内容や接続先を表示します。「{connect}」を押すまで何も始まりません。",
+      skillMenuHint: "好みのやり方をモデルに教えます",
+      serverMenuHint: "Web サイト、ファイル、デザインアプリなど",
+      appMenuHint: "Gmail、Notion、GitHub など",
+      connectApp: "アプリを連携",
+      pasteAny: "コマンド、リンク、設定を貼り付け",
+      orByHand: "または自分で入力",
       program: "プログラム",
       args: "引数",
       addArg: "引数を追加",
@@ -1571,7 +1579,6 @@ export const ja = {
       aboutSkills: "スキルは、作業内容が合うときにモデルが従う手順です。",
       developers: "開発者向け",
       design: "デザイン・3D・ゲーム",
-      readHint: "「続行」で内容を確認できます。まだ何も実行されません。",
       runsLocalHint: "チャットで必要になったときに Unsloth が起動します。",
       connectsToHint: "受け取るのは、モデルが送った内容だけです。",
       asks: "何かを変更する前に確認します",

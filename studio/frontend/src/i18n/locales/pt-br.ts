@@ -1543,6 +1543,14 @@ export const ptBR = {
   },
   settings: {
     connectors: {
+      reviewServer: "Revisar servidor",
+      reviewHint: "Mostra o que este servidor executa ou a que ele se conecta. Nada começa até você clicar em {connect}.",
+      skillMenuHint: "Ensine ao modelo como você gosta das coisas",
+      serverMenuHint: "Sites, arquivos, apps de design e mais",
+      appMenuHint: "Gmail, Notion, GitHub e mais",
+      connectApp: "Conectar um app",
+      pasteAny: "Cole um comando, link ou configuração",
+      orByHand: "Ou preencha você mesmo",
       program: "Programa",
       args: "Argumentos",
       addArg: "Adicionar argumento",
@@ -1574,7 +1582,6 @@ export const ptBR = {
       aboutSkills: "Habilidades são instruções que seu modelo segue quando uma tarefa combina com elas.",
       developers: "Para desenvolvedores",
       design: "Design, 3D e jogos",
-      readHint: "Continue para ver o que isso faz. Nada é executado ainda.",
       runsLocalHint: "O Unsloth o inicia quando um chat precisa dele.",
       connectsToHint: "Ele só recebe o que seu modelo envia.",
       asks: "Pergunta antes de alterar qualquer coisa",

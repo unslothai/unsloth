@@ -1595,6 +1595,14 @@ export const sv = {
   },
   settings: {
     connectors: {
+      reviewServer: "Granska servern",
+      reviewHint: "Visar vad servern kör eller ansluter till. Inget startar förrän du trycker på {connect}.",
+      skillMenuHint: "Lär modellen hur du vill ha saker gjorda",
+      serverMenuHint: "Webbplatser, filer, designappar och mer",
+      appMenuHint: "Gmail, Notion, GitHub med flera",
+      connectApp: "Anslut en app",
+      pasteAny: "Klistra in ett kommando, en länk eller konfiguration",
+      orByHand: "Eller fyll i själv",
       program: "Program",
       args: "Argument",
       addArg: "Lägg till argument",
@@ -1626,7 +1634,6 @@ export const sv = {
       aboutSkills: "Färdigheter är instruktioner som din modell följer när en uppgift passar.",
       developers: "För utvecklare",
       design: "Design, 3D och spel",
-      readHint: "Fortsätt för att se vad det här gör. Inget körs ännu.",
       runsLocalHint: "Unsloth startar den när en chatt behöver den.",
       connectsToHint: "Den får bara det som din modell skickar till den.",
       asks: "Frågar innan den ändrar något",

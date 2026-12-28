@@ -158,14 +158,13 @@ def back_to_list(page) -> None:
 def open_paste(page) -> None:
     page.locator("[data-apps-tab=servers]").click()
     page.locator("[data-add-button]").click()
-    page.locator("[data-paste-config]").click()
-    expect(page.locator("[data-add-dialog]")).to_be_visible()
+    expect(page.locator("[data-paste-field]")).to_be_focused()
 
 
 def paste(page, text: str) -> None:
     open_paste(page)
-    page.get_by_role("textbox", name = "Link, command or config").fill(text)
-    page.locator("[data-add-read]").click()
+    page.locator("[data-paste-field]").fill(text)
+    page.locator("[data-paste-read]").click()
 
 
 def open_settings_when_ready(page) -> None:
@@ -346,7 +345,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     step("a config file is read like a paste")
     imported_arguments = ["imported", "", "with spaces", 'say "hello"']
     open_paste(page)
-    page.locator('[data-add-box] input[type="file"]').set_input_files(
+    page.locator("[data-paste-file]").set_input_files(
         {
             "name": "mcp-config.json",
             "mimeType": "application/json",

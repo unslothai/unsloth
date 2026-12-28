@@ -1643,6 +1643,14 @@ export const vi = {
   },
   settings: {
     connectors: {
+      reviewServer: "Xem lại máy chủ",
+      reviewHint: "Cho biết máy chủ này chạy gì hoặc kết nối tới đâu. Chưa có gì khởi chạy cho đến khi bạn nhấn {connect}.",
+      skillMenuHint: "Dạy mô hình cách bạn muốn mọi việc được làm",
+      serverMenuHint: "Trang web, tệp, ứng dụng thiết kế và hơn thế nữa",
+      appMenuHint: "Gmail, Notion, GitHub và nhiều hơn nữa",
+      connectApp: "Kết nối ứng dụng",
+      pasteAny: "Dán lệnh, liên kết hoặc cấu hình",
+      orByHand: "Hoặc tự điền",
       program: "Chương trình",
       args: "Đối số",
       addArg: "Thêm đối số",
@@ -1674,7 +1682,6 @@ export const vi = {
       aboutSkills: "Kỹ năng là hướng dẫn mà mô hình làm theo khi có việc phù hợp.",
       developers: "Dành cho lập trình viên",
       design: "Thiết kế, 3D và trò chơi",
-      readHint: "Tiếp tục để xem mục này làm gì. Chưa có gì chạy cả.",
       runsLocalHint: "Unsloth khởi động nó khi một cuộc trò chuyện cần đến.",
       connectsToHint: "Nó chỉ nhận những gì mô hình của bạn gửi.",
       asks: "Hỏi trước khi thay đổi bất cứ điều gì",

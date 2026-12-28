@@ -1645,6 +1645,14 @@ export const cs = {
   },
   settings: {
     connectors: {
+      reviewServer: "Zkontrolovat server",
+      reviewHint: "Ukáže, co tento server spouští nebo k čemu se připojuje. Nic se nespustí, dokud nestisknete {connect}.",
+      skillMenuHint: "Naučte model, jak máte věci rádi",
+      serverMenuHint: "Weby, soubory, designové aplikace a další",
+      appMenuHint: "Gmail, Notion, GitHub a další",
+      connectApp: "Připojit aplikaci",
+      pasteAny: "Vložte příkaz, odkaz nebo konfiguraci",
+      orByHand: "Nebo to vyplňte sami",
       program: "Program",
       args: "Argumenty",
       addArg: "Přidat argument",
@@ -1676,7 +1684,6 @@ export const cs = {
       aboutSkills: "Dovednosti jsou pokyny, kterými se váš model řídí, když se hodí k úkolu.",
       developers: "Pro vývojáře",
       design: "Design, 3D a hry",
-      readHint: "Pokračujte a uvidíte, co to dělá. Zatím se nic nespouští.",
       runsLocalHint: "Unsloth ho spustí, když ho chat potřebuje.",
       connectsToHint: "Dostane jen to, co mu váš model pošle.",
       asks: "Zeptá se, než něco změní",

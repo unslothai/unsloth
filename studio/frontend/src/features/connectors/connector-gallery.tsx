@@ -74,11 +74,12 @@ const UNSLOTH_APP = {
   description: "Ask it to load models, make images, train and export.",
 };
 
-export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, onPick, onGoogle, onAddUnsloth }: {
+export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, quiet, onPick, onGoogle, onAddUnsloth }: {
   catalog: readonly ConnectorEntry[];
   addedIds: ReadonlySet<string>;
   query: string;
   hasSavedResults: boolean;
+  quiet?: boolean;
   onPick: (entry: ConnectorEntry) => void;
   onGoogle: () => void;
   /** Null once this Studio's own server is on. */
@@ -129,6 +130,6 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
     if (group.id === "popular" && unsloth.length > 0) {
       tiles.splice(tiles.findIndex((tile) => tile.id === "gmail") + 1, 0, ...unsloth);
     }
-    return <TileSection key={group.id} title={title} tiles={tiles} />;
+    return <TileSection key={group.id} quiet={quiet} title={title} tiles={tiles} />;
   });
 }

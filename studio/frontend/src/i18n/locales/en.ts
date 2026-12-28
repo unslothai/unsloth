@@ -1550,6 +1550,14 @@ export const en = {
   },
   settings: {
     connectors: {
+      reviewServer: "Review server",
+      reviewHint: "Shows what this server runs or connects to. Nothing starts until you press {connect}.",
+      skillMenuHint: "Teach the model how you like things done",
+      serverMenuHint: "Websites, files, design apps and more",
+      appMenuHint: "Gmail, Notion, GitHub and more",
+      connectApp: "Connect an app",
+      pasteAny: "Paste a command, link or config",
+      orByHand: "Or fill it in yourself",
       program: "Program",
       args: "Arguments",
       addArg: "Add argument",
@@ -1581,7 +1589,6 @@ export const en = {
       aboutSkills: "Skills are instructions your model follows whenever a task fits.",
       developers: "For developers",
       design: "Design, 3D and games",
-      readHint: "Continue to see what this does. Nothing runs yet.",
       dropConfig: "Open a config file",
       runsLocal: "Runs on this computer",
       runsLocalHint: "Unsloth starts it when a chat needs it.",

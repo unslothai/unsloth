@@ -380,7 +380,6 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, f
               <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
                 <Input
                   id="connector-name"
-                  data-flow-focus=""
                   value={values.name}
                   autoFocus={popup && !values.name && focusesFields()}
                   placeholder={entry?.name ?? (popup ? t("settings.connectors.namePlaceholder") : "MCP")}

@@ -1546,6 +1546,14 @@ export const de = {
   },
   settings: {
     connectors: {
+      reviewServer: "Server prüfen",
+      reviewHint: "Zeigt, was dieser Server ausführt oder womit er sich verbindet. Nichts startet, bis du auf {connect} klickst.",
+      skillMenuHint: "Zeig dem Modell, wie du Dinge erledigt haben möchtest",
+      serverMenuHint: "Websites, Dateien, Design-Apps und mehr",
+      appMenuHint: "Gmail, Notion, GitHub und mehr",
+      connectApp: "App verbinden",
+      pasteAny: "Befehl, Link oder Konfiguration einfügen",
+      orByHand: "Oder selbst ausfüllen",
       program: "Programm",
       args: "Argumente",
       addArg: "Argument hinzufügen",
@@ -1577,7 +1585,6 @@ export const de = {
       aboutSkills: "Fähigkeiten sind Anweisungen, denen dein Modell folgt, wenn eine Aufgabe dazu passt.",
       developers: "Für Entwickler",
       design: "Design, 3D und Spiele",
-      readHint: "Mit „Weiter“ siehst du, was das tut. Noch wird nichts ausgeführt.",
       runsLocalHint: "Unsloth startet ihn, wenn ein Chat ihn braucht.",
       connectsToHint: "Er bekommt nur, was dein Modell ihm sendet.",
       asks: "Fragt, bevor er etwas ändert",

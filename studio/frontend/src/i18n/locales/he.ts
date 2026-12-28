@@ -1574,6 +1574,14 @@ export const he = {
   },
   settings: {
     connectors: {
+      reviewServer: "בדיקת השרת",
+      reviewHint: "מציג מה השרת הזה מריץ או למה הוא מתחבר. שום דבר לא מתחיל עד שלוחצים על {connect}.",
+      skillMenuHint: "למדו את המודל איך אתם אוהבים לעבוד",
+      serverMenuHint: "אתרים, קבצים, אפליקציות עיצוב ועוד",
+      appMenuHint: "Gmail, Notion, GitHub ועוד",
+      connectApp: "חיבור אפליקציה",
+      pasteAny: "הדביקו פקודה, קישור או תצורה",
+      orByHand: "או מלאו בעצמכם",
       program: "תוכנית",
       args: "ארגומנטים",
       addArg: "הוספת ארגומנט",
@@ -1605,7 +1613,6 @@ export const he = {
       aboutSkills: "מיומנויות הן הוראות שהמודל שלכם פועל לפיהן כשמשימה מתאימה.",
       developers: "למפתחים",
       design: "עיצוב, תלת־ממד ומשחקים",
-      readHint: "המשיכו כדי לראות מה זה עושה. שום דבר לא רץ עדיין.",
       runsLocalHint: "Unsloth מפעיל אותו כשצ׳אט צריך אותו.",
       connectsToHint: "הוא מקבל רק מה שהמודל שלכם שולח אליו.",
       asks: "שואל לפני שהוא משנה משהו",

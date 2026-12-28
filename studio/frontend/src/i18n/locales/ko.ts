@@ -1538,6 +1538,14 @@ export const ko = {
   },
   settings: {
     connectors: {
+      reviewServer: "서버 검토",
+      reviewHint: "이 서버가 실행하는 내용이나 연결하는 곳을 보여 줍니다. {connect}을(를) 누르기 전에는 아무것도 시작되지 않습니다.",
+      skillMenuHint: "원하는 작업 방식을 모델에게 알려주세요",
+      serverMenuHint: "웹사이트, 파일, 디자인 앱 등",
+      appMenuHint: "Gmail, Notion, GitHub 등",
+      connectApp: "앱 연결",
+      pasteAny: "명령, 링크 또는 설정 붙여넣기",
+      orByHand: "또는 직접 입력",
       program: "프로그램",
       args: "인수",
       addArg: "인수 추가",
@@ -1569,7 +1577,6 @@ export const ko = {
       aboutSkills: "스킬은 작업이 맞을 때 모델이 따르는 지침입니다.",
       developers: "개발자용",
       design: "디자인, 3D 및 게임",
-      readHint: "계속하면 무엇을 하는지 볼 수 있습니다. 아직 아무것도 실행되지 않습니다.",
       runsLocalHint: "채팅에 필요할 때 Unsloth가 시작합니다.",
       connectsToHint: "모델이 보내는 내용만 받습니다.",
       asks: "무엇이든 변경하기 전에 묻습니다",

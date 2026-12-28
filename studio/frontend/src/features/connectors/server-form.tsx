@@ -20,9 +20,10 @@ import {
 } from "@/features/chat/api/mcp-servers-api";
 import { McpImageMappings } from "@/features/chat/mcp-image-mappings";
 import { createMcpStdioSnapshot, resolveMcpStdioUrl, type McpStdioSnapshot } from "@/features/chat/mcp-server-form";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
-import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ClipboardPasteIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { SecretInput } from "./connector-connect";
@@ -80,6 +81,73 @@ export function ServerKindSwitch({ value, onChange }: { value: ServerKind; onCha
         { value: "remote", label: t("settings.connectors.kindRemote") },
       ]}
     />
+  );
+}
+
+export function PasteField({ onPaste }: { onPaste: (config: string) => void }) {
+  const t = useT();
+  const hint = useId();
+  const [text, setText] = useState("");
+  const read = (config: string) => config.trim() && onPaste(config);
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <div className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <HugeiconsIcon
+              icon={ClipboardPasteIcon}
+              aria-hidden={true}
+              className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              data-flow-focus=""
+              data-paste-field=""
+              data-reload-snapshot-sensitive={true}
+              value={text}
+              spellCheck={false}
+              autoComplete="off"
+              aria-label={t("settings.connectors.pasteLabel")}
+              placeholder={t("settings.connectors.pasteAny")}
+              onChange={(event) => setText(event.target.value)}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData("text");
+                if (text.trim() || !pasted.trim()) return;
+                event.preventDefault();
+                read(pasted);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing)
+                  return;
+                event.preventDefault();
+                read(text);
+              }}
+              className="h-11 ps-10 text-sm text-ellipsis"
+              aria-describedby={text.trim() ? hint : undefined}
+            />
+          </div>
+          {text.trim() && (
+            <Button
+              type="button"
+              variant="dark"
+              className="h-11 px-5"
+              onClick={() => read(text)}
+              data-paste-read=""
+            >
+              {t("settings.connectors.reviewServer")}
+              <HugeiconsIcon icon={ChevronRightStandardIcon} data-icon="inline-end" className="rtl:rotate-180" />
+            </Button>
+          )}
+        </div>
+        {text.trim() && (
+          <p id={hint} className="text-xs text-pretty text-muted-foreground">
+            {t("settings.connectors.reviewHint", { connect: t("settings.connectors.connect") })}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border/60 after:h-px after:flex-1 after:bg-border/60">
+        {t("settings.connectors.orByHand")}
+      </div>
+    </div>
   );
 }
 
@@ -245,7 +313,7 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
         {!popup && <h1 className="font-heading text-xl font-semibold">{t("settings.connectors.allSettings")}</h1>}
         {kindSwitch?.(name)}
         <FieldRow stacked id="server-name" label={t("settings.apiKeys.columnName")}>
-          <Input id="server-name" data-flow-focus="" value={name} disabled={busy} autoFocus={!server && !startName && focusesFields()} autoComplete="off" placeholder={server ? undefined : t("settings.connectors.namePlaceholder")} onChange={(event) => setName(event.target.value)} className="h-10 text-sm" />
+          <Input id="server-name" value={name} disabled={busy} autoFocus={!server && !startName && focusesFields()} autoComplete="off" placeholder={server ? undefined : t("settings.connectors.namePlaceholder")} onChange={(event) => setName(event.target.value)} className="h-10 text-sm" />
         </FieldRow>
         <FieldRow stacked id="server-address" label={local ? t("settings.connectors.program") : "MCP URL"}>
           <Input

@@ -1585,6 +1585,14 @@ export const zhTW = {
   },
   settings: {
     connectors: {
+      reviewServer: "檢視伺服器",
+      reviewHint: "顯示此伺服器會執行什麼或連線到哪裡。在你按下「{connect}」之前，不會啟動任何內容。",
+      skillMenuHint: "教模型照你喜歡的方式做事",
+      serverMenuHint: "網站、檔案、設計應用程式等",
+      appMenuHint: "Gmail、Notion、GitHub 等",
+      connectApp: "連結應用程式",
+      pasteAny: "貼上指令、連結或設定",
+      orByHand: "或自行填寫",
       program: "程式",
       args: "引數",
       addArg: "新增引數",
@@ -1616,7 +1624,6 @@ export const zhTW = {
       aboutSkills: "技能是模型在任務合適時遵循的說明。",
       developers: "適合開發者",
       design: "設計、3D 與遊戲",
-      readHint: "按「繼續」查看它的作用。目前不會執行任何內容。",
       runsLocalHint: "聊天需要時，Unsloth 會啟動它。",
       connectsToHint: "它只會收到模型傳送給它的內容。",
       asks: "變更任何內容前都會詢問",

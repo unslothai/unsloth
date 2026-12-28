@@ -7,14 +7,15 @@ Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three ta
 you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
 Pick an app on the **Apps** tab to connect it. The **MCP servers** and **Skills** tabs each have a
-button to add your own.
+button to add your own, and so does the **Add** menu.
 
-**Add MCP** opens a form. For a server on this computer, give it a name and the program that
-starts it, such as `python3 /path/to/server.py`: a whole command line is split into the program and
-its arguments. The folder and environment variables are optional. For a remote server, choose
-**Remote address** and enter its address and sign-in. **Add** connects once and says why if it cannot.
+**Add MCP** opens a form with a paste box on top. To fill it in yourself, for a server on this
+computer, give it a name and the program that starts it, such as `python3 /path/to/server.py`: a
+whole command line is split into the program and its arguments. The folder and environment variables
+are optional. For a remote server, choose **Remote address** and enter its address and sign-in.
+**Add** connects once and says why if it cannot.
 
-**Paste a config** reads what a guide gives you instead, or a file you open or drop:
+The paste box reads what a guide gives you, and **Open a config file** reads a file:
 
 - JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex
 - a command, such as `npx -y @playwright/mcp@latest`, or an app's address

@@ -1639,6 +1639,14 @@ export const tr = {
   },
   settings: {
     connectors: {
+      reviewServer: "Sunucuyu incele",
+      reviewHint: "Bu sunucunun ne çalıştırdığını veya nereye bağlandığını gösterir. {connect} düğmesine basana kadar hiçbir şey başlamaz.",
+      skillMenuHint: "Modele işlerin nasıl yapılmasını istediğinizi öğretin",
+      serverMenuHint: "Web siteleri, dosyalar, tasarım uygulamaları ve dahası",
+      appMenuHint: "Gmail, Notion, GitHub ve daha fazlası",
+      connectApp: "Uygulama bağla",
+      pasteAny: "Komut, bağlantı veya yapılandırma yapıştırın",
+      orByHand: "Ya da kendiniz doldurun",
       program: "Program",
       args: "Argümanlar",
       addArg: "Argüman ekle",
@@ -1670,7 +1678,6 @@ export const tr = {
       aboutSkills: "Beceriler, uygun bir görev geldiğinde modelinizin izlediği yönergelerdir.",
       developers: "Geliştiriciler için",
       design: "Tasarım, 3B ve oyunlar",
-      readHint: "Ne yaptığını görmek için devam edin. Henüz hiçbir şey çalışmıyor.",
       runsLocalHint: "Bir sohbet ihtiyaç duyduğunda Unsloth başlatır.",
       connectsToHint: "Yalnızca modelinizin gönderdiklerini alır.",
       asks: "Bir şeyi değiştirmeden önce sorar",

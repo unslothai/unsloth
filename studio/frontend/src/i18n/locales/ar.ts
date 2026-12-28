@@ -1539,6 +1539,14 @@ export const ar = {
   },
   settings: {
     connectors: {
+      reviewServer: "مراجعة الخادم",
+      reviewHint: "يعرض ما يشغّله هذا الخادم أو ما يتصل به. لن يبدأ أي شيء حتى تضغط على {connect}.",
+      skillMenuHint: "علّم النموذج الطريقة التي تفضّلها",
+      serverMenuHint: "المواقع والملفات وتطبيقات التصميم وغيرها",
+      appMenuHint: "Gmail وNotion وGitHub والمزيد",
+      connectApp: "ربط تطبيق",
+      pasteAny: "الصق أمرًا أو رابطًا أو إعدادًا",
+      orByHand: "أو املأه بنفسك",
       program: "البرنامج",
       args: "الوسائط",
       addArg: "إضافة وسيط",
@@ -1570,7 +1578,6 @@ export const ar = {
       aboutSkills: "المهارات تعليمات يتبعها نموذجك عندما تناسب المهمة.",
       developers: "للمطورين",
       design: "التصميم وثلاثي الأبعاد والألعاب",
-      readHint: "تابع لترى ما الذي يفعله هذا. لا شيء يعمل بعد.",
       runsLocalHint: "يشغّله Unsloth عندما تحتاج إليه محادثة.",
       connectsToHint: "لا يتلقى إلا ما يرسله إليه نموذجك.",
       asks: "يسأل قبل تغيير أي شيء",

@@ -1536,6 +1536,14 @@ export const zhCN = {
   },
   settings: {
     connectors: {
+      reviewServer: "查看服务器",
+      reviewHint: "显示此服务器会运行什么或连接到哪里。在你按下“{connect}”之前，不会启动任何内容。",
+      skillMenuHint: "教模型按你喜欢的方式做事",
+      serverMenuHint: "网站、文件、设计应用等",
+      appMenuHint: "Gmail、Notion、GitHub 等",
+      connectApp: "连接应用",
+      pasteAny: "粘贴命令、链接或配置",
+      orByHand: "或自行填写",
       program: "程序",
       args: "参数",
       addArg: "添加参数",
@@ -1567,7 +1575,6 @@ export const zhCN = {
       aboutSkills: "技能是模型在任务合适时遵循的说明。",
       developers: "面向开发者",
       design: "设计、3D 与游戏",
-      readHint: "点击“继续”查看它的作用。目前不会运行任何内容。",
       runsLocalHint: "聊天需要时，Unsloth 会启动它。",
       connectsToHint: "它只会收到模型发送给它的内容。",
       asks: "更改任何内容前都会询问",

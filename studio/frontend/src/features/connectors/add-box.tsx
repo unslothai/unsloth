@@ -282,6 +282,10 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
   }
 
   function restart() {
+    if (pasted && onBack) {
+      onBack();
+      return;
+    }
     attempt.current += 1;
     setBusy(false);
     setFound(null);
@@ -378,10 +382,10 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
     return <SkillPicker source={found.source} skills={found.skills} onBack={restart} onAdded={onSkillsAdded} />;
   }
 
-  if (pick && !error) {
+  if ((pick || pasted && text === pasted) && !error) {
     return (
       <FlowStep className="items-center">
-        <FlowHead quiet={true} title={t("settings.connectors.connectNamed", { name: pick.name })} />
+        <FlowHead quiet={true} title={pick ? t("settings.connectors.connectNamed", { name: pick.name }) : t("settings.connectors.pasteConfig")} onBack={pick ? undefined : onBack} />
         <Spinner className="size-5" />
       </FlowStep>
     );
@@ -397,7 +401,7 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
     >
       <FlowHead
         title={t(mode === "server" ? "settings.connectors.pasteConfig" : mode === "github" ? "settings.connectors.importGithub" : "settings.connectors.importFile")}
-        description={t(mode === "server" ? "settings.connectors.readHint" : mode === "github" ? "settings.connectors.githubHint" : "settings.connectors.fileHint")}
+        description={mode === "server" ? t("settings.connectors.reviewHint", { connect: t("settings.connectors.connect") }) : t(mode === "github" ? "settings.connectors.githubHint" : "settings.connectors.fileHint")}
         onBack={onBack}
       />
       <input
@@ -489,7 +493,7 @@ export function AddBox({ mode, pick: firstPick, pasted = "", apps, onAdded, onSi
         >
           <Button type="submit" form="add-box-form" variant="primary" disabled={busy || !typed} data-add-read="">
             {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
-            {t("settings.connectors.next")}
+            {t(mode === "server" ? "settings.connectors.reviewServer" : "settings.connectors.next")}
           </Button>
         </FlowActions>
       )}

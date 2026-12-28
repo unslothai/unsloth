@@ -1657,6 +1657,14 @@ export const nl = {
   },
   settings: {
     connectors: {
+      reviewServer: "Server bekijken",
+      reviewHint: "Laat zien wat deze server uitvoert of waarmee hij verbindt. Er start niets tot je op {connect} drukt.",
+      skillMenuHint: "Leer het model hoe jij dingen graag doet",
+      serverMenuHint: "Websites, bestanden, design-apps en meer",
+      appMenuHint: "Gmail, Notion, GitHub en meer",
+      connectApp: "App koppelen",
+      pasteAny: "Plak een opdracht, link of configuratie",
+      orByHand: "Of vul het zelf in",
       program: "Programma",
       args: "Argumenten",
       addArg: "Argument toevoegen",
@@ -1688,7 +1696,6 @@ export const nl = {
       aboutSkills: "Skills zijn instructies die je model volgt als een taak erbij past.",
       developers: "Voor ontwikkelaars",
       design: "Design, 3D en games",
-      readHint: "Ga verder om te zien wat dit doet. Er wordt nog niets uitgevoerd.",
       runsLocalHint: "Unsloth start hem als een chat hem nodig heeft.",
       connectsToHint: "Hij krijgt alleen wat je model hem stuurt.",
       asks: "Vraagt het voordat hij iets wijzigt",

@@ -1653,6 +1653,14 @@ export const pl = {
   },
   settings: {
     connectors: {
+      reviewServer: "Sprawdź serwer",
+      reviewHint: "Pokazuje, co ten serwer uruchamia lub z czym się łączy. Nic się nie uruchomi, dopóki nie naciśniesz {connect}.",
+      skillMenuHint: "Naucz model, jak lubisz pracować",
+      serverMenuHint: "Strony internetowe, pliki, aplikacje graficzne i nie tylko",
+      appMenuHint: "Gmail, Notion, GitHub i inne",
+      connectApp: "Połącz aplikację",
+      pasteAny: "Wklej polecenie, link lub konfigurację",
+      orByHand: "Lub wypełnij samodzielnie",
       program: "Program",
       args: "Argumenty",
       addArg: "Dodaj argument",
@@ -1684,7 +1692,6 @@ export const pl = {
       aboutSkills: "Umiejętności to instrukcje, których model przestrzega, gdy pasują do zadania.",
       developers: "Dla programistów",
       design: "Projektowanie, 3D i gry",
-      readHint: "Kontynuuj, aby zobaczyć, co to robi. Nic się jeszcze nie uruchamia.",
       runsLocalHint: "Unsloth uruchamia go, gdy czat go potrzebuje.",
       connectsToHint: "Dostaje tylko to, co wyśle mu model.",
       asks: "Pyta, zanim coś zmieni",
