@@ -43,6 +43,15 @@ def main() -> None:
     held_listings = []
     hold_plans = HOLD_FIRST_PLAN
 
+    def plan_repos(repo):
+        return [REPO_ID, COMPANION] if repo == REPO_ID else [repo]
+
+    def started_as(*plans):
+        """One plan after the other; the files of one plan are requested together, in any order."""
+        starts = iter(state["starts"])
+        groups = [sorted(next(starts, "") for _ in repos) for repos in plans]
+        return groups == [sorted(repos) for repos in plans] and next(starts, None) is None
+
     def plan(repo, filename = None):
         entries = [
             {
@@ -227,8 +236,11 @@ def main() -> None:
             assert not state["calls"], state
             dialog.get_by_role("button", name = re.compile(r"^Download")).click()
             expect(dialog).to_have_count(0)
+        first = SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID
+        first_plan = plan_repos(first)
+        wait_for(lambda: len(state["starts"]) >= len(first_plan))
         page.wait_for_timeout(300)
-        assert state["starts"] == [SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID], state
+        assert started_as(first_plan), state
         for route, result in held_listings:
             _json(route, result)
         held_listings.clear()
@@ -237,20 +249,18 @@ def main() -> None:
         held_plans.clear()
         page.wait_for_timeout(300)
         state["release"] = True
-        expected = [REPO_ID, COMPANION] if LOAD_SECOND else [REPO_ID, COMPANION, SECOND]
-        if (HOLD_FIRST_PLAN or RESOLVE_FIRST) and not LOAD_SECOND:
-            expected = [SECOND, REPO_ID, COMPANION]
+        plans = [plan_repos(REPO_ID), plan_repos(SECOND)]
+        if HOLD_FIRST_PLAN or RESOLVE_FIRST:
+            plans.reverse()
         try:
             wait_for(
-                lambda: len(state["starts"]) >= len(expected)
+                lambda: len(state["starts"]) >= sum(map(len, plans))
                 and all(j["state"] == "complete" for j in state["jobs"].values())
             )
             if LOAD_SECOND:
                 wait_for(lambda: len(state["calls"]) > 0)
-                assert state["starts"] == expected * 2, state
                 assert all(job["state"] == "complete" for job in state["jobs"].values()), state
-            else:
-                assert state["starts"] == expected, state
+            assert started_as(*plans), state
             expected_calls = ["/api/inference/images/load"] if LOAD_SECOND else []
             assert state["calls"] == expected_calls, state
             if DIFFERENT_QUANT:

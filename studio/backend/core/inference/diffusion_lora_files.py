@@ -69,7 +69,9 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 def read_lora_file(path: str) -> dict:
     from safetensors.torch import load_file
-    return load_file(str(path))
+
+    from .safetensors_pread import shared_memory_backend
+    return load_file(str(path), **shared_memory_backend())
 
 
 # "0": a rewritten file ignores its diffusers lora_adapter_metadata.
@@ -303,6 +305,29 @@ def _without_half_layers(source: Any, name: str) -> Optional[dict]:
     return kept
 
 
+@contextlib.contextmanager
+def _file_read_into_memory(pipe: Any) -> Iterator[None]:
+    """diffusers maps a LoRA it gets by path; only a path keeps the file's metadata."""
+    from .safetensors_pread import shared_memory_backend
+
+    read = getattr(pipe, "lora_state_dict", None)
+    if read is None or not shared_memory_backend():
+        yield
+        return
+
+    def in_memory(*args: Any, **kwargs: Any) -> Any:
+        found = read(*args, **kwargs)
+        state, *rest = found if isinstance(found, tuple) else (found,)
+        state = {k: v.clone() for k, v in state.items()}
+        return (state, *rest) if rest else state
+
+    pipe.lora_state_dict = in_memory
+    try:
+        yield
+    finally:
+        del pipe.lora_state_dict
+
+
 def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
     _warn_dora_scale(source, name)
     is_path = isinstance(source, (str, os.PathLike))
@@ -312,7 +337,8 @@ def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
         source, whole = whole, None
     with _native_layers_as_linears(getattr(pipe, "transformer", None)):
         if header is None and whole is None:
-            pipe.load_lora_weights(source, adapter_name = name)
+            with _file_read_into_memory(pipe) if is_path else contextlib.nullcontext():
+                pipe.load_lora_weights(source, adapter_name = name)
             return
         import tempfile
         with tempfile.TemporaryDirectory(prefix = "unsloth_lora_") as tmp:
@@ -323,7 +349,8 @@ def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
                 from safetensors.torch import save_file
                 kept = header or _read_header(source) or {}
                 save_file(whole, copy, metadata = kept.get("__metadata__"))
-            pipe.load_lora_weights(copy, adapter_name = name)
+            with _file_read_into_memory(pipe):
+                pipe.load_lora_weights(copy, adapter_name = name)
 
 
 def _pattern_value(patterns: Any, stem: str, default: Any) -> Any:
@@ -1675,6 +1702,12 @@ def set_kron_weights(pipe: Any, weights: dict) -> None:
 
 def unload_adapters(pipe: Any, *, keep_changes: bool = False) -> None:
     """``keep_changes``: the layers were merged, the norm and bias changes stay applied."""
+    from .diffusion_lora_placement import keep_placement
+    with keep_placement(pipe):
+        _unload_adapters(pipe, keep_changes)
+
+
+def _unload_adapters(pipe: Any, keep_changes: bool) -> None:
     from . import diffusion_lora_changes as lora_changes
 
     if not keep_changes:

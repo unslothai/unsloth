@@ -10,11 +10,12 @@ import {
   cornerInsets,
   watchComposerClearance,
 } from "../src/lib/toast-offset.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 type Box = { left: number; top: number; width: number; height: number };
 
 /** Page layout: corner rail, composer 16px off bottom. */
-function page(t: { after: (fn: () => void) => void }, width: number, height = 900) {
+function page(t: { after: (fn: () => void) => void }, width: number, height = 900, menu = false) {
   const observers: (() => void)[] = [];
   const globals = globalThis as unknown as Record<string, unknown>;
   const saved = ["window", "ResizeObserver", "getComputedStyle"].map(
@@ -47,6 +48,8 @@ function page(t: { after: (fn: () => void) => void }, width: number, height = 90
   const box: Box = { left: 0, top: 0, width: 0, height: 0 };
   const composer = {
     parentElement: null,
+    addEventListener() {},
+    removeEventListener() {},
     getBoundingClientRect: () => ({
       ...box,
       right: box.left + box.width,
@@ -84,8 +87,9 @@ function page(t: { after: (fn: () => void) => void }, width: number, height = 90
         top: top ?? height - 16 - composerHeight,
       });
       if (stop) for (const callback of observers) callback();
-      else stop = watchComposerClearance(composer as unknown as HTMLElement);
+      else stop = watchComposerClearance(composer as unknown as HTMLElement, 1, menu);
     },
+    hidden: () => (rail.style as { visibility?: string }).visibility === "hidden",
     lift: () => Number.parseFloat(cornerInsets.style.getPropertyValue(COMPOSER_CLEARANCE_VAR)) || 0,
     /** Pixels from lowest card to composer. */
     gap: () => box.top - (height - 16 - page.lift()),
@@ -148,3 +152,20 @@ test("a chat input in the middle of the page does not lift the notice", (t) => {
   at.show([448, 480]);
   assert.ok(at.lift() > 0);
 });
+
+test("each menu of the Create prompt bar moves the corner cards out of its way", () => {
+  assert.match(readSrc("features/create/add-menu.tsx"), /create-pill-menu[^"]*"\s*>\s*<ClearCornerCards of="\.create-pill-menu" \/>/);
+  assert.match(readSrc("features/create/composer.tsx"), /<ClearCornerCards of="\.create-popover" \/>/);
+});
+
+for (const [width, height, left, top, waits] of [
+  [1024, 768, 544, 178, true],
+  [1440, 900, 742, 310, false],
+] as const) {
+  test(`a card ${waits ? "waits" : "stands"} above the open menu at ${width} wide`, (t) => {
+    const at = page(t, width, height, true);
+    at.show(NOTICE);
+    at.composer(left, 480, 456, top);
+    assert.equal(at.hidden(), waits);
+  });
+}

@@ -104,6 +104,7 @@ def _load():
         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
         "residual_stream_width": _residual_stream_width(),
         "spare_gpu_bytes": lambda free, *args, **kwargs: free,
+        "warn_if_too_large": lambda trainer: None,
         "_FLEX_PREFERRED_MODELS": (),
     }
     found = set()

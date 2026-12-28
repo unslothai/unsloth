@@ -58,9 +58,8 @@ def _fit(
         messages,
         archive_health = {"degraded": False},
         context_length = window,
-        max_tokens = None,
         count_tokens = lambda rows: len(render(rows)),
-        **{"can_reset": True, **kwargs},
+        **{"can_reset": True, "max_tokens": None, **kwargs},
     )
 
 
@@ -84,6 +83,25 @@ def test_the_oldest_thoughts_go_first_and_no_message_goes():
     assert len(_render(fitted)) <= truncation["context_length"] * 0.75 * 0.75 + 1
     assert evicted_messages(chat, fitted) == []
     assert json.dumps(chat) == before
+
+
+@pytest.mark.parametrize("thought, stays", [(20, True), (400, False)])
+def test_a_few_old_thoughts_stay_while_the_reply_has_room(thought, stays):
+    chat = _chat(6, thought = thought, answer = 400)
+    size = len(_render(chat))
+    freed = size - len(_render_without(chat))
+    assert (freed < 0.08 * size) == stays
+    for share in (0.76, 0.78):
+        fitted, _ = _fit(chat, int(size / share))
+        assert (_render(fitted) == _render(chat)) == stays
+        assert [m["content"] for m in fitted] == [m["content"] for m in chat]
+
+
+def test_old_thoughts_leave_for_a_reply_limit_that_needs_its_room():
+    chat = _chat(6, thought = 20, answer = 400)
+    window = int(len(_render(chat)) / 0.76)
+    fitted, _ = _fit(chat, window, max_tokens = window // 4)
+    assert len(_render(fitted)) <= window - window // 4
 
 
 def test_a_reset_chooses_as_if_the_thoughts_of_earlier_turns_were_gone():

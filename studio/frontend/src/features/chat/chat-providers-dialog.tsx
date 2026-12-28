@@ -104,7 +104,11 @@ import {
   normalizeCustomReasoningConfig,
 } from "./custom-reasoning";
 import { normalizeProviderBaseUrl } from "./provider-base-url";
-import { resolveProviderCredentialEdit } from "./provider-credential-edit";
+import {
+  OTHER_SERVER_MESSAGE,
+  pointsToAnotherServer,
+  resolveProviderCredentialEdit,
+} from "./provider-credential-edit";
 import {
   externalMaxTokensUnboundedAtMax,
   getExternalMinOutputTokens,
@@ -177,6 +181,7 @@ import {
   AUTO_COMPACT_PERCENT_MIN,
   AUTO_COMPACT_PERCENT_STEP,
   formatAutoCompactPercent,
+  compactingProviderName,
   normalizeCompactionMode,
   parseAutoCompactPercent,
   parseAutoCompactPercentByModel,
@@ -334,6 +339,10 @@ const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }
       description:
         "Ensure the vLLM server is running and models are loaded, then reload — or enter model IDs manually below.",
     },
+    [REMOTE_UNSLOTH_PROVIDER_TYPE]: {
+      title: "No chat models there yet.",
+      description: "The image model loaded on that computer can still be used in Images.",
+    },
   };
 
 const SYSTEM_ONE_EMPTY_CATALOG_HINT = {
@@ -368,6 +377,9 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
 function shouldShowProviderApiType(providerType: string): boolean {
   return providerType === LEGACY_CUSTOM_PROVIDER_TYPE;
 }
+
+const PROVIDERS_INTRO =
+  "Use cloud providers, your own servers and other computers running Unsloth in chat. Those with image or video models also work in Images and Video.";
 
 type FormCheck =
   | { state: "checking" }
@@ -484,7 +496,7 @@ export function ChatProvidersSettings({
   >({});
   // Which model the slider edits; "" is the setting for all models.
   const [autoCompactScope, setAutoCompactScope] = useState("");
-  const [compactionModeDraft, setCompactionModeDraft] =
+  const [chosenCompactionMode, setCompactionModeDraft] =
     useState<ProviderCompactionMode>("summary");
   const [extraHeadersDraft, setExtraHeadersDraft] = useState("");
   const [editingBackendProviderType, setEditingBackendProviderType] = useState<
@@ -567,6 +579,11 @@ export function ChatProvidersSettings({
   ) && !decisionsOnly;
   const supportsAutoCompactTokens =
     Boolean(providerType) && providerType !== "github_copilot" && !decisionsOnly;
+  const compactingProvider = compactingProviderName(providerType);
+  const compactionModeDraft =
+    chosenCompactionMode === "provider" && !compactingProvider
+      ? "summary"
+      : chosenCompactionMode;
   const supportsFirstTokenWait =
     supportsAutoCompactTokens &&
     providerType !== "openai_codex" &&
@@ -1128,6 +1145,23 @@ export function ChatProvidersSettings({
       : baseUrl;
   }
 
+  function savedServerUrl(provider: ExternalProviderConfig): string {
+    const entry = registryByType.get(toExternalBackendProviderType(provider.providerType));
+    return provider.baseUrl || entry?.base_url || "";
+  }
+
+  function savedKeyStaysBehind(): boolean {
+    if (!editingProvider || clearApiKeyRequested) return false;
+    try {
+      return pointsToAnotherServer(
+        savedServerUrl(editingProvider),
+        parseBaseUrlForProvider(baseUrlDraft, false, providerType),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function parseFirstTokenMinutes(): number | null {
     if (firstTokenModeDraft !== "custom") return firstTokenModeDraft === "unlimited" ? 0 : null;
     const trimmed = firstTokenMinutesDraft.trim();
@@ -1224,7 +1258,7 @@ export function ChatProvidersSettings({
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
       // The saved key only goes to the saved server, so the backend would list that server's models.
-      toast.info("Save the new Base URL first, then load its models.");
+      toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then load its models.");
       return null;
     }
     const typedKey = apiKey.trim();
@@ -1396,7 +1430,7 @@ export function ChatProvidersSettings({
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
       // The saved key only goes to the saved server, so the check would answer for that one.
-      toast.info("Save the new Base URL first, then test it.");
+      toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then test it.");
       return;
     }
     const request = ++formCheckRequestRef.current;
@@ -1535,12 +1569,13 @@ export function ChatProvidersSettings({
         !isCuratedModelList &&
         (!supportsRemoteModelCatalog(providerType) || baseUrlDraft.trim().length > 0);
       const loaded = canList ? await loadModels() : null;
+      const imagesOnly = isRemoteUnsloth && loaded !== null && loaded.listed.length === 0;
       if (loaded && loaded.ticked.length > 0) {
         toast.info("Review the ticked models, then add the provider.");
-      } else if (loaded || !canList) {
+      } else if (!imagesOnly && (loaded || !canList)) {
         toast.error(remoteAllowsManual ? "Add at least one model ID." : "Select at least one model.");
       }
-      return;
+      if (!imagesOnly) return;
     }
     setMutatingProvider(true);
     try {
@@ -1707,7 +1742,7 @@ export function ChatProvidersSettings({
         return;
       }
     } else if (remoteAllowsManual) {
-      if (modelsToSave.length === 0) {
+      if (modelsToSave.length === 0 && !(isRemoteUnsloth && existing.models.length === 0)) {
         toast.error("Add at least one model ID.");
         return;
       }
@@ -1742,6 +1777,9 @@ export function ChatProvidersSettings({
         isEditingCustomProvider,
         existing.providerType,
       );
+      if (credentialEdit.action === "keep" && pointsToAnotherServer(savedServerUrl(existing), baseUrl)) {
+        throw new Error(OTHER_SERVER_MESSAGE);
+      }
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
@@ -2870,6 +2908,13 @@ export function ChatProvidersSettings({
               {editingProviderId == null && isManagedEngineType(providerType) ? (
                 <ManagedEngineHint engine={providerType} />
               ) : null}
+              {editingProviderId == null && isRemoteUnsloth ? (
+                <p className="pb-3 text-xs leading-snug text-muted-foreground">
+                  On the other computer, open Unsloth and press Start under LAN access in Settings &gt; Remote &amp; LAN,
+                  then create a Full access token in Settings &gt; API &amp; Deploy. Paste its address and the token
+                  here. Its chat models then work in chat, and the image model loaded there in Images.
+                </p>
+              ) : null}
 
               {isClaudeAgent ? null : (<>
               {isOpenCodeProviderType(providerType) ? (
@@ -3061,7 +3106,9 @@ export function ChatProvidersSettings({
                     <p className="text-xs leading-snug text-muted-foreground">
                       {decisionsOnly
                         ? "Up to the version, such as /v1. Unsloth adds /systemone."
-                        : "OpenAI-compatible endpoint."}
+                        : isRemoteUnsloth
+                          ? "The other computer's address, with its port."
+                          : "OpenAI-compatible endpoint."}
                     </p>
                   </div>
                   <Input
@@ -3132,7 +3179,8 @@ export function ChatProvidersSettings({
                   id="provider-auto-compact-tokens-help"
                   className="text-xs leading-snug text-muted-foreground"
                 >
-                  {compactionModeDraft !== "summary"
+                  {compactionModeDraft === "rolling" ||
+                  compactionModeDraft === "checkpoint"
                     ? "How full the model's context window gets before the oldest messages are dropped."
                     : "How full the model's context window gets before older messages are summarized."}{" "}
                   Default {AUTO_COMPACT_PERCENT_DEFAULT}%.
@@ -3251,7 +3299,11 @@ export function ChatProvidersSettings({
                     ? "Just enough of the oldest turns leave the model's context on each message, with no summary call. Search conversation brings them back word for word."
                     : compactionModeDraft === "checkpoint"
                       ? "Everything before the latest turn leaves the model's context at once, as on a local model, with no summary call. Search conversation brings it back word for word."
-                      : "The same model writes a summary of the older turns; the recent ones stay as they are."}
+                      : compactionModeDraft === "provider"
+                        ? compactingProvider === "OpenAI"
+                          ? "OpenAI compacts older turns for this model and connection. If you switch, Studio uses the saved chat to start again. If compaction fails, Unsloth writes a summary."
+                          : "Claude compacts the older turns itself. Unsloth writes a summary instead if this fails or the model can't do it."
+                        : "The same model writes a summary of the older turns; the recent ones stay as they are."}
                 </p>
               </div>
               <Select
@@ -3271,6 +3323,11 @@ export function ChatProvidersSettings({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="summary">Summarize older turns</SelectItem>
+                  {compactingProvider ? (
+                    <SelectItem value="provider">
+                      {`Use ${compactingProvider}'s compaction (beta)`}
+                    </SelectItem>
+                  ) : null}
                   <SelectItem value="rolling">Drop oldest turns</SelectItem>
                   <SelectItem value="checkpoint">Reset to latest turn</SelectItem>
                 </SelectContent>
@@ -3634,7 +3691,7 @@ export function ChatProvidersSettings({
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">Model providers</h1>
           <p className="text-xs text-muted-foreground">
-            Use cloud providers and your own servers in chat.
+            {PROVIDERS_INTRO}
             {isAccountOwner && (
               <button
                 type="button"
@@ -3659,7 +3716,7 @@ export function ChatProvidersSettings({
               checked={connectionsEnabled}
               onCheckedChange={setConnectionsEnabled}
               aria-label="Enable model providers"
-              title="Turn model providers on or off in chat. API access is managed separately."
+              title="Turn model providers on or off in chat, Images and Video. API access is managed separately."
             />
           </label>
         </div>

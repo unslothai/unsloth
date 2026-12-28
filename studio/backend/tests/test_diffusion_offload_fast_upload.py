@@ -140,6 +140,78 @@ def test_the_device_cache_is_restored_when_the_re_enable_raises(monkeypatch):
     assert module.empty_device_cache is original
 
 
+class _Adapted(torch.nn.Module):
+    """A layer as PEFT wraps it: its weight is now ``base_layer.weight``."""
+
+    def __init__(self, base):
+        super().__init__()
+        self.base_layer = base
+        self.lora_A = torch.nn.Linear(16, 2, bias = False)
+
+    def forward(self, x):
+        return self.base_layer(x)
+
+
+@pytest.mark.parametrize("change", ["taken out", "added"])
+@pytest.mark.parametrize("part", ["transformer", "text_encoder"])
+@pytest.mark.parametrize("re_enable", [False, True])
+def test_a_lora_change_keeps_the_pinned_copies(fake_pin, change, part, re_enable):
+    """diffusers enables the offload again when it adds a LoRA, not when it takes one out."""
+    pipe = _pipe("cpu", "text_encoder", "transformer")
+    module = getattr(pipe, part)
+    if change == "taken out":
+        for i in range(N_LAYERS):
+            module[i] = _Adapted(module[i])
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    module._hf_hook.pre_forward(module, torch.zeros(1, 16))
+    state = module.__dict__[dm._KEEP_ATTR]
+    weights = {id(p) for n, p in module.named_parameters() if "lora" not in n}
+    chunks = [buf.data_ptr() for buf, _entries in state["pin_layout"]]
+    assert chunks
+    for i in range(N_LAYERS):
+        module[i] = module[i].base_layer if change == "taken out" else _Adapted(module[i])
+    if re_enable:
+        pipe.enable_model_cpu_offload()
+    module._hf_hook.pre_forward(module, torch.zeros(1, 16))
+    named = {n: p for n, p in module.named_parameters() if "lora" not in n}
+    assert {id(p) for p in named.values()} == weights
+    assert all(state["owner"][n] is p for n, p in named.items())
+    assert all(state["host"][n].data_ptr() == p.data_ptr() for n, p in named.items())
+    entries = {name for _buf, es in state.get("pin_layout", ()) for name, *_rest in es}
+    assert set(named) <= entries and entries <= {n for n, _p in module.named_parameters()}
+    assert {buf.data_ptr() for buf, _entries in state["pin_layout"]} <= set(chunks)
+
+
+@pytest.mark.parametrize("replaced", ["parameter", "data", "under the old name"])
+def test_a_replaced_weight_never_gets_the_old_copy(fake_pin, replaced):
+    pipe = _pipe("cpu", "transformer")
+    module = pipe.transformer
+    for i in range(N_LAYERS):
+        module[i] = _Adapted(module[i])
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    _onload(pipe)
+    state = module.__dict__[dm._KEEP_ATTR]
+    for i in range(N_LAYERS):
+        module[i] = module[i].base_layer
+    new = torch.full((16, 16), 7.0)
+    if replaced == "parameter":
+        module[0].weight = torch.nn.Parameter(new)
+    elif replaced == "data":
+        module[0].weight.data = new
+    else:
+        module[0] = _Adapted(module[0])
+        module[0].base_layer.weight = torch.nn.Parameter(new)
+    _onload(pipe)
+    name = "0.base_layer.weight" if replaced == "under the old name" else "0.weight"
+    assert name not in state["host"] and name not in state["owner"]
+    assert name not in {e[0] for _buf, es in state["pin_layout"] for e in es}
+    assert "1.weight" in state["host"]
+    module._hf_hook.init_hook(module)
+    assert torch.equal(dict(module.named_parameters())[name], new)
+
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
 
 
@@ -160,6 +232,26 @@ def _render(
 
 def _device_allocs():
     return torch.cuda.memory_stats().get("num_device_alloc", 0)
+
+
+@cuda
+def test_no_second_host_copy_once_a_lora_is_out(monkeypatch):
+    monkeypatch.setattr(dm, "_PIN_CHUNK_BYTES", 4096)
+    pipe = _pipe("cuda", "transformer")
+    module = pipe.transformer
+    for i in range(N_LAYERS):
+        module[i] = _Adapted(module[i])
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    _onload(pipe)
+    module._hf_hook.init_hook(module)
+    for i in range(N_LAYERS):
+        module[i] = module[i].base_layer
+    before = [p.data_ptr() for p in module.parameters()]
+    _onload(pipe)
+    assert all(p.device.type == "cuda" for p in module.parameters())
+    module._hf_hook.init_hook(module)
+    assert [p.data_ptr() for p in module.parameters()] == before
 
 
 @cuda

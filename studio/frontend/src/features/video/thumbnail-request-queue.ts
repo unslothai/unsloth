@@ -56,26 +56,3 @@ export class ThumbnailRequestQueue {
 }
 
 export const videoThumbnailQueue = new ThumbnailRequestQueue();
-
-export const VIDEO_THUMBNAIL_RETRY_LIMIT = 2;
-export const VIDEO_THUMBNAIL_RETRY_DELAY_MS = 750;
-
-/** Only treat the final rethrow as permanent. */
-export async function withThumbnailRetries<T>(
-  attempt: () => Promise<T>,
-  limit = VIDEO_THUMBNAIL_RETRY_LIMIT,
-  delayMs = VIDEO_THUMBNAIL_RETRY_DELAY_MS,
-): Promise<T> {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await attempt();
-    } catch (error) {
-      if (tries >= limit) {
-        throw error;
-      }
-      await new Promise((resolve) =>
-        setTimeout(resolve, delayMs * (tries + 1)),
-      );
-    }
-  }
-}

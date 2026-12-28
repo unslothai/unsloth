@@ -310,6 +310,57 @@ def test_layers_merged_into_a_quantized_model_leave_the_changes_applied(tmp_path
     assert all(torch.equal(p, plain[n]) for n, p in _params(pipe, family).items())
 
 
+@each_family
+def test_another_lora_on_a_merged_model_brings_its_own_changes(tmp_path, monkeypatch, family):
+    """In place or loaded afresh, there and back, and after a change that failed: the same weights bit for bit."""
+    from core.inference import diffusion_memory
+
+    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
+    files = {}
+    for seed, name in enumerate(("x", "y")):
+        (tmp_path / name).mkdir()
+        state = _state(FAMILIES[family][0](), family, seed = seed)[0]
+        if name == "y":  # one norm that only x changes
+            state.pop(next(k for k in state if ".diff" in k))
+        files[name] = _save(tmp_path / name, state)
+
+    def load(name, strength):
+        pipe = FAMILIES[family][0]()
+        lf.load_adapter(pipe, files[name], name, family)
+        lf.set_adapter_weights(pipe, [name], [strength])
+        assert qm.merge(pipe, [pipe.transformer], {name: strength}, torch.device("cpu"))
+        return pipe
+
+    def same(pipe, want):
+        got, want = pipe.transformer.state_dict(), want.transformer.state_dict()
+        return got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in want)
+
+    def change(name, strength):
+        return qm.replace(
+            pipe,
+            [pipe.transformer],
+            {name: strength},
+            lambda: lf.load_adapter(pipe, files[name], name, family),
+        )
+
+    pipe, x, y = load("x", 0.5), load("x", 0.5), load("y", 0.8)
+    assert same(pipe, x) and not same(pipe, y)
+    real, calls = qm._requant_, []
+
+    def once(*args, **kwargs):
+        calls.append(1)
+        return _out_of_memory() if len(calls) == 1 else real(*args, **kwargs)
+
+    monkeypatch.setattr(qm, "_requant_", once)
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        change("y", 0.8)
+    assert same(pipe, x)
+    assert change("y", 0.8) and same(pipe, y)
+    assert change("x", 0.5) and same(pipe, x)
+    assert qm.set_weights(pipe, {"x": 0.0}) and same(pipe, FAMILIES[family][0]())
+
+
 def _out_of_memory(*_args, **_kwargs):
     raise RuntimeError("CUDA out of memory")
 

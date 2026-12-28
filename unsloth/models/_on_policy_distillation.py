@@ -622,7 +622,9 @@ def score_completion_logps(
     get_head = getattr(model, "get_output_embeddings", None)
     if callable(get_head):
         head = get_head()
-    vocab = getattr(getattr(head, "weight", None), "shape", (None,))[0]
+    # Trained token rows: `head.weight` would build a merged table, which also fails on FSDP2 shards.
+    table = getattr(getattr(head, "token_adapter", None), "base_layer", head)
+    vocab = getattr(getattr(table, "weight", None), "shape", (None,))[0]
     # Head rows past unpadded_vocab_size are not tokens: normalize over the logical vocab.
     logical = _logical_head_vocab(model, vocab)
     # Sized by the full length, so a chunk's peak stays bounded even when all its rows are long.
