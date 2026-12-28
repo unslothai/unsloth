@@ -288,3 +288,23 @@ def test_a_timeout_is_not_reported_as_no_results(monkeypatch, second):
         assert "Title: late hit" in result
     else:
         assert result.startswith("Search failed: the search engines did not respond within 20s.")
+
+
+def test_an_unreachable_engine_does_not_turn_an_empty_search_into_a_failure(monkeypatch):
+    from ddgs.exceptions import DDGSException, TimeoutException
+
+    outcomes = {
+        "wikipedia": TimeoutException(
+            "error sending request for url (https://x/) > connection timed out"
+        ),
+        "yahoo": DDGSException("No results found."),
+    }
+
+    def text(client, query, wanted, backend):
+        raise outcomes[backend]
+
+    monkeypatch.setattr(tools, "_resolve_engine_tiers", lambda engines: ["wikipedia", "yahoo"])
+    monkeypatch.setattr(tools, "_ddgs_text", text)
+    monkeypatch.setattr(tools, "_wikipedia_search", lambda *args: [])
+
+    assert tools.found_nothing(tools._web_search("anything", timeout = 120))

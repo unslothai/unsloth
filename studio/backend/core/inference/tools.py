@@ -20787,6 +20787,12 @@ def _is_ddgs_servfail(exc: BaseException) -> bool:
     )
 
 
+def _is_connect_timeout(exc: BaseException) -> bool:
+    return type(exc).__name__ == "TimeoutException" and any(
+        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
+    )
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -20795,9 +20801,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             "Search failed: the search engines are rate limiting this machine. Wait a minute "
             'before searching again, or read a known page directly with {"url": "<URL>"}.'
         )
-    if name == "TimeoutException" and any(
-        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
-    ):
+    if _is_connect_timeout(exc):
         return (
             "Search failed: the search engines could not be reached within "
             f"{_search_connect_timeout(timeout):g}s, so they may be blocked on this network. "
@@ -20894,7 +20898,7 @@ def _ddgs_text(client, query, max_results, backend) -> list:
 
 
 def _install_ddgs_connect_timeout() -> None:
-    """Caps only the connect time, so a slow engine that did connect can still answer late (#15143)."""
+    """Caps the connect time (#15143) and the silence after it (#27701), not the whole answer."""
     try:
         import concurrent.futures
 
@@ -21554,9 +21558,10 @@ def _web_search(
                     found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
-                    # An empty later tier must not hide that an engine timed out (#27701).
+                    # An empty later tier must not hide that an engine went silent (#27701).
                     if not (
                         type(last_error).__name__ == "TimeoutException"
+                        and not _is_connect_timeout(last_error)
                         and _search_failure_message(exc, timeout) == EMPTY_SEARCH_RESULTS[0]
                     ):
                         last_error = exc
