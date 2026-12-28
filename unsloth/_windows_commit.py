@@ -68,18 +68,20 @@ def _is_worker():
 
 
 class _WindowsFromWSL:
-    """What Windows can still allocate, seen from WSL2. Only a Windows program can tell, which takes about a second, so it is
-    asked in the background now and then, and the memory this process and the VM took since then is subtracted."""
+    """What Windows can still allocate, seen from WSL2. Only a Windows program can tell, which takes about half a second, so
+    it is asked in the background now and then, and the memory this process and the VM took since then is subtracted.
+    RAM the VM frees does not go back to Windows at once, so a plan for a whole training waits for a new answer."""
 
     WAIT = 10.0
-    REFRESH = 60.0
+    REFRESH = 20.0
+    FRESH = 2.0
     # Of the memory CUDA reports (RAM plus what Windows may share again, 1.7 times the RAM on an RTX Spark).
     SHARE = 0.4
     COMMAND = "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.answered = threading.Event()  # an answer, or the first failure
+        self.answered = threading.Event()  # the last question has its answer, or failed
         self.reading = None  # bytes Windows had, bytes torch held, bytes the VM used
         self.asked = None
         self.asking = self.failed = False
@@ -118,7 +120,11 @@ class _WindowsFromWSL:
             self.asking = False
             self.answered.set()
 
-    def ask(self, device):
+    def ask(
+        self,
+        device,
+        older_than = REFRESH,
+    ):
         if _is_worker():  # before the lock: a fork may have copied it while it was held
             self.failed = True
             self.answered.set()
@@ -127,16 +133,21 @@ class _WindowsFromWSL:
             now = time.monotonic()
             if self.asking or self.failed:
                 return
-            if self.asked is not None and now - self.asked < self.REFRESH:
+            if self.asked is not None and now - self.asked < older_than:
                 return
             self.asked, self.asking = now, True
+            self.answered.clear()
         threading.Thread(
             target = self._run, args = (device,), name = "unsloth-windows-memory", daemon = True
         ).start()
 
-    def available(self, device):
-        self.ask(device)
-        if self.reading is None and not self.failed:
+    def available(
+        self,
+        device,
+        fresh = False,
+    ):
+        self.ask(device, self.FRESH if fresh else self.REFRESH)
+        if (fresh or self.reading is None) and not self.failed:
             left = self.WAIT - (time.monotonic() - self.asked)
             self.answered.wait(max(0.0, left))
         if self.reading is None:
@@ -159,10 +170,10 @@ def ask_windows_early(device = None):
         pass
 
 
-def _windows_can_allocate(device = None):
+def _windows_can_allocate(device = None, fresh = False):
     """ullAvailPageFile: bytes that Windows still lets programs allocate, RAM and page file together."""
     if _in_wsl():
-        return _FROM_WSL.available(device)
+        return _FROM_WSL.available(device, fresh)
     import ctypes
 
     class Status(ctypes.Structure):
@@ -195,7 +206,7 @@ def spare_gpu_bytes(
     if not _charged_to_windows(device):
         return free
     try:
-        limit = _windows_can_allocate(device) - _KEEP_FREE
+        limit = _windows_can_allocate(device, fresh = cached) - _KEEP_FREE
         if cached:
             import torch
             limit += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)

@@ -36,7 +36,7 @@ def pc(monkeypatch):
         monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 30 * GB)
         monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 24 * GB)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
-        ns["_windows_can_allocate"] = lambda device = None: 59 * GB
+        ns["_windows_can_allocate"] = lambda device = None, fresh = False: 59 * GB
         return ns["spare_gpu_bytes"]
 
     return build
@@ -68,7 +68,7 @@ def test_the_switch(pc, monkeypatch):
 def test_an_error_keeps_the_count_of_cuda(pc):
     spare = pc()
 
-    def fail(device = None):
+    def fail(device = None, fresh = False):
         raise OSError("GlobalMemoryStatusEx failed")
 
     spare.__globals__["_windows_can_allocate"] = fail
@@ -197,6 +197,20 @@ def test_wsl_asks_again_later_without_waiting(monkeypatch):
             break
         time.sleep(0.01)
     assert pc.spare() == 26 * GB
+    assert pc.asked == 2
+
+
+def test_a_plan_waits_for_a_new_answer(monkeypatch):
+    """The VM took 8 GB and freed them, but Windows has not got them back."""
+    pc = _WSL(monkeypatch)
+    assert pc.spare() == 46 * GB
+    pc.windows = 42 * GB
+    assert pc.spare() == 46 * GB
+    pc.tracker.asked -= pc.tracker.FRESH + 1
+    assert pc.spare() == 46 * GB
+    assert pc.asked == 1
+    assert pc.spare(cached = True) == 39 * GB  # plus 1 GB of unused blocks
+    assert pc.spare() == 38 * GB
     assert pc.asked == 2
 
 
