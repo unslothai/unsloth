@@ -1648,7 +1648,7 @@ def _dense_model_weights(model):
 
 
 def test_expert_lora_factor_orientations_and_layouts(monkeypatch):
-    """Covers square (rows == cols), transposed stacks, PEFT 0.18 vs 0.19+ swap flags, and both B layouts."""
+    """Covers both `_did_swap_in_out_features` values (PEFT 0.18 vs 0.19+)."""
     E, rows, cols, rank = 3, 64, 64, 4
     gen = torch.Generator().manual_seed(11)
     want_A = torch.randn(E, rank, cols, generator = gen)
@@ -1691,7 +1691,6 @@ def test_expert_lora_factor_orientations_and_layouts(monkeypatch):
 
 
 def _refused_after(text, layout, edits):
-    """Every edit of one parameter must be refused; the unedited one is accepted before and after."""
     assert sm._rope_mismatch(text, layout) is None
     for owner, key, value in edits:
         saved = dict(owner)
@@ -1761,7 +1760,6 @@ def test_each_changed_yarn_rope_parameter_is_refused():
     edits = [(fields, key, value * 2) for key, value in fields.items()]
     edits.append((fields, "rope_yarn_original_max_position_embeddings", 0))
     _refused_after(_Text(), layout, edits)
-    # Without the betas llama.cpp and the loader both use 32 and 1.
     del values[f"{a}.rope.scaling.yarn_beta_fast"], values[f"{a}.rope.scaling.yarn_beta_slow"]
     _refused_after(_Text(), layout, edits)
 
@@ -1844,7 +1842,7 @@ def test_moe_param_wrapper_stream_merge_ud_lowbit_and_rounding(tmp_path, monkeyp
     class _UDIQ3Writer(orig_writer):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            self.add_file_type(23)  # IQ3_XXS dynamic GGUF without imatrix
+            self.add_file_type(23)
 
     monkeypatch.setattr(gguf, "GGUFWriter", _UDIQ3Writer)
     tmoe._write_qwen35moe_gguf(qpath)
@@ -1873,7 +1871,6 @@ def test_moe_param_wrapper_stream_merge_ud_lowbit_and_rounding(tmp_path, monkeyp
         ],
         target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
     )
-    # Standard LoRA scale verifies end-to-end UD-IQ3_XXS stream-merge without an imatrix.
     tmoe._randomize_lora(model)
     model.eval()
 
@@ -1901,7 +1898,6 @@ def test_moe_param_wrapper_stream_merge_ud_lowbit_and_rounding(tmp_path, monkeyp
     assert float((want - plain).abs().max()) > 1e-2
     assert float((got - want).abs().max()) < 0.2 * float((want - plain).abs().max())
 
-    # Sub-half-step expert LoRA triggers _expert_rounds_by_chance -> merge_gguf_rows instead of vanishing.
     gen = torch.Generator().manual_seed(3)
     with torch.no_grad():
         for name, param in model.named_parameters():
@@ -1929,7 +1925,6 @@ def test_moe_param_wrapper_stream_merge_ud_lowbit_and_rounding(tmp_path, monkeyp
         np.asarray(orig_tensors["blk.0.ffn_down_exps.weight"].data),
     )
 
-    # Folded non-parameter expert scale or densified expert stack must decline stream-merge.
     exp_mod = model.get_base_model().model.layers[0].mlp.experts.get_base_layer()
     exp_mod.down_proj.packed_scales = torch.ones(tmoe._C["experts"], dtype = torch.float32)
     declined, why = sm.plan_stream_merge(model, tok, "iq3_xxs")
@@ -1946,7 +1941,6 @@ def test_gemma4_moe_and_qwen4exp_mixed_halves_stream_merge(tmp_path):
     import test_gguf_packed_gemma4 as tg4
     import test_gguf_packed_qwen4exp as tq4e
 
-    # 1. Gemma 4 MoE (fused ffn_gate_up_exps + ffn_down_exps.scale per_expert_scale + heterogeneous config)
     tg4._skip_unless_supported()
     gdir = tmp_path / "gemma4"
     gdir.mkdir()
@@ -2007,7 +2001,6 @@ def test_gemma4_moe_and_qwen4exp_mixed_halves_stream_merge(tmp_path):
             plain = gpeft(input_ids = gids).logits
     assert float((got - want).abs().max()) < 0.2 * float((want - plain).abs().max())
 
-    # 2. Qwen3.8-Flash / qwen4exp (mixed Q5_K + Q8_0 gate_up_proj halves + IQ4_NL PLE table + BF16 PLE linears)
     tq4e._skip_unless_supported()
     q4dir = tmp_path / "qwen4exp"
     q4dir.mkdir()

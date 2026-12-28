@@ -842,7 +842,7 @@ def _rope_mismatch(config, layout):
         if rope_type == "yarn" and original is not None and source_original != original:
             return "the yarn RoPE window differs from the source GGUF's"
         if rope_type == "yarn":
-            # A file without the betas means llama.cpp's own, as in the GGUF loader.
+            # Missing keys mean llama.cpp's defaults, as in the GGUF loader.
             for key, gguf_key, absent in (
                 ("attention_factor", "attn_factor", None),
                 ("beta_fast", "yarn_beta_fast", 32.0),
@@ -868,7 +868,6 @@ def _rope_mismatch(config, layout):
 
 
 def _conversion_ops_by_tensor(header, config):
-    """({gguf_name: param_name}, {gguf_name: (converter, source_pattern)}) from the GGUF mapping."""
     if config is None:
         return {}, {}
     import copy
@@ -898,7 +897,7 @@ def _expert_lora_b_layout(layer, adapter):
         from unsloth_zoo.temporary_patches.moe_utils import moe_lora_b_layout_for_wrapper
         return moe_lora_b_layout_for_wrapper(layer, adapter)
     except Exception:
-        return None  # a guess would merge the wrong weights: the caller takes the 16-bit way
+        return None  # a guess would merge the wrong weights; None sends the caller to 16-bit
 
 
 def _expert_lora_factors(
@@ -910,7 +909,6 @@ def _expert_lora_factors(
     cols,
     row_slice = None,
 ):
-    """[(A [E, r, cols], B [E, rows, r], scaling)] in GGUF file row order, or (None, reason)."""
     out = []
     for adapter in adapters:
         A_raw = layer.lora_A[adapter].weight.detach()
@@ -1483,7 +1481,6 @@ def _rounds_by_chance(
 
 
 def _merged_rows(packed, info, add_delta, first_row, cols, by_chance):
-    """The file's blocks for some rows of base + LoRA. `packed` are the base's own blocks of them."""
     from .gguf_packed import _effective_weight
     from .gguf_requant import quantize_rows
     from .lora_rounding import GGUF_16BIT_TYPES, chance_16bit, merge_gguf_rows
@@ -1622,7 +1619,6 @@ def _expert_rounds_by_chance(codes, row_lo, rows_per_exp, row_bytes, info, facto
 
 
 def _add_expert_lora_delta(weight, factors, device, start, rows_per_exp, tile_rows):
-    """`_add_lora_delta` for rows `start` .. of an expert stack: one call per expert they touch."""
     done, n = 0, weight.shape[0]
     while done < n:
         expert, row = divmod(start + done, rows_per_exp)

@@ -128,7 +128,7 @@ def chance_16bit(
     key,
     first_row = 0,
 ):
-    """`first_row`: offset in `key`, so a tensor merged in parts rounds like the whole one."""
+    """`first_row`: row offset into `key`, so parts round like the whole tensor."""
     out = torch.empty(merged.shape, dtype = dtype, device = merged.device)
     bits, lowest = (8, -133) if dtype == torch.bfloat16 else (11, -24)
     step = max(1, (_CHUNK_ELEMENTS >> 2) // merged.shape[1])
