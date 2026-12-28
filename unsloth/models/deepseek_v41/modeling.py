@@ -2221,6 +2221,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     def _init_weights(self, module):
         std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
         if isinstance(module, nn.Linear):
+            if getattr(module, "weight", None) is None:  # packed: an FP4 export
+                return
             nn.init.normal_(module.weight, mean = 0.0, std = std)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
