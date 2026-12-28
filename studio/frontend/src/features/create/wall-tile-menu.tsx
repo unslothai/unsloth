@@ -97,6 +97,7 @@ export function WallTileMenu({
               />
               Edit image
             </DropdownMenuItem>
+            {leadingItems}
             <DropdownMenuItem
               onClick={() => void makeVideoFromLibraryImage(navigate, item)}
             >
@@ -107,7 +108,6 @@ export function WallTileMenu({
               />
               Make a video
             </DropdownMenuItem>
-            {leadingItems}
             <SavePromptMenuItem item={item} />
           </>
         ) : (

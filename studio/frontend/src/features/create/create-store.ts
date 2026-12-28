@@ -53,6 +53,8 @@ interface CreateView {
   setPicked: (picked: StripSelection) => void;
   viewing: string | null;
   setViewing: (viewing: string | null) => void;
+  recipeOpen: boolean;
+  viewRecipe: (viewing: string) => void;
   dictating: boolean;
   setDictating: (dictating: boolean) => void;
 }
@@ -117,7 +119,9 @@ export const useCreateView = create<CreateView>()(
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
       viewing: null,
-      setViewing: (viewing) => set({ viewing }),
+      setViewing: (viewing) => set({ viewing, recipeOpen: false }),
+      recipeOpen: false,
+      viewRecipe: (viewing) => set({ viewing, recipeOpen: true }),
       dictating: false,
       setDictating: (dictating) => set({ dictating }),
     }),

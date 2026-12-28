@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useState } from "react";
 
 import { GalleryItemMenu } from "@/components/gallery-item-menu";
 import type { LibraryItem } from "@/features/library/api";
-import {
-  setFavorites,
-  useLibraryFavoritesStore,
-} from "@/features/library/favorites-store";
-import { useLibraryStore } from "@/features/library/store";
-import { StarPointedIcon } from "@/lib/hugeicons-derived";
+import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { cn } from "@/lib/utils";
 
 import { removeExample } from "./example-marks";
@@ -22,7 +16,6 @@ import {
   downloadExample,
   useExampleStar,
 } from "./example-viewer";
-import { tileMembers } from "./wall-items";
 import { WallTileMenu } from "./wall-tile-menu";
 
 const BUTTON =
@@ -31,18 +24,13 @@ const ON_HOVER =
   "opacity-0 transition-opacity group-hover/thumb:opacity-100 focus-visible:opacity-100 has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:hidden";
 
 function StripTile({
-  favorite,
-  onFavorite,
   menu,
   children,
 }: {
-  favorite: boolean;
-  onFavorite: () => void;
   menu: (open: boolean, onOpenChange: (open: boolean) => void) => ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const label = favorite ? "Remove from favorites" : "Add to favorites";
   return (
     <div
       className="group group/thumb relative aspect-square shrink-0 [&>button:first-child]:absolute [&>button:first-child]:inset-0"
@@ -59,21 +47,7 @@ function StripTile({
           open ? "opacity-100" : ON_HOVER,
         )}
       />
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={label}
-        title={label}
-        onClick={onFavorite}
-        className={cn(BUTTON, "absolute left-0.5 top-0.5", !favorite && ON_HOVER)}
-      >
-        <HugeiconsIcon
-          icon={StarPointedIcon}
-          strokeWidth={1.75}
-          className={cn("size-2.75", favorite && "[&_path]:fill-current")}
-        />
-      </button>
-      <span className={cn("absolute right-0.5 top-0.5", ON_HOVER)}>
+      <span className={cn("absolute right-0.5 -top-0.5", ON_HOVER)}>
         {menu(open, setOpen)}
       </span>
     </div>
@@ -88,13 +62,6 @@ export function ItemStripTile({
   const favorite = useLibraryFavoritesStore((s) => s.ids.has(item.id));
   return (
     <StripTile
-      favorite={favorite}
-      onFavorite={() =>
-        void setFavorites(
-          tileMembers(item, useLibraryStore.getState().items).map(({ id }) => id),
-          !favorite,
-        )
-      }
       menu={(open, onOpenChange) => (
         <WallTileMenu
           item={item}
@@ -126,8 +93,6 @@ export function ExampleStripTile({
   const star = useExampleStar(example.id);
   return (
     <StripTile
-      favorite={star.favorite}
-      onFavorite={star.toggle}
       menu={(open, onOpenChange) => (
         <GalleryItemMenu
           variant="overlay"
