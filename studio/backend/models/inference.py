@@ -2743,8 +2743,9 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
     )
     gpu_memory_squeezed: Optional[bool] = Field(
         None,
-        description = "True while another program holds graphics memory the loaded model needs, so Windows keeps "
-        "a part of the model in system RAM; null where this is not watched.",
+        description = "True while another program holds graphics memory a loaded model needs, so Windows keeps "
+        "a part of the model in system RAM; null where this is not watched. Covers every loaded model "
+        "unless one is named.",
     )
     loading: List[str] = Field(default_factory = list, description = "Models currently being loaded")
     loaded: List[str] = Field(default_factory = list, description = "Models currently loaded")
