@@ -61,10 +61,11 @@ function hooks() {
   };
 }
 
-async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number; upload?: boolean; tasks?: { id: string; state: string }[] }[] = [{}], wait = 0) {
+async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number; upload?: boolean; focus?: boolean; tasks?: { id: string; state: string }[] }[] = [{}], wait = 0) {
   const { start, ...react } = hooks();
   let turns = 0;
   let tasks: { id: string; state: string }[] = [];
+  globalThis.window = new EventTarget() as unknown as Window & typeof globalThis;
   const sandboxUploadListeners = new Set<(session: string) => void>();
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
   const asked: { reply: Reply; paths: string[] }[] = [];
@@ -118,6 +119,7 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
     turns = next.turns ?? 0;
     tasks = next.tasks ?? [];
     if (next.upload) for (const listener of sandboxUploadListeners) listener("s");
+    if (next.focus) window.dispatchEvent(new Event("focus"));
     start();
     EditsBridge();
     if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
@@ -186,7 +188,7 @@ test("a later message of the reply made again is compared again, and nothing els
   assert.deepEqual(again.asked.map(({ reply }) => reply.ids).at(-1), ["a1", "a3"]);
 });
 
-test("an upload to the chat folder or the end of a background task is compared again", async () => {
+test("an upload to the chat folder, a return to Studio or the end of a background task is compared again", async () => {
   const messages = [prompt("u1"), reply("a1", "a.py")];
   const task = (state: string) => [{ id: "t1", state }];
   const asks = async (first: object, then: object) => {
@@ -196,5 +198,6 @@ test("an upload to the chat folder or the end of a background task is compared a
   };
   assert.deepEqual(await asks({ tasks: task("running") }, { tasks: task("running") }), [["a.py", "modified", 1]]);
   assert.deepEqual(await asks({}, { upload: true }), [["a.py", "unchanged", 1]]);
+  assert.deepEqual(await asks({}, { focus: true }), [["a.py", "unchanged", 1]]);
   assert.deepEqual(await asks({ tasks: task("running") }, { tasks: task("finished") }), [["a.py", "unchanged", 1]]);
 });

@@ -64,12 +64,15 @@ export function EditsBridge() {
       : 0,
   );
   const turns = useFilesProjectTurns();
-  const [uploads, setUploads] = useState(0);
+  // The user can put a file back too, with an upload or in another app.
+  const [returns, setReturns] = useState(0);
   useEffect(() => {
-    const listener = () => setUploads((count) => count + 1);
+    const listener = () => setReturns((count) => count + 1);
     sandboxUploadListeners.add(listener);
+    window.addEventListener("focus", listener);
     return () => {
       sandboxUploadListeners.delete(listener);
+      window.removeEventListener("focus", listener);
     };
   }, []);
   const running = useChatTasks()
@@ -84,7 +87,7 @@ export function EditsBridge() {
   const reply = useAuiState(({ thread }) =>
     turnId === undefined ? "" : replyIds(thread.messages, turnId).join("\n"),
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: finished, turns, uploads and running only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished, turns, returns and running only ask again
   useEffect(() => {
     const listed = {
       files,
@@ -117,7 +120,7 @@ export function EditsBridge() {
     return () => {
       current = false;
     };
-  }, [files, turnId, reply, session, threadId, folder, finished, turns, uploads, running]);
+  }, [files, turnId, reply, session, threadId, folder, finished, turns, returns, running]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }
