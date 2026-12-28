@@ -4003,6 +4003,8 @@ export const sv = {
         noGpu: "Ingen synlig GPU",
         gpuUnusable: "GPU oanvändbar",
         gpuUnusableDetail: "Identifierad, men PyTorch kan inte använda den",
+        gpuMissingDetail: "Slutade svara: {lost}. Kontrollera anslutningen och starta sedan om datorn.",
+        gpuReturnedDetail: "Försvann: {lost}, tillbaka: {back}. Kontrollera anslutningen.",
         detailedView: "Detaljerad vy",
         detailedViewDescription:
           "Visa belastning, temperatur och effekt för varje GPU i det flytande fönstret.",

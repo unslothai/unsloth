@@ -18,7 +18,7 @@ import type {
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
-import type { SystemInfoResponse } from "@/hooks/use-system";
+import type { GpuDropout, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import {
   type MonitorGpu,
@@ -27,6 +27,7 @@ import {
   shortCardName,
   unusableGpuNames,
 } from "@/components/monitor-cards";
+import { DismissDropout, GpuDropoutNote, useGpuDropouts } from "@/components/gpu-dropouts";
 import { useNpuStatus } from "@/features/npu";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
@@ -852,6 +853,19 @@ function NoGpuCard({
   );
 }
 
+function GpuDropoutCard({ drop }: { drop: GpuDropout }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-gpu-dropout"
+      icon={GpuIcon}
+      title={shortCardName(drop.name)}
+      titleHint={`${drop.name} · ${drop.pci_id}`}
+      badge={<DismissDropout drop={drop} />}
+      caption={<GpuDropoutNote drop={drop} />}
+    />
+  );
+}
+
 function NpuMetricCard({
   npu,
 }: { npu: NonNullable<ReturnType<typeof npuCard>> }): ReactElement {
@@ -1515,6 +1529,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
   const gpus = monitorGpus(system);
   const unified = gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
   const [npuStatus] = useNpuStatus();
+  const dropouts = useGpuDropouts(system);
   const npu = system ? npuCard(npuStatus, [], system.npu_load_percent) : null;
   const fill = contextFill(api);
   const stale = failures >= 2;
@@ -1564,7 +1579,15 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ),
     });
   }
-  if (gpus.length === 0) {
+  for (const drop of dropouts) {
+    widgets.push({
+      id: `gpu-dropout-${drop.pci_id}`,
+      title: shortCardName(drop.name),
+      span: 1,
+      element: <GpuDropoutCard drop={drop} />,
+    });
+  }
+  if (gpus.length === 0 && (dropouts.length === 0 || unusableGpuNames(system).length > 0)) {
     widgets.push({
       id: "gpu",
       title: "GPU",

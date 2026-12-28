@@ -3874,6 +3874,8 @@ export const ar = {
         noGpu: "لا يوجد GPU مرئي",
         gpuUnusable: "GPU غير قابل للاستخدام",
         gpuUnusableDetail: "تم اكتشافه، لكن PyTorch لا يستطيع استخدامه",
+        gpuMissingDetail: "توقفت عن الاستجابة: {lost}. تحقق من توصيلها ثم أعد تشغيل الكمبيوتر.",
+        gpuReturnedDetail: "انقطعت: {lost}، وعادت: {back}. تحقق من توصيلها.",
         detailedView: "عرض مفصل",
         detailedViewDescription:
           "اعرض حمل كل وحدة GPU وحرارتها واستهلاكها للطاقة في النافذة العائمة.",

@@ -3916,6 +3916,8 @@ export const de = {
         noGpu: "Keine sichtbare GPU",
         gpuUnusable: "GPU nicht nutzbar",
         gpuUnusableDetail: "Erkannt, aber PyTorch kann sie nicht nutzen",
+        gpuMissingDetail: "Reagiert nicht mehr seit: {lost}. Prüfen Sie den Anschluss und starten Sie den Computer neu.",
+        gpuReturnedDetail: "Ausgefallen: {lost}, wieder da: {back}. Prüfen Sie den Anschluss.",
         detailedView: "Detailansicht",
         detailedViewDescription:
           "Zeigt Last, Temperatur und Leistungsaufnahme jeder GPU im schwebenden Fenster.",

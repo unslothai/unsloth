@@ -4117,6 +4117,8 @@ export const uk = {
         noGpu: "Немає видимого GPU",
         gpuUnusable: "GPU непридатний",
         gpuUnusableDetail: "Виявлено, але PyTorch не може його використовувати",
+        gpuMissingDetail: "Перестала відповідати: {lost}. Перевірте підключення та перезавантажте комп’ютер.",
+        gpuReturnedDetail: "Відключилася: {lost}, повернулася: {back}. Перевірте підключення.",
         detailedView: "Докладний вигляд",
         detailedViewDescription:
           "Показувати в плаваючому вікні навантаження, температуру й споживання кожного GPU.",

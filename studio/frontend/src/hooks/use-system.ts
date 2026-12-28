@@ -43,6 +43,14 @@ export interface GpuDevice {
   is_displayed_gpu?: boolean | null;
 }
 
+export interface GpuDropout {
+  name: string;
+  pci_id: string;
+  /** Unix seconds. */
+  lost_at: number;
+  returned_at: number | null;
+}
+
 export interface SystemGpuInfo {
   available: boolean;
   backend?: string;
@@ -54,6 +62,7 @@ export interface SystemGpuInfo {
     name?: string | null;
     memory_total_gb?: number | null;
   }[];
+  dropouts?: GpuDropout[];
   gguf_gpu_ids_supported?: boolean;
   backend_cuda_visible_devices?: string | null;
   parent_visible_gpu_ids?: number[];

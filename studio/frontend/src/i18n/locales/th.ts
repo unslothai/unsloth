@@ -3971,6 +3971,8 @@ export const th = {
         noGpu: "ไม่พบ GPU",
         gpuUnusable: "ใช้ GPU ไม่ได้",
         gpuUnusableDetail: "ตรวจพบ แต่ PyTorch ใช้งานไม่ได้",
+        gpuMissingDetail: "หยุดตอบสนองเมื่อ {lost} ตรวจสอบการเชื่อมต่อ แล้วรีสตาร์ทคอมพิวเตอร์",
+        gpuReturnedDetail: "หลุดเมื่อ {lost} กลับมาเมื่อ {back} ตรวจสอบการเชื่อมต่อ",
         detailedView: "มุมมองแบบละเอียด",
         detailedViewDescription:
           "แสดงโหลด อุณหภูมิ และพลังงานของ GPU แต่ละตัวในหน้าต่างลอย",
