@@ -599,6 +599,7 @@ def _build_profile(
     granted_reads = tuple(
         dict.fromkeys(_approved_grants(approved_read_paths, refused = state) + granted_writes)
     )
+    library = model_library_roots()
     readable_paths = (
         *_READ_ROOTS,
         *_TLS_TRUST_PATHS,
@@ -606,7 +607,7 @@ def _build_profile(
         *developer_paths,
         *_DEVICES,
         *runtime_paths,
-        *model_library_roots(),
+        *library,
         workdir,
         private_tmp,
     )
@@ -668,7 +669,7 @@ def _build_profile(
             else []
         ),
         # After the read allowances: Seatbelt is last-match-wins.
-        *_studio_state_rules(runtime_paths, developer_paths, workdir, private_tmp),
+        *_studio_state_rules((*runtime_paths, *library), developer_paths, workdir, private_tmp),
         _rule("allow file-write*", write_filters),
         *(
             [_rule("allow file-write*", approved_write_filters)]

@@ -728,12 +728,14 @@ def trusted_tool_folder_roots() -> tuple[str, ...]:
         folders.extend(trusted_tool_folders_for_caller())
     except Exception:  # noqa: BLE001 - never fail a launch over a stored setting
         pass
+    kept = list(grantable_trusted_roots(folders))
     try:
         from core.inference.skills import enabled_skill_folders
-        folders.extend(enabled_skill_folders())
+        skills = grantable_trusted_roots(enabled_skill_folders(), skills = True)
+        kept.extend(root for root in skills if root not in kept)
     except Exception:  # noqa: BLE001
         pass
-    return grantable_trusted_roots(folders)
+    return tuple(kept)
 
 
 _TRUSTED_FOLDER_SCAN_LIMIT = 100_000
@@ -741,7 +743,7 @@ _TRUSTED_FOLDER_SCAN_SECONDS = 10.0
 _APPROVED_FOLDER_SCAN_LIMIT = 5000
 
 
-def grantable_trusted_roots(candidates) -> tuple[str, ...]:
+def grantable_trusted_roots(candidates, *, skills: bool = False) -> tuple[str, ...]:
     """Granted whole, so any sandboxed call could read a credential anywhere inside."""
     from storage.studio_db import is_denied_system_path
 
@@ -754,14 +756,22 @@ def grantable_trusted_roots(candidates) -> tuple[str, ...]:
     state = studio_state_roots()
     return tuple(
         root
-        for root in _grantable_read_roots(stable)
-        if not overlaps_studio_state(root, state) and trusted_folder_problem(root) is None
+        for root in _grantable_read_roots(stable, check_state = False)
+        if not overlaps_studio_state(root, state, skill = skills)
+        and trusted_folder_problem(root) is None
     )
 
 
-def overlaps_studio_state(path: str, state = None) -> bool:
+def overlaps_studio_state(
+    path: str,
+    state = None,
+    *,
+    skill: bool = False,
+) -> bool:
+    # The Docker images keep skills in <data folder>/skills; what lies right in it is Studio's own.
     return any(
-        _is_within(path, root) or _is_within(root, path)
+        _is_within(root, path)
+        or (_is_within(path, root) and (not skill or _is_within(root, os.path.dirname(path))))
         for root in (studio_state_roots() if state is None else state)
     )
 
@@ -906,7 +916,7 @@ def trusted_folder_problem(folder: str, shown: int = 1) -> "str | None":
     return f"holds {listed}{' and more' if len(found) > shown else ''}"
 
 
-def _grantable_read_roots(candidates) -> tuple[str, ...]:
+def _grantable_read_roots(candidates, *, check_state: bool = True) -> tuple[str, ...]:
     from . import tool_path_approval
 
     state = studio_state_roots()
@@ -926,7 +936,7 @@ def _grantable_read_roots(candidates) -> tuple[str, ...]:
             continue
         if any(_is_within(home, real) for home in hf_homes) or _holds_a_credential_file(real):
             continue
-        if any(_paths_overlap(real, root) for root in state):
+        if check_state and any(_paths_overlap(real, root) for root in state):
             continue
         if real not in kept:
             kept.append(real)
