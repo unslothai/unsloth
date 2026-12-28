@@ -7098,9 +7098,43 @@ def _fused_head_backbone_attr(model):
     if prefix and prefix in model._modules:
         return None
     decoder = model._modules.get("model")
-    if decoder is None or decoder is model or not isinstance(decoder, PreTrainedModel):
+    if decoder is None:
+        # Llama 4 and Nemotron 3 Omni keep the head inside `language_model`, a causal LM of its own.
+        inner = model._modules.get("language_model")
+        try:
+            if isinstance(inner, PreTrainedModel) and inner.get_output_embeddings() is not None:
+                return _NESTED_CAUSAL_LM
+        except Exception:
+            pass
+        return None
+    if decoder is model or not isinstance(decoder, PreTrainedModel):
         return None
     return "model"
+
+
+_NESTED_CAUSAL_LM = "_unsloth_nested_causal_lm"
+
+
+class _HeadInput:
+    """Stands in for the backbone of a nested causal LM: the model's own forward, up to the input of its head."""
+
+    def __init__(self, head, forward):
+        self.head, self.forward = head, forward
+
+    def __call__(self, *args, **kwargs):
+        found = []
+
+        def keep(head, inputs):
+            found.append(inputs[0])
+            return (inputs[0][:, -1:], *inputs[1:])  # one row of logits, not one per token
+
+        handle = self.head.register_forward_pre_hook(keep)
+        try:
+            outputs = self.forward(*args, **kwargs)
+        finally:
+            handle.remove()
+        outputs["last_hidden_state"] = found[-1]
+        return outputs
 
 
 def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs):
@@ -7109,15 +7143,22 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
         return fused_forward(*args, **kwargs)
     own = model.__dict__
     missing = object()
-    before = own.get("base_model_prefix", missing)
-    own["base_model_prefix"] = backbone
+    during = {"base_model_prefix": backbone}
+    if backbone == _NESTED_CAUSAL_LM:
+        # Without fused_lm_head, fused_forward is the forward from before. Transformers 4: TRL reads `.model`.
+        head = model._modules["language_model"].get_output_embeddings()
+        during[backbone] = during["model"] = _HeadInput(head, fused_forward)
+        during["get_output_embeddings"] = lambda: head  # Nemotron 3 Omni has none of its own
+    before = {name: own.get(name, missing) for name in during}
+    own.update(during)
     try:
         return fused_forward(*args, **kwargs)
     finally:
-        if before is missing:
-            own.pop("base_model_prefix", None)
-        else:
-            own["base_model_prefix"] = before
+        for name, value in before.items():
+            if value is missing:
+                own.pop(name, None)
+            else:
+                own[name] = value
 
 
 def fix_transformers_trainer_removed_attributes():
