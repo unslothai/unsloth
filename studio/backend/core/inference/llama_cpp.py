@@ -17409,7 +17409,7 @@ def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _qwen4_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The free card's launch with its 192 MiB reserve. Timed with UD-IQ3_XXS at 15,000 MiB free."""
+    """Timed with UD-IQ3_XXS at 15,000 MiB free."""
     iq3 = _is_qwen4_iq3_xxs(cmd)
     row = _PromptFreeFloor(
         _QWEN4_ARCHS,
