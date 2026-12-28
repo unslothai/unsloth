@@ -327,6 +327,28 @@ def h3_small_host() -> bool:
     )
 
 
+# RX 9060 XT 16 GB, RX 9070 (XT). A 32 GB card uploads straight from the mapped file, which on ROCm costs private memory.
+_H3_RADEON_ARCHS = frozenset({"gfx1200", "gfx1201"})
+_H3_RADEON_GIB = (15.5, 17)
+
+
+def h3_radeon_16gb(device: Any = None) -> bool:
+    """On ROCm only. Without an index in ``device``: the card this thread uses."""
+    import torch
+
+    from utils.paths.path_utils import _is_wsl
+
+    from .rocm_bf16 import _device_gfx_arch
+
+    ordinal = None if device is None else torch.device(device).index
+    if _is_wsl() or _device_gfx_arch(torch, ordinal) not in _H3_RADEON_ARCHS:
+        return False
+    if ordinal is None:
+        ordinal = torch.cuda.current_device()
+    total = torch.cuda.get_device_properties(ordinal).total_memory
+    return _H3_RADEON_GIB[0] <= total / 1024**3 <= _H3_RADEON_GIB[1]
+
+
 def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
     from .video_families import detect_video_family
 
@@ -733,6 +755,22 @@ def _h3_streamed_host_floor_gib(
         text_encoder_streamed = text_encoder_streamed,
     )
     return float(math.ceil(floor_gb * 1e9 / 2**30))
+
+
+def h3_small_pc_ram_gib() -> Optional[float]:
+    """Free RAM (GiB) with which a PC too small for the whole floor loads the streamed int8 model; None: not at all, or
+    the whole floor counts."""
+    from .video_minimax_h3_te import h3_te_stream_enabled
+
+    if not h3_te_stream_enabled():
+        return None
+    if (
+        not _h3_budgeted_pins_apply()
+        or h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
+    ):
+        return None
+    # 0.5 GB: the load's own tolerance
+    return float(math.ceil((H3_BUDGETED_PINS_GB - 0.5) * 1e9 / 2**30))
 
 
 def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:

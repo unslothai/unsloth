@@ -521,8 +521,8 @@ _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
-# RDNA4 cards with a whole-clip measurement (gfx1201: Radeon AI PRO R9700); Linux only.
-RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
+# RDNA4 cards with a whole-clip measurement (gfx1201: Radeon AI PRO R9700, gfx1200: RX 9060 XT); Linux only.
+RDNA4_VIDEO_ARCHS = frozenset({"gfx1200", "gfx1201"})
 RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
 # Cards where the reference model ("From references") was measured too.
