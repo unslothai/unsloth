@@ -5,6 +5,7 @@
 
 import json
 import os
+import shutil
 import sys
 
 import pytest
@@ -18,6 +19,7 @@ import _nemochonk_reference as reference  # noqa: E402
 
 from unsloth import save  # noqa: E402
 from unsloth.models.nemochonk import register_nemochonk  # noqa: E402
+from unsloth.models.qat_expert_stacks import _MERGE_BASE_HOOK  # noqa: E402
 from unsloth_zoo import saving_utils  # noqa: E402
 
 if not hasattr(saving_utils, "_merges_into_stacked_mxfp4"):
@@ -70,6 +72,8 @@ def _with_lora(model, parameters):
 def test_a_merged_save_equals_pefts_own_merge(released, tmp_path, parameters):
     model = _with_lora(_load(released), parameters)
     assert model.config._name_or_path == released
+    # QAT and FSDP2 saves look for this name on every module.
+    assert not any(_MERGE_BASE_HOOK in vars(module) for module in model.modules())
     merged = tmp_path / "merged"
     save.unsloth_generic_save(model, None, str(merged), save_method = "merged_16bit")
     config = json.loads((merged / "config.json").read_text())
@@ -92,18 +96,83 @@ def test_a_merged_save_equals_pefts_own_merge(released, tmp_path, parameters):
 
 
 def test_the_converted_copy_is_made_again_when_it_is_gone(released, tmp_path):
-    import shutil
-
     model = _with_lora(_load(released), None)
     shutil.rmtree(tmp_path / "cache")
     save.unsloth_generic_save(model, None, str(tmp_path / "merged"), save_method = "merged_16bit")
     _load(str(tmp_path / "merged"))
 
 
+def test_a_release_that_changed_since_the_load_is_not_merged_into(released, tmp_path):
+    model = _with_lora(_load(released), None)
+    shutil.rmtree(tmp_path / "cache")
+    params = reference.params()
+    params["vocab_size"] = 256
+    reference.make(released, params, seed = 1)
+    with pytest.raises(RuntimeError, match = "was changed or cannot be read"):
+        save.unsloth_generic_save(model, None, str(tmp_path / "merged"), save_method = "merged_16bit")
+    assert not (tmp_path / "merged").exists()
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_the_loaded_commit_is_converted_again_not_main(tmp_path, monkeypatch, online):
+    import huggingface_hub
+    from safetensors import safe_open
+
+    monkeypatch.setattr(saving_utils, "DEVICE_TYPE", "cpu")
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_CACHE", str(tmp_path / "cache"))
+    register_nemochonk()
+    params = reference.params()
+    params["vocab_size"] = 256
+    commits = {None: "a" * 40, "v2": "b" * 40, "b" * 40: "b" * 40}
+    for seed, commit in enumerate(["a" * 40, "b" * 40]):
+        reference.make(str(tmp_path / "snapshots" / commit), params, seed = seed)
+    asked, up = [], [True]
+
+    def snapshot_download(
+        name,
+        revision = None,
+        token = None,
+        **kwargs,
+    ):
+        asked.append((revision, token))
+        if not up[0]:
+            raise OSError("offline")
+        return str(tmp_path / "snapshots" / commits[revision])
+
+    def hf_hub_download(name, filename, **kwargs):
+        path = os.path.join(snapshot_download(name, **kwargs), filename)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(path)
+        return path
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+
+    model = NemoChonkForCausalLM.from_pretrained("a/NemoChonk", revision = "v2", dtype = torch.bfloat16)
+    model = _with_lora(model, None)
+    frozen = "model.layers.0.self_attn.k_proj.weight"
+    want = model.get_base_model().state_dict()[frozen].clone()
+    shutil.rmtree(tmp_path / "cache")
+    asked.clear()
+    up[0] = online
+    merged = str(tmp_path / "merged")
+    arguments = dict(save_method = "merged_16bit", token = "t")
+    if not online:
+        with pytest.raises(RuntimeError, match = "was changed or cannot be read"):
+            save.unsloth_generic_save(model, None, merged, **arguments)
+        assert not os.path.exists(merged)
+        return
+    save.unsloth_generic_save(model, None, merged, **arguments)
+    assert set(asked) == {("b" * 40, "t")}
+    with safe_open(os.path.join(merged, "model-00001-of-00001.safetensors"), "pt") as f:
+        assert torch.equal(f.get_tensor(frozen), want)
+
+
 @pytest.mark.parametrize("method", ["merged_4bit_forced", "fp8", "mxfp4", "torchao_fp8", "gguf"])
 def test_other_merged_saves_are_refused_before_anything_is_written(released, tmp_path, method):
     model, target = _with_lora(_load(released), None), tmp_path / "merged"
-    with pytest.raises(NotImplementedError, match = "NemoChonk"):
+    with pytest.raises(NotImplementedError, match = 'NemoChonk.*Use `save_method = "merged_16bit"`'):
         if method == "gguf":
             save.unsloth_save_pretrained_gguf(model, str(target), tokenizer = None)
         else:

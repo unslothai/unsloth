@@ -109,7 +109,7 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .models.nemochonk import nemochonk_merge_base, raise_if_merging_nemochonk
+from .models.nemochonk import is_nemochonk, nemochonk_merge_base, raise_if_merging_nemochonk
 from .ollama_template_mappers import (
     OLLAMA_TEMPLATES,
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
@@ -1899,8 +1899,7 @@ def unsloth_save_model(
     raise_if_merging_inkling2(model, save_method)
     raise_if_merging_nemochonk(model, save_method)
     if save_method == "merged_16bit" and (
-        nemochonk_merge_base(model) is not None
-        or is_inkling2_config(getattr(model, "config", None))
+        is_nemochonk(model) or is_inkling2_config(getattr(model, "config", None))
     ):
         if not _inkling2_writer_saves(model):
             return unsloth_generic_save(
@@ -9576,7 +9575,7 @@ def unsloth_generic_save(
                     )
                 )
             )
-            _converted_base = None if in_place else nemochonk_merge_base(model)
+            _converted_base = None if in_place else nemochonk_merge_base(model, token)
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,

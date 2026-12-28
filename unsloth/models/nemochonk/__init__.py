@@ -5,6 +5,7 @@ import os
 
 __all__ = [
     "NEMOCHONK_MODEL_TYPES",
+    "is_nemochonk",
     "nemochonk_merge_base",
     "raise_if_merging_nemochonk",
     "register_nemochonk",
@@ -32,39 +33,59 @@ def register_nemochonk():
     return NemoChonkConfig, NemoChonkForCausalLM
 
 
-def _merge_base(model):
+def is_nemochonk(model):
+    return getattr(getattr(model, "config", None), "model_type", None) in NEMOCHONK_MODEL_TYPES
+
+
+def _converted_base(model):
+    """(folder the weights were read from, Hub commit of the release or None), set by from_pretrained."""
     model = model.get_base_model() if hasattr(model, "get_base_model") else model
-    return model.__dict__.get("_unsloth_merge_base")
+    return model.__dict__.get("_unsloth_converted_base")
 
 
 def raise_if_merging_nemochonk(model, save_method):
     """Only the generic 16-bit merge can write this model. The rest is refused before any work."""
-    if getattr(getattr(model, "config", None), "model_type", None) not in NEMOCHONK_MODEL_TYPES:
+    if not is_nemochonk(model):
         return
     method = str(save_method).strip().lower()
     if method == "lora":
         return
-    needs = ""
-    if method == "merged_16bit" and _merge_base(model) is not None:
+    works = ""
+    if _converted_base(model) is not None:
         from unsloth_zoo import saving_utils
-        if hasattr(saving_utils, "_merges_into_stacked_mxfp4"):
+        if not hasattr(saving_utils, "_merges_into_stacked_mxfp4"):
+            works = " `merged_16bit` needs a newer unsloth_zoo: `pip install --upgrade --no-cache-dir unsloth_zoo`."
+        elif method == "merged_16bit":
             return
-        needs = (
-            " This needs a newer unsloth_zoo: `pip install --upgrade --no-cache-dir unsloth_zoo`."
-        )
+        else:
+            works = ' Use `save_method = "merged_16bit"`.'
     raise NotImplementedError(
-        f"Unsloth: a merged NemoChonk model cannot be saved as {save_method!r} yet.{needs} Save the LoRA adapter with "
-        "`model.save_pretrained(...)` and load it on top of the released model."
+        f"Unsloth: a merged NemoChonk model cannot be saved as {save_method!r} yet.{works} Or save the LoRA adapter "
+        "with `model.save_pretrained(...)` and load it on top of the released model."
     )
 
 
-def nemochonk_merge_base(model):
-    """The released files name their tensors differently, so the merge reads the converted copy the model came from."""
-    folder = _merge_base(model)
-    if folder is None or getattr(model.config, "model_type", None) not in NEMOCHONK_MODEL_TYPES:
+def nemochonk_merge_base(model, token = None):
+    """The released files name their tensors differently, so the merge reads the converted copy the model came from.
+    None when the model was loaded from a folder or repo with its own tensor names."""
+    if not is_nemochonk(model) or _converted_base(model) is None:
         return None
-    if not os.path.isdir(folder):
-        folder = resolve_nemochonk(model.config._name_or_path)
+    folder, commit = _converted_base(model)
+    name = model.config._name_or_path
+    if folder == name:
+        return None
+    if not os.path.isfile(os.path.join(folder, "config.json")):
+        again = str(resolve_nemochonk(name, token, commit))
+        # The folder name is a stamp of the released files: another one holds other weights.
+        if again == name or (
+            commit is None and os.path.basename(again) != os.path.basename(folder)
+        ):
+            raise RuntimeError(
+                f"Unsloth: {folder} is gone, and {name} was changed or cannot be read, so the weights this model was "
+                "trained on are not there to merge into. Nothing was written. Save the LoRA adapter with "
+                "`model.save_pretrained(...)`."
+            )
+        folder = again
     return lambda *args, **kwargs: folder
 
 

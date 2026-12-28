@@ -110,8 +110,9 @@ class NemoChonkConfig(PretrainedConfig):
 
     def to_dict(self):
         config = super().to_dict()
-        # The converted cache names the release it came from: a merged save must not.
+        # Only the converted cache names the release it came from: a merged save must not.
         config.pop("unsloth_source", None)
+        config.pop("unsloth_source_commit", None)
         return config
 
     @property
