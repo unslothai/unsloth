@@ -2374,35 +2374,36 @@ def server_weights_mib(plan: Any, te_quant: Optional[str]) -> Optional[int]:
         return None
 
 
-def _windows_memory_beside_worker(weights_mib: Optional[int]) -> dict:
-    """What Windows can promise now, and what the server takes of it from now on: each weight as file and as copy."""
+def _windows_memory_beside_worker(
+    weights_mib: Optional[int], te_quant: Optional[str], device: str
+) -> dict:
+    """What Windows can promise now, and what the server takes of it from now on: each weight as file and as copy.
+    Where the GPU's own memory takes both models, each process gives its file view back before it copies."""
     if sys.platform != "win32" or not weights_mib:
         return {}
     try:
-        from .windows_free_pages import _memory_status_mib
+        from utils.hardware import rocm_windows_apu_own_free_bytes
+
+        from .windows_free_pages import _RESERVE_MIB, _memory_status_mib
+
         free_mib = _memory_status_mib()[1]
+        own = rocm_windows_apu_own_free_bytes(device)
     except Exception:  # noqa: BLE001 - no reading: the encoder process keeps the plain copy
         return {}
+    encoder_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9 / (1 << 20))
+    if own is None or int(weights_mib) + encoder_mib > own >> 20:
+        return {
+            "windows_free_mib": free_mib,
+            "server_takes_mib": 2 * int(weights_mib) + _SERVER_LOAD_EXTRA_MIB,
+        }
+    server_mib = int(weights_mib) + _SERVER_LOAD_EXTRA_MIB
+    left = free_mib - server_mib - encoder_mib - _WORKER_START_MIB
     return {
         "windows_free_mib": free_mib,
-        "server_takes_mib": 2 * int(weights_mib) + _SERVER_LOAD_EXTRA_MIB,
+        "server_takes_mib": server_mib,
+        "read_only_views": True,
+        "wait_for_server": left < _RESERVE_MIB,
     }
-
-
-def _waits_for_the_server(beside: dict, te_quant: Optional[str], device: str) -> bool:
-    """Where the GPU has its own memory the RAM is small: file views and copies of both processes may exceed what
-    Windows can promise."""
-    if not beside:
-        return False
-    from utils.hardware import rocm_windows_apu_own_free_bytes
-
-    from .windows_free_pages import _RESERVE_MIB
-
-    if rocm_windows_apu_own_free_bytes(device) is None:
-        return False
-    encoder_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9 / (1 << 20))
-    left = beside["windows_free_mib"] - beside["server_takes_mib"]
-    return left - 2 * encoder_mib - _WORKER_START_MIB < _RESERVE_MIB
 
 
 def start_text_encoder(
@@ -2464,10 +2465,8 @@ def start_text_encoder(
     if share > 0:
         client.config["vram_reserve_share"] = share
     if resident:
-        beside = _windows_memory_beside_worker(server_weights_mib)
-        client.config.update(beside)
-        if _waits_for_the_server(beside, te_quant, device):
-            client.config["wait_for_server"] = True
+        client.config.update(_windows_memory_beside_worker(server_weights_mib, te_quant, device))
+        if client.config.get("wait_for_server"):
             logger.info("video.ltx25_te: the encoder loads after the video model (little RAM)")
     if bind_device:
         # by UUID: a spawned child may enumerate cards in another order

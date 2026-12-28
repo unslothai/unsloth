@@ -152,8 +152,13 @@ _HANDED = ("windows_free_mib", "server_takes_mib")
     "free_mib, own, waits",
     [
         (77_000, 90 << 30, True),  # 32 GB of RAM beside 96 GB for the GPU
-        (250_000, 90 << 30, False),
-        (77_000, None, False),  # no memory of its own: as before
+        (
+            90_000,
+            90 << 30,
+            False,
+        ),  # each weight counts once: a file view goes before its copy comes
+        (77_000, 60 << 30, None),  # both models do not fit there: as on a GPU that shares the RAM
+        (77_000, None, None),
     ],
 )
 def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
@@ -177,7 +182,9 @@ def test_the_encoder_waits_for_the_server_where_windows_cannot_promise_both(
         te_quant = "int8",
         server_weights_mib = 50_000,
     )
-    assert bool(client.config.get("wait_for_server")) == waits
+    assert client.config.get("wait_for_server") == waits
+    assert client.config.get("read_only_views") == (None if waits is None else True)
+    assert client.config["server_takes_mib"] == 10_240 + 50_000 * (2 if waits is None else 1)
     client._cmd, client._resp = queue.Queue(), queue.Queue()
     client._proc = types.SimpleNamespace(is_alive = lambda: True, exitcode = None)
     client._resp.put({"type": "ready"})

@@ -223,10 +223,10 @@ def _load(config: dict) -> tuple[Any, Any]:
         from core.inference.diffusion_fast_load import mapped_upload
         from core.inference.mapped_file_read import read_only_file_views
 
-        alone = config.get("wait_for_server")
+        views = config.get("read_only_views")
         # A plain .to() reads mapped weights on one thread on a Radeon that shares the PC's memory.
         with (
-            read_only_file_views([model]) if alone else contextlib.nullcontext(),
+            read_only_file_views([model]) if views else contextlib.nullcontext(),
             mapped_upload(
                 [model],
                 config["device"],
@@ -266,7 +266,7 @@ def _room_beside_the_server(config: dict, model: Any) -> bool:
     from core.inference.windows_free_pages import _RESERVE_MIB
 
     # Windows promises the mapped file and its copy on the GPU, one after the other with read-only views.
-    times = 1 if config.get("wait_for_server") else 2
+    times = 1 if config.get("read_only_views") else 2
     return free - times * (weights >> 20) - _WORKER_START_MIB >= _RESERVE_MIB
 
 
