@@ -1286,6 +1286,9 @@ class DecisionTrainer(Trainer):
     ):
         if not getattr(self.model, "is_clef", False):
             return super()._save(output_dir, state_dict)
+        # transformers >= 5.23 calls _save on every process.
+        if not self.args.should_save:
+            return
         # Adapters plus the head, not one state dict holding the (shared-weight) backbone.
         output = Path(self.args.output_dir if output_dir is None else output_dir)
         tokenizer = self.processing_class or self.model._saved_temp_tokenizer

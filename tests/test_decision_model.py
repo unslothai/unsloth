@@ -1597,6 +1597,19 @@ def test_normalizers_count_score_rows_and_questions_on_every_rank(
     assert [set(batch) for batch in batches] == [{"target", "ordinal"}] * 2
 
 
+@pytest.mark.parametrize("should_save", [True, False])
+def test_only_the_saving_process_writes_a_clef_checkpoint(monkeypatch, tmp_path, should_save):
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.args = types.SimpleNamespace(output_dir = str(tmp_path), should_save = should_save)
+    trainer.model = types.SimpleNamespace(is_clef = True, encoder = types.SimpleNamespace())
+    trainer.processing_class = object()
+    saves = []
+    monkeypatch.setattr(decision, "_save_clef", lambda *args, **kwargs: saves.append(args[1]))
+    trainer._save(str(tmp_path))
+    assert saves == [tmp_path] * should_save
+    assert (tmp_path / "training_args.bin").is_file() == should_save
+
+
 def test_decision_loss_recipe_terms():
     torch.manual_seed(0)
     logits = torch.randn(5, 4)
