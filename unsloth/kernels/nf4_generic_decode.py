@@ -272,6 +272,10 @@ def install_generic_nf4_decode():
             x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1)
         ):
             base_alone = not _stays_with_bitsandbytes(x.shape[0], self.weight, quant_state)
+            if not base_alone and not _own_from(x.device)[0] <= x.shape[0] <= K._gemv_rows_cap(
+                x.device
+            ):
+                return direct(self, x, quant_state)
             if base_alone and x.dtype is self.compute_dtype:
                 out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
                 if out is not None:
