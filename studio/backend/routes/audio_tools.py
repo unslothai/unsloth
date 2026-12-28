@@ -296,11 +296,9 @@ async def process_gallery_audio(
         scratch, meta, info = _processed(audio_id, spec)
         try:
             settings = dict(meta["settings"]) if isinstance(meta.get("settings"), dict) else {}
-            seconds = float(meta["duration_s"])
-            start, end = audio_process.trim_range(seconds, body.start_s, body.end_s)
             if "lines" in settings:
-                settings["lines"] = audio_process.shifted_lines(settings["lines"], start, end)
-            if start > 0 or end < seconds:
+                settings["lines"] = audio_process.shifted_lines(settings["lines"], *info["kept"])
+            if info["cut"]:
                 settings["cut"] = True
             role, workflow = meta.get("role"), audio_gallery._workflow(meta)
             if role not in _JOIN_GAP_SECONDS and workflow != "separate":

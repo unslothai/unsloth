@@ -85,10 +85,12 @@ def _run(
     out, got = _read(tmp_path / "out.wav")
     assert src.read_bytes() == before
     assert (got, out.shape[1]) == (rate, samples.reshape(len(samples), -1).shape[1])
+    start, end = info.pop("kept")
     assert info == {
         "duration_s": round(len(out) / rate, 3),
         "sample_rate": rate,
         "channels": out.shape[1],
+        "cut": start > 0 or end < len(samples) / rate,
     }
     assert not [p for p in tmp_path.iterdir() if p.name not in ("src.wav", "out.wav")]
     return out
@@ -109,7 +111,7 @@ def test_a_trim_copies_the_samples_exactly_but_for_its_cut_edges(tmp_path):
     assert np.array_equal(whole[RAMP:], source[RATE // 2 :][RAMP:]) and not whole[0].any()
 
 
-@pytest.mark.parametrize("effect, ring", [("hall", 1.8), ("far", 0.0)])
+@pytest.mark.parametrize("effect, ring", [("hall", 1.8), ("far", 0.7)])
 def test_a_cut_does_not_click_into_an_effect(tmp_path, effect, ring):
     samples = np.full((RATE, 1), 0.5)
     out = _run(tmp_path, samples, start_s = 0.2, end_s = 0.4, effect = effect, amount = 0.2)

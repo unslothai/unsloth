@@ -28,7 +28,7 @@ EFFECTS = ("phone", "radio", "room", "hall", "far", "warm")
 BACKGROUNDS = ("rain", "cafe", "hum")
 DEFAULT_AMOUNT = 0.6
 DEFAULT_BACKGROUND_LEVEL = 0.4
-TAIL_SECONDS = {"room": 0.4, "hall": 1.8}
+TAIL_SECONDS = {"room": 0.4, "far": 0.7, "hall": 1.8}
 
 _UNREADABLE = "This clip could not be read."
 _SPOOL_BYTES = 64 * 1024 * 1024
@@ -472,7 +472,8 @@ def process(
         rate, channels = source.rate, source.channels
         if not source.frames:
             raise AudioInputError(400, _UNREADABLE)
-        start, end = trim_range(source.frames / rate, spec.get("start_s"), spec.get("end_s"))
+        length = source.frames / rate
+        start, end = trim_range(length, spec.get("start_s"), spec.get("end_s"))
         first = min(source.frames - 1, round(start * rate))
         kept = max(1, min(source.frames, round(end * rate)) - first)
         step = _hop(rate) * _HOPS_PER_BLOCK
@@ -535,7 +536,14 @@ def process(
             out.setframerate(rate)
             for at, count in blocks(total):
                 out.writeframesraw(_pcm16(mixed(at, count) * np.float32(scale)))
-    return {"duration_s": round(total / rate, 3), "sample_rate": rate, "channels": channels}
+    return {
+        "duration_s": round(total / rate, 3),
+        "sample_rate": rate,
+        "channels": channels,
+        "kept": (start, end),
+        # Saved lengths are rounded to 1 ms.
+        "cut": start > 0 or length - end > 0.001,
+    }
 
 
 def shifted_lines(lines: Any, start_s: float, end_s: float) -> Any:

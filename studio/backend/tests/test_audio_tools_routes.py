@@ -235,6 +235,18 @@ def test_processing_saves_a_new_clip_that_keeps_the_recipe(client):
     assert _ids(client) == {source, clip["id"]} and _leftovers() == []
 
 
+@pytest.mark.parametrize("saved", [None, 0, 2.0004])
+def test_a_wrong_saved_length_does_not_stop_a_change(client, saved):
+    lines = [{"text": "a", "start_s": 0, "end_s": 1}, {"text": "b", "start_s": 1, "end_s": 2}]
+    source = _clip(2.0, duration_s = saved, settings = {"lines": lines})
+    whole = client.post(f"{AUDIO}/gallery/{source}/process", json = {"effect": "warm"})
+    assert whole.status_code == 200, whole.text
+    assert "cut" not in whole.json()["settings"] and whole.json()["settings"]["lines"] == lines
+    half = client.post(f"{AUDIO}/gallery/{source}/process", json = {"start_s": 1}).json()
+    assert half["settings"]["cut"] is True
+    assert half["settings"]["lines"] == [{"text": "b", "start_s": 0, "end_s": 1}]
+
+
 @pytest.mark.parametrize(
     "body, status",
     [
