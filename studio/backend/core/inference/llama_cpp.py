@@ -49682,6 +49682,7 @@ class LlamaCppBackend:
                                     + _mtp_bytes(_mm_floor_ctx, draft_kv_type = t)
                                     for t in (None, "f16")
                                 )
+                                # Else a lighter cache stays here with less context than f16 beside a CPU projector.
                                 tries.append(("f16", max(0, _f16 - _own)))
                             for t, extra in tries:
                                 if _mm_probe_needs_fit(need + extra, _mm_budgeted_gpus, None, t):
