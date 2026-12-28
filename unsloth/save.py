@@ -11224,8 +11224,7 @@ def _unsloth_save_compressed_tensors(
         env = os.environ.copy()
         _apply_token_to_child_env(env, token, explicit = token_is_explicit)
 
-        # Transformers 5.25+ loads compiled Hub kernels by default: only if this model uses them, as in our own loads.
-        # Older versions have them off and would warn about the setting.
+        # Transformers 5.25+ loads Hub kernels by default; disable unless the model uses them (older versions warn).
         if not getattr(model, "use_kernels", False) and (
             _shadow_pythonpath is not None or Version(_tf_ver) >= Version("5.25.0")
         ):
