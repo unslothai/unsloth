@@ -3404,6 +3404,8 @@ export const id = {
         searchPlaceholder: "Cari model apa pun di HF",
         reindexWarning:
           "Hanya memengaruhi dokumen yang baru diindeks. Lakukan embedding ulang dokumen yang ada setelah mengganti model.",
+        largeCollections:
+          "Koleksi yang sangat besar mengunduh pustaka pencarian satu kali (hingga 13 MB).",
         reembed: {
           label: "Embedding ulang dokumen",
           staleOne:
@@ -9043,8 +9045,6 @@ export const id = {
     toast: {
       chatNotFound: "Chat tidak ditemukan",
       chatNotFoundDescription: "Percakapan itu sudah tidak ada, jadi kami membuka chat baru.",
-      connectionsDisabled: "Penyedia model dinonaktifkan",
-      connectionsDisabledDescription: "Beralih dari model yang di-host.",
       alreadyLoading: "Model ini sudah sedang dimuat",
       alreadyLoadingDescription:
         "Model sedang diunduh sebagai bagian dari pemuatan yang berlangsung.",
@@ -10428,7 +10428,7 @@ export const id = {
   },
   recipePackages: {
     title: "Menyiapkan Data Recipes",
-    body: "Data Recipes memerlukan beberapa paket lagi. Ini hanya terjadi sekali dan memakan waktu sekitar setengah menit; setelah itu resep Anda dilanjutkan.",
+    body: "Penyiapan satu kali, sekitar 100 MB. Setelah itu resep Anda dilanjutkan.",
     preparing: "Menyiapkan...",
     waiting: "Menunggu instalasi lain selesai...",
     downloading: "Mengunduh {packages}...",

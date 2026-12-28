@@ -1061,6 +1061,25 @@ def _same_device(a: Any, b: Any) -> bool:
     return index_a == index_b
 
 
+def _file_views(modules: Sequence[Any], device: Any) -> Any:
+    try:
+        if _windows_rocm_igpu_ring(device):
+            from utils.hardware import rocm_windows_apu_own_free_bytes
+
+            from .mapped_file_read import mapped_file_read_enabled, read_only_file_views
+
+            own = rocm_windows_apu_own_free_bytes(device)
+            if own is not None and mapped_file_read_enabled():
+                total = sum(
+                    t.numel() * t.element_size() for t in _upload_candidates(modules, device)
+                )
+                if total <= own:
+                    return read_only_file_views(modules)
+    except Exception:  # noqa: BLE001
+        pass
+    return contextlib.nullcontext(0)
+
+
 @contextlib.contextmanager
 def fast_upload(
     modules: Sequence[Any],
@@ -1068,6 +1087,12 @@ def fast_upload(
     *,
     logger: Any = None,
 ) -> Iterator[int]:
+    with _file_views(modules, device), _upload(modules, device, logger) as staged:
+        yield staged
+
+
+@contextlib.contextmanager
+def _upload(modules: Sequence[Any], device: Any, logger: Any) -> Iterator[int]:
     staged: dict[int, tuple[Any, Any]] = {}
     mode = copies = None
     failed = False

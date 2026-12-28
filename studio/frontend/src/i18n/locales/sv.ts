@@ -3345,6 +3345,8 @@ export const sv = {
         searchPlaceholder: "Sök efter valfri modell på HF",
         reindexWarning:
           "Påverkar endast nyindexerade dokument. Bädda in befintliga dokument på nytt efter att du har bytt modell.",
+        largeCollections:
+          "Mycket stora samlingar laddar ner ett sökbibliotek en gång (högst 13 MB).",
         reembed: {
           label: "Bädda in dokument på nytt",
           staleOne:
@@ -8883,8 +8885,6 @@ export const sv = {
     toast: {
       chatNotFound: "Chatten hittades inte",
       chatNotFoundDescription: "Den tråden finns inte längre, så vi öppnade en ny chatt.",
-      connectionsDisabled: "Modelleverantörer inaktiverade",
-      connectionsDisabledDescription: "Bytte bort från den värdbaserade modellen.",
       alreadyLoading: "Den här modellen läses redan in",
       alreadyLoadingDescription: "Den hämtas som en del av den pågående inläsningen.",
       downloadingInBackground: "Hämtar i bakgrunden",
@@ -10268,7 +10268,7 @@ export const sv = {
   },
   recipePackages: {
     title: "Förbereder Data Recipes",
-    body: "Data Recipes behöver några paket till. Det händer bara en gång och tar ungefär en halv minut, sedan fortsätter ditt recept.",
+    body: "Engångsinstallation, cirka 100 MB. Sedan fortsätter ditt recept.",
     preparing: "Förbereder...",
     waiting: "Väntar på att en annan installation ska bli klar...",
     downloading: "Laddar ner {packages}...",

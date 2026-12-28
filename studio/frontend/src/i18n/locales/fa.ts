@@ -3390,6 +3390,8 @@ export const fa = {
         searchPlaceholder: "جستجوی هر مدلی در HF",
         reindexWarning:
           "فقط بر اسنادی که از این پس نمایه‌سازی شوند اثر دارد. پس از تغییر مدل، اسناد موجود را دوباره جاسازی کنید.",
+        largeCollections:
+          "مجموعه‌های بسیار بزرگ یک بار کتابخانهٔ جستجو دانلود می‌کنند (حداکثر ۱۳ مگابایت).",
         reembed: {
           label: "جاسازی دوبارهٔ اسناد",
           staleOne:
@@ -9005,8 +9007,6 @@ export const fa = {
     toast: {
       chatNotFound: "گفتگو پیدا نشد",
       chatNotFoundDescription: "آن گفتگو دیگر وجود ندارد، برای همین گفتگوی جدیدی باز کردیم.",
-      connectionsDisabled: "ارائه‌دهندگان مدل غیرفعال شدند",
-      connectionsDisabledDescription: "از مدل میزبانی‌شده به مدل دیگری رفتید.",
       alreadyLoading: "این مدل از قبل در حال بارگذاری است",
       alreadyLoadingDescription: "به‌عنوان بخشی از بارگذاری در جریان، در حال دانلود است.",
       downloadingInBackground: "در حال دانلود در پس‌زمینه",
@@ -10389,7 +10389,7 @@ export const fa = {
   },
   recipePackages: {
     title: "در حال آماده‌سازی Data Recipes",
-    body: "Data Recipes به چند بستهٔ دیگر نیاز دارد. این کار فقط یک بار انجام می‌شود و حدود نیم دقیقه طول می‌کشد؛ سپس دستور شما ادامه می‌یابد.",
+    body: "راه‌اندازی یک‌باره، حدود ۱۰۰ مگابایت. سپس دستور شما ادامه می‌یابد.",
     preparing: "در حال آماده‌سازی...",
     waiting: "در انتظار پایان نصب دیگر...",
     downloading: "در حال بارگیری {packages}...",

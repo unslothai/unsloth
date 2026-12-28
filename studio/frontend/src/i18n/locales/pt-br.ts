@@ -3219,6 +3219,8 @@ export const ptBR = {
         searchPlaceholder: "Buscar qualquer modelo no HF",
         reindexWarning:
           "Afeta apenas documentos recém-indexados. Reincorpore os documentos existentes após alterar o modelo.",
+        largeCollections:
+          "Coleções muito grandes baixam uma única vez uma biblioteca de busca (até 13 MB).",
         reembed: {
           label: "Reincorporar documentos",
           staleOne:
@@ -8675,8 +8677,6 @@ export const ptBR = {
     toast: {
       chatNotFound: "Chat não encontrado",
       chatNotFoundDescription: "Esse chat não existe mais, então abrimos um novo.",
-      connectionsDisabled: "Provedores de modelos desativados",
-      connectionsDisabledDescription: "O modelo hospedado deixou de ser usado.",
       alreadyLoading: "Este modelo já está sendo carregado",
       alreadyLoadingDescription: "Ele está sendo baixado como parte do carregamento em andamento.",
       downloadingInBackground: "Baixando em segundo plano",
@@ -10060,7 +10060,7 @@ export const ptBR = {
   },
   recipePackages: {
     title: "Preparando o Data Recipes",
-    body: "O Data Recipes precisa de mais alguns pacotes. Isso acontece só uma vez e leva cerca de meio minuto; depois, sua receita continua.",
+    body: "Configuração única, cerca de 100 MB. Depois, sua receita continua.",
     preparing: "Preparando...",
     waiting: "Aguardando o término de outra instalação...",
     downloading: "Baixando {packages}...",

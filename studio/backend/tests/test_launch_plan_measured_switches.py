@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The launches with the stored llama.cpp release that get the two measured switches, and neighbours that do not."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_TESTS_DIR = Path(__file__).resolve().parent
+for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import _launch_plan_harness as H  # noqa: E402
+
+PROFILES = {
+    "auto": H.PROFILES["auto"],
+    "rx9060": {"card": "AMD Radeon RX 9060 XT", "rocm_torch": "gfx1200"},
+    "r9700_two": {"rocm_torch": "gfx1201", "n_parallel": 2},
+}
+INKLING = "rocm-linux|inkling2_mini_q4kxl|v16|g4|r64|rx9060"
+TWO_CHATS = "rocm-linux|inkling2_mini_q4kxl_dspark|v32|g4|r64|r9700_two"
+ADDED = {
+    INKLING: {"LLAMA_MOE_BORROW_VISITS": "1"},
+    TWO_CHATS: {"GGML_HIP_FA_STEP_SKIP": "1"},
+}
+OTHERS = [
+    "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|r9700_two",
+    "rocm-linux|inkling2_mini_q4kxl|v16|g4|r32|rx9060",
+    "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|rx9060",
+    "rocm-win|inkling2_mini_q4kxl|v16|g4|r64|rx9060",
+    "cuda-linux|inkling2_mini_q4kxl|v16|g4|r64|auto",
+]
+
+
+def test_only_the_timed_launches_get_the_switches(tmp_path):
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    cells = [*ADDED, *OTHERS]
+    switches = {"UNSLOTH_HIP_FA_STEP_SKIP": "off", "UNSLOTH_MOE_BORROW_VISITS": "off"}
+    on, off = H.plan_variants(
+        tmp_path, [(cells, {}, release), (cells, switches, release)], profiles = PROFILES
+    )
+    for cell in cells:
+        assert on[cell][2] == off[cell][2], cell
+        assert on[cell][0]["env_added"] == {
+            **off[cell][0]["env_added"],
+            **ADDED.get(cell, {}),
+        }, cell
