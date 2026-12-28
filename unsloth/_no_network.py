@@ -7,6 +7,8 @@ import contextlib
 import errno
 import functools
 import gc
+import importlib
+import json
 import os
 import re
 import socket
@@ -18,7 +20,10 @@ _OFFLINE_ENV_KEYS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 _PREQUANTIZED = re.compile(r"(-unsloth)?-bnb-4bit$", re.IGNORECASE)
 
 _FOUND = []  # threads that load offline without having been asked to
-_ONLINE = []  # threads that lacked a file and ask the Hub after all
+_ONLINE = []  # threads whose load needs the Hub
+_lock = threading.RLock()
+_force_offline_depth = 0
+_before = None  # what to restore, while offline
 
 # connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
@@ -26,6 +31,26 @@ _NO_ROUTE = tuple(
     for name in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")
     if hasattr(errno, name)
 )
+
+
+def _look_up(host, port, seconds):
+    """getaddrinfo takes no timeout, and its own can be 10 seconds and more for each name server."""
+    answer = []
+
+    def ask():
+        try:
+            answer.append(socket.getaddrinfo(host, port, type = socket.SOCK_STREAM))
+        except Exception as error:
+            answer.append(error)
+
+    thread = threading.Thread(target = ask, daemon = True)
+    thread.start()
+    thread.join(seconds)
+    if not answer:
+        raise TimeoutError
+    if isinstance(answer[0], Exception):
+        raise answer[0]
+    return answer[0]
 
 
 def no_network():
@@ -45,15 +70,17 @@ def no_network():
         if not url.hostname:
             return False
     port = url.port or port
-    asked = 0.0
+    left = 2.0
     for wait in (0.5, 1.5, None):
         start = time.monotonic()
         try:
-            found = socket.getaddrinfo(url.hostname, port, type = socket.SOCK_STREAM)
+            found = _look_up(url.hostname, port, left)
             break
+        except TimeoutError:
+            return False
         except socket.gaierror:
-            asked += time.monotonic() - start
-            if asked > 2:
+            left -= time.monotonic() - start
+            if left <= 0:
                 return False  # it waited for a name server, so there is a network
             if wait is None:
                 return True
@@ -70,11 +97,21 @@ def no_network():
     return True
 
 
+def _repo_needed(name):
+    """A folder needs the Hub only for the base model of an adapter."""
+    if not isinstance(name, (str, os.PathLike)) or not os.path.isdir(name):
+        return name
+    config = os.path.join(name, "adapter_config.json")
+    if not os.path.isfile(config):
+        return None
+    with open(config, encoding = "utf-8") as file:
+        base = json.load(file).get("base_model_name_or_path")
+    return None if base and os.path.isdir(base) else base
+
+
 def _on_disk(name, cache_dir = None):
     if not isinstance(name, (str, os.PathLike)) or not str(name):
         return False
-    if os.path.isdir(name):
-        return True
     from huggingface_hub import constants
     from huggingface_hub.file_download import repo_folder_name
 
@@ -85,13 +122,14 @@ def _on_disk(name, cache_dir = None):
 
 def _user_asked(kwargs):
     from huggingface_hub import constants
-    return bool(
-        kwargs.get("local_files_only")
-        or constants.HF_HUB_OFFLINE
-        or any(
-            os.environ.get(key, "").strip().lower() in ("1", "true", "yes", "on")
-            for key in _OFFLINE_ENV_KEYS
-        )
+
+    if kwargs.get("local_files_only"):
+        return True
+    if _before is not None and not _force_offline_depth:
+        return False  # offline only because another thread found no network
+    return constants.HF_HUB_OFFLINE or any(
+        os.environ.get(key, "").strip().lower() in ("1", "true", "yes", "on")
+        for key in _OFFLINE_ENV_KEYS
     )
 
 
@@ -101,27 +139,17 @@ def asked_for_offline(kwargs):
     return bool(kwargs.get("local_files_only")) or not _FOUND
 
 
-def no_network_but_on_disk(
-    args,
-    kwargs,
-    also = None,
-):
-    if os.environ.get("UNSLOTH_NO_NETWORK_CHECK", "1").strip() == "0":
-        return False
+def _no_network_but_on_disk(args, kwargs, also):
     try:
-        name = args[0] if args else kwargs.get("model_name")
+        name = _repo_needed(args[0] if args else kwargs.get("model_name"))
         cache_dir = kwargs.get("cache_dir") or kwargs.get("cache_folder")
         names = [name, *(also(name) if also else ())]
         if isinstance(name, str):
             names.append(_PREQUANTIZED.sub("", name))
-        me, found = threading.get_ident(), bool(_FOUND)
         if (
-            me in _FOUND
-            or me in _ONLINE
-            or kwargs.get("proxies")  # they may find the Hub where this computer does not
-            or (kwargs.get("local_files_only") if found else _user_asked(kwargs))
+            kwargs.get("proxies")  # they may find the Hub where this computer does not
             or not any(_on_disk(repo, cache_dir) for repo in names)
-            or not (found or no_network())
+            or not no_network()
         ):
             return False
     except Exception:
@@ -131,12 +159,6 @@ def no_network_but_on_disk(
         "HF_HUB_OFFLINE=1 skips this check, UNSLOTH_NO_NETWORK_CHECK=0 makes every request as before."
     )
     return True
-
-
-_force_offline_lock = threading.RLock()
-_force_offline_depth = 0
-_force_offline_saved = []
-_force_offline_saved_env = {}
 
 
 def reset_hf_sessions():
@@ -154,68 +176,67 @@ def reset_hf_sessions():
         pass
 
 
+def _set_offline():
+    """Under _lock. A missing network turns the switch on only while no load needs the Hub."""
+    global _before
+    on = bool(_force_offline_depth or (_FOUND and not _ONLINE))
+    if on == (_before is not None):
+        return
+    if on:
+        flags = []
+        for module in ("huggingface_hub.constants", "transformers.utils.hub"):
+            try:
+                owner = importlib.import_module(module)
+            except Exception:
+                continue
+            for name in ("HF_HUB_OFFLINE", "_is_offline_mode", "OFFLINE"):
+                if name in vars(owner):
+                    flags.append((owner, name, vars(owner)[name]))
+        _before = flags, {key: os.environ.get(key) for key in _OFFLINE_ENV_KEYS}
+        for owner, name, _ in flags:
+            setattr(owner, name, True)
+        os.environ.update(dict.fromkeys(_OFFLINE_ENV_KEYS, "1"))
+    else:
+        flags, env = _before
+        _before = None
+        for owner, name, value in flags:
+            setattr(owner, name, value)
+        for key, value in env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    reset_hf_sessions()
+
+
 @contextlib.contextmanager
 def force_hf_offline():
     """local_files_only is not enough: transformers < 5 still pings /api/models. Process-global."""
-    global _force_offline_depth, _force_offline_saved, _force_offline_saved_env
-    with _force_offline_lock:
-        if _force_offline_depth == 0:
-            saved = []
-            saved_env = {}
-            try:
-                import huggingface_hub.constants as _hfc
-                if hasattr(_hfc, "HF_HUB_OFFLINE"):
-                    saved.append((_hfc, "HF_HUB_OFFLINE", _hfc.HF_HUB_OFFLINE))
-            except Exception:
-                pass
-            try:
-                import transformers.utils.hub as _tuh
-                for _attr in ("_is_offline_mode", "OFFLINE"):
-                    if hasattr(_tuh, _attr):
-                        saved.append((_tuh, _attr, getattr(_tuh, _attr)))
-            except Exception:
-                pass
-            for _k in _OFFLINE_ENV_KEYS:
-                saved_env[_k] = os.environ.get(_k)
-                os.environ[_k] = "1"
-            for _obj, _attr, _ in saved:
-                try:
-                    setattr(_obj, _attr, True)
-                except Exception:
-                    pass
-            _force_offline_saved = saved
-            _force_offline_saved_env = saved_env
-            reset_hf_sessions()
-        _force_offline_depth += 1
+    global _force_offline_depth
+    asked = int(threading.get_ident() not in _FOUND)
+    with _lock:
+        _force_offline_depth += asked
+        _set_offline()
     try:
         yield
     finally:
-        with _force_offline_lock:
-            _force_offline_depth -= 1
-            if _force_offline_depth == 0:
-                for obj, attr, val in _force_offline_saved:
-                    try:
-                        setattr(obj, attr, val)
-                    except Exception:
-                        pass
-                _force_offline_saved = []
-                for _k, _v in _force_offline_saved_env.items():
-                    if _v is None:
-                        os.environ.pop(_k, None)
-                    else:
-                        os.environ[_k] = _v
-                _force_offline_saved_env = {}
-                reset_hf_sessions()
+        with _lock:
+            _force_offline_depth -= asked
+            _set_offline()
 
 
 @contextlib.contextmanager
 def _this_thread(threads):
     me = threading.get_ident()
-    threads.append(me)
+    with _lock:
+        threads.append(me)
+        _set_offline()
     try:
         yield
     finally:
-        threads.remove(me)
+        with _lock:
+            threads.remove(me)
+            _set_offline()
 
 
 def _lacks_a_file(error):
@@ -238,19 +259,26 @@ def loads_without_network(load = None, *, also = None):
 
     @functools.wraps(load)
     def wrapper(*args, **kwargs):
-        if not no_network_but_on_disk(args, kwargs, also):
+        me = threading.get_ident()
+        if (
+            os.environ.get("UNSLOTH_NO_NETWORK_CHECK", "1").strip() == "0"
+            or me in _FOUND
+            or me in _ONLINE
+            or _user_asked(kwargs)
+        ):
             return load(*args, **kwargs)
-        try:
-            with _this_thread(_FOUND), force_hf_offline():
-                return load(*args, **kwargs)
-        except Exception as error:
-            if not _lacks_a_file(error):
-                raise
-        # Outside the except, which keeps the failed load's frames and their tensors alive.
-        print(
-            "Unsloth: Not all of the model is on this computer, so the Hub is asked for the rest."
-        )
-        gc.collect()
+        if _no_network_but_on_disk(args, kwargs, also):
+            try:
+                with _this_thread(_FOUND):
+                    return load(*args, **kwargs)
+            except Exception as error:
+                if not _lacks_a_file(error):
+                    raise
+            # Outside the except, which keeps the failed load's frames and their tensors alive.
+            print(
+                "Unsloth: Not all of the model is on this computer, so the Hub is asked for the rest."
+            )
+            gc.collect()
         with _this_thread(_ONLINE):
             return load(*args, **kwargs)
 

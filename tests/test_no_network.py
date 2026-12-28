@@ -9,6 +9,9 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -86,21 +89,36 @@ def test_only_no_network_is_none(monkeypatch, answers, connects, expected):
     assert sum(waited) <= 2
 
 
-@pytest.mark.parametrize("seconds, lookups", [(10, 1), (1.5, 2)])
-def test_a_lookup_that_waits_for_its_servers_means_a_slow_network(monkeypatch, seconds, lookups):
+def test_a_name_server_that_does_not_answer_holds_no_load_up(monkeypatch):
+    answered = threading.Event()
+
+    def getaddrinfo(*_, **__):
+        answered.wait(30)
+        raise FAILS
+
+    monkeypatch.setattr("urllib.request.getproxies", dict)
+    monkeypatch.setattr(N.socket, "getaddrinfo", getaddrinfo)
+    start = time.monotonic()
+    assert N.no_network() is False
+    assert time.monotonic() - start < 15
+    answered.set()
+
+
+def test_lookups_that_fail_late_mean_a_slow_network(monkeypatch):
     clock, asked = [0.0], []
 
     def getaddrinfo(*_, **__):
-        clock[0] += seconds
+        clock[0] += 1.5
         asked.append(1)
         raise FAILS
 
     monkeypatch.setattr("urllib.request.getproxies", dict)
-    monkeypatch.setattr(N.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(N.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        N, "time", types.SimpleNamespace(monotonic = lambda: clock[0], sleep = lambda s: None)
+    )
     monkeypatch.setattr(N.socket, "getaddrinfo", getaddrinfo)
     assert N.no_network() is False
-    assert len(asked) == lookups
+    assert len(asked) == 2
 
 
 @pytest.mark.parametrize("proxy", ["http://proxy:3128", "proxy:3128"])
@@ -122,47 +140,19 @@ def test_behind_a_proxy_only_the_proxy_is_looked_up(monkeypatch, proxy, found):
     assert set(asked) == {("proxy", 3128)}
 
 
-def test_only_a_model_on_disk_skips_the_requests(monkeypatch, tmp_path):
-    from huggingface_hub import constants
-
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
-    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
-
-    asked = []
-    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
-    monkeypatch.setattr(N, "no_network", lambda: asked.append(1) or True)
-    here = tmp_path / "models--org--there" / "snapshots" / "1"
-    here.mkdir(parents = True)
-    where = {"cache_dir": str(tmp_path)}
-    assert N.no_network_but_on_disk(("org/there",), where)
-    assert N.no_network_but_on_disk((), {"model_name": "org/there", **where})
-    assert N.no_network_but_on_disk((str(tmp_path),), {})
-    assert N.no_network_but_on_disk(("org/there-unsloth-bnb-4bit",), where)
-    assert N.no_network_but_on_disk(("org/there",), {"cache_folder": str(tmp_path)})
-    assert N.no_network_but_on_disk(("org/x",), where, lambda name: [None, "org/there"])
-    assert len(asked) == 6
-    assert not N.no_network_but_on_disk(("org/there",), {**where, "local_files_only": True})
-    assert not N.no_network_but_on_disk(("org/there",), {**where, "proxies": {"https": "p:1"}})
-    assert not N.no_network_but_on_disk(("org/not-there",), where)
-    assert not N.no_network_but_on_disk((), {})
-    monkeypatch.setenv("UNSLOTH_NO_NETWORK_CHECK", "0")
-    assert not N.no_network_but_on_disk(("org/there",), where)
-    monkeypatch.delenv("UNSLOTH_NO_NETWORK_CHECK")
-    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
-    assert not N.no_network_but_on_disk(("org/there",), where)
-    assert len(asked) == 6
-
-
 @pytest.fixture
 def nowhere(monkeypatch, tmp_path):
     from huggingface_hub import constants
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    monkeypatch.delenv("UNSLOTH_NO_NETWORK_CHECK", raising = False)
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(N, "no_network", lambda: True)
     (tmp_path / "models--org--there" / "snapshots" / "1").mkdir(parents = True)
-    return str(tmp_path)
+    yield str(tmp_path)
+    assert offline() == (False, None)
+    assert not N._FOUND and not N._ONLINE and N._before is None and N._force_offline_depth == 0
 
 
 def offline():
@@ -170,29 +160,99 @@ def offline():
     return constants.HF_HUB_OFFLINE, os.environ.get("HF_HUB_OFFLINE")
 
 
+def test_only_a_model_on_disk_skips_the_requests(monkeypatch, nowhere):
+    from huggingface_hub import constants
+
+    def skips(
+        *args,
+        also = None,
+        **kwargs,
+    ):
+        return N.loads_without_network(lambda *a, **k: bool(N._FOUND), also = also)(*args, **kwargs)
+
+    assert skips("org/there", cache_dir = nowhere)
+    assert skips(model_name = "org/there", cache_dir = nowhere)
+    assert skips("org/there", cache_folder = nowhere)
+    assert not skips(nowhere)
+    adapter = os.path.join(nowhere, "adapter")
+    os.makedirs(adapter)
+    for base, expected in (("org/there", True), ("org/not-there", False), (nowhere, False)):
+        with open(os.path.join(adapter, "adapter_config.json"), "w", encoding = "utf-8") as file:
+            json.dump({"base_model_name_or_path": base}, file)
+        assert skips(adapter, cache_dir = nowhere) is expected
+    assert skips("org/there-unsloth-bnb-4bit", cache_dir = nowhere)
+    assert skips("org/x", also = lambda name: [None, "org/there"], cache_dir = nowhere)
+    assert not skips("org/there", cache_dir = nowhere, proxies = {"https": "p:1"})
+    assert not skips("org/not-there", cache_dir = nowhere)
+    assert not skips()
+    monkeypatch.setattr(N, "no_network", lambda: pytest.fail("asked although it was switched off"))
+    assert not skips("org/there", cache_dir = nowhere, local_files_only = True)
+    for name, value in (("UNSLOTH_NO_NETWORK_CHECK", "0"), ("TRANSFORMERS_OFFLINE", "1")):
+        with monkeypatch.context() as switched:
+            switched.setenv(name, value)
+            assert not skips("org/there", cache_dir = nowhere)
+    with monkeypatch.context() as switched:
+        switched.setattr(constants, "HF_HUB_OFFLINE", True)
+        assert not skips("org/there", cache_dir = nowhere)
+
+
+def together(*loads):
+    with ThreadPoolExecutor(len(loads)) as pool:
+        return [done.result(60) for done in [pool.submit(load) for load in loads]]
+
+
 @pytest.mark.parametrize("first", [0, 1])
-def test_two_threads_leave_the_network_on(monkeypatch, nowhere, first):
-    checked, done = threading.Barrier(2, timeout = 30), [threading.Event(), threading.Event()]
-    inside, seen = threading.Barrier(2, timeout = 30), []
-    monkeypatch.setattr(N, "no_network", lambda: checked.wait() is not None)
+def test_two_threads_leave_the_network_on(nowhere, first):
+    inside, done = threading.Barrier(2, timeout = 30), [threading.Event(), threading.Event()]
 
     @N.loads_without_network
     def load(name, cache_dir, me):
         inside.wait()
         if me != first:
             assert done[first].wait(30)
-        seen.append(offline())
+        return offline()
 
     def run(me):
-        load("org/there", cache_dir = nowhere, me = me)
+        seen = load("org/there", cache_dir = nowhere, me = me)
         done[me].set()
+        return seen
 
-    threads = [threading.Thread(target = run, args = (me,)) for me in (0, 1)]
-    [thread.start() for thread in threads]
-    [thread.join(60) for thread in threads]
-    assert seen == [(True, "1")] * 2
-    assert offline() == (False, None)
-    assert not N._FOUND and not N._ONLINE and N._force_offline_depth == 0
+    assert together(lambda: run(0), lambda: run(1)) == [(True, "1")] * 2
+
+
+@pytest.mark.parametrize("name", ["org/not-there", "org/there"])
+def test_a_load_that_needs_the_hub_reaches_it_while_another_runs_without(nowhere, name):
+    """The first load holds the switch until the second, which lacks a file or everything, is done."""
+    loading, done = threading.Event(), threading.Event()
+
+    @N.loads_without_network
+    def first(name, cache_dir):
+        before = offline()
+        loading.set()
+        assert done.wait(30)
+        return before, offline()
+
+    @N.loads_without_network
+    def second(name, cache_dir):
+        if threading.get_ident() in N._FOUND:
+            raise FileNotFoundError("not in the cached files")
+        return offline()
+
+    def run_second():
+        assert loading.wait(30)
+        try:
+            return second(name, cache_dir = nowhere)
+        finally:
+            done.set()
+
+    held, reached = together(lambda: first("org/there", cache_dir = nowhere), run_second)
+    assert held == ((True, "1"), (True, "1")) and reached == (False, None)
+
+
+def test_offline_that_was_asked_for_stays_while_another_load_needs_the_hub(nowhere):
+    with N.force_hf_offline():
+        with N._this_thread(N._ONLINE):
+            assert offline() == (True, "1")
 
 
 def test_a_load_that_lacks_a_file_asks_the_hub_after_all(nowhere):
@@ -213,8 +273,7 @@ def test_a_load_that_lacks_a_file_asks_the_hub_after_all(nowhere):
     calls.clear()
     with pytest.raises(RuntimeError, match = "out of memory"):
         nested("org/there", cache_dir = nowhere, error = RuntimeError("out of memory"))
-    assert calls == [(True, "1")] and offline() == (False, None)
-    assert not N._FOUND and not N._ONLINE
+    assert calls == [(True, "1")]
 
 
 LOAD = """
@@ -334,7 +393,7 @@ except Exception as error:
     )
     (error, offline, lookups), said = load(tmp_path, code)
     assert offline is False and lookups > 3
-    assert ("No network" in said) is (there != "nothing")
+    assert ("No network" in said) is (there == "no weights")
     expected = (
         "org/tiny does not appear"
         if there == "no weights"
