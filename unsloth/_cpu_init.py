@@ -582,11 +582,11 @@ def _attach_cpu_lora_gguf(model):
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
         made, split = {}, _import_without_triton("save")
         rounded, exact = split._split_requant_methods(self, quantization_method)
-        if rounded and exact:
+        if rounded and exact and kwargs.get("is_main_process", True):
             print(split._gguf_requant_split_note(rounded, exact))
-            split._preflight_gguf_disk(
+            save_directory, _ = split._preflight_gguf_disk(
                 model = self,
-                save_directory = os.fspath(save_directory),
+                save_directory = os.path.normpath(os.fspath(save_directory)),
                 quantization_method = quantization_method,
                 model_dtype = "bf16",
             )

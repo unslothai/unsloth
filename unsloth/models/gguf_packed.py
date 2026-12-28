@@ -7702,7 +7702,13 @@ def _checkpoint_tensors(folder):
 
     kinds = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
     found = {}
-    for path in glob.glob(os.path.join(glob.escape(os.fspath(folder)), "*.safetensors")):
+    folder = glob.escape(os.fspath(folder))
+    # Only the files the merge wrote: a copy the user keeps beside them stays as it is.
+    for path in (
+        path
+        for name in ("model.safetensors", "model-*.safetensors")
+        for path in glob.glob(os.path.join(folder, name))
+    ):
         with open(path, "rb") as file:
             size = int.from_bytes(file.read(8), "little")
             header = json.loads(file.read(size))

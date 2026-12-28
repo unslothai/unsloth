@@ -6091,25 +6091,29 @@ def unsloth_save_pretrained_gguf(
     if rounded and (exact or not merge_is_disposable) and not is_gpt_oss:
         # The coarse files first, so the exact merge is what stays. Never both merges on the disk.
         print(_gguf_requant_split_note(rounded, exact))
-        before = set(os.listdir(save_directory)) if os.path.isdir(save_directory) else set()
-        coarse = unsloth_save_pretrained_gguf(
-            self,
-            save_directory,
-            tokenizer = tokenizer,
-            quantization_method = rounded,
-            token = token,
-            maximum_memory_usage = maximum_memory_usage,
-            imatrix_file = imatrix_file,
-        )
+        before = _checkpoint_files(save_directory)
+        try:
+            coarse = unsloth_save_pretrained_gguf(
+                self,
+                save_directory,
+                tokenizer = tokenizer,
+                quantization_method = rounded,
+                token = token,
+                state_dict = state_dict,
+                max_shard_size = max_shard_size,
+                maximum_memory_usage = maximum_memory_usage,
+                imatrix_file = imatrix_file,
+            )
+        finally:
+            for path, written in _checkpoint_files(save_directory).items():
+                if before.get(path) != written:
+                    with suppress(OSError):  # open on Windows: the exact merge replaces it
+                        os.remove(path)
         for method in rounded:
             name = f"{model_name}.{method.upper()}.gguf"
             already_made[method] = next(
                 f for f in coarse["gguf_files"] if os.path.basename(f) == name
             )
-        if os.path.isdir(save_directory):
-            for name in set(os.listdir(save_directory)) - before:
-                if os.path.isfile(os.path.join(save_directory, name)):
-                    os.remove(os.path.join(save_directory, name))
 
     # save_pretrained writes the processor's own chat_template.jinja, so dedupe and restore both.
     from .tokenizer_utils import _tokenizer_objects
@@ -6144,7 +6148,7 @@ def unsloth_save_pretrained_gguf(
             from unsloth.models.gguf_packed import lora_survives_requant
             from unsloth.models.gguf_stream_merge import _normalized_methods
 
-            _methods = ["mxfp4"] if is_gpt_oss else _normalized_methods(quantization_method)
+            _methods = _normalized_methods(quantization_method or ())
             _methods = [m for m in _methods if m not in already_made]
             _step = None if is_gpt_oss or already_made else _gguf_requant_step(self, _methods)
             _note = (
@@ -6621,6 +6625,20 @@ def _stream_merge_note(model, plan):
         'export the adapter with save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your '
         "original GGUF and --lora <that file>."
     )
+
+
+def _checkpoint_files(directory):
+    """path -> identity of the model weights and their index, which every merge into `directory` replaces."""
+    import glob
+    from unsloth.models.gguf_packed import _CHECKPOINT_FILES
+
+    found = {}
+    for pattern in _CHECKPOINT_FILES:
+        for path in glob.glob(os.path.join(glob.escape(str(directory)), pattern)):
+            with suppress(OSError):
+                stat = os.stat(path)
+                found[path] = stat.st_ino, stat.st_size, stat.st_mtime_ns
+    return found
 
 
 def _remove_if_exists(path):

@@ -163,9 +163,13 @@ def test_the_merged_files_of_the_cpu_export_keep_it(tmp_path):
         layer = base.get_submodule(name)
         deltas[name] = layer.get_delta_weight("default").detach().float()
         merged[f"{name}.weight"] = (layer.base_layer.weight.float() + deltas[name]).detach()
-    save_file({k: v.contiguous() for k, v in merged.items()}, tmp_path / "model.safetensors")
+    for name in ("model.safetensors", "z_backup.safetensors"):
+        save_file({k: v.contiguous() for k, v in merged.items()}, tmp_path / name)
+    backup = (tmp_path / "z_backup.safetensors").read_bytes()
     with gp.lora_survives_requant(float("inf")):
         assert gp.keep_lora_in_merged_files(model, tmp_path) == []
+    assert (tmp_path / "z_backup.safetensors").read_bytes() == backup
+    (tmp_path / "z_backup.safetensors").unlink()
     files = _read(tmp_path)
     assert torch.equal(files["model.embed_tokens.weight"], merged["model.embed_tokens.weight"])
     for name, delta in deltas.items():
@@ -209,13 +213,92 @@ def test_which_formats_need_it_and_what_the_user_reads(monkeypatch):
     assert step(model, ["q4_k_m"]) is None
 
 
+class _Tokenizer:
+    chat_template = None
+
+
+def _stub_export(monkeypatch, merge, to_gguf):
+    for name, value in {
+        "_is_vlm": lambda model: False,
+        "_stream_merged_gguf_export": lambda *args, **kwargs: None,
+        "_preflight_gguf_disk": lambda **kwargs: (kwargs["save_directory"], True),
+        "fix_tokenizer_bos_token": lambda tokenizer: (False, None),
+        "_resolve_imatrix_file": lambda *args, **kwargs: None,
+        "create_ollama_modelfile": lambda *args, **kwargs: None,
+        "unsloth_generic_save": merge,
+        "save_to_gguf": to_gguf,
+    }.items():
+        monkeypatch.setattr(save, name, value)
+
+
+@pytest.mark.parametrize("case", ["done", "first pass fails", "file is open"])
+def test_two_merges_delete_only_weights_this_call_wrote(tmp_path, monkeypatch, case):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    index = "model.safetensors.index.json"
+    mine = {"notes.txt": "a", "adapter_model.safetensors": "b", "model_backup.safetensors": "c"}
+    for name, text in {**mine, index: "earlier export", "adapter_config.json": "{}"}.items():
+        (folder / name).write_text(text)
+    merges, gguf = [], tmp_path / "out_gguf"
+
+    def merge(**kwargs):
+        merges.append(gp._REQUANT_STEP.get())
+        assert kwargs["state_dict"] == {"x": 1} and kwargs["max_shard_size"] == "1GB"
+        if case != "file is open":
+            assert len(merges) == 1 or not list(folder.glob("model[.-]*"))
+        (folder / "model-00001-of-00001.safetensors").write_text(f"merge {len(merges)}")
+        (folder / index).write_text(f"index of merge {len(merges)}")
+        (folder / "while_exporting.txt").write_text("written by another program")
+        (folder / "other.safetensors").write_text("written by another program")
+
+    def to_gguf(**kwargs):
+        gguf.mkdir(exist_ok = True)
+        if case == "first pass fails":
+            raise RuntimeError("llama-quantize died")
+        made = [
+            gguf / f"{kwargs['model_name']}.{m.upper()}.gguf" for m in kwargs["quantization_method"]
+        ]
+        return [str(path) for path in made], False, False
+
+    _stub_export(monkeypatch, merge, to_gguf)
+    if case == "file is open":
+        remove = os.remove
+
+        def locked(path, *args, **kwargs):
+            if str(path).endswith((".safetensors", index)):
+                raise PermissionError(32, "used by another process", str(path))
+            return remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "remove", locked)
+
+    def export():
+        return save.unsloth_save_pretrained_gguf(
+            _model(),
+            str(folder),
+            tokenizer = _Tokenizer(),
+            quantization_method = ["q4_k_m", "bf16"],
+            state_dict = {"x": 1},
+            max_shard_size = "1GB",
+        )
+
+    if case == "first pass fails":
+        with pytest.raises(RuntimeError, match = "llama-quantize died"):
+            export()
+        assert merges == [float("inf")] and not list(folder.glob("model[.-]*"))
+    else:
+        assert len(export()["gguf_files"]) == 2
+        assert merges == [float("inf"), None]
+        assert (folder / index).read_text() == "index of merge 2"
+        assert (folder / "model-00001-of-00001.safetensors").read_text() == "merge 2"
+    kept = {path.name: path.read_text() for path in folder.rglob("*") if path.is_file()}
+    assert {name: kept.get(name) for name in mine} == mine
+    assert "while_exporting.txt" in kept and "other.safetensors" in kept
+
+
 def test_a_16_bit_or_q8_0_file_of_the_same_call_comes_from_the_exact_merge(
     tmp_path, monkeypatch, capsys
 ):
     calls = []
-
-    class _Tokenizer:
-        chat_template = None
 
     def merge(**kwargs):
         folder = tmp_path / "out"
@@ -231,17 +314,7 @@ def test_a_16_bit_or_q8_0_file_of_the_same_call_comes_from_the_exact_merge(
         path = os.path.join(kwargs["gguf_directory"], kwargs["model_name"])
         return [f"{path}.{m.upper()}.gguf" for m in methods], False, False
 
-    for name, value in {
-        "_is_vlm": lambda model: False,
-        "_stream_merged_gguf_export": lambda *args, **kwargs: None,
-        "_preflight_gguf_disk": lambda **kwargs: (kwargs["save_directory"], True),
-        "fix_tokenizer_bos_token": lambda tokenizer: (False, None),
-        "_resolve_imatrix_file": lambda *args, **kwargs: None,
-        "create_ollama_modelfile": lambda *args, **kwargs: None,
-        "unsloth_generic_save": merge,
-        "save_to_gguf": to_gguf,
-    }.items():
-        monkeypatch.setattr(save, name, value)
+    _stub_export(monkeypatch, merge, to_gguf)
     model = _model()
 
     def export(methods):
