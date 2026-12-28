@@ -658,8 +658,6 @@ def provider_probes_with_chat(provider_type: str, base_url: str | None = None) -
     info = PROVIDER_REGISTRY.get(provider_type) or {}
     if info.get("probe_with_chat"):
         return True
-    if provider_type == "qwencloud":
-        return base_url == QWENCLOUD_TOKEN_PLAN_BASE_URL
     return provider_type == "gemini" and is_vertex_host(urlsplit(base_url or "").hostname)
 
 

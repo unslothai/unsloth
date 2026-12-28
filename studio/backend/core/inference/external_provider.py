@@ -7949,11 +7949,6 @@ class ExternalProviderClient:
         ]
 
     async def list_models(self) -> list[dict[str, Any]]:
-        from core.inference.providers import QWENCLOUD_TOKEN_PLAN_BASE_URL
-
-        if self.provider_type == "qwencloud" and self.base_url == QWENCLOUD_TOKEN_PLAN_BASE_URL:
-            # The plan requires a model ID for chat and has no usable model listing.
-            return []
         if self.provider_type == "github_copilot":
             from core.inference.github_copilot import list_models
             return await list_models(self.api_key)

@@ -1956,7 +1956,9 @@ async def list_provider_models(
             if shared_models is None or m in shared_models
         ]
 
-    base_url = payload.base_url or info["base_url"]
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
     except ValueError as exc:

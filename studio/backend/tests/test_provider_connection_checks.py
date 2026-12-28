@@ -52,59 +52,37 @@ def _test(payload: ProviderTestRequest):
     return _run(providers_route.test_provider(payload, "tester", False))
 
 
-@pytest.mark.parametrize("base_url", [None, "https://maas.qwencloudapi.com/compatible-mode/v1/"])
-def test_qwencloud_token_plan_checks_chat_on_its_own_endpoint(mock_http, monkeypatch, base_url):
-    monkeypatch.setattr(
-        providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-sp-test"
-    )
-    endpoint = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+_QWENCLOUD = "https://maas.qwencloudapi.com/compatible-mode/v1"
+_QWENCLOUD_PLAN = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+
+
+@pytest.mark.parametrize("base_url", [None, _QWENCLOUD + "/"])
+@pytest.mark.parametrize(
+    "api_key,endpoint", [("sk-sp-test", _QWENCLOUD_PLAN), ("sk-ws-test", _QWENCLOUD)]
+)
+def test_qwencloud_key_type_selects_the_endpoint(
+    mock_http, monkeypatch, base_url, api_key, endpoint
+):
+    monkeypatch.setattr(providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: api_key)
 
     def handle(request):
-        if str(request.url) != endpoint + "/chat/completions":
+        if str(request.url) != endpoint + "/models":
             return httpx.Response(401, json = {"error": {"message": "Invalid API key"}})
-        return httpx.Response(
-            200,
-            text = 'data: {"choices":[{"index":0,"delta":{"content":"pong"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-            headers = {"Content-Type": "text/event-stream"},
-        )
+        return httpx.Response(200, json = {"data": [{"id": "qwen3.8-max"}]})
 
     mock_http.state["handler"] = handle
-    payload = ProviderTestRequest(
-        provider_type = "qwencloud", base_url = base_url, model_id = "qwen3.8-max"
-    )
-    result = _test(payload)
+    result = _test(ProviderTestRequest(provider_type = "qwencloud", base_url = base_url))
     assert result.success, result.message
-    assert [(r.method, str(r.url)) for r in mock_http] == [("POST", endpoint + "/chat/completions")]
-    assert mock_http[0].headers["authorization"] == "Bearer sk-sp-test"
-    assert (
-        _run(
-            providers_route.list_provider_models(
-                ProviderModelsRequest(provider_type = "qwencloud", base_url = base_url), "tester", False
-            )
-        )
-        == []
-    )
-    assert len(mock_http) == 1
-    client = ExternalProviderClient(
-        "qwencloud", "https://maas.qwencloudapi.com/compatible-mode/v1", "sk-sp-test"
-    )
-    assert client.base_url == endpoint
-
-
-def test_qwencloud_pay_as_you_go_keeps_the_model_probe(mock_http, monkeypatch):
-    monkeypatch.setattr(
-        providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-ws-test"
-    )
-    mock_http.state["handler"] = lambda request: httpx.Response(
-        200, json = {"data": [{"id": "qwen3.8-max"}]}
-    )
-    result = _test(ProviderTestRequest(provider_type = "qwencloud"))
-    assert result.success
     assert result.models_count == 1
-    assert [(r.method, str(r.url)) for r in mock_http] == [
-        ("GET", "https://maas.qwencloudapi.com/compatible-mode/v1/models")
-    ]
-    assert mock_http[0].headers["authorization"] == "Bearer sk-ws-test"
+    listed = _run(
+        providers_route.list_provider_models(
+            ProviderModelsRequest(provider_type = "qwencloud", base_url = base_url), "tester", False
+        )
+    )
+    assert [model.id for model in listed] == ["qwen3.8-max"]
+    assert [(r.method, str(r.url)) for r in mock_http] == [("GET", endpoint + "/models")] * 2
+    assert {r.headers["authorization"] for r in mock_http} == {f"Bearer {api_key}"}
+    assert ExternalProviderClient("qwencloud", _QWENCLOUD, api_key).base_url == endpoint
 
 
 def test_qwencloud_token_plan_rejected_key_is_reported(mock_http, monkeypatch):
@@ -114,11 +92,16 @@ def test_qwencloud_token_plan_rejected_key_is_reported(mock_http, monkeypatch):
     mock_http.state["handler"] = lambda request: httpx.Response(
         401, json = {"error": {"message": "Invalid API key"}}
     )
-    result = _test(ProviderTestRequest(provider_type = "qwencloud", model_id = "qwen3.8-max"))
+    result = _test(ProviderTestRequest(provider_type = "qwencloud"))
     assert not result.success and result.error_kind == "auth"
-    assert [(r.method, str(r.url)) for r in mock_http] == [
-        ("POST", "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions")
-    ]
+    with pytest.raises(HTTPException) as listing:
+        _run(
+            providers_route.list_provider_models(
+                ProviderModelsRequest(provider_type = "qwencloud"), "tester", False
+            )
+        )
+    assert listing.value.detail == providers_route._API_KEY_REJECTED
+    assert {str(r.url) for r in mock_http} == {_QWENCLOUD_PLAN + "/models"}
 
 
 def test_qwencloud_token_plan_key_keeps_an_explicit_proxy():
