@@ -31847,16 +31847,34 @@ class LlamaCppBackend:
 
     @staticmethod
     def _metal_fit_target_floor_mib() -> float:
-        """ggml-metal's free memory ignores other processes, so --fit can over-commit the wired limit (#9279)."""
-        headroom = LlamaCppBackend._apple_metal_wired_ceiling_bytes()
-        if headroom <= 0:
-            return 0.0
+        """ggml-metal's free memory ignores other processes, so --fit can over-commit the wired limit (#9279).
+
+        It is blind to RAM other apps hold too, so the floor also keeps free whatever available RAM
+        cannot back. 0 when nothing is readable, which leaves llama.cpp's own margin.
+        """
         from utils.hardware.hardware import _metal_recommended_working_set_bytes
 
         seen = _metal_recommended_working_set_bytes()
         if seen <= 0:
             return 0.0
-        return max(0.0, (seen - headroom) / (1024 * 1024))
+        mib = 1024 * 1024
+        floor = 0.0
+        headroom = LlamaCppBackend._apple_metal_wired_ceiling_bytes()
+        if headroom > 0:
+            floor = (seen - headroom) / mib
+        backed = LlamaCppBackend._metal_ram_backed_mib()
+        if backed is not None:
+            floor = max(floor, seen / mib - backed)
+        return max(0.0, floor)
+
+    @staticmethod
+    def _metal_ram_backed_mib() -> Optional[float]:
+        """Unified memory available RAM can back now (host side held back); None if unreadable or off."""
+        try:
+            ram_now = LlamaCppBackend._available_system_memory_mib()
+        except Exception:  # noqa: BLE001
+            ram_now = None
+        return _unified_ram_cap_mib(True, ram_now)
 
     def _metal_ram_guard(self, need_mib: float) -> Optional[tuple[float, bool, bool]]:
         """``(fit_target_floor_mib, no_repack, over_total)`` when layers stay on the CPU, else None."""

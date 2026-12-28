@@ -245,10 +245,25 @@ def _cached_descendants(process: Any) -> list:
     return children
 
 
-def _process_tree_rss_mb(process: Any) -> int:
+def _process_memory_bytes(process: Any) -> int:
+    used = process.memory_info().rss
+    pid = getattr(process, "pid", None)
+    # macOS RSS drops compressed and swapped pages, so an idle llama-server's Metal buffers read as other apps.
+    if sys.platform == "darwin" and isinstance(pid, int):
+        from utils.process_tree import darwin_footprint_bytes
+
+        try:
+            used = max(used, darwin_footprint_bytes(pid))
+        except Exception:  # noqa: BLE001 - RSS alone still counts
+            pass
+    return used
+
+
+def _process_tree_memory_mb(process: Any) -> int:
+    """Memory of this process and its children (llama-server, the training worker), best effort."""
     import psutil
 
-    total = process.memory_info().rss
+    total = _process_memory_bytes(process)
     children = None
     pid = getattr(process, "pid", None)
     if isinstance(pid, int):
@@ -268,7 +283,7 @@ def _process_tree_rss_mb(process: Any) -> int:
             children = []
     for child in children:
         try:
-            total += child.memory_info().rss
+            total += _process_memory_bytes(child)
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
     return round(total / 1024**2)
@@ -3605,7 +3620,7 @@ def get_system_info(
         process_used_mb = 0
     try:
         process_tree_used_mb = (
-            _process_tree_rss_mb(current_process) if current_process else process_used_mb
+            _process_tree_memory_mb(current_process) if current_process else process_used_mb
         )
     except Exception as e:
         logger.debug(f"Failed to get process tree memory: {e}")

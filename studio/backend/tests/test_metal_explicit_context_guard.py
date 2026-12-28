@@ -1500,6 +1500,9 @@ def test_every_forced_full_offload_arm_owes_the_fit_on_retry():
     assert all(claims_full_offload(arm) for arm in arms)
 
 
+_REAL_METAL_RAM_BACKED_MIB = LlamaCppBackend.__dict__["_metal_ram_backed_mib"]
+
+
 class TestFitterKeepsTheWiredHeadroom:
     """#9279: ggml-metal's free report ignores other apps' memory, so the gap is sent as --fit-target."""
 
@@ -1610,6 +1613,7 @@ class TestFitterKeepsTheWiredHeadroom:
         self, monkeypatch, seen_gib, headroom_gib, expected_mib
     ):
         self._fake_mlx(monkeypatch, int(seen_gib * self.GiB))
+        self._ram(monkeypatch, None)
         monkeypatch.setattr(
             LlamaCppBackend,
             "_apple_metal_wired_ceiling_bytes",
@@ -1624,12 +1628,77 @@ class TestFitterKeepsTheWiredHeadroom:
         self, monkeypatch, headroom, seen, available
     ):
         self._fake_mlx(monkeypatch, seen * self.GiB, available)
+        self._ram(monkeypatch, None)
         monkeypatch.setattr(
             LlamaCppBackend,
             "_apple_metal_wired_ceiling_bytes",
             staticmethod(lambda: headroom * self.GiB),
         )
         assert LlamaCppBackend._metal_fit_target_floor_mib() == 0.0
+
+    @staticmethod
+    def _ram(monkeypatch, available_mib):
+        # conftest pins the live reading off; these tests price a fixed one.
+        monkeypatch.delenv("UNSLOTH_UNIFIED_RAM_CAP", raising = False)
+        monkeypatch.delenv("UNSLOTH_UNIFIED_HOST_SIDE_MIB", raising = False)
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_metal_ram_backed_mib",
+            _REAL_METAL_RAM_BACKED_MIB,
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_available_system_memory_mib",
+            staticmethod(lambda: available_mib),
+        )
+
+    def _wired_free(self, monkeypatch, headroom_gib):
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_apple_metal_wired_ceiling_bytes",
+            staticmethod(lambda: int(headroom_gib * self.GiB)),
+        )
+
+    # 32 GB M5: ggml-metal reports 25559 MiB free, the GPU is idle, other apps hold the RAM.
+    M5_SEEN_BYTES = 26_800_600_000
+
+    def test_the_floor_keeps_free_what_available_ram_cannot_back(self, monkeypatch):
+        """34.6 GB Qwen4-35B-A3B on a 32 GB Mac with 11.4 GB available: the wired limit had
+        room, so --fit-target stayed near 1 GiB and the fitter wired 22.6 GB of weights."""
+        self._fake_mlx(monkeypatch, self.M5_SEEN_BYTES)
+        self._wired_free(monkeypatch, 24.5)
+        self._ram(monkeypatch, 11402)
+        seen_mib = self.M5_SEEN_BYTES / (1024 * 1024)
+        # Metal may keep only what RAM backs: available less the 2560 MiB host side.
+        assert LlamaCppBackend._metal_fit_target_floor_mib() == pytest.approx(
+            seen_mib - (11402 - 2560), abs = 1
+        )
+
+    def test_plenty_of_ram_leaves_the_wired_floor(self, monkeypatch):
+        self._fake_mlx(monkeypatch, 16 * self.GiB)
+        self._wired_free(monkeypatch, 13.3)
+        self._ram(monkeypatch, 60 * 1024)
+        assert LlamaCppBackend._metal_fit_target_floor_mib() == pytest.approx(
+            (16 - 13.3) * 1024, abs = 1
+        )
+
+    def test_the_ram_floor_holds_when_the_wired_side_is_unreadable(self, monkeypatch):
+        self._fake_mlx(monkeypatch, 16 * self.GiB)
+        self._wired_free(monkeypatch, 0)
+        self._ram(monkeypatch, 8 * 1024)
+        assert LlamaCppBackend._metal_fit_target_floor_mib() == pytest.approx(
+            16 * 1024 - (8 * 1024 - 2560), abs = 1
+        )
+
+    def test_the_unified_ram_cap_switch_turns_the_ram_floor_off(self, monkeypatch):
+        self._fake_mlx(monkeypatch, self.M5_SEEN_BYTES)
+        self._wired_free(monkeypatch, 24.5)
+        self._ram(monkeypatch, 11402)
+        monkeypatch.setenv("UNSLOTH_UNIFIED_RAM_CAP", "0")
+        seen_mib = self.M5_SEEN_BYTES / (1024 * 1024)
+        assert LlamaCppBackend._metal_fit_target_floor_mib() == pytest.approx(
+            max(0.0, seen_mib - 24.5 * 1024), abs = 1
+        )
 
     def test_an_old_server_without_the_flag_gets_none(self):
         assert "--fit-target" not in LlamaCppBackend._ctx_integrity_flags(

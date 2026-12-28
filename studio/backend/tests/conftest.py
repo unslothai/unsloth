@@ -1125,6 +1125,7 @@ def _no_live_metal_wired_ceiling(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_wired_headroom_bytes", staticmethod(lambda: None)
     )
+    monkeypatch.setattr(LlamaCppBackend, "_metal_ram_backed_mib", staticmethod(lambda: None))
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda **_kw: 0)
     )
