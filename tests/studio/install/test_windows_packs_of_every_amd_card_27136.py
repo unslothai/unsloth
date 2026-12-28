@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""On Windows each AMD GPU architecture needs its own kernel pack, so a PC with two different cards needs two (#27136)."""
 
 from __future__ import annotations
 
@@ -17,7 +16,6 @@ stack = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = stack
 SPEC.loader.exec_module(stack)
 
-# The PC of the report, in WMI's order. torch lists the RX 7600M XT first.
 REPORTED = [
     "AMD Radeon RX 6950 XT",
     "AMD Radeon RX 7600M XT",

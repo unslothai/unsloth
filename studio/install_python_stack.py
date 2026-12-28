@@ -1823,7 +1823,6 @@ def _hipinfo_gfx_arches() -> list[str]:
 
 
 def _windows_amd_adapter_names() -> "list[str] | None":
-    """AMD adapters by marketing name, in WMI's order; None if WMI did not answer."""
     result = subprocess.run(
         [
             "powershell.exe",
@@ -1850,13 +1849,11 @@ def _windows_amd_adapter_names() -> "list[str] | None":
         if not _sep:
             _nm, _code = _line, "0"
         _nm = _nm.strip()
-        # Re-apply the vendor filter: a non-AMD adapter would shift the mask index.
         if not _nm or not re.search(r"AMD|Radeon", _nm, re.IGNORECASE):
             continue
         _all_names.append(_nm)
         if _code.strip() in ("", "0"):
             _healthy.append(_nm)
-    # Fall back to all adapters: code 45 is routine on muxless laptops.
     return _healthy or _all_names
 
 
@@ -1865,7 +1862,6 @@ def _pack_failures_file() -> Path:
 
 
 def _failed_pack_downloads() -> list[str]:
-    """One "<arch> <torch build>" line per failed download."""
     try:
         return _pack_failures_file().read_text(encoding = "utf-8").splitlines()
     except (OSError, ValueError):
@@ -1873,9 +1869,7 @@ def _failed_pack_downloads() -> list[str]:
 
 
 def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
-    """Arches of this PC's other discrete AMD cards that still lack their kernel pack.
-
-    torch numbers the cards in HIP's order, not WMI's, so the card without a pack can be cuda:0 (#27136)."""
+    """Torch's cuda:0 can be the card without a pack, so check every other card (#27136)."""
     if not _windows_routes_multiarch(gfx_arch):
         return []
     try:
@@ -1884,18 +1878,17 @@ def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
         # Packs match one torch build: adding ours to another build would replace that torch.
         if metadata.version("torch") != _ROCM_MULTIARCH_BUILD:
             return []
-    except Exception:  # noqa: BLE001 - without a readable torch there is nothing to add to
+    except Exception:  # noqa: BLE001
         return []
     failed = _failed_pack_downloads()
     try:
         arches = _hipinfo_gfx_arches()
-    except Exception:  # noqa: BLE001 - the adapter names can still answer
+    except Exception:  # noqa: BLE001
         arches = []
-    # hipinfo lists only the cards a mask leaves visible; WMI lists every card.
     if not arches and not _visible_devices_pinned():
         try:
             arches = [_gfx_arch_from_gpu_name(n) for n in _windows_amd_adapter_names() or ()]
-        except Exception:  # noqa: BLE001 - an unreadable host has no known other card
+        except Exception:  # noqa: BLE001
             return []
     return [
         arch
@@ -1909,7 +1902,6 @@ def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
 
 
 def _install_packs_of_other_windows_cards(gfx_arch: "str | None") -> None:
-    # One install per card, so a pack that fails does not hold back the next.
     for arch in _other_windows_cards_without_packs(gfx_arch):
         if pip_install_try(
             f"ROCm kernels for this PC's other AMD GPU ({arch})",
