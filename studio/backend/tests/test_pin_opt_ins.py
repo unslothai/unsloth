@@ -42,7 +42,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 36,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 37,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -54,6 +54,7 @@ ALL = (
     "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -3533,11 +3534,11 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
 
     assert run() == {}
     monkeypatch.setattr(sys, "platform", "win32")
-    for free in (15000, 15360, 15361):
+    for free in (14337, 15000, 15360, 15361):
         assert run(gpu_free_mib = (free,)) == every, free
     assert run(env = {"LLAMA_KV_LEND": "0"}) == every
     for kw in (
-        {"gpu_free_mib": (14999,)},
+        {"gpu_free_mib": (14336,)},
         {"link_gbps": 7.88},
         {"link_gbps": None},
         {"cuda_sm": 89},
@@ -4386,7 +4387,7 @@ def test_qwen4_iq3_xxs_on_a_16_gb_rtx_50_gets_two_prompt_switches(tmp_path, linu
         {"env": {POOL: "256", GRAPHS: "224"}},
         {"env": {POOL: "256"}},
         {"env": {POOL: "256", GRAPHS: "384", "LLAMA_KV_LEND": "20480"}},
-        {"gpu_free_mib": (15360,)},
+        {"gpu_free_mib": (14336,)},
         {"gpu_free_mib": (17409,)},
         {"gpu_free_mib": (15900, 15900), "n_gpus": 2},
         {"cuda_sm": 86},
@@ -4671,7 +4672,8 @@ def test_qwen4_step_kernels_on_rtx50_with_the_whole_model_on_the_card(tmp_path, 
         assert _step(binary, mtp, **whole) == set()
         m.setattr(lc, "_is_wsl", lambda: False)
         m.setattr(lc.sys, "platform", "win32")
-        assert _step(binary, mtp, **whole) == _step(binary, [*mtp, *q8[:2]], **whole) == set()
+        assert _step(binary, mtp, **whole) == RTX50 - pad
+        assert _step(binary, [*mtp, *q8[:2]], **whole) == set()
         assert _step(binary, [*mtp, *q8], **whole) == RTX50
         for quant in ("UD-IQ3_XXS", "UD-Q5_K_XL"):
             other = ["-m", f"/m/Qwen4-35B-A3B-{quant}.gguf"]
@@ -5281,7 +5283,7 @@ def test_a_16gb_rtx50_lends_its_chat_memory(tmp_path, linux, monkeypatch):
         {"cores": 6, "logical": 6},
         {"cores": None},
         {"allowed": 5},
-        {"gpu_free_mib": (15000,)},
+        {"gpu_free_mib": (14336,)},
         {"gpu_free_mib": (24100,)},
         {"cuda_sm": 89},
         {"n_gpus": 2},
