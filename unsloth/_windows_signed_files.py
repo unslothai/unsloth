@@ -139,8 +139,10 @@ def _read_list(raw):
     if data.get("version") != 1:
         raise ValueError("unknown list")
     packs = data["packs"]
-    # Two packs may hold the same unsigned file; either copy is right.
-    names = {old: name for name, pack in packs.items() for old, _ in pack["files"].values()}
+    names = {}
+    for name, pack in packs.items():
+        for member, (old, _) in pack["files"].items():
+            names.setdefault(old, []).append((name, member))
     return {"packs": packs, "names": names}
 
 
@@ -270,6 +272,15 @@ def _put_pack(site, name, refused):
     return changed
 
 
+def _pack_of(path):
+    """Two packages can hold the same library, so its place decides as well as its hash."""
+    here = path.replace("\\", "/").lower()
+    for name, member in signed_list()["names"].get(_sha256(path), ()):
+        if here.endswith("/" + member.lower()):
+            return name, member
+    return None, None
+
+
 def cover(paths, refused = False):
     changed = []
     with _lock:
@@ -282,17 +293,13 @@ def cover(paths, refused = False):
                 _done[path] = stamp
                 if not is_unsigned(path):
                     continue
-                name = signed_list()["names"].get(_sha256(path))
+                name, member = _pack_of(path)
                 if name is None:
                     continue
-                here = path.replace("\\", "/").lower()
-                for member in signed_list()["packs"][name]["files"]:
-                    if here.endswith("/" + member.lower()):
-                        put = _put_pack(path[: -len(member) - 1], name, refused)
-                        changed.extend(put)
-                        if not put:
-                            del _done[path]
-                        break
+                put = _put_pack(path[: -len(member) - 1], name, refused)
+                changed.extend(put)
+                if not put:
+                    del _done[path]
             except Exception:
                 continue
     return changed
@@ -337,13 +344,10 @@ def main(places):
         return 0
     start, files = time.monotonic(), []
     for place in places:
-        if os.path.isdir(place):
-            files.extend(native_files(place))
-        elif os.path.basename(place) == place:
-            files.extend(_files_of(place))
+        by_name = os.path.basename(place) == place
+        files.extend(_files_of(place) if by_name else native_files(place))
     try:
-        names = signed_list()["names"]
-        packs = {names.get(_sha256(path)) for path in files if is_unsigned(path)} - {None}
+        packs = {_pack_of(path)[0] for path in files if is_unsigned(path)} - {None}
         with ThreadPoolExecutor(6) as pool:
             _ready.update(zip(packs, pool.map(_pack_bytes, packs)))
     except Exception:

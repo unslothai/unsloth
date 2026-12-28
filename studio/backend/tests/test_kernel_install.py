@@ -279,11 +279,14 @@ def test_a_kernel_that_smart_app_control_blocks_is_named_so(uv, capsys):
 def test_a_new_wheel_gets_its_signed_copies_before_it_is_tried(monkeypatch, has_uv, on, installed):
     monkeypatch.setattr(wheel_utils.shutil, "which", lambda name: "uv" if has_uv else None)
     monkeypatch.setattr(wheel_utils, "smart_app_control_is_on", lambda: on)
-    signed = []
-    monkeypatch.setattr(
-        wheel_utils.subprocess, "run", lambda cmd, **kwargs: signed.append((cmd[2:], len(tried)))
-    )
-    tried = []
+    signed, tried = [], []
+    monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", "x")
+
+    def sign(cmd, env, **kwargs):
+        assert "UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET" not in env
+        signed.append((cmd[2:], len(tried)))
+
+    monkeypatch.setattr(wheel_utils.subprocess, "run", sign)
 
     def run(cmd, **kwargs):
         tried.append(cmd)

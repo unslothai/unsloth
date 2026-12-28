@@ -187,6 +187,21 @@ def test_a_dead_download_holds_one_import_of_one_start(place, load, monkeypatch)
     assert place.now() == place.new
 
 
+@pytest.mark.parametrize("installer", [True, False])
+def test_two_packages_with_the_same_library_both_get_it(place, load, installer):
+    place.old["pkg.libs/b.dll"] = place.old["pkg/_a.pyd"]
+    place.new["pkg.libs/b.dll"] = place.new["pkg/_a.pyd"]
+    (place.site / "pkg.libs/b.dll").write_bytes(place.old["pkg/_a.pyd"])
+    place.publish()
+    _two_packs(place)
+    signed = load()
+    if installer:
+        signed.main([str(place.site)])
+    else:
+        assert all(signed.before_load(str(place.site / name), refused = True) for name in place.old)
+    assert place.now() == place.new
+
+
 def test_a_pack_that_is_gone_does_not_stop_the_others(place, load, monkeypatch):
     _two_packs(place)
     signed = load()
@@ -299,6 +314,9 @@ def test_a_package_by_name_gets_its_large_files_too(place, load, monkeypatch):
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pkg\nVersion: 1\n")
     (info / "RECORD").write_text("".join(f"{name},,\n" for name in place.old))
     monkeypatch.syspath_prepend(str(place.site))
+    clone = place.site.parent / "clone"
+    (clone / "pkg").mkdir(parents = True)
+    monkeypatch.chdir(clone)
     signed.main([str(place.site)])
     assert place.now() == place.old
     assert signed.main(["pkg", "not-installed", str(place.site / "no-such-folder")]) == 0

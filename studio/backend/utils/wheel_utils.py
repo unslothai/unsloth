@@ -795,6 +795,7 @@ def _use_signed_copies(python_executable: str, wheel_url: str) -> None:
     try:
         subprocess.run(
             [python_executable, "-I", str(client), package],
+            env = utf8_child_env(child_env_without_native_path_secret()),
             stdout = subprocess.DEVNULL,
             stderr = subprocess.DEVNULL,
             **windows_hidden_subprocess_kwargs(),
