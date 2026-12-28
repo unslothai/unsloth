@@ -36,7 +36,9 @@ def _host(
     total_gib,
     commit_gib = None,
 ):
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: int(available_gib * 1024))
+    monkeypatch.setattr(
+        dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: int(available_gib * 1024)
+    )
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(total_gib * 1024))
     headroom = available_gib if commit_gib is None else commit_gib
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: int(headroom * 1024))
@@ -63,7 +65,7 @@ def test_pin_keeps_the_fraction_reserve(monkeypatch):
 
 
 def test_unreadable_host_memory_keeps_the_mapping(monkeypatch):
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: None)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: None)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 52 * 1024)
     assert not worker._host_fits(_sized(GIB), copies = 1, floor_only = True)
 
