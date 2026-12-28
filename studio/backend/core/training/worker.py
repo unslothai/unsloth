@@ -4534,6 +4534,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     from utils.security.hub_data_files import install as guard_hub_data_files
     from utils.security.dataset_media import allow_dataset_repos, install as guard_dataset_media
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     guard_hub_data_files()
     guard_dataset_media()
@@ -5189,6 +5190,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             sys.path.insert(0, backend_path)
 
         from core.training.trainer import UnslothTrainer
+
+        restore_after_unsloth_import()
         from utils.paths import (
             ensure_dir,
             resolve_output_dir,
@@ -6384,6 +6387,9 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         ensure_real_packages("unsloth_zoo", "unsloth")
         from unsloth import FastSentenceTransformer
         from unsloth.optimizers.muon import build_training_args
+        from utils.security.dataset_media import restore_after_unsloth_import
+
+        restore_after_unsloth_import()
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
