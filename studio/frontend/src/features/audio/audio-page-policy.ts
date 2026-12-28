@@ -685,6 +685,7 @@ export async function describeAudioSlot(
       status.model_identifier,
       status.active_model,
       `${status.active_model}:${status.gguf_variant}`,
+      `${status.model_identifier}:${status.gguf_variant}`,
     ].includes(selectedSpeaker);
   if ((speakingChat || dedicated) && isSelected(primary)) return active;
   if (dedicated && !selectedSpeaker) return dedicated;

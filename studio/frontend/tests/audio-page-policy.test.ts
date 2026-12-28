@@ -1258,6 +1258,12 @@ test("the Audio page stays on the model just loaded when others are kept", async
     assert.equal((await describeAudioSlot(chat, probe, id)).slotModel, id);
   assert.equal((await describeAudioSlot(chat, probe, "gone/model")).slotModel, kokoro);
 
+  // A voice loaded by path answers with the path, but status shows only its short name.
+  const path = "/models/tts/orpheus.gguf";
+  slots[path] = { ...kokoroSlot, active_model: "orpheus", model_identifier: path, gguf_variant: "Q8_0" };
+  const local = { ...chat, serving: [...(chat.serving ?? []), "orpheus"], serving_checkpoints: [...(chat.serving_checkpoints ?? []), path] };
+  assert.equal((await describeAudioSlot(local, probe, `${path}:Q8_0`)).slotModel, path);
+
   // Alone, the variant is reported under the bare folder; as the main model it needs no slot.
   const main = { ...slot("ss-16k/F16"), model_identifier: moss, serving: [moss, kokoro], serving_checkpoints: [moss, kokoro] };
   assert.equal((await describeAudioSlot(main, probe, `${moss}:ss-16k/F16`)).slotModel, null);
