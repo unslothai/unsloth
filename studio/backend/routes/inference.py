@@ -60815,8 +60815,8 @@ async def list_gallery_images(
     limit: int = 50,
     offset: int = 0,
     archived: bool = False,
-    unfinished: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
+    unfinished: Optional[str] = None,
 ):
     from pydantic import ValidationError
 

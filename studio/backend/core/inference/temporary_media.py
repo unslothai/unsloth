@@ -12,6 +12,7 @@ from typing import Iterator, Optional
 
 from core.inference import gallery_flags
 from loggers import get_logger
+from utils.account_context import current_account_id
 
 logger = get_logger(__name__)
 
@@ -19,7 +20,7 @@ temporary_chat: ContextVar[Optional[str]] = ContextVar("temporary_chat", default
 
 _KEEP_S = 24 * 3600
 # Drafts whose first message named their chat: an edit may still end under the draft's key.
-_named: OrderedDict[str, str] = OrderedDict()
+_named: OrderedDict[tuple[str, str], str] = OrderedDict()
 _MAX_NAMED = 256
 
 
@@ -71,14 +72,14 @@ def hold(
     if chat_id is None:
         return
     with gallery_flags.exclusive(directory):
-        chat_id = _named.get(chat_id, chat_id)
+        chat_id = _named.get((current_account_id(), chat_id), chat_id)
         if not _saved(chat_id):
             gallery_flags.hold_locked(directory, item_id, chat_id)
 
 
 def name_draft(draft: str, chat_id: str) -> None:
     """The first message of an unsaved chat: what was made before it is held with that chat from now on."""
-    _named[draft] = chat_id
+    _named[current_account_id(), draft] = chat_id
     while len(_named) > _MAX_NAMED:
         _named.popitem(last = False)
     for gallery in _galleries():

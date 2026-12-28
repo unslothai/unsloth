@@ -318,15 +318,22 @@ export function grownArea(
   const soft = Math.max(2, Math.round(short * 0.01));
   const band = soft + Math.max(4, Math.round(short * 0.06));
   const [right, bottom] = [inner.left + inner.width, inner.top + inner.height];
-  for (let y = 0, i = 3; y < height; y++) {
-    for (let x = 0; x < width; x++, i += 4) {
-      // A side the canvas did not grow on has no edge to hide.
-      const inside = Math.min(
-        inner.left > 0 ? x - inner.left + 1 : Infinity,
-        inner.top > 0 ? y - inner.top + 1 : Infinity,
-        right < width ? right - x : Infinity,
-        bottom < height ? bottom - y : Infinity,
-      );
+  const stride = width * 4;
+  let previous = -1;
+  for (let y = 0; y < height; y++) {
+    const dy = clamp(
+      Math.min(inner.top > 0 ? y - inner.top + 1 : Infinity, bottom < height ? bottom - y : Infinity),
+      0, band + 1,
+    );
+    const start = y * stride;
+    if (dy === previous) {
+      cover.copyWithin(start, start - stride, start);
+      ring.copyWithin(start, start - stride, start);
+      continue;
+    }
+    previous = dy;
+    for (let x = 0, i = start + 3; x < width; x++, i += 4) {
+      const inside = Math.min(dy, inner.left > 0 ? x - inner.left + 1 : Infinity, right < width ? right - x : Infinity);
       cover[i] = inside <= 0 ? 255 : inside > soft ? 0 : Math.round(255 * (1 - inside / (soft + 1)));
       ring[i] = inside > 0 && inside <= band ? 255 : 0;
     }
