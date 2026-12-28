@@ -11318,10 +11318,10 @@ def _compressed_quantize_error(scheme, returncode, error_file):
         return f"Unsloth: the {scheme} export failed: {why.removeprefix('Unsloth: ')}"
     if returncode < 0:
         ram = " The usual reason is too little free RAM." if returncode == -9 else ""
-        return f"Unsloth: the {scheme} export was stopped by the system (signal {-returncode}).{ram}"
-    return (
-        f"Unsloth: the {scheme} export failed (exit code {returncode}). See the output above for details."
-    )
+        return (
+            f"Unsloth: the {scheme} export was stopped by the system (signal {-returncode}).{ram}"
+        )
+    return f"Unsloth: the {scheme} export failed (exit code {returncode}). See the output above for details."
 
 
 def _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration):
