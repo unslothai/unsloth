@@ -12,7 +12,8 @@ from peft.utils import save_and_load
 
 from unsloth.import_fixes import patch_peft_slow_adapter_filter
 
-_PEFT = inspect.unwrap(getattr(save_and_load, "_filter_state_dict_for_adapter_name", None))
+_INSTALLED = getattr(save_and_load, "_filter_state_dict_for_adapter_name", None)
+_PEFT = inspect.unwrap(_INSTALLED)
 if "model" not in inspect.signature(_PEFT or len).parameters:
     pytest.skip("before PEFT 0.22", allow_module_level = True)
 
@@ -82,3 +83,25 @@ def test_time_does_not_grow_with_the_modules(fast, monkeypatch):
     asked.clear()
     save_and_load._filter_state_dict_for_adapter_name(model.state_dict(), ["mlp"], model)
     assert not asked
+
+
+def test_importing_unsloth_installs_it_once(fast):
+    assert _INSTALLED is not _PEFT
+    patch_peft_slow_adapter_filter()
+    assert save_and_load._filter_state_dict_for_adapter_name is fast
+
+
+def test_a_peft_with_other_arguments_is_left_alone(monkeypatch):
+    def changed(
+        state_dict,
+        unwanted_adapter_names,
+        model,
+        strict = False,
+    ):
+        prefixes = []
+        for prefix in prefixes:
+            pass
+
+    monkeypatch.setattr(save_and_load, "_filter_state_dict_for_adapter_name", changed)
+    patch_peft_slow_adapter_filter()
+    assert save_and_load._filter_state_dict_for_adapter_name is changed

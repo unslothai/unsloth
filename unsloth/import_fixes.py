@@ -12386,9 +12386,14 @@ def patch_peft_slow_adapter_filter():
         from peft.tuners.tuners_utils import _get_tuner_state_dict_key_prefixes
 
         original = save_and_load._filter_state_dict_for_adapter_name
-        if "for prefix in prefixes:" not in inspect.getsource(original):
+        arguments = ["state_dict", "unwanted_adapter_names", "model"]
+        if (
+            hasattr(original, "__wrapped__")
+            or list(inspect.signature(original).parameters) != arguments
+            or "for prefix in prefixes:" not in inspect.getsource(original)
+        ):
             return
-    except (ImportError, AttributeError, OSError, TypeError):
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
         return
 
     @functools.wraps(original)
