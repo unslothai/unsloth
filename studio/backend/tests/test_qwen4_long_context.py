@@ -170,26 +170,20 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
         assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
 
 
-def test_iq3_on_an_empty_12gb_card_keeps_the_measured_micro_batch(tmp_path):
+@pytest.mark.parametrize("files", ["", "_v35"])
+def test_iq3_on_an_empty_12gb_card_keeps_the_measured_micro_batch(tmp_path, files):
     # Its CUDA kernels and the growth in steps are set at 1536 only.
-    profiles = {
-        f"at{free}": {
-            "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"),
-            "width": 16,
-            "free_mib": free,
-            "total_mib": 12288,
-        }
-        for free in (11950, 12200)
-    }
-    cell = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|"
-    rows = H.plan_variants(
-        tmp_path, [([cell + p for p in profiles], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
-    )[0]
-    busy, empty = (rows[cell + p] for p in profiles)
-    assert H.flag(empty[2], "--ubatch-size") == "1536" and H.flag(empty[2], "-c") == "131072"
-    assert empty[2] == busy[2]
+    cells = [
+        f"cuda-linux|qwen4_35b_a3b_iq3xxs{files}|v12|g3|r64|near_empty_f{free}"
+        for free in (11950, 12050, 12200)
+    ]
+    rows = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], {})[0]
+    busy, *empty = (rows[cell] for cell in cells)
+    assert H.flag(busy[2], "--ubatch-size") == "1536" and H.flag(busy[2], "-c") == "131072"
     for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
-        assert name in empty[0]["env_added"], name
+        assert name in busy[0]["env_added"], name
+    for row in empty:
+        assert row[2] == busy[2] and row[0]["env_added"] == busy[0]["env_added"]
 
 
 def test_iq3_keeps_more_vram_free_while_it_lends():

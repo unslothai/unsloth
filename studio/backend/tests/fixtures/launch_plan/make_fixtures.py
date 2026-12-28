@@ -136,6 +136,14 @@ SIDECAR_VARIANTS = {
     ),
 }
 
+# Files that were uploaded again under the same name. Users keep the older ones, so the tables hold
+# both, each in its own folder. key -> (base key, revision, folder suffix).
+NEWER_FILES = {
+    "qwen4_35b_a3b_iq3xxs_v35": ("qwen4_35b_a3b_iq3xxs", "b068eecc", "__v35"),
+    "qwen4_35b_a3b_q4kxl_v35": ("qwen4_35b_a3b_q4kxl", "b068eecc", "__v35"),
+    "qwen4_35b_a3b_q8kxl_v35": ("qwen4_35b_a3b_q8kxl", "b068eecc", "__v35"),
+}
+
 _SCALAR = {
     0: "<B",
     1: "<b",
@@ -277,13 +285,77 @@ def _entries():
     for key, (base, suffix, extra) in SIDECAR_VARIANTS.items():
         repo, rev, files = MODELS[base]
         yield key, repo, rev, files, repo.replace("/", "__") + suffix, tuple(extra)
+    for key, (base, rev, suffix) in NEWER_FILES.items():
+        repo, _, files = MODELS[base]
+        yield key, repo, rev, files, repo.replace("/", "__") + suffix, ()
+
+
+def _committed():
+    with open(os.path.join(HERE, "manifest.json"), encoding = "utf-8") as f:
+        manifest = json.load(f)
+    with gzip.open(os.path.join(HERE, "headers.tar.gz")) as gz:
+        with tarfile.open(fileobj = io.BytesIO(gz.read())) as tar:
+            return manifest, {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+
+
+def _save(manifest, blobs):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj = buf, mode = "w") as tar:
+        for rel in sorted(blobs):
+            ti = tarfile.TarInfo(rel)
+            ti.size, ti.mtime = len(blobs[rel]), 0
+            tar.addfile(ti, io.BytesIO(blobs[rel]))
+    with open(os.path.join(HERE, "headers.tar.gz"), "wb") as f:
+        f.write(gzip.compress(buf.getvalue(), compresslevel = 9, mtime = 0))
+    with open(os.path.join(HERE, "manifest.json"), "w", encoding = "utf-8") as f:
+        json.dump(manifest, f, indent = 1, sort_keys = True)
+        f.write("\n")
+    print("headers.tar.gz", os.path.getsize(os.path.join(HERE, "headers.tar.gz")), "bytes")
+
+
+def newest(api) -> int:
+    """Swap in the headers of files that changed on the Hub since; the golden table then shows what moves."""
+    manifest, blobs = _committed()
+    older = {base for base, _, _ in NEWER_FILES.values()}
+    keep = {rel for base in older for rel in manifest["models"][base]["weights"]}
+    listing = {}
+
+    def files_at(repo, rev):
+        if (repo, rev) not in listing:
+            info = api.model_info(repo, revision = rev, files_metadata = True)
+            listing[repo, rev] = {
+                s.rfilename: (s.size, s.lfs.sha256 if s.lfs else s.blob_id) for s in info.siblings
+            }
+        return listing[repo, rev]
+
+    for key, repo, _, _, root, _ in _entries():
+        if key in older:
+            continue
+        then = files_at(repo, manifest["models"][key]["revision"])
+        now = files_at(repo, "main")
+        for rel in sorted(manifest["files"]):
+            folder, path = rel.split("/", 1)
+            if folder != root or rel in keep:
+                continue
+            if path not in now:
+                print(f"{key}: {path} is no longer on the Hub", flush = True)
+            elif now[path] != then.get(path):
+                size = now[path][0]
+                version, n_tensors, kvs, tinfo, align = _header(repo, "main", path, size)
+                blobs[rel] = _encode(version, n_tensors, _compact(kvs), tinfo, align)
+                manifest["files"][rel] = {"size": size, "header_bytes": len(blobs[rel])}
+                print(f"{key}: {path} changed on the Hub", flush = True)
+    _save(manifest, blobs)
+    return 0
 
 
 def main() -> int:
-    """Fetch every header; ``--add`` keeps the committed ones and fetches only new entries."""
+    """Fetch every header; ``--add`` fetches only new entries, ``--newest`` only files that changed."""
     from huggingface_hub import HfApi
 
     api = HfApi()
+    if "--newest" in sys.argv[1:]:
+        return newest(api)
     add = "--add" in sys.argv[1:]
     manifest = {
         "note": "Header-only GGUF fixtures; regenerate with make_fixtures.py",
@@ -292,12 +364,7 @@ def main() -> int:
     }
     blobs = {}
     if add:
-        with open(os.path.join(HERE, "manifest.json"), encoding = "utf-8") as f:
-            manifest = json.load(f)
-        with gzip.open(os.path.join(HERE, "headers.tar.gz")) as gz:
-            with tarfile.open(fileobj = io.BytesIO(gz.read())) as tar:
-                for m in tar.getmembers():
-                    blobs[m.name] = tar.extractfile(m).read()
+        manifest, blobs = _committed()
     for key, repo, rev, files, root, extra in _entries():
         if add and key in manifest["models"]:
             continue
@@ -321,18 +388,7 @@ def main() -> int:
             manifest["files"][rel] = {"size": sizes[path], "header_bytes": len(hdr)}
             print(f"{rel}: {sizes[path] / 2**30:.2f} GiB, header {len(hdr)} B", flush = True)
         manifest["models"][key] = {"repo": repo, "revision": info.sha, "weights": weights}
-    buf = io.BytesIO()
-    with tarfile.open(fileobj = buf, mode = "w") as tar:
-        for rel in sorted(blobs):
-            ti = tarfile.TarInfo(rel)
-            ti.size, ti.mtime = len(blobs[rel]), 0
-            tar.addfile(ti, io.BytesIO(blobs[rel]))
-    with open(os.path.join(HERE, "headers.tar.gz"), "wb") as f:
-        f.write(gzip.compress(buf.getvalue(), compresslevel = 9, mtime = 0))
-    with open(os.path.join(HERE, "manifest.json"), "w", encoding = "utf-8") as f:
-        json.dump(manifest, f, indent = 1, sort_keys = True)
-        f.write("\n")
-    print("headers.tar.gz", os.path.getsize(os.path.join(HERE, "headers.tar.gz")), "bytes")
+    _save(manifest, blobs)
     return 0
 
 
