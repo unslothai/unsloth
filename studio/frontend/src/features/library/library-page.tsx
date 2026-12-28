@@ -79,7 +79,6 @@ import {
   type NewAction,
 } from "./components/library-toolbar";
 import { audioWorkflowOptions } from "./audio-items";
-import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "./audio-playback";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
 import { useLibraryStore } from "./store";
@@ -257,7 +256,6 @@ function LibraryView({
   const view = useLibraryViewStore((s) => s.view);
   const setView = useLibraryViewStore((s) => s.setView);
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
-  useEffect(() => stopLibraryAudio, []);
 
   const [query, setQuery] = useState("");
   const [chosenFilters, setFilters] = useState<LibraryFilters>(() =>
@@ -390,12 +388,6 @@ function LibraryView({
     return [...pool].sort(compareBySort(sort));
   }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
 
-  // Only grid cards can pause a clip: stop it once its card is gone or the list view replaces them.
-  useEffect(() => {
-    if (view !== "grid") stopLibraryAudio();
-    else stopLibraryAudioUnlessShown(new Set(visibleItems.map((item) => item.id)));
-  }, [view, visibleItems]);
-
   const visibleFolders = useMemo(() => {
     const showsFolders = folderId || tab === "folders" || tab === "all";
     if (!showsFolders || (filtersActive(filters) && tab !== "folders")) return [];
@@ -410,6 +402,7 @@ function LibraryView({
     status === "ready" && !folderId && !filtersActive(filters),
     (example) => nameMatches(example, terms),
   );
+  // The list is made anew on every draw; its names are not.
   const exampleKeys = examples.map(({ id }) => exampleSelectKey(id)).join();
   const orderedKeys = useMemo(
     () => [

@@ -26,7 +26,7 @@ test("an unpinned Images row opens its workflows from More", () => {
   const images = block(
     SIDEBAR,
     "function ImagesMoreSubmenu(",
-    "function AudioMoreSubmenu(",
+    "function MediaRailFlyout<",
   );
   assert.match(images, /<MediaMoreSubmenu/);
   assert.match(images, /tabs=\{WORKFLOW_TABS\}/);

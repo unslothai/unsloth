@@ -3005,7 +3005,7 @@ export const tr = {
         engineLabel: "TTS motoru",
         engineSystemDescription: "Aygıta yerleşik sesler",
         engineStudioDescription:
-          "Ses › Metinden Konuşmaya bölümünde yüklenen bir modelle konuşur",
+          "Ses bölümünde yüklenen bir modelle konuşur",
         engineSystem: "Sistem sesleri",
         engineStudio: "Unsloth modeli",
         engineCustom: "Özel uç nokta",
@@ -3019,7 +3019,7 @@ export const tr = {
           "Uç noktanın beklediği ses adı; varsayılan olarak alloy",
         modelLabel: "TTS modeli",
         modelDescription:
-          "Yüklü model yok. Ses › Metinden Konuşmaya bölümünde bir model yükleyin.",
+          "Yüklü model yok. Ses bölümünde bir model yükleyin.",
         modelLoaded: "{model} yüklendi",
         keepBothLabel: "Sohbet modelini yüklü tut",
         keepBothDescription:
@@ -3275,6 +3275,9 @@ export const tr = {
         sectionTitle: "Bildirimler",
         showLoadedModels: "Yüklü modeller kartını göster",
         showLoadedModelsDescription: "Köşedeki küçük bir kart bellekteki modelleri listeler; herhangi birini tek tıkla kaldırabilirsiniz.",
+        showMiniPlayer: "Mini ses oynatıcıyı göster",
+        showMiniPlayerDescription:
+          "Çalan sesin denetimleri, her sayfanın köşesinde. Kapalıyken ses çalmaya devam eder.",
         updateReminders: "Güncelleme anımsatıcıları",
         updateRemindersDescription:
           "Yeni bir sürüm hazır olduğunda ne sıklıkla önerileceği.",
@@ -7179,7 +7182,7 @@ export const tr = {
       unloadFailed: "Konuşma modeli kaldırılamadı",
       openAudio: "Ses'i aç",
       voice: "Ses",
-      studioHint: "Ses › Metinden Konuşmaya bölümünde kaydedilmiş bir ses ya da istediğiniz sesin kısa bir kaydı. Ses klonlayan bir konuşma modeli gerektirir.",
+      studioHint: "Ses bölümünde kaydedilmiş bir ses ya da istediğiniz sesin kısa bir kaydı. Ses klonlayan bir konuşma modeli gerektirir.",
       systemHint: "Bu cihazın seslerinden biri.",
       customHint: "Bağlantının sunduğu bir ses. Bir öneri seçin veya sunucunun beklediği adı yazın, örneğin nova.",
       connection: "Sağlayıcı",
@@ -7196,7 +7199,7 @@ export const tr = {
       sampleUploading: "Örnek kaydediliyor…",
       sampleSaved: "{name} sesi kaydedildi",
       sampleFailed: "Ses örneği kaydedilemedi",
-      sampleNoTranscript: "Sözleri yazıya dökülemedi. Bunlara ihtiyaç duyan modeller, siz Ses › Metinden Konuşmaya bölümünde ekleyene kadar bu sesi kullanmaz.",
+      sampleNoTranscript: "Sözleri yazıya dökülemedi. Bunlara ihtiyaç duyan modeller, siz Ses bölümünde ekleyene kadar bu sesi kullanmaz.",
       speed: "Hız",
       speedHint: "Bu karakterin ne kadar hızlı konuştuğu.",
       pitch: "Perde",
@@ -7637,6 +7640,7 @@ export const tr = {
       source: "Kaynak",
       fileType: "Dosya türü",
       unfiledOnly: "Yalnızca klasör dışındaki öğeler",
+      simpleAudioIcons: "Basit ses simgeleri",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",
@@ -7662,8 +7666,6 @@ export const tr = {
       play: "Oynat: {name}",
       pause: "Duraklat: {name}",
       playFailed: "Oynatılamadı: {name}",
-      fromRun: "Aynı çalıştırmadan",
-      downloadRun: "Tümünü indir",
     },
     create: {
       note: "Not",

@@ -21,6 +21,7 @@ import {
   selectionExpired,
 } from "../audio-run-request";
 import { type DecodedAudio, decodePeaks } from "../components/waveform-decode";
+import { microphoneOpened } from "../microphone";
 import { openSourceAudio, renewSourceLink } from "../source-audio";
 import {
   INITIAL_AUDIO_SOURCE_STATE,
@@ -64,11 +65,14 @@ export function useAudioSource({
   onChange,
   maxRecordSeconds = DEFAULT_RECORD_MAX_SECONDS,
   active = true,
+  keep = false,
 }: {
   value: AudioSourceSelection | null;
   onChange: (next: AudioSourceSelection | null) => void;
   maxRecordSeconds?: number;
   active?: boolean;
+  /** Another tool was picked: what is being recorded or added is finished, not thrown away. */
+  keep?: boolean;
 }) {
   const [state, dispatch] = useReducer(
     audioSourceReducer,
@@ -290,6 +294,7 @@ export function useAudioSource({
       return;
     }
     streamRef.current = stream;
+    microphoneOpened(stream);
     let recorder: SegmentRecorder;
     try {
       recorder = createAudioRecorder(stream);
@@ -385,11 +390,15 @@ export function useAudioSource({
 
   useEffect(
     () => () => {
-      abortAll();
+      if (keep) {
+        acquisition.current += 1;
+        loadAbort.current?.abort();
+        if (recorderRef.current) return recorderRef.current.stop();
+      } else abortAll();
       for (const track of streamRef.current?.getTracks() ?? []) track.stop();
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     },
-    [abortAll],
+    [abortAll, keep],
   );
 
   const fail = useCallback(

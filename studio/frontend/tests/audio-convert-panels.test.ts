@@ -64,14 +64,13 @@ test("each converting family gets its one titled panel, only on Convert", () => 
   );
   const jsx = readSrc("features/audio/tools/convert-panels.tsx");
   for (const label of [
-    "Sound like the target",
+    "Sound like the new voice",
     "Keep words clear",
-    "Index blend",
-    "Protect consonants",
-    "Volume envelope mix",
-    "Keep source style",
-    "Take target style",
-    "Engine",
+    "Keep breaths and soft sounds",
+    "Loudness of the new voice",
+    "The recording's",
+    "The new voice's",
+    "Version",
   ]) {
     assert.ok(jsx.includes(label), label);
   }

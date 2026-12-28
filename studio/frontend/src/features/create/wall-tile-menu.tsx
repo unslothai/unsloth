@@ -103,7 +103,7 @@ export function WallTileMenu({
         ) : (
           <>
             {leadingItems}
-            <SavePromptMenuItem item={item} />
+            {media !== "audio" && <SavePromptMenuItem item={item} />}
           </>
         )
       }

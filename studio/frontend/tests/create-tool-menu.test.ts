@@ -25,6 +25,6 @@ test("a collapsed side menu never shows a name, but says it", () => {
 
 test("an expanded side menu does not cover the page", () => {
   assert.match(tools, /data-tool-menu=\{menu\}/);
-  assert.equal(tools.match(/var\(--rail-names,0px\)/g)?.length, 2);
-  assert.match(layout, /--tool-strip:calc\([^\]]*var\(--rail-names,0px\)\)/);
+  assert.equal(tools.match(/var\(--rail-names,0px\)/g)?.length, 3);
+  assert.match(layout, /--tool-strip:max\(calc\([^\]]*var\(--rail-names,0px\)\)/);
 });

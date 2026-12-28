@@ -100,9 +100,9 @@ test("a failed initial or stale set-list request can be retried without enabling
 test("the initial upload form replaces an occupied default name after inventory loads", () => {
   assert.match(
     source,
-    /setUploadName\(\(current\) =>\s+existingDatasetName\(current, occupiedDatasets\)\s+\? freeDatasetName\(occupiedDatasets\)\s+: current/,
+    /setUploadName\(\(current\) =>\s+existingDatasetName\(current, occupiedDatasets\) \|\| !current\.startsWith\(`my-\$\{things\}`\)\s+\? freeDatasetName\(occupiedDatasets, things\)\s+: current/,
   );
-  assert.match(source, /\[uploadMode, continuingUploadName, occupiedDatasets\]/);
+  assert.match(source, /\[uploadMode, continuingUploadName, occupiedDatasets, things\]/);
 });
 
 test("the new-set form does not upload into a set that already exists", () => {

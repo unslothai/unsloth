@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { runAudio } from "../api";
 import {
@@ -9,16 +10,16 @@ import {
   audioOptionsForRequest,
 } from "../audio-options";
 import { selectionExpired } from "../audio-run-request";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
-import { musicEditProblem } from "../components/music-edit-inputs";
+import type { AudioSourceInputHandle } from "../simple/source-context";
+import { musicEditProblem } from "../music/music-edit-rules";
 import {
   buildMusicRunRequest,
+  durationNote,
   effectiveMusicMode,
   musicBlocker,
   reloadNotice,
   runMusicTakes,
   variationsFor,
-  withWaitingEdit,
 } from "../music/music-policy";
 import { parseMusicCapabilities } from "../music/music-types";
 import type {
@@ -26,7 +27,7 @@ import type {
   MusicMode,
   MusicModeRule,
 } from "../music/music-types";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { GenerateBlocker } from "../generate-blocker";
 import { useAudioMusicStore } from "../stores/audio-music-store";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
@@ -41,10 +42,25 @@ const MUSIC_PREVIEW_CAPABILITIES: MusicCapabilities = {
       description: "optional",
       instrumental: "toggle",
       section_case: "lower",
-      duration: { min: 5, max: 240, default: 30, approximate: false },
+      duration: { min: 5, max: 600, default: 30, approximate: false },
       variations: null,
     },
   ],
+};
+
+const PREVIEWS: Partial<Record<MusicMode, MusicModeRule>> = {
+  song: MUSIC_PREVIEW_CAPABILITIES.modes[0],
+  sfx: {
+    id: "sfx",
+    duration: { min: 1, max: 120, default: 8, approximate: false },
+    variations: null,
+  },
+  edit: {
+    id: "edit",
+    actions: ["repaint", "extend", "cover"],
+    max_ranges: 1,
+    max_source_s: 240,
+  },
 };
 
 function requestedVariations(
@@ -80,16 +96,23 @@ export function useMusicGeneration({
   musicLoaded: boolean;
 }) {
   const pickedMode = useAudioMusicStore((state) => state.mode);
-  const song = useAudioMusicStore((state) => state.song);
+  const keptSong = useAudioMusicStore((state) => state.song);
+  const sung = lyrics.trim() !== "";
+  const song = useMemo(
+    () => ({ ...keptSong, instrumental: !sung }),
+    [keptSong, sung],
+  );
   const sfx = useAudioMusicStore((state) => state.sfx);
   const edit = useAudioMusicStore((state) => state.edit);
-  const editWaiting = edit.source !== null;
   const capabilities = useMemo(() => {
-    const loaded =
+    const whole =
       parseMusicCapabilities(status?.audio_music) ??
       (musicLoaded ? null : MUSIC_PREVIEW_CAPABILITIES);
-    return loaded && withWaitingEdit(loaded, editWaiting);
-  }, [status?.audio_music, musicLoaded, editWaiting]);
+    const preview = PREVIEWS[pickedMode];
+    return whole && preview && !whole.modes.some(({ id }) => id === pickedMode)
+      ? { modes: [...whole.modes, preview] }
+      : whole;
+  }, [status?.audio_music, musicLoaded, pickedMode]);
   const rule = capabilities
     ? effectiveMusicMode(capabilities, pickedMode)
     : null;
@@ -114,6 +137,10 @@ export function useMusicGeneration({
 
   const variations = rule ? requestedVariations(rule, song, sfx) : 1;
   const notice = rule ? reloadNotice(rule, variations, modelName) : null;
+  const lengthNote =
+    rule && rule.id !== "edit" && parseMusicCapabilities(status?.audio_music)
+      ? durationNote(rule, rule.id === "sfx" ? sfx.durationS : song.durationS, modelName?.replace(/-GGUF$/i, "") ?? "This model")
+      : null;
 
   const sourceExpired =
     sourceStatus.phase === "expired" ||
@@ -155,6 +182,15 @@ export function useMusicGeneration({
     if (!rule || blocker) return;
     const reloads = notice !== null;
     await runGeneration({
+      title:
+        rule.id === "edit"
+          ? (edit.source?.name ?? edit.prompt)
+          : rule.id === "sfx"
+            ? sfx.prompt
+            : lyrics.trim() || description,
+      workflow: "music",
+      tool: rule.id === "sfx" ? "sounds" : "music",
+      model: status?.active_model,
       requiredOptions: {
         specs: advancedOptionSpecs,
         values: audioOptionValues,
@@ -168,12 +204,12 @@ export function useMusicGeneration({
           song,
           sfx,
           edit,
-          // Panel options override Advanced: panels own their options.
           options: {
             ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
             ...toolOptions,
           },
         });
+        if (lengthNote) toast.info(lengthNote);
         setRunStatus(
           reloads
             ? `Reloading ${modelName ?? "the model"} for ${variations} variations…`
@@ -209,6 +245,7 @@ export function useMusicGeneration({
   }, [
     rule,
     blocker,
+    status?.active_model,
     runGeneration,
     advancedOptionSpecs,
     audioOptionValues,
@@ -219,6 +256,7 @@ export function useMusicGeneration({
     edit,
     toolOptions,
     notice,
+    lengthNote,
     modelName,
     variations,
   ]);
@@ -233,6 +271,7 @@ export function useMusicGeneration({
     edit,
     variations,
     reloadNotice: notice,
+    lengthNote,
     blocker,
     handleGenerate,
     generationError,

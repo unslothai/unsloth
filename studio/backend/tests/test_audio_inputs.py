@@ -640,6 +640,33 @@ def test_the_sweep_lists_prepared_copies_once_for_every_live_input(monkeypatch):
     assert globs == []
 
 
+def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(freq, kept = False):
+        clock[0] += 10
+        made = _save(encode("wav", "pcm_s16le", 16000, "mono", 0.5, freq))["id"]
+        if kept:
+            audio_inputs.hold(made, True)
+        return made
+
+    def here(*ids):
+        return [audio_inputs.input_path(i) is not None for i in ids]
+
+    first, second = save(300.0, kept = True), save(400.0, kept = True)
+    one = (audio_inputs.inputs_dir() / f"{first}.wav").stat().st_size
+    monkeypatch.setattr(audio_inputs, "BYTE_CAP", int(one * 2.5))
+    source, target = save(500.0), save(600.0)
+    assert here(first, second, source, target) == [True] * 4
+    clock[0] += audio_inputs._IN_USE_SECONDS
+    newest = save(700.0)
+    assert here(first, second, source, target, newest) == [True, True, False, False, True]
+    third = save(800.0, kept = True)
+    audio_inputs.sweep()
+    assert here(first, second, third) == [False, True, True]
+
+
 def test_the_sweep_sizes_prepared_copies_like_the_per_input_glob(monkeypatch):
     directory = audio_inputs.inputs_dir()
     now = time.time()

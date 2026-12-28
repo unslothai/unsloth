@@ -3,6 +3,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import {
+  cancelSttDownload,
   fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
@@ -25,7 +26,6 @@ import {
   sttEjectSucceeded,
   sttSelectionReady,
 } from "../audio-page-policy";
-import { audioModelLabel } from "../audio-workspace-utils";
 import {
   type AudioSttEngine,
   sttEngineForRepoId,
@@ -34,6 +34,7 @@ import {
 } from "../catalog";
 import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
+import { useSimpleMode } from "../stores/simple-mode";
 
 export function useSttSidecar({
   setBusy,
@@ -50,6 +51,16 @@ export function useSttSidecar({
   const [downloadedSttArtifacts, setDownloadedSttArtifacts] = useState<
     SttDownloadedArtifact[]
   >([]);
+  const [sttFetch, setSttFetch] = useState<{
+    repoId: string;
+    since: number;
+    done: number;
+    total: number;
+  } | null>(null);
+  const sttFetching = useRef(false);
+  const stopFetch = useRef<(() => void) | null>(null);
+  const stopSttFetch = useCallback(() => stopFetch.current?.(), []);
+  sttFetching.current = sttFetch !== null;
   const selectedSttRepoRef = useRef<string | null>(selectedSttRepo);
   selectedSttRepoRef.current = selectedSttRepo;
   const sttStatusRefreshGeneration = useRef(0);
@@ -218,6 +229,9 @@ export function useSttSidecar({
     return resolveSttResidency(stt, engine, false);
   }, []);
 
+  const ensureRef = useRef<
+    (repoId: string, sidecarKey: string, engine: AudioSttEngine) => Promise<unknown>
+  >(async () => undefined);
   const ensureSttLoaded = useCallback(
     async (
       repoId: string,
@@ -235,7 +249,7 @@ export function useSttSidecar({
 
       setBusy("loading");
       // Claim ownership only once resident, or a cancelled download could unload another surface's model.
-      const toastId = toast.loading(`Preparing ${audioModelLabel(sidecarKey)}…`);
+      useSimpleMode.setState({ failed: null });
       const ggufVariant =
         engine === "audiocpp"
           ? (sttGgufVariants.current.get(repoId.toLowerCase()) ?? null)
@@ -266,26 +280,42 @@ export function useSttSidecar({
             ggufVariant,
             downloadId: download.download_id,
           });
-          toast.dismiss(toastId);
+          const since = Date.now();
+          stopFetch.current = () =>
+            void cancelSttDownload(
+              sidecarKey,
+              engine,
+              ggufVariant,
+              download.download_id,
+            ).catch(() => toast.error("Could not stop the download."));
+          setSttFetch({ repoId, since, done: 0, total: 0 });
+          setBusy(null);
           // Re-check ownership around every await: an old pick could replace a newer one.
           for (;;) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
-            if (!isCurrent()) return;
             const stt = await fetchSttStatusLight(
               engine === "transformers" ? sidecarKey : undefined,
             );
-            if (!isCurrent()) return;
             const block = sttEngineStatusFor(stt, sidecarKey, engine);
             const download = block?.download;
+            if (download?.downloading)
+              setSttFetch({
+                repoId,
+                since,
+                done: download.bytes_done ?? 0,
+                total: download.bytes_total ?? 0,
+              });
             // Never load a partial checkpoint.
             if (download?.cancelled) return;
             if (download?.error) throw new Error(download.error);
             if (!download?.downloading) break;
           }
-          if (!isCurrent()) return;
-          toast.loading(`Loading ${audioModelLabel(sidecarKey)}…`, {
-            id: toastId,
-          });
+          setSttFetch(null);
+          if (!isCurrent()) {
+            void refreshSttStatus();
+            return;
+          }
+          setBusy("loading");
           await loadSttModel(
             sidecarKey,
             engine,
@@ -297,21 +327,25 @@ export function useSttSidecar({
         }
         if (isCurrent()) {
           setLastSttRepo(repoId);
-          toast.success("Transcription model ready", { id: toastId });
           return true;
         }
         return false;
       } catch (error) {
+        const message = error instanceof Error ? error.message : "Transcription model failed.";
         if (isCurrent()) {
-          toast.error(
-            error instanceof Error
-              ? error.message
-              : "Transcription model failed.",
-            { id: toastId },
-          );
+          useSimpleMode.setState({
+            failed: {
+              tool: "transcribe",
+              id: repoId,
+              reason: message,
+              retry: () => ensureRef.current(repoId, sidecarKey, engine),
+              action: null,
+            },
+          });
         }
       } finally {
-        if (!isCurrent()) toast.dismiss(toastId);
+        if (generation === sttLoadGeneration.current || !isCurrent())
+          setSttFetch((now) => (now?.repoId === repoId ? null : now));
         if (sttLoadingGeneration.current === generation) {
           sttLoadingGeneration.current = null;
           await refreshSttStatus();
@@ -321,14 +355,13 @@ export function useSttSidecar({
           ) {
             setBusy(null);
           }
-        } else {
-          toast.dismiss(toastId);
         }
         if (sttLoadAbort.current === controller) sttLoadAbort.current = null;
       }
     },
     [refreshSttStatus, setLastSttRepo],
   );
+  ensureRef.current = ensureSttLoaded;
 
   return {
     lastSttRepo,
@@ -356,6 +389,9 @@ export function useSttSidecar({
     ejectTranscribeModel,
     readSttResidency,
     ensureSttLoaded,
+    sttFetch,
+    sttFetching,
+    stopSttFetch,
   };
 }
 

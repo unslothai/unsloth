@@ -152,23 +152,12 @@ export function separateVerb(goal: SeparationGoal | null | undefined): string {
   return goalCopy(goal).verb;
 }
 
-export function separateEmptyTitle(
-  goal: SeparationGoal | null | undefined,
-): string {
-  return goalCopy(goal).emptyTitle;
-}
-
 export function separateRunOptions<T>(
   toolOptions: Readonly<Record<string, T>> | undefined,
   specOptions: Readonly<Record<string, T>>,
 ): Record<string, T> | undefined {
   const merged = { ...(toolOptions ?? {}), ...specOptions };
   return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-export function separateAnnouncement(files: number): string {
-  if (files === 1) return "Saved the result.";
-  return `Separated into ${files} stems.`;
 }
 
 export function separatePresentation(

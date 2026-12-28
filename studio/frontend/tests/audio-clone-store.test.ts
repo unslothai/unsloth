@@ -27,7 +27,7 @@ const SAVED = {
 const KEY = "unsloth_audio_clone_v1";
 store.set(KEY, JSON.stringify(SAVED));
 
-const { useAudioCloneStore } = await import(
+const { useAudioCloneStore, withoutCopiedVoices } = await import(
   "../src/features/audio/stores/audio-clone-store.ts"
 );
 const { toolValueKey } = await import("../src/features/audio/tools/select.ts");
@@ -189,15 +189,6 @@ test("a failed voice rename puts back only that voice", () => {
   assert.match(handler, /voice\.id === id \? previous : voice/);
 });
 
-test("voice previews are bounded, stale ones dropped, and the menu follows disabled", () => {
-  const src = readSrc("features/audio/components/voice-picker.tsx");
-  assert.match(src, /const voiceUrls = new BlobUrlCache\(/);
-  assert.match(src, /voiceUrls\.prune\(\[voice\.id\]\)/);
-  assert.match(src, /if \(request !== previewRequest\.current\) return;\s*audio\.src = url;/);
-  assert.match(src, /await remove\(voice\.id\);\s*voiceUrls\.delete\(voice\.id\);/);
-  assert.match(src, /aria-label=\{`More for \$\{voice\.name\}`\}\s*disabled=\{disabled\}/);
-});
-
 test("a voice list fetched across a save, rename or delete is fetched again", () => {
   const src = readSrc("features/audio/stores/audio-voices-store.ts");
   assert.match(src, /for \(;;\) \{\s*const started = mutations;\s*const voices = await listVoices\(\);\s*if \(started === mutations\) \{/);
@@ -260,4 +251,13 @@ test("a sent transcript of a recording over 30 s leaves Clone's text blank", asy
   store().adoptReference(long);
   store().applyTranscript(long, referenceTranscript(long));
   assert.equal(store().referenceText, "");
+});
+
+test("a copied voice is not where the next visit starts", () => {
+  const saved = { source: "saved", voiceId: "w", builtin: null };
+  const own = { source: "builtin", voiceId: null, builtin: "eve" };
+  assert.deepEqual(
+    withoutCopiedVoices({ "a:speak:speak-voice": saved, "b:speak:speak-voice": own, "a:speak:other": saved }),
+    { "b:speak:speak-voice": own, "a:speak:other": saved },
+  );
 });

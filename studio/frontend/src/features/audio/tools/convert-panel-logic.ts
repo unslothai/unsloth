@@ -48,7 +48,6 @@ export interface SeedVcValue {
   length: number;
   steps: number;
   anonymize: boolean;
-  more?: boolean;
 }
 
 export const SEED_VC_LENGTH_RANGE = { min: 0.5, max: 2 } as const;
@@ -155,7 +154,6 @@ export const rvcLogic: AudioToolPanelLogic<RvcValue> = {
 export interface ChatterboxConvertValue {
   guidance: number;
   steps: number;
-  more?: boolean;
 }
 
 export const CHATTERBOX_CONVERT_GUIDANCE_RANGE = { min: 0, max: 3 } as const;

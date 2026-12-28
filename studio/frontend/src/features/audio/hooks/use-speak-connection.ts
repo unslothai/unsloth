@@ -9,6 +9,7 @@ import {
   isDecisionConnection,
   useExternalProvidersStore,
 } from "@/features/chat";
+import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import type { ExternalModelOption } from "@/features/model-picker/components/model-selector/types";
 import { fetchOpenAISpeechModels } from "../api";
 import {
@@ -94,15 +95,16 @@ export function useSpeakConnection(active: boolean) {
         ),
     [catalogs, connections, day],
   );
-  const [modelId, setModel] = useState<string | null>(null);
+  const [kept, setModel] = usePersistedChoice("unsloth:audio:speak-connection", "");
+  const modelId = kept || null;
   const [voice, setVoice] = useState("");
   const setModelId = useCallback(
     (next: string | null) => {
       const provider = (id: string | null) => models.find((model) => model.id === id)?.providerId;
       if (next && provider(next) !== provider(modelId)) setVoice("");
-      setModel(next);
+      setModel(next ?? "");
     },
-    [models, modelId],
+    [models, modelId, setModel],
   );
   const [speed, setSpeed] = useState(1);
   const connection = useMemo<SpeakConnection | null>(() => {

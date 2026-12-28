@@ -90,6 +90,10 @@ export async function showRunResult({
 }
 
 export interface GenerationJob {
+  title?: string;
+  workflow?: RunResult["workflow"];
+  tool?: string;
+  model?: string | null;
   onStart?: () => void;
   ready?: () => boolean;
   requiredOptions?: {
@@ -119,7 +123,7 @@ export function useGenerationRun({
   updateGenerationPhase,
   generateAbort,
   setMode,
-  setAdvancedOpen,
+  setSettingsOpen,
   refreshStatus,
   activeRef,
   modeRef,
@@ -136,7 +140,7 @@ export function useGenerationRun({
   | "updateGenerationPhase"
   | "generateAbort"
   | "setMode"
-  | "setAdvancedOpen"
+  | "setSettingsOpen"
   | "refreshStatus"
   | "activeRef"
   | "modeRef"
@@ -178,9 +182,9 @@ export function useGenerationRun({
         : [];
       if (required && missing.length > 0) {
         release();
-        setAdvancedOpen(true);
+        setSettingsOpen(true);
         toast.error(
-          `Set ${missing.map((spec) => audioOptionLabel(spec.name)).join(", ")} in Advanced before ${required.before}.`,
+          `Set ${missing.map((spec) => audioOptionLabel(spec.name)).join(", ")} in the settings before ${required.before}.`,
         );
         return;
       }
@@ -228,7 +232,7 @@ export function useGenerationRun({
       updateGenerationPhase,
       generateAbort,
       setMode,
-      setAdvancedOpen,
+      setSettingsOpen,
       refreshStatus,
       activeRef,
       modeRef,

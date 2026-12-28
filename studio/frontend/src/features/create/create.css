@@ -100,18 +100,15 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
     color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
+/* Not the composer's own height: it grows with what is typed, and the tools must not move. */
 .create-rail-clear {
-  --dock: calc(140px * var(--ui-space-scale, 1));
-  bottom: clamp(
-    var(--create-top),
-    var(--create-top) +
-    var(--tall, 390px) *
-    var(--ui-space-scale, 1) +
-    2 *
-    var(--dock) -
-    100%,
-    var(--dock)
-  );
+  --dock: calc(142px * var(--ui-space-scale, 1));
+  bottom: var(--dock);
+}
+@media (pointer: coarse) and (min-height: 30.01rem) {
+  .create-rail-clear {
+    --dock: calc(186px * var(--ui-space-scale, 1));
+  }
 }
 
 .dark .create-rail {

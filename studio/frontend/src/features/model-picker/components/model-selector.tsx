@@ -127,6 +127,7 @@ interface ModelSelectorProps {
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -321,6 +322,7 @@ function ModelSelectorContent({
   mediaCards,
   rowFilter,
   rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
   align = "start",
@@ -347,6 +349,7 @@ function ModelSelectorContent({
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -536,7 +539,7 @@ function ModelSelectorContent({
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))]",
             )
           : cn(
-              "pt-4 pb-0 pl-4",
+              "overflow-hidden pt-4 pb-0 pl-4",
               hasExternal
                 ? "w-[min(var(--picker-panel-w-external),calc(100vw-1rem))] pr-4"
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))] pr-2",
@@ -600,6 +603,7 @@ function ModelSelectorContent({
               mediaCards={mediaCards}
               rowFilter={rowFilter}
               rowNote={rowNote}
+              leadIds={leadIds}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
               npu={npu}
@@ -653,6 +657,7 @@ export function ModelSelector({
   mediaCards,
   rowFilter,
   rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
   hubCapability,
@@ -844,6 +849,7 @@ export function ModelSelector({
         mediaCards={mediaCards}
         rowFilter={rowFilter}
         rowNote={rowNote}
+        leadIds={leadIds}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
         align={align}

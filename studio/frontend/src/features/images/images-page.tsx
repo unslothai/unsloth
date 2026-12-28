@@ -185,11 +185,10 @@ import {
   RatioGlyph,
   RatioTiles,
   StopRing,
-  TOOL_RAIL_OVER,
-  TOOL_RAIL_PANE,
   TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
+  useToolRailPane,
   WallControls,
   DictateButton,
   RunArrow,
@@ -687,6 +686,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
+import { FIRST_FAMILY } from "./train/train-families";
 import {
   TrainBaseSelector,
   type TrainFamilyOption,
@@ -1969,7 +1969,7 @@ export function ImagesPage({
     enabled: active,
   });
   const [trainFamilies, setTrainFamilies] = useState<TrainFamilyOption[]>([]);
-  const [trainFamilyName, setTrainFamilyName] = useState("flux.1");
+  const [trainFamilyName, setTrainFamilyName] = useState(FIRST_FAMILY.image);
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const [loraRefreshKey, setLoraRefreshKey] = useState(0);
   const [loraFoldersOpen, setLoraFoldersOpen] = useState(false);
@@ -2843,6 +2843,7 @@ export function ImagesPage({
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
   const fullWidth = useCreateView((s) => s.fullWidth);
+  const railPane = useToolRailPane(fullWidth);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
     if (galleryCache.srcById.has(image.id) || galleryCache.inflight.has(image.id)) return;
@@ -7527,7 +7528,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE, !wallShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", railPane, !wallShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >

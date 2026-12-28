@@ -20,9 +20,9 @@ test("a run that reloads the model first can be stopped while it switches", () =
     canStop: true,
   });
   assert.deepEqual(
-    audioGenerationPresentation("switching", "Switching Chatterbox to Convert…"),
+    audioGenerationPresentation("switching", "Switching Chatterbox to talking…"),
     {
-      status: "Switching Chatterbox to Convert…",
+      status: "Switching Chatterbox to talking…",
       actionLabel: "Stop",
       canStop: true,
     },
@@ -38,13 +38,10 @@ test("generation exposes Stop only while the request controller can abort", () =
     source,
     /const handleStopGeneration[\s\S]*const controller = generateAbort\.current;[\s\S]*!controller \|\| controller\.signal\.aborted[\s\S]*updateGenerationPhase\("stopping"\);[\s\S]*controller\.abort\(\)/,
   );
+  assert.match(source, /onStop: stopMaking,/);
   assert.match(
-    source,
-    /onStop: generationPresentation\.canStop\s*\?\s*handleStopGeneration\s*:\s*null/,
-  );
-  assert.match(
-    source,
-    /disabled=\{running\.onStop === null\}\s*onClick=\{\(event\) => \{\s*keepPlace\(event\);\s*running\.onStop\?\.\(\);/,
+    readSrc("features/audio/simple/clip-list.tsx"),
+    /\{one\.onStop &&[\s\S]{0,500}?onClick=\{one\.onStop\} className=\{SOFT\}/,
   );
 });
 
@@ -56,7 +53,7 @@ test("generation progress follows the request-owned lifecycle", () => {
   );
   assert.match(
     readSrc("features/audio/hooks/use-speech-generation.ts"),
-    /const generated = await generateAudio[\s\S]*?\);\s*finishing\(\);\s*const refreshed = await refreshGallery/,
+    /const generated = await generateAudio[\s\S]*?\);\s*if \(last\) finishing\(\);\s*const refreshed = await refreshGallery/,
   );
   assert.match(
     run,
@@ -72,15 +69,10 @@ test("generation progress follows the request-owned lifecycle", () => {
   );
 });
 
-test("mode transitions read the synchronously authoritative generation phase", () => {
-  assert.match(
-    source,
-    /const generationPhaseRef = useRef<AudioGenerationPhase>\(generationPhase\);\s*const updateGenerationPhase = useCallback\(\s*\(nextPhase: AudioGenerationPhase\) => \{\s*generationPhaseRef\.current = nextPhase;\s*setGenerationPhase\(nextPhase\)/,
-  );
-  assert.match(
-    source,
-    /canTransitionAudioMode\(busyRef\.current, generationPhaseRef\.current\)/,
-  );
+test("opening another tool leaves the clip being made alone", () => {
+  const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
+  assert.match(slot, /if \(!canTransitionAudioMode\(busyRef\.current\)\)/);
+  assert.doesNotMatch(slot, /handleStopGeneration/);
 });
 
 test("leaving the audio page does NOT abort an in-flight generation", () => {
@@ -133,27 +125,9 @@ test("a saved clip the refresh missed keeps its response audio mounted", () => {
   assert.match(source, /saved: true,\s*workflow,\s*\}\);\s*selectClip\(generated\.clip_id, true\);/);
 });
 
-test("deleting a clip drops the row without waiting on the refresh", () => {
-  assert.match(
-    source,
-    /const dropClip = useCallback\(\(id: string\) => \{[\s\S]*galleryCache\.clips = galleryCache\.clips\.filter\([\s\S]*setClips\(galleryCache\.clips\);/,
-  );
-  assert.match(
-    source,
-    /await deleteAudioClip\(id\);\s*dropClip\(id\);\s*await refreshGallery\(id\);/,
-  );
-});
-
-test("archiving a clip drops the row the same way a delete does", () => {
-  assert.match(
-    source,
-    /await setAudioClipFlags\(id, \{ archived: true \}\);[\s\S]*?dropClip\(id\);\s*await refreshGallery\(id\);/,
-  );
-});
-
 test("the response fallback is dropped once its gallery record arrives", () => {
   assert.match(
     source,
-    /fallbackClipRef\.current\?\.saved &&\s*galleryCache\.selectedId &&\s*merged\.some\(\(c\) => c\.id === galleryCache\.selectedId\)\s*\)\s*\{\s*setFallbackClip\(null\);/,
+    /fallbackClipRef\.current\?\.saved &&\s*audio\.some\(\(\{ id \}\) => id === galleryCache\.selectedId\)\s*\)\s*setFallbackClip\(null\);/,
   );
 });

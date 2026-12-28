@@ -23,5 +23,5 @@ export interface AudioHostState {
   refreshStatus: () => Promise<void>;
   audioDevice: string;
   isMac: boolean;
-  setAdvancedOpen: (next: boolean) => void;
+  setSettingsOpen: (next: boolean) => void;
 }

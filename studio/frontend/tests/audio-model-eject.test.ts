@@ -13,12 +13,12 @@ const adapterSource = readSrc("features/chat/adapters/studio-model-dictation-ada
 test("Audio exposes the shared picker eject action only while idle", () => {
   assert.match(
     source,
-    /onEject=\{\s*!connection &&\s*audioEjectAvailable\(\{\s*mode,\s*busy,\s*hasValue: Boolean\(selectorValue\),\s*showLastPageModel,\s*sttReady,\s*\}\)\s*\? handleEject\s*: undefined\s*\}/,
+    /onEject=\{\s*!connection &&\s*audioEjectAvailable\(\{\s*mode,\s*busy,\s*hasValue: Boolean\(simpleModel && \(mode === "transcribe" \|\| modelFits\)\),\s*showLastPageModel,\s*sttReady,\s*\}\)\s*\? handleEject\s*: undefined\s*\}/,
   );
   assert.match(source, /const handleEject = useCallback\(\(\) => \{\s*if \(busy !== null\) \{/);
   assert.match(
     source,
-    /loaded=\{\s*mode === "transcribe"\s*\? sttReady\s*: showLastPageModel\s*\? false\s*: undefined\s*\}/,
+    /loaded=\{\s*mode === "transcribe" \? sttReady : modelFits && gettingHere === null\s*\}/,
   );
 });
 
@@ -60,11 +60,11 @@ test("a Speak load asks the same question and forces from the answer", () => {
   );
   assert.match(
     source,
-    /if \(ttsLoadInFlight\.current \|\| busyRef\.current === "generating"\) \{\s*pendingRoutedTtsPick\.current = \{\s*repoId,\s*ggufFilename,\s*loadId,\s*audioType,\s*remoteCodeApproval,\s*isGguf,\s*deviceOverride,\s*\};\s*return;\s*\}[\s\S]{0,400}?ttsLoadInFlight\.current = true;/,
+    /if \(ttsLoadInFlight\.current \|\| busyRef\.current === "generating"\) \{\s*pendingRoutedTtsPick\.current = \{\s*repoId,\s*ggufFilename,\s*loadId,\s*audioType,\s*remoteCodeApproval,\s*isGguf,\s*deviceOverride,\s*\};\s*setTtsNext\(repoId\);\s*return;\s*\}[\s\S]{0,400}?ttsLoadInFlight\.current = true;/,
   );
   assert.match(
     source,
-    /if \(!stopDecision\.proceed\) \{\s*releaseLifecycle\(\);\s*ttsLoadInFlight\.current = false;[\s\S]*?pendingRoutedTtsPick\.current = null;\s*return;\s*\}/,
+    /if \(!stopDecision\.proceed\) \{\s*releaseLifecycle\(\);\s*ttsLoadInFlight\.current = false;[\s\S]*?pendingRoutedTtsPick\.current = null;\s*setTtsNext\(null\);\s*return;\s*\}/,
   );
   assert.match(
     source,
@@ -184,13 +184,7 @@ test("leaving Transcribe releases the sidecar it loaded", () => {
   );
 });
 
-test("selected and fallback clip actions remain named and downloadable", () => {
-  assert.match(source, /aria-label="Download audio clip"/);
-  assert.match(
-    source,
-    /onDelete=\{\(\) => void handleDeleteClip\(clip\.id\)\}/,
-  );
-  assert.match(source, /menu=\{clipMenu\(selectedClip, "toolbar"\)\}/);
+test("a clip the history could not keep can be downloaded", () => {
   assert.match(
     source,
     /const handleDownloadFallbackClip[\s\S]*saveAudio\(\s*clipFileName\(fallbackClip\),\s*fallbackClip\.url,/,
@@ -281,7 +275,7 @@ test("leaving Audio during the residency read skips the transcription load", () 
 test("picking a connection retires a local Speak pick still downloading or planning", () => {
   assert.match(
     source,
-    /if \(meta\.source === "external"\) \{\s*if \(busyRef\.current === null\) \{\s*if \(modeRef\.current === "transcribe"\) \{\s*useAudioTranscribeStore\.setState\(\{ connectionModel: id \}\);\s*\} else \{\s*invalidatePendingTtsSelection\(\);\s*setSpeakConnectionId\(id\);/,
+    /if \(meta\.source === "external"\) \{\s*if \(modeRef\.current === "transcribe"\) \{\s*useAudioTranscribeStore\.setState\(\{ connectionModel: id \}\);\s*\} else \{\s*invalidatePendingTtsSelection\(\);\s*setVoiceToUse\(null\);\s*setSpeakConnectionId\(id\);/,
   );
   assert.match(
     source,

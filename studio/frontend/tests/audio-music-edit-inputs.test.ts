@@ -204,18 +204,16 @@ test("which controls each action shows", () => {
   assert.equal(editMaxRanges(stableRule, "inpaint"), 3);
   assert.equal(editMaxRanges(stableRule, "repaint"), 1);
   assert.equal(editMaxRanges(stableRule, "restyle"), 0);
-  assert.equal(MUSIC_EDIT_ACTION_LABEL.continue, "Add parts");
+  assert.equal(MUSIC_EDIT_ACTION_LABEL.continue, "Add instruments");
 });
 
-test("the inputs reuse the source card and keep lyrics out of edit", () => {
-  const ui = readSrc("features/audio/components/music-edit-inputs.tsx");
-  assert.match(ui, /allowSavedVoice=\{false\}/);
-  assert.match(ui, /label="Clip to edit"/);
-  assert.match(ui, /renderWaveform=/);
+test("changing a song uses the same recording box, and keeps lyrics out of it", () => {
+  const ui = readSrc("features/audio/simple/song-change.tsx");
+  assert.match(ui, /<SourceBox/);
+  assert.doesNotMatch(ui, /voice: true/);
+  assert.match(ui, /<PartsPick/);
   assert.match(ui, /"How much to change"/);
-  assert.match(ui, /"Add seconds"/);
-  assert.match(ui, /Extends the clip by/);
-  assert.match(ui, /export \{ musicEditProblem \}/);
+  assert.match(ui, /"Seconds to add"/);
   assert.doesNotMatch(ui, /draft\.lyrics/);
 });
 

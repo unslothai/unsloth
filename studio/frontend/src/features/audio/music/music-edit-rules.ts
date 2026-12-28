@@ -9,22 +9,22 @@ import type {
 } from "./music-types";
 
 export const MUSIC_EDIT_ACTION_LABEL: Record<MusicEditAction, string> = {
-  repaint: "Repaint",
-  extend: "Extend",
-  cover: "Cover",
-  continue: "Add parts",
-  inpaint: "Inpaint",
-  restyle: "Restyle",
+  repaint: "Redo a part",
+  extend: "Make it longer",
+  cover: "Same tune, new style",
+  continue: "Add instruments",
+  inpaint: "Redo some parts",
+  restyle: "New style",
 };
 
 export const MUSIC_EDIT_ACTION_HINT: Record<MusicEditAction, string> = {
   repaint:
-    "Regenerate the selected part, keep the rest. Drag past the end to make it longer.",
-  extend: "Add new music after the end.",
-  cover: "Same structure, new style.",
-  continue: "Adds new parts across the whole track.",
-  inpaint: "Regenerate the selected parts.",
-  restyle: "Re-render the whole clip in a new style.",
+    "The part you pick is made again, and the rest stays. It can run past the end.",
+  extend: "It goes on after the end.",
+  cover: "The melody and the words stay. The sound around them changes.",
+  continue: "New parts play along with the whole song.",
+  inpaint: "The parts you pick are made again, and the rest stays.",
+  restyle: "The whole song again, in another style.",
 };
 
 export const REPAINT_BEYOND_END_S = 30;
@@ -69,6 +69,8 @@ export function formatEditLimit(seconds: number): string {
     const minutes = seconds / 60;
     return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
   }
+  if (seconds > 120)
+    return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
   return `${Math.round(seconds)} s`;
 }
 

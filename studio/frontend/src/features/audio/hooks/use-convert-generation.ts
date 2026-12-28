@@ -13,7 +13,7 @@ import {
   selectionExpired,
   sourceRefOf,
 } from "../audio-run-request";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
+import type { AudioSourceInputHandle } from "../simple/source-context";
 import {
   type ConvertBlockerKind,
   convertBlocker,
@@ -23,7 +23,7 @@ import {
   convertSwitchNotice,
   effectiveConvertStyle,
 } from "../convert-policy";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { GenerateBlocker } from "../generate-blocker";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioConvertStore } from "../stores/audio-convert-store";
 import { audioToolPanelsFor } from "../tools/registry";
@@ -310,6 +310,9 @@ export function useConvertGeneration({
     const targetSelection = builtinTarget ? null : state.target;
     const autoPitch = pitchSupport.show && pitchSupport.auto && state.pitchAuto;
     await runGeneration({
+      title: sourceSelection.name,
+      workflow: "convert",
+      model,
       requiredOptions: {
         specs: advancedOptionSpecs,
         values: audioOptionValues,
@@ -344,7 +347,6 @@ export function useConvertGeneration({
           signal,
         );
         finishing();
-        useAudioConvertStore.getState().setCompareSide("converted");
         await show({
           response,
           text: `${sourceSelection.name} → ${
@@ -396,6 +398,7 @@ export function useConvertGeneration({
   }, [
     inputBlocker,
     caps,
+    model,
     runGeneration,
     advancedOptionSpecs,
     audioOptionValues,

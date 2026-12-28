@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   type AudioGalleryClip,
@@ -12,7 +12,7 @@ import {
 
 const PAGE = 100;
 
-async function findClip(
+export async function findClip(
   id: string,
   live: () => boolean,
 ): Promise<AudioGalleryClip | null> {
@@ -26,20 +26,17 @@ async function findClip(
   return null;
 }
 
-export function WithClip({
-  id,
-  clips,
-  children,
-}: {
-  id: string;
-  clips: readonly AudioGalleryClip[];
-  children: (clip: AudioGalleryClip) => ReactNode;
-}) {
+const NO_CLIPS: readonly AudioGalleryClip[] = [];
+
+export function useClip(
+  id: string | null,
+  clips: readonly AudioGalleryClip[] = NO_CLIPS,
+): AudioGalleryClip | null {
   const loaded = clips.find((clip) => clip.id === id) ?? null;
   const [found, setFound] = useState<AudioGalleryClip | null>(null);
   const missing = loaded === null;
   useEffect(() => {
-    if (!missing) return;
+    if (!(missing && id)) return;
     let live = true;
     findClip(id, () => live).then(
       (clip) => live && setFound(clip),
@@ -49,6 +46,5 @@ export function WithClip({
       live = false;
     };
   }, [id, missing]);
-  const clip = loaded ?? (found?.id === id ? found : null);
-  return clip && children(clip);
+  return loaded ?? (found?.id === id ? found : null);
 }

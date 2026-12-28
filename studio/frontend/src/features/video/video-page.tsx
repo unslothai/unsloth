@@ -66,10 +66,9 @@ import {
   WallViewer,
   RatioGlyph,
   RatioTiles,
-  TOOL_RAIL_OVER,
-  TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
+  useToolRailPane,
   WallControls,
   DictateButton,
   RunArrow,
@@ -114,6 +113,8 @@ import {
 } from "@/components/media-generate-bar";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { ViewerPill } from "@/components/media-viewer";
+import { useExampleElsewhere } from "@/features/create/library-examples";
+import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { ImageDropzone } from "@/components/image-dropzone";
 import {
@@ -121,6 +122,7 @@ import {
   useImageWorkflowStore,
 } from "@/features/images/stores/image-workflow-store";
 import { type DiffusionLoraInfo, type LoraSpecInput, listDiffusionLoras } from "@/features/images/api";
+import { FIRST_FAMILY } from "@/features/images/train/train-families";
 import { DiffusionTrainPanel } from "@/features/images/train/diffusion-train-panel";
 import {
   TrainBaseSelector,
@@ -1456,7 +1458,7 @@ function VideoGenerator({
   if (pageMode === "restyle" && !restyleMounted) setRestyleMounted(true);
   const [restyleRecipe, setRestyleRecipe] = useState<RestyleRecipe | null>(null);
   const [trainFamilies, setTrainFamilies] = useState<TrainFamilyOption[]>([]);
-  const [trainFamilyName, setTrainFamilyName] = useState("flux.1");
+  const [trainFamilyName, setTrainFamilyName] = useState(FIRST_FAMILY.video);
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
@@ -1473,6 +1475,7 @@ function VideoGenerator({
   const [savedSeed, setSavedSeed] = useState<number | null>(null);
   const setViewing = useCreateView((s) => s.setViewing);
   const fullWidth = useCreateView((s) => s.fullWidth);
+  const railPane = useToolRailPane(fullWidth);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
   const isMounted = useRef(true);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -4495,6 +4498,8 @@ function VideoGenerator({
   ].filter((frame) => frame.src || "icon" in frame);
   const recallPrompt = usePromptHistory("video", setPrompt);
   useOverPictures(active);
+  const favoritesOpen = useCreateView((s) => s.favorites);
+  const takeExample = useExampleElsewhere();
   const ideas = usePromptIdeas({
     kind: "video",
     active,
@@ -4740,6 +4745,7 @@ function VideoGenerator({
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
             active={active && pageMode === "train"}
+            page="video"
             loadedFamily={null}
             loadedBaseRepo={null}
             onTrainingComplete={() => useImageWorkflowStore.getState().noteTrainingComplete()}
@@ -4768,7 +4774,7 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", railPane)}
           >
             <ToolRail {...tools} floating={fullWidth} dataTour="video-tools" />
             <input
@@ -4830,6 +4836,8 @@ function VideoGenerator({
               ratio={shownSize ? shownSize[0] / shownSize[1] : 16 / 9}
               hasAudio={Boolean(status?.has_audio)}
               preview={livePreview}
+              examples={favoritesOpen ? IMAGE_EXAMPLES : undefined}
+              onExample={takeExample}
               action={(item) =>
                 wallMedia(item.id) === "video"
                   ? { label: "Continue", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }

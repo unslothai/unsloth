@@ -90,7 +90,7 @@ test("a completed load keeps controls disabled until status catches up", () => {
 test("managed completion loads the exact GGUF only when Audio is active and idle", () => {
   assert.match(
     source,
-    /onReady: \(\) => \{[\s\S]*if \(!active \|\| busyRef\.current !== null\)[\s\S]*stagedTtsLoadDeferred\.current = true/,
+    /onReady: \(\) => \{[\s\S]*!active \|\|\s*busyRef\.current !== null \|\|\s*useRunQueueStore\.getState\(\)\.waiting\.length > 0\s*\) \{\s*stagedTtsLoadDeferred\.current = true/,
   );
   assert.match(
     source,
@@ -119,7 +119,7 @@ test("switching to Transcribe invalidates a pending staged TTS auto-load", () =>
   );
   assert.match(
     source,
-    /if \(nextMode === mode\)[\s\S]*return true;[\s\S]*if \(\s*!canTransitionAudioMode\(busyRef\.current, generationPhaseRef\.current\)\s*\)[\s\S]*return false;[\s\S]*if \(nextMode === "transcribe"\) invalidatePendingTtsSelection\(\)/,
+    /if \(nextMode === mode\)[\s\S]*return true;[\s\S]*if \(!canTransitionAudioMode\(busyRef\.current\) && !fetching\)[\s\S]*return false;[\s\S]*if \(nextMode === "transcribe"\) invalidatePendingTtsSelection\(\)/,
     "a rejected mode switch must not discard the still-owned staged load",
   );
 });

@@ -28,6 +28,9 @@ test("what's new starts with the page's own card, once per account, and never fo
     markNewsSeen("images");
     markNewsSeen("audio");
     assert.deepEqual(readNewsSeen(), ["images", "audio"]);
+    account = "cleo";
+    stored.set("unsloth_create_news_seen:cleo", "images,video,audio");
+    assert.deepEqual(readNewsSeen(), [], "the cards before these do not count");
     account = "bob";
     assert.deepEqual(readNewsSeen(), []);
     for (const key of stored.keys())

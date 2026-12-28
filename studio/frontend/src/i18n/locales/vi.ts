@@ -3015,7 +3015,7 @@ export const vi = {
         engineLabel: "Công cụ TTS",
         engineSystemDescription: "Giọng nói tích hợp sẵn của thiết bị",
         engineStudioDescription:
-          "Đọc bằng mô hình đã nạp trong Âm thanh › Chuyển văn bản thành giọng nói",
+          "Đọc bằng mô hình đã nạp trong Âm thanh",
         engineSystem: "Giọng nói hệ thống",
         engineStudio: "Mô hình Unsloth",
         engineCustom: "Endpoint tùy chỉnh",
@@ -3029,7 +3029,7 @@ export const vi = {
           "Tên giọng nói mà endpoint yêu cầu; mặc định là alloy",
         modelLabel: "Mô hình TTS",
         modelDescription:
-          "Chưa nạp mô hình nào. Hãy nạp một mô hình trong Âm thanh › Chuyển văn bản thành giọng nói.",
+          "Chưa nạp mô hình nào. Hãy nạp một mô hình trong Âm thanh.",
         modelLoaded: "Đã nạp {model}",
         keepBothLabel: "Giữ mô hình trò chuyện được nạp",
         keepBothDescription:
@@ -3285,6 +3285,9 @@ export const vi = {
         sectionTitle: "Thông báo",
         showLoadedModels: "Hiện thẻ mô hình đã tải",
         showLoadedModelsDescription: "Một thẻ nhỏ ở góc liệt kê các mô hình trong bộ nhớ để bạn gỡ bất kỳ mô hình nào chỉ với một cú nhấp.",
+        showMiniPlayer: "Hiện trình phát âm thanh thu nhỏ",
+        showMiniPlayerDescription:
+          "Nút điều khiển âm thanh đang phát, ở góc mỗi trang. Âm thanh vẫn phát khi tắt mục này.",
         updateReminders: "Lời nhắc cập nhật",
         updateRemindersDescription: "Tần suất đề xuất phiên bản mới khi đã có.",
         llamaHint: "Mô hình trò chuyện và GGUF",
@@ -7176,7 +7179,7 @@ export const vi = {
       unloadFailed: "Không thể gỡ nạp mô hình giọng nói",
       openAudio: "Mở Âm thanh",
       voice: "Giọng",
-      studioHint: "Một giọng đã lưu từ Âm thanh › Chuyển văn bản thành giọng nói, hoặc một đoạn ghi âm ngắn của giọng bạn muốn. Cần mô hình giọng nói hỗ trợ nhân bản giọng.",
+      studioHint: "Một giọng đã lưu từ Âm thanh, hoặc một đoạn ghi âm ngắn của giọng bạn muốn. Cần mô hình giọng nói hỗ trợ nhân bản giọng.",
       systemHint: "Một trong các giọng của thiết bị này.",
       customHint: "Một giọng mà kết nối cung cấp. Chọn một gợi ý hoặc nhập tên mà máy chủ mong đợi, ví dụ nova.",
       connection: "Nhà cung cấp",
@@ -7193,7 +7196,7 @@ export const vi = {
       sampleUploading: "Đang lưu mẫu…",
       sampleSaved: "Đã lưu giọng {name}",
       sampleFailed: "Không thể lưu mẫu giọng",
-      sampleNoTranscript: "Không thể chép lời của mẫu này. Các mô hình cần lời chép sẽ không dùng giọng này cho đến khi bạn thêm chúng trong Âm thanh › Chuyển văn bản thành giọng nói.",
+      sampleNoTranscript: "Không thể chép lời của mẫu này. Các mô hình cần lời chép sẽ không dùng giọng này cho đến khi bạn thêm chúng trong Âm thanh.",
       speed: "Tốc độ",
       speedHint: "Tốc độ nói của nhân vật này.",
       pitch: "Cao độ",
@@ -7632,6 +7635,7 @@ export const vi = {
       source: "Nguồn",
       fileType: "Loại tệp",
       unfiledOnly: "Chỉ các mục ngoài thư mục",
+      simpleAudioIcons: "Biểu tượng âm thanh đơn giản",
       clearFilters: "Xóa bộ lọc",
       workflow: "Tạo bằng",
       uploaded: "Đã tải lên",
@@ -7657,8 +7661,6 @@ export const vi = {
       play: "Phát {name}",
       pause: "Tạm dừng {name}",
       playFailed: "Không thể phát {name}",
-      fromRun: "Từ cùng lượt chạy",
-      downloadRun: "Tải xuống tất cả",
     },
     create: {
       note: "Ghi chú",

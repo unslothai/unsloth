@@ -7,6 +7,8 @@ export type NewsKind = "images" | "video" | "audio";
 
 const KINDS: readonly NewsKind[] = ["images", "video", "audio"];
 const SEEN_PREFIX = "unsloth_create_news_seen:";
+/** Goes up with the cards, so who saw the last ones sees the new ones once. */
+const EDITION = "@2";
 
 export const newsOrder = (first: NewsKind): NewsKind[] => [
   first,
@@ -17,7 +19,7 @@ export const newsOrder = (first: NewsKind): NewsKind[] => [
 export function readNewsSeen(): readonly NewsKind[] {
   try {
     const seen = localStorage.getItem(SEEN_PREFIX + browserAccountKey());
-    return KINDS.filter((kind) => seen?.split(",").includes(kind));
+    return KINDS.filter((kind) => seen?.split(",").includes(kind + EDITION));
   } catch {
     return KINDS;
   }
@@ -27,7 +29,9 @@ export function markNewsSeen(...kinds: NewsKind[]): void {
   try {
     localStorage.setItem(
       SEEN_PREFIX + browserAccountKey(),
-      [...new Set([...readNewsSeen(), ...kinds])].join(),
+      [...new Set([...readNewsSeen(), ...kinds])]
+        .map((kind) => kind + EDITION)
+        .join(),
     );
   } catch {
     // storage unavailable

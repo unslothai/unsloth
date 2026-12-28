@@ -126,7 +126,7 @@ test("generation hooks report failures and the page uses them only for the error
   assert.match(page, /useLlamaUpdateCheck\(\{ enabled: active \}\)/);
   const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
   assert.match(slot, /res\.audio_device_fallback === "cpu" && !wantsCpu/);
-  assert.match(slot, /duration: LOAD_FAILURE_TOAST_DURATION,\s*action: action &&/);
+  assert.match(slot, /tellBox\(\(error as Error\)\.message, action\);/);
   assert.match(slot, /queued\.isGguf,\s*queued\.deviceOverride,/);
 });
 

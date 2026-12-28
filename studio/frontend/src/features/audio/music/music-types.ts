@@ -36,6 +36,7 @@ export interface MusicDurationRule {
   max: number;
   default: number;
   approximate: boolean;
+  self_ending_s?: number;
 }
 
 export interface MusicVariationsRule {
@@ -123,6 +124,7 @@ function parseDuration(value: unknown): MusicDurationRule | null {
   const max = finite(raw.max);
   if (min === null || max === null || max < min) return null;
   const fallback = finite(raw.default);
+  const ends = finite(raw.self_ending_s);
   return {
     min,
     max,
@@ -131,6 +133,7 @@ function parseDuration(value: unknown): MusicDurationRule | null {
         ? Math.min(max, Math.max(min, 30))
         : Math.min(max, Math.max(min, fallback)),
     approximate: raw.approximate === true,
+    ...(ends !== null ? { self_ending_s: ends } : {}),
   };
 }
 

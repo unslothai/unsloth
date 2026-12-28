@@ -129,17 +129,21 @@ export function SttDownloadPrompt() {
             })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {highlightModel(
-              pendingModel && size
-                ? t("settings.voice.dictation.sttDownloadConfirmBody", {
-                    model: sttModelName(pendingModel),
-                    size,
-                  })
-                : t("settings.voice.dictation.sttDownloadConfirmBodyUnsized", {
-                    model: sttModelName(pendingModel ?? ""),
-                  }),
-              sttModelName(pendingModel ?? ""),
-            )}
+            {pending?.note
+              ? [pending.note, size && `About ${size}.`]
+                  .filter(Boolean)
+                  .join(" ")
+              : highlightModel(
+                  pendingModel && size
+                    ? t("settings.voice.dictation.sttDownloadConfirmBody", {
+                        model: sttModelName(pendingModel),
+                        size,
+                      })
+                    : t("settings.voice.dictation.sttDownloadConfirmBodyUnsized", {
+                        model: sttModelName(pendingModel ?? ""),
+                      }),
+                  sttModelName(pendingModel ?? ""),
+                )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

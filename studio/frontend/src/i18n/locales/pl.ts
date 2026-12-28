@@ -3030,7 +3030,7 @@ export const pl = {
         engineLabel: "Silnik TTS",
         engineSystemDescription: "Wbudowane głosy urządzenia",
         engineStudioDescription:
-          "Mówi za pomocą modelu wczytanego w Audio › Zamiana tekstu na mowę",
+          "Mówi za pomocą modelu wczytanego w Audio",
         engineSystem: "Głosy systemowe",
         engineStudio: "Model Unsloth",
         engineCustom: "Niestandardowy punkt końcowy",
@@ -3044,7 +3044,7 @@ export const pl = {
           "Nazwa głosu oczekiwana przez punkt końcowy; domyślnie alloy",
         modelLabel: "Model TTS",
         modelDescription:
-          "Nie wczytano żadnego. Wczytaj model w Audio › Zamiana tekstu na mowę.",
+          "Nie wczytano żadnego. Wczytaj model w Audio.",
         modelLoaded: "Wczytano model {model}",
         keepBothLabel: "Zachowaj wczytany model czatu",
         keepBothDescription:
@@ -3308,6 +3308,9 @@ export const pl = {
         sectionTitle: "Powiadomienia",
         showLoadedModels: "Pokaż kartę załadowanych modeli",
         showLoadedModelsDescription: "Mała karta w rogu z listą modeli w pamięci, aby zwolnić dowolny z nich jednym kliknięciem.",
+        showMiniPlayer: "Pokaż mini odtwarzacz audio",
+        showMiniPlayerDescription:
+          "Sterowanie odtwarzanym dźwiękiem w rogu każdej strony. Po wyłączeniu dźwięk gra dalej.",
         updateReminders: "Przypomnienia o aktualizacjach",
         updateRemindersDescription:
           "Jak często proponować nową wersję, gdy jest gotowa.",
@@ -7232,7 +7235,7 @@ export const pl = {
       unloadFailed: "Nie udało się zwolnić modelu mowy",
       openAudio: "Otwórz Audio",
       voice: "Głos",
-      studioHint: "Zapisany głos z Audio › Zamiana tekstu na mowę albo krótkie nagranie wybranego głosu. Wymaga modelu mowy z klonowaniem głosu.",
+      studioHint: "Zapisany głos z Audio albo krótkie nagranie wybranego głosu. Wymaga modelu mowy z klonowaniem głosu.",
       systemHint: "Jeden z głosów tego urządzenia.",
       customHint: "Głos oferowany przez połączenie. Wybierz podpowiedź lub wpisz nazwę, której oczekuje serwer, na przykład nova.",
       connection: "Dostawca",
@@ -7249,7 +7252,7 @@ export const pl = {
       sampleUploading: "Zapisywanie próbki…",
       sampleSaved: "Zapisano głos {name}",
       sampleFailed: "Nie udało się zapisać próbki głosu",
-      sampleNoTranscript: "Nie udało się przepisać jej słów. Modele, które ich potrzebują, nie użyją tego głosu, dopóki nie dodasz ich w Audio › Zamiana tekstu na mowę.",
+      sampleNoTranscript: "Nie udało się przepisać jej słów. Modele, które ich potrzebują, nie użyją tego głosu, dopóki nie dodasz ich w Audio.",
       speed: "Szybkość",
       speedHint: "Jak szybko mówi ta postać.",
       pitch: "Wysokość głosu",
@@ -7693,6 +7696,7 @@ export const pl = {
       source: "Źródło",
       fileType: "Typ pliku",
       unfiledOnly: "Tylko elementy poza folderami",
+      simpleAudioIcons: "Proste ikony dźwięku",
       clearFilters: "Wyczyść filtry",
       workflow: "Utworzone za pomocą",
       uploaded: "Przesłane",
@@ -7718,8 +7722,6 @@ export const pl = {
       play: "Odtwórz {name}",
       pause: "Wstrzymaj {name}",
       playFailed: "Nie udało się odtworzyć: {name}",
-      fromRun: "Z tego samego uruchomienia",
-      downloadRun: "Pobierz wszystko",
     },
     create: {
       note: "Notatka",

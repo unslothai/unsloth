@@ -242,7 +242,7 @@ test("no model loaded points at Audio instead of a model name", async () => {
   });
   await assert.rejects(
     adapter.generateStudioTtsAudio("hello"),
-    /^Error: No Unsloth speech model is loaded\. Open Audio › Text to Speech/,
+    /^Error: No Unsloth speech model is loaded\. Open Audio/,
   );
 });
 
@@ -352,15 +352,15 @@ test("a named speech model that was unloaded says to load it again", async () =>
   );
   await assert.rejects(
     adapter.generateStudioTtsAudio("hello"),
-    /^Error: The Unsloth speech model for read aloud is no longer loaded\. Load it again in Audio › Text to Speech/,
+    /^Error: The Unsloth speech model for read aloud is no longer loaded\. Load it again in Audio/,
   );
 });
 
-test("read-aloud errors name the Text to Speech page, not Speak", () => {
+test("read-aloud errors name the Audio page, whatever its tools are called", () => {
   const source = readSrc(
     "features/chat/adapters/studio-speech-synthesis-adapter.ts",
   );
-  assert.doesNotMatch(source, /load one in Speak|in Audio, or/);
+  assert.doesNotMatch(source, /load one in Speak|Audio ›/);
 });
 
 test("the voice setting persists and Settings lists saved voices for the studio engine", () => {

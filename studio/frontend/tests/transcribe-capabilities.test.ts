@@ -26,7 +26,7 @@ const UNSUPPORTED: SttCapabilities = {
   aligner: null,
   cpu_only: false,
 };
-const off = { timestamps: false, speakers: false, speakerAccent: "" };
+const off = { timestamps: false, speakers: false, speakerAccent: "", takesWords: false };
 const on = { timestamps: true, speakers: true, speakerAccent: "" };
 const switches = (
   over: Partial<SttCapabilities> | null,
@@ -63,6 +63,7 @@ test("on_request: opt-in timestamps that say they download the aligner and reloa
     timestamps: true,
     speakers: false,
     speakerAccent: "",
+    takesWords: false,
   });
   assert.match(
     optedIn.notice ?? "",
@@ -87,6 +88,7 @@ test("always: timestamps read as always on, and the request only asks for speake
     timestamps: false,
     speakers: true,
     speakerAccent: "",
+    takesWords: false,
   });
   assert.deepEqual(switches(moss, off).request, off);
 });
@@ -96,11 +98,36 @@ test("cpu_only says so before the run, after any aligner notice", () => {
     switches({ cpu_only: true }).notice,
     "This model runs on the CPU.",
   );
-  const qwen = { timestamps: "on_request", cpu_only: true } as const;
+  const qwen = {
+    timestamps: "on_request",
+    cpu_only: true,
+    aligner: { id: "a", variant: "Q8_0", downloaded: true, size_bytes: 1 },
+  } as const;
   assert.match(
     switches(qwen).notice ?? "",
     /not loaded yet\. Runs on the CPU\.$/,
   );
+});
+
+test("a model that times its own words never speaks of an aligner", () => {
+  const cohere = switches({ timestamps: "on_request", aligner: null });
+  assert.equal(cohere.request.timestamps, true);
+  assert.equal(cohere.notice, null);
+  assert.equal(cohere.timestamps.hint, "Adds the time of each line.");
+});
+
+test("names to listen for and English come only from a model that takes them", () => {
+  const plain = switches({});
+  assert.deepEqual([plain.request.takesWords, plain.translate], [false, false]);
+  const able = switches({ vocabulary: true, translate: true });
+  assert.deepEqual([able.request.takesWords, able.translate], [true, true]);
+  for (const [model, takes] of [
+    ["whisper-1", true],
+    ["gpt-4o-transcribe-diarize", false],
+  ] as const) {
+    const result = connectionTranscribeSwitches({ timestamps: false }, model);
+    assert.deepEqual([result.request.takesWords, result.translate], [takes, false], model);
+  }
 });
 
 test("while unknown the switches wait, and without a model they say what to do", () => {
@@ -159,6 +186,7 @@ test("on a connection, timestamps follow the switch and speakers stay off", () =
     timestamps: true,
     speakers: false,
     speakerAccent: "",
+    takesWords: true,
   });
   assert.equal(result.timestamps.disabled, false);
   assert.equal(result.speakers.disabled, true);

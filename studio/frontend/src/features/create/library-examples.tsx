@@ -99,13 +99,8 @@ function LibraryExampleTile({
   );
 }
 
-export function LibraryExamples({
-  examples,
-  pictures,
-}: { examples: readonly WallExample[]; pictures: boolean }) {
+export function useExampleElsewhere() {
   const navigate = useNavigate();
-  const setViewing = useCreateView((s) => s.setViewing);
-  useEffect(() => () => setViewing(null), [setViewing]);
   const use = async (example: WallExample, how: ExampleUse) => {
     if (how === "prompt" || how === "style") {
       useExampleHandoff.setState({ pending: { example, use: how } });
@@ -125,8 +120,21 @@ export function LibraryExamples({
       toast.error("Could not open the example");
     }
   };
-  const onUse = (example: WallExample, how: ExampleUse) =>
+  return (example: WallExample, how: ExampleUse) => {
+    const { setFavorites, setViewing } = useCreateView.getState();
+    setViewing(null);
+    setFavorites(false);
     void use(example, how);
+  };
+}
+
+export function LibraryExamples({
+  examples,
+  pictures,
+}: { examples: readonly WallExample[]; pictures: boolean }) {
+  const setViewing = useCreateView((s) => s.setViewing);
+  useEffect(() => () => setViewing(null), [setViewing]);
+  const onUse = useExampleElsewhere();
   return (
     <div className="mt-6" data-testid="library-examples">
       <Masonry

@@ -68,7 +68,7 @@ test("a stem shows its stem, music its kind and take, speech nothing extra", () 
   assert.equal(audioDetail(clip("e", { workflow: "music", role: "edit", mode: "edit" })), "Edit");
   assert.equal(audioDetail(clip("t", {})), null);
   assert.deepEqual(audioSummary(stem("v", "vocals")), ["0:42", "Vocals"]);
-  assert.deepEqual(audioSummary(clip("t", { durationS: null })), ["Text to Speech"]);
+  assert.deepEqual(audioSummary(clip("t", { durationS: null })), ["Speech"]);
   assert.deepEqual(audioSummary(clip("upload", null)), []);
 });
 
@@ -172,20 +172,17 @@ test("Chat with on a Mac skips a fine-tune the Audio page cannot run there", asy
   assert.equal((merged.navigations[0] as { search?: { loadId?: string } }).search?.loadId, "/out/my-voice");
 });
 
-test("the preview plays clips with the Audio page's waveform and stops a card that is playing", () => {
+test("every sound opens in the record player; other previews stop a card that is playing", () => {
+  assert.match(
+    readSrc("features/library/components/library-item-viewer.tsx"),
+    /const isSound = \(item: LibraryItem\) => !item\.textOnly && fileKind\(item\) === "audio";/,
+  );
   const preview = readSrc("features/library/components/library-preview.tsx");
-  assert.doesNotMatch(preview, /<audio src=\{url!\} controls/);
-  assert.match(preview, /<Waveform[\s\S]*?onError=\{handleMediaError\}/);
+  assert.doesNotMatch(preview, /<audio\b|<Waveform/);
   assert.match(preview, /if \(open\) stopLibraryAudio\(\);/);
   // The card's play button sits beside the card's own button, never inside it.
   const cards = readSrc("features/library/components/library-cards.tsx");
   assert.match(cards, /<\/button>\n\s*\{select && \([\s\S]*?\)\}\n\s*\{control\}/);
-});
-
-test("a separation is deleted in one call", () => {
-  const separate = readSrc("features/audio/pages/separate-page.tsx");
-  assert.match(separate, /await handleDeleteGroup\(\s*groupId,/);
-  assert.match(readSrc("features/audio/api.ts"), /\/api\/inference\/audio\/gallery\/group\//);
 });
 
 test("the card player stops a clip whose card is gone and reports a failed stream once", async () => {
@@ -220,7 +217,9 @@ test("the card player stops a clip whose card is gone and reports a failed strea
     "@/i18n": { translate: (key: string) => key },
     "@/lib/toast": { toast: { error: (title: unknown) => toasts.push(title) } },
     react: { useSyncExternalStore: (_subscribe: unknown, get: () => boolean) => get() },
+    "@/lib/object-url-cache": {},
     "./api": { errorMessage: String, fetchLibraryStreamUrl: async () => "blob:clip" },
+    "./file-name": { streamsPreview: () => true },
   });
   const playing = (id: string) => playback.useLibraryAudioPlaying(id);
 
@@ -239,4 +238,13 @@ test("the card player stops a clip whose card is gone and reports a failed strea
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(playing("audio:b"), false);
   assert.deepEqual(toasts, ["library.audio.playFailed"]);
+});
+
+test("every sound in the Library shows its soundwave, as a card and in the list", () => {
+  assert.match(readSrc("features/library/components/library-cards.tsx"), /<LibraryRecord item=\{item\}[\s\S]*<ItemWave item=\{item\}/);
+  assert.match(
+    readSrc("features/library/components/library-list.tsx"),
+    /streamsPreview\(item\.id, "audio"\) && \(\s*<ItemWave item=\{item\}/,
+  );
+  assert.match(readSrc("features/audio/simple/item-wave.tsx"), /useItemOutline\(seen \? item : null\)/);
 });

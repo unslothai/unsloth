@@ -121,15 +121,16 @@ export function RunArrow({
 
 export function ComposerModel({
   choosing,
+  filled = choosing,
   className,
   children,
-}: { choosing: boolean; className?: string; children: ReactNode }) {
+}: { choosing: boolean; filled?: boolean; className?: string; children: ReactNode }) {
   return (
     <div
       className={cn(
         "flex min-w-0 shrink-0 items-center gap-1.5",
         className,
-        choosing ? "order-last" : "-mr-1.5",
+        choosing ? "order-last" : !filled && "-mr-1.5",
       )}
     >
       {children}
@@ -188,7 +189,7 @@ export function ComposerSlot({
 }: { before: string; after?: string; onClick: () => void }) {
   return (
     <div className="create-rise pointer-events-none invisible absolute inset-x-0 top-0 flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-ui-16 text-muted-foreground/80 peer-placeholder-shown:visible">
-      {before}
+      <span className="min-w-0 truncate">{before}</span>
       <button
         type="button"
         onClick={onClick}
@@ -397,7 +398,7 @@ export const EVEN_LABELS =
   "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
 export const COMPOSER_QUEUE =
-  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13 @[44rem]:max-lg:tool-rail:self-end @[44rem]:max-lg:tool-rail:w-[calc(100%-68px*var(--ui-space-scale,1))]!";
+  "create-rise unsloth-composer-surface overflow-hidden !pt-0 text-ui-13 beside:max-lg:tool-rail:self-end beside:max-lg:tool-rail:w-[calc(100%-68px*var(--ui-space-scale,1))]!";
 
 const RING = 2 * Math.PI * 8;
 

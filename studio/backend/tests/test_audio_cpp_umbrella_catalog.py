@@ -22,6 +22,7 @@ UMBRELLA = {
     "Chatterbox-GGUF": ("chatterbox", ["clone", "convert"]),
     "Chatterbox-Turbo-GGUF": ("chatterbox_turbo", ["speak"]),
     "Citrinet-ASR-GGUF": ("citrinet_asr", ["transcribe"]),
+    "Cohere-Transcribe-2-GGUF": ("cohere_asr2", ["transcribe"]),
     "Cohere-Transcribe-GGUF": ("cohere_asr", ["transcribe"]),
     "CED-GGUF": ("ced", []),
     "Confucius4-TTS-GGUF": ("confucius4_tts", ["clone"]),

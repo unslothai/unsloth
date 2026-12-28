@@ -34,14 +34,11 @@ export const wallMedia = (id: string): WallMedia | null => {
   return kind === "image" || kind === "video" || kind === "audio" ? kind : null;
 };
 
-const AUDIO_RATIO = 1.7;
-
 export function wallRatio(item: LibraryItem): number {
   const kind = wallMedia(item.id);
-  if (kind === "audio") return AUDIO_RATIO;
   const { width, height } = item.media ?? {};
   if (width && height) return width / height;
-  return kind === "video" ? 16 / 9 : 1;
+  return kind === "video" ? 16 / 9 : kind === "audio" ? 4 / 3 : 1;
 }
 
 export const finishedItem = (
@@ -72,12 +69,12 @@ export function wallName(item: LibraryItem): string {
     : item.name;
 }
 
-export const hasFavoriteImages = (
+export const hasFavorites = (
   items: readonly LibraryItem[],
   favorites: ReadonlySet<string>,
 ): boolean =>
   favorites.size > 0 &&
-  wallItems(items, { kind: "image", starred: favorites }).length > 0;
+  wallItems(items, { starred: favorites }).length > 0;
 
 export function pastPromptItems(
   items: readonly LibraryItem[],
@@ -197,6 +194,14 @@ export const tileMembers = (
     ? items.filter((other) => other.audio?.groupId === group && !other.archived)
     : [item];
 };
+
+/** What goes with an open clip: a split song as a whole, but one take alone, with the next one to show. */
+export function leaving(item: LibraryItem, items: readonly LibraryItem[]) {
+  const members = tileMembers(item, items);
+  if (item.audio?.workflow === "separate") return { gone: members, next: null };
+  const next = members.find(({ id }) => id !== item.id)?.id ?? null;
+  return { gone: [item], next };
+}
 
 export const starredGroups = (
   items: readonly LibraryItem[],

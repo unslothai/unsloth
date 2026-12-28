@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import dataclasses
 import asyncio
 import base64
 import io
@@ -734,6 +735,7 @@ _CLONE_TABLE = {
     "index_tts2": ("tts", False, "unused"),
     "cosyvoice3": ("tts", False, "required"),
     "voxcpm2": ("tts", True, "optional"),
+    "ming3_tts": ("tts", True, "optional"),
     "fish_audio": ("tts", True, "required"),
     "echo_tts": ("clon", False, "unused"),
     "confucius4_tts": ("clon", False, "unused"),
@@ -1448,6 +1450,22 @@ def test_download_target_maps_a_folder_row_onto_the_planner_key(hub):
     assert acm.download_target("audio-cpp/MiniMax-Music3-GGUF", "Q4_0") is None
 
 
+def test_pocket_tts_offers_the_voices_that_ship_beside_its_gguf():
+    folder = "PocketTTS-GGUF/english"
+    gguf = RepoFile(f"{folder}/pocket-tts-english-q8_0.gguf", 4)
+    names = ("marius", "alba", "../escape", "caro_davy")
+    files = (gguf, *(RepoFile(f"{folder}/embeddings/{n}.safetensors", 1) for n in names))
+    m = _model("PocketTTS-GGUF", "pocket_tts", "tts", files = files, key = "english/Q8_0")
+    warmth = {"name": "temperature", "type": "float", "default": None}
+    m = dataclasses.replace(m, request_defaults = {"voice": "alba"}, spec_options = (warmth,))
+    m = m.with_variant(m.variant)
+    voice = m.options[0]
+    assert (voice["name"], voice["default"]) == ("voice", "alba")
+    assert voice["values"] == ["alba", "caro_davy", "marius"]
+    alone = m.with_variant(AudioCppVariant("english/Q8_0", files[:2], gguf.path))
+    assert [o["name"] for o in alone.options] == ["temperature"]
+
+
 def test_cached_files_require_every_file_of_the_variant(hub):
     snap = _snapshot(hub)
     gguf = RepoFile("PocketTTS-GGUF/english/pocket-tts-english-q8_0.gguf", 4)
@@ -1834,6 +1852,21 @@ def test_supertonic_gets_the_language_top_level_as_a_code():
             assert audio_cpp_backend.model_info_fields(model)["audio_request_inputs"] == [
                 "language"
             ]
+
+
+def test_ming_speaks_in_a_voice_of_its_own_or_as_described():
+    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None) or (
+        acm._voice_option(acm.FAMILIES["ming3_tts"].voices, "US_Emma"),
+    )
+    b, srv = _backend_with(_speech_model("ming3_tts", options = schema), SPEECH_WAV)
+    for given, voice in (({}, "US_Emma"), ({"voice": "UK_George"}, "UK_George")):
+        b.generate_audio_response("Good evening.", audio_options = given)
+        body = srv.calls[-1][1]
+        assert "voice" not in body
+        assert (body["options"]["template_name"], body["options"]["voice_id"]) == ("ip", voice)
+    b.generate_audio_response("Good evening.", instructions = "A calm old man")
+    options = srv.calls[-1][1]["options"]
+    assert options["template_name"] == "voice_design" and "voice_id" not in options
 
 
 def test_a_refused_top_level_language_is_retried_without_it():

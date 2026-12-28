@@ -8,6 +8,7 @@ import {
   Download01Icon,
   FilterMailIcon,
   Tick02Icon,
+  ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
@@ -22,6 +23,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ToolbarTip } from "@/features/library";
@@ -109,6 +113,7 @@ export function StripMenu<T extends string>({
   onSelect,
   onOpenArchive,
   buttonClassName,
+  sort,
   children,
 }: {
   active: boolean;
@@ -120,8 +125,9 @@ export function StripMenu<T extends string>({
   onFilter: (filter: T) => void;
   toggles: readonly { label: string; icon: IconSvgElement; checked: boolean; onChange: (on: boolean) => void }[];
   onSelect?: () => void;
-  onOpenArchive: () => void;
+  onOpenArchive?: () => void;
   buttonClassName: string;
+  sort?: ReactNode;
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -154,7 +160,29 @@ export function StripMenu<T extends string>({
         className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-64"
       >
         {children}
-        <DropdownMenuSeparator />
+        {children && <DropdownMenuSeparator />}
+        {sort}
+        {filters.length > 0 && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <MenuIcon icon={ViewIcon} />
+              Show
+              <span className="min-w-0 flex-1 truncate text-right text-muted-foreground">
+                {(filters.find((item) => item.value === filter) ?? filters[0]).label}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
+              <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
+                {filters.map((item) => (
+                  <DropdownMenuRadioItem key={item.value} value={item.value}>
+                    <MenuIcon icon={item.icon} />
+                    {item.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
         {onSelect && (
           <DropdownMenuItem onClick={onSelect}>
             <MenuIcon icon={CheckListIcon} />
@@ -167,24 +195,15 @@ export function StripMenu<T extends string>({
             {name}
           </DropdownMenuCheckboxItem>
         ))}
-        {filters.length > 0 && (
+        {onOpenArchive && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
-              {filters.map((item) => (
-                <DropdownMenuRadioItem key={item.value} value={item.value}>
-                  <MenuIcon icon={item.icon} />
-                  {item.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
+            <DropdownMenuItem onClick={onOpenArchive}>
+              <MenuIcon icon={ArchiveIcon} />
+              Archived {shelf}
+            </DropdownMenuItem>
           </>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onOpenArchive}>
-          <MenuIcon icon={ArchiveIcon} />
-          Archived {shelf}
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -232,6 +251,7 @@ export function StripSelectionBar({
   onArchive,
   onDelete,
   onClose,
+  place = "absolute inset-x-2 bottom-24 z-30",
 }: {
   count: number;
   allSelected: boolean;
@@ -245,10 +265,11 @@ export function StripSelectionBar({
   onArchive: (() => void) | null;
   onDelete: () => void;
   onClose: () => void;
+  place?: string;
 }) {
   const off = busy || selecting || count === 0;
   return (
-    <div className="pointer-events-none absolute inset-x-2 bottom-24 z-30 flex justify-center @container">
+    <div className={cn("pointer-events-none flex justify-center @container", place)}>
     <div
       role="toolbar"
       aria-label="Selected items"

@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  ArrowUpRight01Icon,
   FlimSlateIcon,
   MagicWand01Icon,
 } from "@hugeicons/core-free-icons";
@@ -24,9 +23,9 @@ import {
   makeVideoFromLibraryImage,
 } from "@/features/library/actions";
 import type { LibraryItem } from "@/features/library/api";
-import { audioWorkflow } from "@/features/library/audio-items";
 import { LibraryItemViewer } from "@/features/library/components/library-item-viewer";
 import { useLibraryStore } from "@/features/library/store";
+import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 
@@ -34,8 +33,8 @@ import { useCreateView } from "./create-store";
 import { isExampleKey } from "./example-viewer";
 import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
-import { deleteFromWall, fileIdOf } from "./wall-actions";
-import { type WallMedia, tileMembers, wallMedia } from "./wall-items";
+import { archiveFromWall, deleteFromWall } from "./wall-actions";
+import { type WallMedia, leaving, wallMedia } from "./wall-items";
 
 function ToolsMenu({
   item,
@@ -50,7 +49,7 @@ function ToolsMenu({
           icon={MagicWand01Icon}
           label="Tools"
           menu={true}
-          floating={wallMedia(item.id) !== "audio"}
+          floating={true}
           extra={true}
         />
       </DropdownMenuTrigger>
@@ -117,7 +116,6 @@ export function WallViewer({
   more?: (item: LibraryItem) => ReactNode;
 }) {
   const t = useT();
-  const navigate = useNavigate();
   const viewing = useCreateView((s) =>
     active && !isExampleKey(s.viewing) ? s.viewing : null,
   );
@@ -144,6 +142,11 @@ export function WallViewer({
     () => (active ? () => setViewing(null) : undefined),
     [active, setViewing],
   );
+  const leave = (shown: LibraryItem) => {
+    const { gone, next } = leaving(shown, items);
+    setViewing(next);
+    return gone;
+  };
   const missing = viewing !== null && item === null ? viewing : null;
   useEffect(() => {
     if (!missing) return;
@@ -161,22 +164,19 @@ export function WallViewer({
 
   const media = item && wallMedia(item.id);
   const own = media === kind;
-  const audioTool =
-    own && item && media === "audio" ? audioWorkflow(item) : null;
-  const toolView =
-    audioTool && audioTool.id !== "speak" && audioTool.id !== "music"
-      ? audioTool.label
-      : null;
   return (
     <LibraryItemViewer
+      onArchive={(shown) =>
+        void archiveFromWall(
+          leave(shown),
+          useSettingsDialogStore.getState().openArchivedMedia,
+        )
+      }
       item={item}
       pictures={pictures}
       onClose={() => setViewing(null)}
       onOpenItem={setViewing}
-      onDelete={(shown) => {
-        setViewing(null);
-        void deleteFromWall(tileMembers(shown, items));
-      }}
+      onDelete={(shown) => void deleteFromWall(leave(shown))}
       tools={
         item &&
         (media === "image" || (own && tools)) && (
@@ -192,29 +192,7 @@ export function WallViewer({
         )
       }
       atHome={own}
-      extra={
-        item &&
-        own && (
-          <>
-            {extra?.(item)}
-            {toolView && (
-              <ViewerPill
-                icon={ArrowUpRight01Icon}
-                label={`Open in ${toolView}`}
-                floating={false}
-                extra={true}
-                onClick={() => {
-                  setViewing(null);
-                  void navigate({
-                    to: "/audio",
-                    search: { item: fileIdOf(item.id) },
-                  });
-                }}
-              />
-            )}
-          </>
-        )
-      }
+      extra={item && own && extra?.(item)}
     />
   );
 }

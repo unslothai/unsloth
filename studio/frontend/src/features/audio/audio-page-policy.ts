@@ -328,15 +328,8 @@ export function resolveAudioPickTask(
   );
 }
 
-export function canTransitionAudioMode(
-  busy: AudioBusy,
-  generationPhase: AudioGenerationPhase = busy === "generating"
-    ? "generating"
-    : null,
-): boolean {
-  return (
-    busy === null || (busy === "generating" && generationPhase === "generating")
-  );
+export function canTransitionAudioMode(busy: AudioBusy): boolean {
+  return busy === null || busy === "generating";
 }
 
 /** Custom-folder GGUF rows use the path; Hub models keep the repo id, as model_identifier may be a cache path. */
@@ -514,59 +507,6 @@ export function expectedGgufDownloadBytes(variant: AutoGgufVariant): number {
     downloadBytes > 0
     ? downloadBytes
     : variant.size_bytes;
-}
-
-export async function fetchGalleryWindow<
-  C extends { id: string },
-  P extends { audio: C[]; has_more: boolean },
-  K,
->(
-  fetchPage: (limit: number, cursor: K | null) => Promise<P>,
-  cursorOf: (page: P) => K | null,
-  wanted: number,
-  maxPage: number,
-  cancelled: () => boolean = () => false,
-): Promise<P> {
-  let page = await fetchPage(Math.min(wanted, maxPage), null);
-  const audio = [...page.audio];
-  const seen = new Set(audio.map((clip) => clip.id));
-  while (audio.length < wanted && page.has_more && !cancelled()) {
-    const cursor = cursorOf(page);
-    if (cursor === null) break;
-    page = await fetchPage(Math.min(maxPage, wanted - audio.length), cursor);
-    if (page.audio.length === 0) break;
-    for (const clip of page.audio) {
-      if (seen.has(clip.id)) continue;
-      seen.add(clip.id);
-      audio.push(clip);
-    }
-  }
-  return { ...page, audio };
-}
-
-/** Replacing the cache would collapse paginated History on delete. */
-export function mergeGalleryPage<T extends { id: string }>(
-  page: readonly T[],
-  cached: readonly T[],
-  removedId?: string,
-  hasMore?: boolean,
-): { clips: T[]; stitched: boolean } {
-  const inPage = new Set(page.map((clip) => clip.id));
-  if (page.length === 0) return { clips: [], stitched: false };
-  if (hasMore === false) return { clips: [...page], stitched: false };
-  const oldestInPage = cached.findIndex(
-    (clip) => clip.id === page[page.length - 1].id,
-  );
-  // Without that boundary an external archive could shift an unseen row into the page.
-  if (oldestInPage === -1 && cached.length > 0) {
-    return { clips: [...page], stitched: false };
-  }
-  const scrollback =
-    oldestInPage === -1 ? cached : cached.slice(oldestInPage + 1);
-  const tail = scrollback.filter(
-    (clip) => !inPage.has(clip.id) && clip.id !== removedId,
-  );
-  return { clips: [...page, ...tail], stitched: tail.length > 0 };
 }
 
 export function persistedClipForGeneration<T extends { id: string }>(

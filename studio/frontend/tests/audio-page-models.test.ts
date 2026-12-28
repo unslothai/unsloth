@@ -7,7 +7,7 @@ import test from "node:test";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { allowedPages, emptyStateModels, pageModels, pickLabel, rowOnPage } =
+const { allowedPages, pageModels, pickLabel, rowOnPage } =
   await import("../src/features/audio/page-models.ts");
 const { audioModelsForTask } = await import("../src/features/audio/catalog.ts");
 const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } = await import(
@@ -51,9 +51,9 @@ test("each page lists the seed models whose catalog entry runs there, in the pag
     );
   }
   assert.deepEqual(ids("clone", { isMac: false }).slice(0, 3).map(folder), [
-    "Qwen3-TTS-12Hz-0.6B-Base-GGUF",
+    "Ming-3.0-TTS-0.5B-GGUF",
     "VoxCPM2-GGUF",
-    "Chatterbox-GGUF",
+    "Qwen3-TTS-12Hz-0.6B-Base-GGUF",
   ]);
   assert.equal(folder(ids("separate", { isMac: false })[0]), "HTDemucs-GGUF");
   assert.equal(folder(ids("edit", { isMac: false })[0]), "DotTTS-Edit-GGUF");
@@ -222,7 +222,7 @@ test("the Audio page builds its picker lists from pageModels and the catalog hoo
   );
   assert.match(
     page,
-    /rowOnPage\(pageWorkflow, row, pagePrefs\),\s*\[pageWorkflow, pagePrefs\]/,
+    /rowOnPage\(pageWorkflow, row, pagePrefs\) && ownKind\(row\),\s*\[pageWorkflow, pagePrefs, ownKind\]/,
   );
   assert.match(page, /pageWorkflow === "edit"\s*\?\s*undefined/);
   assert.match(page, /moreModels=\{selectorMoreModels\}/);
@@ -232,36 +232,7 @@ test("the Audio page builds its picker lists from pageModels and the catalog hoo
   );
 });
 
-test("an empty output pane offers GGUF models only, and Speak and Music name theirs", () => {
-  const picks = (page: Parameters<typeof pageModels>[0], isMac = false) =>
-    emptyStateModels(page, SEED, { isMac }).map((row) => row.id.split("/").pop());
-  assert.deepEqual(picks("speak"), [
-    "Kokoro-82M-GGUF",
-    "Chatterbox-Turbo-GGUF",
-    "VibeVoice-1.5B-GGUF",
-  ]);
-  assert.deepEqual(picks("music"), [
-    "ACE-Step1.5-GGUF",
-    "Stable-Audio-3-Small-Music-GGUF",
-  ]);
-  for (const isMac of [false, true]) {
-    for (const page of ["speak", "clone", "edit", "convert", "music", "separate"] as const) {
-      const offered = picks(page, isMac);
-      assert.ok(offered.length > 0 && offered.length <= 3, `${page}: ${offered.join(", ")}`);
-      for (const name of offered) assert.match(String(name), /-GGUF$/, `${page}: ${name}`);
-    }
-  }
-});
-
-test("the blocker menu offers the empty pane's picks, under the same names", () => {
-  const page = readSrc("features/audio/audio-page.tsx");
-  assert.match(
-    page,
-    /emptyStateModels\(page, MODELS_BY_MODE\.speak, pagePrefs\)\.map\(\s*\(model\) => \(\{\s*label: `use \$\{pickLabel\(model\.name\)\}`,/,
-  );
-  assert.doesNotMatch(page, /recommendedPageModels/);
-  const picks = readSrc("features/audio/components/recommended-model-picks.tsx");
-  assert.match(picks, /\{pickLabel\(model\.name\)\}/);
+test("a model's name leaves out its file format", () => {
   assert.equal(pickLabel("HTDemucs-GGUF"), "HTDemucs");
   assert.equal(pickLabel("BS-RoFormer-ep368-GGUF"), "BS-RoFormer-ep368");
   assert.equal(pickLabel("Kokoro-82M"), "Kokoro-82M");

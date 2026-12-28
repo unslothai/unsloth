@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  Cancel01Icon,
+  MusicThreeIcon,
+  Search01Icon,
+  UserIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import type { ComponentProps, ReactNode } from "react";
+
+import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
+import { cn } from "@/lib/utils";
+import { useLibrarySettingsStore } from "@/features/library/settings-store";
+import { COLOURS, hashOf } from "../records/colours";
+
+export const SOFT =
+  "inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-wash-6 px-3.5 text-ui-14 font-medium outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-10 disabled:cursor-default disabled:opacity-40 [&_svg]:size-4.5 [&_svg]:shrink-0";
+export const STRONG = cn(
+  SOFT,
+  "bg-foreground text-background hover:bg-foreground hover:opacity-88 aria-expanded:bg-foreground",
+);
+export const LIFTED =
+  "bg-card shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_6%,transparent),0_1px_2px_rgb(0_0_0/0.05)] hover:bg-card hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_16%,transparent),0_1px_3px_rgb(0_0_0/0.08)] aria-expanded:bg-card dark:bg-wash-10 dark:hover:bg-wash-16 dark:aria-expanded:bg-wash-16";
+export const ICON =
+  "grid size-9 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-8 aria-expanded:text-foreground disabled:cursor-default disabled:opacity-40 [&_svg]:size-4.5";
+export const CARD = "rounded-[28px] bg-card shadow-[var(--composer-shadow)]";
+export const ROW =
+  "group/row relative flex min-w-0 items-center gap-3.5 rounded-[20px] px-2.5 py-2.5 transition-colors hover:bg-wash-4";
+export const LIST_HEAD =
+  "px-2.5 pb-1 font-sans! text-ui-13 font-normal text-muted-foreground";
+export const ON_ROW =
+  "opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100";
+export const CHOICE =
+  "flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-[16px] p-1.5 text-left outline-none transition-colors hover:bg-wash-6 focus-visible:bg-wash-6 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
+export const LINK =
+  "cursor-pointer rounded-sm font-medium text-foreground underline decoration-foreground/25 underline-offset-4 outline-none hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
+
+/** Only the list inside scrolls: a bar on the box would square its corners. */
+export const POPUP = "flex-col gap-2 overflow-hidden! rounded-[24px] p-2.5";
+export const POPUP_ROOM = 12;
+
+export const DIALOG =
+  "corner-squircle dialog-soft-surface bg-background! dark:bg-card! gap-5 max-sm:content-start sm:rounded-[40px]";
+
+export const MENU_BUTTON =
+  "size-9! bg-transparent! text-muted-foreground! shadow-none! drop-shadow-none! backdrop-blur-none! hover:bg-wash-8! hover:text-foreground! [&_svg]:size-4.5!";
+export const PAGE_TITLE =
+  "text-balance font-heading text-[clamp(1.5rem,2.7vw,2.05rem)] font-medium leading-[1.08] tracking-[-0.025em]";
+
+export const CARD_TITLE =
+  "truncate font-heading text-ui-20 font-medium tracking-[-0.01em] max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:text-ui-18 max-sm:leading-tight";
+
+const coloursOf = (seed: string) => COLOURS[hashOf(seed) % COLOURS.length];
+
+export const colourAt = (at: number) => COLOURS[at % COLOURS.length][1];
+export const usePlainArt = () =>
+  useLibrarySettingsStore((state) => state.plainAudioArt);
+
+export const scaled = (px: number) =>
+  `calc(${px}px * var(--ui-space-scale, 1))`;
+
+export type ArtSize = number | "fill";
+const boxOf = (size: ArtSize) =>
+  size === "fill"
+    ? { width: "100%", height: "100%", borderRadius: "inherit" }
+    : { width: scaled(size), height: scaled(size), borderRadius: scaled(Math.min(size * 0.34, 26)) };
+
+type Three = readonly [light: string, middle: string, deep: string];
+const blend = ([light, middle, deep]: Three, hash: number) => {
+  const x = 12 + ((hash >>> 4) % 40);
+  const y = ((hash >>> 9) % 30) - 5;
+  return `radial-gradient(70% 62% at ${x}% ${y}%, ${light} 0%, transparent 76%), radial-gradient(80% 70% at ${100 - x}% 108%, ${deep} 0%, transparent 74%), ${middle}`;
+};
+
+export function Voice({
+  name,
+  size,
+  letter = true,
+  colour,
+  className,
+}: {
+  name: string | null;
+  size: ArtSize;
+  colour?: number;
+  letter?: boolean;
+  className?: string;
+}) {
+  const plain = usePlainArt();
+  if (plain && colour === undefined)
+    return letter && name ? (
+      <span
+        aria-hidden={true}
+        className={cn(
+          "grid shrink-0 place-items-center bg-wash-6 font-heading font-semibold text-foreground/75",
+          className,
+        )}
+        style={{ ...boxOf(size), fontSize: size === "fill" ? undefined : scaled(size * 0.42) }}
+      >
+        {name.trim().charAt(0).toUpperCase()}
+      </span>
+    ) : (
+      <IconTile icon={UserIcon} size={size} className={className} />
+    );
+  const colours: Three = name
+    ? colour === undefined
+      ? coloursOf(name)
+      : COLOURS[colour]
+    : ["#eceef1", "#c3c9d2", "#98a1af"];
+  return (
+    <span
+      aria-hidden={true}
+      className={cn(
+        "grid shrink-0 place-items-center overflow-hidden font-heading font-semibold text-white",
+        className,
+      )}
+      style={{
+        ...boxOf(size),
+        fontSize: size === "fill" ? undefined : scaled(size * 0.42),
+        background: blend(colours, hashOf(name ?? "")),
+      }}
+    >
+      {letter && name ? name.trim().charAt(0).toUpperCase() : null}
+    </span>
+  );
+}
+
+export function Cover({
+  seed,
+  size,
+  bare = false,
+}: {
+  seed: string;
+  size: ArtSize;
+  bare?: boolean;
+}) {
+  return <IconTile icon={bare ? null : MusicThreeIcon} seed={seed} size={size} />;
+}
+
+const YIELDS =
+  "transition-opacity group-hover/library-card:opacity-0 group-hover/tile:opacity-0 group-focus-within/library-card:opacity-0 group-focus-within/tile:opacity-0";
+export const TAKES_PLACE =
+  "opacity-0 aria-pressed:opacity-100 group-hover/library-card:opacity-100 group-hover/tile:opacity-100 group-focus-within/library-card:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:not-aria-pressed:pointer-events-none";
+
+export function IconTile({
+  icon,
+  size,
+  seed,
+  yields = false,
+  bare = false,
+  className,
+}: {
+  icon: IconSvgElement | null;
+  size: ArtSize;
+  seed?: string;
+  yields?: boolean;
+  bare?: boolean;
+  className?: string;
+}) {
+  const plain = usePlainArt();
+  const colours =
+    seed === undefined || plain
+      ? null
+      : COLOURS[(hashOf(seed) >>> 17) % COLOURS.length];
+  const share = size === "fill" ? "34%" : scaled(size * 0.46);
+  return (
+    <span
+      aria-hidden={true}
+      className={cn(
+        "grid shrink-0 place-items-center",
+        colours ? "text-white" : "bg-wash-6 text-foreground/75",
+        className,
+      )}
+      style={{
+        ...boxOf(size),
+        background: colours ? blend(colours, hashOf(seed ?? "")) : undefined,
+      }}
+    >
+      {icon && (
+        <HugeiconsIcon
+          icon={icon}
+          strokeWidth={1.6}
+          className={cn(yields && YIELDS, bare && "opacity-0")}
+          style={{ width: share, height: share }}
+        />
+      )}
+    </span>
+  );
+}
+
+export function PlayMark({
+  playing,
+  className,
+}: { playing: boolean; className?: string }) {
+  return (
+    <span
+      aria-hidden={true}
+      className={cn(
+        "absolute inset-0 m-auto grid size-7 place-items-center rounded-full bg-foreground text-background transition-opacity",
+        className,
+      )}
+    >
+      {playing ? (
+        <HugeiconsIcon icon={PauseIcon} className="size-3" />
+      ) : (
+        <PlayIcon className="size-3" />
+      )}
+    </span>
+  );
+}
+
+export function PlayDot({
+  playing,
+  name,
+  size = 36,
+  className,
+  ...button
+}: ComponentProps<"button"> & {
+  playing: boolean;
+  name: string;
+  size?: number;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={`${playing ? "Pause" : "Play"} ${name}`}
+      title={playing ? "Pause" : "Play"}
+      className={cn(
+        "grid shrink-0 cursor-pointer place-items-center rounded-full bg-foreground text-background outline-none transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-reduce:transition-none disabled:cursor-default disabled:opacity-40",
+        className,
+      )}
+      style={{ width: scaled(size), height: scaled(size) }}
+      {...button}
+    >
+      {playing ? (
+        <HugeiconsIcon
+          icon={PauseIcon}
+          style={{ width: scaled(size * 0.44), height: scaled(size * 0.44) }}
+        />
+      ) : (
+        <PlayIcon style={{ width: scaled(size * 0.44), height: scaled(size * 0.44) }} />
+      )}
+    </button>
+  );
+}
+
+export function FindField({
+  label,
+  value,
+  onChange,
+}: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-2.5 rounded-full bg-wash-5 px-3.5 text-muted-foreground">
+      <HugeiconsIcon
+        icon={Search01Icon}
+        strokeWidth={1.75}
+        className="size-4.5 shrink-0"
+      />
+      <input
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="min-w-0 flex-1 bg-transparent text-ui-14 text-foreground outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+      />
+      {value && (
+        <button
+          type="button"
+          aria-label="Clear the search"
+          title="Clear"
+          onClick={(event) => {
+            onChange("");
+            event.currentTarget.parentElement?.querySelector("input")?.focus();
+          }}
+          className="-mr-1.5 grid size-7 pointer-coarse:size-9 shrink-0 cursor-pointer place-items-center rounded-full outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function RowEnd({
+  says,
+  quick,
+  held = false,
+  off = false,
+  className,
+  children,
+}: {
+  says: ReactNode;
+  quick?: ReactNode;
+  held?: boolean;
+  off?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <span className="relative flex shrink-0 items-center gap-0.5">
+      <span className="grid items-center justify-items-end *:col-start-1 *:row-start-1">
+        <span
+          className={cn(
+            "pointer-events-none whitespace-nowrap pr-1.5 text-right text-ui-13 tabular-nums text-muted-foreground transition-opacity max-sm:hidden",
+            quick &&
+              !off &&
+              "group-hover/row:opacity-0 group-focus-within/row:opacity-0 pointer-coarse:opacity-100!",
+            quick && held && "opacity-0",
+            className,
+          )}
+        >
+          {says}
+        </span>
+        {quick && (
+          <span
+            className={cn(
+              ON_ROW,
+              "flex items-center pointer-coarse:hidden",
+              held && "opacity-100",
+              off && "invisible",
+            )}
+          >
+            {quick}
+          </span>
+        )}
+      </span>
+      <span className={cn("flex items-center", off && "invisible")}>
+        {children}
+      </span>
+    </span>
+  );
+}
+
+export function Pick({
+  on,
+  className,
+  ...button
+}: ComponentProps<"button"> & { on: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      className={cn(on ? STRONG : SOFT, className)}
+      {...button}
+    />
+  );
+}
+
+export function SmallButton({
+  icon,
+  label,
+  className,
+  ...button
+}: ComponentProps<"button"> & { icon: IconSvgElement; label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      className={cn(ICON, className)}
+      {...button}
+    >
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} />
+    </button>
+  );
+}

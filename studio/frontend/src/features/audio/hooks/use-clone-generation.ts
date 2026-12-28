@@ -18,9 +18,10 @@ import {
   referenceTextField,
   shouldAutoTranscribeReference,
 } from "../clone-policy";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { AudioSourceInputHandle } from "../simple/source-context";
+import type { GenerateBlocker } from "../generate-blocker";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
+import { eachTake, seedForTake, useSpeechTakes } from "../takes";
 import { audioToolPanelsFor } from "../tools/registry";
 import {
   audioModelContextFor,
@@ -258,15 +259,21 @@ export function useCloneGeneration({
     const spoken = state.reference;
     if (!(draftText && spoken) || inputBlocker) return;
     const patch = toolRequest.patch;
+    const { two } = useSpeechTakes.getState();
     await runGeneration({
+      title: draftText,
+      workflow: "clone",
+      model,
       requiredOptions: {
         specs: advancedOptionSpecs,
         values: audioOptionValues,
         before: "generating",
       },
-      run: async ({ signal, finishing, show }) => {
+      run: ({ signal, finishing, show }) =>
+        eachTake(async (take, index, last) => {
         const response = await runAudio(
           {
+            ...take,
             workflow: "clone",
             text: draftText,
             language: languageShown ? state.language || null : null,
@@ -277,17 +284,20 @@ export function useCloneGeneration({
                 transcriptField === "hidden" ? null : state.referenceText,
               emotion: patch.inputs?.emotion ?? null,
             },
-            options: {
-              ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
-              ...patch.options,
-            },
+            options: seedForTake(
+              {
+                ...audioOptionsForRequest(advancedOptionSpecs, audioOptionValues),
+                ...patch.options,
+              },
+              index,
+            ),
             speed: patch.speed ?? null,
           },
           signal,
         );
-        finishing();
+        if (last) finishing();
         await show({ response, text: draftText, workflow: "clone" });
-      },
+        }, signal, two),
       refreshAfter: ["success", "stop"],
       failed: "Voice cloning failed.",
       expired: (error) => {
@@ -309,6 +319,7 @@ export function useCloneGeneration({
     runGeneration,
     advancedOptionSpecs,
     audioOptionValues,
+    model,
     toolRequest,
     transcriptField,
     languageShown,

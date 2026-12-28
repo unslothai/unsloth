@@ -201,22 +201,13 @@ test("times read as 0:01.2 and ranges have spoken labels", () => {
   );
 });
 
-test("the range select is neutral, static and keyboard reachable", () => {
-  const source = readSrc("features/audio/components/waveform-range-select.tsx");
-  assert.match(
-    source,
-    /var\(--foreground\)_calc\(10%\*var\(--contrast-wash-gain,1\)\)/,
-  );
-  assert.match(source, /ring-1/);
-  assert.match(source, /font-mono/);
+test("the parts of a song are dragged out of its wave, and reachable from the keyboard", () => {
+  const source = readSrc("features/audio/simple/parts-pick.tsx");
+  assert.match(source, /role="slider"\s*tabIndex=\{ready \? 0 : -1\}/);
   assert.match(
     source,
     /event\.key === "Delete" \|\| event\.key === "Backspace"/,
   );
   assert.match(source, /rangeLabel\(/);
   assert.match(source, /setPointerCapture/);
-  assert.doesNotMatch(source, /animate-|transition-/);
-  const waveform = readSrc("features/audio/components/waveform.tsx");
-  assert.match(waveform, /border-dashed/);
-  assert.doesNotMatch(waveform, /animate-|transition-/);
 });

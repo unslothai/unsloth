@@ -26,6 +26,7 @@ export interface LibrarySettings {
   showFineTunes: boolean;
   confirmDelete: boolean;
   imageInfoStamp: boolean;
+  plainAudioArt: boolean;
 }
 
 export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
@@ -53,6 +54,7 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   showFineTunes: true,
   confirmDelete: true,
   imageInfoStamp: false,
+  plainAudioArt: false,
 };
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;

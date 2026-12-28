@@ -13,10 +13,10 @@ import {
   selectionExpired,
   sourceRefOf,
 } from "../audio-run-request";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
+import type { AudioSourceInputHandle } from "../simple/source-context";
 import { buildEditRun, editAdapterFor, editPhaseLabel } from "../edit-adapters";
 import { type EditBlockerActionId, editBlocker } from "../edit-policy";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { GenerateBlocker } from "../generate-blocker";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioEditStore } from "../stores/audio-edit-store";
 import { audioToolPanelsFor } from "../tools/registry";
@@ -246,6 +246,9 @@ export function useEditGeneration({
     const recording = state.source;
     if (!(recording && adapter) || inputBlocker) return;
     await runGeneration({
+      title: state.edited,
+      workflow: "edit",
+      model,
       requiredOptions: {
         specs: advancedOptionSpecs,
         values: audioOptionValues,
@@ -282,6 +285,7 @@ export function useEditGeneration({
     });
   }, [
     adapter,
+    model,
     inputBlocker,
     runGeneration,
     advancedOptionSpecs,

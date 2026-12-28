@@ -33,6 +33,17 @@ interface AudioCloneState {
 
 const MAX_TOOL_VALUES = 200;
 
+export const withoutCopiedVoices = (values: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(values).filter(
+      ([key, value]) =>
+        !(
+          key.endsWith(":speak-voice") &&
+          (value as { source?: unknown } | null)?.source === "saved"
+        ),
+    ),
+  );
+
 export const useAudioCloneStore = create<AudioCloneState>()(
   persist(
     (set) => ({
@@ -89,6 +100,14 @@ export const useAudioCloneStore = create<AudioCloneState>()(
         language: state.language,
         toolValues: state.toolValues,
       }),
+      merge: (stored, state) => {
+        const kept = (stored ?? {}) as Partial<AudioCloneState>;
+        return {
+          ...state,
+          ...kept,
+          toolValues: withoutCopiedVoices(kept.toolValues ?? {}),
+        };
+      },
     },
   ),
 );

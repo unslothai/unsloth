@@ -20,7 +20,7 @@ interface AudioVoicesState {
   save: (request: AudioVoiceCreateRequest) => Promise<AudioVoice>;
   rename: (
     id: string,
-    patch: Pick<AudioVoice, "name" | "transcript" | "language">,
+    patch: Pick<AudioVoice, "name" | "transcript" | "language" | "description" | "tags">,
   ) => Promise<void>;
   remove: (id: string) => Promise<void>;
   confirmGone: (id: string) => Promise<boolean>;

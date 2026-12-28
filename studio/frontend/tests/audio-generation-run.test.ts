@@ -19,7 +19,7 @@ async function page({ released, showing = "speak" }: { released?: boolean; showi
     setBusy: call("busy"),
     updateGenerationPhase: call("phase"),
     setMode: call("mode"),
-    setAdvancedOpen: call("advanced"),
+    setSettingsOpen: call("settings"),
     refreshStatus: async () => call("status")(),
     activeRef: { current: true },
     modeRef: { current: showing },
@@ -87,7 +87,7 @@ test("nothing is sent when Transcribe keeps its model, a check fails or an optio
     run,
     requiredOptions: { specs: [{ name: "steps" }] as never, values: {}, before: "converting" },
   });
-  assert.deepEqual(missing.calls, [...STARTED, ...ENDED, "advanced true", "toast Set steps in Advanced before converting."]);
+  assert.deepEqual(missing.calls, [...STARTED, ...ENDED, "settings true", "toast Set steps in the settings before converting."]);
 });
 
 test("a failure says why and reads the status again; an expired upload has its own card and no toast", async () => {

@@ -312,12 +312,12 @@ function readAloudError(
 ): Error {
   if (/no model loaded|not an audio model/i.test(detail)) {
     return new Error(
-      "No Unsloth speech model is loaded. Open Audio › Text to Speech and load one, then try again.",
+      "No Unsloth speech model is loaded. Open Audio and load one, then try again.",
     );
   }
   if (model && /downloaded but not loaded|is not loaded/i.test(detail)) {
     return new Error(
-      "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio › Text to Speech.",
+      "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio.",
     );
   }
   // Only this 404 is about the voice; another one must not drop the user's choice.
@@ -332,7 +332,7 @@ function readAloudError(
   }
   if (voiceId && /can clone a voice/i.test(detail)) {
     return new Error(
-      "The loaded model can't use saved voices. Load a voice-cloning model in Audio › Text to Speech, or choose Model's own voice in Settings → Voice.",
+      "The loaded model can't use saved voices. Load a voice-cloning model in Audio, or choose Model's own voice in Settings → Voice.",
     );
   }
   return new Error(detail);
