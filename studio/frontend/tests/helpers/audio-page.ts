@@ -262,9 +262,10 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     if (name in stubs) return stubs[name];
     const base = name.startsWith("@/") ? join(SRC, name.slice(2)) : name.startsWith(".") ? join(dirname(from), name) : null;
     const file = base && [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")].find((path) => existsSync(path) && statSync(path).isFile());
-    const own = file && audioStubs[file.slice(AUDIO.length + 1)];
+    const at = file ? file.replaceAll("\\", "/") : "";
+    const own = file && audioStubs[at.slice(AUDIO.length + 1)];
     if (own) return own;
-    if (file && (file.startsWith(AUDIO) ? !DRAWN.test(file) || REAL_TSX.test(file) : /model-catalog\.ts$|dictation-models\.ts$/.test(file)))
+    if (file && (file.startsWith(AUDIO) ? !DRAWN.test(at) || REAL_TSX.test(at) : /model-catalog\.ts$|dictation-models\.ts$/.test(at)))
       return load(file);
     const key = file ?? name;
     if (!others.has(key)) others.set(key, plain());
