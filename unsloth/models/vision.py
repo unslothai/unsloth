@@ -162,6 +162,14 @@ def _is_bare_feature_extractor(processor):
     return isinstance(processor, FeatureExtractionMixin)
 
 
+def _run_custom_datatype(code, root):
+    """Runs a model's registered dtype code (`register_custom_dtype`) with `name` and `module` of every module of `root`."""
+    code = compile(code, "<custom dtype>", "exec")
+    with torch.no_grad():
+        for name, module in root.named_modules():
+            exec(code, globals(), {"name": name, "module": module})
+
+
 def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs):
     """A BERT classifier counts positions from the left, so non-generating models keep their published side."""
     from ..save import _never_generates
@@ -2998,7 +3006,8 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     # Encoder-decoders keep their own pad (T5: pad 0, EOS 1), used to infer the encoder mask.
     default_pad_token_id = model_eos_token_id
     config_pad_token_id = getattr(self.config, "pad_token_id", None)
-    is_dia = getattr(self.config, "model_type", None) == "dia"
+    model_type = getattr(self.config, "model_type", None)
+    is_dia = model_type == "dia"
     if is_dia:
         # Dia's audio pad fills its delay pattern; EOS there breaks the DAC decode (#2560).
         decoder_pad_token_id = getattr(
@@ -3006,10 +3015,16 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         )
         if decoder_pad_token_id is not None:
             config_pad_token_id = decoder_pad_token_id
+    override_pad = False
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
+        # TRL supplies the tokenizer's pad, not necessarily Dia's audio pad or T5's encoder pad.
+        override_pad = model_type in ("dia", "t5") and _decode_graphs.rl_generating()
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", default_pad_token_id),
+        overwrite = override_pad,
     )
 
     try:
@@ -6345,6 +6360,11 @@ class FastBaseModel:
                             ),
                             keep_fp8_experts_below_sm89(_keep_fp8_experts),
                         ):
+                            if _block_swap_state is not None and custom_datatype is not None:
+                                # A layer that goes to disk while loading is cast first: later it has no values.
+                                _block_swap_state.before_spill = functools.partial(
+                                    _run_custom_datatype, custom_datatype
+                                )
                             try:
                                 model = auto_model.from_pretrained(
                                     model_name,
@@ -6689,9 +6709,8 @@ class FastBaseModel:
                 ) and hasattr(module, "weight"):
                     module._pre_set_compute_dtype = torch.float32
         if custom_datatype is not None:
+            _run_custom_datatype(custom_datatype, model)
             with torch.no_grad():
-                for jj, (name, module) in enumerate(model.named_modules()):
-                    exec(custom_datatype)
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 

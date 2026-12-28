@@ -8,12 +8,19 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from core.inference import tool_facts
 from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
-from core.inference.tool_loop_controller import ToolLoopController, restore_replayed_tool_results
+from core.inference.tool_loop_controller import (
+    ToolLoopController,
+    own_output,
+    restore_replayed_tool_results,
+)
 
 
 def _tool(name: str) -> dict:
@@ -154,3 +161,83 @@ def test_a_forced_retrieval_card_replays_as_its_own_exchange():
     )
     cards = [e for e in built["events"] if e["type"] in ("tool_start", "tool_end")]
     assert [c["provenance"] for c in cards] == [{"source": "local"}, {"source": "local"}]
+
+
+_STUDIO = "mcp__unsloth__"
+
+
+@pytest.mark.parametrize(
+    "name, media",
+    [
+        ("generate_image", True),
+        ("edit_picture", True),
+        ("generate_video", True),
+        (_STUDIO + "generate_image", True),
+        (_STUDIO + "generate_audio", True),
+        (_STUDIO + "generate_video", True),
+        (_STUDIO + "get_job", False),
+        ("mcp__other__generate_image", False),
+        ("python", False),
+        ("web_search", False),
+    ],
+)
+def test_a_refused_picture_clip_or_sound_is_not_tried_with_other_tools(name, media):
+    if name.startswith("mcp__"):
+        tool = {"name": name.split("__")[2]}
+        tool_facts.note_mcp_tool(name, tool, studio = name.startswith(_STUDIO))
+    refusal = "Error: no downloaded image model matches 'org/model'."
+    controller = ToolLoopController(tools = [_tool(name)])
+    call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    completion = controller.record_result(controller.prepare_call(call), refusal)
+    seen = completion.model_message()
+    assert seen["content"].startswith(refusal)
+    assert ("different approach" in seen["content"]) is not media
+    assert ("tell the user in plain words" in seen["content"]) is media
+    tool_facts._mcp_media.discard(name)
+    once = restore_replayed_tool_results([_saved(completion)])
+    assert once == [seen] == restore_replayed_tool_results(once)
+    assert own_output(seen["content"]) == refusal
+
+
+def _saved(completion) -> dict:
+    ended = completion.tool_end_payload()
+    message = {**completion.model_message(), "content": ended["result"]}
+    if suffix := ended["provenance"].get("model_suffix"):
+        message["extra_content"] = {"studio_model_suffix": suffix}
+    return message
+
+
+@pytest.mark.parametrize("name", ["generate_image", _STUDIO + "generate_image"])
+def test_a_refused_picture_saved_before_the_media_note_replays_as_it_was_sent(name):
+    tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = True)
+    refusal = "Error: no downloaded image model matches 'org/model'."
+    saved = {"role": "tool", "name": name, "content": refusal}
+    assert restore_replayed_tool_results([saved])[0]["content"] == refusal + TOOL_ERROR_NUDGE
+
+
+def test_a_server_that_takes_over_the_name_gets_the_common_note():
+    name = _STUDIO + "generate_image"
+    for studio in (True, False, True):
+        tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = studio)
+        assert tool_facts.makes_media(name) is studio
+
+
+@pytest.mark.parametrize(
+    "envelope", ["", '\n__MCP_IMAGES__:[{"mimeType": "image/png", "data": "iVBORw0KGgo="}]']
+)
+def test_the_note_under_the_last_refusal_of_a_picture_is_replayed(envelope):
+    name = _STUDIO + "generate_image"
+    tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = True)
+    refusal = "Error: no downloaded image model matches 'org/model'."
+    controller = ToolLoopController(tools = [_tool(name)])
+    for _ in range(2):
+        controller.begin_batch()
+        call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+        completion = controller.record_result(controller.prepare_call(call), refusal + envelope)
+    seen = completion.model_message()
+
+    assert seen["content"].endswith(tool_facts.MEDIA_GIVES_UP_NOTE)
+    assert own_output(seen["content"]) == refusal
+    replayed = restore_replayed_tool_results([_saved(completion)])
+    assert replayed == [{**seen, "content": seen["content"] + envelope}]
+    assert restore_replayed_tool_results(replayed) == replayed

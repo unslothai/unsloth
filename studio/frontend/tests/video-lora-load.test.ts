@@ -11,6 +11,7 @@ import {
   MAX_VIDEO_LORAS,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraMayStay,
   videoLoraReloadNeeded,
   videoLoraSpecs,
   videoLoraStrengthOnly,
@@ -154,6 +155,21 @@ test("only a full pipeline load offers LoRAs; an older backend reads as none bak
   assert.deepEqual(bakedVideoLoraSpecs(status({ loaded: false, baked_lora_specs: [{ id: "a", weight: 1 }] })), []);
 });
 
+test("another LoRA on a model that can keep it is applied, not reloaded", () => {
+  const held = status({
+    baked_loras: ["a"],
+    baked_lora_specs: [{ id: "a", weight: 1 }],
+    lora_change_in_place: true,
+  });
+  assert.equal(videoLoraMayStay([{ id: "b", weight: 1 }], held), true);
+  assert.equal(videoLoraMayStay([{ id: "a", weight: 1 }, { id: "b", weight: 0.5 }], held), true);
+  assert.equal(videoLoraMayStay([{ id: "a", weight: 1 }], held), false);
+  assert.equal(videoLoraMayStay([], held), false);
+  assert.equal(videoLoraMayStay([{ id: "b", weight: 1 }], { ...held, lora_change_in_place: false }), false);
+  const page = readSrc("features/video/video-page.tsx");
+  assert.match(page, /mayStay=\{videoLoraMayStay\(loraSelection, status\)\}/);
+});
+
 test("a trained adapter deploys under its catalog stem", () => {
   assert.equal(trainedLoraId("/home/u/.unsloth/studio/loras/diffusion/ltx2_tarot.safetensors"), "ltx2_tarot");
   assert.equal(trainedLoraId("C:\\studio\\loras\\diffusion\\wan_clip.SAFETENSORS"), "wan_clip");
@@ -180,8 +196,8 @@ test("the video load and Reapply carry the selection; single-file loads never do
   );
   const reapply = page.slice(page.indexOf("const handleReapply = useCallback("));
   assert.match(
-    reapply.slice(0, 1000),
-    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[handleLoad, loraSelection, status\]\);/,
+    reapply.slice(0, 1200),
+    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[loadOrStage, loraSelection, status\]\);/,
   );
 });
 
@@ -189,7 +205,7 @@ test("the load panel shows the picker on pipeline loads, the baked set, and Relo
   const page = readSrc("features/video/video-page.tsx");
   assert.match(
     page,
-    /\{loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
+    /\{!hosted && loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*mayStay=\{videoLoraMayStay\(loraSelection, status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
   );
   assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined\)/);
   const field = readSrc("features/video/video-lora-field.tsx");

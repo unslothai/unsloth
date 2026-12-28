@@ -20,7 +20,7 @@ gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
 from safetensors.torch import save_file  # noqa: E402
 
 import core.inference.video as video_mod  # noqa: E402
-from core.inference import video_lora  # noqa: E402
+from core.inference import video_gguf_lora, video_lora  # noqa: E402
 from core.inference.video_families import detect_video_family  # noqa: E402
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
@@ -1289,3 +1289,44 @@ def test_another_gguf_is_not_a_strength_change(monkeypatch, tmp_path):
         assert mark and mark == video_mod._local_file_mark(str(tmp_path), file.name)
     assert video_mod._local_file_mark("unsloth/LTX-2.5-GGUF", file.name) is None
     assert video_mod._local_file_mark(str(tmp_path), None) is None
+
+
+@pytest.mark.parametrize("rocm", [False, True])
+def test_full_strength_factors_stay_in_their_file_and_still_take_a_new_strength(
+    monkeypatch, tmp_path, rocm
+):
+    from safetensors.torch import save_file
+
+    monkeypatch.setattr(
+        "core.inference.rocm_shared_mapping.shared_mapping_wanted", lambda *_a: rocm
+    )
+    g = torch.Generator().manual_seed(0)
+    state = {
+        "diffusion_model.proj.lora_A.weight": torch.randn(4, 32, generator = g).bfloat16(),
+        "diffusion_model.proj.lora_B.weight": torch.randn(16, 4, generator = g).bfloat16(),
+    }
+    path = tmp_path / "one.safetensors"
+    save_file(state, str(path))
+    before = path.read_bytes()
+
+    def build(strength):
+        module = torch.nn.Module()
+        module.proj = torch.nn.Linear(32, 16, bias = False, dtype = torch.bfloat16)
+        torch.nn.init.zeros_(module.proj.weight)
+        deltas = video_lora.read_deltas([(str(path), strength)], family = "ltx-2.5", as_stored = True)
+        read = [t.data_ptr() for t in deltas["proj"][0][:2]]
+        video_gguf_lora.attach_(module, deltas)
+        name = video_lora.SIDE_BRANCH_ADAPTER
+        held = [module.proj.lora_A[name].weight, module.proj.lora_B[name].weight]
+        return module, held, [t.data_ptr() for t in held] == read
+
+    module, held, same_pages = build(1.0)
+    assert same_pages is not rocm
+    assert torch.equal(held[0], state["diffusion_model.proj.lora_A.weight"])
+    assert torch.equal(held[1], state["diffusion_model.proj.lora_B.weight"])
+    assert build(0.5)[2] is False
+    video_lora.rescale_side_branch_(module, [(str(path), 0.5)], family = "ltx-2.5")
+    x = torch.randn(2, 32, generator = g).bfloat16()
+    with torch.no_grad():
+        assert torch.equal(module.proj(x), build(0.5)[0].proj(x))
+    assert path.read_bytes() == before

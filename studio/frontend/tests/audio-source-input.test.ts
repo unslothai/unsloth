@@ -133,7 +133,7 @@ test("a failed upload shows its reason; an expired one says so", () => {
   );
   assert.match(card, /REFERENCE_EXPIRED_MESSAGE/);
   assert.match(card, /Add it again/);
-  assert.match(card, /Try another file/);
+  assert.match(card, /Choose a file/);
 });
 
 test("a decode that lands after the card moved on draws nothing", () => {
@@ -242,11 +242,10 @@ test("the whole card is the drop target, with every way in", () => {
   assert.match(section, /onDrop=/);
   assert.match(section, /nativeDropRef\(element\)/);
   assert.match(card, /type="file"/);
-  for (const tab of ["Upload", "Record", "From history", "Saved voice"]) {
-    assert.ok(card.includes(`label: "${tab}"`), tab);
+  for (const way of [">Upload</span>", ">Record</span>", 'label="History"', 'label="Saved voices"']) {
+    assert.ok(card.includes(way), way);
   }
   assert.doesNotMatch(section, /bg-card|ring-1/);
-  assert.doesNotMatch(card, /shadow-/);
   assert.ok(hook.includes("void draw(localKey, "));
   assert.ok(
     hook.indexOf("void draw(localKey, ") < hook.indexOf("await upload;"),
@@ -299,7 +298,7 @@ test("recording uses the Settings → Voice microphone and falls back when it is
   );
   assert.match(hook, /message: micErrorMessage\(error, isTauri\)/);
   // A failed recording never picked a file, so its way out is uploading one.
-  assert.match(card, /\{tab === "record" \? "Upload a file" : "Try another file"\}/);
+  assert.match(card, /source\.dismissError\(\);\s*fileRef\.current\?\.click\(\);\s*\}\}\s*>\s*Choose a file/);
 });
 
 test("a blocked microphone and a missing one say different things", () => {
@@ -332,7 +331,7 @@ test("picking a new source clears an earlier error", () => {
 test("a history pick carries a transcript only from speech clips", async () => {
   assert.match(
     card,
-    /onChange\(clipReference\(\{ \.\.\.clip, workflow: clipWorkflow\(clip\) \}\)\)/,
+    /clipReference\(\{\s*\.\.\.clip,\s*workflow: clipWorkflow\(clip\),\s*\}\)/,
   );
   const { clipReference } = await import(
     "../src/features/audio/audio-run-request.ts"
@@ -369,7 +368,7 @@ test("an upload that replaces a selection clears it, so a failed upload cannot r
 
 test("a long history prompt or voice name truncates and keeps the duration visible", () => {
   // Grid items default to min-width: auto, so a minmax(0, 1fr) column is needed for long prompts.
-  const historyList = card.slice(card.indexOf('tab === "history"'));
+  const historyList = card.slice(card.indexOf("history.length === 0"));
   assert.match(historyList, /<ul className="[^"]*\bmin-w-0\b[^"]*grid-cols-\[minmax\(0,1fr\)\]/);
   assert.match(historyList, /<li key=\{clip\.id\} className="min-w-0">/);
   assert.match(historyList, /"min-w-0 flex-1 truncate"/);

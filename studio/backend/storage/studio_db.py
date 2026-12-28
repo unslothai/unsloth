@@ -27,6 +27,7 @@ import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Optio
 
 
 from core import chat_originals
-from storage import db_repair, sqlite_gate
+from storage import db_repair, sqlite_gate, usage_cap_db
 from utils.account_context import is_owner_context
 from utils.paths import (
     ensure_account_dir,
@@ -538,6 +539,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    if "instructions_file" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN instructions_file TEXT")
     if "skill_choices" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN skill_choices TEXT")
     if "folder_skills" not in chat_project_cols:
@@ -978,6 +981,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_prompt_entries_created_at ON prompt_entries(created_at)"
     )
+    prompt_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(prompt_entries)").fetchall()
+    }
+    for column in ("kind", "item_id"):
+        if column not in prompt_columns:
+            conn.execute(f"ALTER TABLE prompt_entries ADD COLUMN {column} TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS prompt_lists (
@@ -1480,6 +1489,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     _ensure_character_schema(conn)
+    usage_cap_db.ensure_schema(conn)
     inventory_state = conn.execute(
         """
         SELECT inventory_version, dirty
@@ -1588,7 +1598,33 @@ def _prompt_entry_from_row(row: sqlite3.Row) -> dict:
         "text": row["text"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+        "kind": row["kind"],
+        "itemId": row["item_id"],
     }
+
+
+_UPSERT_PROMPT_ENTRY = """
+    INSERT INTO prompt_entries (id, name, text, created_at, updated_at, kind, item_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        text = excluded.text,
+        updated_at = excluded.updated_at,
+        kind = COALESCE(excluded.kind, kind),
+        item_id = COALESCE(excluded.item_id, item_id)
+"""
+
+
+def _prompt_entry_values(entry: dict) -> tuple:
+    return (
+        entry["id"],
+        entry["name"],
+        entry["text"],
+        entry["createdAt"],
+        entry["updatedAt"],
+        entry.get("kind"),
+        entry.get("itemId"),
+    )
 
 
 def list_prompt_entries() -> list[dict]:
@@ -1603,25 +1639,10 @@ def list_prompt_entries() -> list[dict]:
 def upsert_prompt_entry(entry: dict) -> dict:
     conn = get_connection()
     try:
-        conn.execute(
-            """
-            INSERT INTO prompt_entries (id, name, text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                text = excluded.text,
-                updated_at = excluded.updated_at
-            """,
-            (
-                entry["id"],
-                entry["name"],
-                entry["text"],
-                entry["createdAt"],
-                entry["updatedAt"],
-            ),
-        )
+        conn.execute(_UPSERT_PROMPT_ENTRY, _prompt_entry_values(entry))
         conn.commit()
-        return entry
+        row = conn.execute("SELECT * FROM prompt_entries WHERE id = ?", (entry["id"],)).fetchone()
+        return _prompt_entry_from_row(row) if row else entry
     finally:
         conn.close()
 
@@ -1640,17 +1661,7 @@ def bulk_upsert_prompt_entries(entries: list[dict]) -> int:
         return 0
     conn = get_connection()
     try:
-        conn.executemany(
-            """
-            INSERT INTO prompt_entries (id, name, text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                text = excluded.text,
-                updated_at = excluded.updated_at
-            """,
-            [(e["id"], e["name"], e["text"], e["createdAt"], e["updatedAt"]) for e in entries],
-        )
+        conn.executemany(_UPSERT_PROMPT_ENTRY, [_prompt_entry_values(e) for e in entries])
         conn.commit()
         return len(entries)
     finally:
@@ -1780,7 +1791,13 @@ def get_connection(
             schema_path = db_path.resolve()
             if schema_path not in _schema_ready:
                 try:
-                    _ensure_schema(conn)
+                    try:
+                        _ensure_schema(conn)
+                    except sqlite3.OperationalError as exc:
+                        if not re.search("duplicate column|already exists", str(exc)):
+                            raise
+                        conn.rollback()
+                        _ensure_schema(conn)
                     conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.
                     _schema_ready.update((schema_path, db_path))
@@ -2649,6 +2666,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "id": data["id"],
         "name": data["name"],
         "instructions": data.get("instructions") or "",
+        "instructionsFile": data.get("instructions_file"),
         "mcpServerIds": _json_loads(data.get("mcp_server_ids"), None),
         "skillChoices": _json_loads(data.get("skill_choices"), None) or {},
         "folderSkills": bool(data.get("folder_skills")),
@@ -3203,6 +3221,7 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
         for column in (
             "name",
             "instructions",
+            "instructions_file",
             "mcp_server_ids",
             "skill_choices",
             "folder_skills",
@@ -4085,9 +4104,9 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
+                (id, name, instructions, instructions_file, mcp_server_ids, skill_choices, root_path, memory_mode,
                  archived, created_at, updated_at, working_folders)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -4100,6 +4119,7 @@ def upsert_chat_project(
                 project["id"],
                 project["name"],
                 project.get("instructions") or "",
+                project.get("instructionsFile") or None,
                 json.dumps(project.get("mcpServerIds")),
                 json.dumps(project.get("skillChoices") or {}),
                 root_path,
@@ -4129,6 +4149,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     allowed = {
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
+        "instructionsFile": ("instructions_file", patch.get("instructionsFile")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
         # Merged in the database, where null drops a name, so two clients cannot undo each other.
         "skillChoices": ("skill_choices", json.dumps(patch.get("skillChoices") or {})),
@@ -4157,12 +4178,20 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     if not assignments:
         return get_chat_project(id)
 
+    where = "id = ?"
+    values.append(id)
+    if "instructionsFile" in patch:
+        where += " AND working_folder IS ?"
+        values.append(patch.get("instructionsFileFor"))
     conn = get_connection()
     try:
-        conn.execute(
-            f"UPDATE chat_projects SET {', '.join(assignments)} WHERE id = ?",
-            (*values, id),
+        result = conn.execute(
+            f"UPDATE chat_projects SET {', '.join(assignments)} WHERE {where}", values
         )
+        if not result.rowcount and "instructionsFile" in patch:
+            raise ProjectWorkingFolderConflictError(
+                "The project folder changed. Choose the file again."
+            )
         conn.commit()
         row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
         return _chat_project_from_row(row) if row is not None else None
@@ -4194,6 +4223,8 @@ def set_chat_project_working_folder(
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
             "working_folder_stable_identity = ?, updated_at = ?, "
+            "instructions_file = CASE WHEN working_folder IS ? AND working_folder IS ? "
+            "THEN instructions_file END, "
             "folder_skills = (folder_skills AND working_folder IS ?), working_folders = ? "
             "WHERE id = ?",
             (
@@ -4201,6 +4232,8 @@ def set_chat_project_working_folder(
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
+                path,
+                same_folder,
                 same_folder,
                 json.dumps(folders),
                 id,
@@ -7231,6 +7264,44 @@ def _settings_reader(db_path: Path) -> _SettingsReader | None:
     if current is not reader:
         _close_reader(reader)
     return current
+
+
+def usage_home_key():
+    studio = os.getenv("UNSLOTH_STUDIO_HOME") or os.getenv("STUDIO_HOME")
+    return (studio, None, None) if studio else (None, os.getenv("UNSLOTH_HOME"), os.getenv("HOME"))
+
+
+@lru_cache(maxsize = 1)
+def _owner_usage_path(home: tuple) -> Path:
+    return studio_db_path()
+
+
+on_wal_keeper_closed(_owner_usage_path.cache_clear)
+
+
+@contextmanager
+def usage_connection(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    if is_owner_context():
+        path = _owner_usage_path(usage_home_key())
+    else:
+        path = studio_db_path()
+        ensure_account_dir(path.parent)
+    reader = _settings_reader(path)
+    with _settings_reader_lock:
+        borrowed = (
+            reader and _settings_readers.get(path) is reader and reader.busy.acquire(blocking = False)
+        )
+    if not borrowed:
+        with connection(begin) as conn:
+            yield conn
+        return
+    try:
+        with reader.conn as conn:
+            if begin:
+                conn.execute(begin)
+            yield conn
+    finally:
+        reader.busy.release()
 
 
 def _shared_read_rows(sql: str, params: tuple | list) -> list:

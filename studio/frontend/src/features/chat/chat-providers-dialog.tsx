@@ -104,7 +104,11 @@ import {
   normalizeCustomReasoningConfig,
 } from "./custom-reasoning";
 import { normalizeProviderBaseUrl } from "./provider-base-url";
-import { resolveProviderCredentialEdit } from "./provider-credential-edit";
+import {
+  OTHER_SERVER_MESSAGE,
+  pointsToAnotherServer,
+  resolveProviderCredentialEdit,
+} from "./provider-credential-edit";
 import {
   externalMaxTokensUnboundedAtMax,
   getExternalMinOutputTokens,
@@ -375,7 +379,7 @@ function shouldShowProviderApiType(providerType: string): boolean {
 }
 
 const PROVIDERS_INTRO =
-  "Use cloud providers, your own servers and other computers running Unsloth in chat. Those with image models also work in Images.";
+  "Use cloud providers, your own servers and other computers running Unsloth in chat. Those with image or video models also work in Images and Video.";
 
 type FormCheck =
   | { state: "checking" }
@@ -1141,6 +1145,23 @@ export function ChatProvidersSettings({
       : baseUrl;
   }
 
+  function savedServerUrl(provider: ExternalProviderConfig): string {
+    const entry = registryByType.get(toExternalBackendProviderType(provider.providerType));
+    return provider.baseUrl || entry?.base_url || "";
+  }
+
+  function savedKeyStaysBehind(): boolean {
+    if (!editingProvider || clearApiKeyRequested) return false;
+    try {
+      return pointsToAnotherServer(
+        savedServerUrl(editingProvider),
+        parseBaseUrlForProvider(baseUrlDraft, false, providerType),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function parseFirstTokenMinutes(): number | null {
     if (firstTokenModeDraft !== "custom") return firstTokenModeDraft === "unlimited" ? 0 : null;
     const trimmed = firstTokenMinutesDraft.trim();
@@ -1237,7 +1258,7 @@ export function ChatProvidersSettings({
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
       // The saved key only goes to the saved server, so the backend would list that server's models.
-      toast.info("Save the new Base URL first, then load its models.");
+      toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then load its models.");
       return null;
     }
     const typedKey = apiKey.trim();
@@ -1409,7 +1430,7 @@ export function ChatProvidersSettings({
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
       // The saved key only goes to the saved server, so the check would answer for that one.
-      toast.info("Save the new Base URL first, then test it.");
+      toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then test it.");
       return;
     }
     const request = ++formCheckRequestRef.current;
@@ -1756,6 +1777,9 @@ export function ChatProvidersSettings({
         isEditingCustomProvider,
         existing.providerType,
       );
+      if (credentialEdit.action === "keep" && pointsToAnotherServer(savedServerUrl(existing), baseUrl)) {
+        throw new Error(OTHER_SERVER_MESSAGE);
+      }
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
@@ -3692,7 +3716,7 @@ export function ChatProvidersSettings({
               checked={connectionsEnabled}
               onCheckedChange={setConnectionsEnabled}
               aria-label="Enable model providers"
-              title="Turn model providers on or off in chat and Images. API access is managed separately."
+              title="Turn model providers on or off in chat, Images and Video. API access is managed separately."
             />
           </label>
         </div>

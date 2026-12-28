@@ -255,6 +255,15 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _windows_gpu_listing(monkeypatch, _no_real_cuda_device_query):
+    module = sys.modules.get("utils.hardware.nvidia")
+    if module is not None:
+        monkeypatch.setattr(
+            module, "_windows_has_no_nvidia_pci_device", lambda: False, raising = False
+        )
+
+
+@pytest.fixture(autouse = True)
 def _no_real_data_recipes_install(monkeypatch):
     try:
         from core.data_recipe import packages

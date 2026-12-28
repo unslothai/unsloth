@@ -374,6 +374,7 @@ export interface InferenceStatusResponse {
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
   memory_warning?: string | null;
+  gpu_memory_squeezed?: boolean | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;
@@ -691,6 +692,7 @@ export interface OpenAIChatCompletionsRequest {
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;
+  temporary_chat_draft?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
@@ -720,6 +722,7 @@ export interface OpenAIChatCompletionsRequest {
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
   background_tool_calls?: boolean;
+  no_questions?: "skipped" | "queued";
   session_id?: string;
   user_message_id?: string;
   cancel_id?: string;
@@ -763,6 +766,7 @@ export interface OpenAIChatChunk {
   timings?: Record<string, number>;
   quote_cut?: boolean;
   repeating?: boolean;
+  token_limit?: boolean;
   reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
