@@ -1582,7 +1582,7 @@ def known_degraded() -> bool:
 
 
 def reachable() -> bool:
-    """Probes an embedder only if loaded, failed before or pending download: empty input upsets llama."""
+    """Asks the embedder only if it is loaded, failed before or is still to be downloaded."""
     global _UNREACHABLE
     _UNREACHABLE = not _can_encode_and_store()
     return not _UNREACHABLE
