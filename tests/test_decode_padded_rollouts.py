@@ -85,16 +85,17 @@ def graphs(monkeypatch):
     """On the CPU a "graph" reruns the captured step with the buffers it was captured with."""
     log = types.SimpleNamespace(captured = [], attended = 0, written = 0, fail = False)
 
-    def attend(*args):
+    def attend(Q, cache, *args):
         log.attended += 1
         if log.fail:
             raise RuntimeError("no kernel here")
-        return _attend(*args)
+        log.built.add(D.kernel_key(cache, Q.shape[1]))
+        return _attend(Q, cache, *args)
 
     def capture(
         state, model, decode, logits, mask_fn, s, rope_len, past, autocast, mask, seq_len, span = None, padded = False
     ):  # fmt: skip
-        keep, drop = (s["attend"], None) if padded else (None, None)
+        keep, drop = (s["attend"], None) if padded else (s.get("keep"), s.get("drop"))
         step = types.SimpleNamespace(
             statics = G._StepStatics(rope_len, s["slot"], span, keep, drop), logits = None
         )
@@ -123,6 +124,8 @@ def graphs(monkeypatch):
 
     monkeypatch.setattr(D, "decode_attention", attend)
     monkeypatch.setattr(D, "supported", lambda *args: True)
+    log.built = set()
+    monkeypatch.setattr(D, "BUILT", log.built)
     monkeypatch.setattr(G, "_capture", capture)
     monkeypatch.setattr(G, "_padding_on_gpu", padding)
     monkeypatch.setattr(G, "_fingerprint", lambda *args: 1)
@@ -148,31 +151,47 @@ def _batch(*pads, length = 9):
 
 
 @pytest.mark.parametrize("name", ["llama", "qwen3"])
-def test_one_graph_for_every_length(name, graphs, monkeypatch):
+@pytest.mark.parametrize(
+    "pads, others", [((0, 4, 2), (3, 0, 5)), ((0, 0), (0, 0)), ((0,), (0,)), ((3,), (0,)), ((0, 0), (1, 0))]
+)  # fmt: skip
+def test_one_graph_for_every_length(name, pads, others, graphs, monkeypatch):
     model, _ = _model(name, monkeypatch)
-    batch = _batch(0, 4, 2)
+    monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 0)
+    batch = _batch(*pads)
     monkeypatch.setattr(G, "ENABLED", False)
     eager = _generate(model, 40, **batch)
     assert not graphs.captured
     monkeypatch.setattr(G, "ENABLED", True)
     assert torch.equal(_generate(model, 40, **batch), eager)
     stats = G.stats(model)
-    assert graphs.captured == [(3, True)], graphs.captured
+    assert graphs.captured == [(len(pads), True)], graphs.captured
     assert (
         stats["replays"] >= 36 and stats["disabled"] is None and stats["padded_off"] is None
     ), stats
     assert graphs.written == 1
-    other = _batch(3, 0, 5)
+    other = _batch(*others)
     out = _generate(model, 40, **other)
-    assert graphs.written == 2
+    assert graphs.written == 2 and len(graphs.captured) == 1
     monkeypatch.setattr(G, "ENABLED", False)
     assert torch.equal(_generate(model, 40, **other), out)
 
 
-@pytest.mark.parametrize("why", ["no padding", "one row", "switched off", "sliding window"])
+@pytest.mark.parametrize(
+    "why", ["no padding", "one row", "one padded row", "switched off", "sliding window", "power of two spans"]
+)  # fmt: skip
 def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     model, _ = _model("llama", monkeypatch)
-    batch = _batch(*{"no padding": (0, 0, 0), "one row": (3,)}.get(why, (0, 4, 2)))
+    pads = {
+        "no padding": (0, 0, 0),
+        "one row": (0,),
+        "one padded row": (3,),
+        "power of two spans": (0,),
+    }
+    batch = _batch(*pads.get(why, (0, 4, 2)))
+    if why in ("no padding", "one row", "one padded row"):
+        monkeypatch.setattr(G, "WHOLE_GRAPH", False)
+    if why == "power of two spans":
+        monkeypatch.setattr(G, "FULL", True)
     if why == "switched off":
         monkeypatch.setattr(G, "PADDED_GRAPH", False)
     if why == "sliding window":
@@ -182,6 +201,33 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", True)
     assert torch.equal(_generate(model, 20, **batch), eager)
     assert graphs.attended == 0 and graphs.captured and not graphs.captured[0][1], graphs.captured
+
+
+@pytest.mark.parametrize("pads", [(0,), (0, 0), (3,)])
+def test_a_short_answer_waits_for_nothing(pads, graphs, monkeypatch):
+    model, _ = _model("llama", monkeypatch)
+    batch, rows = _batch(*pads), len(pads)
+    monkeypatch.setattr(G, "ENABLED", False)
+    eager = _generate(model, 90, **batch)
+    monkeypatch.setattr(G, "ENABLED", True)
+    monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 60)
+    monkeypatch.setattr(G, "WHOLE_SWITCH_STEPS", 20)
+    assert torch.equal(_generate(model, 50, **batch), eager[:, :-40])
+    assert graphs.captured == [(rows, False)] and not graphs.built  # nothing to build yet
+    assert torch.equal(_generate(model, 90, **batch), eager)  # changes the graph on the way
+    assert graphs.captured == [(rows, False), (rows, True)] and len(graphs.built) == 1
+    assert G.stats(model)["graphs"] == 1
+    assert torch.equal(_generate(model, 10, **batch), eager[:, :-80])
+    assert len(graphs.captured) == 2
+    # The kernel is there now, and this many rows have no graph yet: the whole step at once, but not for a few tokens.
+    other = _batch(0, 0, 0)
+    monkeypatch.setattr(G, "MAX_LEN_HINT", 9 + 15)  # as unsloth's generate() sets it
+    _generate(model, 15, **other)
+    monkeypatch.setattr(G, "MAX_LEN_HINT", 0)
+    _generate(model, 50, **other)
+    assert graphs.captured[2:] == [(3, False), (3, True)], graphs.captured
+    _generate(model, 50, **_batch(0, 0, 0, 0))
+    assert graphs.captured[4:] == [(4, True)], graphs.captured
 
 
 def test_a_card_without_the_kernel_masks_from_python(graphs, monkeypatch):

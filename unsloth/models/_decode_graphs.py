@@ -36,8 +36,13 @@ ENABLED = None
 FULL = os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_FULL", "0") == "1"
 # Larger batches keep the segmented capture.
 FULL_MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_FULL_GRAPH_MAX_BSZ", "1"))
-# Padded batches: attention runs inside the graph and reads cache length and padding on the GPU.
+# Attention runs inside the graph and reads cache length and padding on the GPU. UNSLOTH_DECODE_WHOLE_GRAPH=0: only
+# padded batches do; UNSLOTH_DECODE_PADDED_GRAPH=0: none.
+WHOLE_GRAPH = os.environ.get("UNSLOTH_DECODE_WHOLE_GRAPH", "1") != "0"
 PADDED_GRAPH = os.environ.get("UNSLOTH_DECODE_PADDED_GRAPH", "1") != "0"
+# Without padding a short answer never waits for the whole step: steps before the kernel is built (0.4 s, once per
+# machine), and before a call that has a segmented graph records again (about 50 ms).
+WHOLE_BUILD_STEPS, WHOLE_SWITCH_STEPS = 256, 48
 # KV-cache rows are allocated in multiples of this with graphs on.
 BUCKET = 256
 # Rows the Llama-family decode path adds to the KV cache past the prompt, and grows it by.
@@ -1249,6 +1254,9 @@ class _ModelGraphs:
         # Padded batches: why their graph is off, and (generate() call, buffer, length) of the GPU padding.
         self.padded_off = None
         self.padding = None
+        # Without padding: (generate() call, its first length), and steps spent waiting for each kernel.
+        self.answer = None
+        self.waited = {}
 
     def clear(self):
         self.graphs.clear()
@@ -1676,13 +1684,13 @@ def _fill_keep(state, s, mask, bsz, kv_len, cap, device):
 
 def _padded_step(state, model, paged, attention_mask, kv_len):
     rows, _, bsz, n_kv_heads, head_dim = paged.shape
-    if not PADDED_GRAPH or bsz == 1 or state.padded_off is not None:
+    if not PADDED_GRAPH or state.padded_off is not None:
         return False
-    # full_mask() has looked at this call's mask: new tokens only add ones.
-    if getattr(attention_mask, "_unsloth_full", None) is not False or attention_mask.shape != (
-        bsz,
-        kv_len,
-    ):
+    # full_mask() has looked at this call's mask: new tokens only add ones. transformers passes none without padding.
+    full = attention_mask is None or getattr(attention_mask, "_unsloth_full", None)
+    if full is None or ((full or bsz == 1) and (FULL or not WHOLE_GRAPH)):
+        return False
+    if attention_mask is not None and attention_mask.shape != (bsz, kv_len):
         return False
     sliding_window = getattr(model.config, "sliding_window", None)
     if sliding_window is not None and rows > sliding_window:
@@ -1690,6 +1698,23 @@ def _padded_step(state, model, paged, attention_mask, kv_len):
     from ..kernels.decode_attention import supported
 
     return supported(paged.device, model.config.num_attention_heads, n_kv_heads, head_dim)
+
+
+def _whole_step_pays(state, kernel, whole, segmented, kv_len):
+    """Whether a step without padding records its attention too, or stays on the segmented graph for now."""
+    from ..kernels.decode_attention import BUILT
+
+    if whole in state.graphs:
+        return True
+    call = getattr(_TLS, "call", None)
+    if state.answer is None or state.answer[0] is not call or kv_len < state.answer[1]:
+        state.answer = (call, kv_len)
+    if 0 < MAX_LEN_HINT < kv_len + WHOLE_SWITCH_STEPS:
+        return False
+    if kernel not in BUILT:
+        state.waited[kernel] = state.waited.get(kernel, 0) + 1
+        return state.waited[kernel] > WHOLE_BUILD_STEPS
+    return segmented not in state.graphs or kv_len - state.answer[1] >= WHOLE_SWITCH_STEPS
 
 
 def _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device):
@@ -1708,7 +1733,7 @@ def _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device):
         last is None or call is None or last[0] is not call or last[1] is not keep
         or last[2] + 1 != kv_len
     ):  # fmt: skip
-        keep[:, :kv_len] = attention_mask != 0
+        keep[:, :kv_len] = True if attention_mask is None else attention_mask != 0
         keep[:, kv_len:] = True
     state.padding = (call, keep, kv_len)
 
@@ -1888,7 +1913,13 @@ def decode_step(
     s["pos"].copy_(last.view(bsz, 1))
     s["slot"].fill_(seq_len)
 
+    autocast = _autocast_state()
+    shape = (bsz, device, autocast, torch.is_inference_mode_enabled())
     padded = _padded_step(state, model, paged, attention_mask, kv_len)
+    if padded and (bsz == 1 or getattr(attention_mask, "_unsloth_full", True)):
+        from ..kernels.decode_attention import kernel_key
+        kernel = kernel_key(paged, config.num_attention_heads)
+        padded = _whole_step_pays(state, kernel, (*shape, cap, True), (*shape, None, False), kv_len)
     span = cap if padded else _full_span(model, kv_len, cap, bsz)
     if padded:
         _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device)
@@ -1898,14 +1929,20 @@ def decode_step(
             return None
         _fill_keep(state, s, mask, bsz, kv_len, cap, device)
 
-    autocast = _autocast_state()
-    key = (bsz, device, autocast, torch.is_inference_mode_enabled(), span, padded)
+    key = (*shape, span, padded)
     step = state.graphs.get(key)
     if step is None and not worth_capturing(kv_len):
         state.eager_steps += 1
         state.short_skips += 1
         return None
     if step is None:
+        if (
+            padded
+            and state.graphs.pop((*shape, None, False), None) is not None
+            and not state.graphs
+        ):
+            # Its memory serves the new graph; see clear() for the pool.
+            state.pool = None
         if len(state.graphs) >= (MAX_GRAPHS if span is None else MAX_FULL_GRAPHS):
             state.graphs.clear()
             state.pool = None
