@@ -20,8 +20,6 @@ from core.inference.hosted_images import Choice, error_text
 
 
 class HostedVideoError(RuntimeError):
-    """The provider made no usable clip; the message is safe to show."""
-
     status: Optional[int] = None
 
 
@@ -29,7 +27,7 @@ _UNREAD = "The provider's answer could not be read."
 
 
 class Unreachable(HostedVideoError):
-    """Worth asking again. ``refused``: the provider is known not to have taken the request."""
+    """``refused``: the provider is known not to have taken the request."""
 
     refused = False
 
@@ -97,7 +95,6 @@ def _routed(
 
 
 _MODELS: dict[str, tuple[HostedVideoModel, ...]] = {
-    # Not listed: OpenAI's Videos API (Sora) shut down on 2026-09-24, Veo left the Gemini API on 2026-10-22.
     "gemini": (
         HostedVideoModel(
             "gemini-omni-1.2-flash",
@@ -113,7 +110,6 @@ _MODELS: dict[str, tuple[HostedVideoModel, ...]] = {
             **_FRAMES,
         ),
     ),
-    # https://openrouter.ai/docs/guides/overview/multimodal/video-generation; limits from GET /api/v1/videos/models
     "openrouter": (
         _routed(
             "bytedance/seedance-2.6",
@@ -283,7 +279,6 @@ _MODELS: dict[str, tuple[HostedVideoModel, ...]] = {
             has_audio = False,
         ),
     ),
-    # https://docs.x.ai/developers/model-capabilities/video/generation, /video/reference-to-video
     "xai": (
         HostedVideoModel(
             "grok-imagine-video-1.5",
@@ -310,7 +305,6 @@ _MODELS: dict[str, tuple[HostedVideoModel, ...]] = {
             has_audio = True,
         ),
     ),
-    # https://platform.minimax.io/docs/api-reference/video-generation-v2-create, -v2-query
     "minimax": (
         HostedVideoModel(
             "MiniMax-H3",
@@ -352,7 +346,6 @@ _MODELS: dict[str, tuple[HostedVideoModel, ...]] = {
             **_FRAMES,
         ),
     ),
-    # https://docs.z.ai/api-reference/video/generate-video, /video/get-video-status
     "zai": (
         HostedVideoModel(
             "cogvideox-3",
@@ -465,7 +458,7 @@ def checked_order(
     first_frame: Optional[str] = None,
     last_frame: Optional[str] = None,
 ) -> Order:
-    """``ValueError`` for anything ``spec`` does not take: a paid request is never changed silently."""
+    """Raises ``ValueError`` rather than changing a paid request."""
     from core.inference.hosted_images import checked_choices
 
     if spec.prompt_max and len(prompt) > spec.prompt_max:
@@ -548,7 +541,7 @@ def _frame_jpeg(source: str) -> bytes:
             if out.tell() <= _FRAME_MAX_BYTES:
                 break
         return out.getvalue()
-    except Exception as exc:  # noqa: BLE001 -- surfaced as a 400; Pillow's own message can hold the buffer
+    except Exception as exc:  # noqa: BLE001 -- Pillow's message can hold the image bytes
         raise ValueError("Could not read the start or end frame.") from exc
 
 
@@ -618,7 +611,7 @@ def _gemini_order(spec: HostedVideoModel, order: Order) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": spec.id,
         "input": order.prompt,
-        # The default holds one request open until the clip is done.
+        # Without background, one request stays open until the clip is done.
         "background": True,
         "store": True,
         "response_format": {
@@ -994,7 +987,7 @@ async def poll(client: Any, spec: HostedVideoModel, handle: Any) -> Report:
             path = api.poll.format(quote(str(handle), safe = ""))
             payload = await _ask(client, "GET", path, _headers(api, spec))
     except HostedVideoError as exc:
-        # The clip is paid for by now, so a failed read never ends it by itself; only its own report does.
+        # A failed read never ends a paid clip by itself; only its own report does.
         failure = Unreachable(str(exc))
         failure.status = exc.status
         raise failure from None
@@ -1017,7 +1010,6 @@ def known_model(api: Any, model: Any) -> Optional[HostedVideoModel]:
 
 
 async def cancel(client: Any, spec: HostedVideoModel, handle: Any) -> bool:
-    """False also for a clip that was finished first."""
     api = _APIS[spec.api]
     if api.cancel is None:
         return False

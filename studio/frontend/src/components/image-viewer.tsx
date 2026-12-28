@@ -23,7 +23,6 @@ export type ViewerImage = {
   galleryId?: string;
   before?: () => Promise<Blob>;
   madeFrom?: string;
-  /** Id of the unsaved chat it was opened in: its edits are listed nowhere either. */
   temporaryChat?: string;
   unsent?: boolean;
 };
@@ -41,7 +40,6 @@ type ImageViewerState = {
   drop: (key: string) => void;
 };
 
-/** Made in this tab: opening the picture again shows them beside it, as nothing else in a chat does. */
 let edits: ViewerImage[] = [];
 
 function withEdits(images: ViewerImage[]): ViewerImage[] {

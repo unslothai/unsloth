@@ -9,7 +9,6 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
 
-# Same scheme as the frontend's buildExternalModelId.
 GENERATOR_PREFIX = "external::"
 
 
@@ -361,9 +360,7 @@ def parse_generator(name: Optional[str]) -> Optional[tuple[str, str]]:
 
 
 def _on_own_network(base_url: str) -> bool:
-    """By name or literal address only: a server the user runs, where nothing is charged and Stop ends the work."""
     from utils.hf_endpoint import is_loopback_host, is_private_host
-
     host = (urlsplit(base_url).hostname or "").rstrip(".").lower()
     return (
         is_loopback_host(host)
@@ -376,7 +373,7 @@ def _on_own_network(base_url: str) -> bool:
 def is_charged(provider_type: Optional[str], base_url: str, model: str) -> bool:
     from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 
-    # The user's own second computer, also when it is reached over the internet.
+    # The user's own computer, even when reached over the internet.
     if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
         return False
     return find(provider_type, base_url, model) is not None or not _on_own_network(base_url)

@@ -7,7 +7,6 @@ import {
   type DetailerRecord,
 } from "./detailer.ts";
 import { xyGridCellSize } from "../image-size.ts";
-import { isCloudRun } from "./connection-run.ts";
 import { parseHiresInfotext } from "./hires-choice.ts";
 import { SAMPLER_LABELS, SCHEDULE_LABELS } from "./sampler-choice.ts";
 import type { SdControlsCapability } from "./sd-controls.ts";
@@ -905,6 +904,7 @@ export interface RestorableRecipe {
   localized_edit?: string | null;
   model_kind?: string;
   provider_id?: string;
+  provider_type?: string;
   connection_options?: Record<string, string>;
   snapback?: boolean;
   sampler?: string;
@@ -1256,8 +1256,9 @@ export function recipeSettings(
     reference_image_count: clamp(int(r.reference_image_count), 0, 15),
     reference_resolution: clamp(int(r.reference_resolution), 256, 2048),
     localized_edit: str(r.localized_edit) ?? null,
-    model_kind: isCloudRun({ model_kind: str(r.model_kind), provider_type: str(r.provider_type) }) ? "connection" : undefined,
+    model_kind: r.model_kind === "connection" ? "connection" : undefined,
     provider_id: str(r.provider_id),
+    provider_type: str(r.provider_type),
     connection_options: optionsOf(r.connection_options),
     snapback: typeof r.snapback === "boolean" ? r.snapback : undefined,
     sampler: str(r.sampler),

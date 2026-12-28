@@ -15,7 +15,7 @@ export function isUnanswered(err: unknown): boolean {
 
 const RESEND_AFTER_MS = [1_000, 3_000, 6_000];
 
-/** A lost answer is asked for again under the same id, which returns the clip instead of making a second one. */
+/** Resends reuse the request id, so a lost answer returns the clip instead of ordering another. */
 export async function sendClip(
   request: VideoGenerateRequest,
   send: (request: VideoGenerateRequest) => Promise<VideoGenerateResponse>,
@@ -48,7 +48,6 @@ function dollars(amount: number): string {
 export interface OrderSummary {
   what: string;
   price: string | null;
-  /** Many clips or a high price: asked before anything is ordered. */
   asksFirst: boolean;
 }
 
@@ -68,7 +67,6 @@ export function orderNotice(model: ConnectedVideoModel, kept: ConnectedVideoSett
   return `${what}, ${price ? `${price}, ` : ""}billed by ${model.provider_name}`;
 }
 
-/** Several clips were asked for and only some were taken, so another press must not order all of them again. */
 export function partlyTaken(asked: number, taken: number): string | null {
   if (taken === 0) return null;
   return `${taken} of ${asked} clips were taken. The number of clips is now set to the ${asked - taken} that ${asked - taken === 1 ? "is" : "are"} left.`;

@@ -4,7 +4,6 @@
 import type { Box, Stroke } from "./edit-geometry";
 import type { EditSource } from "./edit-models";
 
-/** What a reloaded page needs to do the last step of an edit that was still running. */
 export interface UnfinishedEdit {
   key: string;
   at: number;
@@ -58,7 +57,6 @@ export function leavePage(): void {
   write(read().map((edit) => ({ ...edit, left: true })));
 }
 
-/** The user stayed after all, or came back to the page as it was. */
 export function stayOnPage(): void {
   if (!leaving) return;
   leaving = false;

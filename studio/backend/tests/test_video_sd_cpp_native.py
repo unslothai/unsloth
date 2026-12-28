@@ -386,7 +386,6 @@ def test_a_decode_shows_the_part_the_engine_reports_and_the_time_it_runs(monkeyp
         seen = backend.generate_progress()
         assert (seen["phase"], seen["phase_seconds"]) == ("decode", seconds)
         assert seen.get("phase_fraction") == part, line
-        # Without a measured part there is no estimate.
         assert seen["eta_seconds"] == (pytest.approx(seconds / part - seconds) if part else None)
 
 
@@ -418,7 +417,6 @@ def test_the_measured_decode_time_of_the_last_clip_is_in_the_estimate_of_the_nex
     served.load(WAN5B)
     assert estimates() == (False, None)
     assert estimates() == (True, 40.0)
-    # Another size was never measured on this computer.
     assert estimates(num_frames = 9) == (False, None)
 
 
@@ -469,7 +467,7 @@ def engine(monkeypatch, tmp_path):
     cli.write_text(_FAKE_CLI.format(python = sys.executable, log = str(log)))
     cli.chmod(cli.stat().st_mode | stat.S_IEXEC)
     if os.name == "nt":
-        pytest.skip("the stand-in CLI is a POSIX script")
+        pytest.skip(reason = "Windows cannot execute the test CLI via its POSIX shebang")
     monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: str(cli))
     monkeypatch.setattr(native, "_publish_expected_bytes", lambda *_a: None)
@@ -620,7 +618,6 @@ def served(engine, tmp_path, monkeypatch):
     from core.inference import diffusion_memory
     from utils import host_memory
 
-    # The memory of the PC that runs the tests must not decide them.
     for module, reading in (
         (host_memory, "usable_host_ram_mib"),
         (diffusion_memory, "_available_system_memory_mib"),

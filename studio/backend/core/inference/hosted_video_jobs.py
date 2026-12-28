@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ordered clips are kept on disk and followed after a restart; one still waiting is never ordered by a restart."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,10 +28,10 @@ _FIRST_POLL_S, _LAST_POLL_S = 4.0, 15.0
 _OUT_OF_REACH_S = 60 * 60
 _LONGEST_S = 2 * 60 * 60
 _READ_TRIES = _STOP_TRIES = 4
-# On Windows the clock also counts the hours a computer sleeps, which are no hours of waiting.
+# Caps a poll gap: on Windows the clock also runs while the computer sleeps.
 _LONGEST_GAP_S = 3 * 60
 _HELD_S = 7 * 24 * 60 * 60
-# One file per clip, so writing one can never drop another that was not read yet.
+# One file per clip: writing one can never drop another not read yet.
 _STORE = "cloud_clips"
 
 
@@ -74,7 +72,7 @@ class HostedVideoJob:
     ended: bool = False
     held: bool = False
     told: bool = False
-    # Stopped too late: the provider cannot stop it any more and charges for it, so it is still followed and saved.
+    # Stopped too late (the provider cannot stop it): still runs and is saved.
     late: bool = False
     lock: Optional[BinaryIO] = field(default = None, repr = False)
     turn: asyncio.Event = field(default_factory = asyncio.Event, repr = False)
@@ -147,7 +145,6 @@ def running(account_id: str) -> list[HostedVideoJob]:
 
 
 def followed(account_id: str) -> Optional[HostedVideoJob]:
-    """The clip a page without an id asks about: not one it has already let go."""
     return next((job for job in running(account_id) if not job.late), None)
 
 
@@ -164,19 +161,17 @@ def by_request(account_id: str, request_id: str) -> Optional[HostedVideoJob]:
 
 
 def clip_id(account_id: str, request_id: str) -> str:
-    """The same for the same request, so its saved clip is known even after a restart."""
+    """Deterministic: the same request keeps its clip id across restarts."""
     return hashlib.sha256(f"{account_id}:{request_id}".encode()).hexdigest()[:32]
 
 
 def add_saved(job: HostedVideoJob, video: dict[str, Any]) -> None:
-    """A clip that was asked for again after it was saved: its page reads that outcome, nothing is ordered."""
     job.started = job.told = job.ended = True
     job.phase, job.video = "completed", video
     _jobs.setdefault(job.account_id, []).append(job)
 
 
 def failed_unseen(account_id: str) -> list[HostedVideoJob]:
-    """Clips that failed while no page followed them, so the next page can still say what became of them."""
     return [
         job
         for job in list(_jobs.get(account_id, ()))
@@ -185,7 +180,6 @@ def failed_unseen(account_id: str) -> list[HostedVideoJob]:
 
 
 def _claim(path: Path) -> Optional[BinaryIO]:
-    """Held while the clip is followed. None: another Studio on this folder follows it."""
     handle = open(path.with_suffix(".lock"), "a+b")
     try:
         if os.name == "nt":
@@ -251,7 +245,6 @@ def _record(path: Path) -> Any:
 def resume(
     account_id: str, folder: Path, connect: Callable[[str], Callable[[], Awaitable[Any]]]
 ) -> int:
-    """Follow again what the last run had ordered. Call on the event loop, with the account bound."""
     _read.add(account_id)
     known, followed = {job.id for job in _jobs.get(account_id, ())}, 0
     for path in sorted((folder / _STORE).glob("*.json")):
@@ -322,7 +315,7 @@ def _resumed(
 
 
 async def before_exit(seconds: float) -> None:
-    """Only the provider's answer to an order names its clip, so closing waits a moment for it."""
+    """Waits for pending orders to be answered: only the answer names a paid clip."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline and any(
         job.ordering and job.handle is None and not job.ended
@@ -359,7 +352,6 @@ def add(job: HostedVideoJob) -> int:
 
 
 def cancel(account_id: str, video_id: Optional[str] = None) -> Optional[bool]:
-    """None: no such clip here. False: too late, it is paid for and is saved."""
     job = get(account_id, video_id) if video_id else followed(account_id)
     if job is None:
         return None
@@ -382,7 +374,6 @@ def _too_late(job: HostedVideoJob) -> None:
 
 
 def fetch_again(account_id: str, video_id: str) -> bool:
-    """Follow a paid clip again that could not be fetched, as a restart does: nothing is ordered. On the event loop."""
     job = get(account_id, video_id)
     if job is None or not (job.held or not job.ended):
         return False
@@ -402,8 +393,7 @@ def fetch_again(account_id: str, video_id: str) -> bool:
 
 
 def stop_account(account_id: str, keep: bool = False) -> bool:
-    """From a worker thread. True while a finished clip is being saved: ask again. ``keep``: the account may
-    come back, so what its provider goes on making is left on record for then."""
+    """From a worker thread. True while a finished clip is saving: ask again. ``keep``: unstoppable orders stay on record."""
     task = next((job.task for job in _open(account_id) if job.task is not None), None)
     if task is None:
         return False
@@ -421,7 +411,6 @@ async def _stop_all(account_id: str, keep: bool) -> bool:
     saving = False
     if keep:
         _read.discard(account_id)
-    # The waiting ones first, so none takes a place freed here.
     for job in [*waiting(account_id), *running(account_id)]:
         if job.phase == "saving":
             saving = True
@@ -523,7 +512,6 @@ async def _poll(job: HostedVideoJob) -> Any:
         return await hosted_videos.poll(job.client, job.spec, job.handle)
     except Unreachable as exc:
         if exc.status in (401, 403):
-            # The key was replaced since the order.
             try:
                 job.client = await job.connect()
             except HostedVideoError:
@@ -544,7 +532,7 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
         job.client = await job.connect()
         if job.stop.is_set():
             raise HostedVideoError(VIDEO_CANCELLED_MSG)
-        # On disk before the order and again with its handle, so a clip that was paid for is always accounted for.
+        # Saved before the order and again with its handle, so a paid clip is always on record.
         job.ordering = True
         if not _keep_record(job):
             job.ordering = False
@@ -552,7 +540,7 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
                 "Studio could not save what it needs to follow this clip, so it was not ordered. "
                 "Check the free disk space."
             )
-        # Not interrupted by a stop: only its answer says which job to stop.
+        # Until the answer there is no handle to cancel by: only the answer names the job.
         job.handle, report = await hosted_videos.submit(job.client, job.spec, job.order)
         _keep_record(job)
         job.phase = "queued"
@@ -580,7 +568,7 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
         gap, last = min(now - last, _LONGEST_GAP_S), now
         waited += gap
         try:
-            # Also after a stop came too late: a clip that is done by now is paid for, so it is kept.
+            # Still polled after a late stop: a clip done by now is paid for, so it is kept.
             report = await _poll(job)
             unreached = 0.0
             if not report.done:

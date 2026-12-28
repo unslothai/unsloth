@@ -22,7 +22,6 @@ export function useMoreClips({
 }: {
   onCompleted: (clip: GalleryVideo) => void;
   onFailed: (error: string | null, tryAgain?: () => void) => void;
-  /** `count`: the clips still coming although they were stopped. */
   onLate: (count: number) => void;
 }) {
   const [clips, setClips] = useState<MoreClip[]>([]);
@@ -68,7 +67,6 @@ export function useMoreClips({
     [put],
   );
 
-  /** Only for a clip that was paid for but not fetched: it is followed again, never ordered again. */
   const tryAgain = useCallback(
     ({ can_fetch_again, video_id, provider }: VideoGenerateProgress): (() => void) | undefined => {
       if (!can_fetch_again || !video_id) return undefined;
@@ -82,7 +80,7 @@ export function useMoreClips({
     [add],
   );
 
-  /** Whatever is here by now, the waiting ones first: a place freed before that would start, and charge for, one. */
+  /** Waiting clips first: a place freed by stopping a render would start, and charge for, another. */
   const cancelAll = useCallback(async () => {
     const all = held.current.filter((c) => !c.late);
     await Promise.all(all.filter((c) => c.status === "waiting").map((c) => cancel(c.videoId)));

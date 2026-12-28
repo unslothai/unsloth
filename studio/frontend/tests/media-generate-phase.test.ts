@@ -55,7 +55,6 @@ test("a long decode shows its part or its time, and an estimate only when there 
   assert.equal(label({ phase_seconds: 3019 }), "Decoding… \u2022 50m 19s so far");
   assert.equal(label({ phase_seconds: 7260, eta_seconds: 30 }), "Decoding… \u2022 ~30s");
   assert.equal(label({ phase_seconds: 90, phase_fraction: 0.333, eta_seconds: 180 }), "Decoding… \u2022 33% · ~180s");
-  // The card is narrow, so the time comes instead of "video and audio".
   assert.equal(generatePhaseLabel({ ...decode, phase_seconds: 7260 }, { hasAudio: true }), "Decoding… \u2022 2h 1m so far");
   assert.equal(sameGenerateProgress({ ...decode, phase_seconds: 7.1 }, { ...decode, phase_seconds: 7.8 }), true);
   assert.equal(sameGenerateProgress({ ...decode, phase_seconds: 7.8 }, { ...decode, phase_seconds: 8.1 }), false);

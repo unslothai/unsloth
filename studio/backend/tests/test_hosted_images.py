@@ -204,6 +204,8 @@ def chat(monkeypatch, tmp_path):
     chat_media_swap.request_image_model.reset(token)
     loop.call_soon_threadsafe(loop.stop)
     thread.join(5)
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.close()
 
 
 def test_chat_draws_and_then_edits_with_a_connected_model(chat):
@@ -230,7 +232,7 @@ def test_chat_edits_a_picture_the_user_attached(chat):
     try:
         assert "edit_image" not in str(generate_image_tool.connected_image_schema("m"))
         assert "attached-1" in str(generate_image_tool.edit_picture_schema())
-        # The connection may be the owner's, so no user is told that it is their own account.
+        # The connection may be the owner's, so the schema must not say "own account".
         assert "own account" not in str(generate_image_tool.connected_image_schema("m"))
         run({"prompt": "make it night", "edit_image": "attached-2"})
         assert calls[0][0].init_image == second and calls[0][0].workflow == "edit"
@@ -297,7 +299,7 @@ def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
 
 
 def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
-    from core.inference import chat_media_swap, generate_image_tool
+    from core.inference import chat_media_swap, generate_image_tool, image_gallery, temporary_media
     from routes import inference as routes
 
     run, calls, _workdir = chat
@@ -310,12 +312,17 @@ def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
         return done
 
     monkeypatch.setattr(routes, "_external_image_generation", refuse_the_third)
+    monkeypatch.setattr(temporary_media, "_saved", lambda _: False)
+    temporary = temporary_media.temporary_chat.set("unsaved")
     token = chat_media_swap.connected_orders.set([])
     try:
         said = [run({"prompt": "a fox"}) for _ in range(12)]
     finally:
         chat_media_swap.connected_orders.reset(token)
+        temporary_media.temporary_chat.reset(temporary)
     assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY == 10
+    assert not image_gallery.list_images()
+    assert "in the Images gallery" not in said[-1]
     assert said[9].startswith("Generated") and not said[-1].startswith("Error")
     assert "ordered 10 pictures from gpt-image-2.6-flare" in said[-1] and "9 arrived" in said[-1]
     assert "in their next message" in said[-1]
@@ -378,20 +385,31 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
 def test_the_model_of_the_users_own_computer_is_asked_only_for_what_it_can(
     chat, monkeypatch, model, kind
 ):
-    from core.inference import chat_media_swap, generate_image_tool
+    from core.inference import chat_media_swap, generate_image_tool, media_chat_tools
+    from storage import providers_db
 
     run, calls, _workdir = chat
-    monkeypatch.setattr(generate_image_tool, "_own_computer", lambda _: True)
-    assert generate_image_tool.connected_edit_workflow("p", model) == kind
-    edits = kind is not None
-    schema = str(generate_image_tool.connected_image_schema(model, edits))
-    assert ("edit_image" in schema) is edits
-    monkeypatch.setattr(generate_image_tool, "connected_edit_workflow", lambda *_: kind)
-    token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+    lookups = []
+
+    def provider(name):
+        lookups.append(name)
+        return {"provider_type": "unsloth_studio"}
+
+    monkeypatch.setattr(providers_db, "get_provider", provider)
+    selected = chat_media_swap.request_image_model.set(f"external::p::{model}")
     try:
-        said = run({"prompt": "make it night", "edit_image": "attached-1"})
+        edits = kind is not None
+        schema = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        assert ("edit_image" in str(schema)) is edits
+        lookups.clear()
+        token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+        try:
+            said = run({"prompt": "make it night", "edit_image": "attached-1"})
+        finally:
+            chat_media_swap.attached_pictures.reset(token)
     finally:
-        chat_media_swap.attached_pictures.reset(token)
+        chat_media_swap.request_image_model.reset(selected)
+    assert lookups == ["p"]
     assert (said == generate_image_tool.CANNOT_EDIT) is not edits
     assert [call[0].workflow for call in calls] == ([kind] if edits else [])
     assert not edits or ("width" in calls[0][0].model_fields_set) is (kind == "reference")
@@ -615,7 +633,6 @@ def _slow_provider(
     provider,
     fail = False,
 ):
-    """Connects a stand-in that holds each order until ``answer`` is set."""
     orders, answer = [], asyncio.Event()
 
     async def handler(request):
@@ -658,7 +675,6 @@ def test_stop_after_the_order_still_saves_the_pictures(page, provider, orders_se
             "arriving": 0,
         }
         assert routes._stop_external_image_runs("a") == {"cancelled": True, "ordered": 3}
-        # Neither a second Stop nor the reloaded page takes it for a run to wait for.
         assert routes._stop_external_image_runs("a") == {"cancelled": True, "ordered": 3}
         assert routes._external_image_progress("a") == {"arriving": 3}
         answer.set()
@@ -744,7 +760,6 @@ def test_a_chat_stopped_after_the_order_still_saves_the_picture(page, monkeypatc
         drawing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await drawing
-        # What the chat's Stop asks to tell the user.
         assert page.routes._external_image_progress() == {"arriving": 1}
         answer.set()
         await asyncio.gather(*page.routes._external_image_saves)
@@ -753,7 +768,6 @@ def test_a_chat_stopped_after_the_order_still_saves_the_picture(page, monkeypatc
 
     assert len(asyncio.run(run())) == 1
     assert len(list(page.folder.glob("*.png"))) == 1
-    # A temporary chat's picture stays out of the gallery until the chat is saved.
     assert len(image_gallery.list_images()) == (0 if temporary else 1)
 
 
@@ -886,7 +900,6 @@ def test_stop_ends_only_the_run_of_the_page_that_asked(page):
         progress = page.routes._external_image_progress
         assert await stop(tab("gone")) == 0
         assert await stop(tab("mine")) == 1
-        # Another tab's run goes on under its own name, which that tab's Stop needs after a reload.
         assert progress("other") == {
             "active": True,
             "target": "connection",

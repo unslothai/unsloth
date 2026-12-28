@@ -187,12 +187,10 @@ def test_an_edit_before_the_first_message_goes_with_the_chat_that_message_starts
     keep("before", "draft-aaaaaaaa")
     keep("other tab", "draft-bbbbbbbb")
     in_chat(monkeypatch, lambda: None, draft = "draft-aaaaaaaa")
-    # Still being made when the message was sent.
     keep("late", "draft-aaaaaaaa")
     assert listed("image") == []
     save_chat()
     assert sorted(listed("image")) == ["before", "late"]
-    # A chat that is saved anyway keeps nothing back.
     in_chat(monkeypatch, lambda: None, temporary = False, chat = "chat-2", draft = "draft-bbbbbbbb")
     assert "other tab" not in listed("image")
 

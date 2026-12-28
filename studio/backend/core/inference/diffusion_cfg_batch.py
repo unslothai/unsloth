@@ -226,6 +226,16 @@ def _foreign_layer(module: Any) -> Optional[str]:
     return None
 
 
+def _offload_hook_without(router: Any, module: Any, slot: Any) -> bool:
+    """Whether slot is an offload hook's forward that does not call the router (else it would call itself)."""
+    if not _mg()._is_offload_object(slot):
+        return False
+    refs = getattr(module.__dict__.get("_diffusers_hook"), "_fn_refs", None) or ()
+    return bool(refs) and not any(
+        router in (r.forward, getattr(r, "original_forward", None)) for r in refs
+    )
+
+
 def per_call_scaled(module: Any) -> Optional[str]:
     """A layer scaling activations by each call's amax: a doubled batch would share one scale across both branches."""
     for name, sub in module.named_modules():
@@ -577,6 +587,7 @@ class CfgBatchRouter:
         self.request_plain: Optional[str] = None
         self.render_checked = False
         self.offloaded = False
+        self.rehooked = False
         self.pending_disable: Optional[str] = None
         # _pair_key -> the render its paired calls may compile in
         self.pair_warm: dict = {}
@@ -682,22 +693,29 @@ class CfgBatchRouter:
             pass
 
     def _retake_slot(self) -> bool:
-        """Streamed group offload restores the class forward over the router after a call; retake only that exact slot."""
+        """Streamed group offload puts the class forward or its own hook over the router; retake only from those."""
         module = self.module_ref()
         if module is None:
             return False
         slot = module.__dict__.get("forward")
-        if slot is self or getattr(slot, "__self__", None) is not module:
+        if slot is None or slot is self:
             return False
-        if getattr(slot, "__func__", None) is not getattr(type(module), "forward", None):
+        hooked = _offload_hook_without(self, module, slot)
+        if not hooked and (
+            getattr(slot, "__self__", None) is not module
+            or getattr(slot, "__func__", None) is not getattr(type(module), "forward", None)
+        ):
             return False
-        self.orig_forward = slot
+        self.orig_forward = self.prev_override = slot
+        self.had_override = True
+        # the first forward under new hooks takes one of them off again, over the router
+        self.rehooked = hooked
         self._mirror_signature()
         module.__dict__["forward"] = self
         self.stats["retaken"] = self.stats.get("retaken", 0) + 1
         if self.logger is not None:
             self.logger.info(
-                "diffusion.cfg_batch: back in the forward slot (a removed offload hook restored the class forward)"
+                "diffusion.cfg_batch: back in the forward slot (the offload hooks had taken it)"
             )
         return True
 
@@ -891,7 +909,8 @@ class CfgBatchRouter:
     def _plain(self, args: tuple, kwargs: dict) -> Any:
         self.stats["plain_calls"] += 1
         out = self._forward(args, kwargs)
-        if self.offloaded and self.stats["plain_calls"] <= 2 and self._displaced():
+        early = self.rehooked or self.stats["plain_calls"] <= 2
+        if self.offloaded and early and self._displaced():
             self._retake_slot()
         return out
 
@@ -1623,6 +1642,15 @@ def release_plain_for_render(pipe: Any) -> None:
         return
     for r in list(router.routers.values()) if isinstance(router, CfgExpertRouters) else [router]:
         r.request_plain = None
+
+
+def keep_after_rehook(pipe: Any) -> None:
+    """diffusers rebuilds a streamed model's offload hooks on a LoRA change, which drops the router."""
+    router = router_for(pipe)
+    if router is None:
+        return
+    for r in list(router.routers.values()) if isinstance(router, CfgExpertRouters) else [router]:
+        r._retake_slot()
 
 
 def end_cfg_batch_render(pipe: Any) -> None:

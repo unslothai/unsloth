@@ -25,6 +25,7 @@ const {
 } = await import("../src/features/images/lib/connected-models.ts");
 const { workflowTabsFor } = await import("../src/features/images/workflows.ts");
 const { isCloudRun } = await import("../src/features/images/lib/connection-run.ts");
+const { importedRecipe, recipeSettings } = await import("../src/features/images/lib/image-metadata.ts");
 const { lastSeedOf } = await import("../src/features/images/lib/seed-controls.ts");
 const { infoStampText } = await import("../src/features/images/lib/info-stamp.ts");
 const { generateGate } = await import("../src/features/images/lib/generate-gate.ts");
@@ -81,6 +82,22 @@ const office = {
     conditioning: { max_condition_images: 4, dimension_multiple: 32, max_output_side: 1536, max_output_pixels: 1536 * 1536 },
   },
 } as unknown as ConnectedImageModel;
+
+test("import keeps the drawing computer distinct from a cloud provider", () => {
+  for (const model of [office, gpt]) {
+    const recipe = JSON.stringify({
+      prompt: "a fox", model: model.id, model_kind: "connection",
+      provider_type: model.provider_type, provider_id: model.provider_id, seed: 17,
+    });
+    const parsed = importedRecipe({ recipe });
+    assert.ok(parsed);
+    const settings = recipeSettings(parsed, { width: 512, height: 512, steps: 4, guidance: 1 });
+    assert.equal(settings.model_kind, "connection");
+    assert.equal(connectionForRestore([gpt, office], settings, null, true), model);
+    assert.equal(isCloudRun(settings), model === gpt);
+    if (model === office) assert.equal(settings.seed, 17);
+  }
+});
 
 test("size, input limits and tabs follow the connected model", () => {
   const conditioning = connectedConditioning(gpt);

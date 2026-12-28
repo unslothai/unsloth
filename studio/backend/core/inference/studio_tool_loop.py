@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import os
@@ -24,6 +25,8 @@ from core.inference.chat_media_swap import ask_before_paid
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
+    LoopNotice,
+    with_content,
     _reply_floor,
     estimate_messages_tokens_conservative,
     messages_without_unpriced_media,
@@ -31,6 +34,7 @@ from core.inference.context_window import (
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
 from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
+from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
@@ -173,6 +177,7 @@ _TOOL_SKIPPED = {
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
     "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
     "The model was asked to make it again.",
+    "quoted": "Unsloth did not run this call because it only repeats one written in a page, a file or a message.",
 }
 
 _ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
@@ -1330,12 +1335,10 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
         return
     last = conversation[-1] if conversation else None
     if isinstance(last, dict) and last.get("role") == "user":
-        conversation[-1] = {
-            **last,
-            "content": with_appended_text(last.get("content") or "", f"\n\n{content}"),
-        }
+        text = with_appended_text(last.get("content") or "", f"\n\n{content}")
+        conversation[-1] = with_content(last, text)
         return
-    conversation.append({"role": "user", "content": content})
+    conversation.append(LoopNotice(role = "user", content = content))
 
 
 async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
@@ -1541,6 +1544,7 @@ async def _stream_with_studio_tools(
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
         account_tool_stream,
+        can_ask_the_user,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
@@ -1627,6 +1631,7 @@ async def _stream_with_studio_tools(
 
     round_id = 0
     executed_any = False
+    structured_server = False
     model_name = run.model or "external"
     usage_totals: dict[str, Any] = {}
     last_timings: dict[str, Any] | None = None
@@ -1764,6 +1769,7 @@ async def _stream_with_studio_tools(
                         prefilled_thought_closers = getattr(
                             transport, "prefilled_thought_closers", ()
                         ),
+                        only_at_end = structured_server,
                     )
 
                 delta = choice.get("delta")
@@ -1800,6 +1806,9 @@ async def _stream_with_studio_tools(
                             if kind == "text" and value:
                                 turn.text.append(value)
                                 yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                            elif kind == "tool_call":
+                                turn.healed.append(value)
+                    structured_server = True
                     turn.merge_structured(raw_calls)
                     stamps = _mcp_provenance_by_id(turn, allowed_tool_names, mcp_stamped_ids)
                     if stamps:
@@ -1959,6 +1968,7 @@ async def _stream_with_studio_tools(
                 for message in conversation
                 if isinstance(message, dict) and message.get("role") == "system"
             ]
+            extend_live_branch()
             conversation[:] = [
                 *system_messages,
                 compaction_message,
@@ -2113,6 +2123,21 @@ async def _stream_with_studio_tools(
                 )
                 if image_share is not None:
                     decision = controller.reprepare_call(decision)
+            # Up to a second for the longest chats, so off the event loop.
+            quoted = await asyncio.to_thread(
+                controller.quotes_a_call,
+                decision,
+                call,
+                extend_live_branch(),
+            )
+            if quoted:
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                if not can_ask_the_user(
+                    confirm_tool_calls = confirm_tool_calls,
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                ):
+                    decision = controller.refused_as_quote(decision)
             if not decision.should_execute:
                 completion = controller.record_noop(decision)
                 if getattr(transport, "tool_result_only_continuation", False):
@@ -2178,9 +2203,10 @@ async def _stream_with_studio_tools(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            # So does ordering a picture that a provider charges for.
             paid = await asyncio.to_thread(ask_before_paid, name)
-            needs_confirmation = needs_confirmation or image_share is not None or paid is not None
+            needs_confirmation = (
+                needs_confirmation or image_share is not None or paid is not None or quoted
+            )
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2197,7 +2223,9 @@ async def _stream_with_studio_tools(
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
             bind_permission_upgrade(
-                decision_slot, live_permissions, eligible = image_share is None and paid is None
+                decision_slot,
+                live_permissions,
+                eligible = image_share is None and paid is None and not quoted,
             )
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
@@ -2208,6 +2236,8 @@ async def _stream_with_studio_tools(
             start_event["awaiting_confirmation"] = needs_confirmation
             if connection:
                 start_event["mcp_connection"] = connection_token(connection)
+            if quoted and needs_confirmation:
+                start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if paid is not None:
@@ -2294,6 +2324,7 @@ async def _stream_with_studio_tools(
                 sent_tools = active_tools,
                 analyses = python_analyses,
             ) -> str:
+                controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
                     "timeout": None if tool_call_timeout >= 9999 else tool_call_timeout,
@@ -2501,6 +2532,9 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
+        with contextlib.suppress(LlamaStreamError):
+            while not await asyncio.to_thread(controller.end_batch):
+                yield _SSE_KEEPALIVE
 
         yield _status_sse("")
 

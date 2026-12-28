@@ -70,7 +70,6 @@ def preview_wanted(requested: Optional[bool]) -> bool:
 
 
 def _device_ready(device: Any) -> Optional[str]:
-    """``cuda`` or ``mps`` when that device has an event to poll, else None: without one a preview would block."""
     import torch
 
     kind = torch.device(device).type
@@ -211,8 +210,14 @@ def _device_map(spec: LatentRGB, device: Any) -> tuple:
         hit = _DEVICE_MAPS.get(key)
         if hit is not None and hit[0] is spec.weight:
             return hit[1], hit[2]
-    w = torch.tensor(spec.weight, dtype = torch.float32).pin_memory().to(device, non_blocking = True)
-    b = torch.tensor(spec.bias, dtype = torch.float32).pin_memory().to(device, non_blocking = True)
+
+    def upload(values):
+        host = torch.tensor(values, dtype = torch.float32)
+        if device.type == "cuda":
+            host = host.pin_memory()
+        return host.to(device, non_blocking = True)
+
+    w, b = upload(spec.weight), upload(spec.bias)
     with _DEVICE_MAPS_LOCK:
         _DEVICE_MAPS[key] = (spec.weight, w, b)
     return w, b

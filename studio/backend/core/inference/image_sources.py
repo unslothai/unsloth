@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Input images of an edit. Recipes hold only ids and hashes, so a shared PNG never carries the upload."""
-
 from __future__ import annotations
 
 import base64
@@ -150,7 +148,6 @@ def keys_of(sources: Any) -> set[str]:
 
 @contextmanager
 def saving() -> Iterator[None]:
-    """Around ``record`` and the save of its edits; uploads that end up in no saved edit are dropped."""
     held: list[tuple[str, str]] = []
     outer, _saving.held = getattr(_saving, "held", None), held
     _saving.unused = False
@@ -174,7 +171,6 @@ def saving() -> Iterator[None]:
 
 
 def old_uploads(directory: Path) -> set[str]:
-    """Keys older than a day, for a check whether a picture uses them; half-written files go at once."""
     before, keys = time.time() - _LEFT_BEHIND_S, set()
     with suppress(FileNotFoundError), os.scandir(directory / SOURCES_DIR) as found:
         for item in found:
@@ -192,7 +188,6 @@ def release(directory: Path, removed: set[str], still_used: Iterable[Any]) -> No
     if not removed:
         return
     with _lock:
-        # Before the gallery is read: what left this list since then has its record there.
         held = {key for uploads in _held for where, key in uploads if where == str(directory)}
         left = set(removed) - held
         for sources in still_used:

@@ -105,7 +105,6 @@ def test_queued_jobs_run_in_order_after_a_reorder_and_a_cancel(gated):
     client, gates, order, _ = gated
     ids = {}
     for prompt in ("one", "two", "three", "four"):
-        # Listed as the user worded it, not with the notes for the model.
         sent = {"prompt": "two. The marks are notes.", "saved_prompt": "two"}
         sent = sent if prompt == "two" else {"prompt": prompt}
         response = client.post(QUEUE, json = {**sent, "seed": 5, "width": 512, "height": 768})

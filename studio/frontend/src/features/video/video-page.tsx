@@ -417,11 +417,13 @@ import {
 } from "./reference-trim";
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
+  bakedVideoLoraLabels,
   heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
   videoLoraKind,
   videoLoraReloadNeeded,
+  videoLoraMayStay,
   videoLoraStrengthOnly,
   videoLoraSpecs,
 } from "./video-lora";
@@ -1053,7 +1055,6 @@ function RecipeRow({
 }
 
 type Busy = "loading" | "unloading" | null;
-/** `provider` null: made on this computer. */
 type FollowedClip = { provider: string | null };
 const CONNECTED_SETTINGS_KEY = "unsloth_video_connected_settings";
 const EMPTY_LORA_CATALOG: DiffusionLoraInfo[] = [];
@@ -2176,7 +2177,6 @@ function VideoGenerator({
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
         resolutionChosen.current = true;
-        // Unfitted size: the clip's own model takes it as is.
         setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);
@@ -2555,7 +2555,6 @@ function VideoGenerator({
         // The prior job's record can linger until ours takes the engine.
         if (!progressIsForVideo(p, videoId)) return;
         if (p.active && p.stopped_late && videoId) {
-          // The page is free again; the clip is listed until it is saved.
           stopGenPoll();
           storeVideoJob(null, videoId);
           if (!isMounted.current) return;
@@ -2708,7 +2707,6 @@ function VideoGenerator({
               addMoreClip(job.video_id, job.prompt, { position: job.queue_position, provider: job.provider ?? null });
             }
           }
-          // A failed one is read once, which shows why it failed.
           for (const clip of [...running, ...failedUnseen]) {
             if (clip.video_id !== onStage) {
               const late = clip.stopped_late === true;
@@ -2747,7 +2745,6 @@ function VideoGenerator({
         }
         const g = recovery.progress;
         if (g.active && g.stopped_late) {
-          // Listed below with the others, no longer followed.
           if (savedJob) storeVideoJob(null, savedJob);
         } else if (g.active) {
           resumedRender = true;
@@ -3759,7 +3756,6 @@ function VideoGenerator({
     void stopFollowed(queuedVideoId ?? genVideoId.current ?? undefined);
   };
   const handleCancelMore = (clips: MoreClip[], all = false) => {
-    // Also the ones still on their way to the queue.
     if (all) {
       allStopped.current += 1;
       // One that arrives after a place was freed would start there, and be charged.
@@ -5577,7 +5573,8 @@ function VideoGenerator({
                     catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
                     selection={loraSelection}
                     onSelectionChange={setLoraSelection}
-                    baked={status?.baked_loras ?? []}
+                    baked={bakedVideoLoraLabels(status)}
+                    mayStay={videoLoraMayStay(loraSelection, status)}
                     reloadNeeded={loraReloadNeeded}
                     strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
                     reloadDisabled={busy !== null || clipHere || !canReapply}

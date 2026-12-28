@@ -101,6 +101,7 @@ def _dense_bnb_state_dict(model, dtype):
         out.pop(f"{base}.SCB", None)
         out.pop(f"{base}.weight_format", None)
         out[name] = dense.to(device = "cpu", dtype = dtype)
+        del dense  # before the next weight is decoded
     return out
 
 

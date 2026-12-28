@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A clip's settings inside its MP4. Only the ``moov`` header is rewritten, so the media bytes stay as they were."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,7 @@ _MOOV_MAX = 64 * 1024 * 1024
 _BOXES_MAX = 20_000
 
 _TEXT, _NAME = ("text", 100_000), ("text", 300)
-# A connection's id and name are left out: they name the user's account at a provider.
+# No connection id or name: they name the user's account at a provider.
 _FIELDS: dict[str, tuple] = {
     "prompt": _TEXT,
     "negative_prompt": _TEXT,
@@ -60,7 +58,7 @@ def _is_text(value: Any, longest: int) -> bool:
         return False
     try:
         value.encode("utf-8")
-    except UnicodeEncodeError:  # JSON can spell half a character, which no answer can carry
+    except UnicodeEncodeError:
         return False
     return True
 
@@ -269,14 +267,12 @@ def _container_tags(src: BinaryIO) -> dict[str, str]:
     import av
 
     src.seek(0)
-    # The format is fixed and no protocol is open to it, so the file can only be read as what it says it is.
     options = {"protocol_whitelist": "none", "analyzeduration": "1", "probesize": "65536"}
-    # Without a mode PyAV takes an upload's temporary file ("w+b") for one to write.
+    # Mode "r": without it PyAV opens an upload's temporary file ("w+b") for writing.
     given = {"mode": "r", "format": container, "container_options": options}
     try:
         opened = av.open(src, metadata_errors = "ignore", **given)
     except TypeError as exc:
-        # PyAV 19 dropped the argument.
         if "metadata_errors" not in str(exc):
             raise
         opened = av.open(src, **given)

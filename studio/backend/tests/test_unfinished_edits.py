@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Erase and Remove BG end with a step in the page: until then the model's raw picture must neither show nor be lost."""
-
 from __future__ import annotations
 
 import asyncio
@@ -51,7 +49,6 @@ def test_the_raw_picture_is_listed_nowhere_while_its_page_works_on_it(shelf):
     raw = save(unfinished = KEY, sources = {"init": {"id": original["id"]}})
     assert _ids() == [original["id"]] and _ids(archived = True) == []
     assert [r["id"] for r in gallery.versions(original["id"])] == [original["id"]]
-    # Its own page still reaches it, by id and by key.
     assert raw["id"] in [r["id"] for r in gallery.versions(raw["id"])]
     assert [r["id"] for r in gallery.unfinished(KEY)] == [raw["id"]]
     assert gallery.owned_image_path(raw["id"]) is not None

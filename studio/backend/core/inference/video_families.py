@@ -344,7 +344,7 @@ _COSMOS3_CONDITIONED_RE = (
 )
 _COSMOS3_CONDITIONED_REFUSAL = (
     "This Cosmos3 checkpoint is a Policy, Sim or Transfer build. Those need action or control inputs (and their own "
-    "Diffusers pipelines) that Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
+    "Diffusers pipelines) that Unsloth Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
     "(or their -FP8 builds) instead."
 )
 _COSMOS3_UNSUPPORTED = (
@@ -949,6 +949,11 @@ _H3_IMAGE_NOT_VIDEO = (
 )
 _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
     (
+        r"(?:^|[/\\])pika[-_ .]h3[-_ .]flex(?:[-_ .]turbo[-_ .]lora)?[/\\]*$",
+        "Pika H3 Flex is an add-on (LoRA) for MiniMax-H3, not a model of its own: loaded by itself it would run "
+        "without the add-on. Load MiniMaxAI/MiniMax-H3 and add this repo under LoRAs.",
+    ),
+    (
         r"(?:^|[/\\])(?=[^/\\]*minimax[-_ .]?h3[-_ .]?image)[^/\\]*[/\\]*$",
         _H3_IMAGE_NOT_VIDEO,
     ),
@@ -1453,7 +1458,6 @@ def video_family_accepts_last_frame(fam: VideoFamily) -> bool:
 
 
 def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
-    """True also for ``native_frames``: both take the preset nearest the frame's aspect and centre-crop onto it."""
     return bool(
         getattr(fam, "i2v_pipeline_class", None) or getattr(fam, "native_frames", None)
     ) and not getattr(fam, "supports_keyframes", False)

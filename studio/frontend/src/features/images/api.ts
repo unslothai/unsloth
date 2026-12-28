@@ -76,6 +76,7 @@ export interface DiffusionStatus {
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
   baked_lora_specs?: LoraSpecInput[] | null;
+  lora_slots?: number;
   tp_lora?: boolean;
   lora_fuse?: string | null;
   multi_gpu?: MultiGpuStatus | null;
@@ -152,9 +153,7 @@ export interface DiffusionGenerateProgress {
   preview?: string | null;
   preview_seq?: number;
   target?: "connection" | null;
-  /** The connection run's X-Unsloth-Run-Sequence. */
   run?: string | null;
-  /** Images of stopped connection runs that are still coming. */
   arriving?: number;
   finished?: string[];
 }
@@ -341,7 +340,6 @@ export interface ImageSourceRef {
 export interface GalleryImage {
   id: string;
   url: string;
-  /** Its page was closed before the last step of the edit. */
   unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
@@ -499,7 +497,6 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-/** `run`: the X-Unsloth-Run-Sequence of a connection run, reported before any other. */
 export async function getGenerateProgress(run?: string): Promise<DiffusionGenerateProgress> {
   const query = run ? `?run=${encodeURIComponent(run)}` : "";
   return parseJson(await authFetch(withPreviewWatch(`/api/inference/images/generate-progress${query}`)));
@@ -762,7 +759,6 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
-/** What was ordered with this key and still waits for the page's last step, listed yet or not. */
 export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
   return (
     await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))

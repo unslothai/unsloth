@@ -688,7 +688,6 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
-  /** False: pictures a provider charges for are ordered without asking. */
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;
@@ -722,6 +721,7 @@ export interface OpenAIChatCompletionsRequest {
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
   background_tool_calls?: boolean;
+  no_questions?: "skipped" | "queued";
   session_id?: string;
   user_message_id?: string;
   cancel_id?: string;
@@ -785,7 +785,7 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;
-    summary_source?: "unsloth";
+    summary_source?: "unsloth" | "provider";
     summary_failed?: boolean;
     summary_covered?: number;
     boundary_anchor?: string;

@@ -558,7 +558,7 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
-import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, waitingLorasNote } from "./lib/lora-reload";
+import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { controlnetFitNote } from "./lib/controlnet-note";
@@ -1781,7 +1781,7 @@ export function ImagesPage({
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
-  // A connected run; a run followed after a reload has no known sequence.
+  // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
@@ -1945,6 +1945,13 @@ export function ImagesPage({
     lorasRef.current = loras;
     sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
+  const typedLoraId = useRef("");
+  const applyLoraRecipe = (spec: { id: string }) => {
+    const recipe = loraPresetRecipe([spec], sortedLoras);
+    if (!recipe) return;
+    setSteps(recipe.steps);
+    setGuidance(recipe.guidance);
+  };
   const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
@@ -2008,6 +2015,7 @@ export function ImagesPage({
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
   const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
+  const [loraRefusal, setLoraRefusal] = useState<string | null>(null);
   const [modelSelectionAction, setModelSelectionAction] = useState<"load" | "download">("load");
   const [speedMode, setSpeedMode] = useState<"auto" | "off" | "eager" | "default" | "max">("auto");
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
@@ -2549,7 +2557,6 @@ export function ImagesPage({
   }, [images, hasMore, selectedId, quant]);
 
   const loraCapable = Boolean(!external && status?.loaded && status?.supports_lora);
-  const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
   const loraWaitNote = external || !status || status.loaded ? null : waitingLorasNote(loras);
   const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
@@ -3126,16 +3133,25 @@ export function ImagesPage({
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
-    if (reopened === "edit") setEditSizing("custom");
+    // An edit over the model's limit cannot be repeated at its own size, so it matches Image 1.
+    const overLimit =
+      reopened === "edit" &&
+      (Math.max(base.width, base.height) > limits.maxSide ||
+        base.width * base.height > limits.maxPixels);
+    if (reopened === "edit") setEditSizing(overLimit ? "source" : "custom");
     setControlnetId("");
     setControlImage(null);
-    const rescaled =
-      restored.width !== base.width || restored.height !== base.height
+    const rescaled = overLimit
+      ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
+      : restored.width !== base.width || restored.height !== base.height
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
     if (via === "vary") return true;
+    if (via === "import" && image.model_kind === "connection" && !connection) {
+      toast.warning("The original connection is unavailable. Check where the image will run.");
+    }
     // An imported file names images kept on the computer that made it, so only the gallery's own can be read back.
     const slots = via === "restore" ? restorableSlots(image) : null;
     if (slots) {
@@ -3249,17 +3265,18 @@ export function ImagesPage({
         "import",
       );
       if (!restoredOk) return false;
-      if (settings.seed === null && settings.model_kind !== "connection") setSeed("");
+      if (settings.seed === null && !isCloudRun(settings)) setSeed("");
       // The backend refuses an inapplicable variation seed, so it must not stay armed.
       if (!variationApplies(merged, sdCaps))
         setSdChoice((c) => ({ ...c, variationSeed: "", variationStrength: 0 }));
       const loaded = status?.display_repo_id ?? status?.repo_id ?? null;
       const quant = typeof recipe.gguf_filename === "string" ? recipe.gguf_filename : null;
-      if (settings.model && settings.model !== loaded) {
+      const localModel = settings.model_kind !== "connection" && settings.model;
+      if (localModel && localModel !== loaded) {
         toast(`Made with ${settings.model}${quant ? ` (${quant})` : ""}`, {
           description: "Load that model, then load settings from this image again to reproduce it.",
         });
-      } else if (settings.model && status?.loaded) {
+      } else if (localModel && status?.loaded) {
         const differs = (["gguf_filename", "transformer_quant", "text_encoder_quant", "transformer_cache", "attention_backend"] as const).filter(
           (key) =>
             Object.hasOwn(recipe, key) &&
@@ -3742,7 +3759,6 @@ export function ImagesPage({
         const followed = connectionRun.current?.sequence;
         const p = await getGenerateProgress(followed);
         if (isMounted.current) watchFinished(p.finished);
-        // Another run took its place in the answer: this page's own is over.
         const over = !p.active || (followed !== undefined && p.run !== followed);
         if (!over) connectionRun.current = p.target ? { sequence: p.run ?? undefined } : null;
         if (over) {
@@ -3793,6 +3809,9 @@ export function ImagesPage({
   });
   const queueRunningId = runningJob(imageQueue.jobs)?.id ?? null;
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
+  // A queued run cannot reload the model when its LoRA does not fit.
+  const tryLoras = loraCapable && !queueWaiting && lorasMayFit(status, loras);
+  const loraReload = loraCapable && !tryLoras ? loraReloadReason(status, loras) : null;
   if (
     pickedDuringRun &&
     pickReleased({
@@ -5063,6 +5082,17 @@ export function ImagesPage({
     [busy, status, workflow, reapplyLoad],
   );
 
+  const offerLoraReload = useCallback(
+    (description: string) => {
+      toast.error(LORA_RELOAD_TITLE, {
+        description,
+        duration: 20_000,
+        action: { label: LORA_RELOAD_ACTION, onClick: () => reloadWithLoras(false) },
+      });
+    },
+    [reloadWithLoras],
+  );
+
   const handleNativeReload = useCallback(() => {
     const l = nativeReloadTarget(lastLoad.current, status);
     if (!l) return;
@@ -6178,6 +6208,8 @@ export function ImagesPage({
           description: `${msg} To run the grid anyway, turn on "${ALLOW_OVERSIZED_LABEL}" and generate it again.`,
           duration: 20_000,
         });
+      } else if (report && err instanceof LoraReloadRefusalError && !compare && !vary) {
+        setLoraRefusal(msg);
       } else if (report && err instanceof LoraReloadRefusalError) {
         toast.error(LORA_RELOAD_TITLE, {
           description: msg,
@@ -6258,9 +6290,13 @@ export function ImagesPage({
   const handleQueue = useCallback(async () => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
+    if (tryLoras) {
+      offerLoraReload(loraReloadReason(status, loras) ?? "");
+      return;
+    }
     await handleGenerate(true);
     await imageQueue.refresh();
-  }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh]);
+  }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
     async (action: () => Promise<unknown>) => {
       try {
@@ -6311,6 +6347,7 @@ export function ImagesPage({
     external: Boolean(external),
     switching: pickInFlight,
     loraReload,
+    loraNote: tryLoras ? LORA_MAY_FIT_NOTE : null,
     queueWaiting,
     canQueue,
     computerProblem,
@@ -6474,6 +6511,12 @@ export function ImagesPage({
       oversizedOnce.current = false;
     });
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
+  useEffect(() => {
+    if (loraRefusal === null || busy !== null) return;
+    setLoraRefusal(null);
+    if (tryLoras) reloadWithLoras(true);
+    else offerLoraReload(loraRefusal);
+  }, [loraRefusal, busy, tryLoras, reloadWithLoras, offerLoraReload]);
 
   const offersVary = runsHere && Boolean(status?.loaded && sdCaps?.variation_seed);
   // Vary runs the image's own recipe, not the form: restore it, then generate once the form has rendered.
@@ -8544,7 +8587,13 @@ export function ImagesPage({
                             <Input
                               value={sel.id}
                               autoFocus={i === focusLoraRow}
-                              onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
+                              onFocus={() => {
+                                typedLoraId.current = sel.id;
+                                if (i === focusLoraRow) setFocusLoraRow(null);
+                              }}
+                              onBlur={() => {
+                                if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
+                              }}
                               list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                               placeholder="owner/name or owner/name:file.safetensors"
                               spellCheck={false}
@@ -8588,11 +8637,7 @@ export function ImagesPage({
                             onAdd={(spec, focusRow) => {
                               setFocusLoraRow(focusRow ? loras.length : null);
                               setLoras((prev) => [...prev, spec]);
-                              const preset = loraPresetRecipe([spec], sortedLoras);
-                              if (preset) {
-                                setSteps(preset.steps);
-                                setGuidance(preset.guidance);
-                              }
+                              applyLoraRecipe(spec);
                             }}
                           />
                         )}

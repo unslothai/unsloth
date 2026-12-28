@@ -164,7 +164,6 @@ export function replacedOnComputer(
   return models.find((model) => model.remote && model.provider_id === parsed.providerId) ?? null;
 }
 
-/** A computer's model brings its settings along. Without the kept ones, as after a reload, this computer starts from its own. */
 export function recipeForPick<Recipe>(pick: {
   computer: Recipe | undefined;
   leavesComputer: boolean;

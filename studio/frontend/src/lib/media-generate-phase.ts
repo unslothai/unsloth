@@ -40,7 +40,6 @@ export function generatePhaseLabel(
     return opts.hasAudio ? "Decoding video and audio…" : "Decoding…";
   }
   if (p.phase === "export") return "Encoding video…";
-  // Step 0 is still running.
   if (p.step <= 0 || p.total <= 0) return "Denoising please wait…";
   // Shorter here: a narrow card cuts the end off, where the time is.
   return `Denoising… \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}${p.eta_without_decode ? ", then decoding" : ""}` : ""}`;

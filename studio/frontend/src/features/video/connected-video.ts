@@ -40,7 +40,6 @@ export function findConnectedVideo(
   return models.find((m) => m.provider_id === parsed.providerId && m.id === parsed.modelId) ?? null;
 }
 
-/** Never another account's connection; a clip loaded from a file names none, only its model. */
 export function connectedVideoForRestore(
   models: readonly ConnectedVideoModel[],
   video: { generator?: string | null; model?: string | null; model_kind?: string | null },
@@ -52,7 +51,6 @@ export function connectedVideoForRestore(
   return findConnectedVideo(offering, current) ?? (offering.length === 1 ? offering[0] : null);
 }
 
-/** A file from someone else can move Run on from this computer to a model that costs money, so it is said. */
 export function connectedRestoreNote(
   made: string | null | undefined,
   connection: ConnectedVideoModel | null,

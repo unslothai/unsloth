@@ -43,6 +43,7 @@ from core.inference.llama_server_args import (
 )
 from core.inference.runtime_context import MAX_REQUESTABLE_CONTEXT
 from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
+from utils.valid_unicode import valid_unicode
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
@@ -3085,6 +3086,8 @@ class ChatMessage(BaseModel):
     ``role="tool"`` is resolved at the ``ChatCompletionRequest`` layer.
     """
 
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     role: Literal["system", "user", "assistant", "tool", "developer"] = Field(
         ..., description = "Message role"
     )
@@ -3559,6 +3562,13 @@ class ChatCompletionRequest(BaseModel):
             "composer has Deep Research armed; the model decides whether to use it."
         ),
     )
+    no_questions: Optional[Literal["skipped", "queued"]] = Field(
+        None,
+        description = (
+            "[x-unsloth] ask_user stays in the tool list, so the prompt keeps its start, but shows "
+            "no question in this turn: the user skipped the last one, or queued this message."
+        ),
+    )
     confirm_tool_calls: Optional[bool] = Field(
         None,
         description = "[x-unsloth] When true, pause before each tool call and wait for the user to allow/deny it via POST /api/inference/tool-confirm.",
@@ -3853,12 +3863,14 @@ class ChatCompletionRequest(BaseModel):
             "keeps the loaded context minus the reply reserve."
         ),
     )
-    compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
+    compaction_mode: Optional[Literal["summary", "provider", "rolling", "checkpoint"]] = Field(
         None,
         description = (
             "[x-unsloth] How a cloud connection compacts once compaction_threshold is "
             "passed, and on compact_context. "
             "'summary' (the default) asks the same model to summarise the older turns. "
+            "'provider' has Claude or OpenAI compact them itself, and is 'summary' on any "
+            "other connection or when that fails. "
             "'rolling' and 'checkpoint' make no summary call and drop whole oldest turns "
             "into the thread's archive, where search_conversation and inline recall find "
             "them: 'rolling' drops just enough on each request, 'checkpoint' resets to the "
@@ -4604,6 +4616,8 @@ class ResponsesFunctionTool(BaseModel):
 class ResponsesRequest(BaseModel):
     """OpenAI Responses API request."""
 
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     model: str = Field("default", description = "Model identifier")
     input: Union[str, list[ResponsesInputItem]] = Field(
         default = [],
@@ -4950,6 +4964,8 @@ def _is_repeated_claude_style_reminder(text: str, retained_system: list[str]) ->
 
 
 class AnthropicMessage(BaseModel):
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     role: Literal["user", "assistant"]
     content: Union[str, list[AnthropicContentBlock]]
 
@@ -7324,6 +7340,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none. The "
         "Images page compares a LoRA selection against it to tell whether Generate needs a reload first",
     )
+    lora_slots: int = Field(
+        0,
+        description = "How many other LoRAs a request can put in the place of the baked ones without a reload, "
+        "where they fit; 0 when any other LoRA needs one",
+    )
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the attached LoRA set is folded into the denoiser weights: fused | pending | "
@@ -9445,6 +9466,10 @@ class VideoStatusResponse(BaseModel):
         default_factory = list,
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none",
     )
+    baked_lora_files: dict[str, str] = Field(
+        default_factory = dict,
+        description = "The file taken from each LoRA repo that the load named without one, by id",
+    )
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the load's LoRA set is folded into the denoiser weights, as the images status reports "
@@ -9453,6 +9478,11 @@ class VideoStatusResponse(BaseModel):
     lora_strength_in_place: bool = Field(
         False,
         description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
+    )
+    lora_change_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes the LoRAs may keep this build; it still reloads for LoRAs that do "
+        "not fit it",
     )
     switchable_loras: list[str] = Field(
         default_factory = list,

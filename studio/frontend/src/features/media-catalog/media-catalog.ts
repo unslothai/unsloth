@@ -244,7 +244,6 @@ export function lookupRecommendedSettings(
   merged: MergedMediaCatalog,
   filename?: string | null,
 ): RecommendedSettings | null {
-  // A local folder is not a Hub id, even when it is named like one.
   if (/^([\\/~.]|[a-z]:)/i.test(modelId) || modelId.includes("\\")) return null;
   const [owner, name, ...rest] = modelId.trim().split("/");
   if (!owner || !name) return null;

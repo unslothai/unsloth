@@ -103,9 +103,11 @@ export interface VideoStatus {
   load_notice?: string | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
+  baked_lora_files?: Record<string, string>;
   lora_refusal?: string | null;
   lora_fuse?: string | null;
   lora_strength_in_place?: boolean;
+  lora_change_in_place?: boolean;
   switchable_loras?: string[];
   multi_gpu?: MultiGpuStatus | null;
 }
@@ -116,7 +118,6 @@ export interface VideoGenerateProgress {
   step: number;
   total: number;
   eta_seconds?: number | null;
-  // How long the engine decodes, and the part of it that is done when it says so.
   phase_seconds?: number | null;
   phase_fraction?: number | null;
   eta_without_decode?: boolean;
@@ -126,9 +127,8 @@ export interface VideoGenerateProgress {
   error?: string | null;
   video_id?: string | null;
   provider?: string | null;
-  // Stopped when the provider could not stop it any more: still charged, so it is saved when it comes.
+  // The provider could not stop it in time: still charged, so it is saved when it comes.
   stopped_late?: boolean;
-  // Made and paid for, but not fetched.
   can_fetch_again?: boolean;
 }
 
@@ -315,7 +315,6 @@ export interface ConnectedVideoModel {
   supports_negative_prompt: boolean;
   supports_seed: boolean;
   has_audio: boolean;
-  /** USD per second by "<resolution>|<on or off>", where the provider publishes it. */
   second_prices?: Record<string, number>;
 }
 
@@ -398,10 +397,9 @@ export async function generateVideo(
   });
   const unanswered = () =>
     Object.assign(new Error("Studio did not answer in time."), { unslothTransportFailure: true });
-  // Answers of a proxy or tunnel in front of Studio, which may have taken the clip all the same.
+  // A proxy's error, or a connection dropped before the body, may still mean the clip was taken.
   if ([502, 504, 520, 522, 524].includes(response.status)) throw unanswered();
   if (!response.ok) return parseJson(response);
-  // Taken, but the connection dropped before the answer was read.
   return response.json().catch(() => {
     throw unanswered();
   });
@@ -458,7 +456,6 @@ export async function cancelVideoGeneration(videoId?: string): Promise<{ cancell
   );
 }
 
-/** Fetches a paid clip whose download failed; it never orders one. */
 export async function fetchVideoAgain(videoId: string): Promise<void> {
   await parseJson(
     await authFetch("/api/inference/video/generate/fetch-again", {

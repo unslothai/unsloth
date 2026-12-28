@@ -330,7 +330,7 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
     return session_id in _remote_sessions.get(account_id, {})
 
 
-# The longest honest answer is a full image queue: 121 jobs with 20,000 letters of prompt are 9.7 MB.
+# Largest honest answer: a full image queue (121 jobs, 20,000-letter prompts): 9.7 MB.
 _ANSWER_MAX_BYTES = 32 * 1024 * 1024
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
 FILE_CHANGED_HEADER = "X-Unsloth-File-Changed"

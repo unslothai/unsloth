@@ -94,7 +94,6 @@ export function deliver(key: string, image: GalleryImage): void {
 
 class Stopped extends Error {}
 
-/** The model left the new sides as they were sent to it. Another seed mostly draws them. */
 export class NotDrawn extends Error {}
 
 const POLL_MS = 700;
@@ -105,10 +104,8 @@ async function load(
   stopped: () => boolean,
 ): Promise<LoadedEditModel> {
   await loadDiffusionModel(source.body);
-  // The load starts in the background, so null can come first.
   for (let quiet = 0; quiet < 6; ) {
     if (stopped()) throw new Stopped();
-    // One lost answer does not end a load that goes on.
     const { phase, error } = await getDiffusionLoadProgress().catch(() => ({ phase: null, error: null }));
     if (phase === "error") throw new Error(error || translate("imageEdit.loadFailed", { model: source.label }));
     if (phase === "ready") break;
@@ -185,7 +182,6 @@ async function runHere(body: DiffusionGenerateRequest, stop: { asked: boolean })
     if (progress?.active) patch({ progress });
     const jobs = await listDiffusionQueue().catch(() => null);
     const now = jobs?.find((other) => other.id === job.id);
-    // Gone without a Stop: the server was restarted, or its finished jobs were cleared.
     if (jobs && !now) throw stop.asked ? new Stopped() : new Error(translate("imageEdit.noResult"));
     if (now) job = now;
   }
@@ -201,7 +197,6 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
   let done = false;
   const sent = generateDiffusionImage(body, { id, more: false });
   const order = followOrder(sent, (reason) =>
-    // Same id: it replaces the notice that promised the picture.
     toast.error(translate("imageStop.failed", { reason }), { id: ORDERED_NOTICE.id }),
   );
   void (async () => {
@@ -214,7 +209,6 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
         const { ordered = 0 } = (await cancelConnectionImageGeneration(undefined, id).catch(() => undefined)) ?? {};
         if (!done && ordered > 0) {
           order.leave();
-          // Its picture comes in later, when nothing here waits for it any more.
           void sent.then(() => notifyGalleryChanged("images"), () => {});
           toast.info(stillOrderedNotice(ordered), ORDERED_NOTICE);
           return;
@@ -233,7 +227,6 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
   }
 }
 
-/** Not the user's own second computer. */
 const charged = (model: EditModel): boolean => model.kind === "connected" && !model.source.remote;
 
 let stopRequest: { asked: boolean } | null = null;
@@ -296,7 +289,7 @@ export async function startEdit(ask: {
       const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));
       stillOurs();
       if (!ask.finish) return made;
-      // A picture the user paid for is kept even when Stop comes during the last step.
+      // A picture a connected model made is kept even when Stop comes during the last step.
       unfinished = model.kind === "connected" ? null : made.id;
       try {
         return await ask.finish.run(made, goOn);

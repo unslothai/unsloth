@@ -30,6 +30,8 @@ from storage.api_usage_db import (
 )
 from storage.profile_stats_db import compute_profile_stats, invalidate_profile_stats_cache
 
+from ._loop_probe import LoopProbe
+
 
 def _shared_setup_1(conn):
     conn.execute(
@@ -1435,39 +1437,30 @@ def test_route_does_not_block_the_event_loop(stats_db, monkeypatch):
 
     from routes import profile_stats as route_module
 
+    probe = LoopProbe()
+
     def slow_compute(
         days = 366,
         tz_offset_minutes = 0,
         tz_name = "",
         subject = "",
     ):
-        time.sleep(0.5)
+        probe.block()
         return {"totals": {"messages": 0}}
 
     monkeypatch.setattr(route_module, "compute_profile_stats", slow_compute)
 
-    async def drive() -> int:
-        ticks = 0
-
-        async def heartbeat() -> None:
-            nonlocal ticks
-            while True:
-                await asyncio.sleep(0.01)
-                ticks += 1
-
-        beat = asyncio.create_task(heartbeat())
+    async def drive() -> None:
+        beat = asyncio.create_task(probe.tick())
         try:
             await route_module.get_profile_stats(
                 days = 366, tz_offset_minutes = 0, current_subject = "unsloth"
             )
         finally:
             beat.cancel()
-        return ticks
 
-    ticks = asyncio.run(drive())
-
-    # ~50 ticks fit in 0.5s; a blocking call on the loop would yield 0.
-    assert ticks > 10, f"event loop stalled during stats computation ({ticks} ticks)"
+    asyncio.run(drive())
+    assert probe.loop_stayed_free, "event loop stalled during stats computation"
 
 
 def test_an_oversized_token_counter_does_not_break_the_panel(stats_db):
