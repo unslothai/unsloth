@@ -9990,6 +9990,7 @@ export const cs = {
   chatExtras: {
     edits: {
       note: "Z úprav provedených v chatu, ne načteno z disku",
+      scopeNote: "Soubory, které tento chat upravil. Soubory změněné jen příkazy tu nejsou.",
       filesOne: "1 soubor",
       files: "Souborů: {count}",
       added: "Vytvořeno tímto chatem",

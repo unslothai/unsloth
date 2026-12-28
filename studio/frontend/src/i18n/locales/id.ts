@@ -9976,6 +9976,7 @@ export const id = {
   chatExtras: {
     edits: {
       note: "Dari panggilan edit chat, bukan dibaca dari disk",
+      scopeNote: "File yang diedit chat ini. File yang hanya diubah oleh perintah tidak dicantumkan.",
       filesOne: "1 file",
       files: "{count} file",
       added: "Dibuat oleh chat ini",

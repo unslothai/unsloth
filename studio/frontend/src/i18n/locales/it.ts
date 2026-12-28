@@ -9654,6 +9654,7 @@ export const it = {
   chatExtras: {
     edits: {
       note: "Dalle chiamate di modifica della chat, non letto dal disco",
+      scopeNote: "File modificati da questa chat. I file cambiati solo da comandi non sono elencati.",
       filesOne: "1 file",
       files: "{count} file",
       added: "Creato da questa chat",

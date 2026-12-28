@@ -10,7 +10,7 @@ import {
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -22,6 +22,7 @@ import {
   editsByFile,
   editsOfTurn,
   foundEdits,
+  retriedTurns,
   withNetChanges,
 } from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
@@ -36,6 +37,7 @@ import {
 } from "./chat-files-menu";
 
 export function EditsBridge() {
+  const aui = useAui();
   const projectId = useFilesProjectId();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -52,6 +54,7 @@ export function EditsBridge() {
   const prompts = useAuiState(({ thread }) =>
     thread.messages.flatMap(({ id, role }) => (role === "user" ? [id] : [])).join("\n"),
   );
+  const reply = useAuiState(({ thread }) => thread.messages.at(-1)?.id);
   // A command can change an edited file too, so ask again after every finished call.
   const finished = useAuiState(({ thread }) =>
     thread.isRunning
@@ -61,7 +64,7 @@ export function EditsBridge() {
       : 0,
   );
   const turns = useFilesProjectTurns();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reply, finished and turns only ask again
   useEffect(() => {
     const files = shown ? editsByFile(found, session, folder, unmarkedFolder) : [];
     const latestTurn = files[0]?.edits.at(-1)?.turnId;
@@ -77,7 +80,8 @@ export function EditsBridge() {
       useEditsStore.setState(listed);
     if (!files.length) return;
     const controller = new AbortController();
-    getNetChanges(threadId, files, prompts.split("\n"), controller.signal).then(
+    const retried = retriedTurns(aui.thread().export().messages);
+    getNetChanges(threadId, files, prompts.split("\n"), retried, controller.signal).then(
       (net) => {
         if (controller.signal.aborted) return;
         const changes = net.latest.map(withCutOffNote);
@@ -93,7 +97,7 @@ export function EditsBridge() {
       },
     );
     return () => controller.abort();
-  }, [found, session, threadId, shown, folder, unmarkedFolder, prompts, finished, turns]);
+  }, [aui, found, session, threadId, shown, folder, unmarkedFolder, prompts, reply, finished, turns]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }

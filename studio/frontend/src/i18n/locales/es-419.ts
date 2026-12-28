@@ -10072,6 +10072,7 @@ export const es419 = {
   chatExtras: {
     edits: {
       note: "De las llamadas de edición del chat, no leído del disco",
+      scopeNote: "Archivos que este chat editó. Los archivos modificados solo por comandos no aparecen.",
       filesOne: "1 archivo",
       files: "{count} archivos",
       added: "Creado por este chat",

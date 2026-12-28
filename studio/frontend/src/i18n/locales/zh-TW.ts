@@ -9571,6 +9571,7 @@ export const zhTW = {
   chatExtras: {
     edits: {
       note: "來自對話的編輯呼叫，而非從磁碟讀取",
+      scopeNote: "此對話編輯過的檔案。僅由指令變更的檔案不會列出。",
       filesOne: "1 個檔案",
       files: "{count} 個檔案",
       added: "由此對話建立",

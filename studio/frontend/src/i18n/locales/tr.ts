@@ -9965,6 +9965,7 @@ export const tr = {
   chatExtras: {
     edits: {
       note: "Sohbetin düzenleme çağrılarından, diskten okunmadı",
+      scopeNote: "Bu sohbetin düzenlediği dosyalar. Yalnızca komutlarla değişen dosyalar listelenmez.",
       filesOne: "1 dosya",
       files: "{count} dosya",
       added: "Bu sohbet oluşturdu",

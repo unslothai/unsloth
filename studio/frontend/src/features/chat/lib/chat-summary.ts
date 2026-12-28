@@ -148,7 +148,8 @@ export function withNetEdits(
       file.edits &&
       file.sandbox &&
       nets.get(`${file.sandbox.sessionId}\0${file.sandbox.name}`);
-    return net ? { ...file, edits: net.diff ? [net.diff] : [] } : file;
+    // An empty diff still marks the file as edited.
+    return net ? { ...file, edits: net.status === "unchanged" ? [] : [net.diff ?? ""] } : file;
   });
 }
 

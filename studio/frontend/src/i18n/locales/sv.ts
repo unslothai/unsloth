@@ -9816,6 +9816,7 @@ export const sv = {
   chatExtras: {
     edits: {
       note: "Från chattens redigeringsanrop, inte läst från disk",
+      scopeNote: "Filer som chatten har redigerat. Filer som bara ändrats av kommandon visas inte.",
       filesOne: "1 fil",
       files: "{count} filer",
       added: "Skapad av den här chatten",

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, sameChanges, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, retriedTurns, sameChanges, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
@@ -151,6 +151,12 @@ test("the latest reply lists what it edited, and what a command of it changed", 
   const unclear = { ...undone, added: 0, removed: 0, diff: null };
   const [file] = stillChanged(withNetChanges(editsOfTurn(files.slice(1), "u2", [unclear]), [unclear]));
   assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["back.py", null, 0], "a change with no lines to show is still listed");
+});
+
+test("a prompt is retried when it has two replies, not when a reply goes on in another message", () => {
+  const at = (role: string, parentId: string | null) => ({ parentId, message: { role } });
+  const versions = [at("user", null), at("assistant", "u1"), at("assistant", "u1"), at("user", "a2"), at("assistant", "u2"), at("assistant", "a3"), at("user", "a4"), at("user", "a4")];
+  assert.deepEqual(retriedTurns(versions), ["u1"]);
 });
 
 test("the latest reply is offered whenever it comes to something else than the whole chat", () => {

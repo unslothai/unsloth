@@ -9608,6 +9608,7 @@ export const ptBR = {
   chatExtras: {
     edits: {
       note: "Das chamadas de edição do chat, não lido do disco",
+      scopeNote: "Arquivos que este chat editou. Arquivos alterados apenas por comandos não aparecem.",
       filesOne: "1 arquivo",
       files: "{count} arquivos",
       added: "Criado por este chat",

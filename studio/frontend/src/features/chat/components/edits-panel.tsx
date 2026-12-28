@@ -349,6 +349,9 @@ const STATUS_LETTER: Partial<Record<ProjectChangeStatus, string>> = {
 };
 
 function FileLabel({ file }: { file: ChangedFile }) {
+  const t = useT();
+  // Only the folder's changes come without a diff.
+  const listsEdits = file.diff !== undefined && !file.edited?.net;
   const letter = STATUS_LETTER[file.status];
   const old = file.oldPath && splitProjectPath(file.oldPath);
   return (
@@ -392,7 +395,10 @@ function FileLabel({ file }: { file: ChangedFile }) {
           </span>
         ) : null}
       </span>
-      <span className="flex shrink-0 items-center gap-1 pb-px text-xs">
+      <span
+        title={listsEdits ? t("chatExtras.edits.note") : undefined}
+        className="flex shrink-0 items-center gap-1 pb-px text-xs"
+      >
         {letter ? (
           <span aria-hidden={true} className={STATUS_CLASS[file.status]}>
             {letter}
@@ -572,15 +578,12 @@ function ScopeMenu({
   scope,
   several,
   hasEdits,
-  listsEdits,
   changes,
   onScope,
 }: {
   scope: Scope;
   several: boolean;
   hasEdits: boolean;
-  /** Some file has only its list of edits, not what they come to. */
-  listsEdits: boolean;
   changes: ProjectChanges | undefined;
   onScope: (scope: Scope) => void;
 }) {
@@ -625,7 +628,11 @@ function ScopeMenu({
         <button
           type="button"
           data-edits-scope={scope}
-          title={listsEdits ? t("chatExtras.edits.note") : undefined}
+          title={
+            scope === "chat" || scope === "latest"
+              ? t("chatExtras.edits.scopeNote")
+              : undefined
+          }
           disabled={options.length < 2}
           className="flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 rounded-full px-2.5 text-ui-13 font-medium transition-colors enabled:cursor-pointer enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-open:bg-accent"
         >
@@ -916,7 +923,6 @@ export function EditsPanel() {
             scope={scope}
             several={several}
             hasEdits={edits.length > 0}
-            listsEdits={files.some(({ edited }) => !ofFolder && !edited?.net)}
             changes={changes}
             onScope={setPicked}
           />

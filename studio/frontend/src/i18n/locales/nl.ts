@@ -10044,6 +10044,7 @@ export const nl = {
   chatExtras: {
     edits: {
       note: "Uit de bewerkingsaanroepen van de chat, niet van schijf gelezen",
+      scopeNote: "Bestanden die deze chat heeft bewerkt. Bestanden die alleen door opdrachten zijn gewijzigd, staan er niet bij.",
       filesOne: "1 bestand",
       files: "{count} bestanden",
       added: "Gemaakt door deze chat",

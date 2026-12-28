@@ -9969,6 +9969,7 @@ export const vi = {
   chatExtras: {
     edits: {
       note: "Từ các lệnh gọi chỉnh sửa của cuộc trò chuyện, không đọc từ ổ đĩa",
+      scopeNote: "Các tệp mà cuộc trò chuyện này đã chỉnh sửa. Tệp chỉ bị lệnh thay đổi không được liệt kê.",
       filesOne: "1 tệp",
       files: "{count} tệp",
       added: "Do cuộc trò chuyện này tạo",

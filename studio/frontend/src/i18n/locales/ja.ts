@@ -9462,6 +9462,7 @@ export const ja = {
   chatExtras: {
     edits: {
       note: "ディスクから読み込んだものではなく、チャットの編集呼び出しに基づきます",
+      scopeNote: "このチャットが編集したファイルです。コマンドだけで変更されたファイルは表示されません。",
       filesOne: "1 個のファイル",
       files: "{count} 個のファイル",
       added: "このチャットで作成",

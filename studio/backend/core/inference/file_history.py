@@ -1266,12 +1266,14 @@ class FileHistory:
         chat_id,
         edits,
         turn_ids = (),
+        retried = (),
     ) -> tuple:
         """What the chat did to each file in ``edits``, the (turn, rel) of every edit shown, as
         rel -> (before, after) contents, None for no file; then the last of ``turn_ids`` that changed
         one of them, and what that turn alone did. Equal contents: the file is back where it started.
         A file is left out when this chat's part in it cannot be told. Last, the status of every file
-        that turn is known to have changed, those left out too."""
+        that turn is known to have changed, those left out too. Turns in ``retried`` have several
+        replies, which are not told apart here: only the edits shown say what the reply shown did."""
         shown = Counter(edits)
         rels = json.dumps(sorted({rel for _turn, rel in shown}))
         steps: dict = {}
@@ -1300,10 +1302,15 @@ class FileHistory:
         steps = {rel: own for rel, own in steps.items() if len({step[0] for step in own}) == 1}
         found = self._net(steps, shown, trimmed)
         changed = {turn for turn, _rel in shown}
-        changed.update(step[1] for own in steps.values() for step in own if not step[2])
+        changed.update(
+            step[1]
+            for own in steps.values()
+            for step in own
+            if not step[2] and step[1] not in retried
+        )
         latest = next((turn for turn in reversed(turn_ids) if turn in changed), None)
-        if latest is None:
-            return found, None, {}, {}
+        if latest is None or latest in retried:
+            return found, latest, {}, {}
         # The oldest checkpoints go first, so only the oldest turn left can have lost some.
         lost = trimmed if oldest and oldest[0] == latest else ()
         last = {rel: [step for step in own if step[1] == latest] for rel, own in steps.items()}

@@ -1638,6 +1638,7 @@ export async function getNetChanges(
   threadId: string,
   files: readonly EditedFile[],
   turnIds: readonly string[],
+  retriedTurnIds: readonly string[],
   signal: AbortSignal,
 ): Promise<{ files: NetChange[]; latest_turn_id: string | null; latest: NetChange[] }> {
   const edits = files.flatMap(({ path, edits }) =>
@@ -1648,7 +1649,7 @@ export async function getNetChanges(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ edits, turn_ids: turnIds }),
+      body: JSON.stringify({ edits, turn_ids: turnIds, retried_turn_ids: retriedTurnIds }),
       signal,
     },
   );

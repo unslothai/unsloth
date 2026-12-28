@@ -787,14 +787,16 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     return runs
 
 
-def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
-    """Status, line counts and diff between two contents of a file, None meaning no file. None when
-    there is no line to show, as in a binary file or when only line endings changed, or when too much
-    changed to count it exactly."""
+def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> dict:
+    """Status, line counts and diff between two contents of a file, None meaning no file. The diff is
+    None when there is no line to show, as in a binary file or when only line endings changed, or when
+    too much changed to count it exactly."""
     if before == after:
         return {"path": path, "status": "unchanged"}
+    status = "added" if before is None else "deleted" if after is None else "modified"
+    unclear = {"path": path, "status": status, "diff": None}
     if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
-        return None
+        return unclear
     old, new = _text_lines(before), _text_lines(after)
     # Only the part that changed is compared.
     head = max(0, len(os.path.commonprefix([old, new])) - _DIFF_CONTEXT)
@@ -803,7 +805,7 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
     old, new = old[head : len(old) - tail], new[head : len(new) - tail]
     runs = _fewest_changes(old, new)
     if runs is None:
-        return None
+        return unclear
     matcher = difflib.SequenceMatcher()
     matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
     rows: list[str] = []
@@ -819,12 +821,12 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
             rows += [f"+{line}" for line in new[c:d]]
             removed += b - a
             added += d - c
-    if not rows and before is not None and after is not None:
-        return None
+    if not rows and status == "modified":
+        return unclear
     text, truncated = _capped_text("".join(f"{row}\n" for row in rows).encode())
     return {
         "path": path,
-        "status": "added" if before is None else "deleted" if after is None else "modified",
+        "status": status,
         "added": added,
         "removed": removed,
         "diff": text,

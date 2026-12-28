@@ -2287,12 +2287,15 @@ def _net_answer(
     monkeypatch,
     edits,
     turn_ids = (),
+    retried = (),
 ):
     from routes import chat_history
 
     monkeypatch.setattr(chat_history, "get_chat_thread", lambda thread_id: {"id": thread_id})
     request = chat_history.ChatNetChangesRequest(
-        edits = [{"turn_id": turn, "path": path} for turn, path in edits], turn_ids = turn_ids
+        edits = [{"turn_id": turn, "path": path} for turn, path in edits],
+        turn_ids = turn_ids,
+        retried_turn_ids = retried,
     )
     return chat_history.get_thread_net_changes("chat-1", request, current_subject = "user")
 
@@ -2302,9 +2305,14 @@ def _net(monkeypatch, *edits):
     return {change["path"]: change for change in _net_answer(monkeypatch, edits)["files"]}
 
 
-def _latest(monkeypatch, *edits, turn_ids):
+def _latest(
+    monkeypatch,
+    *edits,
+    turn_ids,
+    retried = (),
+):
     """The last of ``turn_ids`` to change one of the files, and what it did."""
-    answer = _net_answer(monkeypatch, edits, turn_ids)
+    answer = _net_answer(monkeypatch, edits, turn_ids, retried)
     return answer["latest_turn_id"], {change["path"]: change for change in answer["latest"]}
 
 
@@ -2454,7 +2462,12 @@ def test_a_file_history_cannot_answer_for_is_left_out(chat, monkeypatch):
     _edit("big.txt", "one", "one and a lot more")
     names = ("trimmed.txt", "damaged.txt", "binary.txt", "endings.txt", "big.txt", "../outside.txt")
     # One edit of trimmed.txt is no longer recorded.
-    assert _net(monkeypatch, ("u1", "trimmed.txt"), *(("u1", name) for name in names)) == {}
+    net = _net(monkeypatch, ("u1", "trimmed.txt"), *(("u1", name) for name in names))
+    # The contents of these two are known, there are only no lines to show.
+    assert net == {
+        name: {"path": name, "status": "modified", "diff": None}
+        for name in ("binary.txt", "endings.txt")
+    }
 
 
 def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkeypatch):
@@ -2524,8 +2537,35 @@ def test_a_change_by_a_command_with_no_lines_to_show_is_still_the_latest_reply(
     turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2"])
     assert turn == "u2" and last["a.txt"]["status"] == "modified"
     assert last["a.txt"]["diff"] is None
-    # An edit in that reply can be listed instead.
-    assert _latest(monkeypatch, *edits, ("u2", "a.txt"), turn_ids = ["u1", "u2"]) == ("u2", {})
+    # Known contents say so for the whole chat too. Else its edits are listed.
+    whole = _net(monkeypatch, *edits)
+    assert "a.txt" not in whole if why == "too large to record" else whole["a.txt"]["diff"] is None
+
+
+def test_an_undo_that_loses_the_final_newline_is_not_a_list_of_edits(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    edits = _turns("a.txt", ("two\n", "deux\n"), ("deux\n", "two"))
+    change = _net(monkeypatch, *edits)["a.txt"]
+    assert (change["status"], change["diff"]) == ("modified", None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_a_reply_is_not_shown_what_the_one_it_replaced_did(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    first = _turns("a.txt", ("one", "ONE"))
+    file_history.set_turn("chat-1", "u2")
+    tools.execute_tool("terminal", {"command": "echo replaced >> a.txt"}, session_id = "s")
+    turn_ids = ["u1", "u2"]
+    # The reply shown edited nothing.
+    turn, last = _latest(monkeypatch, *first, turn_ids = turn_ids, retried = ["u2"])
+    assert turn == "u1" and last["a.txt"]["diff"].endswith("-one\n+ONE\n two\n")
+    _edit("a.txt", "two", "TWO")
+    edits = [*first, ("u2", "a.txt")]
+    assert _latest(monkeypatch, *edits, turn_ids = turn_ids, retried = ["u2"]) == ("u2", {})
+    # What is on disk is still the whole chat's doing.
+    assert _net(monkeypatch, *edits)["a.txt"]["diff"].endswith("+ONE\n+TWO\n+replaced\n")
 
 
 @pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
@@ -2613,7 +2653,7 @@ def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monk
         change = project_files.net_file_diff(
             "a.txt", "\n".join(old).encode(), "\n".join(new).encode()
         )
-        return change and (change["added"], change["removed"])
+        return change["diff"] and (change["added"], change["removed"])
 
     same = ["same"] * 10801
     edited = [f"new {at}" if at % 13 == 0 else line for at, line in enumerate(same)]

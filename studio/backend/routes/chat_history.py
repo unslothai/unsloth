@@ -3108,6 +3108,10 @@ class ChatNetChangesRequest(BaseModel):
     # Every edit the chat shows, and its user messages in order.
     edits: list[ChatEditRef] = Field(max_length = 5000)
     turn_ids: list[Annotated[str, Field(max_length = 256)]] = Field(default = [], max_length = 5000)
+    # Those with more than one reply, of which the chat shows one.
+    retried_turn_ids: list[Annotated[str, Field(max_length = 256)]] = Field(
+        default = [], max_length = 5000
+    )
 
 
 class ChatNetChange(BaseModel):
@@ -3141,12 +3145,14 @@ def get_thread_net_changes(
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     whole, turn_id, latest, touched = file_history.store().net_changes(
-        thread_id, [(edit.turn_id, edit.path) for edit in payload.edits], payload.turn_ids
+        thread_id,
+        [(edit.turn_id, edit.path) for edit in payload.edits],
+        payload.turn_ids,
+        set(payload.retried_turn_ids),
     )
 
     def diffs(found: dict) -> list[dict]:
-        changes = [net_file_diff(path, *contents) for path, contents in found.items()]
-        return [change for change in changes if change is not None]
+        return [net_file_diff(path, *contents) for path, contents in found.items()]
 
     last = diffs(latest)
     # The panel lists that turn's edits of a file it gets no diff for. A command's change has none.

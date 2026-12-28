@@ -370,6 +370,20 @@ export function editsOfTurn(
   });
 }
 
+/** The prompts of `versions`, every message of a chat, with more than one reply. */
+export function retriedTurns(
+  versions: readonly { parentId: string | null; message: { role: string } }[],
+): string[] {
+  const seen = new Set<string>();
+  const retried = new Set<string>();
+  for (const { parentId, message } of versions) {
+    if (message.role !== "assistant" || parentId === null) continue;
+    if (seen.has(parentId)) retried.add(parentId);
+    seen.add(parentId);
+  }
+  return [...retried];
+}
+
 export function foundEdits(
   messages: readonly MessageLike[],
   live?: MessageLike,

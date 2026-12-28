@@ -10028,6 +10028,7 @@ export const pl = {
   chatExtras: {
     edits: {
       note: "Na podstawie wywołań edycji w czacie, nie odczytane z dysku",
+      scopeNote: "Pliki edytowane przez ten czat. Pliki zmienione tylko przez polecenia nie są wymienione.",
       filesOne: "1 plik",
       files: "Pliki: {count}",
       added: "Utworzony przez ten czat",

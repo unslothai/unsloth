@@ -9670,6 +9670,7 @@ export const de = {
   chatExtras: {
     edits: {
       note: "Aus den Bearbeitungsaufrufen des Chats, nicht von der Festplatte gelesen",
+      scopeNote: "Dateien, die dieser Chat bearbeitet hat. Nur durch Befehle geänderte Dateien sind nicht aufgeführt.",
       filesOne: "1 Datei",
       files: "{count} Dateien",
       added: "Von diesem Chat erstellt",

@@ -9679,6 +9679,7 @@ export const fr = {
   chatExtras: {
     edits: {
       note: "D'après les appels de modification de la discussion, pas lu depuis le disque",
+      scopeNote: "Fichiers modifiés par cette discussion. Les fichiers modifiés uniquement par des commandes ne sont pas listés.",
       filesOne: "1 fichier",
       files: "{count} fichiers",
       added: "Créé par cette discussion",

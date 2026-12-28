@@ -9397,6 +9397,7 @@ export const zhCN = {
   chatExtras: {
     edits: {
       note: "来自对话的编辑调用，而非从磁盘读取",
+      scopeNote: "此对话编辑过的文件。仅由命令更改的文件不会列出。",
       filesOne: "1 个文件",
       files: "{count} 个文件",
       added: "由此对话创建",

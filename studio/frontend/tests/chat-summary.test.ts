@@ -43,11 +43,13 @@ test("a chat file takes its net diff, no edits when it is back, and its own list
     id: name, name, kind: "file", messageId: null, prompt: null, sandbox: { sessionId, name }, edits,
   });
   const edited = (path: string, diff?: string, madeIn?: number) =>
-    ({ path, madeIn, ...(diff === undefined ? {} : { net: { diff } }) }) as EditedFile;
+    ({ path, madeIn, ...(diff === undefined ? {} : { net: { diff, status: diff === "" ? "unchanged" : "modified" } }) }) as EditedFile;
   const files = [file("changed"), file("back"), file("unknown"), file("changed", "side chat"), { ...file("changed"), edits: undefined }, file("back", "s@1")];
   const nets = [edited("changed", "net"), edited("back", ""), edited("unknown"), edited("back", "earlier folder", 1)];
   assert.deepEqual(
     withNetEdits(files, nets, (madeIn) => (madeIn === undefined ? "s" : `s@${madeIn}`)).map(({ edits }) => edits),
     [["net"], [], ["one", "two"], ["one", "two"], undefined, ["earlier folder"]],
   );
+  const unclear = { path: "changed", net: { diff: null, status: "modified" } } as EditedFile;
+  assert.deepEqual(withNetEdits([file("changed")], [unclear], () => "s")[0]?.edits, [""], "still marked as edited");
 });
