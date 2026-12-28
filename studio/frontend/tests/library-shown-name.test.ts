@@ -35,7 +35,6 @@ const { searchNames, shownName } = loadWithStubs<
 >(at("library/shown-name.ts"), {
   "@/features/audio/records/use-record": useRecord,
 });
-const { SORT_STATES, compareBySort } = await real("library/settings-store.ts");
 const { createHaystackCache, haystackHasTerms, searchTerms } = await import(
   "../src/lib/search-match.ts"
 );
