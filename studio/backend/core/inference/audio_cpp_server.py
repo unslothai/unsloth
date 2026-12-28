@@ -951,7 +951,9 @@ class AudioCppServer:
                 raise AudioCppUnavailableError(
                     "The audio runtime stopped while serving the request."
                     + (f" Last output: {sanitize_runtime_tail(tail)}" if tail else ""),
-                    classify_audio_cpp_failure(tail, backend = self.backend, model = self.model),
+                    classify_audio_cpp_failure(
+                        tail, backend = self.backend, model = self.model, serving = True
+                    ),
                 ) from exc
             raise AudioCppUnavailableError(f"The audio runtime did not answer: {exc}") from exc
         finally:
