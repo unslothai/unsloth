@@ -1438,6 +1438,21 @@ export async function getChatAgentsMd(
   return parseJsonOrThrow<AgentsMdRecord>(response);
 }
 
+export type ProjectInstructionsRecord = {
+  text: string;
+  source: "text" | "file";
+  fileError?: string | null;
+};
+
+export async function getChatProjectInstructions(
+  projectId: string,
+): Promise<ProjectInstructionsRecord> {
+  const response = await authFetch(
+    `/api/chat/projects/${encodeURIComponent(projectId)}/instructions`,
+  );
+  return parseJsonOrThrow<ProjectInstructionsRecord>(response);
+}
+
 export type ProjectFileEntry = {
   name: string;
   kind: "dir" | "file";

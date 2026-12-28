@@ -242,6 +242,10 @@ try:
 except ImportError:  # unsloth_zoo predates growing an "auto" plan for the trainer's batch
     training_step_bytes = None
 try:
+    from unsloth_zoo.block_swap import decoded_layer_bytes
+except ImportError:
+    decoded_layer_bytes = None
+try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
 except ImportError:
     host_offload_budget_bytes = None
@@ -696,7 +700,9 @@ def _unsloth_reset_stray_compile_cache(self):
         if _nxt is None:
             _nxt = getattr(_curr, "module", None)
         _curr = _nxt
-    if seen and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") != "1":
+    from ._load_env import load_env
+
+    if seen and load_env(model, "UNSLOTH_COMPILE_DISABLE") != "1":
         try:
             import torch._dynamo as _dynamo
             _dynamo.reset()
@@ -1483,14 +1489,23 @@ _ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 def _rocm_short_rows_to_sdpa():
     if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
         return False
-    if _flex_large_head_dim_override() is True:
-        return False
+    return _flex_large_head_dim_override() is not True
+
+
+@functools.lru_cache(maxsize = None)
+def _rocm_card_allows_sdpa(index):
     try:
         from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
-        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        arch = torch.cuda.get_device_properties(index).gcnArchName
         return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
     except Exception:
         return False
+
+
+# Dynamo drops both the cache and a constant mark set on it, so the mark needs its own function.
+@torch.compiler.assume_constant_result
+def _rocm_card_takes_short_rows(index):
+    return _rocm_card_allows_sdpa(index)
 
 
 def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
@@ -1525,7 +1540,7 @@ def _rocm_training_block_mask(query, key, value, args, kwargs):
 
 def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
     tokens = query.shape[2]
-    if tokens > _ROCM_SHORT_ROW_TOKENS:
+    if tokens > _ROCM_SHORT_ROW_TOKENS or not _rocm_card_takes_short_rows(query.device.index):
         return None
     block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
     if block_mask is None:
@@ -5041,9 +5056,14 @@ from ._large_file_maps import patch_private_file_maps
 patch_private_file_maps()
 
 # The lazy gate keeps this import fork-safe (no CUDA init); UNSLOTH_DISABLE_UMA_CLONE_LOAD=1 opts out.
-from ._uma_safetensors import patch_unified_memory_safetensors_load
+from ._uma_safetensors import (
+    cuda_mem_get_info,
+    patch_shared_memory_device_maps,
+    patch_unified_memory_safetensors_load,
+)
 
 patch_unified_memory_safetensors_load()
+patch_shared_memory_device_maps()
 
 
 def _all_missing_keys_are_position_ids(record_str):
@@ -5206,6 +5226,10 @@ def _patch_trainer_marks_models(Trainer):
 
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
+
+from ._ddp_defaults import patch_trainer_evaluation_before_train
+
+patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
 
 # Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
 from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
@@ -11513,12 +11537,13 @@ def _qat_embedding_unsupported(module: torch.nn.Module):
     return None
 
 
-class _SkipExcludedEmbeddings:
+class _SkipExcludedModules:
     def __init__(self, filter_fn):
         self.filter_fn = filter_fn
 
     def __call__(self, module, fqn):
-        return not getattr(module, "_unsloth_qat_excluded", False) and self.filter_fn(module, fqn)
+        filter_fn = self.filter_fn or _default_qat_linear_filter
+        return not getattr(module, "_unsloth_qat_excluded", False) and filter_fn(module, fqn)
 
 
 def _exclude_unsupported_qat_embeddings(model: torch.nn.Module, torchao_config) -> None:
@@ -11539,9 +11564,7 @@ def _exclude_unsupported_qat_embeddings(model: torch.nn.Module, torchao_config) 
     torchao_config.base_config_and_filter_fns = [
         (
             c,
-            f
-            if f is None or isinstance(f, _SkipExcludedEmbeddings)
-            else _SkipExcludedEmbeddings(f),
+            f if f is None or isinstance(f, _SkipExcludedModules) else _SkipExcludedModules(f),
         )
         for c, f in configs
     ]
@@ -12743,6 +12766,27 @@ def _is_lora_adapter_name(fqn: str) -> bool:
     return any(part.startswith("lora_") for part in fqn.split("."))
 
 
+def _exclude_tied_head_from_qat(model, torchao_config) -> None:
+    """The merged export saves one 16-bit table for a head tied to its embedding, so train with that table too.
+    Cactus itself rounds that table to int8, so its head stays rounded."""
+    if os.environ.get("UNSLOTH_QAT_QUANTIZE_TIED_HEAD", "0") == "1":
+        return
+    if torchao_config.qat_scheme == "cactus":
+        return
+    if not hasattr(model, "peft_config") or not _model_ties_embeddings(model):
+        return
+    head, embedding = model.get_output_embeddings(), model.get_input_embeddings()
+    if type(head) is not torch.nn.Linear or not isinstance(embedding, torch.nn.Embedding):
+        return
+    if head.weight is not embedding.weight or head.weight.requires_grad:
+        return
+    head._unsloth_qat_excluded = True
+    torchao_config.base_config_and_filter_fns = [
+        (base_config, _SkipExcludedModules(filter_fn))
+        for base_config, filter_fn in torchao_config.base_config_and_filter_fns
+    ]
+
+
 def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
     """Adapters are merged before quantization, so only base weights are fake-quantized."""
     if os.environ.get("UNSLOTH_QAT_FAKE_QUANTIZE_LORA", "0") == "1":
@@ -12983,6 +13027,9 @@ def _prepare_model_for_qat(
         # Built here from the scheme name, so save-time export hints may assume its exact recipe.
         torchao_config._unsloth_builtin_recipe = True
         _exclude_lora_adapters_from_qat(model, torchao_config)
+        # int8-int4 unties the head and saves it quantized.
+        if torchao_config.prequantization_transform is None:
+            _exclude_tied_head_from_qat(model, torchao_config)
     else:
         torchao_config = qat_scheme
 
@@ -13750,6 +13797,19 @@ def _outgrows_load_plan(model, rows, seq_len):
     return rows * (seq_len or planned) > _AUTO_OFFLOAD_BATCH_SIZE * planned
 
 
+def _kept_decoded_bytes(model):
+    if decoded_layer_bytes is None:
+        return 0
+    try:
+        return decoded_layer_bytes(
+            find_decoder_layers(model),
+            lambda m: getattr(m, "_unsloth_gguf_packed_linear", False)
+            and m.__dict__.get("_unsloth_gguf_int8_ok") is not True,
+        )
+    except Exception:
+        return 0
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
@@ -13781,13 +13841,21 @@ def _training_reserve_bytes(
         estimate = training_step_bytes
     elif _outgrows_load_plan(model, batch_size, seq_len):
         known = {"known_batch": True}
-    reserve = estimate(
-        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra, **known
-    )
+    decoded = _kept_decoded_bytes(model)
+    if decoded:
+        known["decoded_bytes"] = decoded
+    known.update(batch_size = batch_size or 1, extra_bytes = extra)
+    reserve = estimate(model.config, seq_len, **known)
+    margin = 0 if step_only or training_step_bytes is None else plan_margin()
+    if margin:
+        # On top of the step alone: many reserves already hold more than that.
+        step = estimate(model.config, seq_len, **{**known, "known_batch": True})
+        reserve = max(reserve, step + margin)
     return reserve, seq_len
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from .._windows_card_limit import plan_margin
 from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
@@ -15875,7 +15943,7 @@ patch_gradient_checkpointing_enable_kwargs()
 
 def usable_cuda_bytes(device):
     """Free card memory plus unused blocks in torch's caching allocator, capped by the process memory fraction."""
-    free, total = torch.cuda.mem_get_info(device)
+    free, total = cuda_mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
     fraction = _memory_fraction(device)
@@ -15885,7 +15953,7 @@ def usable_cuda_bytes(device):
 
 
 def capped_cuda_free_bytes(device):
-    free, total = torch.cuda.mem_get_info(device)
+    free, total = cuda_mem_get_info(device)
     fraction = _memory_fraction(device)
     if 0.0 < fraction < 1.0:
         free = max(
@@ -15962,7 +16030,7 @@ def _host_embedding_saves_nothing(model, device, need):
     """On a GPU that shares memory with the CPU, the host copy takes the same RAM; it still helps under a cap."""
     if not _shares_host_memory(device) or _offload_device_caps(model):
         return False
-    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    free = cuda_mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
     return free - torch.cuda.memory_allocated(device) < need
 
 
@@ -16033,6 +16101,21 @@ def _auto_offload_host_bytes(layers, indices):
     return total
 
 
+def _within_host_ram(plan, layers, reserve, budget):
+    best = plan(reserve)
+    if budget is None or _auto_offload_host_bytes(layers, best[0]) <= budget:
+        return best
+    low, high, best = 0, reserve, ([], plan(0)[1])
+    while high - low > 4 * 1024**2:
+        middle = (low + high) // 2
+        tried = plan(middle)
+        if _auto_offload_host_bytes(layers, tried[0]) <= budget:
+            low, best = middle, tried
+        else:
+            high = middle
+    return best
+
+
 class AutoOffloadDoesNotFit(RuntimeError):
     """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
 
@@ -16065,8 +16148,8 @@ def _auto_block_swap_indices(
     args = None,
     options = None,
     step = None,
+    keep = (),
 ):
-    """With `step` set, a batch that cannot fit raises instead of warning."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
@@ -16084,12 +16167,15 @@ def _auto_block_swap_indices(
             return {}
         return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
 
-    with _gguf_planner_view(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+    def plan(wanted):
+        with _gguf_planner_view(model):
+            picks, short = auto_swap_indices(layers, wanted, prefetch_depth, **capped_free())
+        return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
+
+    indices, left = plan(reserve)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        with _gguf_planner_view(model):
-            indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+        indices, left = plan(reserve)
     if (
         indices
         and host_offload_budget_bytes is not None
@@ -16102,15 +16188,18 @@ def _auto_block_swap_indices(
                 f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
                 f"{budget / 2**30:.2f} GiB is free after the system reserve"
             )
+            indices, left = _within_host_ram(plan, layers, reserve, budget)
             free = _offload_free_bytes(model, _layer_devices(layers)) if step is not None else {}
-            if free and _step_cannot_fit(min(free.values()), step):
+            if free and _step_cannot_fit(max(reserve - left, min(free.values())), step):
                 raise AutoOffloadDoesNotFit(
                     message
                     + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
                     "or set UNSLOTH_OFFLOAD_HOST_LIMIT."
                 )
-            print(message + ", so nothing is swapped.")
-            return []
+            if not indices:
+                print(message + ", so nothing is swapped.")
+                return []
+            print(message + f", so {len(indices)} of {len(layers)} decoder layers move there.")
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -16119,7 +16208,7 @@ def _auto_block_swap_indices(
     else:
         print(
             f"Unsloth: offload_layers = 'auto' keeps {len(indices)} of {len(layers)} decoder layers "
-            f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
+            f"in host RAM so {(reserve - max(0, left)) / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
         if _step_cannot_fit(reserve - left, step):
@@ -16375,12 +16464,16 @@ def make_room_for_expert_lora(model, lora_config):
             dense = lora_param_count(layers, lora_config.r, expert_stacks = False)
     seq_len = getattr(model, "max_seq_length", None) or 2048
 
+    decoded = _kept_decoded_bytes(model)
+    known = {"decoded_bytes": decoded} if decoded else {}
+
     def bytes_for(estimate, expert_params):
-        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per)
+        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per, **known)
 
     reserve, step = (
         bytes_for(f, experts) for f in (estimate_training_reserve_bytes, training_step_bytes)
     )
+    reserve = max(reserve, step + plan_margin())
 
     def planned():
         call = LORA_CALL.get()
@@ -16398,12 +16491,12 @@ def make_room_for_expert_lora(model, lora_config):
     grows = hasattr(swapper, "can_extend") and swapper.can_extend()
     picks, room, before = [], dict(free), len(getattr(swapper, "indices", None) or ())
     if grows:
-        with _gguf_planner_view(model):
-            picks, room = swapper.more_layers(layers, reserve, free)
-            host = _auto_offload_host_bytes(layers, picks)
         budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
-        if budget is not None and host > budget:
-            picks, room = [], dict(free)
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
+        room = room if picks else dict(free)
     left = min(room.values())
     # 0.75 is the measured real/estimate ratio at rank 16, 8,192 tokens (Qwen4-35B-A3B).
     lean = dense + experts
@@ -17704,6 +17797,7 @@ def _grow_auto_swap(
         free = _offload_free_bytes(model, _layer_devices(layers))
     if min(free.values()) >= reserve:
         return
+
     with _gguf_planner_view(model):
         picks, room = swapper.more_layers(layers, reserve, free)
         host = _auto_offload_host_bytes(layers, picks)
@@ -17720,13 +17814,20 @@ def _grow_auto_swap(
             f"Unsloth: offload_layers = 'auto' would move {host / 2**30:.2f} GiB more to host RAM for this trainer, but "
             f"only {budget / 2**30:.2f} GiB is free after the system reserve"
         )
-        if _step_cannot_fit(min(free.values()), step):
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
+        left = min(room.values()) if picks else min(free.values())
+        if _step_cannot_fit(left, step):
             raise AutoOffloadDoesNotFit(
                 message + ". Lower per_device_train_batch_size or max_seq_length, or set "
                 "UNSLOTH_OFFLOAD_HOST_LIMIT."
             )
-        print(message + ", so the plan stays as it is.")
-        return
+        if not picks:
+            print(message + ", so the plan stays as it is.")
+            return
+        print(message + f", so {len(picks)} more layers move there.")
     if picks:
         # int8 codes go before their blocks return; merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
@@ -17908,9 +18009,9 @@ def replan_auto_offload_for_trainer(trainer):
                 args = args,
                 options = options,
                 step = step,
+                keep = old,
             )
-            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
-            indices = sorted(set(old) | set(indices))
+            indices = indices or old
         if not indices:
             return None
         # Picks in host RAM take the swapper's card as home: the card they left.
@@ -18849,6 +18950,27 @@ def _raise_if_no_lora_targets_left(
             '`target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", '
             '"gate_proj", "up_proj", "down_proj"]`.'
         )
+
+
+def counted_processes(trainer):
+    """Factor for a loss divided by the Trainer's token count. Transformers >= 5.19 counts a batch that tensor parallel
+    ranks share once; older ones do so only with a parallelism_config (accelerate >= 1.10)."""
+    accelerator = getattr(trainer, "accelerator", None)
+    name, names = "_get_num_items_in_batch", ()
+    for counter in (
+        getattr(trainer, name, None),
+        *(vars(c).get(name) for c in type(trainer).__mro__),
+    ):
+        if counter is not None:
+            names = getattr(getattr(inspect.unwrap(counter), "__code__", None), "co_names", ())
+            if name not in names:
+                break
+    tp_size = 1
+    if "get_tp_size" in names:
+        tp_size = trainer.get_tp_size()
+    elif "non_data_parallel_size" in names:
+        tp_size = getattr(getattr(accelerator, "parallelism_config", None), "tp_size", 1)
+    return int(getattr(accelerator, "num_processes", 1) or 1) // max(int(tp_size or 1), 1)
 
 
 def _model_ties_embeddings(model):

@@ -113,6 +113,17 @@ export const ko = {
     openFailed: "{name}을(를) 열지 못했습니다.",
     revealFailed: "{name}을(를) 폴더에서 보여주지 못했습니다.",
   },
+  paidPicture: {
+    ask: "{model}(으)로 이미지를 만들까요? {provider}에서 이미지마다 요금을 청구합니다. 선택은 이번 답변 전체에 적용됩니다(최대 {count}개).",
+    setting: "유료 이미지 전에 묻기",
+    settingDescription: "요금을 받는 제공업체에 이미지를 주문하기 전에 채팅에서 묻습니다.",
+  },
+  imageStop: {
+    oneOrdered: "중지했습니다. 이미지 1개는 이미 주문되어 도착하면 저장됩니다.",
+    manyOrdered: "중지했습니다. 이미지 {count}개는 이미 주문되어 도착하면 저장됩니다.",
+    temporaryOrdered: "중지했습니다. 이미지가 이미 주문되었습니다. 이 채팅을 저장해야만 이미지가 보관됩니다.",
+    failed: "중지한 이미지를 만들지 못했습니다: {reason}",
+  },
   imageViewer: {
     title: "이미지",
     description: "화살표 키로 이미지를 이동하고 더하기 또는 빼기로 확대/축소합니다.",
@@ -1190,6 +1201,7 @@ export const ko = {
     error: "오류",
     export: "내보내기",
     help: "도움말",
+    hide: "숨기기",
     todayAt: "오늘 {time}",
     yesterdayAt: "어제 {time}",
     loading: "로딩 중...",
@@ -4036,6 +4048,8 @@ export const ko = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "메모리 대기 중: 실행 중인 다른 채팅이 공유 컨텍스트를 채우고 있습니다. 이 채팅은 자동으로 계속됩니다.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "응답" },
@@ -7501,6 +7515,7 @@ export const ko = {
     mustDiffer: "새 비밀번호는 현재 비밀번호와 달라야 합니다.",
     pleaseWait: "잠시 기다려 주세요...",
     continueAsOwner: "소유자로 계속",
+    continueAsProxyUser: "{name}(으)로 계속",
     signInWithUsername: "사용자 이름과 비밀번호로 로그인하세요.",
     bootstrapping: "인증 시스템이 아직 기본 관리자 계정을 초기화하는 중입니다.",
     signInToChange:
@@ -9917,6 +9932,10 @@ export const ko = {
       instructions: "지침",
       instructionsHint: "이 프로젝트의 모든 채팅에서 대화 앞에 함께 전송됩니다.",
       instructionsPlaceholder: "이 프로젝트에서 모델이 어떻게 답변해야 하나요?",
+      instructionsFile: "파일에서 지침 읽기",
+      instructionsPath: "프로젝트 폴더 기준 상대 경로를 입력하세요.",
+      instructionsReady: "메시지마다 최신 파일 내용을 사용합니다.",
+      instructionsFallback: "파일이 없거나 비어 있거나 읽을 수 없습니다. 채팅에 위 텍스트를 사용합니다.",
       sandboxLabel: "이 폴더에서 샌드박스 유지",
       sandboxHint: "샌드박스가 높음이면 Python과 Terminal은 이 폴더 안의 파일만 변경할 수 있고 다른 파일은 읽을 수 없습니다. 이 폴더 밖의 폴더가 필요한 빌드는 실패할 수 있습니다. 이 설정이 꺼져 있으면 OS 샌드박스 밖에서 소프트웨어 보호만으로 실행됩니다.",
       mcpLoadFailed: "MCP 서버를 불러오지 못했습니다.",

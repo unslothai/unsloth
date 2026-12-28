@@ -113,6 +113,17 @@ export const ptBR = {
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },
+  paidPicture: {
+    ask: "Criar imagens com {model}? {provider} cobra de você por cada uma. Sua escolha vale para toda esta resposta (no máximo {count} imagens).",
+    setting: "Perguntar antes de imagens pagas",
+    settingDescription: "Um chat pergunta antes de pedir imagens a um provedor que cobra por elas.",
+  },
+  imageStop: {
+    oneOrdered: "Interrompido. Uma imagem já tinha sido pedida e ainda será salva.",
+    manyOrdered: "Interrompido. {count} imagens já tinham sido pedidas e ainda serão salvas.",
+    temporaryOrdered: "Interrompido. Uma imagem já tinha sido pedida. Ela só é mantida se você salvar este chat.",
+    failed: "Não foi possível criar a imagem interrompida: {reason}",
+  },
   imageViewer: {
     title: "Imagem",
     description: "Use as setas para navegar entre as imagens e mais ou menos para o zoom.",
@@ -1195,6 +1206,7 @@ export const ptBR = {
     error: "Erro",
     export: "Exportar",
     help: "Ajuda",
+    hide: "Ocultar",
     todayAt: "Hoje, {time}",
     yesterdayAt: "Ontem, {time}",
     loading: "Carregando...",
@@ -4085,6 +4097,8 @@ export const ptBR = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Aguardando memória: os outros chats em execução preenchem o contexto compartilhado. Este chat continuará sozinho.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respostas" },
@@ -7571,6 +7585,7 @@ export const ptBR = {
     mustDiffer: "A nova senha deve ser diferente da senha atual.",
     pleaseWait: "Aguarde...",
     continueAsOwner: "Continuar como proprietário",
+    continueAsProxyUser: "Continuar como {name}",
     signInWithUsername: "Entre com seu nome de usuário e senha.",
     bootstrapping: "A autenticação ainda está inicializando a conta de administrador padrão.",
     signInToChange:
@@ -10025,6 +10040,10 @@ export const ptBR = {
       instructions: "Instruções",
       instructionsHint: "Enviadas com todos os chats deste projeto, antes da conversa.",
       instructionsPlaceholder: "Como o modelo deve responder neste projeto?",
+      instructionsFile: "Ler instruções de um arquivo",
+      instructionsPath: "Insira um caminho relativo à pasta do projeto.",
+      instructionsReady: "Cada mensagem usa o conteúdo atual do arquivo.",
+      instructionsFallback: "O arquivo não existe, está vazio ou não pode ser lido. As conversas usam o texto acima.",
       sandboxLabel: "Manter o sandbox ativado nesta pasta",
       sandboxHint: "Quando o Sandbox está em Alto, o Python e o Terminal só podem alterar arquivos nesta pasta e não podem ler seus outros arquivos. Builds que precisam de pastas fora dela podem falhar. Quando está desativado, eles rodam fora do sandbox do sistema, só com proteções de software.",
       mcpLoadFailed: "Não foi possível carregar os servidores MCP.",

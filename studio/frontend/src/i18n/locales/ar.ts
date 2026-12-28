@@ -113,6 +113,17 @@ export const ar = {
     openFailed: "تعذّر فتح {name}.",
     revealFailed: "تعذّر إظهار {name} في مجلده.",
   },
+  paidPicture: {
+    ask: "هل تريد إنشاء صور باستخدام {model}؟ يحاسبك {provider} على كل صورة. يسري اختيارك على هذا الرد بأكمله (الحد الأقصى للصور: {count}).",
+    setting: "السؤال قبل الصور المدفوعة",
+    settingDescription: "تسأل الدردشة قبل طلب صور من مزوّد يتقاضى رسومًا مقابلها.",
+  },
+  imageStop: {
+    oneOrdered: "تم الإيقاف. طُلبت صورة واحدة بالفعل وسيتم حفظها رغم ذلك.",
+    manyOrdered: "تم الإيقاف. الصور التي طُلبت بالفعل وسيتم حفظها رغم ذلك: {count}.",
+    temporaryOrdered: "تم الإيقاف. طُلبت صورة بالفعل. لن يتم الاحتفاظ بها إلا إذا حفظت هذه الدردشة.",
+    failed: "تعذّر إنشاء الصورة التي أوقفتها: {reason}",
+  },
   imageViewer: {
     title: "صورة",
     description: "استخدم مفاتيح الأسهم للتنقل بين الصور وزائد أو ناقص للتكبير.",
@@ -1191,6 +1202,7 @@ export const ar = {
     error: "خطأ",
     export: "تصدير",
     help: "مساعدة",
+    hide: "إخفاء",
     todayAt: "اليوم، {time}",
     yesterdayAt: "أمس، {time}",
     loading: "جارٍ التحميل...",
@@ -4061,6 +4073,8 @@ export const ar = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "في انتظار الذاكرة: المحادثات الأخرى الجارية تملأ السياق المشترك. ستستمر هذه المحادثة تلقائيًا.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "الردود" },
@@ -7535,6 +7549,7 @@ export const ar = {
     mustDiffer: "يجب أن تختلف كلمة المرور الجديدة عن كلمة المرور الحالية.",
     pleaseWait: "يُرجى الانتظار...",
     continueAsOwner: "المتابعة بصفتك المالك",
+    continueAsProxyUser: "المتابعة باسم {name}",
     signInWithUsername: "سجّل الدخول باستخدام اسم المستخدم وكلمة المرور.",
     bootstrapping: "لا تزال المصادقة تُهيّئ حساب المسؤول الافتراضي.",
     signInToChange:
@@ -9972,6 +9987,10 @@ export const ar = {
       instructions: "التعليمات",
       instructionsHint: "تُرسل مع كل محادثة في هذا المشروع، قبل المحادثة.",
       instructionsPlaceholder: "كيف يجب أن يجيب النموذج في هذا المشروع؟",
+      instructionsFile: "قراءة التعليمات من ملف",
+      instructionsPath: "أدخل مسارًا نسبيًا لمجلد المشروع.",
+      instructionsReady: "تستخدم كل رسالة أحدث محتوى للملف.",
+      instructionsFallback: "الملف غير موجود أو فارغ أو تعذّرت قراءته. تستخدم المحادثات النص أعلاه.",
       sandboxLabel: "إبقاء وضع الحماية مفعّلًا في هذا المجلد",
       sandboxHint: "عندما يكون وضع الحماية على «عالٍ»، لا يمكن لـ Python وTerminal تغيير الملفات إلا في هذا المجلد ولا يمكنهما قراءة ملفاتك الأخرى. قد تفشل عمليات البناء التي تحتاج إلى مجلدات خارجه. عند إيقاف هذا الخيار، يعملان خارج وضع حماية نظام التشغيل وبحماية برمجية فقط.",
       mcpLoadFailed: "تعذّر تحميل خوادم MCP.",

@@ -113,6 +113,17 @@ export const he = {
     openFailed: "פתיחת {name} נכשלה.",
     revealFailed: "לא ניתן להציג את {name} בתיקייה שלו.",
   },
+  paidPicture: {
+    ask: "ליצור תמונות עם {model}? {provider} מחייב אותך על כל תמונה. הבחירה שלך חלה על כל התשובה הזאת (לכל היותר {count} תמונות).",
+    setting: "לשאול לפני תמונות בתשלום",
+    settingDescription: "הצ'אט שואל לפני שהוא מזמין תמונות מספק שגובה עליהן תשלום.",
+  },
+  imageStop: {
+    oneOrdered: "הופסק. תמונה אחת כבר הוזמנה ותישמר בכל זאת.",
+    manyOrdered: "הופסק. תמונות שכבר הוזמנו ויישמרו בכל זאת: {count}.",
+    temporaryOrdered: "הופסק. תמונה כבר הוזמנה. היא תישמר רק אם תשמרו את הצ'אט הזה.",
+    failed: "לא ניתן היה ליצור את התמונה שעצרת: {reason}",
+  },
   imageViewer: {
     title: "תמונה",
     description:
@@ -1226,6 +1237,7 @@ export const he = {
     error: "שגיאה",
     export: "ייצוא",
     help: "עזרה",
+    hide: "הסתרה",
     todayAt: "היום, {time}",
     yesterdayAt: "אתמול, {time}",
     loading: "טוען...",
@@ -4124,6 +4136,8 @@ export const he = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "ממתין לזיכרון: הצ'אטים האחרים שפועלים ממלאים את ההקשר המשותף. הצ'אט הזה ימשיך מעצמו.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "תשובות" },
@@ -7623,6 +7637,7 @@ export const he = {
     mustDiffer: "הסיסמה החדשה חייבת להיות שונה מהסיסמה הנוכחית.",
     pleaseWait: "נא להמתין...",
     continueAsOwner: "המשך כבעל ההתקנה",
+    continueAsProxyUser: "המשך בתור {name}",
     signInWithUsername: "התחבר באמצעות שם המשתמש והסיסמה שלך.",
     bootstrapping: "מערכת האימות עדיין מכינה את חשבון המנהל המוגדר כברירת מחדל.",
     signInToChange:
@@ -10055,6 +10070,10 @@ export const he = {
       instructions: "הוראות",
       instructionsHint: "נשלחות עם כל צ'אט בפרויקט הזה, לפני השיחה.",
       instructionsPlaceholder: "איך המודל צריך לענות בפרויקט הזה?",
+      instructionsFile: "קריאת הוראות מקובץ",
+      instructionsPath: "יש להזין נתיב יחסי לתיקיית הפרויקט.",
+      instructionsReady: "כל הודעה משתמשת בתוכן העדכני של הקובץ.",
+      instructionsFallback: "הקובץ חסר, ריק או לא קריא. השיחות משתמשות בטקסט שלמעלה.",
       sandboxLabel: "השארת ארגז החול פעיל בתיקייה הזו",
       sandboxHint: "כשארגז החול מוגדר לגבוה, Python והמסוף יכולים לשנות קבצים רק בתיקייה הזו ולא יכולים לקרוא את שאר הקבצים שלכם. בניות שצריכות תיקיות מחוצה לה עלולות להיכשל. כשהאפשרות כבויה, הם פועלים מחוץ לארגז החול של מערכת ההפעלה, עם הגנות תוכנה בלבד.",
       mcpLoadFailed: "לא ניתן לטעון את שרתי MCP.",

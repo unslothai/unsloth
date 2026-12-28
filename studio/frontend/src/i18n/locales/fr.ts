@@ -113,6 +113,17 @@ export const fr = {
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },
+  paidPicture: {
+    ask: "Créer des images avec {model} ? {provider} vous facture chaque image. Votre choix vaut pour toute cette réponse ({count} images au maximum).",
+    setting: "Demander avant les images payantes",
+    settingDescription: "Un chat demande avant de commander des images à un fournisseur qui les facture.",
+  },
+  imageStop: {
+    oneOrdered: "Arrêté. Une image était déjà commandée et sera tout de même enregistrée.",
+    manyOrdered: "Arrêté. {count} images étaient déjà commandées et seront tout de même enregistrées.",
+    temporaryOrdered: "Arrêté. Une image était déjà commandée. Elle n'est conservée que si vous enregistrez ce chat.",
+    failed: "L'image arrêtée n'a pas pu être créée : {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Utilisez les flèches pour passer d'une image à l'autre et plus ou moins pour zoomer.",
@@ -1197,6 +1208,7 @@ export const fr = {
     error: "Erreur",
     export: "Exporter",
     help: "Aide",
+    hide: "Masquer",
     todayAt: "Aujourd’hui, {time}",
     yesterdayAt: "Hier, {time}",
     loading: "Chargement...",
@@ -4111,6 +4123,8 @@ export const fr = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "En attente de mémoire : les autres discussions en cours remplissent le contexte partagé. Cette discussion reprendra d'elle-même.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Réponses" },
@@ -7632,6 +7646,7 @@ export const fr = {
     mustDiffer: "Le nouveau mot de passe doit être différent de votre mot de passe actuel.",
     pleaseWait: "Veuillez patienter...",
     continueAsOwner: "Continuer en tant que propriétaire",
+    continueAsProxyUser: "Continuer en tant que {name}",
     signInWithUsername: "Connectez-vous avec votre nom d'utilisateur et votre mot de passe.",
     bootstrapping: "L'authentification initialise encore le compte administrateur par défaut.",
     signInToChange:
@@ -10096,6 +10111,10 @@ export const fr = {
       instructions: "Instructions",
       instructionsHint: "Envoyées avec chaque chat de ce projet, avant la conversation.",
       instructionsPlaceholder: "Comment le modèle doit-il répondre dans ce projet ?",
+      instructionsFile: "Lire les instructions depuis un fichier",
+      instructionsPath: "Indiquez un chemin relatif au dossier du projet.",
+      instructionsReady: "Chaque message utilise le contenu actuel du fichier.",
+      instructionsFallback: "Fichier absent, vide ou illisible. Les discussions utilisent le texte ci-dessus.",
       sandboxLabel: "Garder le bac à sable actif dans ce dossier",
       sandboxHint: "Quand le bac à sable est sur Élevé, Python et le Terminal ne peuvent modifier des fichiers que dans ce dossier et ne peuvent pas lire vos autres fichiers. Les builds qui ont besoin de dossiers extérieurs peuvent échouer. Si cette option est désactivée, ils s'exécutent hors du bac à sable du système, avec les seules protections logicielles.",
       mcpLoadFailed: "Impossible de charger les serveurs MCP.",

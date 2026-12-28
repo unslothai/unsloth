@@ -1476,6 +1476,7 @@
 "has": [
 "%s: Inkling loop experts first, first overflow block %u (rank %u)",
 "%s: draft shares compute buffers with target (LLAMA_SHARE_COMPUTE_BUFFERS): charging max(target, draft) compute, saving %.1f MiB VRAM",
+"%s: draft trees of up to %d nodes, depth %d",
 "%s: fit ladder v1 (projector/draft spill, ubatch step-down, refusal before load, host budget, iGPU reserve, draft split, context overhead)",
 "ALWAYS_WRAPPED",
 "BETWEEN_FUNC_AND_ARGS",
@@ -1868,6 +1869,7 @@
 "LLAMA_SPEC_MTP_SHAPE_DEFAULT",
 "LLAMA_SPEC_REJECT_RNG_CARRY",
 "LLAMA_SPEC_STOP_TRIM",
+"idle save: whole buffers count against --cache-ram, states that are split over devices are read in whole rows (LLAMA_SERVER_IDLE_SAVE)",
 "n_cmpl = %d needs %d recurrent state rows in parallel; this server keeps %d (--kv-resident-seqs %d), so use n_cmpl <= %d",
 "no recurrent state row is free: the saved chat is loaded when the request starts",
 "srv  %12.*s: [mtmd] estimated worst-case memory usage of mmproj is %.2f MiB (took %.2f ms)"

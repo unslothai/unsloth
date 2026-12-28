@@ -1507,3 +1507,116 @@ def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch)
     save.unsloth_generic_save(model, None, str(fresh), save_method = "lora")
     assert (fresh / "adapter_config.json").is_file()
     assert not (fresh / "lora_adapter_before_merge").exists()
+
+
+def _fake_disk(
+    monkeypatch,
+    free,
+    reserved = 0,
+    root = False,
+):
+    import shutil
+
+    total = 1 << 50
+    usage = type(shutil.disk_usage("."))(total, total - free - reserved, free)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)
+    monkeypatch.setattr(os, "geteuid", lambda: 0 if root else 1000, raising = False)
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize("tail", [0, 4096])
+def test_stream_merge_disk_counts_final_header_and_payload(
+    tmp_path, monkeypatch, split, wide, tail
+):
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
+    write = _write_gguf
+
+    def padded(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        with open(path, "ab") as f:
+            f.write(b"\0" * tail)
+
+    monkeypatch.setitem(globals(), "_write_gguf", padded)
+    model = _packed_lora(tmp_path, split = split, experts = wide)
+    if wide:
+        monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    assert (plan["added_bytes"] is not None) == wide
+    template = "é" * 201
+    dest = tmp_path / "export"
+    dest.mkdir()
+    final = dest / "model.gguf"
+    sm.write_stream_merged_gguf(plan, final, chat_template = template)
+    need = final.stat().st_size
+    scratch = dest / "model.gguf.tmp"
+    _fake_disk(monkeypatch, need - 1)
+    with pytest.raises(RuntimeError, match = "merged GGUF needs") as refused:
+        sm.write_stream_merged_gguf(plan, scratch, chat_template = template)
+    assert not isinstance(refused.value, sm.StreamMergeFallback)
+    assert not scratch.exists()
+    _fake_disk(monkeypatch, need)
+    sm.write_stream_merged_gguf(plan, scratch, chat_template = template)
+    assert scratch.read_bytes() == final.read_bytes()
+
+
+def test_stream_merge_disk_never_refuses_on_an_unusable_answer(tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
+    scratch = tmp_path / "model.gguf.tmp"
+    _fake_disk(monkeypatch, 1)
+    with pytest.raises(RuntimeError, match = "merged GGUF needs"):
+        sm._check_stream_merge_disk(scratch, 2)
+    monkeypatch.setenv("UNSLOTH_DISK_PREFLIGHT", "0")
+    sm._check_stream_merge_disk(scratch, 2)
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT")
+    scratch.write_bytes(b"old")
+    sm._check_stream_merge_disk(scratch, 2)
+    scratch.unlink()
+
+    _fake_disk(monkeypatch, 0)
+    sm._check_stream_merge_disk(scratch, 2)
+
+    def unavailable(path):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(shutil, "disk_usage", unavailable)
+    sm._check_stream_merge_disk(scratch, 2)
+
+
+def test_stream_merge_disk_counts_the_blocks_reserved_for_root(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
+    scratch = tmp_path / "model.gguf.tmp"
+    _fake_disk(monkeypatch, 1, reserved = 9, root = True)
+    sm._check_stream_merge_disk(scratch, 10)
+    with pytest.raises(RuntimeError, match = "merged GGUF needs"):
+        sm._check_stream_merge_disk(scratch, 11)
+    _fake_disk(monkeypatch, 1, reserved = 9)
+    with pytest.raises(RuntimeError, match = "merged GGUF needs"):
+        sm._check_stream_merge_disk(scratch, 10)
+
+
+def test_save_pretrained_gguf_on_a_small_disk_says_so_and_keeps_the_folder(tmp_path, monkeypatch):
+    save = pytest.importorskip("unsloth.save")
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
+    model = _packed_lora(tmp_path)
+    backend = tokenizers.Tokenizer(
+        tokenizers.models.WordLevel({f"t{i}": i for i in range(_VOCAB)}, unk_token = "t0")
+    )
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, unk_token = "t0")
+    out = tmp_path / "export"
+    model.save_pretrained(out)
+    before = sorted(p.name for p in out.iterdir())
+    monkeypatch.setattr(
+        save, "_preflight_gguf_disk", lambda **_: pytest.fail("retried through a 16-bit copy")
+    )
+    _fake_disk(monkeypatch, 1)
+    with pytest.raises(RuntimeError, match = "merged GGUF needs"):
+        save.unsloth_save_pretrained_gguf(model, str(out), tokenizer, quantization_method = "q4_k_m")
+    assert sorted(p.name for p in out.iterdir()) == before
+    assert not list(tmp_path.glob("export*/**/*.gguf*"))

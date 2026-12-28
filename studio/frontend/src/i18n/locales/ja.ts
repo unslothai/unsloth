@@ -114,6 +114,17 @@ export const ja = {
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },
+  paidPicture: {
+    ask: "{model} で画像を作成しますか？{provider} は画像ごとに料金を請求します。この選択は今回の返信全体に適用されます (最大 {count} 枚)。",
+    setting: "有料の画像の前に確認する",
+    settingDescription: "料金がかかるプロバイダーに画像を注文する前に、チャットで確認します。",
+  },
+  imageStop: {
+    oneOrdered: "停止しました。画像 1 枚はすでに注文済みのため、届きしだい保存されます。",
+    manyOrdered: "停止しました。画像 {count} 枚はすでに注文済みのため、届きしだい保存されます。",
+    temporaryOrdered: "停止しました。画像 1 枚はすでに注文済みです。このチャットを保存した場合のみ残ります。",
+    failed: "停止した画像を作成できませんでした: {reason}",
+  },
   imageViewer: {
     title: "画像",
     description: "矢印キーで画像を切り替え、プラスとマイナスでズームします。",
@@ -1192,6 +1203,7 @@ export const ja = {
     error: "エラー",
     export: "エクスポート",
     help: "ヘルプ",
+    hide: "非表示",
     todayAt: "今日 {time}",
     yesterdayAt: "昨日 {time}",
     loading: "読み込み中...",
@@ -4029,6 +4041,8 @@ export const ja = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "メモリを待機中：実行中の他のチャットが共有コンテキストを使い切っています。このチャットは自動的に再開します。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "応答" },
@@ -7464,6 +7478,7 @@ export const ja = {
     mustDiffer: "新しいパスワードは現在のパスワードと異なるものにしてください。",
     pleaseWait: "お待ちください...",
     continueAsOwner: "所有者として続行",
+    continueAsProxyUser: "{name} として続行",
     signInWithUsername: "ユーザー名とパスワードでサインインしてください。",
     bootstrapping: "認証システムはまだデフォルトの管理者アカウントを初期化中です。",
     signInToChange:
@@ -9879,6 +9894,10 @@ export const ja = {
       instructions: "指示",
       instructionsHint: "このプロジェクトのすべてのチャットで、会話の前に送信されます。",
       instructionsPlaceholder: "このプロジェクトでモデルにどう回答させますか？",
+      instructionsFile: "ファイルから指示を読み込む",
+      instructionsPath: "プロジェクトフォルダーからの相対パスを入力してください。",
+      instructionsReady: "メッセージごとにファイルの最新の内容を使います。",
+      instructionsFallback: "ファイルが見つからないか、空か、読み取れません。チャットでは上のテキストを使います。",
       sandboxLabel: "このフォルダーでサンドボックスをオンのままにする",
       sandboxHint: "サンドボックスが「高」のとき、Python とターミナルはこのフォルダー内のファイルだけを変更でき、ほかのファイルは読み取れません。このフォルダー外のフォルダーが必要なビルドは失敗することがあります。これがオフのときは OS サンドボックスの外で、ソフトウェアによる保護だけで実行されます。",
       mcpLoadFailed: "MCP サーバーを読み込めませんでした。",

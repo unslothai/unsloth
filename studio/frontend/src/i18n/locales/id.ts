@@ -112,6 +112,17 @@ export const id = {
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },
+  paidPicture: {
+    ask: "Buat gambar dengan {model}? {provider} menagih Anda untuk setiap gambar. Pilihan Anda berlaku untuk seluruh balasan ini (paling banyak {count} gambar).",
+    setting: "Tanya sebelum gambar berbayar",
+    settingDescription: "Chat bertanya sebelum memesan gambar dari penyedia yang mengenakan biaya.",
+  },
+  imageStop: {
+    oneOrdered: "Dihentikan. Satu gambar sudah dipesan dan tetap akan disimpan.",
+    manyOrdered: "Dihentikan. {count} gambar sudah dipesan dan tetap akan disimpan.",
+    temporaryOrdered: "Dihentikan. Sebuah gambar sudah dipesan. Gambar itu hanya disimpan jika Anda menyimpan chat ini.",
+    failed: "Gambar yang Anda hentikan tidak dapat dibuat: {reason}",
+  },
   imageViewer: {
     title: "Gambar",
     description:
@@ -1293,6 +1304,7 @@ export const id = {
     error: "Kesalahan",
     export: "Ekspor",
     help: "Bantuan",
+    hide: "Sembunyikan",
     todayAt: "Hari ini, {time}",
     yesterdayAt: "Kemarin, {time}",
     loading: "Memuat...",
@@ -4297,6 +4309,8 @@ export const id = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Menunggu memori: obrolan lain yang berjalan memenuhi konteks bersama. Obrolan ini akan berlanjut sendiri.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Balasan" },
@@ -7936,6 +7950,7 @@ export const id = {
     mustDiffer: "Kata sandi baru harus berbeda dari kata sandi saat ini.",
     pleaseWait: "Harap tunggu...",
     continueAsOwner: "Lanjutkan sebagai pemilik",
+    continueAsProxyUser: "Lanjutkan sebagai {name}",
     signInWithUsername: "Masuk dengan nama pengguna dan kata sandi Anda.",
     bootstrapping: "Autentikasi masih menyiapkan akun admin default.",
     signInToChange:
@@ -10393,6 +10408,10 @@ export const id = {
       instructions: "Instruksi",
       instructionsHint: "Dikirim bersama setiap obrolan di proyek ini, sebelum percakapan.",
       instructionsPlaceholder: "Bagaimana model harus menjawab di proyek ini?",
+      instructionsFile: "Baca instruksi dari berkas",
+      instructionsPath: "Masukkan jalur relatif terhadap folder proyek.",
+      instructionsReady: "Setiap pesan menggunakan isi berkas terbaru.",
+      instructionsFallback: "Berkas tidak ada, kosong, atau tidak terbaca. Obrolan menggunakan teks di atas.",
       sandboxLabel: "Tetap aktifkan sandbox di folder ini",
       sandboxHint: "Saat Sandbox diatur ke Tinggi, Python dan Terminal hanya dapat mengubah file di folder ini dan tidak dapat membaca file Anda yang lain. Build yang memerlukan folder di luarnya mungkin gagal. Jika ini nonaktif, keduanya berjalan di luar sandbox OS, hanya dengan perlindungan perangkat lunak.",
       mcpLoadFailed: "Tidak dapat memuat server MCP.",

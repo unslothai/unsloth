@@ -239,6 +239,14 @@ def _muon_stand_in_without_unsloth():
         yield
 
 
+if "torch" not in sys.modules and _ilu.find_spec("torch") is None:
+
+    @pytest.fixture(autouse = True)
+    def _torch_counts_as_installed(monkeypatch):
+        from core.inference import torch_free
+        monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
 @pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")

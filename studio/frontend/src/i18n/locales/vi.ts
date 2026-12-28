@@ -112,6 +112,17 @@ export const vi = {
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
+  paidPicture: {
+    ask: "Tạo hình ảnh bằng {model}? {provider} tính phí bạn cho từng hình. Lựa chọn của bạn áp dụng cho toàn bộ câu trả lời này (tối đa {count} hình).",
+    setting: "Hỏi trước khi tạo hình ảnh trả phí",
+    settingDescription: "Cuộc trò chuyện hỏi trước khi đặt hình ảnh từ nhà cung cấp có tính phí.",
+  },
+  imageStop: {
+    oneOrdered: "Đã dừng. Một hình ảnh đã được đặt và vẫn sẽ được lưu.",
+    manyOrdered: "Đã dừng. {count} hình ảnh đã được đặt và vẫn sẽ được lưu.",
+    temporaryOrdered: "Đã dừng. Một hình ảnh đã được đặt. Hình ảnh chỉ được giữ lại nếu bạn lưu cuộc trò chuyện này.",
+    failed: "Không thể tạo hình ảnh bạn đã dừng: {reason}",
+  },
   imageViewer: {
     title: "Hình ảnh",
     description:
@@ -1292,6 +1303,7 @@ export const vi = {
     error: "Lỗi",
     export: "Xuất",
     help: "Trợ giúp",
+    hide: "Ẩn",
     todayAt: "Hôm nay, {time}",
     yesterdayAt: "Hôm qua, {time}",
     loading: "Đang tải...",
@@ -4293,6 +4305,8 @@ export const vi = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Đang chờ bộ nhớ: các cuộc trò chuyện khác đang chạy đã lấp đầy ngữ cảnh dùng chung. Cuộc trò chuyện này sẽ tự tiếp tục.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Phản hồi" },
@@ -7931,6 +7945,7 @@ export const vi = {
     mustDiffer: "Mật khẩu mới phải khác mật khẩu hiện tại của bạn.",
     pleaseWait: "Vui lòng chờ...",
     continueAsOwner: "Tiếp tục với tư cách chủ sở hữu",
+    continueAsProxyUser: "Tiếp tục với tên {name}",
     signInWithUsername: "Đăng nhập bằng tên người dùng và mật khẩu của bạn.",
     bootstrapping:
       "Hệ thống xác thực vẫn đang khởi tạo tài khoản quản trị mặc định.",
@@ -10386,6 +10401,10 @@ export const vi = {
       instructions: "Hướng dẫn",
       instructionsHint: "Được gửi kèm mọi cuộc trò chuyện trong dự án này, trước nội dung trò chuyện.",
       instructionsPlaceholder: "Mô hình nên trả lời thế nào trong dự án này?",
+      instructionsFile: "Đọc hướng dẫn từ tệp",
+      instructionsPath: "Nhập đường dẫn tương đối so với thư mục dự án.",
+      instructionsReady: "Mỗi tin nhắn dùng nội dung mới nhất của tệp.",
+      instructionsFallback: "Tệp bị thiếu, trống hoặc không đọc được. Cuộc trò chuyện dùng văn bản phía trên.",
       sandboxLabel: "Giữ sandbox bật trong thư mục này",
       sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại. Khi tắt mục này, chúng chạy bên ngoài sandbox của hệ điều hành, chỉ có các biện pháp bảo vệ bằng phần mềm.",
       mcpLoadFailed: "Không thể tải máy chủ MCP.",

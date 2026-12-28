@@ -113,6 +113,17 @@ export const es = {
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
+  paidPicture: {
+    ask: "¿Crear imágenes con {model}? {provider} te cobra cada una. Tu decisión vale para toda esta respuesta (como máximo {count} imágenes).",
+    setting: "Preguntar antes de imágenes de pago",
+    settingDescription: "Un chat pregunta antes de pedir imágenes a un proveedor que las cobra.",
+  },
+  imageStop: {
+    oneOrdered: "Detenido. Una imagen ya estaba pedida y se guardará de todos modos.",
+    manyOrdered: "Detenido. {count} imágenes ya estaban pedidas y se guardarán de todos modos.",
+    temporaryOrdered: "Detenido. Una imagen ya estaba pedida. Solo se conserva si guardas este chat.",
+    failed: "No se pudo crear la imagen que detuviste: {reason}",
+  },
   imageViewer: {
     title: "Imagen",
     description: "Usa las flechas para moverte entre imágenes y más o menos para hacer zoom.",
@@ -1196,6 +1207,7 @@ export const es = {
     error: "Error",
     export: "Exportar",
     help: "Ayuda",
+    hide: "Ocultar",
     todayAt: "Hoy, {time}",
     yesterdayAt: "Ayer, {time}",
     loading: "Cargando...",
@@ -4102,6 +4114,8 @@ export const es = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Esperando memoria: los otros chats en curso llenan el contexto compartido. Este chat continuará solo.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respuestas" },
@@ -7617,6 +7631,7 @@ export const es = {
     mustDiffer: "La contraseña nueva debe ser distinta de la actual.",
     pleaseWait: "Espera...",
     continueAsOwner: "Continuar como propietario",
+    continueAsProxyUser: "Continuar como {name}",
     signInWithUsername: "Inicia sesión con tu nombre de usuario y contraseña.",
     bootstrapping: "La autenticación aún está creando la cuenta de administrador predeterminada.",
     signInToChange:
@@ -10069,6 +10084,10 @@ export const es = {
       instructions: "Instrucciones",
       instructionsHint: "Se envían con cada chat de este proyecto, antes de la conversación.",
       instructionsPlaceholder: "¿Cómo debe responder el modelo en este proyecto?",
+      instructionsFile: "Leer instrucciones de un archivo",
+      instructionsPath: "Escribe una ruta relativa a la carpeta del proyecto.",
+      instructionsReady: "Cada mensaje usa el contenido actual del archivo.",
+      instructionsFallback: "El archivo no existe, está vacío o no se puede leer. Los chats usan el texto anterior.",
       sandboxLabel: "Mantener el sandbox activado en esta carpeta",
       sandboxHint: "Con el sandbox en Alto, Python y Terminal solo pueden cambiar archivos en esta carpeta y no pueden leer tus otros archivos. Las compilaciones que necesiten carpetas fuera de ella pueden fallar. Si está desactivado, se ejecutan fuera del sandbox del sistema, solo con protecciones de software.",
       mcpLoadFailed: "No se pudieron cargar los servidores MCP.",

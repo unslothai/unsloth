@@ -6,7 +6,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from typing import Any, Collection, Optional
+from typing import Any, Callable, Collection, Optional
 
 from utils.account_context import current_account_id
 
@@ -15,6 +15,8 @@ _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 # A generation registering late for a fenced account starts cancelled.
 _FENCED: set[str] = set()
+# (account, thread) -> what runs once the thread's last generation has left.
+_AT_END: dict[tuple[str, Optional[str]], Callable[[list], None]] = {}
 
 
 class ActiveGeneration:
@@ -92,9 +94,30 @@ class ActiveGeneration:
             return False
         handle, self._handle = self._handle, None
         if handle is not None:
+            then = None
             with _LOCK:
-                _ACTIVE.pop(handle, None)
+                entry = _ACTIVE.pop(handle, None)
+                if entry is not None and _AT_END:
+                    key = entry["account_id"], entry["thread_id"]
+                    if key[1] not in _running(key[0]):
+                        then = _AT_END.pop(key, None)
+            if then is not None:
+                then([entry["thread_id"]])
         return False
+
+
+def _running(account_id: str) -> set[Optional[str]]:
+    """Call with _LOCK held."""
+    return {e["thread_id"] for e in _ACTIVE.values() if e["account_id"] == account_id}
+
+
+def when_idle(thread_ids: Collection[Optional[str]], then: Callable[[list], None]) -> None:
+    """Calls ``then`` with the idle threads now, and with each other one when its last generation ends."""
+    account_id = current_account_id()
+    with _LOCK:
+        running = _running(account_id)
+        _AT_END.update({(account_id, id): then for id in thread_ids if id in running})
+    then([id for id in thread_ids if id not in running])
 
 
 def _matching(
@@ -249,3 +272,4 @@ def reset_for_tests() -> None:
     with _LOCK:
         _ACTIVE.clear()
         _FENCED.clear()
+        _AT_END.clear()

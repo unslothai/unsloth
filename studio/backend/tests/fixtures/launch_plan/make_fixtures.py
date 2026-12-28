@@ -93,6 +93,16 @@ MODELS = {
         "3885219b",
         ["Qwen3.5-9B-UD-Q4_K_XL.gguf"],
     ),
+    "qwen35_35b_a3b_q4kxl": (
+        "unsloth/Qwen3.5-35B-A3B-GGUF",
+        "bc014a17",
+        ["Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf"],
+    ),
+    "qwen36_27b_q4kxl": (
+        "unsloth/Qwen3.6-27B-GGUF",
+        "82d411ac",
+        ["Qwen3.6-27B-UD-Q4_K_XL.gguf"],
+    ),
     "nemochonk_95b_a7b_q4kxl": (
         "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
         "25d0e957",

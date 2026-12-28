@@ -351,7 +351,9 @@ def nf4_hybrid_experts_only_fits(
             model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
             local_files_only, variant, dtype_bytes,
         )  # fmt: skip
-        free = [int(torch.cuda.mem_get_info(d)[0]) for d in devices]
+        from ._uma_safetensors import cuda_mem_get_info
+
+        free = [int(cuda_mem_get_info(d)[0]) for d in devices]
         if budgets is not None:
             free = [min(f, budgets[d]) for f, d in zip(free, devices)]
     except Exception as error:

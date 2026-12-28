@@ -110,6 +110,17 @@ export const en = {
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
+  paidPicture: {
+    ask: "Create pictures with {model}? {provider} charges you for each one. Your answer counts for this whole reply (at most {count} pictures).",
+    setting: "Ask before paid pictures",
+    settingDescription: "A chat asks before it orders pictures from a provider that charges for them.",
+  },
+  imageStop: {
+    oneOrdered: "Stopped. One picture was already ordered and will still be saved.",
+    manyOrdered: "Stopped. {count} pictures were already ordered and will still be saved.",
+    temporaryOrdered: "Stopped. A picture was already ordered. It is kept only if you save this chat.",
+    failed: "The picture you stopped could not be made: {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Use the arrow keys to move between images and plus or minus to zoom.",
@@ -1195,6 +1206,7 @@ export const en = {
     error: "Error",
     export: "Export",
     help: "Help",
+    hide: "Hide",
     todayAt: "Today, {time}",
     yesterdayAt: "Yesterday, {time}",
     loading: "Loading...",
@@ -4084,6 +4096,8 @@ export const en = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Waiting for memory: the other running chats fill the shared context. This chat continues by itself.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Replies" },
@@ -7598,6 +7612,7 @@ export const en = {
     mustDiffer: "New password must be different from your current password.",
     pleaseWait: "Please wait...",
     continueAsOwner: "Continue as owner",
+    continueAsProxyUser: "Continue as {name}",
     signInWithUsername: "Sign in with your username and password.",
     bootstrapping: "Auth is still bootstrapping the default admin account.",
     signInToChange:
@@ -10044,6 +10059,10 @@ export const en = {
       instructions: "Instructions",
       instructionsHint: "Sent with every chat in this project, ahead of the conversation.",
       instructionsPlaceholder: "How should the model answer in this project?",
+      instructionsFile: "Read instructions from a file",
+      instructionsPath: "Enter a path relative to the project folder.",
+      instructionsReady: "Each message uses the latest file contents.",
+      instructionsFallback: "File missing, empty or unreadable. Chats use the text above.",
       sandboxLabel: "Keep the sandbox on in this folder",
       sandboxHint: "When Sandbox is High, Python and Terminal can change files only in this folder and cannot read your other files. Builds that need folders outside it may fail. When this is off, they run outside the OS sandbox, with software safeguards only.",
       mcpLoadFailed: "Could not load MCP servers.",

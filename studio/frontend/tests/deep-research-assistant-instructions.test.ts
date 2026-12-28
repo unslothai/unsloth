@@ -26,6 +26,7 @@ const stubs = {
   resolveProjectId: async () => "p1",
   projectHasSources: async () => false,
   researchReasoningRequested: () => false,
+  waitForProjectInstructions: () => undefined,
   resolveProjectInstructions: async () => "Use metric units.",
   resolveAgentsMd: async () => ({ text: "" }),
   resolveGlobalSystemPrompt: () => "Be kind.",

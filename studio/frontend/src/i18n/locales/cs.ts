@@ -112,6 +112,17 @@ export const cs = {
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
+  paidPicture: {
+    ask: "Vytvořit obrázky pomocí {model}? {provider} vám účtuje každý z nich. Vaše volba platí pro celou tuto odpověď (nejvyšší počet obrázků: {count}).",
+    setting: "Ptát se před placenými obrázky",
+    settingDescription: "Chat se zeptá, než objedná obrázky u poskytovatele, který si je účtuje.",
+  },
+  imageStop: {
+    oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",
+    temporaryOrdered: "Zastaveno. Obrázek už byl objednaný. Zůstane zachován, jen když tento chat uložíte.",
+    failed: "Zastavený obrázek se nepodařilo vytvořit: {reason}",
+  },
   imageViewer: {
     title: "Obrázek",
     description:
@@ -1293,6 +1304,7 @@ export const cs = {
     error: "Chyba",
     export: "Exportovat",
     help: "Nápověda",
+    hide: "Skrýt",
     todayAt: "Dnes, {time}",
     yesterdayAt: "Včera, {time}",
     loading: "Načítání...",
@@ -4313,6 +4325,8 @@ export const cs = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Čeká se na paměť: ostatní běžící chaty zaplnily sdílený kontext. Tento chat bude pokračovat sám.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpovědi" },
@@ -7957,6 +7971,7 @@ export const cs = {
     mustDiffer: "Nové heslo se musí lišit od aktuálního hesla.",
     pleaseWait: "Čekejte prosím...",
     continueAsOwner: "Pokračovat jako vlastník",
+    continueAsProxyUser: "Pokračovat jako {name}",
     signInWithUsername: "Přihlaste se uživatelským jménem a heslem.",
     bootstrapping: "Ověřování stále vytváří výchozí účet správce.",
     signInToChange:
@@ -10407,6 +10422,10 @@ export const cs = {
       instructions: "Pokyny",
       instructionsHint: "Odesílají se s každým chatem v tomto projektu, před konverzací.",
       instructionsPlaceholder: "Jak má model v tomto projektu odpovídat?",
+      instructionsFile: "Číst pokyny ze souboru",
+      instructionsPath: "Zadejte cestu relativní ke složce projektu.",
+      instructionsReady: "Každá zpráva používá aktuální obsah souboru.",
+      instructionsFallback: "Soubor chybí, je prázdný nebo nečitelný. Chaty používají text výše.",
       sandboxLabel: "Ponechat v této složce sandbox zapnutý",
       sandboxHint: "Když je sandbox na úrovni Vysoká, Python a Terminal mohou měnit soubory jen v této složce a nemohou číst vaše ostatní soubory. Sestavení, která potřebují složky mimo ni, mohou selhat. Když je to vypnuté, běží mimo sandbox operačního systému, jen se softwarovou ochranou.",
       mcpLoadFailed: "Servery MCP se nepodařilo načíst.",

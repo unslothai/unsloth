@@ -113,6 +113,17 @@ export const zhCN = {
     openFailed: "无法打开 {name}。",
     revealFailed: "无法在文件夹中显示 {name}。",
   },
+  paidPicture: {
+    ask: "用 {model} 生成图片？{provider} 会按每张图片向你收费。你的选择适用于整条回复（最多 {count} 张）。",
+    setting: "生成付费图片前询问",
+    settingDescription: "聊天在向收费的提供商下单图片之前会先询问。",
+  },
+  imageStop: {
+    oneOrdered: "已停止。有 1 张图片已经下单，完成后仍会保存。",
+    manyOrdered: "已停止。有 {count} 张图片已经下单，完成后仍会保存。",
+    temporaryOrdered: "已停止。有一张图片已经下单。只有保存此聊天才会保留它。",
+    failed: "无法生成你停止的图片：{reason}",
+  },
   imageViewer: {
     title: "图片",
     description: "使用方向键切换图片，使用加号或减号缩放。",
@@ -1188,6 +1199,7 @@ export const zhCN = {
     error: "错误",
     export: "导出",
     help: "帮助",
+    hide: "隐藏",
     todayAt: "今天 {time}",
     yesterdayAt: "昨天 {time}",
     loading: "加载中...",
@@ -4001,6 +4013,8 @@ export const zhCN = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "正在等待内存：其他正在运行的对话占满了共享上下文。此对话会自动继续。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回复" },
@@ -7410,6 +7424,7 @@ export const zhCN = {
     mustDiffer: "新密码必须与当前密码不同。",
     pleaseWait: "请稍候...",
     continueAsOwner: "以所有者身份继续",
+    continueAsProxyUser: "以 {name} 身份继续",
     signInWithUsername: "使用你的用户名和密码登录。",
     bootstrapping: "身份验证仍在初始化默认管理员账户。",
     signInToChange:
@@ -9814,6 +9829,10 @@ export const zhCN = {
       instructions: "指令",
       instructionsHint: "随此项目中的每个聊天发送，位于对话之前。",
       instructionsPlaceholder: "模型在此项目中应如何回答？",
+      instructionsFile: "从文件读取指令",
+      instructionsPath: "请输入相对于项目文件夹的路径。",
+      instructionsReady: "每条消息都使用文件的最新内容。",
+      instructionsFallback: "文件不存在、为空或无法读取。聊天将使用上方文本。",
       sandboxLabel: "在此文件夹中保持沙盒开启",
       sandboxHint: "当沙盒设为高时，Python 和终端只能修改此文件夹中的文件，且无法读取你的其他文件。需要此文件夹以外目录的构建可能会失败。关闭时，它们会在操作系统沙盒之外运行，仅有软件防护。",
       mcpLoadFailed: "无法加载 MCP 服务器。",

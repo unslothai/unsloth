@@ -112,6 +112,17 @@ export const tr = {
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
+  paidPicture: {
+    ask: "{model} ile görsel oluşturulsun mu? {provider} her görsel için sizden ücret alır. Seçiminiz bu yanıtın tamamı için geçerlidir (en fazla {count} görsel).",
+    setting: "Ücretli görsellerden önce sor",
+    settingDescription: "Sohbet, ücret alan bir sağlayıcıdan görsel sipariş etmeden önce sorar.",
+  },
+  imageStop: {
+    oneOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
+    manyOrdered: "Durduruldu. {count} görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
+    temporaryOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti. Yalnızca bu sohbeti kaydederseniz saklanır.",
+    failed: "Durdurduğunuz görsel oluşturulamadı: {reason}",
+  },
   imageViewer: {
     title: "Görsel",
     description:
@@ -1287,6 +1298,7 @@ export const tr = {
     error: "Hata",
     export: "Dışa aktar",
     help: "Yardım",
+    hide: "Gizle",
     todayAt: "Bugün, {time}",
     yesterdayAt: "Dün, {time}",
     loading: "Yükleniyor...",
@@ -4293,6 +4305,8 @@ export const tr = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Bellek bekleniyor: çalışan diğer sohbetler paylaşılan bağlamı dolduruyor. Bu sohbet kendiliğinden devam edecek.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Yanıtlar" },
@@ -7929,6 +7943,7 @@ export const tr = {
     mustDiffer: "Yeni parola geçerli parolanızdan farklı olmalıdır.",
     pleaseWait: "Lütfen bekleyin...",
     continueAsOwner: "Sahip olarak devam et",
+    continueAsProxyUser: "{name} olarak devam et",
     signInWithUsername: "Kullanıcı adınız ve parolanızla oturum açın.",
     bootstrapping:
       "Kimlik doğrulama, varsayılan yönetici hesabını hâlâ hazırlıyor.",
@@ -10382,6 +10397,10 @@ export const tr = {
       instructions: "Talimatlar",
       instructionsHint: "Bu projedeki her sohbetle, konuşmadan önce gönderilir.",
       instructionsPlaceholder: "Model bu projede nasıl yanıt vermeli?",
+      instructionsFile: "Talimatları dosyadan oku",
+      instructionsPath: "Proje klasörüne göre göreli bir yol girin.",
+      instructionsReady: "Her ileti dosyanın güncel içeriğini kullanır.",
+      instructionsFallback: "Dosya yok, boş veya okunamıyor. Sohbetlerde yukarıdaki metin kullanılır.",
       sandboxLabel: "Bu klasörde korumalı alanı açık tut",
       sandboxHint: "Korumalı alan Yüksek olduğunda Python ve Terminal yalnızca bu klasördeki dosyaları değiştirebilir ve diğer dosyalarınızı okuyamaz. Bunun dışındaki klasörlere ihtiyaç duyan derlemeler başarısız olabilir. Bu kapalıyken işletim sistemi korumalı alanının dışında, yalnızca yazılım korumalarıyla çalışırlar.",
       mcpLoadFailed: "MCP sunucuları yüklenemedi.",

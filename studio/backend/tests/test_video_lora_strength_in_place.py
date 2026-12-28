@@ -453,6 +453,7 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     # The auto card moves with free memory; a modulation LoRA pins unset precision.
     monkeypatch.setattr(vid, "auto_cuda_ordinal_for_load", lambda: next(cards))
     monkeypatch.setattr(video_lora, "planned_side_branch_quant", lambda *a, **k: "none")
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", plan)
     monkeypatch.setattr(backend, "_run_load", worker)
     monkeypatch.setattr(
@@ -462,10 +463,14 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     )
     monkeypatch.setattr(backend, "status", lambda: {})
 
-    def in_place(new, **more):
+    def in_place(
+        new,
+        picked = None,
+        **more,
+    ):
         planned.clear()
         backend._loading = None
-        loras = [{"id": i, "weight": w} for i, w in _asked(new)[0]]
+        loras = [{"id": i, "weight": w} for i, w in picked or _asked(new)[0]]
         backend.begin_load("MiniMaxAI/MiniMax-H3", model_kind = "pipeline", loras = loras, **more)
         assert (backend._loading is None) != bool(planned)
         return not planned
@@ -481,6 +486,10 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
             assert all(torch.equal(a, b) for a, b in zip(got, _b(_fresh([(files[0], strength)]))))
         else:
             assert not any(b.any() for b in got)
+    assert in_place([(files[0], 0.5)], h3_task = "fl2va", int8_attention = "auto")
+    assert in_place([(files[0], 0.7)], int8_attention = "auto")
+    assert not in_place([(files[0], 0.2)], h3_task = "ref2va")
+    assert not in_place([(files[0], 0.2)], int8_attention = "off")
     assert not in_place([(files[0], 0.2)], memory_mode = "low_vram")
     assert not in_place([(files[0], 0.7)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.7}]
@@ -499,3 +508,19 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     assert not in_place([])
     assert in_place([(files[0], 0.7)])
     assert not in_place([], memory_mode = "low_vram")
+    from core.inference import diffusion_small_host
+
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (32_000, 16_000))
+    backend._state.h3_residency, backend._state.denoiser_streamed = None, True
+    assert in_place([], picked = [("id1", 0.6)])
+    assert all(
+        torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_fresh([(files[1], 0.6)])))
+    )
+    assert in_place([], picked = [("id1", 0.6), ("id0", 1.0)])
+    both = [(files[1], 0.6), (files[0], 1.0)]
+    assert all(torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_fresh(both))))
+    assert video_lora.baked_lora_specs(pipe) == [
+        {"id": "id1", "weight": 0.6},
+        {"id": "id0", "weight": 1.0},
+    ]
+    assert not in_place([], picked = [("id0", 1.0)], memory_mode = "low_vram")

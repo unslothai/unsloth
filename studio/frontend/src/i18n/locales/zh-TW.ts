@@ -112,6 +112,17 @@ export const zhTW = {
     openFailed: "無法開啟 {name}。",
     revealFailed: "無法在資料夾中顯示 {name}。",
   },
+  paidPicture: {
+    ask: "用 {model} 產生圖片？{provider} 會按每張圖片向你收費。你的選擇適用於整則回覆（最多 {count} 張）。",
+    setting: "產生付費圖片前詢問",
+    settingDescription: "聊天在向收費的供應商訂購圖片之前會先詢問。",
+  },
+  imageStop: {
+    oneOrdered: "已停止。有 1 張圖片已經下單，完成後仍會儲存。",
+    manyOrdered: "已停止。有 {count} 張圖片已經下單，完成後仍會儲存。",
+    temporaryOrdered: "已停止。有一張圖片已經下單。只有儲存此聊天才會保留它。",
+    failed: "無法產生你停止的圖片：{reason}",
+  },
   imageViewer: {
     title: "圖片",
     description: "使用方向鍵在圖片之間切換，按加號或減號縮放。",
@@ -1236,6 +1247,7 @@ export const zhTW = {
     error: "錯誤",
     export: "匯出",
     help: "說明",
+    hide: "隱藏",
     todayAt: "今天 {time}",
     yesterdayAt: "昨天 {time}",
     loading: "載入中...",
@@ -4123,6 +4135,8 @@ export const zhTW = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "正在等待記憶體：其他執行中的對話佔滿了共用上下文。此對話會自動繼續。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回覆" },
@@ -7592,6 +7606,7 @@ export const zhTW = {
     mustDiffer: "新密碼必須與目前的密碼不同。",
     pleaseWait: "請稍候…",
     continueAsOwner: "以擁有者身分繼續",
+    continueAsProxyUser: "以 {name} 身分繼續",
     signInWithUsername: "使用您的使用者名稱和密碼登入。",
     bootstrapping: "驗證系統仍在初始化預設的管理員帳號。",
     signInToChange: "請先使用預設的登入資訊登入一次，以變更密碼。",
@@ -9988,6 +10003,10 @@ export const zhTW = {
       instructions: "指示",
       instructionsHint: "隨此專案中的每個聊天傳送，位於對話之前。",
       instructionsPlaceholder: "模型在此專案中應如何回答？",
+      instructionsFile: "從檔案讀取指示",
+      instructionsPath: "請輸入相對於專案資料夾的路徑。",
+      instructionsReady: "每則訊息都會使用檔案的最新內容。",
+      instructionsFallback: "檔案不存在、為空或無法讀取。聊天將使用上方文字。",
       sandboxLabel: "在此資料夾中保持沙盒開啟",
       sandboxHint: "當沙盒設為高時，Python 和終端機只能修改此資料夾中的檔案，且無法讀取你的其他檔案。需要此資料夾以外目錄的建置可能會失敗。關閉時，它們會在作業系統沙盒之外執行，僅有軟體防護。",
       mcpLoadFailed: "無法載入 MCP 伺服器。",

@@ -240,6 +240,7 @@ export function describeCall(
         ...movedToTask(result),
       };
     case "generate_image":
+    case "edit_picture":
       return { kind: "image", subject: clip(str(args, "prompt"), 60) };
     case "generate_video":
       return { kind: "video", subject: clip(str(args, "prompt"), 60) };

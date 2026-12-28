@@ -113,6 +113,17 @@ export const de = {
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
+  paidPicture: {
+    ask: "Bilder mit {model} erstellen? {provider} berechnet dir jedes Bild. Deine Antwort gilt für diese ganze Antwort (höchstens {count} Bilder).",
+    setting: "Vor kostenpflichtigen Bildern fragen",
+    settingDescription: "Ein Chat fragt, bevor er Bilder bei einem Anbieter bestellt, der dafür Geld verlangt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",
+    temporaryOrdered: "Gestoppt. Ein Bild war schon bestellt. Es bleibt nur erhalten, wenn du diesen Chat speicherst.",
+    failed: "Das gestoppte Bild konnte nicht erstellt werden: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description: "Mit den Pfeiltasten zwischen Bildern wechseln, mit Plus oder Minus zoomen.",
@@ -1197,6 +1208,7 @@ export const de = {
     error: "Fehler",
     export: "Exportieren",
     help: "Hilfe",
+    hide: "Ausblenden",
     todayAt: "Heute, {time}",
     yesterdayAt: "Gestern, {time}",
     loading: "Wird geladen…",
@@ -4113,6 +4125,8 @@ export const de = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Wartet auf Speicher: Die anderen laufenden Chats füllen den gemeinsamen Kontext. Dieser Chat läuft von selbst weiter.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antworten" },
@@ -7620,6 +7634,7 @@ export const de = {
     mustDiffer: "Das neue Passwort muss sich von Ihrem aktuellen Passwort unterscheiden.",
     pleaseWait: "Bitte warten...",
     continueAsOwner: "Als Inhaber fortfahren",
+    continueAsProxyUser: "Als {name} fortfahren",
     signInWithUsername: "Melden Sie sich mit Ihrem Benutzernamen und Passwort an.",
     bootstrapping: "Die Authentifizierung richtet das Standard-Administratorkonto noch ein.",
     signInToChange:
@@ -10087,6 +10102,10 @@ export const de = {
       instructions: "Anweisungen",
       instructionsHint: "Wird mit jedem Chat in diesem Projekt vor der Unterhaltung gesendet.",
       instructionsPlaceholder: "Wie soll das Modell in diesem Projekt antworten?",
+      instructionsFile: "Anweisungen aus einer Datei lesen",
+      instructionsPath: "Gib einen Pfad relativ zum Projektordner ein.",
+      instructionsReady: "Jede Nachricht verwendet den aktuellen Dateiinhalt.",
+      instructionsFallback: "Die Datei fehlt, ist leer oder nicht lesbar. Chats verwenden den Text oben.",
       sandboxLabel: "Sandbox in diesem Ordner eingeschaltet lassen",
       sandboxHint: "Wenn die Sandbox auf Hoch steht, können Python und Terminal Dateien nur in diesem Ordner ändern und deine anderen Dateien nicht lesen. Builds, die Ordner außerhalb davon brauchen, können fehlschlagen. Ist das aus, laufen sie außerhalb der OS-Sandbox, nur mit Software-Schutz.",
       mcpLoadFailed: "MCP-Server konnten nicht geladen werden.",
