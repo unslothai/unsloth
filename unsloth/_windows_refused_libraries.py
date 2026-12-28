@@ -459,6 +459,7 @@ def _execute(name, run, module):
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
         library = re.compile(r'"([^"]+\.(?:dll|pyd))"')
         named = library.search(str(refused))
+        # torch_cpu.dll and torch_cuda.dll are both too large to fetch before a refusal.
         while named and _sign_torch(module, named.group(1)):
             try:
                 _run_torch(run, module)

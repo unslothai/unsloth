@@ -187,6 +187,7 @@ def _write(path, raw):
         try:
             os.replace(part, path)
         except PermissionError:
+            # A loaded library can be renamed, not replaced.
             aside = f"{path}.{os.getpid()}.old"
             os.rename(path, aside)
             try:
@@ -204,6 +205,7 @@ def _write(path, raw):
 def _pack_bytes(name, refused = False):
     if time.monotonic() < _failed.get(name, 0.0) or _offline():
         return None
+    # A connection that does not answer holds one import, not one per package and start.
     tried = f"{_cache_file()}.packs.tried"
     if not refused and _age(tried) < RETRY_SECONDS:
         return None
