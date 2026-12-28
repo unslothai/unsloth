@@ -30,6 +30,7 @@ from models.mcp_servers import (
     UnrealToolsInstallResult,
 )
 
+from auth import policy
 from auth.authentication import (
     authenticated_via_api_key,
     get_current_subject,
@@ -136,7 +137,14 @@ from utils.utils import log_and_http_error
 logger = structlog.get_logger(__name__)
 
 
-router = APIRouter(dependencies = [Depends(get_current_subject)])
+def _refuse_writes_without_mcp_permission(
+    request: Request, _subject: str = Depends(get_current_subject)
+) -> None:
+    if request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
+        policy.refuse_unless_permitted("mcp")
+
+
+router = APIRouter(dependencies = [Depends(_refuse_writes_without_mcp_permission)])
 # Reached without the bearer token; the unguessable state is the secret.
 public_router = APIRouter()
 
@@ -2001,13 +2009,18 @@ def _ui_call_kwargs(
         # execute_tool's key, so a widget reaches the chat's own stdio subprocess.
         "scope": mcp_session_scope(session_id, thread_id),
         "config_check": lambda: (
-            _row_still_matches(server_id, server, tool_name)
+            policy.permission_granted("mcp")
+            and _row_still_matches(server_id, server, tool_name)
             and not mcp_project_excludes(server_id, session_id)
         ),
     }
 
 
-@router.get("/{server_id}/ui-resource", response_model = McpUiResourceResponse)
+@router.get(
+    "/{server_id}/ui-resource",
+    response_model = McpUiResourceResponse,
+    dependencies = [Depends(policy.require_permission("mcp"))],
+)
 async def read_mcp_ui_resource(
     server_id: str,
     uri: str,
