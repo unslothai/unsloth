@@ -592,6 +592,9 @@ def keep_lora_for_requant(
         else:
             delta = delta_rows(start, start + len(part))
             move = _round_steps(0, step, delta, chance).mul_(step).sub_(delta)
+            move.masked_fill_(
+                step == 0, 0
+            )  # 16 equal weights show no grid: they take the LoRA as it is
         out[start : start + chunk] = move.add_(part)
     return out.view_as(weight)
 

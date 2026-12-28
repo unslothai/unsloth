@@ -72,6 +72,16 @@ def test_a_second_quantization_keeps_the_lora_of_moved_weights(ggml_type, dtype)
     assert 0.85 < _kept(_again(blurred + delta, ggml_type), weight, delta) < 1.15
 
 
+def test_equal_weights_show_no_grid_and_keep_the_whole_lora():
+    weight = _on_grid(256, 1024, Q4_K, torch.float32)
+    weight[3], weight[100, 32:64] = 0, 0.01
+    delta = _delta(weight)
+    moved = lora_rounding.keep_lora_for_requant(weight, lambda a, b: delta[a:b], "w")
+    assert torch.equal(moved[3], weight[3])
+    assert torch.equal(moved[100, 32:64], weight[100, 32:64])
+    assert not torch.equal(moved[4], weight[4])
+
+
 def test_only_grids_that_need_it_move():
     delta_rows = lambda a, b: delta[a:b]  # noqa: E731
     keep = lora_rounding.keep_lora_for_requant
