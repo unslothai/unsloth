@@ -277,6 +277,8 @@ def test_a_single_request_keeps_main_path_and_argv(monkeypatch, tmp_path):
 
 def test_a_replica_that_dies_mid_render_hands_the_request_to_another_server(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     rig.fail_on[1] = RuntimeError(
         "sd-server connection lost during img_gen poll (process exited, code -9)"
     )
@@ -294,6 +296,7 @@ def test_a_replica_that_dies_mid_render_hands_the_request_to_another_server(monk
     replicas = b.status()["replicas"]
     assert replicas["failovers"] == 1 and replicas["servers"] == 1
     assert "failed a render" in replicas["cards"][1]["reason"]
+    assert forgotten == ["diffusion"]
     rig.gate.release(1)
     assert len(b.generate(prompt = "c", width = 256, height = 256, steps = 4, seed = 1)["images"]) == 1
 
@@ -604,7 +607,18 @@ def test_a_primary_restart_takes_the_replicas_down(monkeypatch, tmp_path):
     fresh = rig.factory("/x/sd-server")
     import dataclasses
 
-    b._hand_over_replacement(dataclasses.replace(b._state, server = fresh), fresh, old)
+    from core.inference import media_load_ids
+
+    def kept():
+        return media_load_ids.rejoin("diffusion", b, None, lambda *_: True)
+
+    media_load_ids.admitted("diffusion", b, "tab", None, key = "same settings")
+    b._hand_over_replacement(b._state, old, old, same_placement = True)
+    assert kept()
+    moved = dataclasses.replace(b._state, server = fresh)
+    b._hand_over_replacement(moved, fresh, old, slower = False)
+    assert not kept()  # one card is left of two
+    media_load_ids._reset_for_tests()
     assert b._replicas is None and "replicas" not in b.status()
     rig.wait(lambda: rig.servers[1].stopped and b._stopping_servers == 0)
 

@@ -226,7 +226,7 @@ def _launch_auto_spec(
 
 def _launch_warns(backend, gguf, **load_kwargs):
     captured = _launch(backend, gguf, **load_kwargs)
-    assert "does not fit in GPU memory" in (backend.last_load_warning or "")
+    assert "expect slow generation" in (backend.last_load_warning or "")
     return captured
 
 
@@ -742,6 +742,7 @@ def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
     return charged, callbacks
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
     # -ngld 0 offloads only the drafter; rollback snapshots and verify rows stay on the GPU.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
@@ -792,6 +793,7 @@ def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     ("spec_type", "pays_rollback"),
     [("draft-dflash", True), ("draft-eagle3", True), ("draft-simple", False)],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_pass_through_drafter_pays_the_rollback_its_type_calls_for(
     tmp_path, spec_type, pays_rollback
 ):
@@ -820,6 +822,7 @@ def test_a_pass_through_drafter_pays_the_rollback_its_type_calls_for(
 
 
 @pytest.mark.parametrize("requested_depth", [None, 2])
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_pass_through_spec_block_budgets_the_depth_the_build_defaults_to(
     tmp_path, requested_depth, monkeypatch
 ):
@@ -842,6 +845,7 @@ def test_a_pass_through_spec_block_budgets_the_depth_the_build_defaults_to(
     assert set(charged) == {16 * base}
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_legacy_build_inherits_its_own_draft_depth_variable(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     # Legacy builds spell it --draft-max / LLAMA_ARG_DRAFT_MAX.
@@ -864,6 +868,7 @@ def test_a_legacy_build_inherits_its_own_draft_depth_variable(tmp_path, monkeypa
     assert set(charged) == {32 * base}
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     backend, gguf, _sidecar = _hybrid_reserve_backend(
@@ -886,6 +891,7 @@ def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeyp
     assert set(charged) == {16 * base}
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_an_unreadable_help_budgets_the_deepest_shipped_draft_depth(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     backend, gguf, _sidecar = _hybrid_reserve_backend(
@@ -1728,6 +1734,7 @@ def test_dsv41_24g_fixed_context_auto_spec(
         (None, ["--metrics", "--not-known-yet"], "auto", False),
     ],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_dspark_spill_preserves_extra_args(tmp_path, monkeypatch, switch, extras, spec, drop):
     if switch is None:
         monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
@@ -2021,6 +2028,7 @@ def test_a_busy_second_gpu_does_not_condemn_a_drafter_the_first_one_holds(tmp_pa
     assert backend.spec_fallback_reason is None
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cpu_offloaded_sidecar_releases_the_byte_accurate_reserve(tmp_path):
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
     backend._nextn_predict_layers = 1
@@ -2298,7 +2306,9 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
     auto = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "auto")
     assert backend.spec_fallback_reason == "drafter_no_vram"
     backend, gguf = slot_bound_backend()
-    fresh = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "mtp")
+    fresh = _launch(
+        backend, gguf, n_ctx = 0, n_parallel = 4, n_parallel_from_default = True, speculative_type = "mtp"
+    )
 
     backend, gguf = slot_bound_backend()
     result = _launch(
@@ -2307,6 +2317,7 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
         n_ctx = _launched_ctx(auto),
         max_seq_length_auto_derived = True,
         n_parallel = 4,
+        n_parallel_from_default = True,
         speculative_type = "mtp",
     )
 
@@ -2319,6 +2330,7 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
     )
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_drafter_forced_through_extra_args_also_refits(tmp_path):
     replayed = _replayed_auto_context(tmp_path)
     backend, gguf = _replayed_context_mtp_backend(tmp_path)
@@ -2381,6 +2393,7 @@ def test_a_cpu_offloaded_sidecar_is_not_probed_because_a_head_also_exists(tmp_pa
     assert "--model-draft" in result["cmd"]
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cpu_offloaded_sidecar_reserves_no_gpu_despite_an_embedded_head(tmp_path):
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
 
@@ -3534,6 +3547,8 @@ def _vulkan_carve_out_igpu_backend(
 ):
     """#18001: Radeon 780M, 16 GiB carve-out; Vulkan reads 23161 MiB free."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
+    monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 1000))
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_unseen_pool_mib", staticmethod(lambda _free: 0.0))
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, row_free_mib, 0)])
     backend._get_gguf_size_bytes = lambda _path: int(6.24 * _GiB)
     backend._launch_host_shortfall_message = lambda *a, **k: "About 7 GB of this model ..."
@@ -3665,10 +3680,10 @@ def test_a_fit_owned_vulkan_igpu_load_credits_what_the_fitter_can_place(
     warning = backend.last_load_warning or ""
     if oversized:
         assert _modes(cmd, "--load-mode") == ["mmap"], cmd
-        assert "does not fit in GPU memory" in warning, warning
+        assert "expect slow generation" in warning, warning
     else:
         assert _modes(cmd, "--load-mode") == [], cmd
-        assert "does not fit in GPU memory" not in warning, warning
+        assert "expect slow generation" not in warning, warning
 
 
 @pytest.mark.parametrize(
@@ -3979,10 +3994,14 @@ def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
         15_360 + 55_232,
     )
     assert probes == [[0]]
-    assert lift(["--fit", "on"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = True) == (
-        ["--fit-target", "16384"],
-        15_360,
-    )
+    monkeypatch.setattr(LlamaCppBackend, "_igpu_unseen_pool_mib", staticmethod(lambda _free: 0.0))
+    for ram_mib, usable_mib, margin in ((110_000, 100_000, 16_384), (20_000, 21_293, 8_317)):
+        monkeypatch.setattr(
+            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda _r = ram_mib: _r)
+        )
+        assert lift(
+            ["--fit", "on"], {}, [], [(0, usable_mib)], 15_360, binary = "x", is_vulkan_backend = True
+        ) == (["--fit-target", str(margin)], margin - 1024)
     assert lift(["--fit", "off"], {}, [], rows, 15_360, binary = "x", is_vulkan_backend = False) == (
         [],
         15_360,
@@ -4034,6 +4053,7 @@ def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
 
 
 @pytest.mark.parametrize("extra_args", [["--fit", "off"], ["--fit-target", "4096"]])
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_no_hip_probe_when_the_launch_takes_no_paging_margin(tmp_path, monkeypatch, extra_args):
     """The HIP read can open a context in this process; skip it when no margin is added."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
@@ -5337,6 +5357,7 @@ def _recording_compute_backend(
     "extra_args,expected",
     [([], True), (["--flash-attn", "off"], False), (["-fa", "off", "--flash-attn", "on"], True)],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_the_loader_prices_the_attention_mode_it_launches(
     tmp_path, monkeypatch, extra_args, expected
 ):
@@ -8629,6 +8650,7 @@ def test_an_explicit_device_pick_keeps_host_checkpoints_off_the_dgpu_slots(tmp_p
             gguf,
             n_ctx = 32_768,
             n_parallel = 4,
+            n_parallel_from_default = True,
             n_batch = 512,
             n_ubatch = 512,
             ctx_checkpoints = ckpts,

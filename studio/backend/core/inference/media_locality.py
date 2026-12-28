@@ -161,32 +161,56 @@ def hidden_ltx23_extras(owner: str, pick: MediaModelPick) -> bool:
     return bool(extras) and not cache_holds_files(LTX23_EXTRAS_REPO, list(extras))
 
 
+def predicted_engine(
+    pick: MediaModelPick,
+    fam: Any,
+    *,
+    with_loras: bool = False,
+) -> str:
+    from core.inference.diffusion import resolve_model_kind
+    from core.inference.diffusion_engine_router import predict_engine
+    from core.inference.mac_native_route import gguf_outgrows_torch
+
+    kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
+    loras = {"with_loras": True} if with_loras else {}
+    outgrows_torch = gguf_outgrows_torch(
+        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False, **loras
+    )
+    return predict_engine(
+        fam,
+        model_kind = kind,
+        gguf_filename = pick.gguf_filename,
+        **loras,
+        **({"outgrows_torch": True} if outgrows_torch else {}),
+    )
+
+
+def denoiser_missing(pick: MediaModelPick) -> bool:
+    from core.inference.diffusion_families import mirror_repo
+    from core.inference.media_model_index import IMAGE_TASK, resolve_local_media_model
+    from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
+
+    if pick.gguf_filename:
+        return False
+    if Path(pick.model_path).is_dir():
+        return snapshot_pipeline_missing_denoiser(Path(pick.model_path))
+    for repo in (pick.model_path, mirror_repo(pick.model_path)):
+        local = resolve_local_media_model(repo, task = IMAGE_TASK) if repo else None
+        if local is not None:
+            return snapshot_pipeline_missing_denoiser(Path(local.model_path))
+    return False
+
+
 def planners_for(owner: str, pick: MediaModelPick) -> list:
-    """Every engine the pick may load through: sd.cpp can fall back to diffusers, with other companions."""
     if owner != DIFFUSION:
         return [backend_for(owner)]
-    from core.inference.diffusion import resolve_model_kind
-    from core.inference.diffusion_engine_router import (
-        engine_for,
-        native_binary_installed,
-        predict_engine,
-    )
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.diffusion_engine_router import engine_for, native_binary_installed
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
-    kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
-    outgrows_torch = gguf_outgrows_torch(
-        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False
-    )
-    predicted = predict_engine(
-        fam,
-        model_kind = kind,
-        gguf_filename = pick.gguf_filename,
-        **({"outgrows_torch": True} if outgrows_torch else {}),
-    )
+    predicted = predicted_engine(pick, fam)
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
@@ -248,10 +272,13 @@ def catalog_gpu_ranker(
     from core.inference.diffusion_device import (
         auto_cuda_ordinal_for_load,
         auto_cuda_ranking_possible,
+        rocm_card_with_torch_kernels,
     )
     from core.inference.diffusion_memory import upcoming_load_budget
 
     if pinned or not auto_cuda_ranking_possible():
+        if not pinned:
+            ordinal = rocm_card_with_torch_kernels()
         return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
@@ -670,6 +697,7 @@ def _search_cached_build(
 
 __all__ = [
     "cached_build",
+    "denoiser_missing",
     "detected_image_family",
     "encoder_repo_complete",
     "hidden_ltx23_extras",
@@ -683,6 +711,7 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
+    "predicted_engine",
     "catalog_gpu_ranker",
     "load_cards",
 ]

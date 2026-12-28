@@ -335,7 +335,7 @@ export function PaintStage({
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;
-    // Not React's onWheel, which is passive and cannot keep the page from zooming. A trackpad pinch arrives as ctrl.
+    // Not React's onWheel: it is passive and cannot stop page zoom.
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
@@ -395,7 +395,6 @@ export function PaintStage({
 
   const onDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const ctx = canvasRef.current?.getContext("2d");
-    // Button 5 is the eraser end of a pen.
     if (!ready || !ctx || ![0, 1, 5].includes(event.button)) return;
     const pen = event.pointerType === "pen";
     // A hand resting on the screen beside the pen neither paints nor zooms.

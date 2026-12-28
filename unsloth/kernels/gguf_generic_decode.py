@@ -85,6 +85,16 @@ def _casts(A, B, dtype):
     return A.to(dtype), B.to(dtype)
 
 
+def _reordered(A, permutation, kept):
+    """A in the order of the weight's blocks, copied on every step: a replayed graph sees a trained adapter."""
+    key = ("A", A.shape, A.dtype)
+    found = kept.get(key)
+    if found is None or found.device != A.device:
+        with torch.inference_mode(False):
+            found = kept[key] = torch.empty(A.shape, dtype = A.dtype, device = A.device)
+    return torch.index_select(A, 1, permutation, out = found)
+
+
 @torch.library.custom_op("unsloth::gguf_lora_step", mutates_args = ())
 def _lora_op(
     x: torch.Tensor,
@@ -95,15 +105,18 @@ def _lora_op(
     B: torch.Tensor,
     scale: float,
     bias: Optional[torch.Tensor],
+    permutation: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     with torch.no_grad(), torch.autocast(x.device.type, enabled = False):
         rows = x.reshape(-1, 1, x.shape[-1])
         A, B = _casts(A, B, x.dtype)
+        kept = _launches(packed, ggml_type, N, x.shape[-1])
+        if permutation is not None:
+            rows, A = rows.index_select(-1, permutation), _reordered(A, permutation, kept)
         if bias is not None:
             bias = bias.to(x.dtype)
         y = None
         if x.is_cuda:
-            kept = _launches(packed, ggml_type, N, x.shape[-1])
             y = G.packed_lora_linear(rows, packed, ggml_type, N, A, B, scale, bias, None, kept)
         if y is None:
             from unsloth_zoo.gguf_kernels import gguf_linear
@@ -115,7 +128,17 @@ def _lora_op(
 
 
 @_lora_op.register_fake
-def _lora_fake(x, packed, ggml_type, N, A, B, scale, bias):
+def _lora_fake(
+    x,
+    packed,
+    ggml_type,
+    N,
+    A,
+    B,
+    scale,
+    bias,
+    permutation = None,
+):
     return x.new_empty((*x.shape[:-1], N))
 
 
@@ -126,6 +149,23 @@ def _lora_rows(index, ggml_type, N, columns, rank):
     if columns % max(64, G.TYPES[ggml_type][0]):
         return ()
     return G.rows_that_pay(N, columns, ggml_type, True, index)
+
+
+def _lora_first(base, x, A, B, scale):
+    if x.dtype is not torch.bfloat16 or not (K.LORA_FUSED_PASSES and K._DECODE_LORA_FIRST):
+        return None
+    rows = x.reshape(-1, x.shape[-1])
+    add = base._unsloth_lora_add(rows)
+    if add is None:
+        return None
+    if torch.compiler.is_compiling():
+        A, B = A.to(x.dtype), B.to(x.dtype)
+    else:
+        A, B = K._fast_lora_weights(A, B, x.dtype)
+    delta = (rows @ A.t()) @ B.t() * scale
+    if base.bias is not None:
+        delta = delta + base.bias.to(x.dtype)
+    return add(delta).view(*x.shape[:-1], -1)
 
 
 def _with_lora(layer, x):
@@ -148,10 +188,6 @@ def _with_lora(layer, x):
     if len(adapters) != 1 or adapters[0] not in layer.lora_A or adapters[0] in layer.lora_variant:
         return None
     adapter = adapters[0]
-    # From prepare(): asking for layer sizes here would split a compiled block, and plain steps would run its first part too.
-    ranges = layer.__dict__.get(_ROWS, {}).get(adapter, ())
-    if not ranges:
-        return None
     lora_A, lora_B, dropout = (
         layer.lora_A[adapter],
         layer.lora_B[adapter],
@@ -163,23 +199,33 @@ def _with_lora(layer, x):
         or lora_B.bias is not None
         or (dropout.training and type(dropout) is not torch.nn.Identity)
         or base.compute_dtype is not x.dtype
-        or base.input_permutation is not None
-        or "_unsloth_gguf_packed_home" in base.__dict__
+    ):
+        return None
+    scale = layer.scaling[adapter]
+    if type(scale) not in (int, float) or scale == 0:
+        return None
+    # Sizes come from prepare(): computing them here would split a compiled block.
+    ranges = layer.__dict__.get(_ROWS, {}).get(adapter, ())
+    if (
+        "_unsloth_gguf_packed_home" in base.__dict__
         or packed is None
         or packed.dim() != 2
         or packed.device != x.device
+        or not any(fewest <= x.shape[0] <= most for fewest, most in ranges)
     ):
-        return None
-    N, columns = base.out_features, base.in_features
-    ggml_type, scale = base.ggml_type, layer.scaling[adapter]
-    if type(scale) not in (int, float) or scale == 0:
-        return None
-    for fewest, most in ranges:
-        if fewest <= x.shape[0] <= most:
-            break
-    else:
-        return None
-    return _lora_op(x, packed, ggml_type, N, lora_A.weight, lora_B.weight, float(scale), base.bias)
+        return _lora_first(base, x, lora_A.weight, lora_B.weight, scale)
+    N, ggml_type = base.out_features, base.ggml_type
+    return _lora_op(
+        x,
+        packed,
+        ggml_type,
+        N,
+        lora_A.weight,
+        lora_B.weight,
+        float(scale),
+        base.bias,
+        base.input_permutation,
+    )
 
 
 def _own_launches(base):

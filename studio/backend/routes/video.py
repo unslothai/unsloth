@@ -423,7 +423,7 @@ async def load_video_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request)
+    await _refuse_disabled_nvfp4_checkpoint(request, user_initiated)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
@@ -1186,9 +1186,10 @@ async def _generate_with_connection(
 @account_access.gpu_busy_route
 async def generate_video(
     request: VideoGenerateRequest,
-    http_request: Request,
     current_subject: str = Depends(get_current_subject),
     hf_token: Optional[str] = Depends(get_hf_token),
+    *,
+    http_request: Request = None,
 ):
     """Start a generation job and return at once (the begin_load pattern): a clip
     takes minutes, and secure mode's tunnel caps the origin response window near
@@ -1203,13 +1204,10 @@ async def generate_video(
     With media auto-switch on, ``model`` names the video model to generate on and is loaded
     when it is not the resident one.
 
-    ``generator`` names a saved connection's model instead: that clip is made by its provider, beside
-    any local render, and is followed and stopped through the same routes by its ``video_id``."""
+    ``generator`` names a saved connection's model instead: its provider makes the clip beside any
+    local render, and the same routes follow and stop it by its ``video_id``."""
     from core.inference import hosted_video_jobs
 
-    video_id = uuid.uuid4().hex
-    if request.generator and request.request_id:
-        video_id = hosted_video_jobs.clip_id(current_account_id(), request.request_id)
     if request.generator:
         from auth.authentication import security
         from core.inference.llama_keepwarm import (
@@ -1217,9 +1215,10 @@ async def generate_video(
             untrack_current_request,
         )
 
-        untrack_current_request(http_request.scope)
-        untrack_current_media_request(http_request.scope)
-        if await authenticated_via_api_key(await security(http_request)):
+        if http_request is not None:
+            untrack_current_request(http_request.scope)
+            untrack_current_media_request(http_request.scope)
+        if http_request is None or await authenticated_via_api_key(await security(http_request)):
             raise HTTPException(
                 status_code = 403,
                 detail = "A connected provider's video models can only be used from the Unsloth UI.",
@@ -1227,8 +1226,13 @@ async def generate_video(
 
     async def start() -> VideoGenerateResponse:
         if request.generator:
+            video_id = (
+                hosted_video_jobs.clip_id(current_account_id(), request.request_id)
+                if request.request_id
+                else uuid.uuid4().hex
+            )
             return await _generate_with_connection(request, video_id)
-        return await _generate_here(request, current_subject, hf_token, video_id)
+        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))
@@ -1496,8 +1500,8 @@ async def video_generate_progress(
 ):
     """``video_id`` names the caller's clip: once it has ended its own outcome answers, even after
     a successor's progress replaced it (the queue starts the next clip at once). Without it, a clip a
-    connection is making answers while nothing renders here. ``preview``: a visible page shows the
-    running render's live preview, so the denoise loop keeps producing it."""
+    connection is making answers while nothing renders here. ``preview``: a visible page keeps the
+    denoise loop producing live previews."""
     from core.inference import hosted_video_jobs
 
     account_id = current_account_id()
@@ -1548,9 +1552,7 @@ async def _local_generate_progress(video_id: Optional[str], preview: bool):
 
 @router.get("/video/queue", response_model = VideoQueueResponse)
 async def video_queue_jobs(current_subject: str = Depends(get_current_subject)):
-    """The caller's own waiting videos (every entry point), each with its place and ETA, and its
-    queued Video page clips that ended before they started. ``running`` names the clips connections are
-    making for the caller."""
+    """The caller's waiting videos, each with its place and ETA, and the connection clips running for the caller."""
     return await asyncio.to_thread(_own_video_queue)
 
 
@@ -2021,8 +2023,7 @@ async def export_gallery_video(
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The settings inside an MP4, MOV or WebM (multipart field ``file``): one Unsloth saved, or ComfyUI's graph. A
-    file without any, or one that cannot be read, answers null. Nothing is kept."""
+    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:
@@ -3896,12 +3897,8 @@ def _queued_job_display(
     body: VideoJobCreateRequest, reference: Optional[str], inputs: _VideoCreateInputs
 ) -> tuple[str, str, str]:
     from core.inference.gpu_arbiter import VIDEO
-    from core.inference.media_auto_switch import resident_answers_media_request
-    from core.inference.media_model_index import (
-        VIDEO_TASK,
-        expected_partition,
-        resolve_local_media_model,
-    )
+    from core.inference.media_auto_switch import _resolve_pick, resident_answers_media_request
+    from core.inference.media_model_index import VIDEO_TASK, expected_partition
     from core.inference.video import (
         _detect_load_family,
         _family_shape_defaults,
@@ -3927,7 +3924,7 @@ def _queued_job_display(
         if state is not None:
             target = _resident_identity(snapshot, state)
     else:
-        pick = resolve_local_media_model(body.model.strip(), task = VIDEO_TASK)
+        pick = _resolve_pick(VIDEO, body.model.strip(), VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
         h3_task = expected_partition(pick) if fam else None
         if fam:

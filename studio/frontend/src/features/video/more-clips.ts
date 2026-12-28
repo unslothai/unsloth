@@ -12,7 +12,6 @@ export interface MoreClip {
   missed: number;
   provider: string | null;
   stopping?: boolean;
-  /** Stopped when its provider could not stop it any more: charged, so it is saved when it comes. */
   late?: boolean;
 }
 

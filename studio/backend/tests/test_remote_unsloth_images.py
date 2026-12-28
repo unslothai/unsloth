@@ -311,7 +311,6 @@ def test_the_longest_queue_of_the_other_computer_is_still_read(studios):
 
     jobs = image_queue.MAX_QUEUED_PER_ACCOUNT + 1 + image_queue.MAX_FINISHED_PER_ACCOUNT
     others = [
-        # Four bytes a letter in 20,000 letters, for every job that the queue can hold.
         {"id": f"other{n}", "status": "queued", "prompt": "\U0001f98a" * 20_000}
         for n in range(jobs)
     ]
@@ -640,7 +639,7 @@ def test_stop_in_one_tab_spares_the_run_another_tab_ordered_there(studios):
     replies = [stop("gone"), stop("b")]
     tabs[1].join(5)
     stopped = dict(done)
-    # Checked last: a failure with an order still open never ends.
+    # Checked last: a failure with an order still open waits for teardown.
     studios.engine.gate.set()
     tabs[0].join(5)
     assert [reply["cancelled"] for reply in replies] == [False, True]

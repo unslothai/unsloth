@@ -402,7 +402,9 @@ def install_dit_block_swap(
     if dev.index is None:
         dev = torch.device("cuda", torch.cuda.current_device())
     if free_bytes is None or total_bytes is None:
-        free, total = torch.cuda.mem_get_info(dev)
+        from core.inference.diffusion_memory import cuda_mem_get_info
+
+        free, total = cuda_mem_get_info(dev)
         free_bytes = free if free_bytes is None else free_bytes
         total_bytes = total if total_bytes is None else total_bytes
     targets = frozenset()

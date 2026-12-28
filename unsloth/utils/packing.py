@@ -762,9 +762,11 @@ def packing_reference_forward(model, input_ids, **kwargs):
 
 def first_packed_batch_diff(model, rows, targets, row_logps):
     """Largest log-prob difference, packed against alone; 0.0 for rounding noise only, None where it cannot run."""
+    from ..models._load_env import load_disables_compile
+
     block_compile = sys.modules.get("unsloth.models._block_compile")
-    if block_compile is None or os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") in ("1", "partial"):
-        return None  # nothing compiles
+    if block_compile is None or load_disables_compile(model):
+        return None
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
     if _uncompiled_scores_are_dense(model):
         # Short rows keep dense scores small; the noise rules below need 64 scored tokens.

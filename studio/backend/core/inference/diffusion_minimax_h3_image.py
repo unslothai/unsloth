@@ -31,6 +31,7 @@ from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
 from .diffusion_load_stop import raise_if_load_stopped
@@ -3015,6 +3016,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if not self.__dict__.pop("_unsloth_h3_keep_armed", 0):
             return False
         self.__dict__["_unsloth_h3_keep_off"] = True
+        media_load_ids.forget_key("diffusion")
         logger.warning(
             "diffusion.minimax_h3_image: a render that kept streamed DiT blocks through its denoise ran out of GPU "
             "memory: later renders stream them every step"
@@ -3120,6 +3122,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         from . import diffusion_minimax_h3_image_cards as cards
 
         self._drop_text_encoder()
+        media_load_ids.forget_key("diffusion")
         keep = int(plan.te_resident_layers or 0) - cards.OOM_STEP_LAYERS
         if keep >= cards.MIN_CARD_LAYERS:
             plan.te_resident_layers = keep
@@ -4592,7 +4595,8 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
         if weight.dtype == torch.float32 != dtype:
             exact[name] = weight.data
             modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
-    block.to(device)
+    with mapped_upload([block], device):
+        block.to(device)
     rotatable = []
     if scheme == "int8":
         from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
@@ -5044,7 +5048,8 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     if os.environ.get(VRAM_BUDGET_ENV):
         vram = float(os.environ[VRAM_BUDGET_ENV])
     elif dev.type == "cuda" and torch.cuda.is_available():
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
         vram = free / 1e9
     host = None
     if os.environ.get(HOST_BUDGET_ENV):
@@ -5934,15 +5939,14 @@ def other_adapter_kind_refusal(
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
-    from safetensors.torch import load_file
-
+    from .diffusion_lora_files import read_lora_file
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
         if not float(weight):
             continue
-        state = load_file(str(path))
+        state = read_lora_file(str(path))
         refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}
@@ -6247,14 +6251,16 @@ def load_h3_image_transformer(
             del state, local
             if scheme in QUANT_SCHEMES:
                 stats["quantized_linears"] += quantize_block_(block, scheme, device = target)
-            block.to(park)
+            with mapped_upload([block], park):
+                block.to(park)
             check()
         if grid is not None:
             install_grid_time_embedding(model, grid)
         model.eval()
         model.requires_grad_(False)
         if keep_on_device:
-            model.to(target)
+            with mapped_upload([model], target):
+                model.to(target)
         else:
             for name, child in model.named_children():
                 if name != "transformer_blocks":
@@ -7050,6 +7056,7 @@ def demote_dit_blocks(
         f"{why}: {before} -> {keep}/{len(blocks)} DiT blocks stay on the device"
     ]
     logger.info("diffusion.minimax_h3_image: %s", plan.reasons[-1])
+    media_load_ids.forget_key("diffusion")  # nothing moves the blocks back
     return True
 
 

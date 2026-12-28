@@ -318,6 +318,16 @@ paths_bos = _cpu_init._cpu_stream_merged_gguf(model_bos, str(folder / "out_bos")
 field = t._tensors(paths_bos[0])[0].fields["tokenizer.chat_template"]
 assert "bos_token" not in bytes(field.parts[field.data[0]]).decode()
 assert tokenizer.chat_template == template
+import shutil
+real_usage, usage = shutil.disk_usage, type(shutil.disk_usage("."))(1 << 40, (1 << 40) - 1, 1)
+shutil.disk_usage = lambda path: usage
+try:
+    model.save_pretrained_gguf(str(folder / "full"), quantization_method = "q4_k_m")
+    raise SystemExit("a disk that is too small was not refused")
+except RuntimeError as error:
+    assert "merged GGUF needs" in str(error), error
+shutil.disk_usage = real_usage
+assert not called and not os.listdir(folder / "full")
 other = model.save_pretrained_gguf(str(folder / "out2"), quantization_method = "q8_0")
 print("PROBE " + json.dumps([[os.path.basename(p) for p in paths], len(source) - len(same), other, len(called), os.listdir(folder / "out")]))
 """

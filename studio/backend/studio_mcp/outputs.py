@@ -130,6 +130,12 @@ class ChatSlot(ToolOutput):
     multi_model_mode: Optional[RouteText] = None
 
 
+class ImageLora(ToolOutput):
+    id: str
+    weight: Optional[float] = None
+    trigger: Optional[RouteText] = None
+
+
 class ImageSlot(ToolOutput):
     loaded: bool = False
     model: Optional[RouteText] = None
@@ -140,6 +146,7 @@ class ImageSlot(ToolOutput):
     # Caps init_image and reference_images combined.
     max_condition_images: Optional[int] = None
     reference_resolutions: list[StrictInt] = []
+    loras: list[ImageLora] = []
     prompt_hint: Optional[RouteText] = None
     generating: bool = False
     placement: Optional[Placement] = None
@@ -749,3 +756,28 @@ class CancelResult(ToolOutput):
     id: Optional[RouteText] = None
     cancelled: bool
     message: Optional[RouteText] = None
+
+
+class SharedApp(ToolOutput):
+    app_id: str
+    app: str
+    tools: list[str] = []
+    problem: Optional[RouteText] = None
+
+
+class AppTool(ToolOutput):
+    app_id: str
+    app: str
+    tool: str
+    description: str
+    input_schema: dict[str, Any]
+    needs_permission: bool
+
+
+class AppTools(ToolOutput):
+    apps: list[SharedApp]
+    tools: list[AppTool] = []
+
+
+class AppToolResult(ToolOutput):
+    text: str

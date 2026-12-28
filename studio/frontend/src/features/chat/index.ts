@@ -213,6 +213,7 @@ export {
   type RewindDialogRequest,
   useRewindDialogStore,
 } from "./stores/rewind-dialog-store";
+export { useDeleteMessageDialogStore } from "./stores/delete-message-dialog-store";
 export {
   collectHiddenTurnIds,
   collectRewindTurnIds,
@@ -592,7 +593,7 @@ export {
   markThreadIncognito,
   readBackendChatThread,
 } from "./utils/chat-history-storage";
-export { withProjectPlace } from "./utils/project-files";
+export { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 export { allRecordedSandboxSessionIds } from "./utils/recorded-sandbox-session";
 export {
   markChatThreadDeleted,
@@ -814,6 +815,7 @@ export {
   askUserDrafts,
   askUserOptions,
   askUserShown,
+  askUserSkipped,
   awaitsUserAnswer,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,

@@ -101,11 +101,12 @@ def _canvas(resolution: Any) -> tuple[int, int]:
 
 
 def _open_resized(path: str, resolution: Any) -> tuple[Any, tuple[int, int]]:
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     from core.inference.mcp_images import flattened_rgb
+    from utils.upright import open_upright
 
-    img = flattened_rgb(ImageOps.exif_transpose(Image.open(path)), background = (255, 255, 255))
+    img = flattened_rgb(open_upright(path), background = (255, 255, 255))
     size = cover_resize_dims(*img.size, *_canvas(resolution))
     return img.resize(size, Image.LANCZOS), img.size
 
@@ -1042,9 +1043,11 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
                     "ts": time.time(),
                 }
             )
+        from core.inference.safetensors_pread import shared_memory_loads
+
         from .diffusion_download_progress import TrainingDownloadProgress
 
-        with TrainingDownloadProgress(on_event) as report:
+        with TrainingDownloadProgress(on_event) as report, shared_memory_loads():
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
         import traceback

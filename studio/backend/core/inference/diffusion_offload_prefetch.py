@@ -1636,11 +1636,13 @@ def match_skipped_order(module: Any, skipped: list, *, skipping: bool) -> None:
     pf = module_prefetcher(module)
     if pf is None or not pf.active or pf.seen or pf.pos or not pf.order:
         return
+    from .diffusion_lora_placement import group_modules
+
     inside = {id(m) for block in skipped for m in block.modules()}
     ids = {
         gid
         for gid, group in pf.by_id.items()
-        if getattr(group, "modules", None) and all(id(m) in inside for m in group.modules)
+        if (mods := group_modules(group)) and all(id(m) in inside for m in mods)
     }
     if not ids:
         return

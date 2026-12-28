@@ -61,7 +61,7 @@ export function useImageConnections(active = true): ImageConnections {
         known = settled(keptWhileChecking(known, next, next.checking));
         setConnections(known);
       } catch {
-        // Transient: asked again below.
+        // Transient: retried by the poll below, when one is scheduled.
       }
       reading = false;
       if ((computers || checking) && !request.signal.aborted)

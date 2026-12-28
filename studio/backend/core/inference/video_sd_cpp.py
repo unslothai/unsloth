@@ -136,15 +136,13 @@ def host_device() -> str:
 
 
 def h3_target(target: Any) -> Any:
-    """Without PyTorch its answer is always the processor; MiniMax-H3 renders on the card the engine can use."""
+    """Without PyTorch, MiniMax-H3 renders on a CUDA or Metal device the host has; otherwise the target is unchanged."""
     device = host_device() if torch_absent() else "cpu"
     return replace(target, device = device, backend = device) if device in ("cuda", "mps") else target
 
 
 def nvidia_card_bytes() -> list[int]:
-    """Each card's memory, read without PyTorch; 0: not readable."""
     from .diffusion_engine_router import _physical_inventory
-
     found = [d for d in _physical_inventory().get("devices") or [] if d.get("vendor") == "nvidia"]
     return [int(float(d.get("memory_total_gb") or 0) * 1024**3) for d in found]
 
@@ -178,7 +176,7 @@ def _local_or_hub(repo_id: str, item: NativeFile) -> NativeFile:
         from .diffusion_families import resolve_local_gguf_child
         try:
             resolve_local_gguf_child(root, item.filename)
-        except Exception:  # noqa: BLE001 -- not in the folder, so the Hub copy it is
+        except Exception:  # noqa: BLE001
             return item
         return item._replace(repo = repo_id)
     return item
@@ -343,7 +341,7 @@ def _chip_memory_mib() -> int:
     try:
         from .llama_cpp import LlamaCppBackend
         own = LlamaCppBackend._igpu_dedicated_memory_bytes(rocm_fallback = False)
-    except Exception:  # noqa: BLE001 -- an unread chip adds nothing
+    except Exception:  # noqa: BLE001
         return 0
     return int(own or 0) >> 20
 
@@ -353,7 +351,7 @@ def _memory_notice(weights: int) -> Optional[str]:
 
     try:
         total, _available = host_ram_mib()
-    except Exception:  # noqa: BLE001 -- unread RAM says nothing
+    except Exception:  # noqa: BLE001
         return None
     if not weights or not total:
         return None
@@ -377,7 +375,6 @@ class NativeVideoRuntime:
     hires_upscaler: Optional[str] = None
     device_name: Optional[str] = None
     server_slot: Any = None
-    # Seconds of the last decode by clip size, as measured on this computer.
     decode_seconds: dict[tuple[int, int, int], float] = field(default_factory = dict, compare = False)
 
 
@@ -520,7 +517,7 @@ def run_load(
                         gguf_header_delta = True,
                     )
                 )
-            except Exception as exc:  # noqa: BLE001 -- re-raised below, narrowed by name
+            except Exception as exc:  # noqa: BLE001
                 if local_files_only and host.VideoBackend._te_fetch_miss(
                     exc, local_files_only = True
                 ):
@@ -626,7 +623,7 @@ def _publish_expected_bytes(
                 tuple((s.rfilename, host._sibling_etag(s), int(s.size or 0)) for s in wanted),
             )
         expected = sum(size for entry in plan.values() for _n, _k, size in entry.files)
-    except Exception as exc:  # noqa: BLE001 -- the progress estimate is optional
+    except Exception as exc:  # noqa: BLE001
         logger.debug("video.native_size_estimate_failed: %s", exc)
         return
     with backend._lock:
@@ -835,7 +832,6 @@ def clip_params(
                 width, height = width // 2, height // 2
                 total += len(LTX25_STAGE2_SIGMAS)
     if getattr(fam, "is_moe", False):
-        # guidance is the high-noise expert's scale, guidance_2 the low-noise one's, as in WanPipeline.
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)
     params = SdCppClipParams(
@@ -954,13 +950,12 @@ def _run_server(
                 logger.warning("video.native_server_unsupported (using sd-cli): %s", exc)
                 slot.disable(str(exc))
                 return None
-            except Exception as exc:  # noqa: BLE001 -- narrowed below
+            except Exception as exc:  # noqa: BLE001
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.") from exc
                 error = str(exc)
                 alive = server is not None and server.is_alive()
                 if output_shows_vulkan_device_lost(error):
-                    # Only a new process gets a new device, so a second loss does not go on to sd-cli.
                     if lost or not slot.restart_for_retry("the graphics device was lost"):
                         slot.stop("render failed")
                         raise

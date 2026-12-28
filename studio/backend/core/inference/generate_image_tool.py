@@ -36,15 +36,13 @@ ERR_TIMEOUT = "Error: image generation took too long and was stopped."
 ERR_OTHER_ACCOUNT = (
     "Error: another account is generating on the image model. Try again when it finishes."
 )
-# As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
 _MAX_CONNECTED_PER_REPLY = 10
 _CONNECTED_ORDER_LOCK = threading.Lock()
 # Not an "Error: ..." text: the loop would tell the model to try another way.
 ENOUGH_ORDERED = (
-    "Paused: this reply already ordered {ordered} pictures from {model}, and each one is billed to the user's own "
-    "account. {made} arrived; they are in this chat and in the Images gallery. Do not order another one in "
-    "this reply. Tell the user in plain words how many pictures were made, that you stopped so the bill does not "
-    "grow unnoticed, and that you can make up to {ordered} more if they ask for more in their next message."
+    "Paused: this reply already ordered {ordered} pictures from {model}. {made} arrived so far. "
+    "Do not order another one in this reply. Tell the user how many arrived, that you stopped to limit "
+    "possible charges, and that they can ask for up to {ordered} more in their next message."
 )
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
@@ -108,7 +106,6 @@ def _newest_picture() -> Optional[str]:
 
 
 def _edit_image_property() -> dict:
-    """For a picture made in this very reply: small models leave an optional field out."""
     return {
         "type": "string",
         "description": "To change a picture already in this chat, its file name as reported when it was made; the "
@@ -117,9 +114,7 @@ def _edit_image_property() -> dict:
 
 
 def edit_picture_schema() -> Optional[dict]:
-    """Offered with every model: one that cannot edit refuses the call, since a small chat model told not to call
-    generate_image for a change drew a new picture every time. ``picture`` is required: left optional, the
-    original photo was never named."""
+    """Offered to every model, which refuses if it cannot edit; ``picture`` is required, or the photo goes unnamed."""
     if _newest_picture() is None:
         return None
     return {
@@ -243,7 +238,6 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     if not family or family in _MERGES_LORAS_AT_LOAD:
         return []
     from core.inference import diffusion_lora
-    from hub.services.models import account_access
 
     try:
         entries = diffusion_lora.list_loras(family = family)
@@ -261,6 +255,20 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
             else _ChatLora(i, i, w or 1.0)
             for i, w in baked
         ]
+    offers = _installed_offers(entries, engine = status.get("engine"), tp = tp)
+    for lora_id, weight in _load_specs(status, "load_lora_specs"):
+        offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
+    return list(offers.values())
+
+
+def _installed_offers(
+    entries,
+    *,
+    engine: Optional[str],
+    tp: bool = False,
+) -> dict[str, _ChatLora]:
+    from hub.services.models import account_access
+
     managed = account_access.managed_account()
     offers: dict[str, _ChatLora] = {}
     for entry in entries:
@@ -268,7 +276,7 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         if entry.weight_name_2 or entry.recommended_steps is not None:
             continue
         # diffusers and MLX refuse GGUF adapters; only sd.cpp takes them.
-        if entry.fmt != "safetensors" and status.get("engine") != "sd_cpp":
+        if entry.fmt != "safetensors" and engine != "sd_cpp":
             continue
         if entry.source != "local" and (managed or not _hub_lora_cached(entry)):
             continue
@@ -277,16 +285,55 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         offers[entry.id] = _ChatLora(
             entry.id, entry.display_name, float(entry.weight_default or 1.0), _trigger_of(entry)
         )
-    for lora_id, weight in _load_specs(status, "load_lora_specs"):
-        offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
-    return list(offers.values())
+    return offers
+
+
+def swap_loras(name: Optional[str]) -> list[_ChatLora]:
+    if not name:
+        return []
+    from core.inference import diffusion_lora
+    from core.inference.chat_media_swap import resolve_swap_pick
+    from core.inference.diffusion import resolve_model_kind
+    from core.inference.media_locality import (
+        denoiser_missing,
+        detected_image_family,
+        normalized_pick,
+        predicted_engine,
+    )
+
+    try:
+        entries = [
+            e for e in diffusion_lora.list_loras() if e.source == "local" or _hub_lora_cached(e)
+        ]
+        if not entries or (pick := resolve_swap_pick(name)) is None:
+            return []
+        pick = normalized_pick(pick)
+        fam = detected_image_family(pick)
+        # Without its own denoiser weights the load would have to download them to bake an adapter.
+        if fam is None or fam.name in _MERGES_LORAS_AT_LOAD or denoiser_missing(pick):
+            return []
+        engine = predicted_engine(pick, fam, with_loras = True)
+        if diffusion_lora.lora_unavailable_reason(
+            engine = engine,
+            family = fam.name,
+            model_kind = resolve_model_kind(pick.gguf_filename, pick.model_kind),
+            transformer_quant = None,
+        ):
+            return []
+        fitting = [
+            e for e in entries if not e.families or fam.name in {f.lower() for f in e.families}
+        ]
+        return list(_installed_offers(fitting, engine = engine).values())
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("generate_image: LoRA discovery for %s failed: %s", name, exc)
+        return []
 
 
 def _fmt_weight(weight: float) -> str:
     return f"{weight:g}"
 
 
-def _loras_property(offers: list[_ChatLora]) -> dict:
+def _listed(offers: list[_ChatLora]) -> str:
     listed = []
     for offer in offers[:_MAX_LISTED_LORAS]:
         text = offer.id if offer.name == offer.id else f"{offer.id} ({offer.name})"
@@ -294,11 +341,19 @@ def _loras_property(offers: list[_ChatLora]) -> dict:
         if offer.trigger:
             text += f', trigger "{offer.trigger}" (put it in the prompt)'
         listed.append(text)
+    return "Available: " + "; ".join(listed) + "."
+
+
+def mcp_loras_note(offers: list[_ChatLora]) -> str:
+    return " Installed LoRA adapters for its loras argument. " + _listed(offers) if offers else ""
+
+
+def _loras_property(offers: list[_ChatLora]) -> dict:
     description = (
         "Optional LoRA adapters installed in Unsloth Studio for the loaded image model. Use them only when the "
         "user asks for one or its style clearly fits the request. The list replaces the adapters the model was "
         "loaded with for this image; omit it to keep those. Weight 0 to 2; 0 turns an adapter off. "
-        "Available: " + "; ".join(listed) + "."
+        + _listed(offers)
     )
     return {
         "type": "array",
@@ -315,7 +370,11 @@ def _loras_property(offers: list[_ChatLora]) -> dict:
     }
 
 
-def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
+def _lora_selection(
+    raw: Any,
+    status: dict,
+    available: Optional[list[_ChatLora]] = None,
+) -> Optional[list[dict]]:
     if raw in (None, "", []):
         # Models often send [] for "omitted": keep the load's adapters, don't drop them.
         return None
@@ -323,7 +382,7 @@ def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
         raise ValueError("loras must be a list of {id, weight} objects.")
     if len(raw) > _MAX_REQUEST_LORAS:
         raise ValueError(f"loras takes at most {_MAX_REQUEST_LORAS} adapters.")
-    offers = {offer.id: offer for offer in chat_loras(status)}
+    offers = {o.id: o for o in (chat_loras(status) if available is None else available)}
     if not offers:
         reason = str(status.get("lora_unavailable_reason") or "").strip()
         if status.get("supports_lora") is not True and reason:
@@ -398,7 +457,7 @@ def _default_size(status: dict) -> tuple[int, int]:
     return default_txt2img_size(status) or (1024, 1024)
 
 
-def generate_image_schema(status: dict) -> dict:
+def generate_image_schema(status: dict, offers: Optional[list[_ChatLora]] = None) -> dict:
     multiple, min_side, max_side, max_pixels = _size_limits(status)
     default_w, default_h = _default_size(status)
     bounds = f"{min_side} to {max_side}, a multiple of {multiple}"
@@ -424,7 +483,8 @@ def generate_image_schema(status: dict) -> dict:
             "type": "string",
             "description": "What the image should not show.",
         }
-    offers = chat_loras(status)
+    if offers is None:
+        offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
     edits = edit_workflow(status.get("workflows")) is not None
@@ -484,7 +544,6 @@ _EDIT_SOURCE_MAX_PIXELS = 120_000_000
 
 
 def _within_max_side(source: str) -> str:
-    """A phone photo can be larger than any engine takes; nobody in a chat can resize it first."""
     import base64
     import io
 
@@ -550,12 +609,10 @@ _MAX_EDIT_SOURCE_BYTES = 20 * 1024 * 1024
 
 
 def edit_workflow(workflows) -> Optional[str]:
-    """Keep in step with the picture viewer's editWorkflow: FLUX.2 klein edits through its reference picture."""
     return next((kind for kind in ("edit", "reference") if kind in (workflows or ())), None)
 
 
 def _shape_of(source: str, status: dict) -> dict[str, int]:
-    """The picture's own shape at up to a megapixel, as in the viewer: only "edit" takes it over by itself."""
     import base64
     import io
 
@@ -751,20 +808,21 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return ERR_NO_LOOP
-    from core.inference.chat_media_swap import request_image_model
+    from core.inference import chat_media_swap
     from core.inference.hosted_images import parse_generator
 
+    request_image_model = chat_media_swap.request_image_model
     if connected := parse_generator(request_image_model.get()):
         return _run_connected(
             connected, arguments, prompt, workdir, cancel_event, timeout, account, loop
         )
-    status = media_chat_status("text-to-image")
+    batch = chat_media_swap.picture_batch.get()
+    # The image model of a swap under way looks loaded, but the swap holds its gate.
+    away = batch is not None and batch.chat_is_away()
+    status = None if away else media_chat_status("text-to-image")
     if status is None:
-        from core.inference import chat_media_swap
-
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
-        # Before the load: nobody waits for a model that then refuses.
         if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:
             return CANNOT_EDIT
         return _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, loop)
@@ -807,7 +865,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     )
 
 
-def _own_computer(provider_id: str) -> bool:
+def is_studio_connection(provider_id: str) -> bool:
     from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
     from storage import providers_db
 
@@ -815,9 +873,8 @@ def _own_computer(provider_id: str) -> bool:
     return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
 
 
-def connected_edit_workflow(provider_id: str, model: str) -> Optional[str]:
-    """A model on the user's own computer goes by its name; cloud models and unknown ones answer for themselves."""
-    if not _own_computer(provider_id):
+def connected_edit_workflow(model: str, *, studio: bool) -> Optional[str]:
+    if not studio:
         return "edit"
     from core.inference.diffusion import _family_workflows
     from core.inference.diffusion_families import detect_family
@@ -847,11 +904,13 @@ def _run_connected(
     from core.inference.temporary_media import temporary_chat
 
     provider_id, model = connected
-    kind = connected_edit_workflow(provider_id, model) if arguments.get("edit_image") else None
-    if arguments.get("edit_image") and kind is None:
-        return CANNOT_EDIT
-    # The user's own computer charges nothing, and Stop reaches it.
-    paid = not _own_computer(provider_id)
+    studio = is_studio_connection(provider_id)
+    kind = None
+    if arguments.get("edit_image"):
+        kind = connected_edit_workflow(model, studio = studio)
+        if kind is None:
+            return CANNOT_EDIT
+    paid = not studio
     ordered = connected_orders.get() if paid else None
 
     def side(name: str) -> int:
@@ -913,7 +972,6 @@ def _await_render(
     *,
     late: Optional[str] = None,
 ) -> str:
-    """``late``: the answer for a picture that goes on without this tool once the time is up."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -952,7 +1010,6 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
-    # A cloud model reports no seed; another computer running Unsloth does.
     unknown = image.model_kind == "connection" and image.provider_type != "unsloth_studio"
     seed = "" if unknown else f" (seed {image.seed})"
     text = (
@@ -972,6 +1029,14 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
     from core.inference.media_chat_tools import media_chat_status
 
+    loras = None
+    if arguments.get("loras") and (name := chat_media_swap.default_image_model()):
+        try:
+            loras = _lora_selection(arguments["loras"], {}, swap_loras(name))
+        except ValueError as exc:
+            return f"Error: invalid generate_image arguments: {exc}"
+        loras = [lora for lora in loras or () if lora["weight"]] or None
+        arguments = {**arguments, "loras": loras}
     ticket = GenerationTicket()
 
     async def render(should_abort) -> str:
@@ -1006,6 +1071,7 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
         cancel_event = cancel_event,
         render_limit_s = limit,
         stop_render = ticket.stop,
+        **({"loras": loras} if loras else {}),
     )
 
 
@@ -1033,7 +1099,6 @@ def run_generate_image(
     try:
         text = _run(arguments, workdir, cancel_event, timeout)
         if arguments.get("edit_image"):
-            # The model tells the user what this says.
             text = re.sub(r"\AGenerated (?=a \d)", "Changed the picture into ", text)
         made, name = made_in_this_reply.get(), MADE_PICTURE.match(text)
         if made is not None and name:

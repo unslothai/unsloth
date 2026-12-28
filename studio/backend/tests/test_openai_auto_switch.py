@@ -7661,7 +7661,9 @@ def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, 
     model.count_chat_tokens = lambda msgs, _sys, tools, **kw: (
         sum(len(m["content"].split()) for m in msgs) + 40 * len(tools or []) + 3
     )
-    monkeypatch.setattr(chat_memory, "context", lambda *_: {"text": "one stored fact"})
+    monkeypatch.setattr(
+        chat_memory, "context", lambda *_, persist = False: {"text": "one stored fact"}
+    )
     monkeypatch.setattr(inference_route, "_skill_tool_tip", lambda **_: "sample skill catalog")
     monkeypatch.setattr(inference_route, "_select_request_tools", _select_only("read_skill"))
     _enabled_mcp_server(

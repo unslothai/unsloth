@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How uploaded documents are ranked, cut off and searched for a follow-up question."""
-
 import json
 import math
 import time
@@ -67,8 +65,6 @@ def test_passages_just_under_the_cutoff_stay_beside_one_above_it(add):
 
 
 def test_keyword_hits_are_still_used_while_the_search_model_downloads(add, monkeypatch):
-    from core.inference import tools
-
     add("kb_K", "plans", "price of the basic plan")
 
     def pending(*_args, **_kwargs):
@@ -187,49 +183,48 @@ def _retry(document_id):
     return rag_routes.retry_document(document_id, rag_routes.RetryDocumentRequest(), subject = "t")
 
 
-def test_a_failed_file_is_indexed_again_from_the_copy_studio_kept(
-    rag_conn, stub_embeddings, monkeypatch
-):
+@pytest.fixture
+def upload(rag_conn, stub_embeddings):
     kb_id = store.create_kb(rag_conn, name = "kb")
     path = ensure_dir(rag_uploads_root()) / "notes.md"
     path.write_text("Falcon battery lasts ten hours.")
-    encode = embeddings.encode
 
-    def down(*args, **kwargs):
-        raise RuntimeError("the search model did not start")
+    def _upload():
+        scope = store.kb_scope(kb_id)
+        document, job = ingestion.start_ingestion(scope, kb_id, None, path.name, str(path))
+        return document, _finish(job)
 
-    monkeypatch.setattr(embeddings, "encode", down)
-    failed, job = ingestion.start_ingestion(
-        store.kb_scope(kb_id), kb_id, None, path.name, str(path)
-    )
-    assert _finish(job) == "failed"
+    _upload.path, _upload.kb_id = path, kb_id
+    return _upload
 
-    monkeypatch.setattr(embeddings, "encode", encode)
+
+def _search_model_down(*args, **kwargs):
+    raise RuntimeError("the search model did not start")
+
+
+def test_a_failed_file_is_indexed_again_from_the_copy_studio_kept(rag_conn, upload, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(embeddings, "encode", _search_model_down)
+        failed, status = upload()
+    assert status == "failed"
+
     started = _retry(failed)
     assert started["filename"] == "notes.md" and _finish(started["jobId"]) == "completed"
-    documents = store.list_documents(rag_conn, store.kb_scope(kb_id))
+    documents = store.list_documents(rag_conn, store.kb_scope(upload.kb_id))
     assert [(d["filename"], d["status"]) for d in documents] == [("notes.md", "completed")]
     with pytest.raises(HTTPException) as refused:
         _retry(started["documentId"])
     assert refused.value.status_code == 409
 
 
-def test_removing_a_failed_second_read_leaves_the_file_of_the_first(
-    rag_conn, stub_embeddings, monkeypatch
-):
-    kb_id = store.create_kb(rag_conn, name = "kb")
-    path = ensure_dir(rag_uploads_root()) / "notes.md"
-    path.write_text("Falcon battery lasts ten hours.")
-    first, job = ingestion.start_ingestion(store.kb_scope(kb_id), kb_id, None, path.name, str(path))
-    assert _finish(job) == "completed"
-
-    def down(*args, **kwargs):
-        raise RuntimeError("the search model did not start")
+def test_removing_a_failed_second_read_leaves_the_file_of_the_first(rag_conn, upload, monkeypatch):
+    first, status = upload()
+    assert status == "completed"
 
     monkeypatch.setattr(ingestion, "can_reread", lambda *_: True)
-    monkeypatch.setattr(embeddings, "encode", down)
+    monkeypatch.setattr(embeddings, "encode", _search_model_down)
     second = _retry(first)
     assert _finish(second["jobId"]) == "failed"
     rag_routes.delete_document(second["documentId"], subject = "t")
     assert store.get_document(rag_conn, first)["status"] == "completed"
-    assert path.is_file()
+    assert upload.path.is_file()

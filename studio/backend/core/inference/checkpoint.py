@@ -12,7 +12,8 @@ import os
 import re
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Sequence
-from functools import cache
+from copy import copy
+from functools import cache, lru_cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -35,8 +36,11 @@ from core.inference.context_window import (
     estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
+    is_loop_notice,
     newest_users_group,
     prompt_budget,
+    prompt_ceiling,
+    reply_lends,
     truncate_oldest_messages,
     window_groups,
 )
@@ -49,11 +53,15 @@ from core.inference.instruction_pin import (
 )
 from core.inference.instruction_pin import _text_of as _user_text
 from core.inference.mcp_images import is_synthetic_image_turn
+from core.inference.tool_call_parser import without_loop_notice
 
 if TYPE_CHECKING:
     from core.inference.turn_record import TurnRecord
 
 logger = logging.getLogger(__name__)
+
+# A line and what the user said after it, to find its place.
+_Note = tuple[str, Collection[str]]
 
 # "rolling" is the old window policy, an escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
@@ -174,8 +182,8 @@ def _only_asks(text: str) -> bool:
     )
 
 
-def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
-    """A request's later statements on its subject, closest first."""
+def _later_about(texts: dict[int, str], least: float = _ABOUT) -> Callable[[int | str], list[int]]:
+    """A request's later statements on its subject, closest first; all are later than a ``str``."""
     first: dict[int, set[str]] = {}
     subjects: dict[int, set[str]] = {}
     mentions: dict[str, list[int]] = {}
@@ -184,28 +192,34 @@ def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
         first[index], subjects[index] = set(words[:1]), set(words)
         for word in subjects[index]:
             mentions.setdefault(word, []).append(index)
-    most = max(3, len(texts) // 4)
 
     @cache
-    def find(request: int) -> list[int]:
+    def find(request: int | str) -> list[int]:
+        if apart := isinstance(request, str):
+            text, words = request, _subjects(request)
+            opening, subject = set(words[:1]), set(words)
+        else:
+            text, opening, subject = texts[request], first[request], subjects[request]
+        most = max(3, (len(texts) + apart) // 4)
         shared: dict[int, set[str]] = {}
-        for word in subjects[request]:
-            if len(mentions[word]) <= most:
-                for index in mentions[word]:
-                    if index > request:
+        for word in subject:
+            said = mentions.get(word, ())
+            if len(said) + apart <= most:
+                for index in said:
+                    if apart or index > request:
                         shared.setdefault(index, set()).add(word)
         about: list[tuple[float, int]] = []
         seen: set[str] = set()
         for index in sorted(shared, reverse = True):
             words = shared[index]
-            if texts[index] == texts[request]:
+            if texts[index] == text:
                 # Said again: only what came after that changes it.
                 break
-            if words <= first[index] & first[request] or _only_asks(texts[index]):
+            if words <= first[index] & opening or _only_asks(texts[index]):
                 continue
             share = len(words) / len(subjects[index])
             # An older one counts if about something else or more about the subject.
-            if share >= _ABOUT and (words - seen or share > max(about)[0]):
+            if share >= least and (words - seen or share > max(about)[0]):
                 about.append((share, index))
                 seen |= words
         return [index for _, index in sorted(about, reverse = True)[:_MAX_ABOUT]]
@@ -345,7 +359,7 @@ def _select_items(
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = _user_text(head)
+        text = without_loop_notice(_user_text(head))
         attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
@@ -359,10 +373,10 @@ def _select_items(
 
     groups = group_turns(evicted)
     worked: set[int] = set()
-    request: Optional[int] = None
+    request = typed = None
     for index, group in enumerate(groups):
         if group[0].get("role") == "user":
-            request = index
+            request = typed = typed if is_loop_notice(group[0]) else index
         elif request is not None and group[0].get("tool_calls"):
             names = {(call.get("function") or {}).get("name") for call in group[0]["tool_calls"]}
             # Notes and chat search are no work: Studio adds the latter to any turn.
@@ -415,13 +429,17 @@ def render_checkpoint(
     *,
     searchable: Optional[bool] = True,
     client_history: bool = False,
+    notes: Sequence[_Note] = (),
 ) -> str:
-    if not items:
+    if not items and not notes:
         return ""
     # Indented so `_block_items` reads a multi-line instruction as one bullet.
-    lines = "\n".join(
-        f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items
-    )
+    lines = [f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items]
+    for line, later in reversed(notes):
+        lines.insert(
+            max((i for i, item in enumerate(items, 1) if item not in later), default = 0), line
+        )
+    lines = "\n".join(lines)
     tail = _SEARCHABLE if searchable else _NOT_KEPT if searchable is None else _NOT_SEARCHABLE
     if client_history:
         tail = "The client is responsible for retaining the original transcript."
@@ -435,25 +453,26 @@ _BLOCK = re.compile(
 )
 
 
-def _block_items(text: str) -> list[str]:
+def _block_lines(text: str) -> list[str]:
     """Re-parses a prior block, as its turns are gone; only we write a real closing tag."""
-    items: list[str] = []
+    found: list[list[str]] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
         # Not splitlines: only newlines are indented; pasted text can hold other breaks.
         for line in body.split("\n"):
             if line.startswith("- "):
-                if current:
-                    items.append("\n".join(current))
-                current = [line[2:]]
+                current = [line]
+                found.append(current)
             elif current is not None and line.startswith(_CONTINUATION):
                 current.append(line[len(_CONTINUATION) :])
-            elif current:
-                items.append("\n".join(current))
+            else:
                 current = None
-        if current:
-            items.append("\n".join(current))
-    return [item for item in map(_said, items) if item]
+    return ["\n".join(lines) for lines in found]
+
+
+def _block_items(text: str) -> list[str]:
+    lines = (line for line in _block_lines(text) if not line.startswith((_FILES, _PARTS)))
+    return [item for line in lines if (item := without_loop_notice(_said(line[2:])))]
 
 
 def _said(item: str) -> str:
@@ -712,7 +731,7 @@ def _result_excerpt(message: dict) -> str:
 
 
 def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
-    copies = [dict(messages[index]) for index in span]
+    copies = [copy(messages[index]) for index in span]
     if len(span) > 2:
         exchange, _ = compact_completed_tool_arguments(copies[1:-1])
         copies[1:-1] = [
@@ -741,8 +760,8 @@ def _with_turns(
         last = order.get(id(message), last)
         rows.append((last, len(rows), message))
     for span in spans:
-        for position, copy in _restated(messages, span):
-            rows.append((position, len(rows), copy))
+        for position, restated in _restated(messages, span):
+            rows.append((position, len(rows), restated))
     out: list[dict] = []
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
         if out and out[-1].get("role") == "user" and message.get("role") == "user":
@@ -794,6 +813,7 @@ def _with_block(
     estimate_message: Callable[[dict], int],
     restated: set[int] = frozenset(),
     client_history: bool = False,
+    notes: Sequence[_Note] = (),
 ) -> tuple[list[dict], str]:
     alive = {id(message) for message in kept} | restated
     evicted = [message for message in messages if id(message) not in alive]
@@ -816,37 +836,281 @@ def _with_block(
             client_history = client_history,
             estimate_message = estimate_message,
         )
-    if not items:
+    if not items and not notes:
         # The old block must still go: `_append_to_system` skips an empty one.
         return _without_block(kept), ""
-    text = render_checkpoint(items, searchable = _resolved(searchable), client_history = client_history)
+    text = render_checkpoint(
+        items, searchable = _resolved(searchable), client_history = client_history, notes = notes
+    )
     return _append_to_system(kept, text), text
 
 
+_FILES, _PARTS = "- The user attached these files", "- Parts of a longer message of the user: "
+# A sentence is short, so what is about it must share more than a message.
+_LATER, _SAME = "; later about it: ", 0.2
+_NOTES = re.compile(f"\n(?:{_FILES}|{_PARTS})[^\n]*")
+_FIND = " (search_conversation finds what they say)"
+_MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 120, 200
+_NAME_CHARS, _SENTENCE_CHARS = 62, 240
+_OLDER_FILES = re.compile(r" and (\d+) older$")
+# The composer's markers; bounded, so a long line costs one pass.
+_ATTACHED = re.compile(
+    r"^(?:<(attachment|pasted_text) name=([^\n]{1,300}?)(?: bytes=\d+)?>$"
+    r"|\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): ([^\n]{1,300})\]$"
+    r"|\[([^\n]{1,300}?)(?: is saved at [^\n]{1,600}? in the python tool's working directory"
+    r"|: its text is below, so answer from it\. For calculations, "
+    r"| \(\d+ lines\) is too long for the context window to show\."
+    r"|(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]$))",
+    re.MULTILINE,
+)
+# "1. " starts an item.
+_SENTENCE_END = re.compile(r"\n+|(?<=[.!?؟।])(?<!\b\d\.)(?<!\b\d\d\.)\s+|(?<=[。！？])")
+_PIECE = re.compile(
+    rf"[a-z]{{1,6}}|[A-Z]{{1,3}}|[{UNSPACED}]|[^\W\d_a-zA-Z{UNSPACED}]{{1,2}}|\d|[^\w\s]|_"
+)
+# Rules speak to the reader, reports seldom do.
+_ADDRESSED = re.compile(
+    r"\b(?:you|your|please|should|shall|(?:have|has|need|needs) to|make sure|du|dein\w*|bitte|soll\w*|"
+    r"vous|votre|vos|veuillez|doi(?:t|vent)|devez|usted|ustedes|por favor|deben?|debes|você|vocês|dev(?:e|em|i|ono)|"
+    r"jij|jouw|moet\w*|ты|вы|ваш\w*|пожалуйста|нужно|должн\w*)\b|[你您请請]|ください|세요",
+    re.IGNORECASE,
+)
+_LIST_MARK = re.compile(r"^(?:[-*+•·–#]+|\(?(?:\d{1,3}|\w)[.)、:])\s*")
+
+
+def _quote(text: str) -> str:
+    """It can neither end its line nor start another."""
+    return "“" + _neutralise(" ".join(text.split())).replace("“", '"').replace("”", '"') + "”"
+
+
+def _attached_names(text: str) -> list[str]:
+    names, unclosed, at = [], set(), 0
+    while found := _ATTACHED.search(text, at):
+        at = found.end()
+        tag = found.group(1)
+        if tag:
+            end = -1 if tag in unclosed else text.find(f"\n</{tag}>", at)
+            if end < 0:
+                unclosed.add(tag)
+                continue
+            at = end + len(tag) + 4
+        names.append(_quote(next(filter(None, found.groups()[1:]))))
+    return names
+
+
+def _shortened(name: str) -> str:
+    return name if len(name) <= _NAME_CHARS else f"{name[: _NAME_CHARS - 17]}…{name[-16:]}"
+
+
+def _tokens(text: str) -> int:
+    """An upper bound: names and digits are far from four characters a token."""
+    return len(_PIECE.findall(text))
+
+
+@lru_cache(maxsize = 8)
+def _parts(
+    text: str,
+    limit: int,
+    later: tuple[str, ...] = (),
+) -> str:
+    """Its start and end, its rules, then its shortest sentences, each with what the user said ``later``
+    about it, or not at all: that may change it."""
+    sentences = dict.fromkeys(part.strip() for part in reversed(_SENTENCE_END.split(text)))
+    sentences = [part for part in reversed(sentences) if _WORD.search(part)]
+    later = [part.strip() for text in later for part in _SENTENCE_END.split(text) if part.strip()]
+    about, price = _later_about(dict(enumerate(later)), _SAME), cache(_tokens)
+
+    def rank(index: int) -> tuple:
+        part = sentences[index]
+        rule = _CUMULATIVE_RULE.search(part) or _LIST_MARK.match(part)
+        inside = 0 < index < len(sentences) - 1
+        return inside, not _ADDRESSED.search(part), not rule, len(part), index
+
+    chosen, changes, left = {}, set(), limit - _tokens(_PARTS)
+    for index in sorted(range(len(sentences)), key = rank):
+        part = sentences[index]
+        if len(part) > _SENTENCE_CHARS:
+            part = part[:_SENTENCE_CHARS].rsplit(" ", 1)[0] + " …"
+        cost = _tokens(part) + 1
+        if cost > left:
+            continue
+        new = set(about(sentences[index])) - changes
+        cost += sum(price(later[i]) + 1 for i in new)
+        cost += _tokens(_LATER) if new and not changes else 0
+        if cost <= left:
+            chosen[index] = part
+            changes |= new
+            left -= cost
+        if left < 8:
+            break
+    told, last = "", -1
+    for index in sorted(chosen):
+        told += ("" if not told else " " if index == last + 1 else " … ") + chosen[index]
+        last = index
+    if not told:
+        return ""
+    told = _PARTS + _quote(told)
+    return told + (_LATER + ", ".join(_quote(later[i]) for i in sorted(changes)) if changes else "")
+
+
+def _notes(
+    messages: list[dict],
+    kept: list[dict],
+    budget: int,
+    estimate_message: Callable[[dict], int],
+    searchable = None,
+) -> list[_Note]:
+    alive = {id(message) for message in kept}
+    given = {id(message) for message in messages}
+    # A look-up or a notice joined to a kept message makes a copy of it.
+    for joined in reversed([m for m in kept if m.get("role") == "user" and id(m) not in given]):
+        lines = f"\n{_text_of(joined)}\n"
+        for message in reversed(messages):
+            if message.get("role") == "user" and id(message) not in alive:
+                raw = _text_of(message).strip()
+                if raw and f"\n{raw}\n" in lines:
+                    alive.add(id(message))
+                    break
+    names: dict[str, None] = {}
+    # The first long message often holds the chat's rules, the last the newest.
+    older, long = 0, []
+    said: list[str] = []
+    prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
+    for line in _block_lines(prior):
+        if line.startswith(_PARTS):
+            long = [*long[:1], (line, len(said))]
+        elif line.startswith(_FILES):
+            listed = re.findall("“[^”]*”", line)
+            names.update(dict.fromkeys(listed))
+            older += len(listed) - len(set(listed)) + sum(map(int, _OLDER_FILES.findall(line)))
+        else:
+            said.append(without_loop_notice(_said(line[2:])))
+    carried = {line for line, _ in long}
+    for message in messages:
+        if message.get("role") != "user" or id(message) in alive or is_loop_notice(message):
+            continue
+        raw = _text_of(message)
+        if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
+            if long:
+                said.append(without_loop_notice(_user_text(message)).strip())
+            continue
+        if not is_substantive(message, min_chars = 0):
+            continue
+        text = without_loop_notice(_user_text(message))
+        for name in _attached_names(text):
+            names.pop(name, None)
+            names[name] = None
+        attachment = _ATTACHMENT.search(text)
+        typed = (text[: attachment.start()] if attachment else text).strip()
+        item = _neutralise(typed)
+        if not typed and attachment and attachment.group(1) == "pasted_text":
+            item = typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
+        elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
+            said.append(item)
+            continue
+        said.append(item)
+        long = [*long[:1], (typed, len(said))]
+    limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
+    lines = []
+    for text, at in long:
+        later = said[at:]
+        if text not in carried:
+            text = _parts(text, limit, tuple(later))
+        elif quotes := re.findall("“([^”]*)”", text):
+            made = _parts(quotes[0], limit, (*quotes[1:], *later))
+            if _tokens(text) > limit + 2 * len(quotes) or made != _parts(
+                quotes[0], limit, tuple(quotes[1:])
+            ):
+                text = made
+        lines.append((text, later))
+    newest = [_shortened(name) for name in list(names)[-_MAX_FILES:]]
+    while newest:
+        older_now = older + len(names) - len(newest)
+        find = _FIND if _resolved(searchable) else ""
+        line = f"{_FILES}{find}: {', '.join(newest)}" + (
+            f" and {older_now} older" if older_now else ""
+        )
+        if _tokens(line) <= min(_FILES_TOKENS, budget * 2 // 5):
+            lines.append((line, ()))
+            break
+        newest = newest[1:]
+    return [(line, later) for line, later in lines if line]
+
+
+def _plain(block: str) -> str:
+    """The block without its notes: no line of the user starts like one."""
+    bare = _NOTES.sub("", block)
+    return bare if bare == block or f"\n- {_SAID}" in bare else ""
+
+
+def without_notes(messages: list[dict]) -> list[dict]:
+    out = list(messages)
+    for index, message in enumerate(out):
+        if message.get("role") in ("system", "developer"):
+            text = _text_of(message)
+            bare = _BLOCK.sub(lambda block: _plain(block.group(0)), text)
+            if bare != text:
+                out[index : index + 1] = (
+                    [{**message, "content": bare.rstrip()}] if bare.strip() else []
+                )
+            break
+    return out
+
+
 def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
+    count_tokens = kwargs["count_tokens"]
+    prompt_target = prompt_budget(kwargs["context_length"], kwargs.get("max_tokens"))
+    lent = reply_lends(kwargs["context_length"], kwargs.get("max_tokens"))
     fitted = fit(messages, **kwargs)
     kept, truncation = fitted or (messages, None)
+    source = messages
+    if truncation and (bare := without_notes(messages)) != messages:
+        # An earlier fit of this reply wrote them, maybe for a larger window.
+        before, messages = truncation["prompt_tokens_before"], bare
+        fitted = fit(bare, **kwargs)
+        kept, truncation = fitted or (bare, None)
+        if truncation is None:
+            # Not `before`: it can be an estimate.
+            if count_tokens(source) <= prompt_target + lent:
+                return source, None
+            return bare, {
+                "dropped_messages": 0,
+                "prompt_tokens_before": before,
+                "prompt_tokens_after": count_tokens(bare),
+                "context_length": kwargs["context_length"],
+                "fits": True,
+            }
     if not truncation or not truncation["fits"] or not truncation["dropped_messages"]:
         return fitted
-    count_tokens = kwargs["count_tokens"]
     estimate_message = kwargs.get("estimate_message", estimate_message_tokens)
-    prompt_target = prompt_budget(kwargs["context_length"], kwargs.get("max_tokens"))
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
-    def with_requests(kept: list[dict]) -> list[dict]:
-        projected, block = _with_block(messages, kept, budget, None, estimate_message)
+    def with_requests(kept: list[dict], notes: Sequence[_Note] = ()) -> list[dict]:
+        projected, block = _with_block(messages, kept, budget, None, estimate_message, notes = notes)
         return projected if block else kept
 
-    try:
-        projected = with_requests(kept)
+    def sized(kept: list[dict]) -> tuple[list[dict], int, bool]:
+        notes = _notes(source, kept, budget, estimate_message)
+        projected = with_requests(kept, notes)
         tokens = count_tokens(projected)
-        if tokens <= prompt_target:
+        if tokens <= prompt_target or not notes:
+            return projected, tokens, tokens <= prompt_target
+        bare = with_requests(kept)
+        size = count_tokens(bare)
+        if tokens > prompt_target + lent:
+            projected, tokens = bare, size
+        return projected, tokens, size <= prompt_target
+
+    try:
+        projected, tokens, fits = sized(kept)
+        if fits:
             return projected, {**truncation, "prompt_tokens_after": tokens}
         kwargs["count_tokens"] = lambda kept: count_tokens(with_requests(kept))
         kwargs["sticky_dropped"] = truncation["dropped_messages"]
         shorter, truncated = fit(messages, **kwargs) or (messages, None)
         if truncated and truncated["fits"]:
-            return with_requests(shorter), truncated
+            projected, tokens, _ = sized(shorter)
+            return projected, {**truncated, "prompt_tokens_after": tokens}
     except Exception:  # noqa: BLE001 -- e.g. a template without a system role
         logger.warning("Keeping the dropped requests failed", exc_info = True)
     return fitted
@@ -861,6 +1125,8 @@ def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
         return False
 
 
+# Share of the prompt that old thoughts must free.
+_WORTH_READING_AGAIN = 0.08
 # "<think></think>" and newlines: 4 as own tokens, 12 with Llama 2's tokenizer.
 _EMPTY_TAGS_TOKENS = 12
 
@@ -876,6 +1142,7 @@ def fit_old_thoughts_first(
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
+    most = prompt_ceiling(window, kwargs.get("max_tokens"), kwargs.get("attachment_window"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
     before = None
@@ -938,6 +1205,10 @@ def fit_old_thoughts_first(
     if truncation and not truncation["fits"]:
         return (messages if fitted is bare else fitted), truncation
 
+    if truncation and not truncation.get("checkpoint_started"):
+        # The notes take no room from the thoughts, within what they may borrow.
+        target += min(truncation.get("boundary_notes") or 0, (window - target) // 4)
+
     shown, off = None, {}
     steps = [sticky_thoughts, *sorted({end for end in ends.values() if end > sticky_thoughts})]
     started = truncation and truncation.get("checkpoint_started", True)
@@ -945,7 +1216,10 @@ def fit_old_thoughts_first(
         shown = leaving_out(fitted, sticky_thoughts)
         size = count_tokens(shown)
         before = size if before is None else before
-        if size > target:
+        # Leaving out has the whole prompt read again: not for little while the reply has room.
+        if size > most or (
+            size > target and size - count_tokens(fitted) >= size * _WORTH_READING_AGAIN
+        ):
             line = _with_headroom(target, kwargs.get("headroom_ratio"))
             shown, low, high = None, 1, len(steps)
             while low < high:
@@ -1020,6 +1294,8 @@ def fit_checkpoint_context(
     recovering_thought: bool | str = False,
     sticky_manual: bool = False,
     sticky_exchanges: Optional[int] = None,
+    # Tokens of the notes in the replayed block; 0 once they left.
+    sticky_notes: int = 0,
     # The client's request, when `messages` is a tool loop's conversation.
     checkpoint_source: Optional[list[dict]] = None,
     retain_tool_receipts: bool = False,
@@ -1032,15 +1308,19 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    # The notes may borrow this of the reply's room: if they left, the whole prompt is read again.
+    lent = reply_lends(context_length, max_tokens)
+    # In a tool loop the prompt holds the notes.
+    held = lent if without_notes(messages) != messages else 0
     estimate_message = estimated_once(messages, estimate_message)
     proof = _counted_overflow(
-        messages, prompt_target, count_tokens, estimate_message, protected_message_ids
+        messages, prompt_target + held, count_tokens, estimate_message, protected_message_ids
     )
     if proof is None:
         initial_tokens = count_tokens(list(messages))
     else:
         initial_tokens = max(
-            prompt_target + 1,
+            prompt_target + held + 1,
             _calibrated_total(
                 sum(estimate_message(m) for m in messages), proof[0], proof[2], estimate_message
             ),
@@ -1059,6 +1339,9 @@ def fit_checkpoint_context(
         and next((id(m) for m in messages if m.get("role") in ("system", "developer")), None)
         in protected_message_ids
     )
+
+    notes: list[_Note] = []
+    notes_size = 0
 
     def _project(
         kept: list[dict],
@@ -1084,6 +1367,7 @@ def fit_checkpoint_context(
             estimate_message,
             {id(messages[index]) for span in spans for index in span},
             client_history,
+            notes,
         )
 
     def _settle(
@@ -1149,7 +1433,11 @@ def fit_checkpoint_context(
                 except (RuntimeError, ValueError):
                     # A template may reject one form of the turn and not another.
                     continue
-                if 0 < candidate_tokens <= line:
+                fits = 0 < candidate_tokens <= line
+                if not fits and candidate_block and not _plain(candidate_block):
+                    # Their size lacks a header only for them: they leave.
+                    fits = count_tokens(without_notes(candidate)) <= line - notes_size
+                if fits:
                     chosen.append(variant)
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
@@ -1178,6 +1466,69 @@ def fit_checkpoint_context(
                 else:
                     high = mid
         return *settled, retained
+
+    def _notes_of(kept: list[dict]) -> list[_Note]:
+        return (
+            []
+            if pinned_instruction
+            else _notes(checkpoint_source or messages, kept, budget, estimate_message, searchable)
+        )
+
+    def _attach_notes(
+        projected: list[dict], block: str, tokens: int, line: int
+    ) -> tuple[list[dict], str, int]:
+        """After all else has its place, so that nothing leaves for them."""
+        nonlocal notes, notes_size
+        added = _notes_of(fitted) if tokens < line else []
+        if not added or (recovering_thought and not block):
+            return projected, block, tokens
+        text = render_checkpoint(
+            _block_items(block),
+            searchable = _resolved(searchable),
+            client_history = client_history,
+            notes = added,
+        )
+        candidate = _append_to_system(projected, text)
+        try:
+            cost = count_tokens(candidate)
+        except (RuntimeError, ValueError):
+            return projected, block, tokens
+        if not 0 < cost <= line:
+            return projected, block, tokens
+        # Their size may differ by a token beside other lines.
+        notes, notes_size = added, cost - tokens + 1
+        return candidate, text, cost
+
+    def _most() -> int:
+        return prompt_target + min(lent, notes_size)
+
+    def _within(projected: list[dict], block: str, tokens: int) -> tuple:
+        """If only the notes are over the line, they leave until the next compaction."""
+        nonlocal notes, notes_size
+        if notes and _most() < tokens <= prompt_target + notes_size:
+            notes, notes_size = [], 0
+            projected, block = without_notes(projected), _plain(block)
+            tokens = count_tokens(projected)
+        return projected, block, tokens
+
+    def _with_receipts(
+        projected: list[dict], block: str, tokens: int, line: int
+    ) -> tuple[list[dict], str, int]:
+        nonlocal notes_size
+        from core.inference.completed_tools import with_tool_receipts
+
+        fitted, cost = with_tool_receipts(
+            messages, projected, tokens, line + notes_size, count_tokens
+        )
+        if notes and cost > _most():
+            # The recorded size can be another block's.
+            size = tokens - count_tokens(without_notes(projected))
+            if size < notes_size:
+                notes_size = size
+                fitted, cost = with_tool_receipts(
+                    messages, projected, tokens, line + size, count_tokens
+                )
+        return _within(fitted, block, cost)
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         alive = {id(message) for message in kept}
@@ -1220,19 +1571,26 @@ def fit_checkpoint_context(
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
         empty, restated = left_out.get()
+        notes = _notes_of(fitted) if dropped and sticky_notes > 0 else []
+        notes_size = sticky_notes if notes else 0
         # A look-up that left keeps its place empty, but no turn leaves for it.
-        for line in dict.fromkeys((prompt_target - empty, prompt_target)):
-            projected, block, current_tokens, turns, retained = _settle(
-                fitted, line, restate = restate, exchanges = sticky_exchanges, most = restated
-            )
-            if turns >= (restated or 0) and (retained or not sticky_exchanges):
+        while True:
+            for line in dict.fromkeys((prompt_target - empty, prompt_target)):
+                projected, block, current_tokens, turns, retained = _settle(
+                    fitted,
+                    line + notes_size,
+                    restate = restate,
+                    exchanges = sticky_exchanges,
+                    most = restated,
+                )
+                whole = turns >= (restated or 0) and (retained or not sticky_exchanges)
+                if whole:
+                    break
+            if not notes or whole and current_tokens <= _most():
                 break
-        if (
-            dropped
-            and block
-            and current_tokens > prompt_target
-            and _opening_overflows(fitted, block)
-        ):
+            # They leave, and nothing else does for them.
+            notes, notes_size = [], 0
+        if dropped and block and current_tokens > _most() and _opening_overflows(fitted, block):
             bare = _settle(
                 fitted, prompt_target, restate = restate, with_block = False, exchanges = sticky_exchanges
             )
@@ -1241,19 +1599,19 @@ def fit_checkpoint_context(
 
     if replay_only:
         if retain_tool_receipts and dropped and not sticky_manual:
-            from core.inference.completed_tools import with_tool_receipts
-            projected, current_tokens = with_tool_receipts(
-                messages, projected, current_tokens, prompt_target, count_tokens
+            projected, block, current_tokens = _with_receipts(
+                projected, block, current_tokens, prompt_target
             )
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,
             "prompt_tokens_after": current_tokens,
             "context_length": context_length,
-            "fits": current_tokens <= prompt_target,
+            "fits": current_tokens <= _most(),
             "checkpoint": True,
             "checkpoint_started": False,
             "kept_turns": turns,
+            "boundary_notes": notes_size,
             "carried_forward_chars": len(block),
         }
 
@@ -1263,9 +1621,14 @@ def fit_checkpoint_context(
     draft = None
     live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
-    if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
+    # In a tool run the shorter block alone would have everything read again for a few tokens.
+    barely = not dropped and hold_target < current_tokens <= prompt_target
+    barely = barely and initial_tokens > prompt_target + held and messages[-1].get("role") == "tool"
+    over = current_tokens > _most() or force_reset or lost_tail or barely
+    if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
+        notes, notes_size = [], 0
         restate = not force_reset
         recalled = set(recalled_message_ids or ())
         if turn_record is not None:
@@ -1343,7 +1706,9 @@ def fit_checkpoint_context(
         measured = list(messages)
 
     # If only a block made for a larger window is over the line, its shorter form goes out.
-    block_shrank = dropped == 0 and current_tokens <= prompt_target < initial_tokens
+    block_shrank = (
+        dropped == 0 and current_tokens <= prompt_target and initial_tokens > prompt_target + held
+    )
     if dropped == 0 and current_tokens <= prompt_target and not block_shrank:
         return messages, None
 
@@ -1351,8 +1716,9 @@ def fit_checkpoint_context(
         # Must reach the refusal below: consumers read None as "no truncation".
         projected = list(messages)
 
-    if current_tokens > prompt_target and block:
+    if current_tokens > _most() and block:
         # One turn plus block does not fit: drop the block, the user message outranks it.
+        notes, notes_size = [], 0
         projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
@@ -1361,7 +1727,7 @@ def fit_checkpoint_context(
             with_block = False,
         )
         measured = projected
-    if current_tokens > prompt_target and not (
+    if current_tokens > _most() and not (
         # Newest exchange alone can exceed the line; dropping older ones leaves reply room.
         turn_record is not None
         and live
@@ -1406,10 +1772,17 @@ def fit_checkpoint_context(
                 searchable = _resolved(searchable),
             )
     if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
-        from core.inference.completed_tools import with_tool_receipts
-        projected, current_tokens = with_tool_receipts(
-            messages, projected, current_tokens, receipt_limit, count_tokens
+        projected, block, current_tokens = _with_receipts(
+            projected, block, current_tokens, receipt_limit
         )
+    if is_new_epoch:
+        projected, block, current_tokens = _attach_notes(
+            projected, block, current_tokens, receipt_limit
+        )
+    if is_new_epoch and turn_record is not None:
+        known = prompt_target if initial_tokens > prompt_target else 0
+        boundary = {"boundary_exchanges": retained, "boundary_notes": notes_size}
+        turn_record.remember(messages, fitted, projected, checkpoint_source, boundary, known)
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,
@@ -1420,6 +1793,7 @@ def fit_checkpoint_context(
         "checkpoint_started": is_new_epoch,
         "kept_turns": turns,
         "boundary_exchanges": retained,
+        "boundary_notes": notes_size,
         "carried_forward_chars": len(block),
         # Explicit on new epochs: the client merges a reply's fits, so stale True would stay.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),

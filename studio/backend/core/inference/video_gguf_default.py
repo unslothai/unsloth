@@ -58,7 +58,6 @@ _H3_LARGER_CARD_GIB = 11.0
 
 
 def _h3_larger_file_allowed() -> bool:
-    """AMD and Apple Silicon only: NVIDIA and Intel were not measured."""
     if (os.environ.get(H3_LARGER_DEFAULT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
@@ -84,7 +83,7 @@ def _h3_larger_file_fits() -> bool:
         from .sd_cpp_args import _runs_on_apple_metal
 
         if _runs_on_apple_metal():
-            # An M5 Max peaked at 28.8 GiB, 1.8 above the smaller file; read here without PyTorch.
+            # Read without PyTorch; an M5 Max peaked at 28.8 GiB, 1.8 above the smaller file.
             return ram >= _H3_LARGER_RAM_GIB
         shares_ram = device_integrated_status()
         if shares_ram is not False:
@@ -123,7 +122,6 @@ def default_for_this_pc(
     names: Iterable[str],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """MiniMax-H3 on a Radeon or a Mac with room: Q4_K for UD-Q3_K_XL, unless only one is on disk."""
     if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
         return pick
     larger = _h3_file(names, _H3_LARGER_FILE)
