@@ -383,6 +383,7 @@ def test_only_a_provider_that_charges_is_asked_about(monkeypatch):
         "lan": ("custom", "http://192.168.1.5:7860/v1"),
         "name": ("custom", "http://sd-box.local/v1"),
         "here": ("custom", "http://localhost:1234/v1"),
+        "own": ("unsloth_studio", "https://my-pc.example.net/v1"),
     }
     fields = ("provider_type", "base_url")
     monkeypatch.setattr(
@@ -398,7 +399,14 @@ def test_only_a_provider_that_charges_is_asked_about(monkeypatch):
         assert (chat_media_swap.ask_before_paid("edit_picture") is not None) is asked[provider]
         assert chat_media_swap.ask_before_paid("python") is None
         chat_media_swap.paid_question.reset(token)
-    assert asked == {"cloud": True, "lan": False, "name": False, "here": False, "gone": False}
+    assert asked == {
+        "cloud": True,
+        "lan": False,
+        "name": False,
+        "here": False,
+        "own": False,
+        "gone": False,
+    }
     assert chat_media_swap.ask_before_paid("generate_image") is None
 
 

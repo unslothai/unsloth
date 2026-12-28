@@ -13,6 +13,7 @@ NAMES = (
     "_new_block_swap",
     "refuse_block_swap_load",
     "_kept_decoded_bytes",
+    "_within_host_ram",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",

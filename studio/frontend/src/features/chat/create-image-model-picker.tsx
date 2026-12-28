@@ -16,8 +16,8 @@ import {
   listGgufVariants,
 } from "@/features/hub";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
+import { useImageCatalog } from "@/features/media-catalog/use-media-catalog";
 import {
-  IMAGE_CATALOG,
   catalogToModelOptions,
   curatedRowLabelFor,
   isSmallSharedGpu,
@@ -55,7 +55,7 @@ import {
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import { deviceImageModels, loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
 import { useConnectedImageModels } from "@/features/images/connected-models-api";
-import { type ConnectedImageModel, billingNote, connectedModelId } from "@/features/images/lib/connected-models";
+import { type ConnectedImageModel, connectedModelId, runNote } from "@/features/images/lib/connected-models";
 import { isAccountOwner } from "@/features/auth/account-session";
 import { ApiProviderLogo } from "./api-provider-logo";
 import { CreateImageEject } from "./create-image-toggle";
@@ -215,7 +215,7 @@ function ConnectedModelRow({
   return (
     <DropdownMenuItem
       className="create-image-row"
-      title={`${model.note} ${billingNote(model)}`}
+      title={runNote(model)}
       onSelect={(event) => {
         event.preventDefault();
         onPick();
@@ -325,8 +325,9 @@ function quantPick(
 }
 
 export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
+  const catalog = useImageCatalog();
   // Labels only, no sizes, so `open` stays false: it asks just where the cards run different formats.
-  const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: IMAGE_CATALOG }).answer);
+  const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: catalog }).answer);
   const host = useHostClass(card);
   const smallSharedGpu = isSmallSharedGpu(gpuOnCard(useGpuInfo(), card));
   const denseQuantSchemes = useDenseQuantSchemes(card);
@@ -351,21 +352,21 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const [deviceModels, setDeviceModels] = useState<Awaited<ReturnType<typeof deviceImageModels>>>([]);
   const choices = useMemo(() => {
     const offerable = new Set(
-      catalogToModelOptions(IMAGE_CATALOG, host, denseQuantSchemes).map(
+      catalogToModelOptions(catalog, host, denseQuantSchemes).map(
         (option) => option.id,
       ),
     );
     return [
-      ...deviceModelChoices(deviceModels, IMAGE_CATALOG),
+      ...deviceModelChoices(deviceModels, catalog),
       ...imageModelChoices(
-        IMAGE_CATALOG,
+        catalog,
         offerable,
-        (id) => curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+        (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows),
         host,
         smallSharedGpu,
       ),
     ];
-  }, [host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
+  }, [catalog, host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
   const isLoaded = (c: ImageModelChoice) => loaded !== null && (c.localLoaded ?? namesModel(c, loaded));
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(

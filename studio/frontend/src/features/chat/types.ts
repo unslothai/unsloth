@@ -22,6 +22,8 @@ export interface ProjectRecord {
   id: string;
   name: string;
   instructions?: string;
+  /** Relative to the project folder; when it reads, chats get it instead of `instructions`. */
+  instructionsFile?: string | null;
   mcpServerIds?: string[] | null;
   /** A skill not listed follows its global switch. */
   skillChoices?: Record<string, boolean>;
@@ -46,6 +48,7 @@ export interface ProjectRecord {
 export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   skillChoices?: Record<string, boolean | null>;
   folderSkillsFor?: string | null;
+  instructionsFileFor?: string | null;
 };
 
 export interface MovedFiles {

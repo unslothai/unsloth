@@ -606,3 +606,103 @@ def test_a_model_that_fails_the_sharing_check_still_packs_the_reference_pass(mon
     with torch.no_grad():
         backbone(input_ids = ids, attention_mask = am)
     assert backbone.calls == ["packed"]
+
+
+def test_gemma4_text_dpo_packs_on_cards_before_sm80(monkeypatch):
+    gemma = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
+    from transformers import Gemma4Config, Gemma4TextConfig
+
+    text = Gemma4TextConfig(
+        vocab_size = V,
+        hidden_size = 64,
+        intermediate_size = 96,
+        num_hidden_layers = 4,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        num_kv_shared_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        global_head_dim = 16,
+        hidden_size_per_layer_input = 16,
+        vocab_size_per_layer_input = V,
+        sliding_window = 8,
+        attn_implementation = "sdpa",
+    )
+    text.rope_parameters["full_attention"]["partial_rotary_factor"] = 1.0
+    config = Gemma4Config(
+        text_config = text,
+        vision_config = dict(
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            head_dim = 8,
+        ),
+        image_token_id = V + 1,
+        video_token_id = V + 2,
+        audio_token_id = V + 3,
+    )
+    with torch.random.fork_rng(devices = []):
+        torch.manual_seed(3407)
+        lm = gemma.Gemma4ForConditionalGeneration(config).train()
+    trainer = types.new_class("UnslothDPOTrainer")()
+    trainer.model, trainer._is_vision_dataset = lm, False
+    trainer.args = types.SimpleNamespace(
+        gradient_accumulation_steps = 4, per_device_train_batch_size = 2
+    )
+    monkeypatch.setenv("UNSLOTH_VARLEN_PACKING", "1")
+    monkeypatch.setattr(dps, "_packed_bucket", lambda: int)
+    monkeypatch.setattr(dps, "_before_sm80", lambda device: True)
+    packed = importlib.import_module(f"{dps.__package__.split('.')[0]}.utils.hf_packed_attention")
+    monkeypatch.setattr(packed, "enable_hf_packed_attention", lambda: True)
+    ids, am = _batch([21, 4, 11, 5], 21)
+
+    def run():
+        hidden = lm.model(input_ids = ids, attention_mask = am, use_cache = False).last_hidden_state
+        keep = hidden[am.bool()]
+        grad = torch.autograd.grad(keep[:, 0].sum(), lm.get_input_embeddings().weight)[0]
+        return keep.detach(), grad
+
+    fast = {}
+
+    def accepted(module, args, kwargs):
+        if kwargs.get("packed_seq_lengths") is not None:
+            ends = torch.tensor([0, 21, 25, 36, 41])
+            window = packed._sliding_window(module, kwargs)
+            mask = kwargs["attention_mask"]
+            fast[module.layer_idx] = packed._mask_is_block_causal(mask, ends, 41, window)
+
+    for layer in lm.model.language_model.layers:
+        layer.self_attn.register_forward_pre_hook(accepted, with_kwargs = True)
+    expected = run()
+    before = vp.ENGAGED_COUNT
+    with dps.preference_prefix_share(trainer):
+        actual = run()
+        assert vp.ENGAGED_COUNT == before + 1
+        assert fast == dict.fromkeys(range(4), True)
+        for a, b in zip(actual, expected):
+            assert (a - b).norm() < 1e-4 * b.norm()
+        lm.model(input_ids = ids, attention_mask = torch.ones_like(am), use_cache = False)
+        assert vp.ENGAGED_COUNT == before + 1
+    alone = vp.ALONE_COUNT
+    with monkeypatch.context() as patch:
+        patch.setattr(vp, "rows_alone_eligible", lambda *a: True)
+        patch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "on")
+        with dps.preference_prefix_share(trainer):
+            lm.model(input_ids = ids, attention_mask = am)
+    assert (vp.ALONE_COUNT, vp.ENGAGED_COUNT) == (alone + 1, before + 1)
+    monkeypatch.setattr(dps, "_packed_bucket", lambda: lambda n: 64)
+    with dps.preference_prefix_share(trainer):
+        run()
+        assert vp.ENGAGED_COUNT == before + 1
+    kto = types.new_class("UnslothKTOTrainer")()
+    kto.__dict__.update(trainer.__dict__)
+    for other, old_card in ((trainer, False), (kto, True)):
+        monkeypatch.setattr(dps, "_before_sm80", lambda device, old_card = old_card: old_card)
+        with dps.preference_prefix_share(other):
+            assert getattr(lm.model, dps._STATE, None) is None
+    monkeypatch.setattr(dps, "_before_sm80", lambda device: True)
+    trainer._is_vision_dataset = True
+    with dps.preference_prefix_share(trainer):
+        assert getattr(lm.model, dps._STATE, None) is None

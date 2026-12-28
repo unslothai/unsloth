@@ -5,11 +5,11 @@ import { RecommendedModelPicks } from "../components/recommended-model-picks";
 import { audioWorkflowTab } from "../workflows";
 import {
   GalleryItemMenu,
-  GalleryPinBadge,
 } from "@/components/gallery-item-menu";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { ModelOption } from "@/features/model-picker/components/model-selector/types";
+import { setFavorites, useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -68,7 +68,7 @@ import {
   CLIP_ROW_DURATION,
   CLIP_ROW_ICON,
   CLIP_ROW_MENU,
-  CLIP_ROW_PIN,
+  ClipStar,
   CLIP_ROW_SELECT,
   CLIP_ROW_TILE,
   ClipsDeleteAll,
@@ -104,19 +104,6 @@ type RailProps = Omit<
   | "samplingControls"
   | "audioOptionSpecs"
 >;
-
-function StemChips({ stems }: { stems: readonly string[] }) {
-  return (
-    <div className="grid gap-1">
-      <span className="text-ui-13 font-medium text-foreground">
-        {stems.length === 1 ? "Output" : "Outputs"}
-      </span>
-      <p className="text-ui-12 leading-normal text-muted-foreground">
-        {stems.map(stemLabel).join(" · ")}
-      </p>
-    </div>
-  );
-}
 
 function SeparateInputs({
   separate,
@@ -157,14 +144,16 @@ function SeparateInputs({
           onStatusChange={separate.setSourceStatus}
         />
       </div>
-      {outputs ? <StemChips stems={outputs} /> : null}
-      {pageModelLoaded ? null : (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
-          Loading a model here replaces the model in the main slot.
+      {outputs ? (
+        <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
+          <span className="font-medium text-foreground">
+            {outputs.length === 1 ? "Makes" : `Splits into ${outputs.length}`}
+          </span>{" "}
+          {outputs.map(stemLabel).join(", ")}
         </p>
-      )}
+      ) : null}
       {pageModelLoaded && separate.cpuWarning ? (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
+        <p className="px-1.5 text-ui-12 leading-normal text-muted-foreground">
           {separate.cpuWarning}
         </p>
       ) : null}
@@ -245,33 +234,28 @@ export function SeparateFooter({
   const ready =
     props.ttsLoaded && props.blocker === null && props.busy === null;
   return (
-    <div className="flex w-full flex-col items-center gap-1.5">
-      <TtsFooter
-        {...props}
-        generationPresentation={presentation}
-        prompt=""
-        lyricsOptional={true}
-        musicNeedsDescription={false}
-        audioInstructions=""
-        handleGenerate={separate.handleGenerate}
-      />
-      {ready && !presentation && !props.error ? (
-        <p className="text-center text-ui-12 leading-normal text-muted-foreground">
-          {separate.willReload
-            ? "Reloads the model with the new overlap first (a few seconds). "
-            : ""}
-          {separate.estimateSeconds !== null && !separate.cpuWarning ? (
-            <>
-              About{" "}
-              <span className="font-mono tabular-nums">
-                {separate.estimateSeconds}
-              </span>{" "}
-              s on the GPU.
-            </>
-          ) : null}
-        </p>
-      ) : null}
-    </div>
+    <TtsFooter
+      {...props}
+      runLabel="Separate"
+      generationPresentation={presentation}
+      note={
+        ready ? (
+          <>
+            {separate.willReload
+              ? "Reloads the model with the new overlap first (a few seconds). "
+              : ""}
+            {separate.estimateSeconds !== null && !separate.cpuWarning
+              ? `About ${separate.estimateSeconds} s on the GPU.`
+              : ""}
+          </>
+        ) : null
+      }
+      prompt=""
+      lyricsOptional={true}
+      musicNeedsDescription={false}
+      audioInstructions=""
+      handleGenerate={separate.handleGenerate}
+    />
   );
 }
 
@@ -381,7 +365,6 @@ export function SeparateOutput({
   handleDeleteClip,
   handleDeleteGroup,
   handleArchiveClip,
-  handleTogglePin,
   handleClearGallery,
   hasMore,
   loadMore,
@@ -400,7 +383,6 @@ export function SeparateOutput({
   | "handleDeleteClip"
   | "handleDeleteGroup"
   | "handleArchiveClip"
-  | "handleTogglePin"
   | "hasMore"
   | "loadMore"
 > &
@@ -445,9 +427,9 @@ export function SeparateOutput({
   }, [fresh, selected]);
   const announcement = lastResult ? separateAnnouncement(lastResult.stems) : "";
 
-  const pinGroup = (group: SeparationGroup, pinned: boolean) => {
-    for (const clip of group.stems) void handleTogglePin(clip.id, pinned);
-  };
+  const starred = useLibraryFavoritesStore((s) => s.ids);
+  const isFavorite = (group: SeparationGroup) =>
+    group.stems.some((clip) => starred.has(`audio:${clip.id}`));
   const archiveGroup = async (group: SeparationGroup) => {
     const [last, ...rest] = [...group.stems].reverse();
     try {
@@ -506,9 +488,14 @@ export function SeparateOutput({
         </DropdownMenuSub>
       }
       active={active}
-      pinned={group.pinned}
+      favorite={isFavorite(group)}
       archived={false}
-      onTogglePin={() => pinGroup(group, !group.pinned)}
+      onToggleFavorite={() =>
+        void setFavorites(
+          group.stems.map((clip) => `audio:${clip.id}`),
+          !isFavorite(group),
+        )
+      }
       onToggleArchive={() => void archiveGroup(group)}
       onDelete={() => void deleteGroup(group)}
       onDownload={() => void downloadGroup(group)}
@@ -606,8 +593,8 @@ export function SeparateOutput({
             title={separateEmptyTitle(separate.goal)}
             text={
               modelReady
-                ? "Add a recording and press Generate."
-                : "Load a model, add a recording, and press Generate."
+                ? "Add a recording, then press Separate."
+                : "Pull a song apart into vocals, drums, bass and more, or clean up a voice. Start with a model."
             }
             actions={
               modelReady ? null : (
@@ -665,17 +652,11 @@ export function SeparateOutput({
                         {separationGroupSummary(group)}
                       </span>
                     </span>
+                    {isFavorite(group) && <ClipStar />}
                     <span className={CLIP_ROW_DURATION}>
                       {formatClipDuration(group.durationS)}
                     </span>
                   </button>
-                  {group.pinned && (
-                    <GalleryPinBadge
-                      noun="clip"
-                      className={CLIP_ROW_PIN}
-                      onUnpin={() => pinGroup(group, false)}
-                    />
-                  )}
                   <span className={CLIP_ROW_MENU}>{groupMenu(group, "row")}</span>
                 </div>
               );

@@ -904,6 +904,7 @@ export interface RestorableRecipe {
   localized_edit?: string | null;
   model_kind?: string;
   provider_id?: string;
+  provider_type?: string;
   connection_options?: Record<string, string>;
   snapback?: boolean;
   sampler?: string;
@@ -985,6 +986,8 @@ export const APPLIED_RECIPE_KEYS = [
 export const INFO_RECIPE_KEYS = [
   "model",
   "model_kind",
+  "provider_name",
+  "provider_type",
   "sources",
   "gguf_filename",
   "transformer_quant",
@@ -1003,6 +1006,8 @@ export const INFO_RECIPE_KEYS = [
   "generation_seconds",
   "generation_count",
   "warmup_render",
+  "coalesced_batch_size",
+  "coalesced_index",
   "engine",
   "generator",
   "schema_version",
@@ -1255,6 +1260,7 @@ export function recipeSettings(
     localized_edit: str(r.localized_edit) ?? null,
     model_kind: r.model_kind === "connection" ? "connection" : undefined,
     provider_id: str(r.provider_id),
+    provider_type: str(r.provider_type),
     connection_options: optionsOf(r.connection_options),
     snapback: typeof r.snapback === "boolean" ? r.snapback : undefined,
     sampler: str(r.sampler),

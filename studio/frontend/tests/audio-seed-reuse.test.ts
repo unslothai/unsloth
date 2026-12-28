@@ -23,7 +23,7 @@ test("Reuse seed shows only for a clip with a numeric seed and fills the field",
   const workspace = readSrc("features/audio/pages/tts-workspace.tsx");
   assert.match(
     workspace,
-    /\{onReuseSeed && typeof clip\.settings\?\.seed === "number" \? \([\s\S]{0,400}Reuse seed/,
+    /const seed = clip\.settings\?\.seed;[\s\S]*\{onReuseSeed && typeof seed === "number" \? \([\s\S]{0,300}Reuse seed/,
   );
   const page = readSrc("features/audio/audio-page.tsx");
   const handler = page.slice(page.indexOf("const handleReuseSeed"));

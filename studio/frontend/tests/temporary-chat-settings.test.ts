@@ -409,17 +409,27 @@ for (const from of ["n1", null]) {
     const store = Object.assign(() => undefined, { getState: chat.state });
     const show = newChatSwitch(store, from);
     chat.edit();
+    const { temporaryChatDraft, takeTemporaryChatDraft } = await import("../src/features/chat/utils/temporary-chat-draft.ts");
+    const epoch = chat.state().draftEpoch;
+    const first = temporaryChatDraft(epoch);
     if (from) {
       show(from);
       chat.state().setActiveThreadId(null);
       chat.state().setIncognito(true);
       show(from);
       await settle();
+      assert.equal(temporaryChatDraft(chat.state().draftEpoch), first);
       assert.deepEqual(chat.shown(), OWN, "a re-render or a visit to another page is not a new draft");
     }
     chat.state().setActiveThreadId(null);
     chat.state().setIncognito(true);
     show("n2");
+    const next = chat.state().draftEpoch;
+    assert.deepEqual(takeTemporaryChatDraft(next), {});
+    const second = temporaryChatDraft(next);
+    assert.notEqual(second, first);
+    assert.deepEqual(takeTemporaryChatDraft(epoch), {});
+    assert.deepEqual(takeTemporaryChatDraft(next), { temporary_chat_draft: second });
     assert.deepEqual(chat.shown(), DEFAULTS);
     chat.send("t9");
     await settle();

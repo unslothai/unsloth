@@ -3,16 +3,31 @@
 
 import {
   artifactForRepoId,
+  type CatalogGroup,
   IMAGE_CATALOG,
 } from "../../model-picker/components/model-selector/model-catalog.ts";
 import { DEFAULT_GEN, defaultsFor } from "../image-generation-defaults.ts";
 
-export function imageModelNote(repoId: string): string | undefined {
-  const group = artifactForRepoId(repoId, IMAGE_CATALOG)?.group;
+export interface ModelNote {
+  creates: boolean;
+  edits: boolean;
+  steps?: number;
+}
+
+export function imageModelNote(
+  repoId: string,
+  catalog: CatalogGroup[] = IMAGE_CATALOG,
+  published?: { steps: number; note?: string } | null,
+): ModelNote | string | undefined {
+  const group = artifactForRepoId(repoId, catalog)?.group;
   if (!group) return undefined;
+  if (published?.note) return published.note;
   const about = group.description.toLowerCase();
-  const creates = about.startsWith("text-to-image");
-  const what = !about.includes("editing") ? "Creates" : creates ? "Creates and edits" : "Edits";
-  const recipe = defaultsFor(repoId);
-  return recipe === DEFAULT_GEN ? what : `${what}, ${recipe.steps} steps`;
+  const recipe = published ?? defaultsFor(repoId);
+  const edits = about.includes("editing");
+  return {
+    creates: !edits || about.startsWith("text-to-image"),
+    edits,
+    steps: recipe === DEFAULT_GEN ? undefined : recipe.steps,
+  };
 }

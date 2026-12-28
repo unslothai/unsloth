@@ -999,6 +999,12 @@ def test_validate_rejects_gguf_repo_as_pipeline():
         backend.validate_load_request("unsloth/Wan2.2-TI2V-5B-GGUF/")
 
 
+def test_validate_cosmos3_gguf_repo_says_gguf_cannot_load():
+    with pytest.raises(ValueError, match = "no single-file loader") as exc:
+        VideoBackend().validate_load_request("Hob-forge/Cosmos3-Nano-GGUF")
+    assert "pick one of its .gguf files" not in str(exc.value)
+
+
 def test_detect_load_family_filename_fallback():
     fam = _detect_load_family("Lightricks/LTX-2", None, None)
     assert fam is not None and fam.name == "ltx-2"
@@ -2382,7 +2388,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
         family_override = "ltx-2",
     )
 
-    assert status["gguf_variant"] == "Q4_K_M"
+    assert (status["gguf_variant"], status["gguf_filename"]) == ("Q4_K_M", filename)
     quant = status["resolved"]["transformer_quant"]
     assert (quant["value"], quant["source"]) == ("off", "auto")
     assert (
@@ -15729,3 +15735,46 @@ def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
     assert seen == early == (["ltx-2"] if offered else [])
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
     assert diffusion_gguf_w8a8.FAMILIES >= {"ltx-2", "ltx-2.5"}
+
+
+@pytest.mark.parametrize(
+    "family, name, base, denoisers",
+    [
+        ("wan2.2-ti2v-5b", "Wan2.2-TI2V-5B-Q4_K_M.gguf", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", 1),
+        (
+            "wan2.2-t2v-a14b",
+            "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+            "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+            2,
+        ),
+    ],
+)
+def test_a_wan_gguf_load_offers_every_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, family, name, base, denoisers
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8
+
+    seen: list = []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "install", lambda dit, fam, *_a, **_kw: seen.append((dit, fam)) or 300
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    files = [name, name.replace("LowNoise", "HighNoise")] if "LowNoise" in name else [name]
+    for file in files:
+        (tmp_path / file).parent.mkdir(exist_ok = True)
+        (tmp_path / file).write_bytes(b"weights")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = name,
+        base_repo = base,
+        family_override = family,
+        _load_token = backend._load_token,
+    )
+    pipe = backend._state.pipe
+    both = [pipe.transformer, getattr(pipe, "transformer_2", None)]
+    assert status["loaded"] is True
+    assert [id(dit) for dit, _fam in seen] == [id(dit) for dit in both[:denoisers]]
+    assert "gguf_int8_matmul" in status["speed_optims"]

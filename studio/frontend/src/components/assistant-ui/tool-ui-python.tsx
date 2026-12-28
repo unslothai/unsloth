@@ -30,6 +30,7 @@ import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
+import { temporaryChatOf } from "./session-images";
 import {
   MAX_PICTURES_BELOW_CARD,
   type PictureCopy,
@@ -146,6 +147,7 @@ export function ToolPictures({
   className?: string;
 }) {
   const loaded = useRef(new Map<string, Blob | string>());
+  const root = useRef<HTMLDivElement>(null);
   if (!sessionId || images.length === 0) return null;
   const recorded = (index: number): RecordedPicture => ({
     size: files?.find((file) => file.name === images[index])?.size,
@@ -164,7 +166,8 @@ export function ToolPictures({
         // A later run can overwrite the file, so open the picture shown on the page.
         const shown = loaded.current.get(name);
         return {
-          key: name,
+          key: `${sessionId}/${name}`,
+          temporaryChat: temporaryChatOf(root.current),
           title: name,
           fileName: name.slice(name.lastIndexOf("/") + 1),
           load: async () => {
@@ -176,7 +179,7 @@ export function ToolPictures({
       start,
     );
   return (
-    <div className={cn("mt-2 flex flex-col items-start gap-2", className)}>
+    <div ref={root} className={cn("mt-2 flex flex-col items-start gap-2", className)}>
       {images.map((filename, index) => (
         <PythonToolImage
           key={filename}

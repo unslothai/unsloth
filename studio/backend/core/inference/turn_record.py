@@ -32,6 +32,7 @@ from core.inference.context_window import (
     compact_refused_tool_arguments,
     estimate_message_tokens,
     prompt_budget,
+    prompt_ceiling,
     source_of,
 )
 from core.inference.cut_thought import notes_alone
@@ -1219,6 +1220,7 @@ class TurnRecord:
         self.over = 0
         # The first message after a run that lost calls, and whether it goes on from the run.
         self.first_after = self.looks_back = False
+        self.look_up_room = 0
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction reads all removed results again; what they say stays.
@@ -1611,18 +1613,22 @@ def fit_as_sent(
     checkpoint: bool,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
     reserve_tokens: int = 0,
+    attachment_window: Optional[tuple[int, Optional[int]]] = None,
     **_other_fits,
 ) -> Optional[tuple[list[dict], dict]]:
     """A message after a run that was compacted while it worked: its prompt goes on while it fits."""
+    turn_record.look_up_room = 0
     if any(map(turn_record.owns, messages)):
         return None  # A later step of the same message.
     prompt = turn_record.goes_on(messages)
     target = prompt_budget(context_length, max_tokens)
     if prompt is None:
         return None
+    # Built anew, all of it is read again: it stays while the reply can lend it the room.
+    most = prompt_ceiling(context_length, max_tokens, attachment_window)
     # Its first message may ask for lost calls and needs room to look them up.
     looks_back = turn_record.first_after
-    if (after := count_tokens(prompt)) > target - (reserve_tokens if looks_back else 0):
+    if (after := count_tokens(prompt)) > most - (reserve_tokens if looks_back else 0):
         return None
     before = max(target + 1, sum(map(estimate_message, messages)))
     if turn_record.over < target:
@@ -1630,6 +1636,7 @@ def fit_as_sent(
         if before <= target:
             return None
     turn_record.looks_back = looks_back
+    turn_record.look_up_room = reserve_tokens if looks_back else 0
     alive = {id(message) for message in prompt}
     dropped = sum(
         id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages

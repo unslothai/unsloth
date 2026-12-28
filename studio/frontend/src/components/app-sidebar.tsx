@@ -72,7 +72,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -105,6 +104,8 @@ import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import { SidebarLimit } from "@/features/token-limit/sidebar-limit";
+import { useTokenLimitIsOn } from "@/features/token-limit/store";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -337,7 +338,6 @@ import { useEffectiveProfile, UserAvatar } from "@/features/profile";
 import { placeNavRows, resolveNavRowState } from "@/components/nav-row-state";
 import { createNavigationCoalescer } from "@/components/sidebar-navigation";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { videoNavHint } from "@/config/hardware-verdict";
 import {
   AUTH_SESSION_ENDING_EVENT,
   clearAuthTokens,
@@ -726,7 +726,6 @@ function NavItem({
   onIntent,
   badge,
   trailing,
-  overlay,
   flyout,
   testId,
 }: {
@@ -747,7 +746,6 @@ function NavItem({
   alwaysTooltip?: boolean;
   badge?: string;
   trailing?: ReactNode;
-  overlay?: ReactNode;
   flyout?: (row: ReactNode) => ReactNode;
 }) {
   const rowTooltip =
@@ -808,7 +806,6 @@ function NavItem({
           <Spinner className="pointer-events-none absolute right-1 top-1 hidden size-2.5 text-muted-foreground group-data-[collapsible=icon]:block" />
         )
       )}
-      {overlay}
     </div>
   );
   return (
@@ -862,188 +859,7 @@ const INVENTORY_SENSITIVE_REASONS = new Set([
   "detection_failed",
 ]);
 
-function WorkflowChoice({
-  tab,
-  active,
-  enabled,
-  onSelect,
-}: {
-  tab: { icon: IconSvgElement; label: string };
-  active: boolean;
-  enabled: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={!enabled}
-      title={enabled ? undefined : WORKFLOW_UNAVAILABLE}
-      onClick={onSelect}
-      className={cn(
-        "flex h-[calc(29px*var(--ui-space-scale,1))] w-full items-center gap-2 rounded-full pl-3 pr-2.5 text-left font-medium text-nav-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
-        !enabled && "opacity-40 hover:bg-transparent",
-      )}
-    >
-      <HugeiconsIcon
-        icon={tab.icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0"
-      />
-      <span className="min-w-0 flex-1 truncate text-ui-13 tracking-nav">
-        {tab.label}
-      </span>
-    </button>
-  );
-}
-
-// Spelled out per media so Tailwind sees each group name.
-const IMAGES_DISCLOSURE_REVEAL =
-  "group-hover/images-item:opacity-100 group-hover/images-item:pointer-events-auto";
-const AUDIO_DISCLOSURE_REVEAL =
-  "group-hover/audio-item:opacity-100 group-hover/audio-item:pointer-events-auto";
-
-function MediaNavDisclosure({
-  expanded,
-  setExpanded,
-  revealClassName,
-}: {
-  expanded: boolean;
-  setExpanded: (expanded: boolean) => void;
-  revealClassName: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={expanded ? "Hide workflows" : "Show workflows"}
-      aria-expanded={expanded}
-      onClick={(e) => {
-        e.stopPropagation();
-        setExpanded(!expanded);
-      }}
-      className={cn(
-        "sidebar-row-action",
-        revealClassName,
-        "focus-visible:opacity-100 focus-visible:pointer-events-auto",
-        expanded && "is-disclosure-open",
-      )}
-    >
-      <span className="sidebar-row-action-glyph">
-        <HugeiconsIcon
-          icon={ChevronDownStandardIcon}
-          className={cn(
-            "size-3.5 transition-transform duration-200",
-            !expanded && "-rotate-90",
-          )}
-        />
-      </span>
-    </button>
-  );
-}
-
-function MediaWorkflowList<Id extends string>({
-  tabs,
-  current,
-  enabled,
-  listed,
-  onPick,
-}: {
-  tabs: ReadonlyArray<{ id: Id; icon: IconSvgElement; label: string }>;
-  current: Id | null;
-  enabled: (id: Id) => boolean;
-  listed: boolean;
-  onPick: (id: Id) => void;
-}) {
-  if (!listed) return null;
-  return (
-    <div className="mt-0.5 flex flex-col gap-px pl-5">
-      {tabs.map((tab) => (
-        <WorkflowChoice
-          key={tab.id}
-          tab={tab}
-          active={current === tab.id}
-          enabled={enabled(tab.id)}
-          onSelect={() => onPick(tab.id)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function ImagesNavDisclosure() {
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const setExpanded = useImageWorkflowStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={IMAGES_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
-function ImagesWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: WorkflowId) => void;
-}) {
-  const workflow = useImageWorkflowStore((s) => s.workflow);
-  const supported = useImageWorkflowStore((s) => s.supported);
-  const pageMode = useImageWorkflowStore((s) => s.pageMode);
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const current = active && pageMode === "create" ? workflow : null;
-  return (
-    <MediaWorkflowList
-      tabs={WORKFLOW_TABS}
-      current={current}
-      enabled={(id) => isWorkflowEnabled(id, supported)}
-      listed={!collapsed && (active ? pageMode !== "train" : expanded)}
-      onPick={onPick}
-    />
-  );
-}
-
-function AudioNavDisclosure() {
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const setExpanded = useAudioWorkspaceStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={AUDIO_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
 const audioWorkflowAlwaysEnabled = () => true;
-
-function AudioWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: AudioWorkflowId) => void;
-}) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const current = active ? (requested ?? workflow) : null;
-  return (
-    <MediaWorkflowList
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-      listed={!collapsed && (active || expanded)}
-      onPick={onPick}
-    />
-  );
-}
 
 // Hugeicons' three dots, spread 1.5 units and centred vertically (its own sit half a unit low).
 const MORE_DOTS_ICON: IconSvgElement = [
@@ -1468,7 +1284,6 @@ export function AppSidebar() {
       router.subscribe("onResolved", () => rowNavigation.resolved()),
     [router, rowNavigation],
   );
-  const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
   const webUpdate = useWebUpdateOffer((s) => s.offer);
   const desktopUpdate = useTauriUpdateController();
@@ -1477,6 +1292,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const tokenLimitIsOn = useTokenLimitIsOn();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -1503,8 +1319,6 @@ export function AppSidebar() {
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const chatOnlyDetail = usePlatformStore((s) => s.chatOnlyDetail);
   const chatOnlyHint = usePlatformStore((s) => s.chatOnlyHint);
   const detectionDeferred = usePlatformStore((s) => s.detectionDeferred);
@@ -1548,8 +1362,6 @@ export function AppSidebar() {
             ?
               "Training needs PyTorch, which is not installed. Reinstall without --no-torch to enable Train."
             : undefined;
-  const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
-  const videoDisabled = videoDisabledHint !== undefined;
 
   useEffect(() => {
     if (detectionDeferred) return;
@@ -3574,10 +3386,6 @@ export function AppSidebar() {
       label: t("shell.navigation.video"),
       description: t("shell.navigation.videoDescription"),
       active: pathname === "/video" || pathname.startsWith("/video/"),
-      disabled: videoDisabled,
-      tooltip: videoDisabledHint,
-      pending: capabilitiesUnknown && !detectionDeferred,
-      pendingTooltip: t("shell.navigation.videoChecking"),
       onClick: () => {
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();
@@ -3809,18 +3617,12 @@ export function AppSidebar() {
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
-  // audio and images are temporarily pinned while active without saving the preference.
   const sidebarNav = sidebarNavPrefs.filter((item) => item.id !== "claw");
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
-    navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
+    (["audio", "images", "video"] as const).find((id) => navRows[id].active) ?? null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
-  // Mirrors ImagesWorkflowList's own test: it decides which row owns the highlight.
-  const imagesWorkflowsListed =
-    sidebarRowsLabelled &&
-    !(navRows.images.active && imagesPageMode === "train");
-  const audioWorkflowsListed = sidebarRowsLabelled;
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });
@@ -6675,12 +6477,7 @@ export function AppSidebar() {
                     icon={row.icon}
                     label={row.label}
                     badge={row.badge}
-                    active={
-                      (id === "images" && imagesWorkflowsListed) ||
-                      (id === "audio" && audioWorkflowsListed)
-                        ? false
-                        : row.active
-                    }
+                    active={row.active}
                     disabled={rowState.disabled}
                     tooltip={
                       rowState.tooltip ??
@@ -6699,8 +6496,6 @@ export function AppSidebar() {
                     className={cn(
                       row.className,
                       row.dimmed && "opacity-50",
-                      id === "images" && "group/images-item",
-                      id === "audio" && "group/audio-item",
                     )}
                     flyout={
                       sidebarRowsLabelled ||
@@ -6729,33 +6524,8 @@ export function AppSidebar() {
                               )
                             : undefined
                     }
-                    overlay={
-                      id === "images" &&
-                      !row.active &&
-                      sidebarRowsLabelled ? (
-                        <ImagesNavDisclosure />
-                      ) : id === "audio" &&
-                        !row.active &&
-                        sidebarRowsLabelled ? (
-                        <AudioNavDisclosure />
-                      ) : undefined
-                    }
                   >
-                    {id === "images" ? (
-                      <ImagesWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickImagesWorkflow}
-                      />
-                    ) : id === "audio" ? (
-                      <AudioWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickAudioWorkflow}
-                      />
-                    ) : (
-                      row.children
-                    )}
+                    {row.children}
                   </NavItem>
                 );
               })}
@@ -7309,6 +7079,7 @@ export function AppSidebar() {
             }}
           />
           <SidebarMenuItem>
+            <SidebarLimit />
             <NonModalDropdownMenu
               side="top"
               align="center"
@@ -7324,6 +7095,10 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
+                    tokenLimitIsOn &&
+                      (updateButton
+                        ? "pr-[calc(119px*var(--ui-space-scale,1))]"
+                        : "pr-[calc(79px*var(--ui-space-scale,1))]"),
                   )}
                 >
                   <div className="flex shrink-0 items-center">
@@ -7482,7 +7257,10 @@ export function AppSidebar() {
             {updateButton && (
               <SidebarUpdateButton
                 {...updateButton}
-                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+                className={cn(
+                  "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
+                  tokenLimitIsOn && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                )}
               />
             )}
             {/* settings cog; sibling of the trigger, because buttons cannot nest. */}

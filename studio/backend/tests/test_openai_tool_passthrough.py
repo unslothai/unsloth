@@ -90,6 +90,8 @@ import routes.inference as inf_mod
 from state import active_generations
 from state.tool_policy import reset_tool_policy, set_tool_policy
 
+from ._loop_probe import LoopProbe
+
 _RED_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 )
@@ -10181,8 +10183,7 @@ class TestApiMonitorSafetensorsUsage:
     def test_non_streaming_safetensors_keeps_event_loop_responsive(self, monkeypatch):
         import routes.inference as inf_mod
         async def _run():
-            generation_started = threading.Event()
-            generation_finished = threading.Event()
+            probe = LoopProbe()
             generation_threads = []
 
             class DummyBackend:
@@ -10191,12 +10192,8 @@ class TestApiMonitorSafetensorsUsage:
 
                 def generate_chat_response(self, **_kwargs):
                     generation_threads.append(threading.current_thread())
-                    generation_started.set()
-                    try:
-                        time.sleep(0.08)
-                        yield "safe reply"
-                    finally:
-                        generation_finished.set()
+                    probe.block()
+                    yield "safe reply"
 
                 def reset_generation_state(self, caller_cancel_event = None):
                     pass
@@ -10222,25 +10219,16 @@ class TestApiMonitorSafetensorsUsage:
                 model = "default",
                 messages = [ChatMessage(role = "user", content = "hi")],
             )
-            heartbeat_ticks = 0
-
-            async def _heartbeat():
-                nonlocal heartbeat_ticks
-                while not generation_finished.is_set():
-                    await asyncio.sleep(0.005)
-                    if generation_started.is_set() and not generation_finished.is_set():
-                        heartbeat_ticks += 1
-
-            heartbeat = asyncio.create_task(_heartbeat())
+            ticker = asyncio.create_task(probe.tick())
             response = await openai_chat_completions(
                 payload,
                 request = self._Request(),
                 current_subject = "test",
             )
-            await heartbeat
+            ticker.cancel()
 
             assert response.status_code == 200
-            assert heartbeat_ticks > 0
+            assert probe.loop_stayed_free
             assert len(generation_threads) == 1
             assert generation_threads[0] is not threading.current_thread()
 
@@ -10520,18 +10508,13 @@ class TestApiMonitorAudioInput:
     def test_audio_input_non_streaming_keeps_event_loop_responsive(self, monkeypatch):
         import routes.inference as inf_mod
         async def _run():
-            generation_started = threading.Event()
-            generation_finished = threading.Event()
+            probe = LoopProbe()
             generation_threads = []
 
             def _chunks():
                 generation_threads.append(threading.current_thread())
-                generation_started.set()
-                try:
-                    time.sleep(0.08)
-                    yield "hello"
-                finally:
-                    generation_finished.set()
+                probe.block()
+                yield "hello"
 
             inf_mod = self._patch_audio_backend(monkeypatch, _chunks())
             monkeypatch.setattr(inf_mod, "api_monitor", ApiMonitor(max_entries = 3))
@@ -10545,25 +10528,16 @@ class TestApiMonitorAudioInput:
                 url = SimpleNamespace(path = "/v1/chat/completions"),
                 method = "POST",
             )
-            heartbeat_ticks = 0
-
-            async def _heartbeat():
-                nonlocal heartbeat_ticks
-                while not generation_finished.is_set():
-                    await asyncio.sleep(0.005)
-                    if generation_started.is_set() and not generation_finished.is_set():
-                        heartbeat_ticks += 1
-
-            heartbeat = asyncio.create_task(_heartbeat())
+            ticker = asyncio.create_task(probe.tick())
             response = await openai_chat_completions(
                 payload,
                 request = request,
                 current_subject = "test",
             )
-            await heartbeat
+            ticker.cancel()
 
             assert response.status_code == 200
-            assert heartbeat_ticks > 0
+            assert probe.loop_stayed_free
             assert len(generation_threads) == 1
             assert generation_threads[0] is not threading.current_thread()
 

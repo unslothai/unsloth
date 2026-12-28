@@ -278,20 +278,11 @@ test("restorable settings are type-checked and fall back to the form's values", 
 
 test("the Images page wires downloads, the stamp setting and import", () => {
   const page = readSrc("features/images/images-page.tsx");
-  for (const format of ["png", "jpeg", "webp"]) {
-    assert.ok(
-      page.includes(`downloadImage(selected, "${format}", selectedSrc)`),
-      format,
-    );
-  }
+  for (const format of ["png", "jpeg", "webp"]) assert.ok(page.includes(`saveAs(item, "${format}")`), format);
   assert.match(page, /useLibrarySettingsStore\.getState\(\)\.imageInfoStamp/);
   assert.match(
     page,
-    /\(image: GalleryImage\) => downloadImage\(image, "png", srcById\[image\.id\]\)/,
-  );
-  assert.match(
-    page,
-    /onImportFromImage=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
+    /onImportFromFile=\{\(\) => importFileRef\.current\?\.click\(\)\}/,
   );
   assert.match(page, /onDrop=\{onImportDrop\}/);
   const store = readSrc("features/library/settings-store.ts");
@@ -693,6 +684,7 @@ test("a newer recipe loads what this build knows and names what it does not", ()
   // Every key today's recipe writes is known, so a current image reports nothing.
   assert.deepEqual(unknownRecipeKeys(JSON.parse(RECIPE)), []);
   assert.deepEqual(unknownRecipeKeys({ prompt: "p", generation_seconds: 1.25, generation_count: 2 }), []);
+  assert.deepEqual(unknownRecipeKeys({ prompt: "p", coalesced_batch_size: 3, coalesced_index: 1 }), []);
   assert.equal(
     new Set([...APPLIED_RECIPE_KEYS, ...INFO_RECIPE_KEYS, ...PENDING_RECIPE_KEYS]).size,
     APPLIED_RECIPE_KEYS.length + INFO_RECIPE_KEYS.length + PENDING_RECIPE_KEYS.length,
@@ -883,6 +875,6 @@ test("a Connection recipe keeps its marker; a ControlNet recipe is named as not 
   assert.equal(recipeSettings({ prompt: "p", model_kind: "connection" }, defaults).model_kind, "connection");
   assert.equal(recipeSettings({ prompt: "p", model_kind: "gguf" }, defaults).model_kind, undefined);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /settings\.seed === null && settings\.model_kind !== "connection"/);
+  assert.match(page, /settings\.seed === null && !isCloudRun\(settings\)/);
   assert.match(page, /notApplied\.unshift\(`ControlNet \$\{recipe\.controlnet\}`\)/);
 });

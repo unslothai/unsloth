@@ -145,8 +145,34 @@ def forget_job(video_id: str) -> bool:
     return True
 
 
+def _write_mp4(dest: Path, mp4: Union[bytes, Path], meta: dict[str, Any]) -> None:
+    import io
+    import shutil
+
+    from core.inference.video_metadata import tagged_header
+
+    with (
+        open(mp4, "rb") if isinstance(mp4, Path) else io.BytesIO(mp4) as src,
+        open(dest, "wb") as out,
+    ):
+        header = tagged_header(src, meta)
+        src.seek(0)
+        if header is not None:
+            start, end, moov = header
+            left = start
+            while left:
+                chunk = src.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise OSError("The clip ended early while it was copied.")
+                out.write(chunk)
+                left -= len(chunk)
+            out.write(moov)
+            src.seek(end)
+        shutil.copyfileobj(src, out, 1024 * 1024)
+
+
 def save(
-    mp4_bytes: bytes,
+    mp4_bytes: Union[bytes, Path],
     meta: dict[str, Any],
     video_id: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -160,7 +186,7 @@ def save(
     sidecar = directory / f"{video_id}.json"
     sidecar_tmp = directory / f".{video_id}.json.tmp"
     try:
-        mp4_tmp.write_bytes(mp4_bytes)
+        _write_mp4(mp4_tmp, mp4_bytes, meta)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
         os.replace(mp4_tmp, mp4_path)
         os.replace(sidecar_tmp, sidecar)
@@ -804,10 +830,7 @@ def list_videos(
     except OSError:
         return []
     clips.sort(
-        key = lambda c: (
-            gallery_flags.pin_rank(flags, c[0]),
-            gallery_flags.order_rank(flags, c[0], c[1]),
-        ),
+        key = lambda c: gallery_flags.order_rank(flags, c[0], c[1]),
         reverse = True,
     )
     # Page over READABLE records, else orphans skew the window and has_more.
@@ -832,17 +855,11 @@ def list_videos(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    video_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
-    """One lock over check and write, so a concurrent clear cannot delete the pair in between."""
+def set_flags(video_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), video_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), video_id, archived = archived)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:
         return None
@@ -866,13 +883,7 @@ def move(video_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         except OSError:
             paths = []
         keyed = [(p.stem, _mtime(p)) for p in paths]
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), video_id, keyed, after_id = after_id)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:
