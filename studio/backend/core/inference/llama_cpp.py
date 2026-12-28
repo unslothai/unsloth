@@ -19287,7 +19287,7 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
-    # Windows: timed only with UD-Q4_K_XL, 8-bit K/V (16-bit: 0.64x).
+    # Windows: only UD-Q4_K_XL with 8-bit K/V (16-bit: 0.64x).
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if sys.platform == "win32" and (
         not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -19295,7 +19295,8 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     ):
         return False
     return (
-        not _is_wsl()
+        model.startswith(_QWEN4_LONG_CTX_QUANTS)
+        and not _is_wsl()
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and not _moe_cache_on(cmd, env)
         and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))

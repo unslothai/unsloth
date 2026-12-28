@@ -33,6 +33,10 @@ import {
   modelVisibleMessage,
   toolOnlyImages,
 } from "./mcp-image";
+import {
+  engineLaunchFieldsFromParams,
+  nonStackEngineFields,
+} from "../lib/engine-launch-fields";
 import { llamaServerLoadFields } from "../lib/load-request";
 import {
   clearedServerTuningState,
@@ -165,6 +169,11 @@ import {
   type SearchImageEntry,
   type SearchImagesToolResult,
 } from "../search-images/search-images";
+import {
+  engineForModel,
+  loadPathForEngine,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
 import { parseParamCountB } from "@/lib/model-size";
 import { createLoadingToastIcon, toast } from "@/lib/toast";
 import { notifyPromptQueueRunFailed } from "../utils/prompt-queue-boundary";
@@ -4182,6 +4191,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         candidate.ggufVariant,
         readLocal,
       )) ?? readLocal();
+    const engine = engineForModel(config.engine, candidate.kind === "gguf");
+    const requestPath = loadPathForEngine(engine, candidate.id, modelPath);
     const platform = usePlatformStore.getState();
     const effectiveMaxSeqLength = resolveLoadMaxSeqLength({
       modelId: candidate.id,
@@ -4207,7 +4218,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     }
     let isDiffusion = false;
     let diffusionUnknown = false;
+    // This check needs llama-server, which a managed engine does not.
     if (
+      engine === "auto" &&
       candidate.kind === "gguf" &&
       (config.selectedGpuIds != null || config.tensorParallel === true)
     ) {
@@ -4269,7 +4282,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIds,
             config.selectedGpuIndexKind,
             isDiffusion,
-            candidate.kind === "gguf" && !diffusionUnknown,
+            candidate.kind === "gguf" && !diffusionUnknown && engine === "auto",
           )
         : null;
     // A tensor split only fits the GPU set it was saved with.
@@ -4310,14 +4323,22 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ? config.chatTemplateOverride
       : null;
     const request: LoadModelRequest = {
-      model_path: modelPath,
+      model_path: requestPath,
+      engine,
+      engine_precision: config.enginePrecision ?? "auto",
+      engine_parallelism: config.engineParallelism ?? "tensor",
+      ...engineLaunchFieldsFromParams(config),
+      ...nonStackEngineFields(engine),
       hf_token: hfToken,
       max_seq_length: fitMaxSeqLength,
-      load_in_4bit: config.loadIn4bit !== false,
+      load_in_4bit: engine === "auto" && config.loadIn4bit !== false,
       is_lora: false,
       gguf_variant: candidate.ggufVariant,
       trust_remote_code: trustRemoteCode,
-      chat_template_override: effectiveChatTemplateOverride,
+      chat_template_override: templateOverrideForEngine(
+        engine,
+        effectiveChatTemplateOverride,
+      ),
       cache_type_kv: config.kvCacheDtype,
       mlx_kv_quant: config.mlxKvQuant ?? null,
       mlx_int8_prefill: config.mlxInt8Prefill ?? false,
@@ -4334,7 +4355,12 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       n_parallel: config.nParallel ?? null,
       ...llamaServerLoadFields(
         { ...config, llamaExtraArgs: resolvedExtraArgs },
-        { isGguf: candidate.kind === "gguf", isDiffusion, isMlx: candidateIsMlx },
+        {
+          isGguf: candidate.kind === "gguf",
+          isDiffusion,
+          isMlx: candidateIsMlx,
+          engine,
+        },
       ),
       // Don't refuse a remembered DiffusionGemma split (even 0) as full-GGUF occupant.
       ...(candidate.kind === "gguf"
@@ -4345,7 +4371,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             tensor_split: effectiveTensorSplit ?? undefined,
             gpu_ids: effectiveGpuIds ?? undefined,
           }
-        : {}),
+        : engine !== "auto"
+          ? { gpu_ids: effectiveGpuIds ?? undefined }
+          : {}),
     };
     if (!(await canAutoLoadRecordingFailures(failureLabel, request))) {
       skippedAutoLoadCandidates.add(
@@ -4382,7 +4410,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         saveSpeculativeType(effectiveSpeculativeType);
       }
       persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
-      const loadedModelId = loadResp.model || modelPath;
+      const loadedModelId = loadResp.model || requestPath;
       const reasoningEnabled = autoLoadReasoningEnabled(
         loadResp,
         loadedModelId,
@@ -4391,7 +4419,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       );
       noteLoadedModelReasoningMode(loadedModelId, reasoningEnabled, true);
       useChatRuntimeStore.setState({
-        activeLoadId: modelPath === candidate.id ? null : modelPath,
+        activeLoadId: requestPath === candidate.id ? null : requestPath,
       });
       useChatRuntimeStore
         .getState()
@@ -4436,15 +4464,16 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         display_name: loadResp.display_name ?? candidate.id,
         is_gguf: loadResp.is_gguf ?? candidate.kind === "gguf",
       });
-      const committedSlots =
-        (loadResp.is_diffusion ?? false) ? null : (config.nParallel ?? null);
+      const noServerTuning =
+        engine !== "auto" || (loadResp.is_diffusion ?? false);
+      const committedSlots = noServerTuning ? null : (config.nParallel ?? null);
       if (candidate.kind === "gguf") {
         // Not fitMaxSeqLength: the wire value is Auto-resolved and would pin Auto.
         const keepCustomCtx = resolveExplicitCtxPin(config.customContextLength);
-        const committedNBatch =
-          (loadResp.is_diffusion ?? false) ? null : (config.nBatch ?? null);
-        const committedNUbatch =
-          (loadResp.is_diffusion ?? false) ? null : (config.nUbatch ?? null);
+        const committedNBatch = noServerTuning ? null : (config.nBatch ?? null);
+        const committedNUbatch = noServerTuning
+          ? null
+          : (config.nUbatch ?? null);
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
@@ -4453,12 +4482,15 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          ...committedReasoningBudget(loadResp, config),
+          ...committedReasoningBudget(
+            loadResp,
+            engine === "auto" ? config : null,
+          ),
           nBatch: committedNBatch,
           loadedNBatch: committedNBatch,
           nUbatch: committedNUbatch,
           loadedNUbatch: committedNUbatch,
-          ...committedServerTuningState(config, loadResp.is_diffusion ?? false),
+          ...committedServerTuningState(config, noServerTuning),
           // Seed rollback args here; the loading lease blocks the status applier.
           loadedLlamaExtraArgs:
             loadResp.requested_llama_extra_args !== undefined
