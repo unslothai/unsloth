@@ -154,6 +154,9 @@ def _q21_edit(backend21, monkeypatch, card, radeon, ram_mib):
     monkeypatch.setattr(diffusion, "settled_snapshot_device_memory", snapshot)
     monkeypatch.setattr(diffusion, "reclaimable_snapshot_device_memory", snapshot)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: ram_mib)
+    monkeypatch.setattr(
+        diffusion_memory, "_allocatable_host_memory_mib", lambda keep_mib = 0: ram_mib
+    )
     pic = _png((1024, 1024))
 
     def generate(side):

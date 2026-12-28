@@ -9,8 +9,21 @@ export interface NativeDropTargetHandlers {
   onDragOver?: (over: boolean) => void;
 }
 
-// Tauri drops are window-wide, so targets are hit-tested here.
+// Tauri drops are window-wide, so hit-test targets here.
 const targets = new Map<HTMLElement, NativeDropTargetHandlers>();
+
+const watchers = new Set<(over: boolean) => void>();
+
+export function watchNativeDrag(onChange: (over: boolean) => void): () => void {
+  watchers.add(onChange);
+  return () => {
+    watchers.delete(onChange);
+  };
+}
+
+function setDragging(over: boolean): void {
+  for (const watcher of watchers) watcher(over);
+}
 
 let scaleFactor =
   typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
@@ -50,16 +63,19 @@ function listen(): void {
     .then(async ([{ getCurrentWebview }, { getCurrentWindow }]) => {
       await getCurrentWebview().onDragDropEvent(({ payload }) => {
         if (payload.type === "leave") {
+          setDragging(false);
           setHovered(null);
           return;
         }
         const target = nativeDropTargetAt(payload.position);
         if (payload.type !== "drop") {
+          setDragging(true);
           setHovered(target);
           return;
         }
         setHovered(null);
         if (target) targets.get(target)?.onDrop(payload.paths);
+        setDragging(false);
       });
       ready = true;
 

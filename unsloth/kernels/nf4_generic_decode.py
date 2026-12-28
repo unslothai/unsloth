@@ -244,6 +244,12 @@ def install_generic_nf4_decode():
 
     @functools.wraps(direct)
     def own_or_direct(self, x, quant_state):
+        if K._SHIM_ROWS and K.shim_most_rows(x) > 16:
+            # The stand-in's matmul_4bit takes every number of rows in one launch on this card.
+            out = None
+            if x.dtype is self.compute_dtype:
+                out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
+            return direct(self, x, quant_state) if out is None else out
         out = _own_kernel(self, x, quant_state, plain_eager, on_current_cuda)
         return direct(self, x, quant_state) if out is None else out
 

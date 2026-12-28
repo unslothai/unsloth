@@ -17,6 +17,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useState } from "react";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 
 function OriginRow({
   origin,
@@ -161,7 +162,9 @@ export function CorsOriginsSection() {
                   variant="ghost"
                   disabled={saving}
                   aria-label={`Remove ${origin}`}
-                  onClick={() => void save({ remove: [origin] })}
+                  onClick={onceOnDoubleClick(
+                    () => void save({ remove: [origin] }),
+                  )}
                 >
                   <HugeiconsIcon icon={Cancel01Icon} />
                 </Button>

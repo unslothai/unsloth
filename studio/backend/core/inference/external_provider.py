@@ -40,10 +40,17 @@ from core.inference.sse_control_frames import (
     PEER_UI_FRAME_TYPES,
     UI_EVENTS_HEADER,
 )
+from core.inference.cloud_compaction import (
+    is_provider_block,
+    names_compacted_block,
+    stream_with_overflow_retry,
+)
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
+from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
+from core.inference.steady_http import SteadyAsyncClient, transport_error_text
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -777,6 +784,9 @@ _ANTHROPIC_COMPACTION_PREFIXES = _ANTHROPIC_5_PREFIXES + (
     "claude-mythos-preview",
 )
 _ANTHROPIC_COMPACTION_BETA = "compact-2026-01-12"
+# platform.claude.com/docs/en/build-with-claude/compaction-on-demand#availability
+_ANTHROPIC_ON_DEMAND_PREFIXES = _ANTHROPIC_COMPACTION_PREFIXES + ("claude-haiku-5-5",)
+_ANTHROPIC_ON_DEMAND_BETA = "compact-2026-09-04"
 
 
 # Opus 4.7 rejects speed, 4.6 reports standard, and Priority conflicts with fast mode.
@@ -789,6 +799,20 @@ _ANTHROPIC_FAST_MODE_PREFIXES = (
 
 def _anthropic_supports_compaction(model: str) -> bool:
     return model.startswith(_ANTHROPIC_COMPACTION_PREFIXES)
+
+
+def anthropic_compacts_on_demand(model: str) -> bool:
+    return model.startswith(_ANTHROPIC_ON_DEMAND_PREFIXES)
+
+
+def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
+    return _is_openai_family_cloud(base_url) and not _is_azure_openai_host(
+        urlparse(base_url).hostname or ""
+    )
+
+
+def _refuses_thinking(line: str) -> bool:
+    return "bound to a different conversation" in line and '"error"' in line
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -1206,7 +1230,7 @@ def _apply_ollama_reasoning_controls(
 def _create_shared_http_client() -> httpx.AsyncClient:
     # Unsupported env proxy schemes (socks:// etc) raise at construction and would crash startup (#6090).
     try:
-        return httpx.AsyncClient()
+        return SteadyAsyncClient()
     except (ImportError, ValueError) as exc:
         exc_str = str(exc)
         if "Unknown scheme for proxy URL" not in exc_str and "socksio" not in exc_str:
@@ -1214,12 +1238,19 @@ def _create_shared_http_client() -> httpx.AsyncClient:
         logger.warning(
             "Ignoring unsupported environment proxy for the shared HTTP client: %s", exc_str
         )
-        return httpx.AsyncClient(trust_env = False)
+        return SteadyAsyncClient(trust_env = False)
 
 
 _http_client = _create_shared_http_client()
+
+
+def rebuild_shared_http_client() -> None:
+    global _http_client
+    _http_client = _create_shared_http_client()
+
+
 # Studio's own loopback runtime: an env proxy would receive its key and prompts, or fail to reach it.
-_loopback_http_client = httpx.AsyncClient(trust_env = False)
+_loopback_http_client = SteadyAsyncClient(trust_env = False)
 
 
 class _PinnedPublicTransport(httpx.AsyncBaseTransport):
@@ -1510,11 +1541,11 @@ def _owner_public_client() -> httpx.AsyncClient:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+        return SteadyAsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
     with _managed_clients_lock:
         client = _owner_public_clients.get(loop)
         if client is None:
-            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            client = SteadyAsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
             _owner_public_clients[loop] = client
         return client
 
@@ -1535,7 +1566,7 @@ def _client() -> httpx.AsyncClient:
         if client is not None:
             return client
         transport = _PinnedNonMetadataTransport() if allowed else _PinnedPublicTransport()
-        client = httpx.AsyncClient(transport = transport, trust_env = False)
+        client = SteadyAsyncClient(transport = transport, trust_env = False)
         # Its pool holds streams bound to this loop, so closing it from another loop is not equivalent.
         try:
             _client_loops[client] = asyncio.get_running_loop()
@@ -2089,6 +2120,30 @@ class _StreamBounds:
             await lines.aclose()
 
 
+def _kimi_search(enabled_tools, tool_choice):
+    disabled = isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
+    forced = (
+        isinstance(tool_choice, dict)
+        and tool_choice.get("type") == "function"
+        and isinstance(tool_choice.get("function"), dict)
+        and bool(tool_choice["function"].get("name"))
+    )
+    return not disabled and not forced and "web_search" in (enabled_tools or ())
+
+
+def _chat_source(client, params):
+    if client.provider_type == "claude_agent" or (
+        client.provider_type == "kimi"
+        and _kimi_search(params.get("enabled_tools"), params.get("tool_choice"))
+    ):
+        return None
+    return client.token_source()
+
+
+def _b64_images(payload: dict[str, Any]) -> list[str]:
+    return [str(item.get("b64_json") or "") for item in payload["data"]]
+
+
 class ExternalProviderClient:
     def __init__(
         self,
@@ -2126,6 +2181,7 @@ class ExternalProviderClient:
         )
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
+        self.signed_thinking_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2266,6 +2322,11 @@ class ExternalProviderClient:
             return True
         return not self._is_openai_compatible() and self.provider_type != "gemini"
 
+    def token_source(self) -> str:
+        managed = getattr(self, "_managed_loopback", False)
+        return usage_cap.source_of(self.base_url, managed = managed)
+
+    @usage_cap.meters_chat_lines(_chat_source)
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -2296,6 +2357,7 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
@@ -2365,24 +2427,37 @@ class ExternalProviderClient:
                 ):
                     yield line
                 return
-            async for line in self._stream_anthropic(
-                messages,
-                model,
-                temperature,
-                top_p,
-                max_tokens,
-                top_k,
-                enable_thinking,
-                reasoning_effort,
-                enabled_tools,
-                enable_prompt_caching,
-                anthropic_code_exec_container_id,
-                prompt_cache_ttl,
-                tool_choice,
-                fast_mode = fast_mode,
-                tools = tools,
-                response_format = response_format,
-                read_timeout = read_timeout,
+
+            def _ask_claude() -> AsyncGenerator[str, None]:
+                return self._stream_anthropic(
+                    messages,
+                    model,
+                    temperature,
+                    top_p,
+                    max_tokens,
+                    top_k,
+                    enable_thinking,
+                    reasoning_effort,
+                    enabled_tools,
+                    enable_prompt_caching,
+                    anthropic_code_exec_container_id,
+                    prompt_cache_ttl,
+                    tool_choice,
+                    fast_mode = fast_mode,
+                    tools = tools,
+                    response_format = response_format,
+                    read_timeout = read_timeout,
+                    compact = compact,
+                )
+
+            async def _without_signed_thinking():
+                if self.signed_thinking_left:
+                    return None
+                self.signed_thinking_left = True
+                return _ask_claude
+
+            async for line in stream_with_overflow_retry(
+                _ask_claude, _without_signed_thinking, _refuses_thinking
             ):
                 yield line
             return
@@ -2407,24 +2482,13 @@ class ExternalProviderClient:
                 thread_id = thread_id,
                 read_timeout = read_timeout,
                 on_prompt = on_prompt,
+                compact = compact,
             ):
                 yield line
             return
 
         # Kimi $web_search: 2-call round-trip with thinking off; forced-function tool_choice suppresses it.
-        _kimi_tool_choice_forced_function = (
-            isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-            and isinstance(tool_choice.get("function"), dict)
-            and bool(tool_choice["function"].get("name"))
-        )
-        if (
-            self.provider_type == "kimi"
-            and not tool_choice_disabled
-            and not _kimi_tool_choice_forced_function
-            and enabled_tools
-            and "web_search" in enabled_tools
-        ):
+        if self.provider_type == "kimi" and _kimi_search(enabled_tools, tool_choice):
             async for line in self._stream_kimi_web_search(
                 messages,
                 model,
@@ -2895,9 +2959,23 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
+
+    @contextlib.asynccontextmanager
+    async def _kimi_post(self, bounds, url, body):
+        async with (
+            usage_cap.ModelCall(self.token_source(), body) as call,
+            bounds.opened(
+                _client().stream(
+                    "POST", url, json = body, headers = self._auth_headers(), timeout = bounds.timeout
+                )
+            ) as response,
+        ):
+            if response.status_code != 200:
+                call.read({"error": True})
+            yield response, call
 
     async def _stream_kimi_web_search(
         self,
@@ -2941,15 +3019,7 @@ class ExternalProviderClient:
         reasoning_parts: list[str] = []
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -2982,6 +3052,7 @@ class ExternalProviderClient:
                             parsed = _json.loads(data_str)
                         except Exception:
                             continue
+                        call.read(parsed)
                         for choice in parsed.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
@@ -3020,7 +3091,7 @@ class ExternalProviderClient:
             logger.error("Kimi first-call HTTP error: %s", exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with kimi: {exc}",
+                f"Error communicating with kimi: {transport_error_text(exc)}",
                 self.provider_type,
             )
             return
@@ -3038,15 +3109,7 @@ class ExternalProviderClient:
             fallback_body["stream_options"] = {"include_usage": True}
             try:
                 bounds = self._stream_bounds()
-                async with bounds.opened(
-                    _client().stream(
-                        "POST",
-                        url,
-                        json = fallback_body,
-                        headers = self._auth_headers(),
-                        timeout = bounds.timeout,
-                    )
-                ) as response:
+                async with self._kimi_post(bounds, url, fallback_body) as (response, call):
                     if response.status_code != 200:
                         error_body = await response.aread()
                         error_text = error_body.decode("utf-8", errors = "replace")
@@ -3071,6 +3134,7 @@ class ExternalProviderClient:
                             except StopAsyncIteration:
                                 break
                             if line.strip():
+                                call.read_line(line)
                                 # Never let the endpoint emit Unsloth's control vocabulary.
                                 relayed = sanitize_provider_sse_line(line)
                                 if relayed is not None:
@@ -3086,7 +3150,7 @@ class ExternalProviderClient:
                 logger.error("Kimi fallback HTTP error: %s", exc)
                 yield _error_sse_line(
                     502,
-                    f"Error communicating with kimi: {exc}",
+                    f"Error communicating with kimi: {transport_error_text(exc)}",
                     self.provider_type,
                 )
             return
@@ -3144,15 +3208,7 @@ class ExternalProviderClient:
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = followup_body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, followup_body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3188,6 +3244,7 @@ class ExternalProviderClient:
                                 except Exception:
                                     parsed = None
                                 if isinstance(parsed, dict):
+                                    call.read(parsed)
                                     usage = parsed.get("usage")
                                     if isinstance(usage, dict):
                                         last_usage = usage
@@ -3232,7 +3289,7 @@ class ExternalProviderClient:
             logger.error("Kimi second-call HTTP error: %s", exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with kimi: {exc}",
+                f"Error communicating with kimi: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -3280,12 +3337,14 @@ class ExternalProviderClient:
         tools: Optional[list[dict[str, Any]]] = None,
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
         import json as _json
 
         system_parts: list[str] = []
         filtered: list[dict[str, Any]] = []
         compaction_replayed = False
+        signed_block = False
         for msg in messages:
             if msg.get("role") == "system":
                 content = msg.get("content", "")
@@ -3368,6 +3427,10 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
+                        and not (
+                            self.signed_thinking_left
+                            and block.get("type") in ("thinking", "redacted_thinking")
+                        )
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
                     else []
@@ -3377,6 +3440,12 @@ class ExternalProviderClient:
                 for part in content:
                     if part.get("type") == "text" and _anthropic_text_is_sendable(part.get("text")):
                         anthropic_parts.append({"type": "text", "text": part["text"]})
+                    elif is_provider_block(part):
+                        # Sent back as received minus `tokens`, or its signature fails.
+                        anthropic_parts.append(
+                            {key: value for key, value in part.items() if key != "tokens"}
+                        )
+                        signed_block = True
                     elif part.get("type") == "compaction":
                         # replay compaction here to avoid compacting history twice.
                         summary = part.get("content") or ""
@@ -3808,6 +3877,9 @@ class ExternalProviderClient:
             if anthropic_code_exec_container_id:
                 body["container"] = anthropic_code_exec_container_id
 
+        if compact:
+            body["compaction"] = {"type": "summarize"}
+
         # fast mode is limited to Opus 5/4.8 and conflicts with the Priority service tier.
         fast_mode_active = bool(fast_mode) and _anthropic_supports_fast_mode(model)
         if fast_mode_active:
@@ -3839,6 +3911,7 @@ class ExternalProviderClient:
             "refusal": "content_filter",
             "model_context_window_exceeded": "length",
             "pause_turn": None,
+            "compaction": "stop",
         }
 
         logger.info("Proxying Anthropic Messages API to %s (model=%s)", url, model)
@@ -3852,6 +3925,8 @@ class ExternalProviderClient:
             beta_parts.append(_ANTHROPIC_CODE_EXECUTION_BETA)
         if compaction_replayed and _ANTHROPIC_COMPACTION_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_COMPACTION_BETA)
+        if (compact or signed_block) and _ANTHROPIC_ON_DEMAND_BETA not in beta_parts:
+            beta_parts.append(_ANTHROPIC_ON_DEMAND_BETA)
         if fast_mode_active and _ANTHROPIC_FAST_MODE_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_FAST_MODE_BETA)
         if beta_parts:
@@ -3895,6 +3970,7 @@ class ExternalProviderClient:
                         error_text,
                         self.provider_type,
                         response.headers.get("Retry-After"),
+                        sent_block = signed_block,
                     )
                     return
 
@@ -4159,9 +4235,9 @@ class ExternalProviderClient:
                                 current_compaction = {
                                     "content": seed if isinstance(seed, str) else "",
                                 }
-                                encrypted = content_block.get("encrypted_content")
-                                if isinstance(encrypted, str) and encrypted:
-                                    current_compaction["encrypted_content"] = encrypted
+                                for key in ("encrypted_content", "signature"):
+                                    if isinstance(content_block.get(key), str):
+                                        current_compaction[key] = content_block[key]
 
                         elif event_type == "content_block_delta":
                             delta = event.get("delta", {})
@@ -4652,7 +4728,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -6126,7 +6202,7 @@ class ExternalProviderClient:
                 web_search_tool_ended = True
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -6149,6 +6225,7 @@ class ExternalProviderClient:
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
         """Responses takes input and instructions, not messages; presence_penalty and top_k are dropped."""
         import json as _json
@@ -6172,6 +6249,7 @@ class ExternalProviderClient:
         skipped_server_builtin_call_ids: set[str] = set()
         openai_replay_items: list[dict[str, Any]] = []
         previous_response_id: Optional[str] = None
+        sent_block = False
         for msg in messages:
             role = msg.get("role")
             content = msg.get("content", "")
@@ -6198,6 +6276,7 @@ class ExternalProviderClient:
                         for part in content
                         if part.get("type") == "compaction"
                     ]
+                    sent_block = sent_block or any(map(is_provider_block, content))
                 replayed = [item for item in replayed if isinstance(item, str) and item]
                 if replayed:
                     # The item carries everything before it, and resending that would compact it again.
@@ -6398,6 +6477,9 @@ class ExternalProviderClient:
                     insert_at = index
                     break
             input_items[insert_at:insert_at] = openai_replay_items
+        if compact:
+            # developers.openai.com/api/docs/guides/compaction#request-compaction-with-an-explicit-trigger
+            input_items.append({"type": "compaction_trigger"})
 
         body: dict[str, Any] = {
             "model": model,
@@ -6584,6 +6666,7 @@ class ExternalProviderClient:
                             error_text,
                             self.provider_type,
                             response.headers.get("Retry-After"),
+                            sent_block = sent_block,
                         )
                         yield error_line if stream else error_line.removeprefix("data: ")
                         return
@@ -7496,7 +7579,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             error_line = _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
             yield error_line if stream else error_line.removeprefix("data: ")
@@ -7662,26 +7745,83 @@ class ExternalProviderClient:
             pass
         return parse_voice_listing(voices)
 
-    async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
+    async def create_hosted_images(
+        self,
+        spec: Any,
+        prompt: str,
+        n: int,
+        size: Optional[tuple[int, int]],
+        choices: dict[str, str],
+        images: list[bytes],
+    ) -> list[str]:
+        from core.inference import hosted_images
+
+        if spec.api == "openai":
+            options: dict[str, Any] = dict(choices)
+            if size is not None:
+                options["size"] = hosted_images.gpt_size(*size)
+            if images:
+                return await self.create_image_edits(prompt, spec.id, n, images, options)
+            return await self.create_images(prompt, spec.id, n, None, options)
+
+        body = hosted_images.gemini_body(spec, prompt, images, size, choices)
+
+        async def _one() -> str:
+            response = await _client().post(
+                _append_provider_path(
+                    self.base_url, f"/models/{quote(spec.id, safe = '')}:generateContent"
+                ),
+                headers = self._auth_headers(),
+                json = body,
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            return hosted_images.gemini_image(response.json())
+
+        # Each picture is its own paid call: a refusal may not lose the others.
+        answers = await asyncio.gather(*(_one() for _ in range(max(1, n))), return_exceptions = True)
+        pictures = [answer for answer in answers if isinstance(answer, str)]
+        if not pictures:
+            raise answers[0]
+        return pictures
+
+    async def create_images(
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        size: Optional[str],
+        options: Optional[dict[str, Any]] = None,
+    ) -> list[str]:
+        from core.inference.hosted_images import is_gpt_image
+
+        body: dict[str, Any] = {"model": model, "prompt": prompt, "n": n, **(options or {})}
+        if size is not None:
+            body["size"] = size
+        if not is_gpt_image(model):
+            body["response_format"] = "b64_json"
         response = await _client().post(
             _append_provider_path(self.base_url, "/images/generations"),
             headers = self._auth_headers(),
-            json = {
-                "model": model,
-                "prompt": prompt,
-                "n": n,
-                "size": size,
-                "response_format": "b64_json",
-            },
+            json = body,
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_image_edits(
-        self, prompt: str, model: str, n: int, images: list[bytes]
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        images: list[bytes],
+        options: Optional[dict[str, Any]] = None,
     ) -> list[str]:
         """No ``size`` is sent: the server picks the output size."""
+        from core.inference.hosted_images import is_gpt_image
+        from core.inference.image_sources import media_type
+
+        kinds = [media_type(image) or "image/png" for image in images]
         field = "image" if len(images) == 1 else "image[]"
         headers = self._auth_headers()
         headers.pop("Content-Type", None)
@@ -7693,16 +7833,17 @@ class ExternalProviderClient:
                 "model": model,
                 "prompt": prompt,
                 "n": str(n),
-                "response_format": "b64_json",
+                **({} if is_gpt_image(model) else {"response_format": "b64_json"}),
+                **{key: str(value) for key, value in (options or {}).items()},
             },
             files = [
-                (field, (f"image-{index}.png", image, "image/png"))
-                for index, image in enumerate(images, start = 1)
+                (field, (f"image-{index}.{kind.rpartition('/')[2]}", image, kind))
+                for index, (image, kind) in enumerate(zip(images, kinds), start = 1)
             ],
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_transcription(
         self,
@@ -9309,11 +9450,13 @@ def _error_sse_line(
     message: str,
     provider_type: str,
     retry_after: str | None = None,
+    *,
+    sent_block: bool = False,
 ) -> str:
     """``retry_after`` goes in the body because this stream is delivered under a 200."""
     import json
 
-    error: dict[str, str] = {
+    error: dict[str, Any] = {
         "message": _readable_provider_error(status_code, message, provider_type),
         "type": "provider_error",
         "code": str(status_code),
@@ -9321,6 +9464,8 @@ def _error_sse_line(
     }
     if retry_after:
         error["retry_after"] = retry_after
+    if sent_block and names_compacted_block(status_code, message):
+        error["compaction_refused"] = True
     error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
 

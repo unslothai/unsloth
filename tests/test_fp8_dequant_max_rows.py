@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import os
 import pytest
 import torch
 from torch._subclasses.fake_tensor import FakeTensorMode
@@ -191,9 +192,24 @@ def test_every_rowwise_scaled_mm_call_uses_the_out_dtype_helper():
                 out[node.lineno] = ast.unparse(kw.value)
             if kw.arg == "bias":
                 bias[node.lineno] = ast.unparse(kw.value)
-    data_calls = {
-        line: v for line, v in out.items() if v not in ("torch.bfloat16", "torch.float32")
-    }
+    fixed = {"torch.bfloat16", "torch.float32"}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(F8.__file__)))
+    passed = [
+        ast.unparse(d)
+        for f in ast.walk(tree)
+        if getattr(f, "name", "") == "fp8_linear_onto"
+        for d in f.args.defaults
+    ][-1:]
+    for path in (F8.__file__, os.path.join(root, "models", "loader_utils.py")):
+        with open(path, encoding = "utf-8") as file:
+            for node in ast.walk(ast.parse(file.read())):
+                if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(
+                    "fp8_linear_onto"
+                ):
+                    assert len(node.args) < 6
+                    passed += [ast.unparse(k.value) for k in node.keywords if k.arg == "product"]
+    assert len(passed) == 3 and set(passed) == fixed
+    data_calls = {line: v for line, v in out.items() if v not in fixed | {"product"}}
     assert len(data_calls) >= 2, out
     assert all(v.startswith("_scaled_mm_out_dtype(") for v in data_calls.values()), out
     assert all(bias.get(line, "").startswith("_scaled_mm_fp16_bias(") for line in data_calls), bias

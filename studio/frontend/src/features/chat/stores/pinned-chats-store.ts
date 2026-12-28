@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-// Here so the startup hook needn't load the sync runtime.
 export const PIN_JOURNAL_PREFIX = "unsloth_chat_pin_journal:";
 
 export interface PinnedChatsActions {

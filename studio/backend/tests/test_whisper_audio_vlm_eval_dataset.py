@@ -249,6 +249,58 @@ def test_whisper_eval_split_without_an_audio_column_warns(audio_trainer):
     assert any("no evaluation" in w for w in audio_trainer.training_progress.warnings)
 
 
+class _Clips(_FakeAudioDataset):
+    def __init__(self, seconds):
+        super().__init__([f"text {i}" for i in range(len(seconds))])
+        self._seconds = seconds
+
+    def __getitem__(self, idx):
+        import numpy as np
+        array = np.random.default_rng(idx).normal(0, 0.1, round(self._seconds[idx] * 16000))
+        return {"text": self._texts[idx], "audio": {"array": array, "sampling_rate": 16000}}
+
+
+def _real_whisper_tokenizer():
+    from transformers import WhisperFeatureExtractor
+    return types.SimpleNamespace(
+        feature_extractor = WhisperFeatureExtractor(),
+        tokenizer = lambda text: types.SimpleNamespace(input_ids = [int(text.split()[1])]),
+    )
+
+
+def test_whisper_skips_recordings_longer_than_its_window(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _Clips([5, 39, 30, 30.01, 61]), eval_dataset = _Clips([31, 2])
+    )
+
+    assert [int(x[0]) for x in train_data["labels"]] == [0, 2, 3]
+    assert [int(x[0]) for x in eval_data["labels"]] == [1]
+    warnings = audio_trainer.training_progress.warnings
+    assert any("2 of 5 train recordings were skipped" in w and "30 seconds" in w for w in warnings)
+    assert any("1 of 2 eval recordings were skipped" in w for w in warnings)
+
+
+def test_whisper_eval_split_of_only_long_recordings_trains_without_evaluation(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _Clips([5, 6]), eval_dataset = _Clips([40, 50])
+    )
+
+    assert [int(x[0]) for x in train_data["labels"]] == [0, 1]
+    assert eval_data is None
+    (warning,) = audio_trainer.training_progress.warnings
+    assert "no evaluation" in warning and "longer than the 30 seconds" in warning
+
+
+def test_whisper_with_only_long_recordings_says_why_it_stops(audio_trainer):
+    audio_trainer.tokenizer = _real_whisper_tokenizer()
+    with pytest.raises(ValueError, match = "longer than the 30 seconds Whisper can hear"):
+        audio_trainer._preprocess_whisper_dataset(_Clips([40, 50]))
+
+
 def test_audio_vlm_uses_the_uploaded_eval_split(audio_trainer, tmp_path, monkeypatch):
     audio_trainer._audio_type = None
     audio_trainer.is_audio_vlm = True
@@ -593,7 +645,65 @@ def test_whisper_eval_split_whose_rows_are_all_skipped_warns(audio_trainer):
 
     assert len(train_data) == 2
     assert not eval_data
-    assert any("No usable rows" in w for w in audio_trainer.training_progress.warnings)
+    assert any("No valid examples" in w for w in audio_trainer.training_progress.warnings)
+
+
+class _DamagedClips(_FakeAudioDataset):
+    def __init__(self, texts, damaged):
+        super().__init__(texts)
+        self._damaged = damaged
+
+    def __getitem__(self, idx):
+        if idx in self._damaged:
+            raise RuntimeError("could not decode clip")
+        return super().__getitem__(idx)
+
+
+@pytest.mark.parametrize("damaged, kept", [((0,), [2, 3]), ((1,), [1, 3])])
+def test_whisper_skips_a_damaged_clip_in_either_split(audio_trainer, damaged, kept):
+    audio_trainer.tokenizer = _FakeWhisperTokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _DamagedClips(["a", "bb", "ccc"], damaged = damaged),
+        eval_dataset = _DamagedClips(["dddd", "eeeee"], damaged = (0,)),
+    )
+
+    assert [row["labels"] for row in train_data] == [[n] for n in kept]
+    assert [row["labels"] for row in eval_data] == [[5]]
+    assert not audio_trainer.training_progress.warnings
+
+
+def test_whisper_eval_split_of_damaged_clips_warns_with_the_cause(audio_trainer):
+    audio_trainer.tokenizer = _FakeWhisperTokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _audio_rows(["tr-1", "tr-2"]),
+        eval_dataset = _DamagedClips(["ev-1"], damaged = (0,)),
+    )
+
+    assert len(train_data) == 2
+    assert eval_data is None
+    (warning,) = audio_trainer.training_progress.warnings
+    assert "no evaluation" in warning and "could not decode clip" in warning
+
+
+def test_whisper_rows_stay_on_disk_and_read_back_as_float32(audio_trainer):
+    np = pytest.importorskip("numpy")
+    features = np.arange(80 * 3000, dtype = np.float32).reshape(80, 3000)
+    audio_trainer.tokenizer = types.SimpleNamespace(
+        feature_extractor = lambda array, sampling_rate: types.SimpleNamespace(
+            input_features = features[None]
+        ),
+        tokenizer = lambda text: types.SimpleNamespace(input_ids = [len(text)]),
+    )
+
+    train_data, _ = audio_trainer._preprocess_whisper_dataset(_audio_rows(["a", "bb"]))
+
+    assert train_data.cache_files[0]["filename"].startswith(audio_trainer._audio_rows_dir.name)
+    row = train_data[1]
+    assert row["input_features"].dtype == np.float32
+    assert np.array_equal(row["input_features"], features)
+    assert row["labels"] == [2]
 
 
 def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
@@ -618,7 +728,7 @@ def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
     )
 
     assert not eval_data
-    assert not any("No usable rows" in w for w in audio_trainer.training_progress.warnings)
+    assert not any("no evaluation" in w for w in audio_trainer.training_progress.warnings)
 
 
 def test_cast_column_really_does_not_validate_the_column_name():

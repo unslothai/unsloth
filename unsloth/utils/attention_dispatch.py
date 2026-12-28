@@ -1421,6 +1421,66 @@ def _torch_varlen_packed(
     return out.unsqueeze(0)
 
 
+def _efficient_varlen_packed(
+    Q: Tensor,
+    K: Tensor,
+    V: Tensor,
+    seq_info,
+    lengths: Tuple[int, ...],
+    *,
+    is_causal: bool,
+    sliding_window: Optional[int],
+    sdpa_kwargs: dict,
+    requires_grad: bool,
+) -> Optional[Tensor]:
+    if not Q.is_cuda or torch.version.hip is not None or _compiling():
+        return None
+    from .hf_packed_attention import (
+        _autocast_float32,
+        _efficient_before_flash,
+        _efficient_varlen,
+        _efficient_varlen_takes,
+    )
+
+    if not _efficient_before_flash(Q.device):
+        return None
+    Q, K, V = _autocast_float32(Q, K, V)
+    if K.dtype != Q.dtype or V.dtype != Q.dtype:
+        return None
+    if set(sdpa_kwargs) - {"scale", "dropout_p"} or sdpa_kwargs.get("dropout_p"):
+        return None
+    if sliding_window is not None:
+        if not is_causal:
+            return None
+        if max(lengths) <= sliding_window:
+            sliding_window = None
+    lengths = [length for length in lengths if length > 0]
+    if sum(lengths) != Q.shape[-2] or len(set(lengths)) < 2:
+        return None
+    total, n_heads, head_dim = Q.shape[-2], Q.shape[1], Q.shape[-1]
+    if (
+        requires_grad
+        and not _VARLEN_INT32_GUARD_DISABLED
+        and _varlen_backward_overflows_int32(len(lengths), total, n_heads, head_dim)
+    ):
+        return None
+    if not _efficient_varlen_takes(Q, sliding_window, K.shape[1], is_causal):
+        return None
+    cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
+    cu_seqlens = cu_seqlens.to(device = Q.device, dtype = torch.int32, non_blocking = True)
+    scale = sdpa_kwargs.get("scale")
+    return _efficient_varlen(
+        Q,
+        K,
+        V,
+        cu_seqlens,
+        max_seqlen,
+        head_dim**-0.5 if scale is None else scale,
+        sliding_window,
+        is_causal,
+    )
+
+
 def _sdpa_flash_takes_gqa(Q: Tensor) -> bool:
     # Only flash / math take enable_gqa: expand K/V elsewhere (pre-sm80, fp32, wide heads, ROCm).
     return (
@@ -1753,6 +1813,21 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     ):
         return False
     return True
+
+
+def _sdpa_replaces_xformers(config, context) -> bool:
+    """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
+    xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
+    return (
+        _configured_softcap(config) is None
+        and xformers_kwargs.get("scale") == sdpa_kwargs.get("scale")
+        and (xformers_kwargs.get("p") or 0.0) == (sdpa_kwargs.get("dropout_p") or 0.0)
+        and (
+            context.causal_mask is None
+            or context.seq_info is not None
+            or type(context.causal_mask).__name__ == "LowerTriangularMask"
+        )
+    )
 
 
 def resolve_prefix_seg_info(kwargs, past_key_value, attention_mask):
@@ -2850,6 +2925,14 @@ def _run_attention(
         XFORMERS,
     ):
         backend = SDPA
+    # xformers raises unless head_dim is a multiple of 8 (4 in fp32); flash-attn pads such heads itself.
+    if (
+        backend == XFORMERS
+        and Q.shape[-1] % 8 != 0
+        and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
+        and _sdpa_replaces_xformers(config, context)
+    ):
+        backend = SDPA
 
     int32_groups = None
     # Both varlen backends hit the flash-attn 2 backward kernel, so guard both.
@@ -3166,17 +3249,29 @@ def _run_attention(
                     sliding_window = sliding_window,
                     scale = sdpa_kwargs.get("scale"),
                 )
-            out = _sdpa_packed_segments(
+            out = _efficient_varlen_packed(
                 Q,
                 K,
                 V,
+                context.seq_info,
                 lengths,
-                n_groups = config.n_groups,
                 is_causal = context.is_causal,
                 sliding_window = sliding_window,
                 sdpa_kwargs = sdpa_kwargs,
-                training = context.training,
+                requires_grad = requires_grad,
             )
+            if out is None:
+                out = _sdpa_packed_segments(
+                    Q,
+                    K,
+                    V,
+                    lengths,
+                    n_groups = config.n_groups,
+                    is_causal = context.is_causal,
+                    sliding_window = sliding_window,
+                    sdpa_kwargs = sdpa_kwargs,
+                    training = context.training,
+                )
             if out is not None:
                 return out
         if context.seq_info is not None and local_mask is None:

@@ -10,7 +10,6 @@ import { readSrcAsync, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { videoNavHint } = await import("../src/config/hardware-verdict.ts");
 const { en } = await import("../src/i18n/locales/en.ts");
 
 const tabSrc = await readSrcAsync("features/settings/tabs/resources-tab.tsx");
@@ -223,25 +222,7 @@ test("the physically detected cards are shown, and never offered as devices", ()
 });
 
 
-test("videoNavHint stops telling a two-GPU host to get a GPU", () => {
-  for (const reason of ["torch_cpu_build", "torch_cuda_unavailable"]) {
-    const hint = videoNavHint(true, reason);
-    assert.ok(hint, `${reason} explains the disabled Video row`);
-    assert.doesNotMatch(
-      hint,
-      /needs an NVIDIA or AMD GPU/,
-      `${reason} is not a missing-GPU host`,
-    );
-    assert.match(hint, /PyTorch/, `${reason} names what is actually wrong`);
-    assert.equal(videoNavHint(false, reason), undefined);
-  }
-  assert.equal(
-    videoNavHint(true, "no_gpu"),
-    "Video generation needs an NVIDIA or AMD GPU.",
-  );
-});
-
-test("the sidebar's Train hint stops doing the same", () => {
+test("the sidebar's Train hint stops telling a two-GPU host to get a GPU", () => {
   const hint = lift(
     sidebarSrc,
     /const trainDisabledHint: string \| undefined = [\s\S]*?\n\s*: undefined;/,

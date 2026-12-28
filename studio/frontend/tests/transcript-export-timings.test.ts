@@ -59,14 +59,17 @@ const galleryDownload = compile("features/audio/transcript-gallery.tsx", (node) 
   ts.isFunctionDeclaration(node) && node.name?.text === "downloadRecord" ? node : undefined,
 );
 
-const previewCopy = compile("features/audio/hooks/use-transcription.ts", (node, tree) =>
-  ts.isVariableDeclaration(node) &&
-  node.name.getText(tree) === "handleCopyTranscript" &&
-  node.initializer &&
-  ts.isCallExpression(node.initializer)
-    ? node.initializer.arguments[0]
-    : undefined,
-);
+const inHook = (name: string) =>
+  compile("features/audio/hooks/use-transcription.ts", (node, tree) =>
+    ts.isVariableDeclaration(node) && node.name.getText(tree) === name && node.initializer
+      ? ts.isCallExpression(node.initializer)
+        ? node.initializer.arguments[0]
+        : node.initializer
+      : undefined,
+  );
+const previewCopy = inHook("handleCopyTranscript");
+const previewRead = inHook("readTranscript");
+const previewTimesAway = inHook("timesAway");
 
 const galleryCopy = compile("features/audio/transcript-gallery.tsx", (node) =>
   ts.isFunctionDeclaration(node) && node.name?.text === "copyRecord" ? node : undefined,
@@ -120,8 +123,12 @@ function harness(getTranscript: () => Promise<unknown>, version = { current: 1 }
     });
   const preview = (listed: Parameters<typeof previewScope>[0]) =>
     run(previewDownload, previewScope(listed));
-  const copyPreview = (listed: Parameters<typeof previewScope>[0]) =>
-    run(previewCopy, previewScope(listed));
+  const copyPreview = (listed: Parameters<typeof previewScope>[0]) => {
+    const scope = previewScope(listed);
+    const timesAway = run(previewTimesAway, scope);
+    const readTranscript = run(previewRead, { ...scope, timesAway });
+    return run(previewCopy, { ...scope, timesAway, readTranscript });
+  };
   const gallery = run(galleryDownload, shared);
   const preloadGallery = run(galleryPreload, shared);
   const copyGallery = run(galleryCopy, { ...shared, preloadCopy: preloadGallery });

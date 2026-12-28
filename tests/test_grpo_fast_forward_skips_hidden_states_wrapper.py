@@ -28,6 +28,8 @@ from unsloth.models.rl_replacements import (  # noqa: E402
     _unsloth_pref_returns_hidden_states,
 )
 
+from tests._flag_blind import flag_blind  # noqa: E402
+
 _WRAPPED = "_unsloth_grpo_hidden_states_forward_wrapped"
 _CONFIG = dict(
     num_hidden_layers = 3,
@@ -70,7 +72,7 @@ def _pair(family):
     if family == "mistral":
         config.sliding_window = None
     torch.manual_seed(0)
-    stock = stock_cls(config).eval()
+    stock = flag_blind(stock_cls(config).eval())
     fast = fast_factory()(config).eval()
     fast.load_state_dict(stock.state_dict())
     return stock, fast
@@ -214,7 +216,7 @@ def _square_pair(family = "qwen2"):
     if family == "mistral":
         config.sliding_window = None
     torch.manual_seed(0)
-    stock = stock_cls(config).eval()
+    stock = flag_blind(stock_cls(config).eval())
     fast = fast_factory()(config).eval()
     fast.load_state_dict(stock.state_dict())
     return stock, fast

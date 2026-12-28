@@ -19,6 +19,7 @@ export const CACHE_KEYS = [
   "vllm",
   "unsloth_compiled",
   "mlx_diffusion",
+  "unsloth_fp8",
   "hf_xet",
   "hf_assets",
   "hf_datasets",
@@ -70,52 +71,37 @@ export type CachePurgeOutcome = {
 type ApiCacheEntry = {
   key: CacheKey;
   group: CacheGroup;
-  // biome-ignore lint/style/useNamingConvention: API schema
   opt_in: boolean;
   paths: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   measured_paths?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   clear_size_bytes?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   clear_entry_count?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   system_disk_bytes?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   size_bytes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   entry_count: number;
   present: boolean;
   purgeable: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   blocked_reason: string | null;
 };
 
 type ApiCacheInventory = {
   caches: ApiCacheEntry[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   total_bytes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   reclaimable_bytes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   free_bytes: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   total_disk_bytes: number | null;
   refreshing?: boolean;
 };
 
 type ApiCachePurgeResult = {
   key: CacheKey;
-  // biome-ignore lint/style/useNamingConvention: API schema
   freed_bytes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   removed_entries: number;
   errors: string[];
 };
 
 type ApiCachePurgeOutcome = {
   results: ApiCachePurgeResult[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   freed_bytes: number;
   inventory: ApiCacheInventory;
 };
@@ -207,7 +193,6 @@ export async function loadCacheBreakdown(
     entries: {
       name: string;
       path: string;
-      // biome-ignore lint/style/useNamingConvention: API schema
       size_bytes: number;
       repo_id?: string;
       repo_type?: "model";

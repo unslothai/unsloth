@@ -465,7 +465,8 @@ def fsdp2_full_params_for_generate(module):
     root = None
     if FSDPModule is not None:
         root = next((r for r in list(_FSDP2_ROOTS) if any(m is module for m in r.modules())), None)
-    if root is None:
+    # A nested generate() (CSM's depth decoder) must not reshard weights its parent still reads.
+    if root is None or root.__dict__.get("_unsloth_fsdp2_gathered", False):
         yield False
         return
     units = [m for m in root.modules() if isinstance(m, FSDPModule)]
@@ -474,15 +475,19 @@ def fsdp2_full_params_for_generate(module):
     if lazy_init is not None:
         lazy_init()
     saved = []
+    root.__dict__["_unsloth_fsdp2_gathered"] = True
     try:
+        # Gather first: a unit resharded onto its post-forward mesh gathers through that mesh.
+        for unit in units:
+            unit.unshard()
         for unit in units:
             for group in _param_groups(unit):
                 if hasattr(group, "post_forward_mesh_info"):
                     saved.append((group, group.post_forward_mesh_info))
                     group.post_forward_mesh_info = None  # no reshard after a block's forward
-            unit.unshard()
         yield True
     finally:
+        root.__dict__.pop("_unsloth_fsdp2_gathered", None)
         for group, info in saved:
             group.post_forward_mesh_info = info
         for unit in reversed(units):

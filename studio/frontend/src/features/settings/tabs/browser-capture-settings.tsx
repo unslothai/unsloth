@@ -11,6 +11,7 @@ import {
   useCaptureSitesStore,
 } from "@/features/browser/capture-sites-store";
 import { useT } from "@/i18n";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { Cancel01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
@@ -98,7 +99,7 @@ export function BrowserCaptureSettings() {
                       size="icon"
                       className="size-8"
                       aria-label={t("browser.capture.siteRemove", { host: origin })}
-                      onClick={() => setSite(origin, null)}
+                      onClick={onceOnDoubleClick(() => setSite(origin, null))}
                     >
                       <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
                     </Button>

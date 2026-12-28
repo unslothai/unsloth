@@ -54,12 +54,12 @@ function toolText(part: unknown): string {
   return `(Used ${toolName}:${input}${output})`;
 }
 
-function attachmentText(raw: unknown): string {
-  const { name, content } = (raw ?? {}) as {
-    name?: unknown;
-    content?: unknown;
-  };
-  const body = cutMiddle(textOf(content).join("\n"), MAX_ATTACHMENT_CHARS);
+const fileText = (raw: unknown) =>
+  textOf((raw as { content?: unknown } | null)?.content).join("\n");
+
+function attachmentText(raw: unknown, max: number): string {
+  const { name } = (raw ?? {}) as { name?: unknown };
+  const body = cutMiddle(fileText(raw), max);
   if (typeof name !== "string" || !name) return body;
   return `(Attached file ${name}${body ? `:\n${body}` : ""})`;
 }
@@ -82,16 +82,27 @@ function picturesOf({ role, content, attachments = [] }: MessageLike): Picture[]
   return role === "user" ? [{ content }, ...attachments].flatMap(picturesIn) : [];
 }
 
-function messageText(message: MessageLike): string {
-  return [
-    ...(message.attachments ?? [])
-      .filter((attachment) => picturesIn(attachment).length === 0)
-      .map(attachmentText),
-    ...message.content.map((part) => textOf([part])[0] ?? toolText(part)),
-  ]
-    .filter(Boolean)
-    .join("\n\n")
-    .trim();
+const joined = (texts: string[]) => texts.filter(Boolean).join("\n\n");
+
+const filesText = ({ attachments = [] }: MessageLike, fileChars = MAX_ATTACHMENT_CHARS) =>
+  joined(attachments.filter((file) => !picturesIn(file).length).map((file) => attachmentText(file, fileChars)));
+
+const typedText = ({ content }: MessageLike) =>
+  joined(content.map((part) => textOf([part])[0] ?? toolText(part))).trimEnd();
+
+const messageText = (message: MessageLike) =>
+  joined([filesText(message), typedText(message)]).trim();
+
+function typedLeft(message: MessageLike, usual: string): string {
+  const files = filesText(message);
+  const typed = typedText(message);
+  if (usual.endsWith(typed)) return typed;
+  if (usual.startsWith(files)) return usual.slice(files.length).trimStart();
+  for (let at = usual.indexOf(CUT); at !== -1; at = usual.indexOf(CUT, at + CUT.length)) {
+    const suffix = usual.slice(at + CUT.length);
+    if (typed.endsWith(suffix)) return suffix;
+  }
+  return "";
 }
 
 function sideMessage(message: MessageLike, content: string): SideChatMessage {
@@ -110,11 +121,58 @@ function sideMessage(message: MessageLike, content: string): SideChatMessage {
 const speaks = ({ role }: MessageLike) =>
   role === "user" || role === "assistant";
 
+export function tokensAtMost(text: string): number {
+  let tokens = text.length;
+  for (const [run, latin = "", cyrillic = "", rare = "", spaces = ""] of text.matchAll(
+    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\ud800-\udfff]+)|( +)/g,
+  ))
+    tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2, rare.length * 2, spaces.length / 16) - run.length;
+  return tokens;
+}
+
+const PICTURE_TOKENS = 16_512;
+
+export function sentTokens(value: unknown): number {
+  if (typeof value === "string") return tokensAtMost(value);
+  if (!value || typeof value !== "object") return 0;
+  const { type } = value as { type?: unknown };
+  if (type === "image" || type === "image_url") return PICTURE_TOKENS;
+  if (type === "audio" || type === "input_audio" || type === "file" || type === "video_url") return Infinity;
+  return Object.values(value).reduce<number>((sum, part) => sum + sentTokens(part), 0);
+}
+
+export function withLongerFiles(
+  context: SideChatMessage[],
+  messages: readonly MessageLike[],
+  tokens: number,
+  seesPictures = false,
+): SideChatMessage[] {
+  if (tokens <= 0) return context;
+  let best = context;
+  let low = 0;
+  const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
+  if (!longest) return context;
+  let high = Math.floor(Math.min(longest, tokens * 8));
+  let chars = high;
+  do {
+    const history = sideChatHistory(messages, undefined, chars);
+    if (sentTokens(sideChatTurns(history, seesPictures)) <= tokens) [best, low] = [history, chars];
+    else high = chars;
+    chars = Math.floor((low + high) / 2);
+  } while (high - low > 200);
+  return best;
+}
+
 export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
+  fileChars?: number,
 ): SideChatMessage[] {
   const kept: SideChatMessage[] = [];
+  const lengthened = (message: MessageLike, usual: string) =>
+    fileChars && fileChars >= Math.min(usual.length, MAX_ATTACHMENT_CHARS) && message.attachments?.some((file) => !usual.includes(fileText(file)))
+      ? joined([filesText(message, fileChars), typedLeft(message, usual)])
+      : usual;
   const most = Math.floor(budget / 2);
   let left = budget;
   let index = messages.length - 1;
@@ -127,8 +185,9 @@ export function sideChatHistory(
     if (!whole && !names) continue;
     const fits = whole.length + names <= left;
     if (!fits && left < MIN_PIECE_CHARS) break;
-    const text = cutMiddle(whole, Math.max(left - names, 0));
-    left -= text.length + names;
+    const usual = cutMiddle(whole, Math.max(left - names, 0));
+    left -= usual.length + names;
+    const text = lengthened(message, usual);
     const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
@@ -149,7 +208,7 @@ export function sideChatHistory(
           (messageText(message) || picturesOf(message).length > 0),
       );
     if (asked)
-      kept.unshift(sideMessage(asked, cutMiddle(messageText(asked), MIN_PIECE_CHARS)));
+      kept.unshift(sideMessage(asked, lengthened(asked, cutMiddle(messageText(asked), MIN_PIECE_CHARS))));
     else kept.shift();
   }
   return kept;

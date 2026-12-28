@@ -180,7 +180,7 @@ test("both writers record which chat a parked call belongs to", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   assert.match(
     provider,
-    /\.setToolConfirmation\(\s*partId,\s*approvalId,\s*sessionId,\s*`\$\{sessionId \|\| "_default"\}:\$\{threadId\}`,\s*threadId,\s*undefined,\s*runId,\s*undefined,\s*toolName,\s*undefined,\s*mcpConnection,\s*\)/,
+    /\.setToolConfirmation\(\s*partId,\s*approvalId,\s*sessionId,\s*`\$\{sessionId \|\| "_default"\}:\$\{threadId\}`,\s*threadId,\s*undefined,\s*runId,\s*undefined,\s*toolName,\s*undefined,\s*mcpConnection,\s*quoted,\s*paidPicture,\s*\)/,
   );
 });
 
@@ -188,7 +188,7 @@ test("the live stream records which tool a parked call is for", () => {
   // Take the tool from the parking tool_start; its card may belong to another call.
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
-    /\.setToolConfirmation\(\s*id,\s*approvalId,[^;]*?\bcancelId,\s*computerUseAsk\(toolEvent\.computer_use\),\s*toolEvent\.tool_name as string,\s*sandboxPathsFrom\(toolEvent\.sandbox_paths\),\s*mcpConnection,\s*\)/,
+    /\.setToolConfirmation\(\s*id,\s*approvalId,[^;]*?\bcancelId,\s*computerUseAsk\(toolEvent\.computer_use\),\s*toolEvent\.tool_name as string,\s*sandboxPathsFrom\(toolEvent\.sandbox_paths\),\s*mcpConnection,\s*quotedCall,\s*paidPicture,\s*\)/,
   );
 });
 
