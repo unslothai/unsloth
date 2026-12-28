@@ -2263,7 +2263,7 @@ def _nf4_onto_lora(
     return out
 
 
-# The bitsandbytes stand-in has no fused 4-bit GEMM: 2 to 16 decode rows use our rows kernels where possible.
+# The bitsandbytes stand-in has no fused 4-bit GEMM: decode rows use our rows kernels where possible.
 
 _SHIM_ROWS = (
     _USE_NF4_KERNELS
@@ -2276,7 +2276,7 @@ _SHIM_ROWS_MAX = max(2, min(8, int(os.environ.get("UNSLOTH_SHIM_ROWS_MAX", "8"))
 _SHIM_MMA = _SHIM_ROWS and os.environ.get("UNSLOTH_SHIM_MMA", "1") != "0"
 _SHIM_MMA_OK = {}
 # Eager calls that took each kernel; graph replays do not count.
-SHIM_ROWS_STATS = {"mma": 0, "gemv": 0}
+SHIM_ROWS_STATS = {"mma": 0, "gemv": 0, "one": 0}
 if _SHIM_ROWS:
     try:
         from .nf4_gemm_rows import nf4_gemm_rows as _nf4_gemm_rows
@@ -2382,6 +2382,187 @@ def _fusable_bias(X, bias, N):
     ):
         return None
     return bias
+
+
+# Compute capabilities where nf4_lora_rows_cuda.py without a LoRA was timed against bitsandbytes.
+_SHIM_ONE_LAUNCH = (75, 86, 89, 120)
+_SHIM_MOST_ROWS = {}
+_SHIM_T4 = set()  # its dequantized weight wins earlier for large layers
+
+
+def shim_most_rows(X):
+    """Rows up to which the stand-in may multiply with the packed weight; more rows dequantize it."""
+    if not _SHIM_ROWS or not X.is_cuda or _is_compiling():
+        return 16
+    index = X.device.index
+    rows = _SHIM_MOST_ROWS.get(index)
+    if rows is None:
+        try:
+            major, minor = torch.cuda.get_device_capability(index)
+            rows = 256 if 10 * major + minor in _SHIM_ONE_LAUNCH else 16
+            if major == 7:
+                _SHIM_T4.add(index)
+        except Exception:
+            rows = 16
+        _SHIM_MOST_ROWS[index] = rows
+    return rows
+
+
+def _one_launch_rows(
+    N,
+    K,
+    index = 0,
+):
+    """Above this many rows a dequantized weight is faster; it is slow to write where it leaves the caches."""
+    size = N * K
+    if size <= 1 << 22:
+        return 256
+    if index in _SHIM_T4:
+        return 80
+    return 64 if size < 25_000_000 else 200
+
+
+def _shim_one_launch(
+    X,
+    W,
+    quant_state,
+    bias = None,
+    out = None,
+):
+    """X @ dequant(W).T + bias as (M, 1, N) in one launch, into out if given, or None."""
+    if (
+        not _SHIM_ROWS
+        or not _USE_NF4_KERNELS
+        or _is_compiling()
+        or not X.is_cuda
+        or type(quant_state) is list
+        or X.dtype not in (torch.float16, torch.bfloat16)
+        or _shim_autocast_mismatch(X)
+        or _shim_rows_declined(X, W)
+    ):
+        return None
+    if shim_most_rows(X) < 256 or X.shape[0] > _one_launch_rows(*quant_state.shape, X.device.index):
+        return None
+    from .nf4_lora_rows_cuda import nf4_lora_linear
+
+    fused_bias = _fusable_bias(X, bias, int(quant_state.shape[0]))
+    rows = nf4_lora_linear(
+        X.unsqueeze(1), W, quant_state, None, None, 0.0, fused_bias, out, base_only = True
+    )
+    if rows is None:
+        return None
+    SHIM_ROWS_STATS["one"] += 1
+    if fused_bias is not bias:
+        return _add_bias(rows, bias) if out is None else rows.add_(bias)
+    if not torch.is_grad_enabled():
+        _shim_remember(X, W, quant_state, bias)
+    return rows
+
+
+_AGAIN = "_unsloth_one_launch"
+_NOTHING = {}
+
+
+def _shim_remember(X, W, quant_state, bias):
+    """The next token has as many rows: keep what shim_one_launch_again needs, in quant_state."""
+    from .nf4_lora_rows_cuda import _FAILED, _address, _Kept, _tensors, base_plan
+
+    tensors = _tensors(quant_state)
+    now = (W.data_ptr(), _address(bias), X.dtype, X.device, *tensors)
+    kept = quant_state.__dict__.get(_AGAIN)
+    if (
+        not kept
+        or len(kept) > 64
+        or kept["of"][:4] != now[:4]
+        or any(a is not b for a, b in zip(kept["of"][4:9], now[4:]))
+    ):
+        N, K = (int(n) for n in quant_state.shape)
+        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, _FAILED))
+    if X.numel() not in kept:
+        plan = base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
+        if plan is not None:
+            kept[X.numel()] = plan
+
+
+# A layer of up to 4 million weights waits for Python, not for the card, unless a recorded step replays it. In plain
+# steps two launches with a dequantized weight need less Python than the one launch.
+_PYTHON_DECIDES = 1 << 21  # packed bytes
+_RECORDING = False
+
+
+def recording(on):
+    """The decode loop says when it records a step: asking torch for every layer takes longer than a launch."""
+    global _RECORDING
+    _RECORDING = on
+
+
+def shim_one_launch_again(
+    X,
+    W,
+    quant_state,
+    bias = None,
+    out = None,
+):
+    """_shim_one_launch for a weight and a number of rows seen before, or None. A small layer waits for
+    Python, not for the card, so this asks only what can have changed."""
+    kept = getattr(quant_state, "__dict__", _NOTHING).get(_AGAIN)
+    plan = kept.get(X.numel()) if kept else None
+    if plan is None or torch.is_grad_enabled() or _shim_rows_declined(X, W):
+        return None
+    address, bias_address, dtype, device, absmax, code2, absmax2, offset, code, N, K, failed = kept[
+        "of"
+    ]
+    state2, start = quant_state.state2, X.data_ptr()
+    if (
+        failed
+        or X.dtype is not dtype
+        or X.device != device
+        or X.shape[-1] != K
+        or start & 15
+        or not X.is_contiguous()
+        or X.is_neg()
+        or W.data_ptr() != address
+        or (None if bias is None else bias.data_ptr()) != bias_address
+        or (bias is not None and bias.dtype is not dtype)
+        or quant_state.absmax is not absmax
+        or quant_state.code is not code
+        or (
+            code2 is not None
+            and (
+                state2.code is not code2
+                or state2.absmax is not absmax2
+                or quant_state.offset is not offset
+            )
+        )
+        or _shim_autocast_mismatch(X)
+        or torch.cuda.current_device() != device.index
+    ):
+        return None
+    launch, rows, blocks = plan
+    if out is None:
+        out = torch.empty((*X.shape[:-1], N), dtype = dtype, device = device)
+    else:
+        to, size = out.data_ptr(), dtype.itemsize
+        if (
+            out.shape != (*X.shape[:-1], N)
+            or out.dtype is not dtype
+            or out.device != device
+            or not out.is_contiguous()
+            or out.is_neg()
+            or (out.is_inference() and not torch.is_inference_mode_enabled())
+            or not (start >= to + rows * N * size or to >= start + rows * K * size)
+        ):
+            return None
+        if not out.is_inference():
+            torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
+    try:
+        launch(start, out.data_ptr(), N, K, rows, blocks)
+    except Exception as error:
+        from .nf4_lora_rows_cuda import _failed
+        _failed(error)
+        return None
+    SHIM_ROWS_STATS["one"] += 1
+    return out
 
 
 def _shim_rows_linear(
@@ -2650,6 +2831,18 @@ def fast_linear_forward(
             result += bias
         return result
 
+    two_launches = False
+    if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
+        # The first step takes the one launch, so that a recording finds its kernel ready.
+        two_launches = (
+            not _RECORDING
+            and W.numel() <= _PYTHON_DECIDES
+            and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
+        )
+        rows = None if two_launches else shim_one_launch_again(X, W, W_quant, bias, out)
+        if rows is not None:
+            return rows
+
     lora_cast = None
     if (
         _INT8_DECODE
@@ -2822,6 +3015,16 @@ def fast_linear_forward(
         and (rows := _gemv_rows(X, W, W_quant, out)) is not None
     ):
         out = rows
+    elif (
+        # bitsandbytes would run its fused gemm_4bit here; the stand-in has this kernel instead.
+        not two_launches
+        and _SHIM_ROWS
+        and not _is_compiling()
+        and not (torch.is_grad_enabled() and X.requires_grad)
+        and 2 <= bsz <= shim_most_rows(X)
+        and (rows := _shim_one_launch(X.view(bsz, in_dim), W, W_quant, bias, out)) is not None
+    ):
+        out, bias = rows, None
     elif (
         # The bitsandbytes stand-in, only where bitsandbytes would run its fused gemm_4bit (T4 fp16).
         _SHIM_ROWS

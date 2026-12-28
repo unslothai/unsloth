@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import dataclasses
 import asyncio
 import base64
 import io
@@ -734,6 +735,7 @@ _CLONE_TABLE = {
     "index_tts2": ("tts", False, "unused"),
     "cosyvoice3": ("tts", False, "required"),
     "voxcpm2": ("tts", True, "optional"),
+    "ming3_tts": ("tts", True, "optional"),
     "fish_audio": ("tts", True, "required"),
     "echo_tts": ("clon", False, "unused"),
     "confucius4_tts": ("clon", False, "unused"),
@@ -1448,6 +1450,22 @@ def test_download_target_maps_a_folder_row_onto_the_planner_key(hub):
     assert acm.download_target("audio-cpp/MiniMax-Music3-GGUF", "Q4_0") is None
 
 
+def test_pocket_tts_offers_the_voices_that_ship_beside_its_gguf():
+    folder = "PocketTTS-GGUF/english"
+    gguf = RepoFile(f"{folder}/pocket-tts-english-q8_0.gguf", 4)
+    names = ("marius", "alba", "../escape", "caro_davy")
+    files = (gguf, *(RepoFile(f"{folder}/embeddings/{n}.safetensors", 1) for n in names))
+    m = _model("PocketTTS-GGUF", "pocket_tts", "tts", files = files, key = "english/Q8_0")
+    warmth = {"name": "temperature", "type": "float", "default": None}
+    m = dataclasses.replace(m, request_defaults = {"voice": "alba"}, spec_options = (warmth,))
+    m = m.with_variant(m.variant)
+    voice = m.options[0]
+    assert (voice["name"], voice["default"]) == ("voice", "alba")
+    assert voice["values"] == ["alba", "caro_davy", "marius"]
+    alone = m.with_variant(AudioCppVariant("english/Q8_0", files[:2], gguf.path))
+    assert [o["name"] for o in alone.options] == ["temperature"]
+
+
 def test_cached_files_require_every_file_of_the_variant(hub):
     snap = _snapshot(hub)
     gguf = RepoFile("PocketTTS-GGUF/english/pocket-tts-english-q8_0.gguf", 4)
@@ -1836,6 +1854,21 @@ def test_supertonic_gets_the_language_top_level_as_a_code():
             ]
 
 
+def test_ming_speaks_in_a_voice_of_its_own_or_as_described():
+    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None) or (
+        acm._voice_option(acm.FAMILIES["ming3_tts"].voices, "US_Emma"),
+    )
+    b, srv = _backend_with(_speech_model("ming3_tts", options = schema), SPEECH_WAV)
+    for given, voice in (({}, "US_Emma"), ({"voice": "UK_George"}, "UK_George")):
+        b.generate_audio_response("Good evening.", audio_options = given)
+        body = srv.calls[-1][1]
+        assert "voice" not in body
+        assert (body["options"]["template_name"], body["options"]["voice_id"]) == ("ip", voice)
+    b.generate_audio_response("Good evening.", instructions = "A calm old man")
+    options = srv.calls[-1][1]["options"]
+    assert options["template_name"] == "voice_design" and "voice_id" not in options
+
+
 def test_a_refused_top_level_language_is_retried_without_it():
     from core.inference.audio_cpp_server import AudioCppRequestError
 
@@ -2124,7 +2157,7 @@ def test_speech_api_music_default_is_thirty_seconds():
         )
         == 750
     )
-    assert ri._tts_max_new_tokens(payload, None, audio_type = "audiocpp_music") == 240 * 25
+    assert ri._tts_max_new_tokens(payload, None, audio_type = "audiocpp_music") == 8192
 
 
 def test_public_id_of_an_audio_cpp_model_is_the_id_itself():
@@ -2625,6 +2658,24 @@ def test_a_failed_hub_listing_does_not_record_a_cached_guess(hub, monkeypatch):
     assert acm.resolve(row, "small/Q8_0").from_hub is False
     acm.download_target(row, "small/Q8_0")
     assert acm._job_rows == {}
+
+
+def test_an_official_model_the_hub_did_not_answer_for_is_asked_for_again_soon(hub, monkeypatch):
+    _online(monkeypatch, "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf")
+    answers = acm._hub_listing
+    now = [1000.0]
+    monkeypatch.setattr(acm.time, "monotonic", lambda: now[0])
+
+    def refused(*_args, **_kw):
+        raise OSError("429 Too Many Requests")
+
+    monkeypatch.setattr(acm, "_hub_listing", refused)
+    acm.forget()
+    row = f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF"
+    assert acm.resolve(row) is None
+    monkeypatch.setattr(acm, "_hub_listing", answers)
+    now[0] += 21
+    assert acm.resolve(row) is not None
 
 
 def test_a_folder_of_an_unknown_family_still_records_its_row(hub, monkeypatch):

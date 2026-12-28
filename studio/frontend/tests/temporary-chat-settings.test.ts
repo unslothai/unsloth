@@ -381,6 +381,7 @@ function newChatSwitch(
     endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    takeServerForNewChat: () => null,
     isCarriedDraftChat: () => false,
     isQueryDraftId: () => false,
     awaitsTemporaryCharacterChat: () => false,

@@ -104,6 +104,14 @@ def _linear(x, weight, quant_state, bias):
             return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
+    if (
+        _U._SHIM_ROWS
+        and quant_state.dtype is not torch.float32
+        and x.numel() <= _U.shim_most_rows(x) * K
+    ):
+        out = _U._shim_one_launch(x.reshape(-1, K), weight, quant_state, bias)
+        if out is not None:
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     if x.numel() == K and quant_state.dtype is not torch.float32:
         N = quant_state.shape[0]
         out = _U.fast_gemv(x.reshape(1, 1, K), weight, quant_state)
@@ -336,6 +344,14 @@ def _nf4_lora_add(self, x):
 
 
 def _nf4_forward(self, x: torch.Tensor):
+    if _U._SHIM_ROWS and not torch.compiler.is_compiling() and x.dtype is self.compute_dtype:
+        parameters = self._parameters
+        weight = parameters.get("weight")
+        out = _U.shim_one_launch_again(
+            x, weight, getattr(weight, "quant_state", None), parameters.get("bias")
+        )
+        if out is not None:
+            return out
     if _BNB_FUSED and not torch.compiler.is_compiling():
         picks = self.__dict__.get(_PICKS)
         if picks is not None and picks.get(x.numel()) is True:

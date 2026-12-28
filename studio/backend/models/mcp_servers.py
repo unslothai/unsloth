@@ -242,6 +242,9 @@ class McpServerProbeResult(BaseModel):
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None
+    reason: Optional[str] = None
+    log: Optional[str] = None
+    missing_keys: list[str] = Field(default_factory = list)
     blender_ready: Optional[bool] = None
     blender_error: Optional[str] = None
     blender_path: Optional[str] = None
@@ -263,6 +266,12 @@ class McpPasteRequest(BaseModel):
     text: StrictStr = Field(max_length = 200_000)
     # Written by the model: never filled in from this computer's environment.
     suggested: bool = False
+    fill: dict[str, StrictStr] = Field(default_factory = dict)
+
+
+class McpPasteBlank(BaseModel):
+    text: str
+    kind: Literal["folder", "path", "value"]
 
 
 class McpPasteServer(BaseModel):
@@ -270,8 +279,11 @@ class McpPasteServer(BaseModel):
     url: str
     local: bool
     program: str
+    package: Optional[str] = None
+    registry: Optional[str] = None
     headers: dict[str, str] = Field(default_factory = dict)
     missing: list[str] = Field(default_factory = list)
+    blanks: list[McpPasteBlank] = Field(default_factory = list)
     use_oauth: bool = False
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
@@ -283,10 +295,13 @@ class McpPasteServer(BaseModel):
     turned_off: bool = False
     from_env: bool = False
     exists: bool = False
+    cannot_start: Optional[str] = None
+    install_url: Optional[str] = None
 
 
 class McpPasteResult(BaseModel):
     servers: list[McpPasteServer] = Field(default_factory = list)
+    text: Optional[str] = None
     errors: list[str] = Field(default_factory = list)
 
 

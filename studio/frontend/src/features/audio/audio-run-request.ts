@@ -34,11 +34,13 @@ export function clipReference(clip: {
   duration_s: number | null;
   workflow?: string | null;
   reference_name?: string | null;
+  settings?: Record<string, unknown> | null;
 }): AudioSourceSelection {
-  // Only speech is a transcript, not a Music description, Convert label, or file name.
   const spoken =
+    clip.settings?.cut !== true &&
     clip.workflow !== "music" &&
     clip.workflow !== "convert" &&
+    clip.workflow !== "separate" &&
     clip.prompt !== clip.reference_name;
   return {
     kind: "clip",
@@ -168,6 +170,7 @@ export interface AudioTextRunRequest {
   /** take is 1-based; group_id is 32 hex. */
   take?: number | null;
   group_id?: string | null;
+  part?: boolean;
 }
 
 function cleanRef(
@@ -270,9 +273,10 @@ export function buildAudioRunBody(
     body.max_tokens = request.max_tokens;
   if (request.workflow === "music" && request.music) {
     Object.assign(body, musicRunFields(request.music));
-    if (Number.isInteger(request.take) && request.group_id)
-      Object.assign(body, { take: request.take, group_id: request.group_id });
   }
+  if (request.part && (request.workflow === "speak" || request.workflow === "clone")) body.part = true;
+  if (Number.isInteger(request.take) && request.group_id)
+    Object.assign(body, { take: request.take, group_id: request.group_id });
   return body;
 }
 
@@ -357,6 +361,8 @@ export interface AudioVoiceCreateRequest {
   name: string;
   transcript?: string | null;
   language?: string | null;
+  description?: string | null;
+  tags?: string[];
 }
 
 export function buildVoiceCreateBody(
@@ -374,5 +380,19 @@ export function buildVoiceCreateBody(
   if (transcript) body.transcript = transcript.slice(0, 4000);
   const language = request.language?.trim();
   if (language) body.language = language.slice(0, 64);
+  const description = request.description?.trim();
+  if (description) body.description = description.slice(0, 160);
+  if (request.tags?.length) body.tags = request.tags;
   return body;
+}
+
+const SHORT_S = 5;
+
+export function referenceLengthNote(durationS: number | null): string | null {
+  if (durationS === null || !Number.isFinite(durationS)) return null;
+  if (durationS < SHORT_S)
+    return "Very short. Ten seconds of clear speech copies better.";
+  if (durationS > REFERENCE_MAX_SECONDS + 0.5)
+    return `Only the first ${REFERENCE_MAX_SECONDS} seconds are used.`;
+  return null;
 }

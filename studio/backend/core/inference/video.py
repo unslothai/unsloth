@@ -344,9 +344,11 @@ from .diffusion_native_quant import (
     quantise_host_linears_on,
 )
 from .diffusion_batched import (
+    HOST_MEMORY_DETAIL,
     host_memory_load_error,
     is_oom_error,
     raise_if_host_memory_error,
+    ran_out_of_host_memory,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
 from .diffusion_load_stop import load_stop_scope, raise_if_load_stopped, stops_between_layers
@@ -4357,7 +4359,7 @@ def _video_cached_while_hub_unreachable(
     revision: Optional[str] = None,
     family: Any = None,
 ) -> bool:
-    if base_local or not base_repo or not hub_reachability.hub_unreachable():
+    if not base_repo or not hub_reachability.hub_unreachable():
         return False
     try:
         if Path(base_repo).expanduser().exists():
@@ -4375,10 +4377,13 @@ def _video_cached_while_hub_unreachable(
             else ("model_index.json", "modular_model_index.json")
         )
         for name in manifests:
-            hit = try_to_load_from_cache(
-                base_repo, name, cache_dir = hub_cache_dir(), revision = revision
-            )
-            if isinstance(hit, str):
+            if base_local:
+                hit = str(Path(base_local, name))
+            else:
+                hit = try_to_load_from_cache(
+                    base_repo, name, cache_dir = hub_cache_dir(), revision = revision
+                )
+            if isinstance(hit, str) and Path(hit).is_file():
                 manifest = Path(hit)
                 break
         if manifest is None:
@@ -4410,12 +4415,16 @@ def _video_cached_while_hub_unreachable(
             same_base = canonical_base(repo) == canonical_base(base_repo)
             repo = base_repo if same_base else repo
             subfolder = source.get("subfolder", "" if source_repo else name) or ""
-            root = offline_snapshot_source(
-                repo,
-                subfolder,
-                local_files_only = True,
-                cache_dir = hub_cache_dir(),
-                revision = source.get("revision") or (revision if same_base else None),
+            root = (
+                base_local
+                if base_local and same_base
+                else offline_snapshot_source(
+                    repo,
+                    subfolder,
+                    local_files_only = True,
+                    cache_dir = hub_cache_dir(),
+                    revision = source.get("revision") or (revision if same_base else None),
+                )
             )
             if not _local_pipeline_component_is_complete(
                 Path(root) / subfolder, library, cls, False
@@ -5329,6 +5338,77 @@ def _h3_lora_fits(state: Any, component: str, more: int) -> bool:
     from .diffusion_memory import cuda_reusable_cache_bytes
 
     return free + cuda_reusable_cache_bytes(state.device) >= more + beside
+
+
+def _default_clip_mib(fam: Any) -> int:
+    width, height = fam.resolution_presets[0]
+    return estimate_video_runtime_mib(width = width, height = height, num_frames = fam.default_num_frames)
+
+
+def _gguf_lora_weights(state: Any) -> tuple:
+    placed = types.SimpleNamespace(
+        offload_policy = state.offload_policy,
+        device_memory = types.SimpleNamespace(backend = str(state.device).split(":")[0]),
+    )
+    return (
+        video_lora.side_branch_bytes(state.pipe.transformer),
+        *(
+            _video_offload_vram_floor_mib(state.pipe, placed, applied = True, phase = phase)
+            for phase in ("peak", "decode")
+        ),
+    )
+
+
+def _reprice_clips(state: Any, before: tuple) -> None:
+    """A load priced the old LoRA: a stale floor refuses clips that fit, or lets a clip run out of memory."""
+    after = _gguf_lora_weights(state)
+    for name, old, new in zip(("vram_floor_mib", "vram_decode_floor_mib"), before[1:], after[1:]):
+        held = getattr(state, name, None)
+        if None not in (held, old, new):
+            object.__setattr__(state, name, held + new - old)
+    room = getattr(state, "clip_room_mib", None)
+    if room is not None:
+        # Each side rounded by itself: there and back again gives the same room.
+        object.__setattr__(state, "clip_room_mib", room + (before[0] >> 20) - (after[0] >> 20))
+
+
+def _gguf_lora_fits(state: Any, more: int) -> bool:
+    room = getattr(state, "clip_room_mib", None)
+    # A load raises a smaller room to the default clip's, so the real one is unknown from there down.
+    if (
+        room is not None
+        and more
+        and min(room, room - (more >> 20)) <= _default_clip_mib(state.family)
+    ):
+        return False
+    if state.offload_policy in (OFFLOAD_STREAMING, OFFLOAD_GROUP):
+        from . import diffusion_memory as memory
+
+        dit, more = state.pipe.transformer, more >> 20
+        locked = [
+            any(t.is_pinned() for t in group.cpu_param_dict.values())
+            for group in memory._offload_groups(dit)
+            if getattr(group, "cpu_param_dict", None)
+        ]
+        if not locked:
+            return True
+        if 2 * sum(locked) > len(locked):
+            return more <= 0 or more <= (memory._pin_budget_mib() or 0)
+        # Twice: the smaller LoRA itself, and the RAM that the larger one gives back.
+        need = memory._module_pin_mib(dit) + 2 * more
+        return more >= 0 or not memory._streamed_pin_plan(need, 0, device = state.device)[0]
+    if state.device == "mps":  # on a Mac the check of free RAM has counted the same memory
+        return True
+    free = _h3_free_device_bytes(state.device)
+    if free is None:
+        return more <= 0
+    from .diffusion_memory import _module_weight_mib, cuda_reusable_cache_bytes
+
+    beside = _default_clip_mib(state.family)
+    if state.offload_policy != OFFLOAD_NONE:
+        beside += _module_weight_mib(state.pipe.transformer)  # comes back for the next clip
+    # A smaller LoRA is no gain here: on a Radeon 8060S 1.9 of the 2.3 GB between two LoRAs stayed in use.
+    return free + cuda_reusable_cache_bytes(state.device) >= max(more, 0) + (beside << 20)
 
 
 # "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.
@@ -9170,6 +9250,8 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
         native_memory = _native_memory_failure(exc)
         if native_memory:
             return f"{VIDEO_GENERATION_FAILED_MSG} {native_memory}"
+        if ran_out_of_host_memory(exc):
+            return f"{VIDEO_GENERATION_FAILED_MSG} {HOST_MEMORY_DETAIL}"
         if _is_out_of_memory(exc):
             if (
                 request_shape is not None
@@ -10680,7 +10762,8 @@ class VideoBackend:
             )
             wait_for_media_imports("video load", logger)
             # The 2.3 assembly pulls per component from the hub id (its snapshot lacks the base VAEs).
-            kwargs["_base_local_dir"] = None if ltx23 else base_local
+            offline = local_files_only or hub_reachability.hub_unreachable()
+            kwargs["_base_local_dir"] = None if ltx23 and not offline else base_local
             # Reuse the exact-name check's repo: re-deciding without file names could pick a partial upstream.
             kwargs["_base_fetch_repo"] = base_fetch_choice.get("repo") or (
                 base_plan.repo if base_plan is not None else None
@@ -13989,8 +14072,26 @@ class VideoBackend:
     ) -> Optional[str]:
         """None makes the caller keep the hub id for from_pretrained."""
         cancel = cancel_event if cancel_event is not None else self._cancel_event
-        if local_files_only:
-            return None
+        if local_files_only or hub_reachability.hub_unreachable():
+            from .diffusion_families import mirror_repo
+            from .diffusion_offline_source import offline_base_snapshot
+
+            own_denoiser = kind != "pipeline" or skip_transformer_weights
+            cached = offline_base_snapshot(
+                # A pinned commit belongs to one repo.
+                (fetch_repo,)
+                if revision and fetch_repo
+                else (base, None if _video_no_mirror() else mirror_repo(base)),
+                denoisers = ("transformer", "transformer_2") if own_denoiser else (),
+                skip = (
+                    *skip_te_components,
+                    *skip_transformer_components,
+                    *(("vae", "audio_vae", "vocoder", "connectors") if ltx23 else ()),
+                ),
+                revision = revision,
+            )
+            if cached or local_files_only:
+                return cached
         try:
             if not base or Path(base).expanduser().exists():
                 return None
@@ -15770,10 +15871,17 @@ class VideoBackend:
                     from .diffusion_memory import note_cast_cache_writes
                     note_cast_cache_writes(pipe, cast_writes)
         else:
+            from .diffusion_offline_source import offline_config_source
+
             transformer_cls = getattr(diffusers, fam.transformer_class)
             sf_kwargs: dict[str, Any] = {
                 "torch_dtype": dtype,
-                "config": fetch_base,
+                "config": offline_config_source(
+                    fetch_base,
+                    _base_local_dir,
+                    local_files_only = local_files_only,
+                    revision = _base_fetch_revision,
+                ),
                 **({"revision": _base_fetch_revision} if _base_fetch_revision else {}),
                 "subfolder": "transformer",
                 "token": hf_token,
@@ -15811,7 +15919,7 @@ class VideoBackend:
                     ltx23_override = load_ltx23_comfy_transformer(
                         checkpoint_path,
                         comfy_scan,
-                        base_repo = fetch_base,
+                        base_repo = _base_local_dir or fetch_base,
                         torch_dtype = dtype,
                         hf_token = hf_token,
                         cache_dir = hub_cache_dir(),
@@ -15836,7 +15944,7 @@ class VideoBackend:
                         fam,
                         ltx23_scheme,
                         checkpoint_path,
-                        config_repo = fetch_base,
+                        config_repo = _base_local_dir or fetch_base,
                         device = device,
                         dtype = dtype,
                         hf_token = hf_token,
@@ -15893,14 +16001,13 @@ class VideoBackend:
                 # 2.3 needs the full assembly: new config flags, key renames the stock converter lacks.
                 pipe = load_ltx23_pipeline(
                     checkpoint_path,
-                    base_repo = fetch_base,
+                    base_repo = _base_local_dir or fetch_base,
                     revision = _base_fetch_revision,
                     torch_dtype = dtype,
                     is_gguf = kind == "gguf",
                     hf_token = hf_token,
                     # 2.3 assembly never sees pipe_kwargs: pass the pre-cast encoder to it explicitly.
                     text_encoder = pipe_kwargs.get("text_encoder"),
-                    # This path has no staged snapshot, so each component resolves the hub id.
                     local_files_only = local_files_only,
                     transformer_override = ltx23_override,
                     device = ltx23_device,
@@ -17683,6 +17790,16 @@ class VideoBackend:
             paths = [e[1] for e in baked]
             if video_lora.h3_curve_replaced_target([*paths, *(m[1] for m in held)]) is not None:
                 return False
+            packed = video_lora_swap.packed(state)
+            from .diffusion_lora import recommended_scheduler
+
+            if packed and recommended_scheduler(i for i, _w in specs):
+                raise video_lora_swap.NoFit("one of them sets the sampler")
+            two_passes = getattr(state.pipe, "_unsloth_ltx25_upsampler", None) is not None
+            if getattr(state.pipe, "_unsloth_ltx25_dev", False) and two_passes != _ltx25_refines(
+                state.family, state.kind, baked
+            ):
+                raise video_lora_swap.NoFit("the clip takes another number of passes with it")
             source = video_lora.side_branch_source(request, specs, paths)
         except Exception as exc:  # noqa: BLE001
             logger.info("video.lora_swap: loading the model instead: %s", exc)
@@ -17702,12 +17819,17 @@ class VideoBackend:
                         family = state.family.name,
                         component = component,
                         residency = state.h3_residency,
-                        fits = lambda more: _h3_lora_fits(state, component, more),
+                        fits = lambda more: (
+                            _gguf_lora_fits(state, more)
+                            if packed
+                            else _h3_lora_fits(state, component, more)
+                        ),
                     )
             except Exception as exc:  # noqa: BLE001
                 self._raise_if_video_load_superseded(token)
                 logger.info("video.lora_swap: loading the model instead: %s", exc)
                 return False
+            weights = _gguf_lora_weights(state) if packed else None
             # Off until every tensor is written: after an error in the middle no clip can run half a LoRA.
             video_lora.skip_side_branch_(denoiser, off = True)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
@@ -17720,6 +17842,8 @@ class VideoBackend:
             finally:
                 from .diffusion_cuda_graph import reset_all
                 reset_all(getattr(pipe, "_unsloth_cuda_graphs", ()))
+            if weights is not None:
+                _reprice_clips(state, weights)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
             self._commit_changed_loras(state, token)
@@ -23836,13 +23960,10 @@ class VideoBackend:
             "precision_options_card": physical_gpu_id_for_ordinal(
                 state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
             ),
-            "baked_loras": video_lora.baked_lora_names(getattr(state, "pipe", None)),
-            "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
-            "baked_lora_files": video_lora.baked_lora_files(getattr(state, "pipe", None)),
+            **video_lora.visible_loras(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "lora_change_in_place": video_lora_swap.offered(state),
-            "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             "suggested_lora": _suggested_video_lora(state),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),

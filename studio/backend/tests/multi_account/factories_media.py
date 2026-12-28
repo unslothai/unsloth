@@ -448,6 +448,14 @@ FACTORIES = {
     "routes.inference:POST:/images/gallery/{image_id}/project": Factory(
         "media-image-project", {"project_id": MEDIA_PROJECT_ID}, fragment = "sandbox"
     ),
+    "routes.audio_tools:GET:/audio/gallery/{audio_id}": Factory("media-audio", fragment = SENTINEL),
+    "routes.audio_tools:GET:/audio/gallery/{audio_id}/download": Factory("media-audio"),
+    "routes.audio_tools:POST:/audio/gallery/{audio_id}/process/preview": Factory(
+        "media-audio", {"effect": "phone"}
+    ),
+    "routes.audio_tools:POST:/audio/gallery/{audio_id}/process": Factory(
+        "media-audio", {"effect": "phone"}, fragment = SENTINEL
+    ),
     "routes.inference:GET:/audio/gallery/{audio_id}/file": Factory("media-audio"),
     "routes.inference:GET:/audio/gallery/{audio_id}/signed-url": Factory(
         "media-audio", fragment = "file-signed"

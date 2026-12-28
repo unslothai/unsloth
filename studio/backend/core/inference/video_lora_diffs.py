@@ -239,7 +239,7 @@ def every_copy(module: Any) -> Any:
 
 
 def every_place(module: Any) -> Any:
-    """``put(parameter, value)``: a value of another shape gets new tensors; the parameter stays for offloading."""
+    """``put``: the parameter stays for offloading; unpinned RAM takes ``value``, so no copy keeps the old LoRA file open."""
     import torch
 
     from .video_minimax_h3_residency import _pin_host_tensor
@@ -248,15 +248,17 @@ def every_place(module: Any) -> Any:
 
     def put(param: Any, value: Any) -> None:
         value, held = value.to(param.dtype), places(param)
-        if value.shape == param.shape:
+        pinned = any(where[key].is_pinned() for where, key in held)
+        in_ram = not pinned and (held or param.device.type == "cpu")
+        if value.shape == param.shape and not in_ram:
             # A host copy rebuilt during a render is an inference tensor, read-only outside inference mode.
             with torch.inference_mode():
                 _write([where[key] for where, key in held], param, value)
             return
         # Normal tensors: compiled blocks compile again for an inference tensor.
         with torch.inference_mode(False), torch.no_grad():
-            host = value.to("cpu", copy = True).contiguous()
-            if any(where[key].is_pinned() for where, key in held):
+            host = (value.clone() if value.is_inference() else value).contiguous()
+            if pinned:
                 with contextlib.suppress(RuntimeError):  # WSL2 may refuse: then each use pins it
                     host = _pin_host_tensor(host)
             for where, key in held:

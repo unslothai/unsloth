@@ -7066,6 +7066,15 @@ def invalidate_cfg_replica(
     return True
 
 
+def shares_steps_with_second_card(pipe: Any) -> bool:
+    """A forced-eager call stays on the source card, so such a load must not be forced for speed."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return False
+    return router is not None and router.disabled_reason is None
+
+
 _ADAPTER_SCALE_ATTRS = ("scaling", "_active_adapter", "_disable_adapters")
 REPLICA_SCALES_ENV = "UNSLOTH_DIFFUSION_REPLICA_LORA_SCALES"
 
