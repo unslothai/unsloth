@@ -225,7 +225,12 @@ def _block(payload = None, *, external_provider = False):
 
 
 def _install_project(
-    monkeypatch, tmp_path, *, working = None, available = None, name = "Demo Project"
+    monkeypatch,
+    tmp_path,
+    *,
+    working = None,
+    available = None,
+    name = "Demo Project",
 ):
     from storage import studio_db
 
@@ -254,8 +259,7 @@ def _install_project(
 def test_project_metadata_absent_without_a_project_session(monkeypatch, tmp_path):
     _install_project(monkeypatch, tmp_path)
     assert (
-        _block(ChatCompletionRequest(model = "m", messages = [{"role": "user", "content": "hi"}]))
-        == ""
+        _block(ChatCompletionRequest(model = "m", messages = [{"role": "user", "content": "hi"}])) == ""
     )
     assert _block(_metadata_payload(session_id = "__LOCALID_abc")) == ""
     assert _block(_metadata_payload(session_id = "project-unknown")) == ""
@@ -355,9 +359,7 @@ def test_project_metadata_withholds_a_missing_chosen_folder_from_an_unauthorised
     )
 
 
-def test_project_metadata_withholds_the_chosen_folder_from_an_api_key_caller(
-    monkeypatch, tmp_path
-):
+def test_project_metadata_withholds_the_chosen_folder_from_an_api_key_caller(monkeypatch, tmp_path):
     from utils.account_context import OWNER, as_api_caller, arun_as
 
     monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS", raising = False)
@@ -521,7 +523,10 @@ def test_nudge_carries_the_project_metadata_block():
         project_metadata = "Project metadata (authoritative): demo",
     )
     assert "Project metadata (authoritative): demo" in nudge
-    assert inference._build_tool_action_nudge(
-        tools = [{"type": "function", "function": {"name": "terminal", "parameters": {}}}],
-        model_name = "m",
-    ).count("Project metadata") == 0
+    assert (
+        inference._build_tool_action_nudge(
+            tools = [{"type": "function", "function": {"name": "terminal", "parameters": {}}}],
+            model_name = "m",
+        ).count("Project metadata")
+        == 0
+    )
