@@ -19141,9 +19141,11 @@ _QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # WSL2 has no run: with little memory left the kernels end CUDA graphs, which costs more than they save.
-    # Windows has one with UD-Q4_K_XL and 8-bit K/V. With 16 bit that happened there (0.64x).
+    # Windows has one with UD-Q4_K_XL and 8-bit K/V only. With 16 bit that happened there (0.64x).
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if sys.platform == "win32" and (
-        _is_qwen4_iq3_xxs(cmd) or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
     ):
         return False
     return (
