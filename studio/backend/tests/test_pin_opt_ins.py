@@ -48,7 +48,9 @@ ALL = (
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
     "LLAMA_Q35_ORDER",
-    *("GGML_ALLOC_PLANS",) * 5,
+    *("GGML_ALLOC_PLANS",) * 4,
+    "LLAMA_KV_ROW_PACK",
+    "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_KV_LEND",
@@ -2119,6 +2121,38 @@ def test_inkling_on_a_16gb_radeon_borrows_once_visited_layers_first(tmp_path, mo
     assert _run(binary, args, **card) == ([], {})
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setenv("UNSLOTH_MOE_BORROW_VISITS", "off")
+    assert _run(binary, args, **card) == ([], {})
+
+
+def test_gemma4_26b_packs_the_rows_of_shared_caches_on_a_4090(tmp_path, monkeypatch, x86):
+    key = "LLAMA_KV_ROW_PACK"
+    binary = _build(tmp_path, {"libllama.so": (key,)})
+    args = [
+        "-m", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "--parallel", "2", "--kv-unified",
+        "--flash-attn", "on", "-ngl", "-1", "--fit", "off", *MTP,
+    ]  # fmt: skip
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    card = dict(cuda_sm = 89, gpu_free_mib = [24065])
+    want = ([key], {key: "1"})
+    assert _run(binary, args, **card) == want
+    assert _run(binary, args + ["--parallel", "4", *q8], **card) == want
+    for change in (
+        dict(cuda_sm = 86), dict(cuda_sm = 120), dict(gpu_free_mib = [16000]),
+        dict(gpu_free_mib = [32000]), dict(backend = "rocm"), dict(arch = "qwen4exp"),
+        dict(n_gpus = 2), dict(weights_on_cpu = True),
+    ):  # fmt: skip
+        assert _run(binary, args, **{**card, **change}) == ([], {})
+    for extra in (
+        ["--parallel", "1"], ["--parallel", "4"], q8, ["--no-kv-unified"], ["--fit", "on"], CACHE,
+        ["--flash-attn", "off"], ["-m", "other.gguf"], ["-ngl", "20"],
+    ):  # fmt: skip
+        assert _run(binary, args + extra, **card) == ([], {})
+    assert _run(binary, args[: -len(MTP)], **card) == ([], {})
+    assert _run(binary, args, env = {key: "0"}, **card) == ([], {key: "0"})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libllama.so": ()}), args, **card) == ([], {})
+    monkeypatch.setenv("UNSLOTH_KV_ROW_PACK", "off")
     assert _run(binary, args, **card) == ([], {})
 
 
