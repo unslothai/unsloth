@@ -13434,6 +13434,9 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
     if args and args[0] == "auto" and not hasattr(BlockSwap, "stats"):
         # unsloth_zoo before prefetch_depth = "auto" takes a count only.
         args = (2,) + args[1:]
+    from .compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
+
+    save_swapped_int4_in_checkpoint_order(layers)
     try:
         return BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:

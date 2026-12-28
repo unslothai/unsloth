@@ -240,6 +240,8 @@ _DDGS_RESET_MARKERS = (
 _DDGS_HTTP1_RETRY_LOCK = threading.Lock()
 # Per-engine connect cap: a blocked tier 1 must not spend the whole tool budget (#15143).
 _SEARCH_CONNECT_TIMEOUT = 10
+# Longest silence from a connected engine; a slow answer that keeps arriving is not cut (#27701).
+_SEARCH_READ_TIMEOUT = 20
 # primp's and httpx's wording for a connect timeout; a read timeout is "operation timed out".
 _DDGS_CONNECT_TIMEOUT_MARKERS = ("connection timed out", "connecttimeout")
 _DDGS_CONNECT_TIMEOUT_LOCK = threading.Lock()
@@ -20788,6 +20790,12 @@ def _is_ddgs_servfail(exc: BaseException) -> bool:
     )
 
 
+def _is_connect_timeout(exc: BaseException) -> bool:
+    return type(exc).__name__ == "TimeoutException" and any(
+        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
+    )
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -20796,9 +20804,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             "Search failed: the search engines are rate limiting this machine. Wait a minute "
             'before searching again, or read a known page directly with {"url": "<URL>"}.'
         )
-    if name == "TimeoutException" and any(
-        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
-    ):
+    if _is_connect_timeout(exc):
         return (
             "Search failed: the search engines could not be reached within "
             f"{_search_connect_timeout(timeout):g}s, so they may be blocked on this network. "
@@ -20806,7 +20812,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             'directly with {"url": "<URL>"}.'
         )
     if name == "TimeoutException":
-        budget = f" within {timeout}s" if timeout else ""
+        budget = f" within {_search_read_timeout(timeout):g}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
     if _is_ddgs_servfail(exc):
         return (
@@ -20823,6 +20829,10 @@ def _search_connect_timeout(timeout) -> float:
     return min(timeout, _SEARCH_CONNECT_TIMEOUT) if timeout else _SEARCH_CONNECT_TIMEOUT
 
 
+def _search_read_timeout(timeout) -> float:
+    return min(timeout, _SEARCH_READ_TIMEOUT) if timeout else _SEARCH_READ_TIMEOUT
+
+
 class _PrimpWithConnectTimeout:
     _unsloth_connect_timeout = True
 
@@ -20833,7 +20843,11 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        timeout = kwargs.get("timeout")
+        ours = {
+            "connect_timeout": _search_connect_timeout(timeout),
+            "read_timeout": _search_read_timeout(timeout),
+        }
         if sys.platform == "win32":
             # primp's own lookup binds UDP on every address, triggering a Windows Firewall prompt.
             ours["dns_resolver"] = "system"
@@ -20887,7 +20901,7 @@ def _ddgs_text(client, query, max_results, backend) -> list:
 
 
 def _install_ddgs_connect_timeout() -> None:
-    """Caps only the connect time, so a slow engine that did connect can still answer late (#15143)."""
+    """Caps the connect time (#15143) and the silence after it (#27701), not the whole answer."""
     try:
         import concurrent.futures
 
@@ -20914,7 +20928,7 @@ def _install_ddgs_connect_timeout() -> None:
                 current = self.client.timeout
                 self.client.timeout = httpx.Timeout(
                     connect = _search_connect_timeout(current.connect),
-                    read = current.read,
+                    read = _search_read_timeout(current.read),
                     write = current.write,
                     pool = current.pool,
                 )
@@ -21072,12 +21086,17 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                     raise
             client = getattr(self, "client", None)
             proxy = config.get("proxy")
-            if dns_servfail:
-                import httpx
+            import httpx
 
+            read_timeout = _search_read_timeout(timeout)
+            if dns_servfail:
                 # primp may have taken its proxy from the environment, so keep that proxy on the httpx retry.
                 proxy = proxy or getattr(client, "proxy", None)
-                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
+                timeout = httpx.Timeout(
+                    timeout, connect = _search_connect_timeout(timeout), read = read_timeout
+                )
+            else:
+                timeout = httpx.Timeout(timeout, read = read_timeout)
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
@@ -21541,7 +21560,13 @@ def _web_search(
                     found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
-                    last_error = exc
+                    # An empty later tier must not hide that an engine went silent (#27701).
+                    if not (
+                        type(last_error).__name__ == "TimeoutException"
+                        and not _is_connect_timeout(last_error)
+                        and _search_failure_message(exc, timeout) == EMPTY_SEARCH_RESULTS[0]
+                    ):
+                        last_error = exc
                     continue
                 seen = {r.get("href") for r in results}
                 results += [r for r in found if r.get("href") not in seen]
