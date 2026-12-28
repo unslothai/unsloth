@@ -306,6 +306,20 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://docs.stripe.com/mcp",
     ),
     _work(
+        "sentry",
+        "Sentry",
+        "Look into errors, traces and releases.",
+        "https://mcp.sentry.dev/mcp",
+        "https://docs.sentry.io/product/sentry-mcp/",
+    ),
+    _work(
+        "cloudflare",
+        "Cloudflare",
+        "Manage Workers, storage and DNS.",
+        "https://mcp.cloudflare.com/mcp",
+        "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    ),
+    _work(
         "supabase",
         "Supabase",
         "Query and manage databases.",
@@ -1036,7 +1050,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         list_tools_async,
         oauth_client_kwargs,
         oauth_sign_in_state,
-        parse_server_headers,
+        connection_headers,
         probe_timeout,
     )
 
@@ -1056,7 +1070,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     flow.loading_tools = True
     tools = await list_tools_async(
         url = url,
-        headers = parse_server_headers(server),
+        headers = connection_headers(server),
         # Consent already happened for scoped and native sign-ins: discovery is a plain probe.
         timeout = probe_timeout(url, True, OAUTH_FLOW_WEB)
         if scoped or native

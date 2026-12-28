@@ -11,6 +11,7 @@ import weakref
 from types import SimpleNamespace
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 torch = pytest.importorskip("torch")
 
@@ -232,7 +233,7 @@ def test_a_card_that_reads_busy_right_after_the_release_is_read_again(
     monkeypatch.setattr(mg, "_device_context", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(mg, "_ReplicaWorker", lambda device: SimpleNamespace(close = lambda: None))
     monkeypatch.setattr(mg, "_smi_util_pct", lambda index: readings.pop(0))
-    monkeypatch.setattr(mg.time, "sleep", slept.append)
+    monkeypatch.setattr(mg.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: 100)
     monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (free, CARD_MIB))
     refused = router._build_replica(None)

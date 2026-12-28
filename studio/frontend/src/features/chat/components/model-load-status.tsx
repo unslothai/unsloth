@@ -107,7 +107,11 @@ export function ModelLoadCompactStatus({
       title={title}
     >
       <Spinner className="size-3.5 shrink-0" />
-      <span className="truncate">{label}</span>
+      <span
+        className={cn("truncate", typeof progressPercent === "number" && "@max-[36rem]/composer:sr-only")}
+      >
+        {label}
+      </span>
       {typeof progressPercent === "number" ? (
         <span className="shrink-0 tabular-nums">{Math.round(clampProgress(progressPercent))}%</span>
       ) : null}

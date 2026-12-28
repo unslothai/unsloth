@@ -3,6 +3,7 @@
 
 import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { getAuthSessionEpoch, hasSettledAuthSession } from "@/features/auth";
+// eslint-disable-next-line no-restricted-imports -- the index would load the Create pages with the app shell.
 import { useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect } from "react";
 import { loadOnboarding, saveOnboarding } from "./api";

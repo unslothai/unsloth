@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import urllib.error
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 _STUDIO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
@@ -1462,7 +1463,7 @@ def test_a_scanner_reading_the_new_files_only_delays_the_install(
         real(stage, install_dir)
 
     monkeypatch.setattr(installer, "swap_into_place", swap)
-    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    monkeypatch.setattr(installer.time, "sleep", own_thread_sleep(waits.append))
     install_dir = tmp_path / "rt"
     if installs:
         assert installer.install_mxc_release(install_dir)
@@ -1494,7 +1495,7 @@ def test_a_probe_waits_for_a_scanner_and_then_gives_its_verdict(tmp_path, monkey
             raise installer.mxc_runtime.MxcRuntimeBusy("could not be locked for launch")
         return "base-container"
 
-    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    monkeypatch.setattr(installer.time, "sleep", own_thread_sleep(waits.append))
     _auto_primary(monkeypatch, tmp_path, probe = probe)
     monkeypatch.setattr(
         installer, "_already_installed", lambda *_: pytest.fail("kept the old runtime")
@@ -1515,7 +1516,7 @@ def test_a_file_held_while_it_is_checked_only_delays_the_install(
         return real(path)
 
     monkeypatch.setattr(installer.mxc_runtime, "_sha256_file", sha256)
-    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    monkeypatch.setattr(installer.time, "sleep", own_thread_sleep(waits.append))
     assert installer.install_mxc_release(tmp_path / "rt")
     assert waits == list(installer._BUSY_DELAYS_S[:2])
 
@@ -1553,7 +1554,7 @@ def _hold(monkeypatch, name, operation, times):
     monkeypatch.setattr(Path, "open", path_open)
     monkeypatch.setattr(installer.tarfile, "open", tar_open)
     monkeypatch.setattr(Path, "unlink", unlink)
-    monkeypatch.setattr(installer.time, "sleep", waits.append)
+    monkeypatch.setattr(installer.time, "sleep", own_thread_sleep(waits.append))
     return waits
 
 

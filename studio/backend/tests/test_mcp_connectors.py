@@ -75,6 +75,9 @@ def _consent_server(*options):
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    # Discovery follows these, so a developer's own setting would point it away from the test's home.
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
     monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
     mcp_client._tool_cache.clear()
@@ -603,7 +606,7 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         "name": "files",
         "kind": "command",
         "revision": listed["cursor", "files"]["revision"],
-        "target": "npx",
+        "target": "npx fs-server",
         "auth": "oauth",
     }
     assert not any(

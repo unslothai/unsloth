@@ -60,6 +60,19 @@ export function closestDurationIndex(
   return bestIndex;
 }
 
+/** A page nobody touched stores its own empty values: those must not outrank the model loaded by the next visit. */
+export function storedByUntouchedPage<Params extends object>(
+  stored: { activePreset: string; currentParams: Params },
+  empty: Params,
+): boolean {
+  return (
+    stored.activePreset === DEFAULT_PRESET_NAME &&
+    (Object.keys(empty) as Array<keyof Params>).every(
+      (key) => (stored.currentParams[key] ?? null) === (empty[key] ?? null),
+    )
+  );
+}
+
 /** Stored recipes block only initial seeding. */
 export function shouldApplyModelDefaults(
   alreadySeeded: boolean,

@@ -21,6 +21,7 @@ afterEach(() => {
 });
 
 const {
+  askChatGenerationSupport,
   cancelChatGenerationRun,
   chatGenerationStopPlan,
   createChatGenerationRun,
@@ -269,6 +270,71 @@ test("a backend without chat runs selects the legacy path", async () => {
   globalThis.fetch = (async () =>
     new Response(null, { status: 404 })) as typeof fetch;
   assert.equal(await supportsChatGenerationRuns("thread-1"), false);
+});
+
+test("a question asked ahead is answered without a second request", async () => {
+  let calls = 0;
+  let status = 200;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ runs: [] }), { status });
+  }) as typeof fetch;
+  const signal = new AbortController().signal;
+  const supported = askChatGenerationSupport("thread-1");
+  assert.equal(calls, 1);
+  assert.equal(await supported(signal), true);
+  status = 404;
+  assert.equal(await askChatGenerationSupport("thread-1")(signal), false);
+  assert.equal(calls, 2);
+});
+
+test("a question that failed ahead is asked again on use", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    if (calls === 1) throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  assert.equal(await supported(new AbortController().signal), true);
+  assert.equal(calls, 2);
+});
+
+test("a Stop does not wait for a question asked ahead", async () => {
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      const fail = () => reject(init?.signal?.reason);
+      if (init?.signal?.aborted) fail();
+      init?.signal?.addEventListener("abort", fail);
+    })) as typeof fetch;
+  const stop = new AbortController();
+  const supported = askChatGenerationSupport("thread-1")(stop.signal);
+  stop.abort();
+  await assert.rejects(supported, { name: "AbortError" });
+});
+
+test("a Stop after the early answer starts nothing", async () => {
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    init?.signal?.throwIfAborted();
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(supported(AbortSignal.abort()), { name: "AbortError" });
+});
+
+test("an old early answer is asked again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  assert.equal(await supported(new AbortController().signal), true);
+  assert.equal(calls, 2);
 });
 
 test("durable admission survives the network drop of a locked phone", async () => {

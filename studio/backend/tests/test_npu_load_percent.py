@@ -9,6 +9,7 @@ from utils.hardware import hardware as hw
 
 # 0x1a5c9, as Get-PnpDeviceProperty returns DEVPKEY_GPU_LUID.
 _NPU_LUID = 107977
+_LUID_AT_START = hw._npu_luid_at
 _COUNTERS = (
     # Processes on one engine add up; the busiest engine wins.
     "pid_10_luid_0x00000000_0x0001a5c9_phys_0_eng_0_engtype_Compute|30\n"
@@ -35,7 +36,7 @@ def host(monkeypatch):
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "_npu_load_cache", None, raising = False)
     monkeypatch.setattr(hw, "_npu_luid", None, raising = False)
-    monkeypatch.setattr(hw, "_npu_luid_at", 0.0, raising = False)
+    monkeypatch.setattr(hw, "_npu_luid_at", _LUID_AT_START)
     monkeypatch.setattr(hw, "_npu_hardware", {"present": True, "supported": True}, raising = False)
     clock = _Clock()
     monkeypatch.setattr(hw, "time", clock)
@@ -97,6 +98,12 @@ def test_a_missing_luid_is_looked_up_once_a_minute(host):
     assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 2
 
 
+def test_the_first_sample_looks_up_the_luid_even_right_after_boot(host):
+    host["clock"].now = 5.0
+    assert hw.npu_load_percent() == 42.5
+    assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 1
+
+
 def test_an_idle_npu_reads_zero(host):
     host["counters"] = "pid_10_luid_0x00000000_0x0001a5c9_phys_0_eng_0_engtype_Compute|0\n"
     assert hw.npu_load_percent() == 0.0
@@ -137,12 +144,13 @@ def test_an_idle_npu_missing_from_the_counters_keeps_its_luid(host):
 
 
 def test_a_luid_that_left_the_counters_is_looked_up_again(host):
+    host["clock"].now = 0.0
     assert hw.npu_load_percent() == 42.5
     host["counters"] = None
-    host["clock"].now += 30.0
+    host["clock"].now += 10.0
     assert hw.npu_load_percent() is None
     host["counters"] = _COUNTERS
-    host["clock"].now += 30.0
+    host["clock"].now += 10.0
     assert hw.npu_load_percent() == 42.5
     assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 2
 
