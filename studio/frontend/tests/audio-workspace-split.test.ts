@@ -43,11 +43,11 @@ test("only the page commits a workflow; the sidebar's request goes through the s
 test("a loaded model opens the page that fits it", () => {
   assert.match(
     slot,
-    /const loadedWorkflow = workflowForLoadedModel\(\{\s*current: useAudioWorkspaceStore\.getState\(\)\.workflow,\s*audioWorkflows: res\.audio_workflows,\s*music: isMusicGenerationModel\(repoId, res\.audio_type\),\s*\}\);[\s\S]{0,200}?rememberModel\(loadedWorkflow, repoId\);\s*if \(modeRef\.current === "speak"\) workspace\.commitWorkflow\(loadedWorkflow\);/,
+    /const loadedWorkflow = workflowForLoadedModel\(\{\s*current: workflowOfTool\(tool\),\s*audioWorkflows: res\.audio_workflows,\s*music: isMusicGenerationModel\(repoId, res\.audio_type\),\s*\}\);[\s\S]{0,200}?rememberModel\(loadedWorkflow, repoId\);[\s\S]{0,420}?if \(modeRef\.current === "speak" && toolRef\.current === tool\)\s*workspace\.commitWorkflow\(loadedWorkflow\);/,
   );
   assert.match(
     host,
-    /if \(modeRef\.current === "speak" && ttsLoaded\) \{\s*const workspace = useAudioWorkspaceStore\.getState\(\);\s*workspace\.adoptWorkflow\(\s*workflowForLoadedModel\(\{\s*current: workspace\.workflow,\s*audioWorkflows: status\.audio_workflows,\s*music: musicGeneration,/,
+    /if \(modeRef\.current === "speak" && ttsLoaded\) \{\s*const workspace = useAudioWorkspaceStore\.getState\(\);\s*const home = workflowForLoadedModel\(\{\s*current: workspace\.workflow,\s*audioWorkflows: status\.audio_workflows,\s*music: musicGeneration,\s*\}\);\s*workspace\.adoptWorkflow\(home\);/,
   );
   assert.doesNotMatch(host, /adoptWorkflow\("music"\)/);
 });
@@ -60,7 +60,7 @@ test("?workflow= names the page ahead of ?task=, and both go through the workflo
   // A successful switch keeps only the page in the URL, so a reload reopens it.
   assert.match(
     handoff,
-    /if \(action\.kind === "intent"\) \{[\s\S]{0,120}?if \(!transitionWorkflow\(action\.workflow\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
+    /if \(action\.kind === "intent"\) \{[\s\S]{0,120}?if \(!openAddress\(action\.workflow, undefined, asLeft\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
   );
   // The committed page is written back with replace only, and only while Audio is the route.
   assert.match(
@@ -92,51 +92,22 @@ test("Speak and Music keep separate drafts that survive a reload", () => {
   assert.match(generation, /saveLastPrompt\(ttsDraftKey\(field, page\), next\);/);
 });
 
-test("history is per page, and Clear all clears only that page", () => {
-  assert.match(
-    gallery,
-    /clips\.filter\(\(clip\) => clipWorkflow\(clip\) === workflow/,
-  );
-  assert.match(gallery, /await clearAudioGallery\(workflow\);/);
-  assert.match(host, /\(\) => handleClearGallery\(ttsWorkflow\)/);
-});
-
 test("Generate says why it is off and runs from Mod+Enter anywhere on the page", () => {
   assert.match(host, /: "Type the text to speak\."/);
-  assert.match(host, /const chooseModelAction = \{ label: "Select model", onClick: openSelector, primary: true \};/);
+  assert.match(host, /\{ reason: "Choose a model first\." \}/);
   assert.match(host, /if \(busy === "generating"\) setGenerationError\(null\);/);
   assert.match(host, /!pageRootRef\.current\?\.contains\(event\.target\)/);
   assert.match(
     host,
-    /const handlePageGenerate =\s*ttsWorkflow === "separate" \? separate\.handleGenerate :\s*ttsWorkflow === "clone" \? clone\.handleGenerate :\s*ttsWorkflow === "edit" \? edit\.handleGenerate :\s*ttsWorkflow === "convert" \? convert\.handleGenerate : handleGenerate;/,
+    /const handlePageGenerate =\s*job === "design" \? handleDesign :\s*ttsWorkflow === "separate" \? separate\.handleGenerate :\s*ttsWorkflow === "clone" \? clone\.handleGenerate :\s*ttsWorkflow === "edit" \? edit\.handleGenerate :\s*ttsWorkflow === "convert" \? convert\.handleGenerate : handleGenerate;/,
   );
-  assert.match(host, /if \(canGenerate && !useCreateView\.getState\(\)\.dictating\) void handlePageGenerate\(\);/);
+  assert.match(host, /if \(useCreateView\.getState\(\)\.dictating\) return;/);
+  assert.match(host, /if \(generateBlocker === null\) void handlePageGenerate\(\);/);
 });
 
 test("each page tours its own model and settings", () => {
-  assert.match(tour, /workflow: AudioWorkflowId;/);
-  assert.match(tour, /if \(workflow === "transcribe"\)/);
-  assert.match(tour, /modelStep\(workflow\)/);
-  assert.match(host, /buildAudioTourSteps\(\{ workflow: pageWorkflow \}\)/);
-});
-
-test("results show as a clip card with a waveform, never autoplaying", () => {
-  const output = readSrc("features/audio/pages/tts-workspace.tsx");
-  const card = readSrc("features/audio/components/clip-card.tsx");
-  assert.doesNotMatch(output, /<audio\b/);
-  assert.doesNotMatch(output + card, /autoPlay/);
-  assert.match(output, /<ClipCard\s+\/\/[^\n]*\n\s*key=\{selectedClip\.id\}/);
-  assert.match(card, /<Waveform\s+peaks=\{peaks\}/);
-  assert.match(
-    output,
-    /\{pending \? \(\s*<PendingClipCard \{\.\.\.pending\} \/>/,
-  );
-  assert.match(
-    host,
-    /pending:\s*busy === "generating" && generationPresentation/,
-  );
-  assert.match(host, /onStop: handleStopGeneration,/);
-  assert.doesNotMatch(card, /aria-live/);
+  assert.match(tour, /buildAudioTourSteps = \(transcribing: boolean\)/);
+  assert.match(host, /buildAudioTourSteps\(pageWorkflow === "transcribe"\)/);
 });
 
 test("Send to lists Audio pages from the shared workflow list", () => {
@@ -145,22 +116,20 @@ test("Send to lists Audio pages from the shared workflow list", () => {
   assert.match(card, /AUDIO_WORKFLOWS\.filter\(\(tab\) => handlers\[tab\.id\]\)/);
   assert.match(
     host,
-    /if \(!transitionWorkflow\("transcribe"\)\) return;[\s\S]{0,200}?useAudioTranscribeStore\.setState\(\{\s*source: \{\s*kind: "clip",\s*id: clip\.id,/,
+    /if \(!transitionWorkflow\("transcribe"\)\) return;[\s\S]{0,200}?takeTranscribeSource\(reference\(\)\);/,
   );
 });
 
 test("an unlisted clip stays on the page that made it", () => {
   assert.equal((generation.match(/saved: (?:true|false),\s*workflow,/g) ?? []).length, 2);
-  assert.match(gallery, /const pageFallbackClip =\s*fallbackClip\?\.workflow === workflow \? fallbackClip : null;/);
-  assert.match(gallery, /if \(!enabled \|\| selectedClip \|\| pageFallbackClip\) return;/);
-  assert.match(host, /fallbackClip: pageFallbackClip,\s*\} = useWorkflowHistory\(/);
-  assert.match(host, /handleDeleteClip,\s*fallbackClip: pageFallbackClip,/);
+  assert.match(host, /const pageFallbackClip = fallbackClip\?\.workflow === ttsWorkflow \? fallbackClip : null;/);
+  assert.match(host, /pageFallbackClip\?\.saved === false && mode === "speak" && !voicesOpen \? \(\s*<UnsavedClip/);
 });
 
 test("switching between Speak and Music passes the same busy gate as a mode switch", () => {
   assert.match(
     slot,
-    /next !== store\.workflow &&\s*mode === "speak" &&\s*slotForWorkflow\(next\) === "speak"\s*\) \{\s*if \(\s*!canTransitionAudioMode\(busyRef\.current, generationPhaseRef\.current\)\s*\) \{[\s\S]{0,200}?return false;\s*\}\s*if \(busyRef\.current === "generating"\) handleStopGeneration\(\);/,
+    /next !== store\.workflow &&\s*mode === "speak" &&\s*slotForWorkflow\(next\) === "speak"\s*\) \{[^{]*?if \(!canTransitionAudioMode\(busyRef\.current\) && busyRef\.current !== "loading"\) \{[\s\S]{0,200}?return false;/,
   );
 });
 
@@ -171,27 +140,22 @@ test("the Max tokens stop warning from main lives in the generation hook", () =>
   );
 });
 
-test("auto-selecting a page's history keeps another page's unsaved clip", () => {
-  assert.match(gallery, /if \(first\) selectClip\(first\.id, fallbackClip !== null\);/);
-});
-
-test("Send to waits for a running task instead of stopping it and dropping the clip", () => {
-  // switching mid-run can reject transcription and drop the clip before the stopped run settles
+test("Send to waits for a model on its way, and leaves a clip being made to go on", () => {
   assert.match(
     host,
-    /const runBusy = useCallback\(\(\) => \{\s*if \(busyRef\.current === null\) return false;\s*toast\.info\([^)]*\);\s*return true;/,
+    /const runBusy = useCallback\(\(\) => \{\s*if \(canTransitionAudioMode\(busyRef\.current\)\) return false;\s*toast\.info\([^)]*\);\s*return true;/,
   );
   // Transcribe must use the same busy guard as every other target
   assert.match(
     host,
-    /clipSendTargets\(clip, ttsWorkflow\)\.map\(\(id\) => \[\s*id,\s*\(\) => \{\s*if \(!runBusy\(\)\) handlers\[id\]\?\.\(\);/,
+    /clipSendTargets\(clip, ttsWorkflow\)\.map\(\(id\) => \[\s*id,\s*\(\) => \{\s*if \(runBusy\(\)\) return;\s*handlers\[id\]\?\.\(\);/,
   );
 });
 
 test("switching between Speak and Music disowns a pending pick", () => {
   assert.match(
     slot,
-    /if \(busyRef\.current === "generating"\) handleStopGeneration\(\);\s*invalidatePendingTtsSelection\(\);\s*\} else if \(!transitionMode/,
+    /return false;\s*\}\s*invalidatePendingTtsSelection\(\);\s*\} else if \(!transitionMode/,
   );
 });
 

@@ -71,9 +71,19 @@ def _query_vector(query: str, model: str):
     memo = _query_vectors.get()
     key = (model, query)
     if memo is not None and key in memo:
+        if isinstance(memo[key], Exception):
+            raise memo[key]
         return memo[key]
     # Take identity from the encode, not the process: a concurrent ST failure may have swapped it.
-    vectors, identity = embeddings.encode_with_identity([query], model_name = model, normalize = True)
+    try:
+        vectors, identity = embeddings.encode_with_identity(
+            [query], model_name = model, normalize = True
+        )
+    except Exception as exc:
+        # The same look-up with fewer passages must not wait for a dead embedder again.
+        if memo is not None:
+            memo[key] = exc
+        raise
     if memo is not None:
         memo[key] = (vectors[0], identity)
     return vectors[0], identity

@@ -292,7 +292,7 @@ def test_audio_clips_and_stems_save_natively():
     assert "savedFileName = await downloadUrl(url, filename);" in save_audio
     assert 'toast.success("Audio saved", { description: savedFileName });' in save_audio
     assert "if (isDownloadCancelled(error)) return;" in save_audio
-    for page in ("hooks/use-audio-gallery.tsx", "pages/separate-page.tsx"):
+    for page in ("hooks/use-audio-gallery.tsx", "records/record-download.ts"):
         assert "saveAudio(" in _ui_source(FRONTEND / "features/audio" / page)
 
     streaming = helper[helper.index("export async function downloadBlobStreaming") :]
@@ -1968,7 +1968,7 @@ def test_image_train_rail_matches_create_and_header():
     # Canonical Tailwind v4 spacing steps only: `8.0` or `08` emit no pr- rule.
     step = r"(?:0|[1-9]\d*)(?:\.(?:25|5|75))?"
     rail = re.search(
-        r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,376px\),"
+        r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,336px\),"
         rf"calc\(100%-var\(--media-header-min-width,13rem\)\+--spacing\(({step})\)\)\)\](?=[\s\"])",
         layout,
     )
@@ -2192,9 +2192,13 @@ def test_the_top_bar_height_follows_the_ui_scale():
 
 def test_the_media_rail_fallback_is_the_width_hook_fallback():
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
-    for kind, page in (("images", IMAGES_PAGE), ("audio", AUDIO_PAGE)):
+    default = re.search(r"const MEDIA_RAIL_WIDTH_DEFAULT = (\d+);", hook).group(1)
+    for panel in (CREATE_LAYOUT, DIFFUSION_TRAIN_PANEL):
+        fallbacks = re.findall(r"var\(--media-rail-width,(\d+)px\)", _ui_source(panel))
+        assert fallbacks and set(fallbacks) == {default}, (panel, fallbacks)
+    for kind, page in (("images", IMAGES_PAGE), ("video", VIDEO_PAGE), ("audio", AUDIO_PAGE)):
         block = hook.split(f"  {kind}: createPanelWidthStore(", 1)[1].split("}),", 1)[0]
-        assert re.search(r"fallback: 376,", block), (kind, block)
+        assert "fallback: MEDIA_RAIL_WIDTH_DEFAULT," in block, (kind, block)
         source = page.read_text(encoding = "utf-8")
         assert f'useMediaRailWidth("{kind}")' in source, page
         root = source.split('{...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}', 1)

@@ -2595,7 +2595,6 @@ export const Thread: FC<{
   );
   const activeThreadId = useShownThreadId();
   const threadId = targetThreadId ?? activeThreadId ?? null;
-  // Turn ticks would count a character chat's hidden turns.
   const inCharacterChat = useInCharacterChat();
   const aui = useAui();
   useThreadForkCounts();
@@ -2831,7 +2830,7 @@ export const Thread: FC<{
             </AuiIf>
           )}
 
-          {inCharacterChat ? null : <TurnNavigator viewportRef={viewportElRef} />}
+          <TurnNavigator viewportRef={viewportElRef} />
 
           {/* Drop-in for ThreadPrimitive.Messages that mounts only the rows near the reader; completeProgressiveMounts mounts all. One shared element per row (#9042), see thread-window.ts. */}
           <ProgressiveMessages

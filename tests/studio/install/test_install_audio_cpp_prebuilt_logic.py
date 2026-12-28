@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = PACKAGE_ROOT / "studio" / "install_audio_cpp_prebuilt.py"
@@ -1813,7 +1814,7 @@ def _windows_refuses_the_new_tree(monkeypatch, times):
 
     for module in (M, M.core):
         monkeypatch.setattr(module, "os", FakeOs())
-    monkeypatch.setattr(M.core.time, "sleep", waits.append)
+    monkeypatch.setattr(M.core.time, "sleep", own_thread_sleep(waits.append))
     return waits
 
 
@@ -1872,7 +1873,7 @@ def test_ctrl_c_while_waiting_puts_the_old_runtime_back(monkeypatch, tmp_path):
     def ctrl_c(_delay):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(M.core.time, "sleep", ctrl_c)
+    monkeypatch.setattr(M.core.time, "sleep", own_thread_sleep(ctrl_c))
     with pytest.raises(KeyboardInterrupt):
         _main_install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), "--force")
     assert _tree_digest(root) == before

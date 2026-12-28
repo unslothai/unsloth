@@ -5177,11 +5177,14 @@ $PackagedFrontend = Test-PackagedFrontend `
     -LocalInstall "$($env:STUDIO_LOCAL_INSTALL)" `
     -IndexPath (Join-Path $DistDir "index.html") `
     -ProjectFilePath (Join-Path $PackageDir "pyproject.toml")
+# A wheel brings the finished pages and no source: a build there can only fail.
+$NothingToBuild = (Test-Path -LiteralPath (Join-Path $DistDir "index.html") -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $FrontendDir "src") -PathType Container)
 $NeedFrontendBuild = $true
 if ($SkipFrontend) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (Tauri)"
-} elseif ($IsPipInstall -or $PackagedFrontend) {
+} elseif ($IsPipInstall -or $PackagedFrontend -or $NothingToBuild) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (pip install)"
 } elseif (Test-Path $DistDir) {

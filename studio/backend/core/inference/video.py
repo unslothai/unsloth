@@ -344,9 +344,11 @@ from .diffusion_native_quant import (
     quantise_host_linears_on,
 )
 from .diffusion_batched import (
+    HOST_MEMORY_DETAIL,
     host_memory_load_error,
     is_oom_error,
     raise_if_host_memory_error,
+    ran_out_of_host_memory,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
 from .diffusion_load_stop import load_stop_scope, raise_if_load_stopped, stops_between_layers
@@ -9248,6 +9250,8 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
         native_memory = _native_memory_failure(exc)
         if native_memory:
             return f"{VIDEO_GENERATION_FAILED_MSG} {native_memory}"
+        if ran_out_of_host_memory(exc):
+            return f"{VIDEO_GENERATION_FAILED_MSG} {HOST_MEMORY_DETAIL}"
         if _is_out_of_memory(exc):
             if (
                 request_shape is not None

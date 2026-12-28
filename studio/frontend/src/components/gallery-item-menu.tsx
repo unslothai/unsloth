@@ -116,7 +116,8 @@ export function GalleryItemMenu({
         align="end"
         // Pointer-opened: returning focus would ring the tile and keep its icons in view.
         onCloseAutoFocus={(event) => {
-          if (overlay && !byKeyboard.current) event.preventDefault();
+          const typing = document.activeElement instanceof HTMLInputElement;
+          if (typing || (overlay && !byKeyboard.current)) event.preventDefault();
           byKeyboard.current = false;
         }}
         className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu menu-flat-destructive w-56"
