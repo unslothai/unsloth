@@ -59,7 +59,6 @@ def _others_mib(ordinal: Optional[int]) -> Optional[int]:
 
 
 def _video_companions(family: Any, picked: str) -> tuple[str, ...]:
-    """What a video model also reads from the folder of its checkpoint, else from the Hub."""
     if getattr(family, "is_moe", False):
         from .video_moe_pair import moe_partner_filename
         partner = moe_partner_filename(picked)
