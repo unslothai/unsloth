@@ -77,8 +77,9 @@ def test_inductor_reads_the_env_name():
     del torch
     code = textwrap.dedent(
         """
-        import torch._inductor.config as c
-        print(c.quiesce_async_compile_pool)
+        import torch, torch._inductor.config as c
+        print(torch.__version__)
+        print(getattr(c, "quiesce_async_compile_pool", "absent"))
         """
     )
     env = dict(os.environ, **{QUIESCE_ENV: "0"})
@@ -86,7 +87,13 @@ def test_inductor_reads_the_env_name():
         [sys.executable, "-c", code], env = env, capture_output = True, text = True, timeout = 120
     )
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip().splitlines()[-1] == "False"
+    version, value = out.stdout.strip().splitlines()[-2:]
+    if value == "absent":
+        # Older Inductor (e.g. torch 2.6) has no such option and ignores the env; from 2.10 it must exist.
+        major, minor = (int(p) for p in version.split(".")[:2])
+        assert (major, minor) < (2, 10), f"torch {version} lost quiesce_async_compile_pool"
+        pytest.skip(f"torch {version} predates quiesce_async_compile_pool")
+    assert value == "False"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "fork only")
@@ -116,5 +123,6 @@ def test_gate_matches_this_interpreter():
     out = subprocess.run(
         [sys.executable, "-I", "-c", code], capture_output = True, text = True, timeout = 60
     )
+    assert out.returncode == 0 and out.stdout.strip() in ("ok", "lost"), out
     lost = out.stdout.strip() == "lost"
     assert lost is python_has_pool_refork_hang(sys.version_info[:3], sys.platform), out

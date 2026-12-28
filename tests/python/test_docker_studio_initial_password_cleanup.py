@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The owner's UNSLOTH_STUDIO_PASSWORD is staged in /run/unsloth for unsloth-studio-run.
-A managed account's tool process runs as uid 0 with no capabilities and may read /run,
-so the plaintext has to go once Studio has stored the password."""
+"""A uid 0 tool process with no capabilities may read /run, so the staged password must be removed."""
 
 from __future__ import annotations
 

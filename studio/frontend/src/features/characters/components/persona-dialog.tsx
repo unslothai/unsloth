@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { errorMessage } from "@/lib/error-message";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,18 +16,23 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useNativeFileDrop } from "@/features/native-intents";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
-import { ImageUpload01Icon } from "@hugeicons/core-free-icons";
+import { moveWindowDraft, setWindowDraft, useWindowForm } from "@/stores/window-drafts";
+import { ImageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useObjectUrl } from "@/hooks/use-object-url";
 import { useEffect, useState } from "react";
 import { createPersona, removePersonaAvatar, updatePersona, uploadPersonaAvatar } from "../api";
-import { applyAvatarChoice, AVATAR_ACCEPT, avatarFits, type AvatarChoice } from "../avatar-upload";
+import { applyAvatarChoice, AVATAR_ACCEPT, AVATAR_EXTENSIONS, avatarFits, type AvatarChoice } from "../avatar-upload";
 import { useCharactersStore } from "../store";
 import type { Persona } from "../types";
 import { Portrait } from "./portrait";
+
+const draftKey = (id = "new") => `persona:${id}`;
 
 type PersonaDialogProps = {
   open: boolean;
@@ -36,22 +42,28 @@ type PersonaDialogProps = {
 
 export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
   const t = useT();
-  const [name, setName] = useState("");
-  const [about, setAbout] = useState("");
-  const [isDefault, setIsDefault] = useState(false);
-  const [avatar, setAvatar] = useState<AvatarChoice>(null);
   const [saving, setSaving] = useState(false);
   // A persona this dialog created, kept so a retry after a failed portrait upload updates it.
   const [created, setCreated] = useState<Persona | null>(null);
+  const { field, forget } = useWindowForm(open ? draftKey((persona ?? created)?.id) : null, () => ({
+    name: persona?.name ?? "",
+    about: persona?.description ?? "",
+    isDefault: persona?.isDefault ?? false,
+    avatar: null as AvatarChoice,
+  }));
+  const [name, setName] = field("name");
+  const [about, setAbout] = field("about");
+  const [isDefault, setIsDefault] = field("isDefault");
+  const [avatar, setAvatar] = field("avatar");
   const previewUrl = useObjectUrl(avatar instanceof File ? avatar : null);
-  useEffect(() => {
-    if (!open) return;
-    setName(persona?.name ?? "");
-    setAbout(persona?.description ?? "");
-    setIsDefault(persona?.isDefault ?? false);
-    setAvatar(null);
-    setCreated(null);
-  }, [open, persona]);
+  const drop = useNativeFileDrop({
+    onFiles: ([file]) => {
+      if (file && avatarFits(file, t)) setAvatar(file);
+    },
+    accept: AVATAR_EXTENSIONS,
+    multiple: false,
+  });
+  useEffect(() => setCreated(null), [open, persona]);
 
   async function save() {
     if (!name.trim()) return;
@@ -62,11 +74,13 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
         ? await updatePersona(existing.id, { name: name.trim(), description: about, ...(isDefault ? { isDefault: true } : {}) })
         : await createPersona({ name: name.trim(), description: about, isDefault });
       if (!existing) {
+        moveWindowDraft(draftKey(), draftKey(saved.id));
         setCreated(saved);
         useCharactersStore.getState().upsertPersona(saved);
       }
       saved = await applyAvatarChoice(saved, avatar, uploadPersonaAvatar, removePersonaAvatar);
       useCharactersStore.getState().upsertPersona(saved);
+      setWindowDraft(draftKey(saved.id), null);
       if (saved.isDefault) await useCharactersStore.getState().refreshPersonas().catch(() => undefined);
       onClose();
     } catch (error) {
@@ -93,7 +107,11 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
             void save();
           }}
         >
-          <div className="flex items-center gap-4">
+          <div
+            ref={drop.ref}
+            {...drop.dragHandlers}
+            className={cn("-m-2 flex items-center gap-4 rounded-2xl p-2", drop.dragging && "ring-2 ring-primary")}
+          >
             <Portrait
               kind="persona"
               subject={{ id: persona?.id, name: name || "?", hasAvatar: showAvatar, avatarRev: persona?.avatarRev ?? 0 }}
@@ -111,7 +129,7 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
                   })
                 }
               >
-                <HugeiconsIcon icon={ImageUpload01Icon} strokeWidth={1.75} className="size-icon" />
+                <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className="size-icon" />
                 {showAvatar ? t("characters.editor.changePicture") : t("characters.editor.uploadPicture")}
               </Button>
               {showAvatar ? (
@@ -147,7 +165,14 @@ export function PersonaDialog({ open, persona, onClose }: PersonaDialogProps) {
             <Switch checked={isDefault} onCheckedChange={setIsDefault} disabled={persona?.isDefault} />
           </label>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                forget();
+                onClose();
+              }}
+            >
               {t("common.cancel")}
             </Button>
             <Button type="submit" variant="dark" disabled={!name.trim() || saving}>

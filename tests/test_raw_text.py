@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal test for raw text training, without heavy dependencies."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import sys
 import os
@@ -57,8 +57,6 @@ TextPreprocessor = raw_text_module.TextPreprocessor
 
 
 def test_raw_text_loader():
-    """Test basic RawTextDataLoader functionality."""
-
     class MockTokenizer:
         def __init__(self):
             self.eos_token = "</s>"
@@ -221,13 +219,12 @@ def test_raw_text_loader():
         print("All tests passed!")
         return True
 
-    # No broad except here: swallowing failures made every assertion above unable to fail.
+    # No broad except here: swallowing failures would make the assertions unable to fail.
     finally:
         os.unlink(test_file)
 
 
 def test_clean_text_keeps_text_in_any_script():
-    """Top level on purpose: an assertion inside test_raw_text_loader used to be swallowed."""
     preprocessor = TextPreprocessor()
     for script_text in [
         "Le caf\u00e9 \u00e9tait tr\u00e8s bon.",
@@ -257,7 +254,6 @@ def test_clean_text_keeps_text_in_any_script():
 
 
 def test_clean_text_drops_invisible_characters():
-    """The control for the test above: invisible characters are still removed."""
     preprocessor = TextPreprocessor()
     for raw, expected in [
         ("a\x00b", "ab"),
@@ -299,9 +295,6 @@ def test_clean_text_decision_cannot_drift_between_interpreters():
 
 
 def test_smart_chunk_text_single_chunk_no_eos_returns_plain_list():
-    """smart_chunk_text's single-chunk branch must return a plain list for input_ids even without an
-    eos_token_id, like the multi-chunk branch's unconditional tolist()/list() conversion."""
-
     class MockTensor:
         def __init__(self, data):
             self.data = data
@@ -352,8 +345,6 @@ def test_smart_chunk_text_single_chunk_no_eos_returns_plain_list():
 
 
 def test_smart_chunk_text_no_eos_on_intermediate_full_chunks():
-    """Only the final chunk gets EOS; mid-stride chunks stay exactly chunk_size long."""
-
     class WordTokenizer:
         def __init__(self):
             self.eos_token = "</s>"
@@ -377,7 +368,7 @@ def test_smart_chunk_text_no_eos_on_intermediate_full_chunks():
         ):
             return " ".join(f"word_{i}" for i in token_ids)
 
-    text = " ".join(f"w{i}" for i in range(37))  # several full chunks plus a short tail
+    text = " ".join(f"w{i}" for i in range(37))
     loader = RawTextDataLoader(WordTokenizer(), chunk_size = 10, stride = 3)
 
     tokenized_chunks = loader.chunk_text(text, return_tokenized = True)
@@ -408,8 +399,6 @@ def test_smart_chunk_text_no_eos_on_intermediate_full_chunks():
 
 
 def test_load_from_file_skips_non_object_json_lines():
-    """Non-object .jsonl lines (valid JSON, not dicts) are skipped, not fatal."""
-    # Each case would hit data[field] and raise TypeError without the isinstance guard.
     with tempfile.NamedTemporaryFile("w", suffix = ".jsonl", delete = False) as f:
         f.write('"context"\n["text", "x"]\n42\n{"text": "keep this"}\n')
         path = f.name
@@ -424,8 +413,7 @@ def test_load_from_file_skips_non_object_json_lines():
 
 
 def test_smart_chunk_text_empty_input_returns_no_chunks():
-    """Empty or whitespace text must yield no chunks; this tokenizer keeps a token per char, so a
-    len(tokens)==0 check would miss whitespace, hence the text.strip() guard."""
+    """This tokenizer keeps whitespace tokens, so only the text.strip() guard catches blank text."""
 
     class WhitespacePreservingTokenizer:
         def __init__(self, eos_token_id):
@@ -454,7 +442,6 @@ def test_smart_chunk_text_empty_input_returns_no_chunks():
         loader = RawTextDataLoader(
             WhitespacePreservingTokenizer(eos_token_id), chunk_size = 2048, stride = 512
         )
-        # Whitespace tokenizes to >0 tokens, so [] proves the pre-tokenize guard.
         assert len(loader.tokenizer("   \n\t  ")["input_ids"]) > 0
         for text in ("", "   \n\t  "):
             for return_tokenized in (True, False):
@@ -473,8 +460,6 @@ def test_smart_chunk_text_empty_input_returns_no_chunks():
 
 
 def test_negative_stride_is_rejected():
-    """A negative stride passes both checks yet silently drops tokens between chunks; reject it."""
-
     class CharTokenizer:
         def __init__(self):
             self.eos_token = "</s>"
@@ -522,9 +507,6 @@ def test_negative_stride_is_rejected():
 
 
 def test_load_from_files_all_empty_raises():
-    """All-empty file list must raise (like load_from_file) instead of returning
-    a 0-row text-column dataset in return_tokenized mode."""
-
     class WhitespacePreservingTokenizer:
         eos_token = "</s>"
         eos_token_id = 2
@@ -562,8 +544,6 @@ def test_load_from_files_all_empty_raises():
 
 
 def test_validate_dataset_handles_tokenized_and_text_columns():
-    """input_ids datasets need a tokenizer to decode for validation; without one it raises ValueError."""
-
     class MockTokenizer:
         def __init__(self):
             self.eos_token = "</s>"
@@ -650,14 +630,13 @@ def test_validate_dataset_handles_tokenized_and_text_columns():
 
 
 def test_validate_dataset_accepts_objects_without_column_names():
-    """Do not dispatch on column_names: it would reject mapping-like inputs that dataset['text'] accepts."""
+    """Do not dispatch on column_names: it would reject inputs that dataset['text'] accepts."""
 
     preprocessor = TextPreprocessor()
     texts = ["first sample with enough characters", "second sample with enough characters"]
     longest = max(len(t) for t in texts)
 
     class DuckTypedDataset:
-        # Only __len__ + __getitem__, the pre-existing implicit contract.
         def __init__(self, data):
             self.data = data
 
@@ -731,8 +710,6 @@ def test_validate_dataset_streams_instead_of_materialising_columns():
 
 
 def test_validate_dataset_reports_zero_min_length_when_nothing_has_content():
-    """min_length must be 0, not inf, when no sample has content, so normalise it outside the guard."""
-
     preprocessor = TextPreprocessor()
 
     for label, texts in (("all blank", ["", "   ", "\n"]), ("no rows", [])):
@@ -840,7 +817,6 @@ def test_chunk_size_one_keeps_the_final_eos_overflow():
 
 
 def test_add_structure_tokens_leaves_code_blocks_alone():
-    """A `# comment` inside a fenced block is code, not a chapter heading."""
     text = (
         "# Title\n\n"
         "```python\n# install deps\n## not a section\nimport os\n```\n\n"

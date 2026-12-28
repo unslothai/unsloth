@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checkpoint scanning utilities for discovering training runs and checkpoints."""
-
 from __future__ import annotations
 
 import json
@@ -50,9 +48,9 @@ class _History:
         self._conn = None
         self._dirs: Optional[list] = None
         self._pairs: Optional[list] = None
+        self._qat: Optional[list] = None
 
     def _fetch(self, sql: str) -> list:
-        # A failed open or query is retried by the next run, as when each run opened its own connection.
         if self._conn is None:
             self._conn = get_connection()
         return self._conn.execute(sql).fetchall()
@@ -68,8 +66,26 @@ class _History:
             ]
         return self._dirs
 
+    def qat_rows(self) -> list:
+        if self._qat is None:
+            rows = []
+            for row in self._fetch(
+                "SELECT output_dir, config_json FROM training_runs"
+                " WHERE output_dir IS NOT NULL AND config_json LIKE '%qat_scheme%'"
+                " ORDER BY started_at DESC"
+            ):
+                try:
+                    config = json.loads(row["config_json"] or "{}")
+                except Exception:
+                    continue
+                if isinstance(config, dict) and config.get("qat_scheme"):
+                    rows.append(
+                        (row["output_dir"], str(config["qat_scheme"]), config.get("qat_distill"))
+                    )
+            self._qat = rows
+        return self._qat
+
     def model_projects(self) -> list:
-        """Distinct (model_name, project_name), in order of their newest run."""
         if self._pairs is None:
             pairs = {}
             for row in self._fetch(
@@ -99,7 +115,6 @@ class _History:
 def _infer_base_model_from_history(
     checkpoint_dir: Path, history: Optional[_History] = None
 ) -> Optional[str]:
-    """Best-effort base-model lookup using persisted Unsloth run metadata."""
     own_history = history is None
     if own_history:
         history = _History()
@@ -142,8 +157,30 @@ def _lookup_base_model(checkpoint_dir: Path, history: _History) -> Optional[str]
     return None
 
 
-# trainer_state.json reaches MBs on long runs. Files changed within the settle window are not
-# cached: a coarse filesystem clock can give a same-size rewrite identical timestamps.
+def _lookup_qat_run(checkpoint_dir: Path, history: _History) -> Optional[Tuple[str, object]]:
+    # A run's final save is its output_dir; an intermediate one is output_dir/checkpoint-N.
+    candidates = {os.path.realpath(checkpoint_dir)}
+    if _CHECKPOINT_STEP_RE.match(checkpoint_dir.name):
+        candidates.add(os.path.realpath(checkpoint_dir.parent))
+    for output_dir, qat_scheme, qat_distill in history.qat_rows():
+        if os.path.realpath(str(output_dir)) in candidates:
+            return qat_scheme, qat_distill
+    return None
+
+
+def qat_training_run(checkpoint_path: Optional[str]) -> Optional[Tuple[str, object]]:
+    if not checkpoint_path:
+        return None
+    history = _History()
+    try:
+        return _lookup_qat_run(Path(checkpoint_path), history)
+    except Exception:
+        return None
+    finally:
+        history.close()
+
+
+# Files changed within the settle window aren't cached: coarse clocks can give rewrites identical stats.
 _LOSS_CACHE: "OrderedDict[str, tuple[tuple, Optional[float]]]" = OrderedDict()
 _LOSS_CACHE_MAX = 4096
 _LOSS_CACHE_SETTLE_NS = 2_000_000_000
@@ -176,7 +213,6 @@ def _store_loss(cache_id: str, key: tuple, loss) -> None:
 
 
 def _read_checkpoint_loss(checkpoint_path: Path) -> Optional[float]:
-    """Read the latest log_history loss, or MLX's final scalar loss if finite."""
     trainer_state = checkpoint_path / "trainer_state.json"
     if not own_entry(trainer_state):
         return None
@@ -189,8 +225,7 @@ def _read_checkpoint_loss(checkpoint_path: Path) -> Optional[float]:
                 return loss
             state = json.load(f)
             loss = None
-            # Not just the last entry: on a step that also evaluates, the Trainer logs the
-            # eval metrics after the training loss and before it saves the checkpoint.
+            # Not just the last entry: eval metrics can be logged after the training loss.
             for entry in reversed(state.get("log_history") or []):
                 if isinstance(entry, dict) and "loss" in entry:
                     loss = entry["loss"]
@@ -213,7 +248,7 @@ def _read_checkpoint_loss(checkpoint_path: Path) -> Optional[float]:
 def parse_adapter_features(
     adapter_path: str, probe_weights: bool = True
 ) -> Optional[Dict[str, Optional[bool]]]:
-    """full_state is tri-state: no config marker proves absence (PEFT stores embedding state only as weight keys), so a weight-header probe is needed; else None."""
+    """full_state is None unless probed: PEFT stores embedding state only as weight keys, not in config."""
     cfg_path = os.path.join(adapter_path, "adapter_config.json")
     try:
         with open(cfg_path, "r", encoding = "utf-8") as f:
@@ -270,7 +305,7 @@ _SAFETENSORS_HEADER_MAX = 64 * 1024 * 1024
 
 
 def adapter_weight_stats(adapter_dir: Path) -> Tuple[Optional[int], Optional[int]]:
-    """(parameter count, file bytes) of a run's adapter weights, from the safetensors header only; (None, None) if unreadable."""
+    """Returns (parameter count, file bytes) from the safetensors header only; (None, None) if unreadable."""
     for name in _ADAPTER_WEIGHT_FILES:
         weights = adapter_dir / name
         try:
@@ -298,7 +333,7 @@ def adapter_weight_stats(adapter_dir: Path) -> Tuple[Optional[int], Optional[int
     return None, None
 
 
-# Both probe every outputs folder, so an unreadable one is skipped, not fatal to the scan.
+# An unreadable outputs folder is skipped, not fatal to the scan.
 def _has_own_model(path: Path) -> bool:
     try:
         return own_entry(path / "config.json") or own_entry(path / "adapter_config.json")
@@ -306,7 +341,7 @@ def _has_own_model(path: Path) -> bool:
         return False
 
 
-# unsloth.models.decision.is_decision_checkpoint's Laya rule; Clef folders carry config.json or adapter_config.json.
+# Mirrors the Laya rule in unsloth.models.decision.is_decision_checkpoint.
 _LAYA_FILES = ("rl_agent_config.json", "model.safetensors")
 _LAYA_DIRS = ("encoder", "tokenizer")
 
@@ -340,17 +375,7 @@ def _checkpoint_dirs(run_dir: Path, include_decision: bool = False) -> List[Path
 def scan_checkpoints(
     outputs_dir: str | None = None, include_decision: bool = False
 ) -> List[Tuple[str, List[Tuple[str, str, Optional[float]]], dict]]:
-    """Scan outputs folder for training runs and their checkpoints.
-
-    ``include_decision`` also lists Laya decision runs (GGUF export only; chat cannot load them).
-
-    Returns:
-        [(model_name, [(display_name, checkpoint_path, loss), ...], metadata), ...]
-        First entry is the main adapter (loss mirrors the highest-step checkpoint)
-        only when the run has a final save. Numbered checkpoints are sorted
-        by numeric step descending; non-numbered checkpoint-* dirs keep the
-        previous lexicographic directory order.
-    """
+    """include_decision also lists Laya decision runs (GGUF export only; chat cannot load them)."""
     if outputs_dir is None:
         outputs_dir = str(outputs_root())
     history = _History()
@@ -388,7 +413,6 @@ def _scan_checkpoints(
             adapter_config = meta_dir / "adapter_config.json"
             laya_config = meta_dir / "rl_agent_config.json"
 
-            # Training metadata from adapter_config.json / config.json
             metadata: dict = {}
             try:
                 if own_entry(adapter_config):
@@ -408,6 +432,12 @@ def _scan_checkpoints(
                     gguf_base = gguf_run_base(meta_dir)
                     if gguf_base:
                         metadata["gguf_base"] = gguf_base
+                    try:
+                        qat_run = _lookup_qat_run(item, history)
+                    except Exception:
+                        qat_run = None
+                    if qat_run:
+                        metadata["qat_scheme"] = qat_run[0]
                 elif own_entry(config_file):
                     cfg = json.loads(config_file.read_text(encoding = "utf-8-sig"))
                     metadata["base_model"] = cfg.get("_name_or_path")
@@ -418,7 +448,6 @@ def _scan_checkpoints(
                     )
                     metadata["base_model"] = training.get("base") or laya.get("encoder")
 
-                # Detect BNB quantization from config.json
                 if own_entry(config_file):
                     if "cfg" not in dir():
                         cfg = json.loads(config_file.read_text(encoding = "utf-8-sig"))
@@ -432,7 +461,6 @@ def _scan_checkpoints(
             except Exception:
                 pass
 
-            # Fallback: "unsloth_Llama-3.2-3B-Instruct_1771227800" -> "unsloth/Llama-3.2-3B-Instruct".
             if not metadata.get("base_model"):
                 metadata["base_model"] = _infer_base_model_from_history(item, history)
 
@@ -455,7 +483,6 @@ def _scan_checkpoints(
             models.append((item.name, checkpoints, metadata))
             logger.debug(f"Found model: {item.name} with {len(checkpoints)} checkpoint(s)")
 
-        # Sort by modification time (newest first)
         models.sort(key = lambda x: Path(x[1][0][1]).stat().st_mtime, reverse = True)
 
         logger.debug(f"Found {len(models)} training runs in {outputs_dir}")
@@ -482,11 +509,11 @@ def is_unquantized_full_model_dir(path: str | Path) -> bool:
 
 
 def _hub_model_config(repo_id: str, hf_token: HfTokenArg) -> Optional[dict]:
-    """config.json of a Hub model repo; None for an adapter repo or on any lookup failure."""
+    """Returns None for an adapter repo or on any lookup failure."""
     try:
         from huggingface_hub import file_exists, hf_hub_download
 
-        # An adapter repo carries a base config.json too, so a remote LoRA would read as a full model.
+        # An adapter repo may carry a base config.json, so a remote LoRA would read as a full model.
         if file_exists(repo_id, "adapter_config.json", token = hf_token):
             return None
         path = hf_hub_download(repo_id, "config.json", token = hf_token)
@@ -496,9 +523,7 @@ def _hub_model_config(repo_id: str, hf_token: HfTokenArg) -> Optional[dict]:
 
 
 def is_unquantized_full_finetune(checkpoint_path: str, hf_token: HfTokenArg = None) -> bool:
-    """Whether a local or Hub checkpoint is an unquantized full model.
-
-    False when unsure, so the caller keeps the 4-bit load that used to fit."""
+    """False when unsure, so the caller keeps the 4-bit load that used to fit."""
     try:
         is_local = Path(checkpoint_path).exists()
     except OSError:
@@ -521,8 +546,6 @@ def is_full_finetune_output(path: Optional[str]) -> bool:
 
 
 def has_preview_model(output_dir: Optional[str]) -> bool:
-    """True when ``output_dir`` holds a previewable root model (what ``/p/{run}``
-    resolves). A cancelled run keeps ``output_dir`` but saves no root adapter."""
     if not output_dir:
         return False
     path = Path(output_dir)
@@ -530,7 +553,7 @@ def has_preview_model(output_dir: Optional[str]) -> bool:
 
 
 def preview_ref(output_dir: Optional[str]) -> Optional[str]:
-    """Posix-joined ref (run or run/checkpoint) under outputs_root, so nested dirs keep a working link; None if unpreviewable, outside the root, or too deep for /p."""
+    """None if unpreviewable, outside outputs_root, or too deep for /p."""
     if not has_preview_model(output_dir):
         return None
     try:

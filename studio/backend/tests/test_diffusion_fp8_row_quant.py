@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused per-row fp8 quant, checked byte for byte against torchao's; ineligible or unsafe cases keep torchao's forward."""
-
 from __future__ import annotations
 
 import os
@@ -55,7 +53,7 @@ def _run(code: str, **env) -> str:
 
 @pytest.fixture(autouse = True)
 def _no_stored_verdicts(monkeypatch):
-    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    # Faked checks must neither read nor store a verdict on a real GPU.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
 
 
@@ -63,7 +61,7 @@ def _no_stored_verdicts(monkeypatch):
 def frq(monkeypatch):
     from core.inference import diffusion_fp8_row_quant as mod
 
-    if mod.triton is None:  # routing tests stub the kernel; CPU runners may have no Triton
+    if mod.triton is None:  # CPU runners may have no Triton
         monkeypatch.setattr(mod, "triton", object())
     monkeypatch.setattr(
         mod, "_STATE", {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
@@ -85,8 +83,7 @@ def test_only_hosted_per_row_fp8_linears_are_eligible(frq):
     assert frq.eligible(lin) is None
 
 
-# bf16 is checked against torchao on CPU (its divide matches CUDA's multiply by the reciprocal); fp16 against the CUDA
-# formula, since CPU's exact fp16 divide differs from it on 39 magnitudes.
+# bf16 oracle is torchao on CPU; fp16 uses the CUDA formula, as CPU's exact divide differs.
 _ORACLE = """
 import torch
 from core.inference import diffusion_fp8_row_quant as frq
@@ -249,7 +246,6 @@ def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
     assert not frq.supported(torch.device("cuda", 0))
     monkeypatch.setattr(torch, "__version__", real_version)
     assert verified == []
-    # sm89+: installs after the check, which compiles the model's K and the floor
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(frq, "capturing", lambda device: False)
     for cap in ((8, 9), (9, 0), (10, 0), (12, 0)):
@@ -383,8 +379,6 @@ def test_a_misaligned_activation_is_realigned(frq, monkeypatch):
 
 
 class _FakeCuda:
-    """Fakes CUDA for the routed forward on CPU (is_cuda patched); records the kernel and GEMM calls."""
-
     def __init__(self, monkeypatch, frq):
         self.quant, self.mm = [], []
         monkeypatch.setattr(frq, "ready", lambda device, dtype, *a: True)
@@ -444,7 +438,7 @@ def test_forward_routes_only_eager_inference_bf16_fp16(frq, monkeypatch):
     monkeypatch.setattr(
         torch.nn.Linear, "forward", lambda self, x: stock.append(x.dtype) or "stock"
     )
-    assert lin(x.float()) == "stock"  # fp32 activations keep torchao
+    assert lin(x.float()) == "stock"
     assert lin(x.clone().requires_grad_()) == "stock"  # grad flows only through the stock path
     with torch.no_grad():
         assert lin(x.clone().requires_grad_()) != "stock"
@@ -454,8 +448,7 @@ def test_forward_routes_only_eager_inference_bf16_fp16(frq, monkeypatch):
 
 
 def test_a_compile_on_another_thread_keeps_this_threads_fast_path(frq, monkeypatch):
-    # torch's compile-session flag is process-wide: a background compile on another thread must not send
-    # this render thread's per-row Linears back to torchao (diffusion_compiling answers per thread).
+    # torch's compile flag is process-wide; another thread's compile must not disable this fast path.
     from core.inference import diffusion_compiling
 
     lin = _installed(frq, monkeypatch)
@@ -463,12 +456,11 @@ def test_a_compile_on_another_thread_keeps_this_threads_fast_path(frq, monkeypat
     x = torch.randn(4, 64, dtype = torch.bfloat16)
     monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: "stock")
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
-    monkeypatch.setattr(
-        diffusion_compiling, "_OPEN", [1]
-    )  # a counted session open on another thread
+    monkeypatch.setattr(diffusion_compiling, "_OPEN", [1])
+    monkeypatch.setitem(diffusion_compiling._STATE, "per_thread", False)  # torch before 2.16
     assert not diffusion_compiling.thread_compiling()
     assert lin(x) != "stock" and len(fake.quant) == 1
-    monkeypatch.setattr(diffusion_compiling._TLS, "depth", 1, raising = False)  # this thread compiles
+    monkeypatch.setattr(diffusion_compiling._TLS, "depth", 1, raising = False)
     assert lin(x) == "stock" and len(fake.quant) == 1
 
 
@@ -499,8 +491,6 @@ def test_forward_keeps_torchao_under_dispatch_modes_and_subclasses(frq, monkeypa
 
 
 def test_forward_follows_a_replaced_weight(frq, monkeypatch):
-    """A LoRA merge or a streamer may swap the Parameter: an ineligible replacement takes the stock forward, an
-    eligible one is routed with its own floor, and the old weight is not kept alive."""
     import gc
     import weakref
 
@@ -521,7 +511,7 @@ def test_forward_follows_a_replaced_weight(frq, monkeypatch):
     monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: stock.append(1) or "stock")
     lin.weight = torch.nn.Parameter(torch.randn(48, 64, dtype = torch.bfloat16), requires_grad = False)
     assert lin(x) == "stock" and len(fake.quant) == 2
-    # a LoRA merge requantizes into the fp8 codes and scales in place (same object): still routed, on the new values
+    # A LoRA merge requantizes the fp8 codes and scales in place, on the same object.
     from core.inference import diffusion_lora_quant_merge as merge
 
     lin2 = _installed(frq, monkeypatch)
@@ -570,9 +560,7 @@ def _fp8_card():
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16"])
 def test_gpu_kernel_matches_torchao_byte_for_byte(dtype):
-    """On the card: codes byte for byte (NaN rows included: CUDA's divide gives the canonical NaN on both sides) and
-    scales bit for bit against torchao's own per-row quant, over production K, edge rows, every bit pattern, M = 1,
-    a large M, 3-D and non-contiguous inputs, and several floors."""
+    """NaN rows match too: CUDA's divide gives the canonical NaN on both sides."""
     frq = _fp8_card()
     dt = getattr(torch, dtype)
     dev = torch.device("cuda")
@@ -605,7 +593,6 @@ def test_gpu_kernel_matches_torchao_byte_for_byte(dtype):
         check(view, 1e-12, ("view", tuple(view.stride())))
     q0, s0 = frq.quantize(torch.empty(0, 64, dtype = dt, device = dev), 1e-12)
     assert q0.shape == (0, 64) and s0.shape == (0, 1)
-    # rows are independent of their neighbours (lockstep batches)
     a = torch.randn(7, 3072, device = dev, generator = gen).to(dt) * 50
     b = torch.randn(11, 3072, device = dev, generator = gen).to(dt) * 1e-3
     qa, sa = frq.quantize(a, 1e-12)
@@ -633,9 +620,9 @@ def test_gpu_linear_equals_torchao_linear_bitwise(bias, fast_accum):
         y = lin(x)
         assert y.shape == ref.shape and y.dtype == ref.dtype and torch.equal(y, ref), tuple(x.shape)
     assert frq.describe()["calls"] == calls + len(xs)
-    with torch.no_grad():  # inference-mode style call, the product's denoise
+    with torch.no_grad():
         assert torch.equal(lin(xs[1]), stock[1])
-    # kill switch at call time is not consulted per call; a fresh install honours it
+    # The kill switch is not read per call; a fresh install honours it.
     os.environ[frq.ROW_QUANT_ENV] = "0"
     try:
         assert frq.install(_fp8_linear(device = "cuda"), device = "cuda") == 0
@@ -645,8 +632,6 @@ def test_gpu_linear_equals_torchao_linear_bitwise(bias, fast_accum):
 
 @pytest.mark.gpu
 def test_gpu_capture_safe_and_no_persistent_memory():
-    """After install the routed Linear captures into a CUDA graph (no host sync, no cold check) and replays the eager
-    stock output bit for bit; repeated calls keep no buffer alive and peak below torchao's fp32 chain."""
     frq = _fp8_card()
     frq._STATE["verified"].clear()
     lin = _fp8_linear(n = 3072, k = 3072, device = "cuda")
@@ -683,7 +668,7 @@ def test_gpu_capture_safe_and_no_persistent_memory():
     g = torch.cuda.CUDAGraph()
     with torch.cuda.graph(g):
         out = lin(static_x)
-    assert frq.describe()["calls"] == calls + 1  # the fused path was captured, not the stock one
+    assert frq.describe()["calls"] == calls + 1
     x2 = torch.randn_like(x)
     static_x.copy_(x2)
     g.replay()
@@ -693,7 +678,7 @@ def test_gpu_capture_safe_and_no_persistent_memory():
     g.replay()
     torch.cuda.synchronize()
     assert torch.equal(out, ref)
-    # a card or dtype not checked yet is never checked inside a capture: that call keeps the stock path
+    # A card or dtype not yet checked is never checked inside a capture.
     frq._STATE["verified"].clear()
     xh = static_x.half()
     g2 = torch.cuda.CUDAGraph()
@@ -705,8 +690,7 @@ def test_gpu_capture_safe_and_no_persistent_memory():
 @pytest.mark.gpu
 @pytest.mark.parametrize("mode", ["force", "fallback"])
 def test_gpu_routed_linear_keeps_the_unit_scale_dispatcher(monkeypatch, mode):
-    """sm89 precise accumulate (and cards without the row-wise kernel) run torchao's GEMM through Studio's unit-scale
-    dispatcher; the routed Linear calls the same patched entry, so it stays bitwise the stock Linear there too."""
+    """sm89 precise accumulate and cards without the row-wise kernel use Studio's unit-scale dispatcher."""
     frq = _fp8_card()
     from core.inference import diffusion_fp8_unit_scale as us
 
@@ -734,8 +718,7 @@ def test_gpu_routed_linear_keeps_the_unit_scale_dispatcher(monkeypatch, mode):
 
 
 def test_a_streamer_can_swap_a_routed_weight(frq, monkeypatch):
-    """The DiT streamer swaps parameters with ``torch.utils.swap_tensors``, which refuses a tensor that has a weakref:
-    the routed Linear must hold none, and must follow the swapped-in weight's own floor."""
+    """torch.utils.swap_tensors refuses weakref'd tensors, so the routed Linear must hold none."""
     lin = _installed(frq, monkeypatch)
     fake = _FakeCuda(monkeypatch, frq)
     x = torch.randn(3, 64, dtype = torch.bfloat16)
@@ -748,3 +731,64 @@ def test_a_streamer_can_swap_a_routed_weight(frq, monkeypatch):
     torch.utils.swap_tensors(lin.weight, other.weight)
     lin(x)
     assert fake.quant[-1][1] == pytest.approx(1e-12) and len(fake.quant) == 3
+
+
+def test_h3_video_uncompiled_load_wires_fp8_row_quant(frq, monkeypatch):
+    import textwrap
+    import types
+    from core.inference.diffusion_speed import SPEED_OFF
+
+    video_path = Path(frq.__file__).with_name("video.py")
+    src = video_path.read_text(encoding = "utf-8")
+    marker = "# Uncompiled FP8 Linears:"
+    end_marker = 'speed_optims += ("fp8_row_quant",)'
+    assert marker in src and end_marker in src
+    i = src.index(marker)
+    j = src.index(end_marker, i) + len(end_marker)
+    snippet = textwrap.dedent(src[src.rindex("\n", 0, i) + 1 : j]).replace(
+        "from . import diffusion_fp8_row_quant",
+        "from core.inference import diffusion_fp8_row_quant",
+    )
+
+    seen = []
+
+    def fake_install(
+        root,
+        device = None,
+        logger = None,
+    ):
+        seen.append((root, device))
+        return 6
+
+    monkeypatch.setattr(frq, "install", fake_install)
+    denoiser = object()
+
+    for speed in ("eager", "default", "max"):
+        seen.clear()
+        ns = {
+            "effective_speed": speed,
+            "SPEED_OFF": SPEED_OFF,
+            "speed_optims": ("h3_strided_attn", "h3_row_mod"),
+            "pipe": types.SimpleNamespace(transformer_ref = denoiser),
+            "denoiser_component": "transformer_ref",
+            "device": "cuda:0",
+            "logger": None,
+        }
+        exec(compile(snippet, str(video_path), "exec"), ns)  # noqa: S102
+        assert seen == [(denoiser, "cuda:0")]
+        assert ns["speed_optims"][-1] == "fp8_row_quant"
+
+    for speed, optims in (("default", ("compiled",)), ("off", ())):
+        seen.clear()
+        ns = {
+            "effective_speed": speed,
+            "SPEED_OFF": SPEED_OFF,
+            "speed_optims": optims,
+            "pipe": types.SimpleNamespace(transformer = denoiser),
+            "denoiser_component": "transformer",
+            "device": "cuda:0",
+            "logger": None,
+        }
+        exec(compile(snippet, str(video_path), "exec"), ns)  # noqa: S102
+        assert seen == []
+        assert "fp8_row_quant" not in ns["speed_optims"]

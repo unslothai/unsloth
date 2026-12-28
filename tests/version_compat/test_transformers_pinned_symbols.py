@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""CPU-only checks against transformers GitHub source; anchors 4.57.6, 5.5.0 and 5.18.0."""
 
 from __future__ import annotations
 
@@ -8,30 +7,27 @@ import json
 import os
 import re
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
 from tests.version_compat._fetch import (
+    NETWORK_ERRORS,
     fetch_text,
     first_match,
     function_params,
     has_def,
     is_bound,
+    read_url,
 )
 
 
-# Read from pyproject: a hardcoded floor went stale.
 _FLOOR_RE = re.compile(r"^\s*\"transformers[^\"]*?>=\s*([0-9]+(?:\.[0-9]+)*)", re.M)
 _FLOOR_FALLBACK = (4, 52, 4)
 
 
 def _declared_floor() -> tuple[int, ...]:
-    """The oldest transformers pyproject admits; the fallback keeps a bad read from
-    widening the matrix to every release ever published."""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     try:
         found = _FLOOR_RE.findall(pyproject.read_text(encoding = "utf-8"))
@@ -44,7 +40,7 @@ def _declared_floor() -> tuple[int, ...]:
 
 _FLOOR = _declared_floor()
 
-# 4.57.6 old floor, 5.5.0 the Apple Silicon cap, 5.16.0 the tokenizers>=0.23.1 break.
+# 4.57.6 old floor, 5.5.0 Apple Silicon cap, 5.16.0 the tokenizers>=0.23.1 break.
 _ALWAYS = ("v4.57.6", "v5.5.0", "v5.16.0", "v5.10.1", "v5.15.1", "v5.18.0")
 
 # Exact pins notebooks use; one-tag-per-minor would evict them.
@@ -53,7 +49,6 @@ _CAP = re.compile(r"^\s*\"transformers[^\"]*?<=\s*([0-9]+(?:\.[0-9]+)*)", re.M)
 
 
 def _declared_ceiling_tag() -> tuple[str, ...]:
-    """The tag for the newest transformers pyproject admits, or empty if unreadable."""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     try:
         found = _CAP.findall(pyproject.read_text(encoding = "utf-8"))
@@ -104,7 +99,6 @@ _MATRIX_CACHE_ENV = "PYTEST_TRANSFORMERS_MATRIX_FILE"
 
 
 def _cached_matrix() -> list[str] | None:
-    """The shared matrix, or None when there is no cache or it is unreadable."""
     path = os.environ.get(_MATRIX_CACHE_ENV)
     if not path:
         return None
@@ -116,7 +110,6 @@ def _cached_matrix() -> list[str] | None:
 
 
 def _write_cached_matrix(tags: list[str]) -> None:
-    """Publish `tags` for the other workers. Atomic, so no worker reads a partial file."""
     path = os.environ.get(_MATRIX_CACHE_ENV)
     if not path:
         return
@@ -132,7 +125,6 @@ def _write_cached_matrix(tags: list[str]) -> None:
 
 
 def _resolved_tags() -> list[str]:
-    """Cached and fresh results both go through _with_always, so a stale file cannot drop the anchors."""
     cached = _cached_matrix()
     if cached is not None:
         return _with_always(cached)
@@ -145,14 +137,10 @@ def _resolved_tags() -> list[str]:
 
 
 def _release_tags() -> list[str]:
-    """Reads versions from PyPI rather than a pinned list; yanked and rc/dev/post builds are skipped."""
     try:
-        with urllib.request.urlopen(
-            "https://pypi.org/pypi/transformers/json",
-            timeout = 20,
-        ) as response:
-            releases = json.loads(response.read().decode("utf-8"))["releases"]
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        body = read_url("https://pypi.org/pypi/transformers/json", 20)
+        releases = json.loads(body.decode("utf-8"))["releases"]
+    except (*NETWORK_ERRORS, ValueError, KeyError):
         return _with_always(_TAGS_FALLBACK)
 
     latest_by_minor: dict[tuple[int, int], tuple[int, ...]] = {}
@@ -178,7 +166,6 @@ def _release_tags() -> list[str]:
 
 
 def _with_always(tags) -> list[str]:
-    """Every return path goes through here, fallback included, so an outage cannot drop the anchors."""
     return sorted(set(tuple(tags) + _ALWAYS + _declared_ceiling_tag()), key = _sort_key)
 
 
@@ -196,7 +183,6 @@ pytestmark = pytest.mark.parametrize("tag", TRANSFORMERS_TAGS)
 
 
 def test_trainer_class_importable_path(tag: str):
-    """transformers.Trainer must remain at trainer.py or trainer/__init__.py."""
     candidates = ["src/transformers/trainer.py", "src/transformers/trainer/__init__.py"]
     hit = first_match("huggingface/transformers", tag, candidates)
     assert hit is not None, f"{tag}: src/transformers/trainer[.py|/__init__.py] both missing"
@@ -205,7 +191,6 @@ def test_trainer_class_importable_path(tag: str):
 
 
 def test_trainer_compute_loss_num_items_in_batch_param(tag: str):
-    """unsloth-zoo#159 + unsloth#4998 + #4616: Trainer.compute_loss must accept num_items_in_batch kwarg."""
     candidates = ["src/transformers/trainer.py", "src/transformers/trainer/__init__.py"]
     hit = first_match("huggingface/transformers", tag, candidates)
     assert hit is not None
@@ -220,7 +205,7 @@ def test_trainer_compute_loss_num_items_in_batch_param(tag: str):
 
 
 def test_trainer_training_step_grad_accum_pattern(tag: str):
-    """unsloth#3598 patches Trainer.training_step source; drift = silent no-op = double-scale loss bug."""
+    """unsloth#3598 patches training_step source; drift is a silent no-op that double-scales loss."""
     candidates = ["src/transformers/trainer.py", "src/transformers/trainer/__init__.py"]
     hit = first_match("huggingface/transformers", tag, candidates)
     assert hit is not None
@@ -240,7 +225,7 @@ def test_trainer_training_step_grad_accum_pattern(tag: str):
 
 
 def test_trainer_get_batch_samples_returns_num_items(tag: str):
-    """unsloth-zoo loss_utils.py:241 replaces Trainer.get_batch_samples; must keep the num_items_in_batch return."""
+    """unsloth-zoo replaces get_batch_samples, so it must keep returning num_items_in_batch."""
     candidates = ["src/transformers/trainer.py", "src/transformers/trainer/__init__.py"]
     hit = first_match("huggingface/transformers", tag, candidates)
     assert hit is not None
@@ -253,7 +238,6 @@ def test_trainer_get_batch_samples_returns_num_items(tag: str):
 
 
 def test_trainer_inner_training_loop_inplace_loss_v5(tag: str):
-    """unsloth-zoo#543: transformers 5.0+ switched out-of-place tr_loss add to in-place `self._tr_loss +=`."""
     candidates = ["src/transformers/trainer.py", "src/transformers/trainer/__init__.py"]
     hit = first_match("huggingface/transformers", tag, candidates)
     assert hit is not None
@@ -268,7 +252,7 @@ def test_trainer_inner_training_loop_inplace_loss_v5(tag: str):
 
 
 def test_modeling_utils_exposes_checkpoint(tag: str):
-    """unsloth-zoo#549: transformers 5.2+ uses modeling_utils.checkpoint; patch must replace it, not just torch's."""
+    """unsloth-zoo#549: 5.2+ uses modeling_utils.checkpoint, which the patch must replace too."""
     src = fetch_text("huggingface/transformers", tag, "src/transformers/modeling_utils.py")
     if src is None:
         pytest.skip(f"{tag}: modeling_utils.py missing")
@@ -288,7 +272,7 @@ def test_modeling_utils_exposes_checkpoint(tag: str):
 
 
 def test_pushtohubmixin_create_repo_status(tag: str):
-    """unsloth-zoo#393: transformers 5.x removed PushToHubMixin._create_repo; snapshot which side."""
+    """Asserts nothing: 5.x removed PushToHubMixin._create_repo (unsloth-zoo#393)."""
     src = fetch_text("huggingface/transformers", tag, "src/transformers/modeling_utils.py")
     if src is None:
         pytest.skip(f"{tag}: modeling_utils.py missing")
@@ -308,7 +292,6 @@ def test_integrations_bitsandbytes_module_present(tag: str):
 
 
 def test_quantizers_should_convert_module_signature(tag: str):
-    """unsloth-zoo#491/#488: 5.x moved is_replaceable to quantizers_utils.should_convert_module; snapshot its form."""
     src = fetch_text(
         "huggingface/transformers",
         tag,
@@ -323,7 +306,6 @@ def test_quantizers_should_convert_module_signature(tag: str):
 
 
 def test_fp8linear_init_param_names(tag: str):
-    """unsloth-zoo#572: transformers 5.x renamed FP8Linear.__init__ `bias` -> `has_bias`."""
     src = fetch_text(
         "huggingface/transformers",
         tag,
@@ -340,7 +322,6 @@ def test_fp8linear_init_param_names(tag: str):
 
 
 def test_processing_utils_unpack_importable(tag: str):
-    """unsloth-zoo#583/584: transformers.processing_utils.Unpack must keep importing."""
     src = fetch_text("huggingface/transformers", tag, "src/transformers/processing_utils.py")
     if src is None:
         pytest.skip(f"{tag}: processing_utils.py missing")
@@ -350,7 +331,7 @@ def test_processing_utils_unpack_importable(tag: str):
     )
 
 
-# NamedTuple, not dataclass: test_transformers_cap_sites.py exec_module()s this file outside sys.modules.
+# NamedTuple, not dataclass: test_transformers_cap_sites.py exec_module()s this outside sys.modules.
 class ModelingContract(NamedTuple):
     name: str
     path: str
@@ -489,7 +470,6 @@ def test_modeling_contract(tag: str, contract: ModelingContract):
 
 
 def test_auto_factory_lazy_mapping_private_api(tag: str):
-    """unsloth#5155: resolve_model_class needs all four _LazyAutoMapping private attrs to remain."""
     src = fetch_text(
         "huggingface/transformers",
         tag,
@@ -511,7 +491,6 @@ def test_auto_factory_lazy_mapping_private_api(tag: str):
 
 
 def test_configuration_utils_alias(tag: str):
-    """transformers 5.x renamed PretrainedConfig -> PreTrainedConfig; unsloth-zoo imports both defensively."""
     src = fetch_text(
         "huggingface/transformers",
         tag,
@@ -528,7 +507,6 @@ def test_configuration_utils_alias(tag: str):
 
 
 def test_apply_chat_template_signature_present(tag: str):
-    """unsloth-zoo#572: apply_chat_template `return_dict` default flipped False -> True in transformers 5.x."""
     src = fetch_text(
         "huggingface/transformers",
         tag,
@@ -542,7 +520,6 @@ def test_apply_chat_template_signature_present(tag: str):
 
 
 def test_modeling_attn_mask_utils_symbols(tag: str):
-    """_prepare_4d_attention_mask_for_sdpa is imported by unsloth/models/llama.py + sentence_transformer.py."""
     src = fetch_text(
         "huggingface/transformers",
         tag,
@@ -576,7 +553,6 @@ def test_training_args_parallel_mode_importable(tag: str):
 
 
 def test_the_matrix_starts_at_the_declared_floor(tag: str) -> None:
-    """_FLOOR must equal the floor pyproject declares, or releases between them are silently skipped."""
     declared = _declared_floor()
     assert _FLOOR == declared, (
         f"_FLOOR is {_FLOOR} but pyproject declares {declared}; the matrix would skip "
@@ -591,7 +567,6 @@ def test_the_matrix_starts_at_the_declared_floor(tag: str) -> None:
 
 
 def test_trainer_training_step_model_train_call_is_standalone(tag: str):
-    """The first model.train() in training_step must stand alone or unsloth's rewrite breaks every step."""
     candidates = ["src/transformers/trainer.py", "src/transformers/trainer/__init__.py"]
     hit = first_match("huggingface/transformers", tag, candidates)
     assert hit is not None

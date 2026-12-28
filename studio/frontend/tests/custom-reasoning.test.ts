@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import "sonner"; // Load before installing the storage test’s partial DOM.
-import { createServer } from "vite";
 import type { ExternalProviderConfig } from "../src/features/chat/external-providers.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 installLocalStorageFake();
 Object.assign(window.location, { href: "http://localhost/" });
-const vite = await createServer({ server: { middlewareMode: true } });
+const vite = await createSsrServer();
 after(() => vite.close());
 const caps = await vite.ssrLoadModule(
   "/src/features/chat/provider-capabilities.ts",
@@ -67,7 +67,7 @@ for (const style of styles) {
         [...resolved.reasoningEffortLevels],
         ["none", "low", "medium", "high"],
       );
-    for (const level of ["low", "medium", "high"]) {
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
       assert.deepEqual(
         reasoning.customReasoningRequestFields(config, true, level),
         effort

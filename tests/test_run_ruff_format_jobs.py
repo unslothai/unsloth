@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The Python passes run in bounded chunks around one ruff; chunking must lose, repeat or race nothing."""
 
 from __future__ import annotations
 
@@ -61,7 +60,7 @@ class TestChunkFiles:
 
     def test_every_name_for_one_file_shares_a_chunk_in_order(self, tmp_path):
         names = _files(tmp_path, [3, 4])
-        # A string, not a Path: pathlib would fold the "." away and make this the same name.
+        # A string, not a Path: pathlib would fold the "." away.
         alias = os.path.join(os.path.dirname(names[0]), ".", os.path.basename(names[0]))
         assert alias != names[0]
         argv = [names[0], names[1], alias, names[0]]
@@ -114,8 +113,7 @@ _PINNED = run_ruff_format.pinned_ruff_version(run_ruff_format.CONFIG.read_text(e
     reason = f"needs the pinned ruff {_PINNED}",
 )
 def test_chunked_and_serial_runs_write_the_same_bytes(tmp_path):
-    """The hook takes the chunked path whenever it gets more than _FILES_PER_JOB files,
-    which the fixed-point guard (pinned to one job) never exercises."""
+    """The hook takes the chunked path only above _FILES_PER_JOB files."""
     sources = sorted((_ROOT / "tests").glob("test_*.py"))[:70]
     assert len(sources) > 2 * run_ruff_format._FILES_PER_JOB
     outputs = {}
@@ -126,7 +124,6 @@ def test_chunked_and_serial_runs_write_the_same_bytes(tmp_path):
         files, stripped = [], []
         for source in sources:
             target = root / source.name
-            # Strip the kwarg spacing the post-pass has to put back.
             target.write_text(
                 re.sub(r"(\w) = (\w)", r"\1=\2", source.read_text(encoding = "utf-8")),
                 encoding = "utf-8",
@@ -162,14 +159,13 @@ class TestRunChunksStops:
         def popen(*args, **kwargs):
             started.append(real_popen(*args, **kwargs))
             if len(started) == 2:
-                raise KeyboardInterrupt  # as if Ctrl+C landed between two launches
+                raise KeyboardInterrupt
             return started[-1]
 
         monkeypatch.setattr(run_ruff_format.subprocess, "Popen", popen)
         with pytest.raises(KeyboardInterrupt):
             run_chunks(head, [["a"], ["b"], ["c"]])
-        # The first is in `running` and must have been killed; the second was started
-        # by Popen but never recorded, so it is reaped here to keep the test clean.
+        # The second process was started but never recorded, so the test reaps it here.
         assert started[0].poll() is not None, "a chunk outlived the interrupt"
         started[1].kill()
         started[1].wait()

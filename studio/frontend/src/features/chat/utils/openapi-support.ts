@@ -3,7 +3,7 @@
 
 const GUARD_FIELDS = ["expectedTitle", "expectedOpeningMessageId"] as const;
 
-/** The desktop frontend may run against an older backend that drops these fields. */
+/** Older backends drop these fields. */
 export function schemaDeclaresRepairGuards(document: unknown): boolean {
   if (typeof document !== "object" || document === null) return false;
   const components = (document as { components?: unknown }).components;
@@ -20,7 +20,7 @@ export function schemaDeclaresRepairGuards(document: unknown): boolean {
 
 export interface GuardProbe {
   supported: boolean;
-  /** Only a parsed schema settles it; a transient 401 or 503 must not be cached. */
+  /** A transient 401 or 503 must not be cached. */
   settled: boolean;
 }
 
@@ -29,7 +29,6 @@ export function readGuardProbe(ok: boolean, document: unknown): GuardProbe {
   return { supported: schemaDeclaresRepairGuards(document), settled: true };
 }
 
-/** threadPatchGuards from a thread-list response; null when the backend predates the flag. */
 export function readAdvertisedPatchGuards(data: unknown): boolean | null {
   if (typeof data !== "object" || data === null) return null;
   const value = (data as { threadPatchGuards?: unknown }).threadPatchGuards;

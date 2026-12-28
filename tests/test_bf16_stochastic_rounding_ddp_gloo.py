@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding under DDP (gloo, world 2): gradients stay synced and replicas stay bitwise equal.
-
-Stepping a weight through a float32 copy must never change the weight's .data dtype: that resets its
-AccumulateGrad node, which holds DDP's allreduce hook, so from the next backward the ranks would train on
-their own gradients and drift apart."""
+"""A .data dtype change resets AccumulateGrad, which holds DDP's allreduce hook."""
 
 import hashlib
 import importlib.util
@@ -25,7 +21,7 @@ ROOT = str(Path(__file__).resolve().parents[1])
 
 
 def _init(rank, world, port):
-    # Not the shared gloo helpers: importing those hides the GPU from spawned ranks, and the CUDA cases need it.
+    # Not the shared gloo helpers: importing them hides the GPU from spawned ranks.
     import datetime
 
     import torch.distributed as dist
@@ -84,7 +80,7 @@ def _worker(rank, world, port, out, root, device, optim, fused, fused_bnb):
         else:
             opt = torch.optim.AdamW(params, lr = 1e-3, weight_decay = 0.01)
         assert sr.enable_bf16_stochastic_rounding(opt, seed = 7, verbose = False) == len(params)
-        g = torch.Generator().manual_seed(100 + rank)  # different data per rank
+        g = torch.Generator().manual_seed(100 + rank)
         steps = []
         for _ in range(STEPS):
             x = torch.randn(8, 16, generator = g).to(device = device, dtype = torch.bfloat16)
@@ -151,8 +147,6 @@ def test_ddp_replicas_stay_synced_with_stochastic_rounding(
         if not has_real_cuda():
             pytest.skip("requires CUDA (both ranks share one GPU over gloo)")
         if sys.platform == "win32":
-            # Windows gloo crashes a spawned rank on GPU-tensor collectives before any assertion
-            # (0xC0000005 on ROCm, base and head alike); the CPU case covers the fix there.
             pytest.skip("gloo collectives on GPU tensors are not supported on Windows")
         pytest.importorskip("triton")
     if optim == "adamw8bit":

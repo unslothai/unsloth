@@ -144,8 +144,8 @@ def test_range_outside_compile_adds_no_graph_break(monkeypatch):
 
 
 def test_trainer_wiring_source():
-    trainer_src = (ROOT / "unsloth" / "trainer.py").read_text()
-    rl_src = (ROOT / "unsloth" / "models" / "rl.py").read_text()
+    trainer_src = (ROOT / "unsloth" / "trainer.py").read_text(encoding = "utf-8")
+    rl_src = (ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8")
     assert "_maybe_install_nvtx_ranges(self)" in trainer_src
     assert "if _NVTX_ENABLED:" in trainer_src
     assert "maybe_install_nvtx_ranges(self)" in rl_src

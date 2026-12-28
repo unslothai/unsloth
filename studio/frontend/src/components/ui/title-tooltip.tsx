@@ -4,6 +4,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+
 import {
   type TitleStandIn,
   placeTitleTooltip,
@@ -19,7 +21,7 @@ const TITLED = '[title]:not([title=""])';
 
 type Shown = { text: string; trigger: HTMLElement };
 
-/** Disabled buttons are `pointer-events: none`, so the hit lands on their parent. */
+/** Disabled buttons ignore pointers, so the hit is their parent. */
 function pointIn(el: Element, x: number, y: number): boolean {
   const r = el.getBoundingClientRect();
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -27,9 +29,7 @@ function pointIn(el: Element, x: number, y: number): boolean {
 
 const DISABLED_TITLED = `${TITLED}:disabled, ${TITLED}[aria-disabled='true']`;
 
-/**
- * Runs on every pointermove: over margins the hit is the viewport, so message subtrees are skipped.
- */
+/** Skips message subtrees: runs on every pointermove. */
 function disabledUnder(hit: Element | null, x: number, y: number): HTMLElement | null {
   if (!hit) return null;
   if (!hit.querySelector("[data-role]")) {
@@ -49,15 +49,12 @@ function disabledUnder(hit: Element | null, x: number, y: number): HTMLElement |
   return null;
 }
 
-/** A collapsed composer pill already shows its own label tooltip from CSS. */
 function hasOwnHoverLabel(el: Element): boolean {
   if (!el.hasAttribute("data-pill-label")) return false;
   const after = getComputedStyle(el, "::after").content;
   return Boolean(after) && after !== "none" && after !== "normal";
 }
 
-/** Draws native `title` tooltips in the tooltip design: the hovered title is held empty, which stops
- *  the OS one, and restored on leave. */
 export function TitleTooltipLayer() {
   const [shown, setShown] = useState<Shown | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -72,11 +69,10 @@ export function TitleTooltipLayer() {
 
     const lift = (el: HTMLElement) => {
       lifted = el.getAttribute("title") ?? "";
-      // Emptied, not removed: with no title the native tooltip would fall back to a titled ancestor's.
+      // Emptied, not removed, or a titled ancestor's tooltip shows.
       el.setAttribute("title", "");
       if (standIn) el.setAttribute(standIn, lifted);
     };
-    // React may rewrite a hovered title (re-lift it) or clear it (drop the tooltip, restore nothing).
     const retitled = new MutationObserver((records) => {
       const el = current;
       if (!el) return;
@@ -86,7 +82,7 @@ export function TitleTooltipLayer() {
         if (owned) setShown({ text: lifted ?? "", trigger: el });
         return;
       }
-      // Our own lift writes "" over the old text; React clearing it removes it, or writes "" over "".
+      // We write title=""; React clears the title by removing it or writing "" over "".
       const cleared = title === null || records.some((r) => r.oldValue === "");
       if (!cleared) return;
       if (standIn) el.removeAttribute(standIn);
@@ -124,7 +120,7 @@ export function TitleTooltipLayer() {
       release();
       if (!el || el.closest("svg") || !el.getAttribute("title")?.trim()) return;
       current = el;
-      // The title may be the control's only name (an icon button): keep it for assistive tech.
+      // The title may be the only accessible name: keep it.
       standIn = titleStandIn({
         labelled: el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby"),
         named: Boolean(el.textContent?.trim()) || Boolean(el.getAttribute("alt")?.trim()),
@@ -166,6 +162,7 @@ export function TitleTooltipLayer() {
   }, []);
 
   const preferTop = shown?.trigger.dataset.tooltipSide === "top";
+  const kbd = shown?.trigger.dataset.tooltipKbd;
   useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!shown || !tip) return;
@@ -201,6 +198,7 @@ export function TitleTooltipLayer() {
       }}
     >
       <span>{shown.text}</span>
+      {kbd ? <ShortcutKbd className="ml-1.5">{kbd}</ShortcutKbd> : null}
     </div>,
     document.body,
   );

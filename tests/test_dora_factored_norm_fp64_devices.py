@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA factored norm (unsloth/kernels/dora.py): float64 rank terms only on devices that have float64.
-
-Intel Arc XPUs (and MPS) have no float64: a float64 tensor there raises "Required aspect fp64 is not supported
-on the device", so DoRA training would crash in the norm on every forward. CPU only."""
+"""Intel Arc XPUs and MPS have no float64."""
 
 import importlib.util
 import os
@@ -42,8 +39,6 @@ def test_rank_dtype_per_device(device_type, expected):
 
 
 class _NoFloat64(TorchFunctionMode):
-    """Fails like an Arc XPU on any float64 tensor produced inside the norm."""
-
     def __torch_function__(
         self,
         func,
@@ -76,7 +71,7 @@ def test_float32_rank_path_has_no_float64_and_stays_accurate(monkeypatch, w_dtyp
         norm = mod.factored_dora_weight_norm(W, A, B, s, torch.float32)
     ref = torch.linalg.vector_norm(W.double() + s * (B.double() @ A.double()), dim = 1)
     rel = ((norm.double() - ref).abs() / ref).max().item()
-    # Well inside one 16-bit ulp of the output (bf16 2**-8, fp16 2**-11).
+    # Well inside one 16-bit ulp of the output.
     assert rel < (1e-3 if cancel else 1e-5), rel
 
 
@@ -92,8 +87,7 @@ def test_float32_rank_path_has_no_float64_and_stays_accurate(monkeypatch, w_dtyp
     ],
 )
 def test_rank_dtype_per_rank(device_type, rank, expected):
-    # float64 runs at 1/64 rate on T4 / L4 / RTX: 4 r^2 (d_in + d_out) float64 FLOPs per call made a rank-256 DoRA
-    # step 2.7x slower on an RTX 3090. High ranks use float32 on GPUs.
+    # float64 runs at 1/64 rate on T4 / L4 / RTX, so high ranks use float32 on GPUs.
     mod = _load()
     assert mod._rank_dtype(torch.device(device_type), rank) == expected
 

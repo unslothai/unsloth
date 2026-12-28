@@ -25,14 +25,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import _free_port  # noqa: E402
 
 STEPS = 3
-# 2-D rows a multiple of 256 wide and expert stacks take 8-bit momentum per shard; (40, 100) is not
-# 256-aligned and keeps float32 momentum.
+# (40, 100) is not 256-aligned, so it keeps float32 momentum.
 SHAPES = [(48, 256), (7, 512), (64, 256), (40, 100), (4, 16, 24), (3, 8, 40), (5, 256)]
 EIGHT = [True, True, True, False, True, True, True]
 
 
 def _load():
-    # A bare package around the optimizers folder: muon imports its 8-bit sibling relatively.
     name, folder = "_muon_fsdp2_8bit_pkg", os.path.join(ROOT, "unsloth", "optimizers")
     if name not in sys.modules:
         pkg = types.ModuleType(name)
@@ -62,7 +60,7 @@ def _worker(rank, world, port, out, case):
     try:
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
         os.environ["UNSLOTH_MUON_8BIT_MIN_NUMEL"] = "0"
-        # The CPU fallback draws its stochastic rounding per call: round to nearest for a bitwise comparison.
+        # CPU stochastic rounding is per call: round to nearest for bitwise checks.
         os.environ["UNSLOTH_MUON_8BIT_SR"] = "0"
         torch.set_num_threads(1)
         import torch.distributed as dist
@@ -91,14 +89,15 @@ def _worker(rank, world, port, out, case):
             lr = 0.02, weight_decay = 0.1, momentum = 0.95, nesterov = case["nesterov"],
             momentum_8bit = True,
         )  # fmt: skip
+        if case.get("fused"):
+            spec = (0, [slice(0, 16), slice(16, 48)])
+            kwargs["fused_blocks"] = {id(p): spec for p in (whole[0], shards[0])}
         reference = M.UnslothMuon([{"params": whole, "use_muon": True}], **kwargs)
-        # The weight that keeps float32 momentum when sharded is compared with a float32 one-process step.
         whole32 = [torch.nn.Parameter(p.clone()) for p in _params()]
         reference32 = M.UnslothMuon(
             [{"params": whole32, "use_muon": True}], **dict(kwargs, momentum_8bit = False)
         )
         sharded = M.UnslothMuon([{"params": shards, "use_muon": True}], **kwargs)
-        # A compiled step runs the sharded 8-bit momentum eagerly (tracing skips the row-shard path).
         step_sharded = (
             torch.compile(sharded.step, backend = "eager") if case.get("compiled") else sharded.step
         )
@@ -144,7 +143,6 @@ def _worker(rank, world, port, out, case):
 
 
 def _price_shard1(M, rank, world, out):
-    # A custom placement (Shard(1)) keeps float32 momentum at runtime; the planner prices that, not 8-bit.
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import Shard, distribute_tensor
 
@@ -199,10 +197,10 @@ def _launch(world, case):
         (2, dict(nesterov = True)),
         (2, dict(nesterov = False)),
         (3, dict(nesterov = True)),
-        # 4 ranks: the 3-expert stack leaves rank 3 without experts, (5, 256) leaves it without rows.
         (4, dict(nesterov = True)),
         (4, dict(nesterov = True, hsdp = True)),
         (2, dict(nesterov = True, compiled = True)),
+        pytest.param(2, dict(nesterov = True, fused = True), id = "fused-rows"),
     ],
 )
 def test_sharded_8bit_momentum_matches_one_process(world, case):
@@ -210,7 +208,6 @@ def test_sharded_8bit_momentum_matches_one_process(world, case):
     for r in results:
         for shape, eight, whole, sharded in zip(SHAPES, EIGHT, r["whole"], r["sharded"]):
             if case.get("compiled") and not eight:
-                # Traced float32 DTensor Newton-Schulz, not the owner gather: same math, other rounding.
                 torch.testing.assert_close(sharded, whole, rtol = 1e-4, atol = 1e-5)
                 continue
             assert torch.equal(whole, sharded), shape
@@ -224,13 +221,10 @@ def test_sharded_8bit_momentum_matches_one_process(world, case):
     if case.get("compiled"):
         assert all(r["calls"]["deferred_replies"] == STEPS for r in results), results[0]["calls"]
         return
-    # 8-bit shards keep the owner reply in flight while the local stacks step, as float32 ones do: each step has a
-    # float32 call (the unaligned weight) and an 8-bit call, both deferring their reply.
     assert all(r["calls"]["deferred_replies"] == 2 * STEPS for r in results), results[0]["calls"]
 
 
 def test_planner_prices_non_row_shards_at_full_momentum():
     for r in _launch(2, dict(planner = True)):
-        # Shard(0): 4 rows of codes + one absmax each; Shard(1): float32 momentum of the local 8 x 128 columns.
         assert r["actual"] == [4 * 256 + 4 * 4, 8 * 128 * 4], r
         assert r["priced"] == r["actual"], r

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Picking a preset is not a per-model edit (issue 14068): switching to Default must not fall back
-// to fixed sampling for every model or revive a custom preset's values on the next load.
+// Issue 14068: picking a preset is not a per-model edit.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -17,7 +17,14 @@ register("./store-settings-resolver.mjs", import.meta.url);
 const { settingsHttp, deepMerge } = await import(
   "./helpers/store-stubs/settings-http.ts"
 );
-const { useChatRuntimeStore, beginThreadScopedPairing } = await import(
+const {
+  awaitStartedThreadScopedSettingsWrites,
+  beginThreadScopedPairing,
+  clearInheritedSystemPrompt,
+  inheritedSystemPrompt,
+  threadScopedDefault,
+  useChatRuntimeStore,
+} = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const {
@@ -36,7 +43,6 @@ type Preset = (typeof BUILTIN_PRESETS)[number];
 const GEMMA = "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive";
 const QWEN = "unsloth/Qwen3.6-35B-A3B-GGUF";
 const CONTEXT = 131072;
-/** What the backend recommends for every model here. */
 const RECOMMENDED = { temperature: 1, top_p: 0.9, top_k: 64 };
 const DEFAULT = BUILTIN_PRESETS[0];
 const CUSTOM: Preset = {
@@ -50,7 +56,6 @@ const CUSTOM: Preset = {
   },
 };
 
-/** A model load, or a status poll when the checkpoint is already the one loaded. */
 function loadOrPoll(modelId: string): void {
   const store = useChatRuntimeStore.getState();
   store.setParams(
@@ -78,7 +83,7 @@ function pickPreset(preset: Preset): void {
   store.setActivePresetSource(getPresetSource(preset.name));
 }
 
-/** chat-settings-sheet's savePresetWithName: the screen as it is becomes the custom preset. */
+/** chat-settings-sheet's savePresetWithName. */
 function savePreset(name: string): void {
   const store = useChatRuntimeStore.getState();
   store.setParams(store.params, { fromPreset: true });
@@ -94,9 +99,9 @@ function sampling() {
 
 const AUTOMATIC = { temperature: 1, topP: 0.9, topK: 64, systemPrompt: "" };
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+// A chat's settings are written through an import, which no timer covers.
+const elapse = mockElapsedTime(awaitStartedThreadScopedSettingsWrites);
+const settled = () => elapse(600);
 
 test.before(async () => {
   settingsHttp.settings = {};
@@ -120,7 +125,6 @@ function presetOwnedKeys(entry: Record<string, unknown> | undefined): string[] {
   return Object.keys(entry ?? {}).filter((key) => PRESET_OWNED.has(key));
 }
 
-/** What the server holds after every write so far, through the backend's merge. */
 function stored(): Record<string, unknown> {
   return settingsHttp.puts.reduce(
     (settings, put) => deepMerge(settings, put),
@@ -195,8 +199,7 @@ test("ejecting right after picking Default does not file its fixed sampling", ()
   assert.deepEqual(sampling(), AUTOMATIC);
 });
 
-// Edits and picks share one debounced write, so the forget has to order against the edits queued
-// beside it.
+// Edits and picks share one debounced write, so the forget must be ordered against queued edits.
 test("a pick and a slider edit in one write window land in the order they were made", async () => {
   loadOrPoll(GEMMA);
   const store = useChatRuntimeStore.getState();
@@ -242,7 +245,6 @@ test("a preset pick keeps the model's remembered Fast mode", async () => {
   assert.deepEqual(presetOwnedKeys(byModel[GEMMA]), []);
 });
 
-// The edit is filed as itself, not as a snapshot carrying the preset's sampling and prompt.
 test("an edit after a preset pick does not file the preset for the model", () => {
   loadOrPoll(GEMMA);
   pickPreset(CUSTOM);
@@ -304,7 +306,7 @@ for (const [path, [a, b, switchTo]] of Object.entries(SWITCHES)) {
     switchTo(a);
     assert.deepEqual(shown(), onA);
 
-    // An edit filed since the pick replays over the preset; the other keys still come from it.
+    // An edit filed since the pick replays over the preset.
     useChatRuntimeStore.setState({ paramsByModel: { ...live().paramsByModel, [a]: { topK: 3 } } });
     switchTo(b);
     switchTo(a);
@@ -368,7 +370,6 @@ test("a background load under a custom preset leaves the installation defaults a
   assert.deepEqual(settingsHttp.puts.filter((put) => put.inferenceParams), []);
 });
 
-// The memory itself still works: a slider moved on a model is that model's and outlasts a switch.
 test("a slider edit is still remembered per model over its recommendation", () => {
   loadOrPoll(GEMMA);
   const store = useChatRuntimeStore.getState();
@@ -386,7 +387,7 @@ test("a slider edit is still remembered per model over its recommendation", () =
   assert.equal(sampling().temperature, 0.5);
 });
 
-// The model was not on screen when the preset was picked, so the pick could not mark it.
+// The model was not on screen at pick time, so the pick could not mark it.
 test("a model first loaded under a custom preset files later edits as themselves", () => {
   pickPreset(CUSTOM);
   loadOrPoll(QWEN);
@@ -401,7 +402,7 @@ test("a model first loaded under a custom preset files later edits as themselves
   assert.deepEqual(sampling(), { ...AUTOMATIC, topK: 5 });
 });
 
-// Another tab may have set a key the pick does not own, so the pick names keys, not the row.
+// Another tab may have set a key the pick does not own, so the pick names keys.
 test("a preset pick asks the server to drop only the preset's keys", async () => {
   loadOrPoll(GEMMA);
   settingsHttp.puts.length = 0;
@@ -412,7 +413,7 @@ test("a preset pick asks the server to drop only the preset's keys", async () =>
   assert.deepEqual(new Set(forget[GEMMA]), PRESET_OWNED);
 });
 
-// An edit made while nothing was loaded is the user's, so reloading under it ends the preset mark.
+// An edit made with nothing loaded is the user's, so reloading under it ends the preset mark.
 test("a model reloaded under the user's own edits is remembered whole again", () => {
   loadOrPoll(GEMMA);
   pickPreset(DEFAULT);
@@ -428,7 +429,6 @@ test("a model reloaded under the user's own edits is remembered whole again", ()
   assert.equal(entry?.temperature, 0.4, "the whole snapshot, not just the moved key");
 });
 
-// A status poll for the model already on screen replaces none of the preset's values.
 test("a same-model status poll keeps later edits filed as themselves", () => {
   loadOrPoll(GEMMA);
   pickPreset(CUSTOM);
@@ -443,8 +443,7 @@ test("a same-model status poll keeps later edits filed as themselves", () => {
   );
 });
 
-// The model's row is forgotten, so a preset value that already matched the screen must still reach
-// the defaults the model falls back to after a restart.
+// The model's row is forgotten, so unchanged preset values must still reach the defaults.
 test("a preset pick writes the whole preset to the installation defaults", async () => {
   loadOrPoll(GEMMA);
   pickPreset(CUSTOM);
@@ -495,7 +494,6 @@ test("saving a preset hands the loaded model's sampling to it, as a pick does", 
 });
 
 // Last: the open chat's pairing stays for the rest of the module.
-// With a saved chat open the preset's sampling belongs to that chat, so the model's own stays.
 test("a preset picked inside a chat leaves the model's remembered sampling alone", () => {
   loadOrPoll(GEMMA);
   const store = useChatRuntimeStore.getState();
@@ -505,7 +503,7 @@ test("a preset picked inside a chat leaves the model's remembered sampling alone
   beginThreadScopedPairing("chat-1");
   pickPreset(CUSTOM);
   assert.equal(useChatRuntimeStore.getState().paramsByModel[GEMMA]?.temperature, 0.2);
-  // The chat kept the sampling, so the model is not marked: a later edit it owns files whole.
+  // The chat kept the sampling, so the model is not marked.
   useChatRuntimeStore.setState({ paramsByModel: {} });
   const inChat = useChatRuntimeStore.getState();
   const fastMode = !inChat.params.fastMode;
@@ -548,4 +546,105 @@ test("New chat restores ordinary sampling edits made since the model loaded", ()
   store().setActiveThreadId("new-thread");
   store().applyThreadScopedSettings(null, null);
   assert.equal(store().params.temperature, 0.23);
+});
+
+for (const [name, gemma, qwen] of [
+  ["its own prompt", { systemPrompt: "", systemVariables: "", seed: null },
+    { systemPrompt: "Answer in French.", systemVariables: '{"name":"Ana"}', seed: 7 }],
+  ["no prompt", { systemPrompt: "Answer in French.", systemVariables: '{"name":"Ana"}', seed: 7 },
+    { systemPrompt: "", systemVariables: "", seed: null }],
+] as const) {
+  for (const via of ["a load", "a status refresh"] as const) {
+    test(`a model with ${name} keeps it in New chat after ${via} in a chat that shows the same`, () => {
+      const store = useChatRuntimeStore.getState;
+      loadOrPoll(QWEN);
+      store().setParams({ ...store().params, ...qwen });
+      loadOrPoll(GEMMA);
+      store().setParams({ ...store().params, ...gemma });
+
+      store().setActiveThreadId("older-chat");
+      store().applyThreadScopedSettings("older-chat", { ...qwen });
+      if (via === "a load") loadOrPoll(QWEN);
+      else store().setCheckpoint(QWEN, "Q4_K_M");
+
+      store().setActiveThreadId("new-thread");
+      store().applyThreadScopedSettings(null, null);
+      const { systemPrompt, systemVariables, seed } = store().params;
+      assert.deepEqual({ systemPrompt, systemVariables, seed }, qwen);
+    });
+  }
+
+  test(`a model with ${name} keeps it in a chat without its own, opened straight from another chat`, async () => {
+    const store = useChatRuntimeStore.getState;
+    loadOrPoll(QWEN);
+    store().setParams({ ...store().params, ...qwen });
+    loadOrPoll(GEMMA);
+    store().setParams({ ...store().params, ...gemma });
+
+    store().setActiveThreadId("older-chat");
+    store().applyThreadScopedSettings("older-chat", { ...qwen });
+    loadOrPoll(QWEN);
+    assert.equal(threadScopedDefault("systemPrompt"), qwen.systemPrompt);
+
+    store().setActiveThreadId("bare-chat");
+    store().applyThreadScopedSettings("bare-chat", { temperature: 0.75 });
+    const { temperature, systemPrompt, systemVariables, seed } = store().params;
+    assert.deepEqual({ systemPrompt, systemVariables, seed }, qwen);
+    assert.equal(temperature, 0.75);
+    if (qwen.systemPrompt) {
+      assert.equal(inheritedSystemPrompt(), qwen.systemPrompt);
+      await settled();
+      settingsHttp.settings = stored();
+      settingsHttp.puts.length = 0;
+      await clearInheritedSystemPrompt(qwen.systemPrompt);
+      assert.equal(threadScopedDefault("systemPrompt"), "");
+    }
+    store().setActiveThreadId("new-thread");
+    store().applyThreadScopedSettings(null, null);
+    assert.equal(store().params.systemPrompt, "");
+  });
+}
+
+test("a remembered Max limit reaches the loaded model as its window, not the marker", () => {
+  loadOrPoll(GEMMA);
+  const store = useChatRuntimeStore.getState;
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: REMEMBERED_MAX_TOKENS_MAX });
+  assert.equal(store().paramsByModel[GEMMA]?.maxTokens, REMEMBERED_MAX_TOKENS_MAX);
+  assert.equal(store().params.maxTokens, CONTEXT);
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: CONTEXT * 2 });
+  assert.equal(store().params.maxTokens, CONTEXT);
+});
+
+test("Codex speed stays with a chat across model changes and starts off for new chats", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().applyThreadScopedSettings("codex-draft", null);
+  assert.equal(live().codexFastMode, true);
+  loadOrPoll(GEMMA);
+  loadOrPoll(QWEN);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-other");
+  live().applyThreadScopedSettings("codex-other", { reasoningEnabled: true });
+  assert.equal(live().codexFastMode, false);
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings("codex-draft", { codexFastMode: true });
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-new");
+  live().applyThreadScopedSettings(null, null);
+  assert.equal(live().codexFastMode, false);
+});
+
+test("Codex speed chosen on an unsaved chat survives its first send", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().setActiveThreadId("codex-first-send", { draftMaterialized: true });
+  assert.equal(live().codexFastMode, true);
+  live().applyThreadScopedSettings("codex-first-send", null);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-elsewhere");
+  assert.equal(live().codexFastMode, false);
 });

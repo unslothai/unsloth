@@ -8,13 +8,15 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import uuid
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
-from core.characters import cards, chats, starters
+from core.characters import assistants, cards, chats, starters
 from models.validators import NotBlank
 from storage import characters_db as db
 from storage import studio_db
@@ -28,6 +30,8 @@ chats_router = APIRouter(dependencies = [Depends(get_current_subject)])
 _NOT_FOUND = "Character not found"
 _PERSONA_NOT_FOUND = "Persona not found"
 _TOO_LARGE = "The file is too large."
+# In the library's ETag: an update restarts Studio and may list characters differently.
+_PROCESS_ID = uuid.uuid4().hex
 
 
 Name = Annotated[str, Field(max_length = cards.MAX_SHORT_CHARS), NotBlank]
@@ -43,6 +47,62 @@ class DepthPrompt(BaseModel):
     prompt: LongText = ""
     depth: int = Field(default = 4, ge = 0, le = 100)
     role: Literal["system", "user", "assistant"] = "system"
+
+
+class CharacterVoice(BaseModel):
+    """Read-aloud voice per engine: a saved Audio voice, a device voice or a connection voice."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    engine: Optional[Literal["system", "studio", "custom"]] = None
+    studioModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    studioModelVariant: Optional[ShortText] = None
+    studioVoiceId: Optional[ShortText] = None
+    systemVoiceURI: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    providerVoice: Optional[ShortText] = None
+    providerId: Optional[Id] = None
+    providerModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    providerInstructions: Optional[Annotated[str, Field(max_length = 2000)]] = None
+    rate: Optional[float] = Field(default = None, ge = 0.5, le = 2)
+    pitch: Optional[float] = Field(default = None, ge = 0, le = 2)
+
+
+class AssistantConfig(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    emoji: Annotated[str, Field(max_length = cards.MAX_EMOJI_CHARS)] = ""
+    starters: list[Annotated[str, Field(max_length = cards.MAX_STARTER_CHARS), NotBlank]] = Field(
+        default_factory = list, max_length = cards.MAX_ASSISTANT_STARTERS
+    )
+    temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
+    topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    topK: Optional[int] = Field(default = None, ge = -1, le = 100)
+    minP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2, allow_inf_nan = False)
+    presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
+    webSearch: Optional[bool] = None
+    webFetch: Optional[bool] = None
+    deepResearch: Optional[bool] = None
+    codeTools: Optional[bool] = None
+    knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
+    contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
+    replyLanguage: Optional[ShortText] = None
+    mcpTools: Optional[bool] = None
+    mcpServers: Optional[list[Annotated[str, Field(max_length = 256), NotBlank]]] = Field(
+        default = None, max_length = 64
+    )
+    thinking: Optional[bool] = None
+    thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
+    preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+
+
+class CharacterModel(BaseModel):
+    """The model a character speaks with: a local model id or a connection model id, plus its quant."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    id: Annotated[str, Field(max_length = 1000), NotBlank]
+    variant: Optional[ShortText] = None
 
 
 class CharacterFields(BaseModel):
@@ -66,6 +126,9 @@ class CharacterFields(BaseModel):
     favorite: Optional[bool] = None
     depthPrompt: Optional[DepthPrompt] = None
     characterBook: Optional[dict[str, Any]] = None
+    voice: Optional[CharacterVoice] = None
+    assistant: Optional[AssistantConfig] = None
+    model: Optional[CharacterModel] = None
 
 
 class CharacterCreate(CharacterFields):
@@ -75,7 +138,9 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook"]] = Field(default_factory = list)
+    clear: list[Literal["depthPrompt", "characterBook", "voice", "assistant", "model"]] = Field(
+        default_factory = list
+    )
 
 
 class PersonaCreate(BaseModel):
@@ -122,11 +187,16 @@ class CharacterChatCreate(BaseModel):
     userName: ShortText = ""
     projectId: Optional[str] = Field(default = None, max_length = 128)
     settings: Optional[SceneSettings] = None
-    # [firstMes, *alternateGreetings, *groupOnlyGreetings in a group] per character, resolved by
-    # the client (its clock and locale).
+    reasoningLevels: Optional[list[Annotated[str, Field(max_length = 16)]]] = Field(
+        default = None, max_length = 16
+    )
+    searchOpensLinks: bool = False
+    # Per character: first, alternate, then group-only greetings (in groups), resolved by the client.
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
     ] = Field(default = None, max_length = db.MAX_CAST)
+    # Stores nothing: the reply carries the opening messages, scene and chat settings instead.
+    temporary: bool = False
 
 
 class SceneUpdate(BaseModel):
@@ -154,6 +224,10 @@ def _without_card(character: dict) -> dict:
     out["cardSpec"] = (
         cards.card_data(character["card"])[1] if isinstance(character.get("card"), dict) else None
     )
+    extensions = character.get("extensions") or {}
+    out["voice"] = extensions.get(cards.VOICE_EXTENSION)
+    out["model"] = extensions.get(cards.MODEL_EXTENSION)
+    out["assistant"] = cards.assistant_config(character.get("extensions"))
     if "card" in character:
         # Only on a single read: a group start resolves their macros on the client.
         out["groupOnlyGreetings"] = chats.group_only_greetings(character)
@@ -163,8 +237,7 @@ def _without_card(character: dict) -> dict:
 def _with_normalized_book(fields: dict) -> dict:
     # Same shape as an imported book, so the prompt builder and export never see a raw one.
     if fields.get("characterBook"):
-        # normalize_book reads extensions.position/depth before the top-level ones the editor sets;
-        # the round trip also turns NaN and Infinity, which cannot be served, into null.
+        # The export round trip lets editor position/depth win and turns NaN/Infinity into null.
         book = fields["characterBook"]
         if isinstance(book.get("entries"), list):
             book = cards.export_book(book)
@@ -173,6 +246,31 @@ def _with_normalized_book(fields: dict) -> dict:
         except cards.CardError as exc:
             raise HTTPException(status_code = 422, detail = str(exc)) from None
         return {**fields, "characterBook": cards.normalize_book(book)}
+    return fields
+
+
+_EXTENSION_FIELDS = {
+    "voice": cards.VOICE_EXTENSION,
+    "model": cards.MODEL_EXTENSION,
+    "assistant": cards.ASSISTANT_EXTENSION,
+}
+
+
+def _with_extensions(fields: dict, extensions: dict) -> dict:
+    if not any(key in fields for key in _EXTENSION_FIELDS):
+        return fields
+    fields = dict(fields)
+    merged = dict(extensions)
+    for key, extension in _EXTENSION_FIELDS.items():
+        if key not in fields:
+            continue
+        value = fields.pop(key)
+        merged.pop(extension, None)
+        if value is not None:
+            kept = {k: v for k, v in value.items() if v not in (None, "")}
+            if kept or key == "assistant":
+                merged[extension] = kept
+    fields["extensions"] = merged
     return fields
 
 
@@ -197,15 +295,40 @@ def _checked_avatar(data: bytes) -> tuple[bytes, str]:
     return checked
 
 
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii = False, allow_nan = False, separators = (",", ":"))
+
+
+def _character_json(character: dict) -> bytes:
+    text = _dumps(character)
+    if '"_sa' in text:
+        # FastAPI's encoder, which the other routes use, leaves out keys that start with _sa.
+        text = _dumps(jsonable_encoder(character))
+    return text.encode("utf-8")
+
+
 @router.get("")
-def list_characters():
+def list_characters(request: Request):
     starters.seed_starters()
-    return {"characters": [_without_card(c) for c in db.list_characters()]}
+    # Read before the characters, so an edit in between only means the next check sends them again.
+    etag = f'"{_PROCESS_ID}-{db.library_version()}"'
+    # no-store keeps the characters out of the browser's disk cache; the store sends the tag itself.
+    headers = {"Cache-Control": "no-store", "ETag": etag}
+    asked = request.headers.get("if-none-match", "")
+    if etag in (tag.strip().removeprefix("W/") for tag in asked.split(",")):
+        return Response(status_code = 304, headers = headers)
+    # FastAPI would encode the whole library on the event loop, which stalled every stream.
+    body = b",".join([_character_json(_without_card(c)) for c in db.list_characters()])
+    return Response(
+        content = b'{"characters":[' + body + b"]}",
+        media_type = "application/json",
+        headers = headers,
+    )
 
 
 @router.post("", status_code = 201)
 def create_character(payload: CharacterCreate):
-    fields = _with_normalized_book(payload.model_dump(exclude_none = True))
+    fields = _with_extensions(_with_normalized_book(payload.model_dump(exclude_none = True)), {})
     try:
         return _without_card(db.create_character(fields))
     except db.CharacterLimitReached as exc:
@@ -242,6 +365,23 @@ def chat_index():
     return {"chats": db.chat_index()}
 
 
+@router.get("/assistant-templates")
+def list_assistant_templates():
+    return {"templates": assistants.list_templates()}
+
+
+@router.post("/assistant-templates/{template_id}", status_code = 201)
+def add_assistant_template(template_id: str):
+    parsed = assistants.template_card(template_id)
+    if parsed is None:
+        raise HTTPException(status_code = 404, detail = "Template not found")
+    try:
+        character = db.create_character(cards.character_fields(parsed), card = parsed.card)
+    except db.CharacterLimitReached as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from None
+    return _without_card(character)
+
+
 @router.get("/{character_id}")
 def get_character(character_id: str):
     return _without_card(_character_or_404(character_id))
@@ -252,6 +392,8 @@ def update_character(character_id: str, payload: CharacterUpdate):
     fields = payload.model_dump(exclude_none = True, exclude = {"clear"})
     for cleared in payload.clear:
         fields[cleared] = None
+    if any(key in fields for key in _EXTENSION_FIELDS):
+        fields = _with_extensions(fields, _character_or_404(character_id).get("extensions") or {})
     updated = db.update_character(character_id, _with_normalized_book(fields))
     if updated is None:
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)
@@ -263,6 +405,38 @@ def delete_character(character_id: str):
     if not db.delete_character(character_id):
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)
     return Response(status_code = 204)
+
+
+@router.post("/{character_id}/replace")
+async def replace_character(
+    character_id: str,
+    request: Request,
+    filename: str = Query("", max_length = 255),
+):
+    """Overwrites the definition from a card file; id, chats, favorite, voice and model stay."""
+    current = await asyncio.to_thread(_character_or_404, character_id)
+    data = await read_limited_body(request, cards.MAX_CARD_BYTES, _TOO_LARGE)
+    try:
+        parsed = await asyncio.to_thread(cards.parse_card_file, data, filename)
+    except cards.CardError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    fields = cards.character_fields(parsed)
+    fields.pop("favorite", None)
+    kept = {
+        key: value
+        for key in cards.LOCAL_EXTENSIONS
+        if (value := (current.get("extensions") or {}).get(key))
+    }
+    if kept:
+        fields["extensions"] = {**fields.get("extensions", {}), **kept}
+    updated = await asyncio.to_thread(db.update_character, character_id, fields, card = parsed.card)
+    if updated is not None and parsed.avatar:
+        updated = await asyncio.to_thread(
+            db.set_character_avatar, character_id, parsed.avatar, parsed.avatar_type
+        )
+    if updated is None:
+        raise HTTPException(status_code = 404, detail = _NOT_FOUND)
+    return {"character": _without_card(updated), "warnings": parsed.warnings}
 
 
 @router.post("/{character_id}/duplicate", status_code = 201)
@@ -417,6 +591,9 @@ def create_character_chat(payload: CharacterChatCreate):
             project_id = payload.projectId,
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
+            reasoning_levels = payload.reasoningLevels,
+            search_opens_links = payload.searchOpensLinks,
+            temporary = payload.temporary,
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None
@@ -424,6 +601,8 @@ def create_character_chat(payload: CharacterChatCreate):
         raise HTTPException(status_code = 404, detail = _NOT_FOUND) from None
     except db.CharacterLimitReached as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
+    if payload.temporary:
+        return created
     return {**created, "scene": db.get_chat_scene(created["threadId"])}
 
 

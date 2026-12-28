@@ -43,11 +43,6 @@ from ._config import get_conv_config, has_conv_config
 _SIZE_ARGS = ["N", "D", "H", "W_in", "OD", "P", "Q", "M_total"]
 
 
-def _get_config_ndhwc(shape_key = None, M = None):
-    name = "CONV3D-3X3X3-NDHWC" if has_conv_config("CONV3D-3X3X3-NDHWC") else "CONV-3X3-NHWC"
-    return get_conv_config(name, shape_key = shape_key, M = M)
-
-
 def _get_config_cblocked(shape_key = None, M = None):
     name = (
         "CONV3D-3X3X3-CBLOCKED" if has_conv_config("CONV3D-3X3X3-CBLOCKED") else "CONV-3X3-CBLOCKED"
@@ -100,11 +95,7 @@ def _conv3d_3x3x3_ndhwc_kernel(
     HAS_BIAS: tl.constexpr,
     ACTIVATION: tl.constexpr,
 ):
-    """NDHWC-native 3x3x3 conv3d. Weight is K-major ``[K_out, 27, C_pad]``; the
-    27 taps (``trs = t*9 + r*3 + s``) are walked in static_range with spatial
-    validity hoisted out of the channel loop, and the reduction runs over
-    channels (contiguous in NDHWC, so ``stride_x_c=1`` is hardcoded for
-    coalesced loads)."""
+    """27 taps (trs = t*9 + r*3 + s); the reduction runs over channels, contiguous in NDHWC."""
     # X: [N, D, H, W_in, C] contiguous NDHWC (stride_x_c=1 hardcoded below)
     stride_x_w: tl.constexpr = C
     stride_x_h: tl.constexpr = W_in * C
@@ -241,11 +232,7 @@ def _conv3d_3x3x3_cblocked_kernel(
     HAS_BIAS: tl.constexpr,
     ACTIVATION: tl.constexpr,
 ):
-    """3x3x3 conv3d over channel-blocked ``[N, C_blocks, D, H, W_in, Cb]`` input,
-    NCDHW output. Same 27-tap / channel-reduction structure as the NDHWC kernel,
-    but reads the repacked NCDHWc layout so an NCDHW source gets coalesced
-    channel loads (``stride_x_cb=1`` hardcoded). Stays coalesced only when
-    ``BLOCK_K <= Cb``."""
+    """Channel-blocked input, NCDHW output; channel loads stay coalesced only when BLOCK_K <= Cb."""
     # X: [N, C_blocks, D, H, W_in, Cb] where C_blocks = C_pad // Cb
     stride_x_cb: tl.constexpr = 1
     stride_x_w: tl.constexpr = Cb

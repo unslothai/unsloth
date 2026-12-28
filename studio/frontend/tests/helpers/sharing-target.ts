@@ -9,10 +9,12 @@ import * as localPath from "../../src/lib/local-path.ts";
 import { loadWithStubs } from "./module-stubs.ts";
 
 export const {
+  MLX_MACHINE_ERROR,
   isKnownNonGgufModel,
   isRunConfigModelInput,
   isRunConfigVariantUnresolved,
   resolveRunConfigTarget,
+  runConfigFormatError,
 } = loadWithStubs<typeof Target>(
   new URL("../../src/features/model-picker/sharing/target.ts", import.meta.url),
   {

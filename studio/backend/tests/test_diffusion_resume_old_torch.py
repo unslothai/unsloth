@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A diffusion resume bundle's .pt files are never torch.load-ed on torch < 2.6 (CVE-2025-32434)."""
 
 from __future__ import annotations
 
@@ -33,7 +32,7 @@ def test_old_torch_refuses_the_pickle_before_loading(tmp_path, monkeypatch, vers
     loaded = _bundle(tmp_path)
     calls = _record_loads(monkeypatch)
     monkeypatch.setattr(torch, "__version__", version)
-    with pytest.raises(dc.ResumeError, match = "CVE-2025-32434"):
+    with pytest.raises(dc.ResumeError, match = "Upgrade to torch >= 2.6"):
         loaded.torch_state("optimizer")
     assert calls == []
 

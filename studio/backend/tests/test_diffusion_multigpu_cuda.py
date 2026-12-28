@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG-parallel on two real CUDA cards. On one device ``.to()`` aliases storage, so the CPU tests in
-test_diffusion_multigpu.py cannot see a replica that diverged from its source; these can. Skipped below two cards."""
+"""On one device .to() aliases storage, so only two real cards show a replica diverging from its source."""
 
 from __future__ import annotations
 
@@ -70,9 +69,7 @@ def test_an_input_edited_after_the_prefetch_reaches_an_unpredicted_replica_call(
     dit, latents, cond, neg = _setup()
 
     def edit(step, x):
-        if (
-            step == 1
-        ):  # the first step of a render runs unpredicted (no template yet): only the prefetch was made
+        if step == 1:  # The first step of a render runs unpredicted: only the prefetch was made.
             x.add_(1.0)
 
     with torch.no_grad():
@@ -144,7 +141,7 @@ def test_default_tier_graph_under_the_router_replays_and_stays_exact():
     captures = graph.stats["captures"]
     with torch.no_grad():
         _graphed_render(dit, latents, cond * 2, neg, 8, 1)
-    assert graph.stats["captures"] == captures  # a follow-up prompt records nothing new
+    assert graph.stats["captures"] == captures
     graph.disable()
 
 
@@ -239,7 +236,7 @@ def _int8_dit(load_under_inference_mode):
 
 @pytest.mark.parametrize("load_under_inference_mode", [False, True])
 def test_int8_replica_builds_inside_inference_mode_on_the_second_card(load_under_inference_mode):
-    # Inside inference_mode: outside-made weights raised "Cannot set version_counter"; inside-made stayed on cuda:0.
+    # Under inference_mode, outside-made weights raised on version_counter; inside-made ones stayed on cuda:0.
     dit = _int8_dit(load_under_inference_mode)
     latents = torch.randn(4, 128, device = "cuda:0", dtype = torch.bfloat16)
     cond = torch.randn(3, 128, device = "cuda:0", dtype = torch.bfloat16)
@@ -256,7 +253,7 @@ def test_int8_replica_builds_inside_inference_mode_on_the_second_card(load_under
 
 
 def test_an_in_place_edit_of_inference_weights_rebuilds_the_replica():
-    # Inference tensors carry no version counter: the fingerprint alone kept a replica holding the old values.
+    # Inference tensors have no version counter: the fingerprint alone kept a stale replica.
     with torch.inference_mode():
         dit, latents, cond, neg = _setup()
         router = _arm(dit)
@@ -350,7 +347,7 @@ def test_prefix_kv_cache_branch_runs_on_the_second_card_and_stays_exact():
 
 
 def test_a_step_graph_on_the_second_card_records_its_forward():
-    # Regression: cuda:1 captured on torch's cuda:0 default capture stream, so replays returned the recording's output.
+    # cuda:1 captured on torch's cuda:0 default capture stream, so replays returned the recording's output.
     from core.inference import diffusion_cuda_graph as cg
 
     def graphed_steps(card):

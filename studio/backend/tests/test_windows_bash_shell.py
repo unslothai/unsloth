@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The terminal tool runs bash on Windows: cmd /c runs only the first line of a multi-line command."""
-
 import os
 import sys
 from pathlib import Path
@@ -26,8 +24,7 @@ def _clear_bash_cache():
 
 
 def _fake_trusted_root(monkeypatch, root):
-    """Fake _windows_program_roots: the resolver never reads %ProgramFiles%, as callers could
-    relocate it."""
+    """The resolver never reads %ProgramFiles%, as callers could relocate it."""
     monkeypatch.setattr(tools, "_windows_program_roots", lambda: [str(root)])
 
 
@@ -63,7 +60,6 @@ def test_prefers_git_for_windows_over_path(monkeypatch, tmp_path):
 
 
 def test_untrusted_path_bash_is_rejected(monkeypatch, tmp_path):
-    # A bash in a user-writable dir is attacker-controlled; cmd stays trusted.
     scoop_bash = tmp_path / "scoop" / "shims" / "bash.exe"
     scoop_bash.parent.mkdir(parents = True)
     scoop_bash.write_text("")
@@ -97,7 +93,6 @@ def test_trusted_path_bash_behind_an_untrusted_shim_is_found(monkeypatch, tmp_pa
     ],
 )
 def test_wsl_launcher_is_rejected(monkeypatch, wsl_path):
-    # WSL bash runs in another filesystem, so the sandbox workdir would not apply.
     # The dir is trusted here so the WSL marker alone must reject these.
     monkeypatch.setattr(tools, "_is_trusted_windows_program_dir", lambda _dir: True)
     assert tools._is_trusted_windows_bash(wsl_path) is False
@@ -229,7 +224,7 @@ def test_notes_say_where_commands_run(monkeypatch):
 
 @pytest.fixture
 def _windows_blocklist(monkeypatch):
-    # _BLOCKED_COMMANDS resolves at import, so fake the resolved set instead.
+    # _BLOCKED_COMMANDS resolves at import, so fake the resolved set.
     monkeypatch.setattr(
         tools,
         "_BLOCKED_COMMANDS",
@@ -264,11 +259,10 @@ def test_cmd_shellout_is_screened_through_mangled_switches(command, _windows_blo
     ],
 )
 def test_detached_windows_stay_launchable(command, _windows_blocklist):
-    # Faked blocklist, or the Linux set has no powershell and a blanket block is invisible.
+    # Without the faked set, Linux lacks powershell and a blanket block goes unseen.
     assert not tools._find_blocked_commands(command)
 
 
-# Run each command through both lexers, since Git Bash presence picks the lexer.
 _WINDOWS_SHELLS = [r"C:\Program Files\Git\bin\bash.exe", None]
 
 
@@ -356,7 +350,6 @@ def test_a_program_path_is_not_read_as_a_cmd_switch(monkeypatch, _windows_blockl
 
 @pytest.fixture
 def _windows_backstop(monkeypatch, _windows_blocklist):
-    # The command-position backstop is compiled from _BLOCKED_COMMANDS at import as well.
     monkeypatch.setattr(tools, "_BLOCKED_WORD_RE", tools._blocked_word_re(False))
     monkeypatch.setattr(tools, "_BLOCKED_WORD_RE_WITH_ASSIGNMENTS", tools._blocked_word_re(True))
 
@@ -365,7 +358,6 @@ def _windows_backstop(monkeypatch, _windows_blocklist):
 @pytest.mark.parametrize(
     "command",
     [
-        # #12054: each was refused as "Blocked command(s) for safety: .".
         r"C:\flutter\bin\flutter.bat create C:\src\my_app",
         "C:/flutter/bin/flutter.bat create my_app",
         r"C:\Python312\python.exe -m pip list",
@@ -408,17 +400,14 @@ def test_dot_as_a_command_is_still_screened(monkeypatch, command, _windows_backs
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
-        # A quoted program path with a space, handed on by cmd or START: re-lexing it as a command line
-        # split it at the space and screened `C:\Program` instead.
+        # Re-lexing a quoted path as a command line split it at the space.
         (r'cmd /c "C:\Program Files\PowerShell\7\pwsh.exe" -c ls', "pwsh"),
         (r'cmd //c "C:\Program Files\PowerShell\7\pwsh.exe" -c ls', "pwsh"),
         (r'start "" "C:\Program Files\PowerShell\7\pwsh.exe" -c ls', "pwsh"),
         (r'cmd //c start "" "C:\x y\powershell.exe"', "powershell"),
         ('cmd /c "C:/x y/rm.exe" -rf z', "rm"),
-        # START's program slot holds only a program, so a relative path counts there too.
         (r'start "" "tools dir\pwsh.exe" -c ls', "pwsh"),
         (r'cmd /c "%SystemDrive%\Program Files\PowerShell\7\pwsh.exe" -c ls', "pwsh"),
-        # START resolves an extensionless program through PATHEXT.
         (r'start "" "C:\Program Files\PowerShell\7\pwsh" -c ls', "pwsh"),
         (r'cmd /c "C:\Program Files\PowerShell\7\pwsh" -c ls', "pwsh"),
     ],
@@ -440,11 +429,9 @@ def test_cmd_strips_the_outer_quotes_of_a_doubled_quote_payload(monkeypatch, _wi
     [
         r'cmd /c "C:\Program Files\nodejs\node.exe" -v',
         r'start "" "C:\Program Files\Microsoft VS Code\Code.exe" .',
-        # A blocked name that is only an argument, a folder or a document.
         r'cmd /c "dir C:\src\curl"',
         r'cmd /c "git -C C:\src\ssh status"',
         r'start "" "tools dir\notepad.exe" readme.txt',
-        # A rooted command line whose last argument names a blocked program.
         r'cmd /c "\Windows\System32\where.exe \src\rm"',
         r'cmd /c type "C:\Users\me\My Documents\rm.txt"',
     ],
@@ -456,8 +443,7 @@ def test_a_quoted_program_path_that_is_not_blocked_stays_runnable(
 
 
 def test_a_quoted_start_title_is_not_screened_as_the_program(monkeypatch, _windows_blocklist):
-    # cmd keeps the quotes, so START reads this as the title and runs notepad. Git Bash hands START the
-    # path unquoted, which it then runs, so that reading stays blocked.
+    # cmd reads a quoted first arg as START's title; Git Bash passes it unquoted, so it runs.
     assert not _screen_on_windows(monkeypatch, None, r'start "C:\x\rm.exe" notepad')
     assert "rm" in _screen_on_windows(
         monkeypatch, _WINDOWS_SHELLS[0], r'start "C:\x\rm.exe" notepad'

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A classified failure reaches the client as {"detail": {"code", "message", ...}}; anything
-unclassified keeps today's status and text."""
-
 from __future__ import annotations
 
 import asyncio
@@ -173,6 +170,11 @@ def test_with_nothing_to_unload_the_refusal_reads_the_cards_free_memory(monkeypa
         # #22049: VibeVoice 7B Q8_0 on a 24 GB card with nothing else loaded.
         ("vibevoice", 9.855, 23.0, True),
         ("vibevoice", 9.855, 20.0, False),
+        ("qwen3_tts", 1.854, 7.17, True),
+        ("qwen3_tts", 1.854, 6.7, False),
+        ("qwen3_tts", 2.624, 7.17, False),
+        ("fish_audio", 5.884, 11.0, True),
+        ("fish_audio", 5.884, 7.17, False),
         # Families whose measured peak is above the generic formula are refused where it fit.
         ("voxcpm2", 2.75, 9.5, False),
         ("neutts", 2.75, 9.5, True),

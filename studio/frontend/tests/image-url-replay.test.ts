@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -69,4 +69,47 @@ test("a data url image is replayed unchanged", () => {
 
 test("bare base64 is still wrapped as a png data url", () => {
   assert.equal(replayedImageUrl("aGVsbG8="), "data:image/png;base64,aGVsbG8=");
+});
+
+const { firstLonePicture } = new Function(
+  ts.transpileModule(
+    [
+      liftAdapterFunction("function isMcpImageToolResult("),
+      "function modelVisibleMessage(message) { return message; }",
+      liftAdapterFunction("function collectImageParts("),
+      liftAdapterFunction("function hasImagePart("),
+      liftAdapterFunction("function firstLonePicture("),
+      "return { firstLonePicture };",
+    ].join("\n\n"),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText,
+)() as { firstLonePicture: (messages: unknown[], model: string) => { id: string } | undefined };
+
+const GEMMA = "unsloth/gemma-4-E2B-it-GGUF";
+const text = { type: "text", text: "what is this?" };
+const photo = { type: "image", content: [{ type: "image", image: "aGk=" }] };
+const paper = { type: "document", content: [{ type: "text", text: "[PDF: notes.pdf]" }] };
+const said = { id: "said", role: "user", content: [text] };
+const asked = (id: string, ...attachments: unknown[]) => ({ id, role: "user", content: [text], attachments });
+const lone = (chat: unknown[], model = GEMMA) => firstLonePicture(chat, model)?.id;
+
+test("Gemma 4 gets the first picture of a chat before its question", () => {
+  assert.equal(lone([said, asked("a", photo), said, asked("b", photo)]), "a");
+  assert.equal(lone([said]), undefined);
+  for (const model of ["unsloth/Qwen3.5-0.8B-GGUF", "external::p::gpt-5", "unsloth/gemma-3-4b-it-GGUF"]) {
+    assert.equal(lone([asked("a", photo)], model), undefined);
+  }
+  assert.match(adapterSource, /firstLonePicture\(survivingMessages, params\.checkpoint\)/);
+  assert.match(adapterSource, /message\.id === lonePicture\.id[^{]*\{\s*turn\.content\.sort\(/);
+});
+
+test("a picture beside another file, or after one the chat already showed, stays after its question", () => {
+  for (const other of [paper, photo]) assert.equal(lone([asked("a", photo, other), asked("b", photo)]), undefined);
+  const drawn = { id: "drawn", role: "assistant", content: [text, { type: "image", image: "aGk=" }] };
+  const opened = {
+    id: "opened",
+    role: "assistant",
+    content: [{ type: "tool-call", toolName: "view_image", result: { text: "Opened a.png.", images: [{ data: "aGk=", mimeType: "image/png" }] } }],
+  };
+  for (const shown of [drawn, opened]) assert.equal(lone([shown, asked("a", photo)]), undefined);
 });

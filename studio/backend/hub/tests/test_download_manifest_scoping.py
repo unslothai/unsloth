@@ -67,7 +67,6 @@ def _redirected_hub_cache(tmp_path):
 
 
 def test_purge_state_preserves_active_legacy_when_deleting_inactive_cache(monkeypatch, tmp_path):
-    """Deleting an inactive cache must keep the unscoped legacy state the active cache owns."""
     active = tmp_path / "active" / "hub"
     previous = tmp_path / "previous" / "hub"
     for path in (active, previous):
@@ -92,7 +91,6 @@ def test_purge_state_preserves_active_legacy_when_deleting_inactive_cache(monkey
 
 
 def test_purge_state_removes_legacy_owned_by_the_deleted_cache(monkeypatch, tmp_path):
-    """A legacy file that recorded the deleted cache as its owner is purged."""
     active = tmp_path / "active" / "hub"
     previous = tmp_path / "previous" / "hub"
     for path in (active, previous):
@@ -114,7 +112,6 @@ def test_purge_state_removes_legacy_owned_by_the_deleted_cache(monkeypatch, tmp_
 
 
 def test_scope_digest_is_shared_with_the_ownership_canonicalization(monkeypatch, tmp_path):
-    """cache_scope_name must normalize like _canonical_hub_cache, or redirected caches split their state."""
     spelled, resolved = _redirected_hub_cache(tmp_path)
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
 
@@ -129,7 +126,6 @@ def test_scope_digest_is_shared_with_the_ownership_canonicalization(monkeypatch,
 
 
 def test_manifest_under_the_pre_resolve_digest_is_still_found(monkeypatch, tmp_path):
-    """Manifests written under the pre-resolve digest stay readable through legacy_cache_scope_name."""
     spelled = _shared_setup_2(monkeypatch, tmp_path)
 
     legacy_scope = state_dir.legacy_cache_scope_name(spelled)
@@ -159,7 +155,6 @@ def _legacy_scoped_variant_manifest(
     spelled,
     variant = "Q4_K_M",
 ):
-    """Plant a variant manifest under the pre-resolve digest, as an old build would."""
     path = state_dir.manifest_path(
         "model",
         "Org/Model",
@@ -173,7 +168,6 @@ def _legacy_scoped_variant_manifest(
 
 
 def test_every_enumerator_agrees_about_the_pre_resolve_digest(monkeypatch, tmp_path):
-    """Every state enumerator must see the pre-resolve digest, or reads and deletes disagree."""
     spelled = _shared_setup_2(monkeypatch, tmp_path)
     orphan = _legacy_scoped_variant_manifest(tmp_path, spelled)
 
@@ -198,7 +192,6 @@ def test_every_enumerator_agrees_about_the_pre_resolve_digest(monkeypatch, tmp_p
 
 
 def test_pre_resolve_digest_cancel_marker_is_cleared_by_a_new_attempt(monkeypatch, tmp_path):
-    """A cancel marker found under the pre-resolve digest must also be clearable there, or it sticks."""
     spelled = _shared_setup_2(monkeypatch, tmp_path)
     marker = state_dir.marker_path(
         "model",
@@ -229,7 +222,6 @@ def test_pre_resolve_digest_cancel_marker_is_cleared_by_a_new_attempt(monkeypatc
 
 
 def test_repo_delete_clears_variant_state_under_a_redirected_cache(monkeypatch, tmp_path):
-    """Repo delete must clear all variant manifests under a redirected cache."""
     spelled = _shared_setup_2(monkeypatch, tmp_path)
 
     assert download_manifest.write_manifest(
@@ -248,7 +240,6 @@ def test_repo_delete_clears_variant_state_under_a_redirected_cache(monkeypatch, 
 
 
 def test_windows_shaped_copy_cache_scope_survives_a_restart(monkeypatch, tmp_path):
-    """A Windows copy-layout cache with case-skewed spelling must still find its manifest after restart."""
     hub_cache = tmp_path / "Hub"
     snapshot = hub_cache / "models--Org--Model" / "snapshots" / "rev0"
     snapshot.mkdir(parents = True)
@@ -281,8 +272,6 @@ def test_windows_shaped_copy_cache_scope_survives_a_restart(monkeypatch, tmp_pat
 
 
 def test_normalize_hub_cache_degrades_when_resolve_refuses(monkeypatch, tmp_path):
-    """A path Windows can open but not resolve keeps a scope instead of losing one."""
-
     def _refuse(self, strict = False):
         raise OSError(5, "Access is denied")
 
@@ -292,7 +281,6 @@ def test_normalize_hub_cache_degrades_when_resolve_refuses(monkeypatch, tmp_path
 
 
 def test_degraded_normalization_matches_its_own_recovery_probe(monkeypatch, tmp_path):
-    """Degraded normalization must expanduser like the legacy recovery probe, or state is never found."""
     spellings = ["~/hf-hub", str(tmp_path / "hub") + "/", str(tmp_path / "hub" / "." / "x")]
 
     def _refuse(self, strict = False):
@@ -304,8 +292,6 @@ def test_degraded_normalization_matches_its_own_recovery_probe(monkeypatch, tmp_
 
 
 def test_expanduser_failure_does_not_escape_a_plain_read(monkeypatch, tmp_path):
-    """An undeterminable home directory must not make read_manifest raise RuntimeError on a raw ~ path."""
-
     def _refuse(self):
         raise RuntimeError("Could not determine home directory")
 
@@ -317,7 +303,6 @@ def test_expanduser_failure_does_not_escape_a_plain_read(monkeypatch, tmp_path):
 
 
 def _legacy_scoped_manifest(tmp_path, spelled, resolved, repo_id, variant):
-    """Plant a manifest under the pre-resolve digest, where state lands when resolve fails at write time."""
     legacy = state_dir.manifest_path(
         "model",
         repo_id,
@@ -333,7 +318,6 @@ def _legacy_scoped_manifest(tmp_path, spelled, resolved, repo_id, variant):
 
 
 def test_repo_delete_clears_legacy_scope_when_handed_a_RESOLVED_root(monkeypatch, tmp_path):
-    """Production deletes pass an already-resolved root, so the legacy scope must still be cleared there."""
     spelled, resolved = _redirected_hub_cache(tmp_path)
     _shared_setup_1(monkeypatch, spelled, tmp_path)
     legacy = _legacy_scoped_manifest(tmp_path, spelled, resolved, "Org/Model", "Q4_K_M")
@@ -348,7 +332,6 @@ def test_repo_delete_clears_legacy_scope_when_handed_a_RESOLVED_root(monkeypatch
 
 
 def test_variant_delete_clears_legacy_scope_when_handed_a_RESOLVED_root(monkeypatch, tmp_path):
-    """Variant delete with a resolved root must purge the legacy scope too, or the variant reappears."""
     spelled, resolved = _redirected_hub_cache(tmp_path)
     _shared_setup_1(monkeypatch, spelled, tmp_path)
     legacy = _legacy_scoped_manifest(tmp_path, spelled, resolved, "Org/Model", "Q4_K_M")
@@ -361,7 +344,6 @@ def test_variant_delete_clears_legacy_scope_when_handed_a_RESOLVED_root(monkeypa
 
 
 def test_variant_index_sees_legacy_scope_when_handed_a_RESOLVED_root(monkeypatch, tmp_path):
-    """Variant index must probe the legacy scope for a resolved root, or cached views miss the variant."""
     spelled, resolved = _redirected_hub_cache(tmp_path)
     _shared_setup_1(monkeypatch, spelled, tmp_path)
     _legacy_scoped_manifest(tmp_path, spelled, resolved, "Org/Model", "Q4_K_M")
@@ -376,7 +358,6 @@ def test_variant_index_sees_legacy_scope_when_handed_a_RESOLVED_root(monkeypatch
 
 
 def test_the_configured_spelling_is_only_borrowed_for_the_SAME_directory(monkeypatch, tmp_path):
-    """Borrow the configured spelling only for the same directory, never sweeping another cache's state."""
     spelled, resolved = _redirected_hub_cache(tmp_path)
     other = tmp_path / "other" / "hub"
     other.mkdir(parents = True)
@@ -392,7 +373,6 @@ def test_the_configured_spelling_is_only_borrowed_for_the_SAME_directory(monkeyp
 
 
 def test_disagreeing_manifests_across_caches_are_refused(monkeypatch, tmp_path):
-    """Two caches with disagreeing manifests yield no manifest, so the name-based fallback takes over."""
     from hub.services.models import downloads
     from hub.utils import download_manifest
 
@@ -430,7 +410,6 @@ def test_disagreeing_manifests_across_caches_are_refused(monkeypatch, tmp_path):
 
 
 def test_a_stale_active_manifest_is_compared_rather_than_returned(monkeypatch, tmp_path):
-    """A stale active-cache manifest must be compared against remembered caches, not returned as-is."""
     from hub.services.models import downloads
     from hub.utils import download_manifest
 
@@ -464,7 +443,6 @@ def test_a_stale_active_manifest_is_compared_rather_than_returned(monkeypatch, t
 
 
 def test_variant_enumeration_sees_legacy_scope_when_handed_a_RESOLVED_root(monkeypatch, tmp_path):
-    """local_path requests arrive resolved, so offline variant listing must probe the legacy scope too."""
     spelled, resolved = _redirected_hub_cache(tmp_path)
     _shared_setup_1(monkeypatch, spelled, tmp_path)
     _legacy_scoped_manifest(tmp_path, spelled, resolved, "Org/Model", "Q4_K_M")
@@ -480,7 +458,6 @@ def test_variant_enumeration_sees_legacy_scope_when_handed_a_RESOLVED_root(monke
 
 
 def test_a_scanned_cache_with_no_manifest_refuses_the_others(monkeypatch, tmp_path):
-    """A scanned cache with no manifest must refuse the others, not borrow their hashes for its blobs."""
     from pathlib import Path
 
     from hub.services.models import downloads
@@ -513,7 +490,6 @@ def test_a_scanned_cache_with_no_manifest_refuses_the_others(monkeypatch, tmp_pa
 
 
 def test_the_active_cache_must_have_a_manifest_when_it_is_scanned(monkeypatch, tmp_path):
-    """Same rule for the active cache: snapshot_progress scans it like any other."""
     from pathlib import Path
 
     from hub.services.models import downloads
@@ -550,7 +526,6 @@ def test_the_active_cache_must_have_a_manifest_when_it_is_scanned(monkeypatch, t
 
 
 def test_an_unreadable_cache_root_is_unknown_rather_than_absent(monkeypatch, tmp_path):
-    """An unlistable cache root is unknown, not absent: an OSError must not read as a wiped cache."""
     from hub.services import snapshot_progress
     from hub.utils import hf_cache_state
 
@@ -563,6 +538,15 @@ def test_an_unreadable_cache_root_is_unknown_rather_than_absent(monkeypatch, tmp
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors = None: [unreadable])
     monkeypatch.setattr(hf_cache_state, "hf_cache_root", lambda root = None, **kw: None)
     monkeypatch.setattr(type(unreadable), "iterdir", _explode)
+    # The repo-folder lookup lists names with os.listdir, not Path.iterdir.
+    real_listdir = os.listdir
+
+    def _listdir(path = "."):
+        if os.fspath(path) == os.fspath(unreadable):
+            raise PermissionError(13, "Permission denied")
+        return real_listdir(path)
+
+    monkeypatch.setattr(hf_cache_state.os, "listdir", _listdir)
 
     errors: list = []
     assert (
@@ -594,7 +578,6 @@ def test_an_unreadable_cache_root_is_unknown_rather_than_absent(monkeypatch, tmp
 
 
 def test_a_scope_whose_payload_is_lost_reads_back_as_a_digest(monkeypatch, tmp_path):
-    """A scope with a lost payload must still read as a recognisable digest, old tag form included."""
     hub_cache = tmp_path / "hub"
     hub_cache.mkdir(parents = True)
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
@@ -632,7 +615,6 @@ def test_a_scope_whose_payload_is_lost_reads_back_as_a_digest(monkeypatch, tmp_p
 
 
 def test_a_variant_with_nothing_of_its_own_says_so(monkeypatch, tmp_path):
-    """Sibling quants share a repo dir, so a variant with no files of its own must not look resumable."""
     from hub.services import snapshot_progress
 
     entry = tmp_path / "hub" / "models--unsloth--Model-GGUF"
@@ -672,7 +654,6 @@ def test_a_variant_with_nothing_of_its_own_says_so(monkeypatch, tmp_path):
 
 
 def test_a_root_that_cannot_even_be_stat_ed_is_unknown(monkeypatch, tmp_path):
-    """An unstatable cache root must be unknown, not a measured absence, or hydration retires the job."""
     import os as _os
 
     from hub.utils import hf_cache_state

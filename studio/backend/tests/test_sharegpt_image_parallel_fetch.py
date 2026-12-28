@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ShareGPT+image conversion fetches row images concurrently but keeps row order, failures and caller context."""
-
 import contextvars
 import logging
 import sys
@@ -101,7 +99,7 @@ def test_url_rows_are_fetched_concurrently_in_row_order(monkeypatch, workers):
 
 
 def test_failures_skip_rows_and_log_the_earliest_failing_row(monkeypatch, workers, caplog):
-    # Row 9 fails fast while row 3 is still sleeping; the log must still name row 3, as a serial pass would.
+    # Row 3 sleeps so that row 9 fails first.
     class _Fetch(_SlowFetch):
         def __call__(self, url):
             row = int(url.rsplit("/", 1)[1].split(".")[0])
@@ -156,8 +154,7 @@ def test_mixed_local_and_url_rows_keep_row_order(monkeypatch, workers, tmp_path)
 
 def test_local_only_dataset_starts_no_threads(monkeypatch, workers, tmp_path):
     monkeypatch.setattr(format_conversion, "_own_image_path", lambda path, account: path)
-    # The first tqdm bar in a process starts tqdm's own TMonitor thread; that is not a fetch worker,
-    # and whether this test is that first bar depends on what ran before it in the worker.
+    # The first tqdm bar starts a TMonitor thread, which would be counted as a fetch worker.
     from tqdm import std as tqdm_std
 
     monkeypatch.setattr(tqdm_std.tqdm, "monitor_interval", 0)

@@ -169,7 +169,6 @@ test("the edge holds for every row in the same half of a block", () => {
   assert.equal(edgeAt(3, "top"), "bottom");
 });
 
-// The edge follows the cursor, not index order.
 test("the pointer's half of a row is the edge it drops on", () => {
   const rect = { top: 100, height: 30 };
   assert.equal(dropEdgeAt(rect, 101), "top");
@@ -188,7 +187,6 @@ test("a row moves one slot at a time and stops at the ends", () => {
 });
 
 test("moving by keyboard matches dragging onto the neighbour", () => {
-  // The two paths must agree, or the same move gives two different orders.
   const rows = ["a", "b", "c", "d"];
   assert.deepEqual(moveIdBy(rows, "b", 1), insertIdAt(rows, "b", "c", "bottom"));
   assert.deepEqual(moveIdBy(rows, "c", -1), insertIdAt(rows, "c", "b", "top"));

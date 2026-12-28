@@ -109,7 +109,7 @@ def test_managed_account_catalog_filter_and_hidden_resident_are_preserved(catalo
 
 @pytest.mark.parametrize("device", ["cpu", "mps"])
 def test_video_status_provisional_catalog_refreshes_after_explicit_detection(monkeypatch, device):
-    from core.inference import video
+    from core.inference import diffusion_device, video, video_families
     from utils.hardware import hardware as hw
 
     event = threading.Event()
@@ -128,8 +128,8 @@ def test_video_status_provisional_catalog_refreshes_after_explicit_detection(mon
         assert event.is_set(), "idle status initialized the device"
         return SimpleNamespace(device = device)
 
-    monkeypatch.setattr(video, "pipeline_available_video_families", available)
-    monkeypatch.setattr(video, "resolve_diffusion_device_target", resolve)
+    monkeypatch.setattr(video_families, "pipeline_available_video_families", available)
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", resolve)
     video._video_family_capabilities.cache_clear()
     try:
         backend = video.VideoBackend()

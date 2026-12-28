@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma / Gemma2 fast decode must match transformers in float32.
-
-fast_rms_layernorm_inference_gemma normalized a float32 input in place (.to(torch.float32) returns
-the same tensor), and the decode loops keep that input as the residual.
-"""
-
 import types
 
 import pytest
@@ -24,7 +18,7 @@ def test_gemma_fast_decode_matches_transformers_in_float32(arch, monkeypatch):
 
     module = gemma_module if arch == "gemma" else gemma2_module
     norm = module.fast_rms_layernorm_inference_gemma
-    # No per-device float32 buffers on CPU: run the real norm without one.
+    # No per-device float32 buffers on CPU.
     monkeypatch.setattr(module, "DEVICE_COUNT", 0)
     monkeypatch.setattr(
         module, "per_layer_device", lambda layer: (torch.device("cpu"), slice(None))

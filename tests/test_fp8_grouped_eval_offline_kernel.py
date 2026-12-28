@@ -25,6 +25,7 @@ def _setup(monkeypatch, loader):
     monkeypatch.setattr(hk, "is_kernels_available", lambda: True)
     monkeypatch.setattr(ff8, "load_finegrained_fp8_kernel", loader)
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *a, **k: False)
+    monkeypatch.setattr(fp8, "_fp8_hub_offline", lambda: True, raising = False)
     monkeypatch.setattr(
         fp8,
         "_FP8_GROUPED_EVAL_KERNEL_OK",

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local float16 / bfloat16 cache of components loaded from fp32 shards (Wan, Z-Image, SDXL, Lumina, ...), written
-from the live tensors after publish.
-
-Later loads read the half-size file at the same dtype (a no-op cast, bit-identical); a sampled source comparison
-refuses a module changed in place. Shares ``diffusion_prequant_cache``'s root, locks, manifest and LRU.
-Kill switch: ``UNSLOTH_DIFFUSION_CAST_CACHE=0`` (``UNSLOTH_DIFFUSION_PREQUANT_CACHE=0`` disables it too);
-``UNSLOTH_DIFFUSION_CAST_CACHE=fp16`` / ``=bf16`` keeps one target dtype only; ``UNSLOTH_DIFFUSION_CAST_CACHE_IMAGE=0``
-turns the image pipeline path off.
-"""
+"""float16 / bfloat16 disk cache of components loaded from fp32 shards, written from the live tensors."""
 
 from __future__ import annotations
 
@@ -43,6 +35,7 @@ _SAMPLE_MAX_BYTES = 64 << 20
 _DROP_EVERY_BYTES = 256 << 20
 # Per-component wait for group-offloaded tensors to return to host before reading the device copy.
 _ONLOAD_WAIT_SECONDS = 10.0
+_TURN_POLL_SECONDS = 0.05
 
 
 def enabled() -> bool:
@@ -108,7 +101,7 @@ def _read_json(path: Optional[str]) -> Optional[dict]:
 def _shards_of(
     source: str, component: str, stem: str, cache_dir: Optional[str], revision: Optional[str]
 ) -> Optional[list]:
-    """The shard files ``from_pretrained(source/component)`` reads, or None when unsure (both layouts, or any missing)."""
+    """None when unsure: both layouts present, or any shard missing."""
     index = _cache._local_file(
         source, f"{component}/{stem}.safetensors.index.json", cache_dir, revision
     )
@@ -138,7 +131,7 @@ def _shard_header(path: str) -> Optional[dict]:
 
 
 def _cast_bytes(shards: list) -> Optional[int]:
-    """16-bit bytes if every floating tensor is fp32 / fp64, else None. An estimate: fp32-kept modules count at 16 bits."""
+    """16-bit bytes if every floating tensor is fp32 / fp64, else None; fp32-kept modules count at 16 bits."""
     seen = False
     total = 0
     for shard in shards:
@@ -197,7 +190,7 @@ def _narrow_cast_bytes(
 
 
 def _fit_budget(cands: list, logger: Any = None) -> list:
-    """A set over the LRU budget would evict its own entries every load. Greedy largest-first, so it is deterministic."""
+    """A set over the LRU budget would evict its own entries on every load."""
     budget = _cache.max_cache_bytes()
     if budget is None:
         return cands
@@ -221,7 +214,7 @@ def fit_beside(
     cands: list,
     logger: Any = None,
 ) -> list:
-    """``narrow`` candidates that fit the budget left by ``cands``: one over it would evict this load's staged entry."""
+    """A narrow candidate over the remaining budget would evict this load's staged entry."""
     budget = _cache.max_cache_bytes()
     if budget is None:
         return narrow
@@ -264,8 +257,7 @@ def candidates(
     narrow: bool = False,
     budget: bool = True,
 ) -> list:
-    """Fp32-shard components loading at float16/bfloat16 (``narrow``: bf16-shard ones); local reads only, never raises.
-    ``budget=False``: every such component, including those ``_fit_budget`` leaves out (they convert in host RAM)."""
+    """Fp32-shard parts loading as 16-bit (narrow: bf16 shards); local reads, never raises; budget=False: all."""
     if not enabled() or not source:
         return []
     out: list = []
@@ -440,7 +432,7 @@ def read(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> Any:
-    """The cached cast ``cand.component``, or None (a miss: the dense load runs). Never raises."""
+    """None is a miss: the dense load runs."""
     if not enabled():
         return None
     try:
@@ -511,7 +503,6 @@ def read_all(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> dict:
-    """``{component: module}`` of every cached candidate. Never raises."""
     out: dict = {}
     for cand in cands or ():
         if cancel_check is not None:
@@ -575,7 +566,7 @@ def _offload_groups(module: Any) -> list:
 
 
 def _state_names(module: Any) -> Optional[list]:
-    """``[(name, dtype, shape)]`` to write: the state dict minus tied aliases ``from_pretrained`` restores."""
+    """The state dict minus tied aliases, which from_pretrained restores."""
     import torch
 
     tied = _tied_keys(module)
@@ -600,7 +591,7 @@ def capture(
     *,
     logger: Any = None,
 ) -> list:
-    """Right after ``from_pretrained``: record what each missed candidate's module holds (names only, no tensors)."""
+    """Call right after from_pretrained; records names only, no tensors."""
     out = []
     for cand in cands or ():
         try:
@@ -608,10 +599,15 @@ def capture(
             if module is None or type(module).__name__ != cand.class_name:
                 continue
             from .diffusion_te_preload import built_short
+            from .diffusion_te_vision import vision_dropped
 
-            if built_short(module):
-                # Built without its dead tail / lm_head: a cached copy would be short for every other load.
-                _log(logger, "info", f"{cand.component}: not cached (built without its dead tail)")
+            if built_short(module) or vision_dropped(module):
+                # Built without its dead tail / lm_head / vision tower: a cached copy would be short for other loads.
+                _log(
+                    logger,
+                    "info",
+                    f"{cand.component}: not cached (built without its unused submodules)",
+                )
                 continue
             names = _state_names(module)
             if not names:
@@ -623,6 +619,33 @@ def capture(
     return out
 
 
+def render_turn(
+    lock: Any,
+    wait: Optional[Any] = None,
+    give_up: Optional[Any] = None,
+) -> Any:
+    """MPS has one Metal queue: copies hold the render's lock; give_up() breaks a teardown deadlock."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def turn(check: Any) -> Any:
+        while True:
+            check()
+            if give_up is not None and give_up():
+                raise RuntimeError("the model is being released")
+            if wait is not None and wait():
+                time.sleep(_TURN_POLL_SECONDS)
+                continue
+            if lock.acquire(timeout = _TURN_POLL_SECONDS):
+                break
+        try:
+            yield
+        finally:
+            lock.release()
+
+    return turn
+
+
 def _hooked(module: Any) -> bool:
     return any(
         getattr(m, "_diffusers_hook", None) is not None or getattr(m, "_hf_hook", None) is not None
@@ -631,15 +654,17 @@ def _hooked(module: Any) -> bool:
 
 
 class _Reader:
-    """Host copies of one component's live tensors, read while the pipeline may be rendering.
+    """Streamed tensors use the group's host copy: device .data is re-pointed before the prefetch lands."""
 
-    Streamed tensors come from their offload group's host copy: device ``.data`` is re-pointed before the prefetch
-    lands, so reading it races the copy stream (NaN entries). Other device tensors are read on a side stream after
-    a per-read device synchronise, never behind the render on the default stream."""
-
-    def __init__(self, module: Any, check: Any) -> None:
+    def __init__(
+        self,
+        module: Any,
+        check: Any,
+        device_turn: Optional[Any] = None,
+    ) -> None:
         self.module = module
         self.check = check
+        self.device_turn = device_turn
         self.groups = _offload_groups(module)
         self.wait = _ONLOAD_WAIT_SECONDS if _hooked(module) else 0.0
         # one side stream per card: a layer split puts blocks of the same component on several cards
@@ -660,7 +685,7 @@ class _Reader:
         return None
 
     def _kept_copy(self, ref: Any, name: str) -> Any:
-        """While ``ref`` is onloaded: the host copy its device copy was uploaded from (top-level group or keep-cpu offload)."""
+        """While ref is onloaded: the host copy its device copy was uploaded from."""
         live = ref.data if hasattr(ref, "data") else ref
         device = getattr(live, "device", None)
         if device is None or device.type == "cpu":
@@ -706,6 +731,9 @@ class _Reader:
             self.wait -= 0.25
         import torch
 
+        if tensor.device.type == "mps" and self.device_turn is not None:
+            with self.device_turn(self.check):
+                return tensor.to("cpu")
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
         from .diffusion_cuda_graph import device_read_outside_capture
@@ -722,7 +750,7 @@ class _Reader:
 
 
 def _sample_keys(header: dict, names: dict) -> list:
-    """The largest cast tensor up to ``_SAMPLE_MAX_BYTES`` and the smallest tensor kept wide, of one shard."""
+    """Per shard: the largest cast tensor up to _SAMPLE_MAX_BYTES and the smallest tensor kept wide."""
     import torch
 
     cast, wide = [], []
@@ -737,7 +765,7 @@ def _sample_keys(header: dict, names: dict) -> list:
 
 
 def _matches_source(cand: CastCandidate, reader: _Reader) -> Optional[str]:
-    """None when sampled live tensors equal the source cast bit for bit, else why not (a module changed in place)."""
+    """None when sampled live tensors equal the source cast bit for bit, else the reason."""
     import torch
     from safetensors import safe_open
 
@@ -773,7 +801,7 @@ def _drop_pages(fd: int, upto: int) -> None:
 
 
 def _write(path: str, cand: CastCandidate, metadata: dict, hasher: Any, reader: "_Reader") -> int:
-    """safetensors of ``cand.names`` read live one tensor at a time (``save_file``'s order, so mmap stays aligned)."""
+    """Reads one live tensor at a time, in save_file's order so mmap stays aligned."""
     import torch
 
     order = sorted(
@@ -832,16 +860,16 @@ def save(
     *,
     logger: Any = None,
     check: Optional[Any] = None,
+    device_turn: Optional[Any] = None,
 ) -> Optional[str]:
-    """Persist ``module`` (the cast ``cand.component``); returns the artifact path or None (logged). Never raises."""
+    """Returns the artifact path or None (logged). Never raises."""
     check = check or (lambda: None)
     t0 = time.perf_counter()
     root = _cache.cache_root()
     try:
         names = _state_names(module)
         live = {n: (d, s) for n, d, s in names or ()}
-        # Tensors added after the load (fuse_qkv's to_qkv) are left out: the next load re-adds them from the same
-        # weights. A renamed / removed / re-typed one (LoRA wrap, quantize, layerwise fp8 storage) refuses the write.
+        # Tensors added after the load (fuse_qkv's to_qkv) are left out: the next load re-adds them.
         if names is None or any(n not in live for n, _d, _s in cand.names):
             _log(
                 logger, "info", f"{cand.component}: not cached (its tensors changed after the load)"
@@ -860,7 +888,11 @@ def save(
                 logger, "info", f"{cand.component}: not cached (rescaled in place for fp16 decode)"
             )
             return None
-        reader = _Reader(module, check)
+        # A LoRA merged into the live weights (video_lora.LORAS_BAKED_ATTR) would be replayed into base loads.
+        if getattr(module, "_unsloth_loras_baked", False):
+            _log(logger, "info", f"{cand.component}: not cached (LoRA merged into its weights)")
+            return None
+        reader = _Reader(module, check, device_turn)
         why = _matches_source(cand, reader)
         if why is not None:
             _log(logger, "info", f"{cand.component}: not cached ({why})")
@@ -882,7 +914,6 @@ def _persist(
     logger: Any = None,
     t0: float = 0.0,
 ) -> Optional[str]:
-    """Write ``cand.names`` through ``reader`` into the cast cache; returns the artifact path or None. Raises."""
     import torch
 
     root = _cache.cache_root()
@@ -979,7 +1010,7 @@ def _persist(
 
 
 class _ShardReader:
-    """``tensor(name)`` straight from the source shards, cast to the cached dtype: one tensor in RAM at a time."""
+    """Reads source shards cast to the cached dtype, one tensor in RAM at a time."""
 
     def __init__(self, cand: CastCandidate, where: dict, check: Any) -> None:
         self.cand = cand
@@ -1010,7 +1041,7 @@ class _ShardReader:
 
 
 def _source_names(cand: CastCandidate) -> tuple[Optional[list], dict]:
-    """(name, dtype, shape) list and name -> shard map of a ``cand.dtype`` load; (None, {}) when class and headers disagree."""
+    """Returns (None, {}) when class and headers disagree."""
     import torch
 
     from accelerate import init_empty_weights
@@ -1063,8 +1094,7 @@ def save_from_source(
     logger: Any = None,
     check: Optional[Any] = None,
 ) -> Optional[str]:
-    """Write ``cand``'s cast straight from its source shards, one tensor in RAM at a time, for a component whose
-    dense load would not fit host RAM; the load then maps the cached file. Returns the path or None. Never raises."""
+    """Writes the cast from source shards, one tensor in RAM at a time, when a dense load would not fit host RAM."""
     check = check or (lambda: None)
     t0 = time.perf_counter()
     reader = None
@@ -1092,14 +1122,64 @@ def save_from_source(
             reader.close()
 
 
-class CastWrites:
-    """Background writes of one load's cast components; registered with the prequant cache's background set."""
+def map_zimage_from_source(
+    cands: list,
+    *,
+    room_mib: int,
+    logger: Any = None,
+    cancel_check: Optional[Any] = None,
+) -> Any:
+    """Cold discrete ROCm load; None leaves the RAM refusal in force."""
+    import torch
 
+    from .diffusion_small_host import spill_capacity_mib
+
+    if not image_enabled() or room_mib < 1024:
+        return None
+    for cand in cands:
+        if (
+            cand.component != "transformer"
+            or cand.library != "diffusers"
+            or cand.class_name != "ZImageTransformer2DModel"
+            or cand.dtype != torch.bfloat16
+        ):
+            continue
+        try:
+            # Writable non-tmpfs disk only; _persist rechecks under the writer lock.
+            free = spill_capacity_mib(_cache.cache_root())
+            if free is None or (free << 20) < cand.nbytes + _cache._DISK_MARGIN_BYTES:
+                return None
+            # One <=256 MiB fp32 tensor, its half cast and the 256 MiB flush must fit the 1 GiB room.
+            for shard in cand.shards:
+                header = _shard_header(shard)
+                if not header:
+                    return None
+                for entry in header.values():
+                    start, end = entry["data_offsets"]
+                    if entry["dtype"] != "F32" or end - start > (256 << 20):
+                        return None
+        except Exception:  # noqa: BLE001 - an unreadable cache or shard is a miss
+            return None
+        if cancel_check is not None:
+            cancel_check()
+        saved = save_from_source(cand, logger = logger, check = cancel_check)
+        if cancel_check is not None:
+            cancel_check()  # save_from_source treats an interrupted write as a miss
+        if saved is not None:
+            module = read(cand, logger = logger, cancel_check = cancel_check)
+            if cancel_check is not None:
+                cancel_check()
+            return module
+    return None
+
+
+class CastWrites:
     def __init__(
         self,
         pipe: Any,
         cands: list,
         logger: Any = None,
+        device_turn: Optional[Any] = None,
     ) -> None:
         import weakref
 
@@ -1107,6 +1187,7 @@ class CastWrites:
         self._cands = list(cands)
         self.key = ",".join(c.key for c in self._cands)
         self._logger = logger
+        self._device_turn = device_turn
         self._cancel = threading.Event()
         self._finished = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -1143,7 +1224,11 @@ class CastWrites:
                 if module is None:
                     continue
                 self.results[cand.component] = save(
-                    cand, module, logger = self._logger, check = self._check
+                    cand,
+                    module,
+                    logger = self._logger,
+                    check = self._check,
+                    device_turn = self._device_turn,
                 )
                 module = None
         except Exception as exc:  # noqa: BLE001
@@ -1179,20 +1264,21 @@ def defer_writes(
     cands: list,
     *,
     logger: Any = None,
+    device_turn: Optional[Any] = None,
 ) -> Optional[CastWrites]:
-    """Capture the missed candidates of a just-loaded ``pipe``; ``start()`` the result after publish. Never raises."""
+    """Call start() on the result after publish. Never raises."""
     try:
         if not enabled() or not cands:
             return None
         captured = capture(pipe, cands, logger = logger)
-        return CastWrites(pipe, captured, logger) if captured else None
+        return CastWrites(pipe, captured, logger, device_turn) if captured else None
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"write skipped ({type(exc).__name__}: {exc})")
         return None
 
 
 def finish(writes: Any, timeout: float = 60.0) -> None:
-    """Teardown: let a running write finish for ``timeout`` s, then cancel it. Never raises."""
+    """timeout is in seconds; a write still running after it is cancelled. Never raises."""
     if writes is None:
         return
     try:

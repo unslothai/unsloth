@@ -89,6 +89,76 @@ def test_a_flashinfer_refusal_turns_the_route_off(N, monkeypatch):
     assert N._flashinfer_mm() is False
 
 
+def _shape_cached_mm(N, capturing, message):
+    compiled, calls = set(), []
+    dense = _fake_mm(N, [])
+
+    def mm_bf16_fp4(a, b, sf, alpha, backend):
+        if a.shape[0] not in compiled:
+            if capturing[0]:
+                raise RuntimeError(message)
+            compiled.add(a.shape[0])
+        calls.append(a.shape[0])
+        return dense(a, b, sf, alpha, backend)
+
+    return mm_bf16_fp4, calls
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Warm cute-dsl-native for this shape before graph capture",
+        "Warm the native W4A16 grouped tactic before capture",
+        "Warm the native W4A16 prefetch tactic before capture",
+    ],
+)
+def test_a_cold_shape_during_capture_keeps_the_route(N, monkeypatch, message):
+    capturing = [False]
+    mm, calls = _shape_cached_mm(N, capturing, message)
+    monkeypatch.setattr(N, "_FLASHINFER", mm)
+    monkeypatch.setattr(N, "_capturing_on", lambda X: capturing[0])
+    packed, scale, gs = _weight(128, 256)
+    run = lambda M: N._nvfp4_matmul_fwd_flashinfer(
+        torch.randn(M, 256, dtype = torch.bfloat16), packed, scale, gs
+    )
+    assert run(1) is not None
+    capturing[0] = True
+    assert run(2) is None
+    assert N._FLASHINFER is mm
+    assert run(1) is not None
+    capturing[0] = False
+    assert run(2) is not None
+    assert calls == [1, 1, 2] and N._FLASHINFER is mm
+
+
+@pytest.mark.parametrize(
+    "error, capturing",
+    [
+        (RuntimeError("Warm cute-dsl-native for this shape before graph capture"), False),
+        (RuntimeError("different backend failure"), True),
+        (ValueError("Warm cute-dsl-native for this shape before graph capture"), True),
+        (
+            type("Sub", (RuntimeError,), {})("Warm the native W4A16 grouped tactic before capture"),
+            True,
+        ),
+    ],
+)
+def test_other_errors_still_turn_the_route_off(N, monkeypatch, error, capturing):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(N, "_FLASHINFER", fail)
+    monkeypatch.setattr(N, "_capturing_on", lambda X: capturing, raising = False)
+    packed, scale, gs = _weight(128, 256)
+    X = torch.randn(2, 256, dtype = torch.bfloat16)
+    assert N._nvfp4_matmul_fwd_flashinfer(X, packed, scale, gs) is None
+    assert N._FLASHINFER is False
+
+
+def test_capturing_on_is_false_for_cpu_inputs(N):
+    assert N._capturing_on(torch.randn(2, 256)) is False
+
+
 def test_operands_are_cached_and_rebuilt_on_in_place_writes(N):
     packed, scale, gs = _weight(128, 256)
     first = N._flashinfer_operands(packed, scale, gs)

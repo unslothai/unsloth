@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Planner identity of an fp8-STORED denoiser: its own learned-peak label, packed verdict, dense labels unchanged."""
-
 from __future__ import annotations
 
 import types
@@ -28,8 +26,6 @@ T4_TOTAL = 15095
 
 
 class _Dit(torch.nn.Module):
-    """A diffusers-like denoiser: ``dtype`` reads the first floating parameter."""
-
     def __init__(self, dtype, stored: bool):
         super().__init__()
         from core.inference.diffusion_comfy_quant import FP8_STORED_ATTR
@@ -120,9 +116,6 @@ def test_unrelated_packed_and_gguf_labels_are_unchanged():
     )
 
 
-# ------------------------------------------------------------------------------------------------ refinement / pricing
-
-
 @pytest.fixture
 def learned_store(tmp_path, monkeypatch):
     import core.inference.diffusion_measured_peaks as mp
@@ -165,7 +158,6 @@ def test_fp16_dense_control_still_takes_the_static_seed(learned_store):
 def test_stored_fp8_never_borrows_the_dense_static_seed(learned_store):
     pipe = _pipe(torch.float16, True)
     plan = _flat_plan()
-    # nothing learned for this build: the flat plan stands (the dense fp16 table never ran the per-layer widen)
     assert _refine(pipe, plan) is plan
     assert pipe._unsloth_peak_identity[1].startswith("fp8_stored:float16#")
 
@@ -193,15 +185,12 @@ def _refine_default(pipe, plan):
 
 
 def test_stored_fp8_beside_torchao_layers_never_takes_a_static_seed(learned_store, monkeypatch):
-    # a ComfyUI file whose int8 layers run on torchao while its fp8 layers stay stored: the torchao quant table
-    # (dense_mib None) never priced the stored layers' per-forward widen
+    # The torchao quant table never priced the stored layers' per-forward widen.
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: True)
     monkeypatch.setitem(dm._MEASURED_IMAGE_PEAK_MIB, "flux.2-klein", 2000)
     plan = _flat_plan()
     dense = _refine_default(_pipe(torch.float16, False), plan)
-    assert (
-        dense.estimates["measured_static_seed"] is True
-    )  # control: a torchao-only load keeps its seed
+    assert dense.estimates["measured_static_seed"] is True
     pipe = _pipe(torch.float16, True)
     assert _refine_default(pipe, plan) is plan
     kw = dict(family = "flux.2-klein", speed_mode = "default", width = 1024, height = 1024)
