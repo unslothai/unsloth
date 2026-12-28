@@ -712,7 +712,8 @@ def main() -> None:
         _wait_for(
             base,
             session_id,
-            "return !!document.querySelector('[data-tour=images-model]')?.innerText.includes('Select model')",
+            "return /Select (image )?model/.test(document.querySelector('[data-tour=images-model]')?.innerText||'')",
+            # The scheduled run drives the last release, which still says "Select image model".
             "the Images model picker",
         )
         clicked = _execute(
@@ -765,6 +766,12 @@ def main() -> None:
         while time.monotonic() < deadline and not _request_log_contains(
             request_log, "/api/hub/download"
         ):
+            # Older releases start without asking when the model file is all they need.
+            _execute(
+                base,
+                session_id,
+                "const b=[...document.querySelectorAll('[role=dialog] button')].find((e)=>/^Download/.test((e.innerText||'').trim())); if(b)b.click(); return !!b;",
+            )
             time.sleep(0.25)
         assert _request_log_contains(
             request_log, "/api/hub/download"
