@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""before_spawn runs only after all validation, so a refused start does not unload chat VRAM."""
-
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -53,7 +51,7 @@ class TestBeforeSpawnHook(unittest.TestCase):
         hook = MagicMock()
         ok = _start(backend, hook)
         self.assertFalse(ok)
-        hook.assert_not_called()  # never free chat VRAM for a refused start
+        hook.assert_not_called()
 
     def test_hook_skipped_when_pump_thread_will_not_die(self):
         backend = TrainingBackend()
@@ -74,7 +72,6 @@ class TestBeforeSpawnHook(unittest.TestCase):
         hook.assert_called_once()
 
     def test_hook_skipped_when_gpu_selection_rejects(self):
-        # Invalid gpu_ids raise before the spawn, so the hook must NOT run.
         backend = TrainingBackend()
         hook = MagicMock()
         with (
@@ -123,8 +120,7 @@ class TestBeforeSpawnHook(unittest.TestCase):
         self.assertEqual(order, ["hook", "placement"])
 
     def test_explicit_placement_validated_before_hook(self):
-        # Explicit gpu_ids are validated before the hook (so an invalid set 400s
-        # without teardown); explicit placement is VRAM-independent.
+        # Explicit gpu_ids ignore VRAM, so validate before the hook to avoid teardown.
         order = []
         backend = TrainingBackend()
         hook = MagicMock(side_effect = lambda: order.append("hook"))

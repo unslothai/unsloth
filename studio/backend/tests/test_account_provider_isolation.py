@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from contextlib import nullcontext
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth import policy
+from auth import policy, storage
 from auth.authentication import (
     authenticated_via_api_key,
     get_current_credential,
@@ -100,8 +101,15 @@ def test_provider_object_routes_and_saved_keys_are_private(account, other):
         assert client.get("/providers/").json()[0]["id"] == provider_id
 
 
-@pytest.mark.parametrize("account,other", [(ALICE, BOB), (BOB, ALICE)])
-def test_mcp_server_ids_are_scoped_before_session_or_tool_access(account, other, monkeypatch):
+@pytest.mark.parametrize("username,other_username", [("alice", "bob"), ("bob", "alice")])
+def test_mcp_server_ids_are_scoped_before_session_or_tool_access(
+    username, other_username, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth" / "auth.db")
+    for name in (username, other_username):
+        storage.create_initial_user(name, secrets.token_urlsafe(), secrets.token_urlsafe(64))
+    account = storage.get_account(username)
+    other = storage.get_account(other_username)
     with client_for(account) as client:
         created = client.post(
             "/mcp/",

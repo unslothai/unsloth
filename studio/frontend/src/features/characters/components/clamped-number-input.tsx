@@ -12,12 +12,10 @@ type ClampedNumberInputProps = {
   step?: number;
   className?: string;
   "aria-label"?: string;
-  /** Report only when the field is left, so each keystroke is not a save. */
   commitOnBlur?: boolean;
   onChange: (value: number) => void;
 };
 
-/** A number field that clamps when left, so clearing it to type a new value does not snap back mid-edit. */
 export function ClampedNumberInput({
   value,
   min,
@@ -29,7 +27,7 @@ export function ClampedNumberInput({
   ...rest
 }: ClampedNumberInputProps) {
   const [text, setText] = useState(String(value));
-  // Committing on blur, typed text wins over a stored value arriving meanwhile.
+  // On blur commit, typed text beats a newly arrived stored value.
   const typed = useRef(false);
   useEffect(() => {
     if (!commitOnBlur || !typed.current) setText(String(value));

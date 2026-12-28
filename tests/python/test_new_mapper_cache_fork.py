@@ -12,7 +12,6 @@ from unsloth.models import loader_utils
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason = "needs os.fork")
 def test_a_fork_during_a_mapper_fetch_does_not_deadlock_the_child(monkeypatch):
-    """A worker forked while another thread is fetching the upstream mapper must still resolve names."""
     started, release = threading.Event(), threading.Event()
 
     def _slow_fetch():

@@ -551,9 +551,9 @@ def test_host_copy_and_pin_checks_decide_as_the_widened_load(
     flips = set()
     for avail in range(edge_mib - 8, edge_mib + 9):
         # the widened load held the table's float32 copy, so it saw that much less free memory
-        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda a = avail: a)
+        monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0, a = avail: a)
         want = worker._host_fits([table_t, *rest], copies, floor_only)
-        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda a = avail: a + 64)
+        monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0, a = avail: a + 64)
         got = worker._host_fits(rest, copies, floor_only, 64 << 20)
         assert got == want, avail
         flips.add(want)

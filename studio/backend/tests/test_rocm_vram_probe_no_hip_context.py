@@ -22,9 +22,6 @@ def _hip_sees(
     count,
     totals = None,
 ):
-    """Declare HIP's own inventory: how many devices it opens, and the total memory
-    it reports per physical id. Empty totals mean torch could not describe the
-    devices, which the probe fails open on."""
     monkeypatch.setattr(LlamaCppBackend, "_rocm_hip_device_count", staticmethod(lambda: count))
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -35,7 +32,7 @@ def _hip_sees(
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """HIP reachability and device count are stubbed, or unpatched they would read this host's own GPU."""
+    """HIP is stubbed so the tests never read this host's own GPU."""
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: True))
     monkeypatch.setattr(LlamaCppBackend, "_rocm_hip_is_reachable", staticmethod(lambda: True))
     monkeypatch.setattr(
@@ -51,7 +48,6 @@ def rocm(monkeypatch):
 
 
 def _payload(*gpus: tuple[int, int, int]):
-    """amd-smi ``metric`` output for (id, used MiB, total MiB) triples."""
     return [
         {
             "gpu": idx,
@@ -65,10 +61,6 @@ def _payload(*gpus: tuple[int, int, int]):
 
 
 def _fake_amd_smi(metric, hip_by_gpu = None):
-    """Stub amd-smi: ``metric`` returns the VRAM rows, ``list -e`` the amd-smi gpu id
-    to HIP id mapping a host with more than one card needs before its ids can be
-    used as HIP ordinals (see test_amd_smi_hip_index_and_coverage.py)."""
-
     def _run(*args, **kwargs):
         if args and args[0] == "list":
             return [{"gpu": gpu, "hip_id": hip} for gpu, hip in (hip_by_gpu or {}).items()]
@@ -83,7 +75,6 @@ def test_amd_smi_supplies_free_and_total_without_torch(rocm, monkeypatch):
 
 
 def test_the_visibility_mask_is_honoured(rocm, monkeypatch):
-    """amd-smi enumerates every card; a masked-out GPU must not be offered."""
     monkeypatch.setattr(LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: [1]))
     monkeypatch.setattr(
         amd,
@@ -94,7 +85,7 @@ def test_the_visibility_mask_is_honoured(rocm, monkeypatch):
 
 
 class TestAUnifiedMemoryApuDefersToTorch:
-    """On a unified-memory APU amd-smi reports only the VRAM carve-out, so this branch defers to torch."""
+    """On a unified-memory APU, amd-smi reports only the VRAM carve-out."""
 
     @pytest.fixture
     def strix_halo(self, rocm, monkeypatch):
@@ -110,9 +101,6 @@ class TestAUnifiedMemoryApuDefersToTorch:
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_the_probe_still_reports_the_gtt_pool(self, strix_halo, monkeypatch):
-        """End to end: _get_gpu_memory must return the torch branch's figure, not
-        the carve-out. 100 GiB free GTT, capped at 96 GiB system RAM, less the
-        1 GiB host reserve, and total 0 because that "total" is system RAM."""
         monkeypatch.setattr(
             LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary: False)
         )
@@ -156,13 +144,11 @@ def test_every_amd_smi_envelope_shape_is_read(rocm, monkeypatch, envelope):
     [None, [], [{"gpu": 0, "power": {}}], [{"gpu": 0, "vram": {"used": 1, "total": 0}}]],
 )
 def test_an_unusable_amd_smi_falls_through(rocm, monkeypatch, payload):
-    """Absent, empty, VRAM-less and zero-total answers all defer to the caller."""
     monkeypatch.setattr(amd, "_run_amd_smi", lambda *a, **k: payload)
     assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
 
 def test_the_branch_is_inert_off_rocm(monkeypatch):
-    """An NVIDIA host must not spawn amd-smi; its numbers stay exactly as they were."""
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: False))
 
     def _boom(*a, **k):
@@ -173,23 +159,18 @@ def test_the_branch_is_inert_off_rocm(monkeypatch):
 
 
 def test_used_above_total_cannot_become_negative_free(rocm, monkeypatch):
-    """A stale reading mid-reset clamps to 0 rather than offering negative VRAM."""
     monkeypatch.setattr(amd, "_run_amd_smi", lambda *a, **k: _payload((0, 9000, 8192)))
     assert LlamaCppBackend._get_gpu_memory_amd_smi() == [(0, 0, 8192)]
 
 
 def test_free_is_derived_the_way_nvidia_smi_reports_it(rocm, monkeypatch):
-    """Parity with the nvidia-smi branch: free == total - used, in MiB."""
     monkeypatch.setattr(amd, "_run_amd_smi", lambda *a, **k: _payload((0, 5000, 16384)))
     assert amd.get_gpu_vram_mib() == {0: (16384 - 5000, 16384)}
 
 
 class TestTheArchGateAppliesToThisBranchToo:
-    """The arch gate must apply on the amd-smi branch too, or an unsupported card crashes llama-server."""
-
     @pytest.fixture
     def mixed_host(self, rocm, tmp_path, monkeypatch):
-        """Both cards visible to amd-smi; only the dGPU's arch is in the marker."""
         (tmp_path / "UNSLOTH_PREBUILT_INFO.json").write_text(
             json.dumps({"mapped_targets": ["gfx1100", "gfx1101"]}), encoding = "utf-8"
         )
@@ -218,7 +199,7 @@ class TestTheArchGateAppliesToThisBranchToo:
         ]
 
     def test_the_gate_survives_the_full_probe(self, mixed_host, monkeypatch):
-        """Through _get_gpu_memory, a truthy amd-smi answer returns before torch can gate it."""
+        """A truthy amd-smi answer returns before torch can gate it."""
         monkeypatch.setattr(
             LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary: False)
         )
@@ -232,7 +213,6 @@ class TestTheArchGateAppliesToThisBranchToo:
         ]
 
     def test_unknown_coverage_keeps_every_device(self, rocm, tmp_path, monkeypatch):
-        """No install marker (source or pre-#7624 build): fail open like the torch branch."""
         monkeypatch.setattr(
             LlamaCppBackend,
             "_rocm_arch_by_physical_id",
@@ -248,7 +228,6 @@ class TestTheArchGateAppliesToThisBranchToo:
         assert len(LlamaCppBackend._get_gpu_memory_amd_smi(binary, for_llama_server = True)) == 2
 
     def test_a_device_with_no_reported_arch_is_kept(self, mixed_host, monkeypatch):
-        """Torch could not describe it, so there is no evidence against it."""
         monkeypatch.setattr(
             LlamaCppBackend, "_rocm_arch_by_physical_id", staticmethod(lambda: {0: "gfx1101"})
         )

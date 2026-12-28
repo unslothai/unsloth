@@ -26,6 +26,7 @@ from playwright_image_model_footprint import (
     _api_payload,
     _json,
     klein_row,
+    set_when_picked,
 )
 
 
@@ -79,8 +80,7 @@ def _entry(repo_id: str) -> dict[str, object]:
     }
 
 
-# Unguarded select() in Chrome refocuses a blurred input, so two fields can steal focus from each
-# other in a loop. Both focuses in one task reproduce the race deterministically.
+# Unguarded select() in Chrome refocuses a blurred input.
 _FOCUS_STEAL_PROBE = """() => new Promise(resolve => {
     const box = name => document.querySelector(`input[aria-label="${name}"]`);
     const first = box('Steps'), second = box('Guidance');
@@ -412,9 +412,7 @@ def main() -> None:
 
         if DOWNLOAD_ONLY:
             page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
-            page.get_by_role("button", name = "Advanced", exact = True).click()
-            page.get_by_role("combobox", name = "On model selection").click()
-            page.get_by_role("option", name = "Download only", exact = True).click()
+            set_when_picked(page, "Only download it")
             page.get_by_role("textbox", name = "Steps", exact = True).fill("17")
             page.get_by_role("textbox", name = "Guidance", exact = True).fill("2.5")
             _assert_a_queued_select_does_not_steal_focus(page)
@@ -424,7 +422,7 @@ def main() -> None:
                 lambda request: urlparse(request.url).path == "/api/inference/images/unload"
             ):
                 page.locator("[data-eject-hit]:visible").click()
-            expect(page.get_by_role("button", name = "Select image model")).to_be_visible()
+            expect(page.get_by_role("button", name = "Select model", exact = True)).to_be_visible()
             page.get_by_test_id("nav-row-hub").click()
             # Path only: the Hub appends its own ?tab= on mount.
             expect(page).to_have_url(re.compile(r"/hub(\?|$)"))
@@ -476,7 +474,9 @@ def main() -> None:
             )
             print("companion timeout state:", json.dumps(state, default = str, indent = 2))
             print(page.locator("body").inner_text()[:8_000])
-        assert state["starts"] == expected_initial_starts, state["starts"]
+        # Requested together, so they can arrive in any order.
+        assert sorted(state["starts"]) == sorted(expected_initial_starts), state["starts"]
+        expected_initial_starts = list(state["starts"])
         companion_row = page.locator(".hub-download-panel").filter(has_text = COMPANION_REPO)
         companion_row.wait_for(state = "visible", timeout = 10_000)
         panel_text = companion_row.inner_text()
@@ -501,6 +501,11 @@ def main() -> None:
         assert state["load_calls"] == 0, "missing companion bypassed staging"
         page.screenshot(path = str(ART_DIR / "image-companion-download.png"), full_page = True)
 
+        if not CHECKPOINT_CACHED:
+            # Cancel once the checkpoint is done, so the retry must keep it.
+            page.locator(".hub-download-panel li").filter(has_text = REPO_ID).get_by_text(
+                "Downloaded", exact = True
+            ).wait_for(timeout = 20_000)
         cancel = page.get_by_role("button", name = "Cancel download")
         assert cancel.count() == 1
         cancel.click()

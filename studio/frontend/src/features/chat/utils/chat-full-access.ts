@@ -5,13 +5,12 @@ export interface ChatFullAccessGrant {
   runId: string;
   threadId: string;
   sessionId: string;
-  /** chatPermissionChoiceVersion when granted: a later explicit choice voids an unadopted grant. */
   choiceVersion?: number;
 }
 
 export type ChatFullAccessGrants = Readonly<Record<string, ChatFullAccessGrant>>;
 
-/** Workspace sessions can be shared by multiple chats; they never identify a grant by themselves. */
+/** Chats can share a session, so it can't identify a grant. */
 export function hasChatFullAccess(
   grants: ChatFullAccessGrants,
   threadId: string | null | undefined,
@@ -30,11 +29,9 @@ interface PermissionState {
   bypassPermissions: boolean;
   confirmToolCalls: boolean;
   deepResearchEnabled: boolean;
-  /** Base mode displaced by this chat shortcut; null means no active chat overlay. */
   chatFullAccessPreviousMode: BasePermissionMode | null;
 }
 
-/** Overlay a live chat grant on queued or current settings without inheriting another chat's bypass. */
 export function withChatFullAccess<T extends PermissionState>(
   state: T,
   grants: ChatFullAccessGrants,

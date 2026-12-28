@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The worker must not import transformers before the sidecar is activated, or 4.57 gets pinned."""
-
 from __future__ import annotations
 
 import subprocess
@@ -11,7 +9,7 @@ from pathlib import Path
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 
-# Mirrors worker.py's pre-activation imports, keep in sync; must not pull in transformers.
+# Keep in sync with worker.py's pre-activation imports.
 _PREFLIGHT_SNIPPET = r"""
 import sys
 
@@ -49,7 +47,6 @@ print("PREFLIGHT_CLEAN")
 
 
 def test_worker_preflight_does_not_import_transformers():
-    """Worker imports must not load transformers or unsloth_zoo, or 5.x sidecar is defeated."""
     result = subprocess.run(
         [sys.executable, "-c", _PREFLIGHT_SNIPPET],
         cwd = str(_BACKEND_DIR),

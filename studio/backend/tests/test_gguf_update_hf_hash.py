@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import os
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -155,7 +156,7 @@ def test_listing_update_badge(hub, cache_locations, monkeypatch, scenario):
     blob.parent.mkdir(exist_ok = True)
     blob.write_bytes(payload)
     path.unlink()
-    path.symlink_to(blob)
+    path.symlink_to(os.path.relpath(blob, path.parent))
 
     size = len(payload)
     mirror_changed = scenario in {"mirror-update", "hf-source"}
@@ -166,7 +167,7 @@ def test_listing_update_badge(hub, cache_locations, monkeypatch, scenario):
     if scenario == "other-projector":
         mmproj = repo / "blobs" / ("c" * 64)
         mmproj.write_bytes(payload)
-        (path.parent / "mmproj-F16.gguf").symlink_to(mmproj)
+        (path.parent / "mmproj-F16.gguf").symlink_to(os.path.relpath(mmproj, path.parent))
         mirror.append(_sibling("mmproj-F16.gguf", mmproj.name, size))
         remote = [_sibling(path.name, OLD, size), _sibling("mmproj-BF16.gguf", "d" * 64, size)]
     if scenario == "hf-source":

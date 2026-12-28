@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""offload_layers on a packed GGUF load whose offloaded layers do not fit host RAM: the layers host RAM cannot hold go
-to the disk tier while loading, their packed blocks served in place from the .gguf file (no copy in host RAM, no
-spill), and they compute exactly what the all-in-RAM load computes. `UNSLOTH_GGUF_OFFLOAD_DISK=0` keeps the old
-refusal: the offloaded layers must fit host RAM."""
 
 import contextlib
 import os
@@ -22,7 +18,7 @@ from unsloth.models import gguf_packed as gp
 
 @pytest.fixture(autouse = True)
 def _roomy_host(monkeypatch):
-    # The runner's own free RAM must not decide placement here; see tests/_roomy_host.py.
+    # The runner's own free RAM must not decide placement; see tests/_roomy_host.py.
     from tests._roomy_host import pin_roomy_host
     pin_roomy_host(monkeypatch)
 
@@ -31,8 +27,7 @@ _HIDDEN, _EXPERTS, _EXPERT_FFN, _LAYERS, _VOCAB = 256, 4, 256, 4, 512
 
 
 def _write_moe_gguf(path):
-    """A tiny qwen3moe GGUF, every tensor its own random bytes; gate and up experts share a type, so the load fuses
-    them into one packed gate_up stack (per expert: gate's rows, then up's)."""
+    """Gate and up experts share a type, so the load fuses them (per expert: gate rows, then up)."""
     gguf = pytest.importorskip("gguf")
     arch = "qwen3moe"
     writer = gguf.GGUFWriter(str(path), arch)
@@ -134,7 +129,6 @@ def _disk_env(tmp_path, monkeypatch):
 
 
 def _load(path, offload = None):
-    """The packed load FastModel.from_pretrained(offload_layers = N) runs, on the CPU (the swap itself needs a GPU)."""
     from transformers import AutoModelForCausalLM
     from unsloth_zoo.block_swap import load_layers_to_host
 
@@ -162,7 +156,6 @@ def _disk_params(model):
 
 
 def _fetch_from_disk(model):
-    """What a block swap fetch does to a disk layer, on the host: read each weight from where its DiskRef points."""
     from unsloth_zoo import block_swap_disk as disk
 
     read = 0
@@ -177,7 +170,6 @@ def _fetch_from_disk(model):
 
 
 def _source_bytes(store, offset, nbytes):
-    """{store kind: bytes} serving region bytes [offset, offset + nbytes)."""
     out = {}
     for v, m, src, _ in store.ext:
         lo, hi = max(v, offset), min(v + m, offset + nbytes)
@@ -220,7 +212,6 @@ def test_layers_host_ram_cannot_hold_are_read_in_place_and_train_identically(
     reference, _ = _load(path)
     assert not _disk_params(reference)
 
-    # Host RAM holds none of the offloaded layers.
     monkeypatch.setenv("UNSLOTH_OFFLOAD_HOST_LIMIT", "64KB")
     model, state = _load(path, offload = swapped)
     assert sorted(state.disk) == sorted(state.indices) and len(state.indices) == swapped
@@ -238,8 +229,7 @@ def test_layers_host_ram_cannot_hold_are_read_in_place_and_train_identically(
         if p.dtype != torch.uint8:
             continue
         sources = _source_bytes(ref.store, ref.offset, ref.nbytes)
-        # The llama load permutes q / k rows for RoPE, so those two are spilled; every other packed weight,
-        # the fused gate_up expert stacks included, is the file's own bytes.
+        # The llama load permutes q / k rows for RoPE, so only those packed weights are spilled.
         if kind == "llama" and name.endswith(("q_proj.weight_packed", "k_proj.weight_packed")):
             assert sources == {"spill": ref.nbytes}, (name, sources)
         else:
@@ -272,7 +262,6 @@ def test_layers_host_ram_cannot_hold_are_read_in_place_and_train_identically(
 
 
 def _count_disk_objects(monkeypatch, disk):
-    """Counts every spill file, striped spill and checkpoint reader (the in-place .gguf / O_DIRECT reader) made."""
     made = {"spill": 0, "striped": 0, "reader": 0, "index": 0}
     for cls, key in (
         (disk.SpillFile, "spill"),
@@ -298,8 +287,6 @@ def _count_disk_objects(monkeypatch, disk):
 
 @pytest.mark.parametrize("cap", [None, "1GB"])
 def test_everything_in_host_ram_leaves_the_disk_tier_unused(tmp_path, monkeypatch, cap):
-    # The SSD tier only takes what host RAM cannot: with room for every offloaded layer, no spill file, no
-    # in-place .gguf reader and no disk layer exist, whatever UNSLOTH_OFFLOAD_HOST_LIMIT says above the need.
     disk = _needs_disk_tier()
     path = tmp_path / "m.gguf"
     _write_moe_gguf(path)
@@ -323,8 +310,7 @@ def test_everything_in_host_ram_leaves_the_disk_tier_unused(tmp_path, monkeypatc
 
 
 def test_only_the_layers_host_ram_cannot_hold_go_to_disk(tmp_path, monkeypatch):
-    # GPU first, then host RAM, then disk: under a cap too small for the six offloaded layers, host RAM keeps as many
-    # as fit beside the disk tier's staging ring (two slots and one layer), in load order, and only the rest go to disk.
+    # Host RAM must also hold the disk tier's staging ring: two slots and one layer.
     disk = _needs_disk_tier()
     path = tmp_path / "m.gguf"
     _write_llama_gguf(path)
@@ -374,7 +360,7 @@ def test_the_kill_switches_keep_the_host_ram_refusal(tmp_path, monkeypatch, swit
 
 
 def test_a_weight_the_load_makes_dense_keeps_the_load_off_the_disk_tier(tmp_path, monkeypatch):
-    # A 2-D weight with a GGUF scale is dequantized after the load: its bytes must be in memory then.
+    # A 2-D weight with a GGUF scale is dequantized after the load, so must be in memory.
     _needs_disk_tier()
     path = tmp_path / "scaled.gguf"
     _write_llama_gguf(path, scaled = ("attn_q",))
@@ -409,7 +395,7 @@ def test_auto_plans_layers_host_ram_cannot_hold_onto_the_disk_tier(tmp_path, mon
     kwargs = gp.gguf_packed_block_swap_plan_kwargs(
         str(tmp_path), "tiny.gguf", config, torch.bfloat16
     )
-    # 12345 bytes of host RAM hold no layer: the disk tier takes them, so the plan is not capped by host RAM.
+    # 12345 bytes of host RAM hold no layer, so the plan is not capped by host RAM.
     assert "max_host_bytes" not in kwargs
     budget = _budget_for_some_swaps(kwargs)
     assert 2 <= plan(kwargs, budget).layers <= 5

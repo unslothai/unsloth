@@ -7,8 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-// Only llama-server knows if a GGUF takes video, so every hop carrying the audio flag must
-// carry this one too; a dropped hop refuses video silently.
+// Every hop with the audio flag needs the video one.
 
 const SRC = new URL("../src/", import.meta.url);
 

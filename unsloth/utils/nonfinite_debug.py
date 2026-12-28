@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Flags sync once per optimizer step, never per module. Under reentrant checkpointing, backward
-covers only the non-checkpointed parts. Inside compiled regions only forward outputs are checked: a gradient
-that turns non-finite there is reported at the nearest eager module upstream. A torch checkpoint inside a
-fullgraph region rejects the hooks' side effects. Sharded (DTensor) outputs are checked per rank.
-"""
+"""Under reentrant checkpointing, backward checks cover only the non-checkpointed parts."""
 
 import os
 

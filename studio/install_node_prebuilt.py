@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installs isolated Node.js 24+ LTS into <UNSLOTH_HOME>/node, never touching system Node/npm;
-archives sha256-checked against in-tree node_prebuilt_pins.json, not from the archive origin;
-exit 0 success, 1 error, 2 fallback, 3 busy, 4 access denied; setup scripts grep the already
-matches line."""
+"""Exit 0 ok, 1 error, 2 fallback, 3 busy, 4 denied; setup scripts grep the "already matches" line."""
 
 from __future__ import annotations
 
@@ -58,9 +55,8 @@ EXIT_SUCCESS = 0
 EXIT_ERROR = 1
 EXIT_FALLBACK = 2
 EXIT_BUSY = 3
-# Separate from EXIT_ERROR, whose "install Node yourself" advice is wrong here.
 EXIT_DENIED = 4
-# setup.ps1 reads these back to name the object actually refused (lock and .staging live in the parent).
+# setup.ps1 reads these markers back to name the refused object.
 DENIED_PATH_MARKER = "denied-path: "
 DENIED_SCOPE_MARKER = "denied-scope: "
 DENIED_SCOPE_INSTALL_DIR = "install-dir"
@@ -77,7 +73,7 @@ RETRYABLE_HTTP_STATUS = {408, 429, 500, 502, 503, 504}
 HTTP_FETCH_ATTEMPTS = 4
 HTTP_FETCH_BASE_DELAY_SECONDS = 0.75
 INSTALL_LOCK_TIMEOUT_SECONDS = 300
-# The record is an optimisation: wait for the lock only briefly, never the full install timeout.
+# The record is only an optimisation, so never wait the full install timeout for its lock.
 RECORD_LOCK_TIMEOUT_SECONDS = 5
 INSTALL_STAGING_ROOT_NAME = ".staging"
 METADATA_FILENAME = "UNSLOTH_NODE_PREBUILT_INFO.json"
@@ -87,7 +83,7 @@ METADATA_SCHEMA_VERSION = 1
 PINS_FILENAME = "node_prebuilt_pins.json"
 PINS_SCHEMA_VERSION = 1
 DEFAULT_NODE_CHANNEL = "pinned"
-# Opt-in to install an unpinned version, trusting the same-origin SHASUMS256.txt.
+# Opting in trusts the same-origin SHASUMS256.txt for unpinned versions.
 ALLOW_UNVERIFIED_ENV = "UNSLOTH_NODE_ALLOW_UNVERIFIED"
 
 _LOG_TO_STDOUT = False
@@ -98,8 +94,7 @@ class PrebuiltFallback(RuntimeError):
 
 
 class UnpinnedNodeRefused(PrebuiltFallback):
-    """Unpinned Node requested without opt-in. Distinct type so the orchestrator
-    re-raises it instead of letting the keep-existing path swallow the refusal."""
+    """A distinct type, so the keep-existing path does not swallow the refusal."""
 
 
 class BusyInstallConflict(RuntimeError):
@@ -110,14 +105,13 @@ def log(message: str) -> None:
     print(f"[node-prebuilt] {message}", file = sys.stdout if _LOG_TO_STDOUT else sys.stderr)
 
 
-# ── Host detection ──
 @dataclass(frozen = True)
 class HostInfo:
     system: str
     machine: str
     node_os: str
     node_arch: str
-    archive_ext: str  # .tar.gz | .zip
+    archive_ext: str
     is_windows: bool
 
 
@@ -167,9 +161,7 @@ def detect_host() -> HostInfo:
     )
 
 
-# ── URL / asset construction (pure, unit tested) ──
 def node_asset_stem(version: str, host: HostInfo) -> str:
-    """e.g. node-v24.4.1-linux-x64 (no extension)."""
     return f"node-v{version}-{host.node_os}-{host.node_arch}"
 
 
@@ -194,7 +186,6 @@ def node_shasums_url(version: str) -> str:
 
 
 def expected_sha256_for(shasums_text: str, asset_name: str) -> str | None:
-    """Parse a nodejs.org SHASUMS256.txt ('<hex>  <filename>' per line)."""
     for line in shasums_text.splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1] == asset_name:
@@ -212,7 +203,6 @@ def _version_tuple(value: str) -> tuple[int, ...]:
 
 
 def _meets_node_floor(version: str) -> bool:
-    """True iff version clears the setup floor (^20.19 || >=22.12 || >=23)."""
     parts = _version_tuple(version)
     if not parts:
         return False
@@ -222,8 +212,7 @@ def _meets_node_floor(version: str) -> bool:
 
 
 def select_node_version(index: list[dict], *, channel: str, min_major: int) -> str:
-    """Picks a Node version from index.json: channel lts takes the newest LTS line, latest the
-    newest overall, both with major >= min_major; other channels are explicit versions."""
+    """Channel "lts" or "latest" picks the newest at or above min_major; others are explicit versions."""
     if channel not in {"lts", "latest"}:
         return channel.lstrip("v")
 
@@ -246,7 +235,6 @@ def select_node_version(index: list[dict], *, channel: str, min_major: int) -> s
     return best_version
 
 
-# ── HTTP (retry/backoff) ──
 def _auth_headers() -> dict[str, str]:
     return {"User-Agent": "unsloth-studio-node-prebuilt"}
 
@@ -343,7 +331,6 @@ def download_file_verified(
         raise PrebuiltFallback(f"{label} checksum mismatch after retry")
 
 
-# ── Pinned digest manifest (trust anchor) ──
 def pins_path() -> Path:
     return Path(__file__).resolve().parent / PINS_FILENAME
 
@@ -389,8 +376,6 @@ def allow_unverified_node() -> bool:
 
 
 def resolve_expected_sha256(pins: dict, version: str, asset: str, *, allow_unverified: bool) -> str:
-    """Sha256 to verify the archive against: the committed pin, or (only with explicit
-    opt-in) the same-origin SHASUMS256.txt. Unpinned without opt-in is refused."""
     pinned = pinned_sha256(pins, version, asset)
     if pinned is not None:
         log(f"verifying {asset} against pinned sha256 from {PINS_FILENAME}")
@@ -417,7 +402,6 @@ def resolve_expected_sha256(pins: dict, version: str, asset: str, *, allow_unver
     return expected
 
 
-# ── Safe archive extraction (zip + tar.gz + tar.xz, traversal/symlink guarded) ──
 def _safe_extract_path(base: Path, member_name: str) -> Path:
     member_path = Path(member_name.replace("\\", "/"))
     if member_path.is_absolute():
@@ -502,13 +486,12 @@ def extract_archive(archive_path: Path, destination: Path) -> None:
         raise PrebuiltFallback(f"unsupported archive format: {archive_path.name}")
 
 
-# ── Install lock (concurrent setup runs share one UNSLOTH_HOME) ──
 def install_lock_path(install_dir: Path) -> Path:
     return install_dir.parent / f".{install_dir.name}.install.lock"
 
 
 def _pid_is_alive(pid: int) -> bool:
-    """Best-effort process liveness check that never signals the process on Windows."""
+    """Never signals the process on Windows."""
     if pid <= 0:
         return False
     if sys.platform == "win32":
@@ -592,7 +575,6 @@ def install_lock(lock_path: Path, *, timeout: float | None = None) -> Iterator[N
         ) from exc
 
 
-# ── Install layout / metadata / health ──
 def node_binary_path(install_dir: Path, host: HostInfo) -> Path:
     return install_dir / "node.exe" if host.is_windows else install_dir / "bin" / "node"
 
@@ -622,7 +604,7 @@ def _run_node(
 ) -> str:
     node_bin = node_binary_path(install_dir, host)
     env = os.environ.copy()
-    # Windows npm otherwise defaults its global prefix to %APPDATA%\npm.
+    # Windows npm otherwise defaults its global prefix to %APPDATA% pm.
     env["NPM_CONFIG_PREFIX"] = str(install_dir)
     env["npm_config_prefix"] = str(install_dir)
     env.pop("NODE_PATH", None)
@@ -669,21 +651,7 @@ def metadata_path(install_dir: Path) -> Path:
 
 
 def _write_metadata_payload(install_dir: Path, payload: dict) -> None:
-    """Replace the marker atomically, or leave the previous one exactly as it was.
-
-    load_metadata reads a truncated or unparseable file as "no install", so a crash,
-    a full disk or a killed installer partway through a plain write_text retires the
-    install the marker described: the next run refetches ~110 MB of Node. Same shape as
-    download_file -- a sibling temp file, flushed and fsynced, then os.replace, which is
-    atomic within a directory on POSIX and Windows alike.
-
-    The temp file is removed on every failure path. A stranded `.tmp-` sibling would sit
-    inside the install directory forever, and _swap_into_place would carry one written
-    here into the live tree.
-
-    Raises: the caller decides. write_metadata is writing into a staging tree that is
-    discarded on failure, so a raise there aborts an install that never landed.
-    """
+    """Atomic replace: a truncated marker reads as "no install". Raises on failure."""
     destination = metadata_path(install_dir)
     destination.parent.mkdir(parents = True, exist_ok = True)
     try:
@@ -761,8 +729,7 @@ _PREBUILT_FULL_CHECK_ENV = "UNSLOTH_PREBUILT_FULL_CHECK"
 
 
 def prebuilt_full_check_requested() -> bool:
-    """Escape hatch forcing full Node revalidation past the recorded-runtime shortcut; defined here
-    to stay independent of llama, spelled as llama and whisper spell it."""
+    """Defined here to stay independent of llama; keep the spelling llama and whisper use."""
     return os.environ.get(_PREBUILT_FULL_CHECK_ENV, "").strip().lower() in (
         "1",
         "true",
@@ -772,7 +739,6 @@ def prebuilt_full_check_requested() -> bool:
 
 
 def _file_record(path: Path) -> dict | None:
-    """size, mtime_ns and sha256 for one file, or None when it cannot be read."""
     try:
         info = path.stat()
         digest = sha256_file(path)
@@ -782,8 +748,7 @@ def _file_record(path: Path) -> dict | None:
 
 
 def _file_record_matches(path: Path, recorded: object) -> bool:
-    """Compares only size and mtime_ns, not a tamper defence: hashing the node binary per launch
-    costs more than the -v spawn; the npm-cli.js probe catches a node that no longer runs."""
+    """Size and mtime_ns only, not a tamper defence: hashing costs more than spawning node -v."""
     if not isinstance(recorded, dict):
         return False
     try:
@@ -796,16 +761,7 @@ def _file_record_matches(path: Path, recorded: object) -> bool:
 def record_runtime_verification(
     install_dir: Path, host: HostInfo, *, version: str, npm_major: int
 ) -> None:
-    """Remember that THESE bytes answered `node -v` and `npm --version`.
-
-    Only the node half is later trusted in place of a spawn: npm_major_checked records that
-    the npm probe cleared the floor at the time, not that it still would. See
-    _recorded_runtime_matches.
-
-    Read-modify-write, never raises, and never leaves a half-written marker: this
-    rewrites a file that already describes a good install, so a torn write here is
-    strictly worse than not writing at all.
-    """
+    """Only the node record later replaces a spawn; never raises."""
     meta = load_metadata(install_dir)
     if meta is None:
         return
@@ -820,7 +776,7 @@ def record_runtime_verification(
         "npm_major_checked": npm_major,
     }
     if all(meta.get(key) == value for key, value in fresh.items()):
-        # Nothing learned: rewriting would churn mtime, inode, mode and owner forever.
+        # Nothing learned: rewriting would churn mtime, inode, mode and owner.
         return
     meta.update(fresh)
     try:
@@ -830,20 +786,7 @@ def record_runtime_verification(
 
 
 def _recorded_runtime_matches(install_dir: Path, host: HostInfo, meta: dict, version: str) -> bool:
-    """Whether a previous run already proved this exact node binary reports this version.
-
-    `node -v` is an interpreter start of a 110 MB runtime, re-run on every install and
-    every update to re-derive an answer that cannot have changed while the binary has not.
-    Absent records mean an install made before this existed, so it pays the spawn once and
-    then records it.
-
-    What this deliberately does NOT prove is npm. The npm record covers npm-cli.js alone,
-    a launcher that bootstraps thousands of files under npm/lib: deleting npm/lib/cli.js
-    leaves the recorded launcher byte-identical while `npm --version` fails. So the npm
-    record is only used as "this file is still the one the last probe ran", and
-    npm_major_checked only as "that probe cleared the floor" -- the caller still pays the
-    npm probe, because only npm can show npm's own module tree still loads.
-    """
+    """Does not prove npm: npm/lib can break with npm-cli.js intact, so callers still probe npm."""
     if prebuilt_full_check_requested():
         return False
     if meta.get("node_version_checked") != version:
@@ -862,20 +805,7 @@ def _recorded_runtime_matches(install_dir: Path, host: HostInfo, meta: dict, ver
 def _record_runtime_verification_under_lock(
     install_dir: Path, host: HostInfo, meta: dict, *, version: str, npm_major: int
 ) -> bool:
-    """record_runtime_verification for a caller that does not hold the install lock.
-
-    The record is a read-modify-write of the marker, and the pre-lock check in
-    install_prebuilt is exactly where another installer can be mid-swap: it reads the
-    old marker, the other process swaps a new tree into place, and the old version and
-    checksum are written over the new tree's marker. So the write takes the lock and
-    goes ahead only if the marker is still the one that was read.
-
-    Returns whether the marker was still the one that was read. False means another
-    installer replaced the tree while this one waited, so what was just verified is no
-    longer what is installed; the caller re-checks rather than reporting it current.
-    A write that failed for any other reason still answers True: the install is the one
-    that was verified, and the record merely costs the two spawns again next time.
-    """
+    """Writes under the lock if the marker is unchanged; False means another installer replaced the tree."""
     try:
         with install_lock(install_lock_path(install_dir), timeout = RECORD_LOCK_TIMEOUT_SECONDS):
             current = load_metadata(install_dir)
@@ -885,7 +815,7 @@ def _record_runtime_verification_under_lock(
                 return False
             record_runtime_verification(install_dir, host, version = version, npm_major = npm_major)
     except BusyInstallConflict:
-        # Busy is not evidence; answering False would make the first launch beside an installer exit busy.
+        # Busy is not evidence; False would make a first launch beside an installer exit busy.
         log("another installer holds the lock; keeping the verified install without a record")
     except Exception:  # noqa: BLE001
         pass
@@ -893,7 +823,7 @@ def _record_runtime_verification_under_lock(
 
 
 def pin_to_keep(pins: dict, version: str, asset: str, install_dir: Path) -> str | None:
-    """Pin of the recorded archive when it is the same Node build in another format, so a format switch does not re-download."""
+    """Keeps the recorded archive's pin, so a .tar.gz/.tar.xz switch does not re-download."""
     recorded = (load_metadata(install_dir) or {}).get("asset")
     stem = gzip_alternative(asset)[: -len(".tar.gz")] if ".tar." in asset else None
     if stem and recorded in (stem + ".tar.gz", stem + ".tar.xz"):
@@ -924,8 +854,6 @@ def existing_install_matches(
     expected_sha: str | None = None,
     under_lock: bool = False,
 ) -> bool:
-    """True iff the install is exactly this version, runs and, when expected_sha is given, was
-    recorded with that digest; a non-pinned or tampered artifact is not kept on version alone."""
     meta = load_metadata(install_dir)
     if not meta or meta.get("version") != version:
         return False
@@ -948,7 +876,6 @@ def existing_install_matches(
 
 
 def existing_install_usable(install_dir: Path, host: HostInfo) -> bool:
-    """True iff the on-disk install runs and clears the npm floor, ignoring version."""
     if not load_metadata(install_dir):
         return False
     if installed_node_version(install_dir, host) is None:
@@ -962,10 +889,7 @@ _ERROR_ACCESS_DENIED = 5
 
 
 def _access_denied_recovery_lines(paths: tuple[tuple[Path, bool], ...]) -> list[str]:
-    """Repair commands for a rename still failing with ``ERROR_ACCESS_DENIED``.
-
-    One command per line: joined, takeown swallows the rest as arguments.
-    """
+    """One command per line: joined, takeown swallows the rest as arguments."""
     lines = [
         "if this was not a scanner, the ACLs on one of these rename paths may be "
         "unreadable -- even icacls/Get-Acl report access denied in that state",
@@ -992,18 +916,7 @@ def _replace_with_retry(
     attempts: int = 8,
     access_denied_paths: tuple[tuple[Path, bool], ...] | None = None,
 ) -> None:
-    """os.replace, retried against transient Windows sharing violations.
-
-    A directory rename fails with WinError 5/32 while any process holds a handle inside
-    it, and Defender or the indexer routinely does right after extraction (seen in CI on
-    a fresh install, with no existing directory to conflict with). Handles clear in a
-    second or two, so a bounded backoff turns the failure into a pause; other errors
-    raise immediately rather than stalling on a real problem.
-
-    An exhausted WinError 5 may be an ACL fault, not a scanner (#9928): with
-    ``access_denied_paths`` the repair lines ride on the error, printed only if an existing
-    Node is kept (otherwise main() exits 4 and setup.ps1 prints its own, #10533).
-    """
+    """Retries transient Windows sharing violations, e.g. Defender holding a freshly extracted file."""
     delay = 0.25
     for attempt in range(attempts):
         try:
@@ -1029,7 +942,6 @@ def _replace_with_retry(
 
 
 def _swap_into_place(extracted_root: Path, install_dir: Path) -> None:
-    """Atomically replace install_dir with extracted_root (same filesystem)."""
     install_dir.parent.mkdir(parents = True, exist_ok = True)
     backup: Path | None = None
     if install_dir.exists():
@@ -1062,7 +974,6 @@ def _swap_into_place(extracted_root: Path, install_dir: Path) -> None:
 
 
 def _ensure_npm_floor(install_dir: Path, host: HostInfo) -> None:
-    """Self-upgrade npm inside the isolated prefix if a pinned build ships npm < 11 (no-op on Node 24+)."""
     npm_major = installed_npm_major(install_dir, host)
     if npm_major is not None and npm_major >= NPM_MIN_MAJOR:
         return
@@ -1071,7 +982,6 @@ def _ensure_npm_floor(install_dir: Path, host: HostInfo) -> None:
     _run_node(install_dir, host, [str(cli), "install", "-g", f"npm@^{NPM_MIN_MAJOR}"], timeout = 300)
 
 
-# ── Orchestration ──
 def install_prebuilt(install_dir: Path, *, channel: str, min_major: int, force: bool) -> int:
     host = detect_host()
     pins = load_pins()
@@ -1237,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
         log(str(exc))
         return EXIT_BUSY
     except UnpinnedNodeRefused as exc:
-        # Catch before PrebuiltFallback (its base class) so the refusal logs its own message.
+        # Catch before PrebuiltFallback, its base class.
         log(str(exc))
         return EXIT_FALLBACK
     except PrebuiltFallback as exc:
@@ -1257,7 +1167,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _report_access_denied(exc: OSError, install_dir: Path) -> int:
-    """Log the denial, and say which object was refused so the caller can name it."""
     path = getattr(exc, "filename", None) or ""
     if path:
         log(f"{DENIED_PATH_MARKER}{path}")
@@ -1268,22 +1177,13 @@ def _report_access_denied(exc: OSError, install_dir: Path) -> int:
 
 
 def _within(path: str, root: Path) -> bool:
-    """Root-or-under check on --install-dir spellings; resolving links needs the denied access."""
+    """Do not resolve links here: that needs the denied access."""
     normalized = os.path.normcase(os.path.abspath(path))
     base = os.path.normcase(os.path.abspath(root))
     return normalized == base or normalized.startswith(base.rstrip(os.sep) + os.sep)
 
 
 def _access_denied_message(exc: OSError) -> str:
-    """Say that this is a permission problem, and that elevation may not fix it.
-
-    Reported as "unexpected error" before, which the caller then followed with
-    "install Node yourself, or check your network". Neither is the fix, and a
-    user whose antivirus is holding the folder can spend a long time on the
-    second one. Antivirus ransomware protection and Controlled folder access
-    both deny regardless of privilege, so running elevated is not the answer
-    either.
-    """
     path = getattr(exc, "filename", None) or ""
     where = f" writing {path}" if path else ""
     return (

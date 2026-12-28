@@ -10,6 +10,7 @@ import importlib
 import importlib.machinery
 import io
 import json
+import os
 import sys
 import threading
 import types
@@ -94,6 +95,29 @@ def test_deepseek_ocr_routes_to_the_457_sidecar(tmp_path, monkeypatch, architect
     monkeypatch.setattr(tv.sys, "platform", "linux")
     path = _local_model(tmp_path, {**_OCR2, "architectures": [architecture]})
     assert tv.get_transformers_tier(path, probe = False) == "457"
+
+
+@pytest.mark.parametrize("installed, flag", [(False, "0"), (True, "1")])
+def test_an_old_hf_transfer_flag_does_not_stop_the_457_sidecar(
+    tmp_path, monkeypatch, installed, flag
+):
+    monkeypatch.setattr(tv.sys, "platform", "linux")
+    sidecar = tmp_path / "sidecar"
+    sidecar.mkdir()
+    find_spec = tv.importlib.util.find_spec
+    monkeypatch.setattr(
+        tv.importlib.util,
+        "find_spec",
+        lambda name, *a: (installed or None) if name == "hf_transfer" else find_spec(name, *a),
+    )
+    monkeypatch.setattr(tv, "_VENV_T4_457_DIR", str(sidecar))
+    monkeypatch.setattr(tv, "_ensure_venv_t4_457_exists", lambda: True)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("PYTHONPATH", "")
+    monkeypatch.setenv("HF_HUB_ENABLE_HF_TRANSFER", "1")
+    tv.activate_transformers_for_subprocess(_local_model(tmp_path, _OCR2))
+    assert sys.path[0] == str(sidecar)
+    assert os.environ["HF_HUB_ENABLE_HF_TRANSFER"] == flag
 
 
 def test_deepseek_vl2_shares_the_model_type_but_keeps_its_tier(tmp_path, monkeypatch):

@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -279,3 +281,32 @@ def test_failed_fp8_conversion_dequantizes_the_prequant_base(monkeypatch, tmp_pa
     assert [e["type"] for e in events] == ["warning"]
     assert torch.equal(m.blk.lin.weight, (q.float() * s).bfloat16())
     assert not hasattr(m.blk.lin, pq.PREQUANT_ATTR)
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_shared_memory_chip_reads_the_hosted_file_into_memory_first(
+    monkeypatch, tmp_path, shared
+):
+    import safetensors
+
+    from core.inference import host_pinning, safetensors_pread as sp
+
+    pytest.importorskip("diffusers")
+    if not sp._supports_backend(safetensors.safe_open):
+        pytest.skip("installed safetensors has no backend keyword")
+    monkeypatch.delenv(sp.PREAD_ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(host_pinning, "cuda_is_integrated", lambda device = None: shared)
+    real, seen = safetensors.safe_open, []
+
+    @functools.wraps(real)
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("backend"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(safetensors, "safe_open", spy)
+    path = tmp_path / "ck.safetensors"
+    q, _s = _write_ckpt(path, _Tiny())
+    m = pq.load_fp8_transformer(_Tiny, _BASE, str(path), "cpu")
+    assert seen == ["pread" if shared else None]
+    assert torch.equal(getattr(m.blk.lin, pq.PREQUANT_ATTR)[0], q)

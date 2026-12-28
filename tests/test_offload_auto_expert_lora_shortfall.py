@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = 'auto' on an MoE model whose expert-stack LoRA fits no layer count plans for adapters on the
-attention / dense linears only. The load says so, and get_peft_model turns the out-of-memory error an expert-stack
-adapter then hits into that reason plus the way out."""
-
 import ast
 import os
 from types import SimpleNamespace
@@ -52,6 +48,7 @@ def one_card(monkeypatch):
     monkeypatch.setattr(lu, "DEVICE_TYPE_TORCH", "cuda", raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
     monkeypatch.setattr(lu, "is_distributed", lambda: False)
     monkeypatch.setattr(utils_mod, "usable_cuda_bytes", lambda device: 10 * 2**30)
 
@@ -67,13 +64,25 @@ def _resolve(monkeypatch, plan):
 def test_auto_reports_and_remembers_a_dense_only_plan(one_card, monkeypatch, capsys):
     _resolve(monkeypatch, _plan(True))
     assert lu.auto_plan_expert_lora_note() == _NOTE
+    out = capsys.readouterr().out
+    assert _NOTE.split(" Adapters on")[0] in out
+    assert "get_peft_model plans again for your rank" in out and "will not fit" not in out
+
+
+@pytest.mark.parametrize("why", ["no bf16", "switched off"])
+def test_the_note_promises_no_second_plan_where_there_is_none(one_card, monkeypatch, capsys, why):
+    if why == "no bf16":
+        monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: False)
+    else:
+        monkeypatch.setenv("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "0")
+    _resolve(monkeypatch, _plan(True))
     assert _NOTE in capsys.readouterr().out
 
 
 def test_a_plan_that_covers_expert_lora_is_unchanged(one_card, monkeypatch, capsys):
     _resolve(monkeypatch, _plan(True))
     capsys.readouterr()
-    # Dense models and MoE plans with room for expert-stack adapters: same result, no note, the old one cleared.
+    # Dense models and MoE plans with room: same result, no note, the old one cleared.
     out = _resolve(monkeypatch, _plan(False, layers = 3))
     assert out == (3, {"": 0}, True)
     assert lu.auto_plan_expert_lora_note() is None

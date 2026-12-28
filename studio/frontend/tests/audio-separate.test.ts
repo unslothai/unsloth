@@ -90,7 +90,7 @@ test("history shows one item per separation, stems in display order", () => {
       group_id: "g1",
       settings: { stems: ["drums", "vocals"] },
     }),
-    clip("b1", "instrumental", { group_id: "g2", pinned: true }),
+    clip("b1", "instrumental", { group_id: "g2" }),
     clip("a1", "vocals", { group_id: "g1" }),
     clip("b2", "vocals", { group_id: "g2" }),
     clip("solo", "vocals"),
@@ -104,7 +104,6 @@ test("history shows one item per separation, stems in display order", () => {
     ],
   );
   assert.equal(groups[0].complete, true);
-  assert.equal(groups[1].pinned, true);
   assert.equal(groups[0].title, "song.wav");
   const [partial] = groupSeparationClips([
     clip("a", "vocals", {
@@ -350,7 +349,7 @@ test("host and page wiring for Separate", () => {
     /const handleSendStem = useCallback\([\s\S]*?if \(runBusy\(\)\) return;[\s\S]*?target\.workflow === "transcribe"\) \{\s*if \(!transitionWorkflow\("transcribe"\)\) return;[\s\S]*?useAudioTranscribeStore\.setState\(\{\s*source: \{\s*kind: "clip",\s*id: clip\.id/,
   );
   const generation = readSrc("features/audio/hooks/use-separate-generation.ts");
-  assert.match(generation, /showRunResult\(\{[^}]*workflow: "separate"/);
+  assert.match(generation, /show\(\{[^}]*workflow: "separate"/);
   const page = readSrc("features/audio/pages/separate-page.tsx");
   assert.match(page, /allowSavedVoice=\{false\}/);
   assert.match(page, /expiredMessage=\{SEPARATE_TRACK_EXPIRED_MESSAGE\}/);

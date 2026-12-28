@@ -408,8 +408,9 @@ def _compile_after_tree_run(exact_ops, model, modeling, model_type):
         while callable(getattr(chain[-1], "__wrapped__", None)) and len(chain) < 8:
             chain.append(chain[-1].__wrapped__)
         assert not any(getattr(f, "_unsloth_tree_recurrent", False) for f in chain), name
-        if inspect.isfunction(fn):  # with `kernels` installed, a Func module
-            assert "tree_segment_parents" not in inspect.getsource(fn), name
+        # With `kernels` installed the innermost is a Func module, also under block compile's adapter.
+        if inspect.isfunction(chain[-1]):
+            assert "tree_segment_parents" not in inspect.getsource(chain[-1]), name
     assert pg.prefix_seg_info_applied(model) is True
     assert all(getattr(getattr(modeling, n), "_unsloth_tree_recurrent", False) for n in names)
 

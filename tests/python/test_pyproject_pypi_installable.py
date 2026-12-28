@@ -117,7 +117,7 @@ class TestAmdExtraIsInstallableFromPyPI:
         assert specs, "the amd extra must constrain bitsandbytes"
         for spec in specs:
             assert spec.startswith(
-                "bitsandbytes>=0.50.0"
+                "bitsandbytes>=0.50.2"
             ), f"bitsandbytes <= 0.49.2 NaNs at 4-bit decode on ROCm; got {spec!r}"
 
     def test_amd_extra_pulls_the_torch_free_runtime(self):
@@ -182,7 +182,12 @@ def test_every_auto_install_torch_extra_is_published():
     extras = _load()["project"].get("optional-dependencies", {})
     missing = []
     Requirement = pytest.importorskip("packaging.requirements").Requirement
-    (base,) = [r for r in map(Requirement, _load()["project"]["dependencies"]) if r.name == "torch"]
+    (base,) = [
+        r
+        for r in map(Requirement, _load()["project"]["dependencies"])
+        if r.name == "torch"
+        and (not r.marker or r.marker.evaluate({"sys_platform": "linux", "platform_machine": "x86_64"}))
+    ]
     for tag in tags:
         # An extra above the base torch ceiling cannot install, so it is published once the ceiling admits it.
         if f"{tag[0]}.{tag[1:-1]}.{tag[-1]}" not in base.specifier:

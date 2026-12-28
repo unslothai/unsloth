@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Query-link routing/composer regression against a built frontend, with no model or backend.
-
-Uses the existing production build. BASE_URL can select an already-running preview.
-Auth responses are fixtures; other APIs return 503.
-The assertions cover the real router and composer, not backend authentication or inference.
-"""
-
 import json
 import os
 from urllib.parse import quote, urlparse
@@ -141,7 +134,7 @@ def run(browser):
     page = context.new_page()
     page.goto(BASE + "/chat?new=ordinary-test", wait_until = "networkidle")
     expect(composer(page)).to_have_value("my unsent message", timeout = 20000)
-    # Establish this session's draft by typing, independently of legacy cold-start restoration.
+    # Type this session's draft, independently of legacy cold-start restoration.
     composer(page).fill("message typed before the query")
     page.wait_for_function(
         f"localStorage.getItem('{NEW_DRAFT}') === 'message typed before the query'"
@@ -155,8 +148,15 @@ def run(browser):
     expect(page.get_by_role("button", name = "Pasted text:", exact = False)).to_have_count(0)
     composer(page).fill("temporary edit")
     page.wait_for_timeout(400)
-    assert page.evaluate(f"localStorage.getItem('{NEW_DRAFT}')") == "message typed before the query"
+    expect(page.get_by_role("button", name = "Turn off temporary chat", exact = True)).to_be_visible()
     assert page.evaluate(QUERY_KEYS) == []
+    assert page.evaluate(f"localStorage.getItem('{NEW_DRAFT}')") is None
+    page.go_back()
+    expect(composer(page)).to_have_value("message typed before the query", timeout = 20000)
+    page.get_by_role("button", name = "Turn off temporary chat", exact = True).click()
+    page.wait_for_function(
+        f"localStorage.getItem('{NEW_DRAFT}') === 'message typed before the query'"
+    )
     assert_unsent(posts)
     context.close()
     print("PASS temporary query is visible and memory-only", flush = True)

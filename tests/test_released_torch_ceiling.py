@@ -22,20 +22,35 @@ _PYPROJECT = tomllib.loads(
 )
 
 
-def _base_torch() -> Requirement:
+SYSTEMS = [
+    ("linux", "x86_64"),
+    ("linux", "aarch64"),
+    ("darwin", "arm64"),
+    ("win32", "ARM64"),
+    ("win32", "AMD64"),
+]
+
+
+def _base_torch(system = SYSTEMS[0]) -> Requirement:
+    env = {"sys_platform": system[0], "platform_machine": system[1]}
     reqs = [Requirement(r) for r in _PYPROJECT["project"]["dependencies"]]
-    torch = [r for r in reqs if r.name == "torch"]
+    torch = [r for r in reqs if r.name == "torch" and (not r.marker or r.marker.evaluate(env))]
     assert len(torch) == 1, torch
     return torch[0]
 
 
-@pytest.mark.parametrize("release", ["2.4.0", "2.11.0", "2.12.1", "2.13.0", "2.14.0", "2.14.1"])
-def test_the_released_range_admits_every_supported_torch(release):
-    assert Version(release) in _base_torch().specifier
+@pytest.mark.parametrize("system", SYSTEMS)
+@pytest.mark.parametrize(
+    "release", ["2.4.0", "2.11.0", "2.12.1", "2.13.0", "2.14.0", "2.14.1", "2.15.0", "2.16.0"]
+)
+def test_the_released_range_admits_every_supported_torch(release, system):
+    refused = system == ("win32", "AMD64") and Version(release) >= Version("2.15")
+    assert (Version(release) in _base_torch(system).specifier) is not refused
 
 
-def test_the_released_range_stops_before_an_unvalidated_minor():
-    assert Version("2.15.0") not in _base_torch().specifier
+@pytest.mark.parametrize("system", SYSTEMS)
+def test_the_released_range_stops_before_an_unvalidated_minor(system):
+    assert Version("2.17.0") not in _base_torch(system).specifier
 
 
 def test_every_torch_an_extra_pins_is_inside_the_released_range():

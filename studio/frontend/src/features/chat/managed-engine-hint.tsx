@@ -13,7 +13,6 @@ export function isManagedEngineType(
   return providerType in ENGINE_NAMES;
 }
 
-/** Points a new vLLM / SGLang connection at Unsloth's own engine when this host can run it. */
 export function ManagedEngineHint({
   engine,
 }: {

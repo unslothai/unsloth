@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The long variant of a kernel config (``long_keys`` / ``long``, a second compiled kernel): the card check compiles
-and verifies it once, long calls run it only where it passed, and where it fails they run the short config, which
-keeps serving every call. CPU: a faked sm89 card whose quantiser records the config and whose kernel is fp32
-attention (or raises on the long variant)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -39,7 +34,6 @@ def _clean(monkeypatch):
 
 
 def _fake_card(monkeypatch, long_fails = False):
-    """sm89 stand-in: logs (keys, config) per call; long_fails makes long-variant calls raise."""
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -99,7 +93,6 @@ def _fake_card(monkeypatch, long_fails = False):
         index,
         mode = I.MODE_MAIN,
     ):
-        # the eager hot path launches through _cuda_attention (one pass of the same two steps)
         return I.attend(I.quantise(q, k, v, config, scale, mode))
 
     # Stand-ins take the real signatures so a new argument fails by name, not as a TypeError.
@@ -133,8 +126,6 @@ def _long(head_dim = LONG_HD):
 
 
 def test_the_card_check_compiles_and_verifies_the_long_variant(monkeypatch):
-    """(a) A config with long_keys: the check runs the long variant on a probe at or above long_keys (few heads,
-    batch 1), records the pass, and real long calls then run it; the probe runs once per card / dtype."""
     calls, _ = _fake_card(monkeypatch)
     long_keys = int(I.kernel_config(CAPABILITY, LONG_HD)["long_keys"])
     found = I._check("cuda", torch.float32, 24, LONG_HD, None, timed = False)
@@ -145,7 +136,6 @@ def test_the_card_check_compiles_and_verifies_the_long_variant(monkeypatch):
     # the plain and the sharp probe, both on the long kernel
     assert len(long_calls) == 2 and all(c == _long() for _, c in long_calls)
     assert _long() != _short()
-    # cached: a second check (another head count) does not probe the long variant again
     before = len(calls)
     I._check("cuda", torch.float32, 8, LONG_HD, None, timed = False)
     assert all(keys < long_keys for keys, _ in calls[before:])
@@ -155,7 +145,6 @@ def test_the_card_check_compiles_and_verifies_the_long_variant(monkeypatch):
 
 
 def test_a_long_variant_that_fails_its_check_leaves_long_calls_on_the_short_kernel(monkeypatch):
-    """Failed long check keeps INT8: long calls run the short config, not native attention."""
     calls, _ = _fake_card(monkeypatch, long_fails = True)
     long_keys = int(I.kernel_config(CAPABILITY, LONG_HD)["long_keys"])
     found = I._check("cuda", torch.float32, 24, LONG_HD, None, timed = False)
@@ -194,8 +183,6 @@ def test_a_long_variant_that_misses_the_accuracy_bar_is_not_used(monkeypatch):
 
 
 def test_a_long_call_that_fails_at_runtime_disables_only_the_long_variant(monkeypatch):
-    """(b) The long variant passed the check but a later long call raises: that call runs native attention, the
-    long variant is off from then on, and short and long calls keep the verified short kernel."""
     calls, state = _fake_card(monkeypatch)
     long_keys = int(I.kernel_config(CAPABILITY, LONG_HD)["long_keys"])
     assert I._check("cuda", torch.float32, 4, LONG_HD, None, timed = False)["long"]["ok"]
@@ -212,7 +199,6 @@ def test_a_long_call_that_fails_at_runtime_disables_only_the_long_variant(monkey
 
 
 def test_a_short_kernel_failure_still_turns_the_card_off(monkeypatch):
-    """Unchanged: a failing short-kernel call marks (index, head dim) broken, native from there on."""
     calls, _ = _fake_card(monkeypatch)
     assert I._check("cuda", torch.float32, 4, LONG_HD, None, timed = False)["ok"]
 
@@ -226,7 +212,6 @@ def test_a_short_kernel_failure_still_turns_the_card_off(monkeypatch):
 
 
 def test_a_config_without_long_keys_is_checked_and_run_as_before(monkeypatch):
-    """No long_keys (sm89 hd128): 1000-token probes, no long verdict; one config for all calls."""
     calls, _ = _fake_card(monkeypatch)
     found = I._check("cuda", torch.float32, 24, PLAIN_HD, None, timed = False)
     assert found["ok"] and "long" not in found
@@ -239,7 +224,6 @@ def test_a_config_without_long_keys_is_checked_and_run_as_before(monkeypatch):
 
 
 def test_an_explicit_config_is_run_as_given(monkeypatch):
-    """A caller passing a config (benchmarks, the long probe itself) gets its long variant without a check."""
     calls, _ = _fake_card(monkeypatch)
     config = I.kernel_config(CAPABILITY, LONG_HD)
     long_keys = int(config["long_keys"])

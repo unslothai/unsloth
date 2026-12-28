@@ -13,7 +13,6 @@ import {
 export function audioModelLabel(id: string): string {
   if (isAudioCppFolderId(id)) return audioCppDisplayName(id);
   if (!/^(?:[a-zA-Z]:[\\/]|[\\/]|~)/.test(id)) {
-    // A Hub repo id reads as its name, like the catalog folders: "audio-cpp/Yue2-3B-GGUF" -> "Yue2-3B-GGUF".
     return audioCppNameForFileStem(id) ?? (id.split("/").pop() || id);
   }
   const leaf = id.split(/[\\/]/).filter(Boolean).pop() ?? id;
@@ -39,4 +38,14 @@ export function formatClipDuration(seconds: number): string {
   const minutes = Math.floor(whole / 60);
   const rest = whole % 60;
   return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+const SPOKEN_CHARS_PER_SECOND = 15;
+
+export function spokenLength(text: string): string {
+  const chars = text.trim().length;
+  const seconds = Math.max(1, Math.round(chars / SPOKEN_CHARS_PER_SECOND));
+  return `${chars.toLocaleString()} characters, about ${
+    seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`
+  }`;
 }

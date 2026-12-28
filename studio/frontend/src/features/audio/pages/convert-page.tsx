@@ -12,16 +12,29 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
+import { ComposerChip, ComposerSelect } from "@/features/create";
 import type { ModelOption } from "@/features/model-picker/components/model-selector/types";
-import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
-import { ClosedCaptionIcon } from "@hugeicons/core-free-icons";
+import {
+  ArrowRight02Icon,
+  ArrowUpDownIcon,
+  ClosedCaptionIcon,
+  MusicThreeIcon,
+} from "@hugeicons/core-free-icons";
+import { MicIcon } from "@/lib/mic-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useEffect, useState } from "react";
 import { type AudioGalleryClip, fetchAudioBlob } from "../api";
 import { audioModelLabel } from "../audio-workspace-utils";
 import { sourceFileUrl } from "../audio-run-request";
+import {
+  COMPOSER_FIELD_ACTION,
+  COMPOSER_FIELD_INPUT,
+  ComposerChips,
+  ComposerField,
+  TranscriberError,
+} from "../components/composer-parts";
 import { ABCompare } from "../components/convert-ab-compare";
-import { Field, FieldLabel, FieldTag } from "../components/field";
+import { Field, FieldLabel } from "../components/field";
 import {
   AudioHistoryProvider,
   AudioSourceInput,
@@ -60,6 +73,7 @@ function ConvertInputs({
   const maxMinutes = Math.round((caps?.source_max_seconds ?? 300) / 60);
   return (
     <AudioHistoryProvider value={historyClips}>
+      <div className="grid items-center gap-1.5 @min-[44rem]/composer:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       <div data-tour="audio-convert-source">
         <AudioSourceInput
           id="convert-source"
@@ -77,6 +91,13 @@ function ConvertInputs({
           recordHint="Speak or sing what to convert."
         />
       </div>
+
+      <HugeiconsIcon
+        icon={ArrowRight02Icon}
+        strokeWidth={1.75}
+        aria-hidden="true"
+        className="size-5 justify-self-center text-muted-foreground @max-[44rem]/composer:rotate-90"
+      />
 
       <div data-tour="audio-convert-target">
         {caps?.target === "builtin" ? (
@@ -97,7 +118,7 @@ function ConvertInputs({
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {caps.builtin_voices.map((voice) => (
                   <SelectItem key={voice.id} value={voice.id}>
                     {voice.label}
@@ -121,73 +142,98 @@ function ConvertInputs({
           />
         )}
       </div>
+      </div>
 
-      {caps && caps.modes.length > 1 ? (
-        <div className="grid gap-2">
-          <span className="text-ui-13 font-medium text-foreground">
-            The recording is
-          </span>
-          <PillTabs
-            ariaLabel="Speech or singing"
+      <ComposerChips>
+        {caps && caps.modes.length > 1 ? (
+          <ComposerSelect
+            icon={
+              convert.mode === "singing" ? (
+                <HugeiconsIcon
+                  icon={MusicThreeIcon}
+                  strokeWidth={1.75}
+                  className="size-4"
+                />
+              ) : (
+                <MicIcon className="size-4" />
+              )
+            }
+            label="What the recording is"
             value={convert.mode}
-            onValueChange={(mode) =>
+            onChange={(mode) =>
               store.setMode(mode === "singing" ? "singing" : "speech")
             }
             disabled={disabled}
-            fit={true}
-            compact={true}
-            className="[&>button]:px-3"
-            tabs={[
+            options={[
               { value: "speech", label: "Speech" },
               { value: "singing", label: "Singing" },
             ]}
           />
-        </div>
-      ) : null}
-
-      {pitchSupport.show ? (
-        <div className="grid gap-2">
-          {pitchSupport.auto ? (
-            <FieldLabel
-              htmlFor="convert-pitch-auto"
-              className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
-            >
-              Match the target's pitch
-              <Switch
-                id="convert-pitch-auto"
-                checked={convert.pitchAuto}
-                disabled={disabled}
-                onCheckedChange={store.setPitchAuto}
+        ) : null}
+        {pitchSupport.show ? (
+          <ComposerChip
+            label="Pitch"
+            icon={
+              <HugeiconsIcon
+                icon={ArrowUpDownIcon}
+                strokeWidth={1.75}
+                className="size-4"
               />
-            </FieldLabel>
-          ) : null}
-          {pitchSupport.auto &&
-          convert.pitchAuto &&
-          !pitchSupport.shiftWithAuto ? (
-            <p className="text-ui-12 leading-normal text-muted-foreground">
-              Turn off to set the pitch shift yourself.
-            </p>
-          ) : (
-            <ParamSlider
-              label={
-                pitchSupport.auto && convert.pitchAuto ? "Extra shift" : "Pitch"
-              }
-              value={convert.pitch}
-              min={-24}
-              max={24}
-              step={1}
-              disabled={disabled}
-              format={(v) => `${v > 0 ? "+" : ""}${v} st`}
-              info={
-                pitchSupport.auto && convert.pitchAuto
-                  ? "Semitones added after matching the target's pitch, e.g. +12 to sing an octave up."
-                  : "Semitones. +12 is an octave up; try -12 to +12 when the target voice is much lower or higher."
-              }
-              onChange={(next) => store.setPitch(Math.round(next))}
-            />
-          )}
-        </div>
-      ) : null}
+            }
+            popover={
+              <>
+                {pitchSupport.auto ? (
+                  <FieldLabel
+                    htmlFor="convert-pitch-auto"
+                    className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
+                  >
+                    Match the target's pitch
+                    <Switch
+                      id="convert-pitch-auto"
+                      checked={convert.pitchAuto}
+                      disabled={disabled}
+                      onCheckedChange={store.setPitchAuto}
+                    />
+                  </FieldLabel>
+                ) : null}
+                {pitchSupport.auto &&
+                convert.pitchAuto &&
+                !pitchSupport.shiftWithAuto ? (
+                  <p className="text-ui-12 leading-normal text-muted-foreground">
+                    Turn off to set the pitch shift yourself.
+                  </p>
+                ) : (
+                  <ParamSlider
+                    label={
+                      pitchSupport.auto && convert.pitchAuto
+                        ? "Extra shift"
+                        : "Pitch"
+                    }
+                    value={convert.pitch}
+                    min={-24}
+                    max={24}
+                    step={1}
+                    disabled={disabled}
+                    format={(v) => `${v > 0 ? "+" : ""}${v} st`}
+                    info={
+                      pitchSupport.auto && convert.pitchAuto
+                        ? "Semitones added after matching the target's pitch, e.g. +12 to sing an octave up."
+                        : "Semitones. +12 is an octave up; try -12 to +12 when the target voice is much lower or higher."
+                    }
+                    onChange={(next) => store.setPitch(Math.round(next))}
+                  />
+                )}
+              </>
+            }
+          >
+            {pitchSupport.auto && convert.pitchAuto
+              ? "Matched pitch"
+              : convert.pitch === 0
+                ? "Same pitch"
+                : `${convert.pitch > 0 ? "+" : ""}${convert.pitch} st`}
+          </ComposerChip>
+        ) : null}
+      </ComposerChips>
     </AudioHistoryProvider>
   );
 }
@@ -207,56 +253,40 @@ function SourceTextField({
     convert.sourceStatus.phase !== "uploading";
   if (convert.style !== "target") return null;
   return (
-    <div className="grid gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <FieldLabel
-          htmlFor={CONVERT_SOURCE_TEXT_FIELD_ID}
-          className="text-ui-13 font-medium text-foreground"
-        >
-          What's said in the recording
-          <FieldTag>
-            Required
-          </FieldTag>
-        </FieldLabel>
+    <ComposerField
+      htmlFor={CONVERT_SOURCE_TEXT_FIELD_ID}
+      label="What's said in the recording"
+      tag="Required"
+      hint="Taking the target's style rebuilds the delivery from these words."
+      action={
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="h-auto gap-1 px-0 py-0 text-ui-12 text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent"
+          className={COMPOSER_FIELD_ACTION}
           disabled={!sourceUsable || transcriber.transcribing || disabled}
           onClick={() => void transcriber.transcribe(source)}
         >
-          <HugeiconsIcon icon={ClosedCaptionIcon} className="size-[1em]" />
+          <HugeiconsIcon icon={ClosedCaptionIcon} />
           {transcriber.transcribing ? "Transcribing…" : "Transcribe"}
         </Button>
-      </div>
+      }
+    >
       <Textarea
         id={CONVERT_SOURCE_TEXT_FIELD_ID}
+        rows={1}
         value={convert.sourceText}
         disabled={transcriber.transcribing}
         aria-busy={transcriber.transcribing}
         onChange={(event) => store.setSourceText(event.target.value)}
         placeholder="Type the words in the recording, or press Transcribe."
-        className="min-h-16"
+        className={COMPOSER_FIELD_INPUT}
       />
-      {transcriber.error ? (
-        <p role="alert" className="text-ui-11p5 leading-snug text-destructive">
-          {transcriber.error}{" "}
-          <Button
-            type="button"
-            variant="link"
-            className="h-auto p-0 text-ui-11p5 font-medium text-foreground"
-            onClick={() => void transcriber.transcribe(source)}
-          >
-            Try again
-          </Button>
-        </p>
-      ) : (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
-          Taking the target's style rebuilds the delivery from these words.
-        </p>
-      )}
-    </div>
+      <TranscriberError
+            error={transcriber.error}
+            onRetry={() => void transcriber.transcribe(source)}
+          />
+    </ComposerField>
   );
 }
 
@@ -323,21 +353,16 @@ export function ConvertFooter({
       ? (convert.switchNotice?.before ?? null)
       : null;
   return (
-    <div className="flex w-full flex-col items-center gap-1.5">
-      <TtsFooter
-        {...props}
-        prompt="convert"
-        lyricsOptional={false}
-        musicNeedsDescription={false}
-        audioInstructions=""
-        handleGenerate={convert.handleGenerate}
-      />
-      {notice ? (
-        <p className="text-center text-ui-12 leading-normal text-muted-foreground">
-          {notice}
-        </p>
-      ) : null}
-    </div>
+    <TtsFooter
+      {...props}
+      runLabel="Convert"
+      note={notice}
+      prompt="convert"
+      lyricsOptional={false}
+      musicNeedsDescription={false}
+      audioInstructions=""
+      handleGenerate={convert.handleGenerate}
+    />
   );
 }
 
@@ -447,8 +472,8 @@ export function ConvertOutput({
       emptyTitle="Converted recordings will appear here"
       emptyText={
         modelReady
-          ? "Add a recording and the target voice, and press Generate."
-          : "Load a model that can convert a voice, add a recording and a target voice, and press Generate."
+          ? "Add a recording and the voice it should take, then press Convert."
+          : "Say it in one voice, hear it in another. Start with a model that can convert a voice."
       }
     />
   );
