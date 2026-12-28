@@ -130,6 +130,9 @@ def test_only_a_model_on_disk_skips_the_requests(monkeypatch, tmp_path):
     assert len(asked) == 3
     assert not N.no_network_but_on_disk(("org/not-there",), where)
     assert not N.no_network_but_on_disk((), {})
+    monkeypatch.setenv("UNSLOTH_NO_NETWORK_CHECK", "0")
+    assert not N.no_network_but_on_disk(("org/there",), where)
+    monkeypatch.delenv("UNSLOTH_NO_NETWORK_CHECK")
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     assert not N.no_network_but_on_disk(("org/there",), where)
     assert len(asked) == 3

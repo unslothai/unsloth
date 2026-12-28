@@ -87,7 +87,8 @@ def no_network_but_on_disk(args, kwargs):
         from huggingface_hub import constants
         name = args[0] if args else kwargs.get("model_name")
         if (
-            constants.HF_HUB_OFFLINE
+            os.environ.get("UNSLOTH_NO_NETWORK_CHECK", "1").strip() == "0"
+            or constants.HF_HUB_OFFLINE
             or not _on_disk(name, kwargs.get("cache_dir"))
             or not no_network()
         ):
@@ -96,7 +97,7 @@ def no_network_but_on_disk(args, kwargs):
         return False
     print(
         "Unsloth: No network, so the model loads from the files on this computer. "
-        "HF_HUB_OFFLINE=1 skips this check."
+        "HF_HUB_OFFLINE=1 skips this check, UNSLOTH_NO_NETWORK_CHECK=0 makes every request as before."
     )
     return True
 
