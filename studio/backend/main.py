@@ -3091,7 +3091,7 @@ def _get_cached_system_gpu_info(
                 if mixed_info is not None:
                     inference_gpu_info = mixed_info
 
-        with contextlib.nullcontext() if refresh_memory else gpu_query.display_reads(max_stale = 0):
+        with gpu_query.display_reads(max_stale = 0):
             gpu_sensors.fill_vulkan_devices(inference_gpu_info)
 
         combined_info = (gpu_info, inference_gpu_info)
