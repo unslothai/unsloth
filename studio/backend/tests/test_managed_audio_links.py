@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gzip
 import os
 import random
 import subprocess
@@ -133,16 +134,23 @@ def test_a_playlist_is_not_opened(loaders, fetch, opened):
     assert not opened
 
 
-def test_a_failed_or_cut_off_download_is_tried_again(loaders, fetch, opened):
-    length = [("Content-Length", str(len(CLIP)))]
+@pytest.mark.parametrize(
+    ("encoding", "cut_off"),
+    [(None, True), ("", True), ("identity", True), (" IdEnTiTy ", True), ("gzip", False)],
+)
+def test_a_failed_or_cut_off_download_is_tried_again(loaders, fetch, opened, encoding, cut_off):
+    wire_length = len(gzip.compress(CLIP)) if encoding == "gzip" else len(CLIP)
+    headers = [("Content-Length", str(wire_length))]
+    if encoding is not None:
+        headers.append(("Content-Encoding", encoding))
     fetch.answers[:] = [
         ("Failed to fetch URL: timed out", "", []),
-        (None, CLIP[:20], length),
-        (None, CLIP, length),
+        (None, CLIP[:20] if cut_off else CLIP, headers),
+        (None, CLIP, headers),
     ]
     run_as(ALICE, loaders.load_audio, LINK)
     assert [body for _, body, _ in opened] == [CLIP]
-    assert fetch.waits == [1, 2]
+    assert fetch.waits == ([1, 2] if cut_off else [1])
 
 
 def test_a_decoder_error_is_not_hidden_by_the_cleanup(fetch, monkeypatch):

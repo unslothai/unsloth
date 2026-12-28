@@ -268,7 +268,11 @@ def _decode_guard(decode_example):
 def _cut_off(body, headers) -> bool:
     sent = {name.lower(): value.strip() for name, value in headers}
     length = sent.get("content-length", "")
-    return "content-encoding" not in sent and length.isdecimal() and len(body) < int(length)
+    return (
+        sent.get("content-encoding", "").lower() in ("", "identity")
+        and length.isdecimal()
+        and len(body) < int(length)
+    )
 
 
 def _fetch_audio(url: str) -> bytes:
