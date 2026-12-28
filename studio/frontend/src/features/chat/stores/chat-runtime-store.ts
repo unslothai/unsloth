@@ -19,7 +19,9 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
+import type { NetworkRequest } from "../utils/network-request";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the hub index pulls in React.
@@ -182,6 +184,12 @@ import {
 } from "../utils/model-lifecycle-gate";
 import { shouldAdvanceQueuedSettingsEpoch } from "../utils/queued-settings-epoch";
 import { prefillLabelShown, withPrefillFit } from "../lib/generation-progress";
+import {
+  ALWAYS_ALLOW_PREFIX,
+  loadAlwaysAllowed,
+  forgetAlwaysAllowed,
+  rememberTool,
+} from "../utils/always-allow-storage";
 import { adoptFirstTurnConfirmations } from "../utils/adopt-first-turn-confirmations";
 import type { MmprojFallbackReason } from "../types/api";
 import type {
@@ -1900,19 +1908,16 @@ export function shareLevelWithSideChat(thread: () => string | undefined): () => 
 }
 
 function withoutAlwaysAllowed({ activeThreadId, alwaysAllowToolsBySession }: ChatRuntimeStore) {
-  if (!threadCapturesSampling()) return new Map<string, Map<string, string>>();
-  const asking = [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())];
-  return new Map(
-    [...alwaysAllowToolsBySession].filter(([scope]) => !asking.some((id) => scope.endsWith(`:${id}`))),
-  );
+  const asking = threadCapturesSampling()
+    ? [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())]
+    : undefined;
+  return forgetAlwaysAllowed(alwaysAllowToolsBySession, asking);
 }
 
 /** For a thread about to hold another conversation; version bump stops late answers recording grants. */
 export function forgetChatPermissions(threadId: string): void {
   useChatRuntimeStore.setState((state) => ({
-    alwaysAllowToolsBySession: new Map(
-      [...state.alwaysAllowToolsBySession].filter(([scope]) => !scope.endsWith(`:${threadId}`)),
-    ),
+    alwaysAllowToolsBySession: forgetAlwaysAllowed(state.alwaysAllowToolsBySession, [threadId]),
     chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
   }));
   if (!hasChatFullAccess(useChatRuntimeStore.getState().chatFullAccessGrants, threadId)) return;
@@ -3522,11 +3527,12 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
-      /** The call stands word for word in a text of the chat: only a press on this card answers it. */
       quoted?: boolean;
+      paidPicture?: PaidPicture;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
+  toolNetworkRequests: Record<string, NetworkRequest>;
   webFetchToolsEnabled: boolean;
   /** A list: unresolved threads share "__default", so one clear must not remove a sibling. */
   toolStatusByThreadId: Record<string, ToolStatusEntry[]>;
@@ -3801,8 +3807,14 @@ type ChatRuntimeStore = {
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
     quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
+  setToolNetworkRequest: (
+    toolCallId: string,
+    request: NetworkRequest | null,
+    requestId?: string,
+  ) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
   setRagEnabled: (enabled: boolean) => void;
   setRagPanelHidden: (hidden: boolean) => void;
@@ -5742,8 +5754,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   chatFullAccessThreadByRunId: {},
   sandboxLevel: loadSandboxLevel(),
   bypassConfirmOpen: false,
-  alwaysAllowToolsBySession: new Map<string, Map<string, string>>(),
+  alwaysAllowToolsBySession: loadAlwaysAllowed(),
   toolConfirmations: {},
+  toolNetworkRequests: {},
   webFetchToolsEnabled: loadBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false),
   ragEnabled: false,
   ragPanelHidden: false,
@@ -7375,7 +7388,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     if (isHeldThreadScopedField("permissionMode")) {
       hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
     }
-    if (permissionMode === "ask") set({ alwaysAllowToolsBySession: new Map() });
+    if (permissionMode === "ask") {
+      set({ alwaysAllowToolsBySession: forgetAlwaysAllowed(get().alwaysAllowToolsBySession) });
+    }
     get().setPermissionMode(permissionMode);
   },
   setBypassPermissions: (bypassPermissions) =>
@@ -7485,6 +7500,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (current?.get(toolName) === connection) return state;
       const next = new Map(state.alwaysAllowToolsBySession);
       next.set(sessionId, new Map(current ?? []).set(toolName, connection));
+      rememberTool(sessionId, toolName, connection, temporaryChatSettings, next);
       return { alwaysAllowToolsBySession: next };
     }),
   forgetToolsAllowed: (toolPrefix) =>
@@ -7509,6 +7525,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     sandboxPaths,
     mcpConnection,
     quoted,
+    paidPicture,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7525,6 +7542,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           sandboxPaths,
           mcpConnection,
           quoted,
+          paidPicture,
         },
       },
     })),
@@ -7541,6 +7559,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const next = { ...state.toolConfirmations };
       delete next[toolCallId];
       return { toolConfirmations: next };
+    }),
+  setToolNetworkRequest: (toolCallId, request, requestId) =>
+    set((state) => {
+      const shown = state.toolNetworkRequests[toolCallId];
+      if (request === null) {
+        if (!shown || (requestId !== undefined && shown.id !== requestId)) return state;
+        const next = { ...state.toolNetworkRequests };
+        delete next[toolCallId];
+        return { toolNetworkRequests: next };
+      }
+      return { toolNetworkRequests: { ...state.toolNetworkRequests, [toolCallId]: request } };
     }),
   setWebFetchToolsEnabled: (webFetchToolsEnabled) =>
     set((state) => {
@@ -8167,6 +8196,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key.startsWith(ALWAYS_ALLOW_PREFIX)) {
+      useChatRuntimeStore.setState((state) => ({
+        alwaysAllowToolsBySession: loadAlwaysAllowed(state.alwaysAllowToolsBySession, temporaryChatSettings, event.key),
+        chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + (event.newValue === null ? 1 : 0),
+      }));
+      return;
+    }
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
     let edit: {
       key?: unknown;

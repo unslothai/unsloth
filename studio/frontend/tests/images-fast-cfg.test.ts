@@ -124,7 +124,7 @@ test("the page wires the switch, the request field, the restore and the backend'
   assert.match(page, /usePersistedToggle\(FAST_CFG_STORAGE_KEY\)/);
   assert.match(page, /<FastCfgField available=\{fastCfgShown\} enabled=\{fastCfgOn\} onChange=\{changeFastCfg\} \/>/);
   assert.match(page, /\.\.\.fastCfgRequestFields\(fastCfgShown, fastCfgOn, fastCfgEnd\),/);
-  assert.match(page, /const restoredFastCfgEnd = fastCfgEndFromRecipe\(image\);\s+setFastCfgOn\(restoredFastCfgEnd !== null\);\s+setFastCfgEnd\(restoredFastCfgEnd\);/);
+  assert.match(page, /const restoredFastCfgEnd = fastCfgEndFromRecipe\(image\);\s+showFastCfg\(restoredFastCfgEnd !== null\);\s+setFastCfgEnd\(restoredFastCfgEnd\);/);
   assert.match(page, /via === "restore" \? fastCfgNotApplied\(image\.cfg_interval_end, cfgIntervalSupported\) : \[\]/);
   assert.match(page, /setFastCfgOn\(next\);\s+setFastCfgEnd\(null\);/);
   const backend = readFileSync(new URL("../../backend/models/inference.py", import.meta.url), "utf8");

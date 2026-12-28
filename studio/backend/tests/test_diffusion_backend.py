@@ -10246,7 +10246,7 @@ def test_cancel_spares_a_serialized_request_through_the_active_epilogue(
     queued = threading.Event()
     stop_answered: list[bool] = []
     fired: list[int] = []
-    real_baked = diffusion_module._baked_lora_names
+    real_baked = diffusion_module._recorded_baked_loras
 
     def _baked(pipe):
         if not fired:
@@ -10255,7 +10255,7 @@ def test_cancel_spares_a_serialized_request_through_the_active_epilogue(
                 stop_answered.append(backend.cancel_generate())
         return real_baked(pipe)
 
-    monkeypatch.setattr(diffusion_module, "_baked_lora_names", _baked)
+    monkeypatch.setattr(diffusion_module, "_recorded_baked_loras", _baked)
 
     outcomes: dict = {}
 
@@ -12493,13 +12493,13 @@ def test_a_completed_generation_stops_advertising_itself_as_cancellable(
     from core.inference import diffusion as diffusion_module
 
     seen: list[bool] = []
-    real_baked = diffusion_module._baked_lora_names
+    real_baked = diffusion_module._recorded_baked_loras
 
     def _baked(pipe):
         seen.append(backend.cancel_generate())
         return real_baked(pipe)
 
-    monkeypatch.setattr(diffusion_module, "_baked_lora_names", _baked)
+    monkeypatch.setattr(diffusion_module, "_recorded_baked_loras", _baked)
 
     out = backend.generate(prompt = "x", steps = 2)
     assert out["images"]

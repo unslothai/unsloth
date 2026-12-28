@@ -80,6 +80,7 @@ export const ACCOUNT_KEYED_PREFIXES = [
   "unsloth_model_picker_intro_dismissed:",
   "unsloth_plus_menu_intro_dismissed:",
   "unsloth_side_panel_intro_dismissed:",
+  "unsloth_create_news_seen:",
   "unsloth_plus_menu_hint:",
 ] as const;
 export const ACCOUNT_SESSION_CHROME_KEYS = new Set([USER_STOPPED_KEY]);

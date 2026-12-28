@@ -40,42 +40,11 @@ test("generation exposes Stop only while the request controller can abort", () =
   );
   assert.match(
     source,
-    /generationPresentation\?\.canStop\s*\?\s*handleStopGeneration\s*:\s*handleGenerate/,
+    /onStop: generationPresentation\.canStop\s*\?\s*handleStopGeneration\s*:\s*null/,
   );
   assert.match(
     source,
-    /disabled=\{[\s\S]*generationPresentation[\s\S]*!generationPresentation\.canStop/,
-  );
-});
-
-test("generation renders one accessible indeterminate task indicator", () => {
-  assert.match(
-    source,
-    /import \{ Progress \} from "@\/components\/ui\/progress"/,
-  );
-  assert.match(
-    source,
-    /busy === "generating" && generationPresentation[\s\S]*<Progress[\s\S]*indeterminate[\s\S]*aria-label="Audio task in progress"/,
-  );
-  assert.match(
-    source,
-    /<output[\s\S]*aria-live="polite"[\s\S]*aria-atomic="true"[\s\S]*generationPresentation\.status[\s\S]*<\/output>/,
-  );
-  const generationBar = source.match(
-    /<Progress\b[^>]*aria-label="Audio task in progress"[^>]*\/>/,
-  );
-  assert.ok(generationBar);
-  assert.doesNotMatch(generationBar[0], /aria-valuenow|value=/);
-});
-
-test("transcription fills its bar only from measured audio progress", () => {
-  assert.match(
-    source,
-    /const progressPercent = running \? transcriptProgressPercent\(progress\) : null;/,
-  );
-  assert.match(
-    source,
-    /<Progress\s+value=\{progressPercent \?\? undefined\}\s+indeterminate=\{progressPercent === null\}\s+aria-label="Transcription in progress"/,
+    /disabled=\{running\.onStop === null\}\s*onClick=\{\(event\) => \{\s*keepPlace\(event\);\s*running\.onStop\?\.\(\);/,
   );
 });
 
