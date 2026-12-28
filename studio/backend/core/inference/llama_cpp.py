@@ -4917,7 +4917,7 @@ def _literal_members(literal: str, is_mapping_or_set: bool) -> Optional[list]:
     return [m.group(1) or m.group(2) or "" for m in _QUOTED_STRING_RE.finditer(literal)]
 
 
-def _set_variable_members(chat_template: str, name: str, before: int) -> Optional[list]:
+def _assigned_value_start(chat_template: str, name: str, before: int) -> Optional[int]:
     assignment = re.compile(r"\{%-?\s*set\s+" + re.escape(name) + r"\s*=")
     last = None
     for last in assignment.finditer(chat_template, 0, before):
@@ -4934,8 +4934,15 @@ def _set_variable_members(chat_template: str, name: str, before: int) -> Optiona
         depth += -1 if tag.group(1) else 1
         if depth < 0:
             return None
+    return last.end()
+
+
+def _set_variable_members(chat_template: str, name: str, before: int) -> Optional[list]:
+    start = _assigned_value_start(chat_template, name, before)
+    if start is None:
+        return None
     literal = re.compile(r"\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\})\s*-?%\}", re.DOTALL)
-    found = literal.match(chat_template, last.end(), before)
+    found = literal.match(chat_template, start, before)
     if found is None:
         return None
     if found.group(3) is not None:
