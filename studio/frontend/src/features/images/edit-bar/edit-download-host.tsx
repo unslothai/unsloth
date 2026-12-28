@@ -3,18 +3,14 @@
 
 import { useEffect, useRef } from "react";
 
-import { downloadManager, useStagedDownload } from "@/features/hub/download-manager";
-import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
-import { jobKeyOf } from "@/features/hub/download-manager/download-manager-state";
-import { scopedVariant } from "@/features/hub/download-manager/download-manager-types";
+import { useStagedDownload } from "@/features/hub/download-manager";
 import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-download";
-
-const SCOPE = "diffusion";
 
 export default function EditDownloadHost({ offer }: { offer: EditModelOffer }) {
   const end = () => useEditDownload.getState().now?.stop();
-  const { stage, remaining, progress } = useStagedDownload({
-    scopeId: SCOPE,
+  const { stage, progress } = useStagedDownload({
+    scopeId: "diffusion",
+    cancelOnUnmount: true,
     onReady: () => useEditDownload.getState().now?.onDisk(),
     onCancelled: end,
     onReset: end,
@@ -28,18 +24,5 @@ export default function EditDownloadHost({ offer }: { offer: EditModelOffer }) {
   useEffect(() => {
     if (progress) patchEditDownload({ progress });
   }, [progress]);
-  const current = useRef(remaining);
-  useEffect(() => {
-    current.current = remaining;
-  }, [remaining]);
-  useEffect(
-    () => () => {
-      const repoId = current.current?.[0]?.repoId;
-      if (!repoId) return;
-      void downloadManager.cancel(jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, scopedVariant(SCOPE)));
-      useEditDownload.getState().now?.stop();
-    },
-    [],
-  );
   return null;
 }
