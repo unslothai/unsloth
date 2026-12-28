@@ -6307,10 +6307,6 @@ def get_visible_gpu_utilization(*, no_context: bool = False) -> Dict[str, Any]:
             if win_devices:
                 devices = []
                 sensors = gpu_sensors.wanted()
-                if sensors:
-                    _rocm_windows_pdh_prune(
-                        {wd["luid"] for wd in win_devices if wd.get("luid") is not None}
-                    )
                 for wd in win_devices:
                     total = wd["total_gb"]
                     used = wd["used_gb"]
