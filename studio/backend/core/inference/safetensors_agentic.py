@@ -35,7 +35,6 @@ from core.inference.tool_call_parser import (
     StreamingMarkupStripper,
     TOOL_XML_SIGNALS,
     answered_before_tools,
-    ends_in_unread_call,
     is_reprompt_repeat,
     is_short_intent_without_action,
     no_answer_message,
@@ -46,6 +45,8 @@ from core.inference.tool_call_parser import (
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
     strip_tool_markup,
+    UNREAD_CALL_MESSAGE,
+    unread_call,
 )
 
 from core.tool_healing import (
@@ -837,24 +838,22 @@ def run_safetensors_tool_loop(
         """A call nobody could read is asked for once more: its values are neither guessed nor run."""
         nonlocal unread_calls
         if not (
-            # Part of healing: the app sends nudge_tool_calls off for a local model.
             auto_heal_tool_calls
             and active_tools
             and not unread_calls
             and not tool_denied
-            and ends_in_unread_call(text)
+            and (words := unread_call(text))
         ):
             return False
         unread_calls += 1
         if not split_reasoning_content or reasoning_prefilled:
-            text = text.rpartition("</think>")[2]
+            text = words
         _append_raw_turn(
             conversation,
             _assistant_turn_msg(_joined(text.strip()), split = split_reasoning_content),
             continue_final_message = continue_final_message,
         )
-        tool_hint = " or ".join(_active_tool_names(active_tools))
-        conversation.append(LoopNotice(role = "user", content = reprompt_to_act_message(tool_hint)))
+        conversation.append(LoopNotice(role = "user", content = UNREAD_CALL_MESSAGE))
         return True
 
     def _no_answer() -> str:

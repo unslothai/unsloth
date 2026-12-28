@@ -9,9 +9,16 @@ import time
 import pytest
 
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_openai_message
-from core.inference.tool_call_parser import ends_in_unread_call, parse_tool_calls_from_text
+from core.inference.tool_call_parser import (
+    UNREAD_CALL_MESSAGE,
+    parse_tool_calls_from_text,
+    unread_call,
+    without_loop_notice,
+)
 from core.tool_healing import parse_tool_calls_from_text as parse_spanned
 from test_healed_tool_call_stop import _ANSWER_TURN, _DONE, _relay, _sse, loop_env  # noqa: F401
+from test_llama_cpp_tool_loop import _backend_and_payloads, _record_tool_calls, _run_tool_loop
+from test_llama_cpp_tool_loop import _sse as _llama_sse
 from test_safetensors_tool_loop import _collect_events, _make_loop
 
 _TOOLS = [
@@ -29,7 +36,7 @@ _TOOLS = [
 ]
 
 
-def _call(body, name="<function=terminal>"):
+def _call(body, name = "<function=terminal>"):
     return f"<tool_call>\n{name}\n{body}</function>\n</tool_call>"
 
 
@@ -50,28 +57,26 @@ _BROKEN = {
     "half a close tag": _call(_CMD + _DIR + "</</parameter>\n"),
     "tags of another format": _call(_CMD + _DIR + "</</arg_value>\n</invoke>\n</parameter>\n"),
     "a lone bracket": _call(_CMD + ">\n" + _DIR),
-    "an opener with nothing in it": _call(
-        _CMD + "<parameter=note placeholder\n</parameter>\n" + _DIR
-    ),
     "opener with a space": _call(_CMD + _DIR.replace("=workdir", " workdir")),
     "opener with a bracket": _call(_CMD + _DIR.replace("=workdir", "<workdir")),
     "opener without its sign": _call(_CMD + _DIR.replace("=workdir", "workdir")),
     "opener without its word": _call(_CMD + _DIR.replace("<parameter=", "<=")),
+    "a comparison sign and a close tag": _call(_CMD + "<=\n</parameter>\n" + _DIR),
     "opener without its end": _call(_DIR + _CMD.replace("command>", "command")),
     "function without its end": _call(_CMD + _DIR, "<function=terminal"),
     "cut in the last tag": _call(_CMD + _DIR).split("ction>\n</tool_call>")[0],
 }
 
 
-@pytest.mark.parametrize("text", _BROKEN.values(), ids=_BROKEN)
+@pytest.mark.parametrize("text", _BROKEN.values(), ids = _BROKEN)
 def test_a_damaged_tag_costs_no_value(text):
     assert _read("Let me look.\n" + text) == [("terminal", _BOTH)]
-    [call], [(start, end)] = parse_spanned("Let me look.\n" + text, with_spans=True)
+    [call], [(start, end)] = parse_spanned("Let me look.\n" + text, with_spans = True)
     assert ("Let me look.\n" + text)[start:end].endswith(text[-20:])
 
 
 @pytest.mark.parametrize("size", [1, 7, 4096])
-@pytest.mark.parametrize("text", _BROKEN.values(), ids=_BROKEN)
+@pytest.mark.parametrize("text", _BROKEN.values(), ids = _BROKEN)
 def test_an_api_client_gets_the_same_call_in_pieces_and_whole(text, size):
     message = {"role": "assistant", "content": "Look:\n" + text}
     assert heal_openai_message(message, {"terminal"}, _TOOLS)
@@ -106,56 +111,97 @@ def test_a_value_that_holds_tags_is_left_as_it_is(value):
 
 def test_with_repair_off_the_tags_are_read_as_written():
     for name in ("function without its end", "opener with a space"):
-        calls = _read(_BROKEN[name], allow_incomplete=False)
+        calls = _read(_BROKEN[name], allow_incomplete = False)
         assert not calls or calls[0][1] != _BOTH
+
+
+_LOST = {
+    "a parameter that never got a value": _CMD + "<parameter=workdir and /srv\n</parameter>\n",
+    "a value under a tag of another format": _CMD + "</</arg_key><arg_value>/srv\n</parameter>\n",
+    "words behind a half tag": _CMD + "</ and then /srv\n</parameter>\n",
+    "a value without its opener": "<command>\nls -la\n</parameter>\n" + _DIR,
+    "a list without its opener": '[{"command": "ls"}]\n</parameter>\n',
+}
+
+
+@pytest.mark.parametrize("body", _LOST.values(), ids = _LOST)
+def test_a_call_that_lost_something_runs_nowhere(body):
+    """The local loops, API clients in pieces and API clients whole all read it the same way."""
+    text = _call(body)
+    assert not _read(text) and not parse_spanned(text, client_calls = True)
+    message = {"role": "assistant", "content": text}
+    assert not heal_openai_message(message, {"terminal"}, _TOOLS) and message["content"] == text
+    healer = StreamToolCallHealer({"terminal"}, _TOOLS)
+    events = [e for char in text for e in healer.feed(char)] + healer.finalize()
+    assert {kind for kind, _ in events} == {"text"} and "".join(v for _, v in events) == text
+    assert unread_call(text) == text
 
 
 _UNREAD = _call("ls -la\n</parameter>\n" + _DIR, "<function=ls -la")
 
 
 def test_what_counts_as_a_call_nobody_could_read():
-    assert not _read(_UNREAD) and ends_in_unread_call("I look.\n" + _UNREAD + "\n")
-    assert not ends_in_unread_call(f"This is the format:\n```\n{_UNREAD}\n```")
-    assert not ends_in_unread_call(f"This is the format:\n```\n{_UNREAD}")
-    assert not ends_in_unread_call(_UNREAD + "\nThat is how a call looks.")
-    assert not ends_in_unread_call("<think>\n" + _UNREAD)
-    assert not ends_in_unread_call("A call ends with </tool_call>")
+    assert not _read(_UNREAD) and unread_call("I look.\n" + _UNREAD + "\n")
+    assert not unread_call(f"This is the format:\n```\n{_UNREAD}\n```")
+    assert not unread_call(f"This is the format:\n```\n{_UNREAD}")
+    assert not unread_call(_UNREAD + "\nThat is how a call looks.")
+    assert not unread_call("<think>\n" + _UNREAD)
+    assert not unread_call("A call ends with </tool_call>")
 
 
 @pytest.mark.parametrize("lead", ["", "Let me look at the folder first. "])
 def test_a_local_model_is_asked_once_more(lead):
-    loop, executed = _make_loop(turns=[[lead + _UNREAD], [_call(_CMD)], ["Done."]])
+    loop, executed = _make_loop(turns = [[lead + _UNREAD], [_call(_CMD)], ["Done."]])
     events = _collect_events(loop)
     assert executed.calls == [("terminal", {"command": "  ls -la"})]
     assert events[-2]["text"] == "Done."
 
 
-@pytest.mark.parametrize("text", _BROKEN.values(), ids=_BROKEN)
+@pytest.mark.parametrize("text", _BROKEN.values(), ids = _BROKEN)
 def test_a_local_model_runs_it_and_shows_no_markup(text):
-    loop, executed = _make_loop(turns=[["Let me look.\n", text], ["Done."]])
+    loop, executed = _make_loop(turns = [["Let me look.\n", text], ["Done."]])
     shown = [e["text"] for e in _collect_events(loop) if e["type"] == "content"]
     assert executed.calls == [("terminal", _BOTH)]
     assert [t.strip() for t in shown if t.strip()] == ["Let me look.", "Done."]
 
 
+def test_the_words_name_the_fault_and_are_known_as_our_own():
+    assert "damaged" in UNREAD_CALL_MESSAGE and not without_loop_notice(UNREAD_CALL_MESSAGE)
+
+
+@pytest.mark.parametrize("lead", ["", "Let me look at the folder first, then I will go on. "])
+def test_a_gguf_model_is_asked_once_more(monkeypatch, lead):
+    calls = _record_tool_calls(monkeypatch, "file.txt")
+    replies = [lead + _UNREAD, lead + _UNREAD, _call(_CMD), "Done."]
+    for asked, expected in (([0, 2, 3], [("terminal", {"command": "  ls -la"})]), ([0, 1, 2], [])):
+        calls.clear()
+        streams = [[_llama_sse({"content": replies[i]}), "data: [DONE]\n\n"] for i in asked]
+        backend, payloads = _backend_and_payloads(monkeypatch, streams)
+        ask = [{"role": "user", "content": "What is in the folder?"}]
+        events = _run_tool_loop(backend, ask, _TOOLS, max_tool_iterations = 3)
+        assert calls == expected
+        assert payloads[1]["messages"][-1]["content"] == UNREAD_CALL_MESSAGE
+        assert len(payloads) == (3 if expected else 2)
+    assert not any("<parameter" in e.get("text", "") for e in events if e["type"] == "content")
+
+
 def test_a_second_unread_call_in_a_row_ends_the_run():
-    loop, executed = _make_loop(turns=[[_UNREAD], [_UNREAD], [_call(_CMD)]])
+    loop, executed = _make_loop(turns = [[_UNREAD], [_UNREAD], [_call(_CMD)]])
     _collect_events(loop)
     assert executed.calls == [] and len(executed.offered) == 2
 
 
 def test_not_asked_again_with_repair_off():
-    loop, executed = _make_loop(turns=[[_UNREAD], [_call(_CMD)]], auto_heal_tool_calls=False)
+    loop, executed = _make_loop(turns = [[_UNREAD], [_call(_CMD)]], auto_heal_tool_calls = False)
     _collect_events(loop)
     assert executed.calls == [] and len(executed.offered) == 1
 
 
-def test_a_connected_model_is_asked_once_more(loop_env, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("core.inference.passthrough_healing._NUDGE_DEFAULT", True)
+def test_a_connected_model_is_asked_once_more(loop_env):  # noqa: F811
     unread = _UNREAD.replace("<function=ls -la", "<function=look for 42")
     good = '<tool_call>{"name": "web_search", "arguments": {"query": "42"}}</tool_call>'
-    turn = lambda text: [_sse({"content": text}), _sse(finish="stop"), _DONE]  # noqa: E731
-    lines = _relay([turn(unread), turn(good), _ANSWER_TURN], ui_events=True)
+    turn = lambda text: [_sse({"content": text}), _sse(finish = "stop"), _DONE]  # noqa: E731
+    lines = _relay([turn(unread), turn(good), _ANSWER_TURN], ui_events = True)
     assert loop_env == ["web_search"] and any("The answer is 42." in line for line in lines)
 
 
@@ -179,7 +225,7 @@ def test_a_megabyte_of_damaged_tags_takes_linear_time(part):
         best = 1e9
         for _ in range(2):
             start = time.perf_counter()
-            parse_spanned(text, with_spans=True)
+            parse_spanned(text, with_spans = True)
             best = min(best, time.perf_counter() - start)
         return best
 

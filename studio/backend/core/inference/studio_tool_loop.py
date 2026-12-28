@@ -38,12 +38,13 @@ from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
     answered_before_tools,
-    ends_in_unread_call,
     is_reprompt_repeat,
     is_short_intent_without_action,
     reads_as_answer,
+    UNREAD_CALL_MESSAGE,
     reprompt_to_act_message,
     strip_tool_markup,
+    unread_call,
 )
 from core.inference.mcp_images import append_image_turn as append_mcp_image_turn
 from core.inference.mcp_image import note_attached_image
@@ -1654,6 +1655,7 @@ async def _stream_with_studio_tools(
     reprompts = 0
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    unread_calls = 0
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2045,23 +2047,29 @@ async def _stream_with_studio_tools(
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
+            unread = turn_heal_names and not unread_calls and bool(unread_call(visible_answer))
             # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
                 and not truncated
-                and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
-                and reprompts < max_reprompts
                 and (
-                    not thought_nudged
-                    and not answered_before_tools(conversation, reply_before_tools)
-                    if thought_only
-                    else is_short_intent_without_action(visible_answer)
-                    or (turn_heal_names and ends_in_unread_call(visible_answer))
+                    unread
+                    or nudge_enabled(policy.nudge_tool_calls)
+                    and reprompts < max_reprompts
+                    and (
+                        not thought_nudged
+                        and not answered_before_tools(conversation, reply_before_tools)
+                        if thought_only
+                        else is_short_intent_without_action(visible_answer)
+                    )
+                    and not is_reprompt_repeat(intent_text, last_reprompt_text)
                 )
-                and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
-                reprompts += 1
+                if unread:
+                    unread_calls += 1
+                else:
+                    reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
@@ -2081,7 +2089,10 @@ async def _stream_with_studio_tools(
                         # Merge resumed partials: appending would split the turn mid-sentence.
                         continue_final_message = resumes_partial,
                     )
-                _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
+                _append_user_turn(
+                    conversation,
+                    UNREAD_CALL_MESSAGE if unread else reprompt_to_act_message(tool_hint),
+                )
                 continue
             break
 
@@ -2598,7 +2609,7 @@ async def _stream_with_studio_tools(
 
         if turn_executed_real_tool:
             max_reprompts = _MAX_POST_TOOL_REPROMPTS
-            reprompts = 0
+            reprompts = unread_calls = 0
             fruitless_turns = 0
         # A listing released in this round still owes the model the declared tools.
         elif (

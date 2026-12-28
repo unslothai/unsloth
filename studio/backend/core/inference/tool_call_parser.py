@@ -373,19 +373,23 @@ def reprompt_to_act_message(tool_hint: str) -> str:
 
 
 _CALL_ENDS = ("</tool_call>", "</function>", "<tool_call|>")
+UNREAD_CALL_MESSAGE = (
+    "Your last tool call was not run: its tags were damaged, so it could not be read. "
+    "If it is still needed, write the whole call again."
+)
 
 
-def ends_in_unread_call(text: str) -> bool:
-    """For a reply no call was read from: it closes with a call's own tag, so it is no answer."""
-    text = text.rstrip()
-    if not text.endswith(_CALL_ENDS):
-        return False
-    text = text[text.rfind("</think>") + 1 :]
-    if "<think>" in text or not any(
-        sig in text for sig in ("<tool_call>", "<|tool_call>", "<function")
+def unread_call(text: str) -> str:
+    """For a reply no call was read from: its words outside the thought if it closes with a call, not an example."""
+    text = text.rpartition("</think>")[2].strip()
+    if (
+        not text.endswith(_CALL_ENDS)
+        or "<think>" in text
+        or not any(sig in text for sig in ("<tool_call>", "<|tool_call>", "<function"))
+        or _tool_healing._in_code(_tool_healing._code_spans(text), len(text) - 1)
     ):
-        return False
-    return not _tool_healing._in_code(_tool_healing._code_spans(text), len(text) - 1)
+        return ""
+    return text
 
 
 # Only the tail is carried: replaying the whole thought reproduces the same ending.
@@ -466,7 +470,7 @@ def continue_after_length_message() -> str:
 
 _NOTICE = re.compile(
     rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\S+(?:(?: or|,) \S+)*){re.escape(_ACT_CLOSES)}"
-    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\s*\Z"
+    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(UNREAD_CALL_MESSAGE)}|{re.escape(continue_after_length_message())})\s*\Z"
     r"|\A\d+ more tool call\(s\) in this batch were not executed because [^\n]* you did not receive\.\Z",
 )
 
@@ -474,6 +478,7 @@ _NOTICE = re.compile(
 _NOTICE_ENDS = (
     _ACT_CLOSES,
     BUDGET_EXHAUSTED_NUDGE,
+    UNREAD_CALL_MESSAGE,
     continue_after_length_message(),
     " you did not receive.",
 )
@@ -2698,6 +2703,9 @@ def parse_tool_calls_from_text(
     )
     if calls:
         return calls
+
+    if allow_incomplete and _tool_healing.has_unread_call(content):
+        return []
 
     # Only when tool_healing found nothing, so a strict-rejected call is not re-healed.
     fallback_content = content

@@ -209,25 +209,28 @@ _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
 _AFTER_VALUE = r"<parameter=[\w-]+>|</function>|</tool_call>|<\|end_message\|>|\Z"
 _AFTER_VALUE_RE = re.compile(rf"\s*(?:{_AFTER_VALUE})")
 _DAMAGED_CALL_RE = re.compile(
-    rf"</parameter>\s*(?!\s|{_AFTER_VALUE})|<function=[\w-]+[ \t]*\n|<function=[\w-]+>\s*<parameter(?!=[\w-]+>)"
+    rf"</parameter>\s*(?!\s|{_AFTER_VALUE})|<function=[\w-]+[ \t]*\n|<function=[\w-]+>\s*(?!\s|\{{|{_AFTER_VALUE})"
 )
 _CALL_OPEN_RE = re.compile(r"(<function=[\w-]+)(?:(>)|[ \t]*\n(?=<parameter=))")
 _VALUE_OPEN_RE = re.compile(r"\s*<parameter=[\w-]+>")
 _VALUE_TAG_RE = re.compile(r"<parameter=[\w-]+>|</parameter>")
 _BROKEN_OPEN_RE = re.compile(
-    r"\s*(?:<parameter[ \t_<=]{0,3}(?=[A-Za-z][\w-]*>)|<?=(?=[A-Za-z][\w-]*>\s*[^<\s])"
+    r"\s*(?:<parameter[ \t_<=]{0,3}(?=[A-Za-z][\w-]*>)|<?=(?=[A-Za-z][\w-]*>\s*[^<\s][^<\n]*\s*</parameter>)"
     r"|<parameter=(?=[A-Za-z][\w-]*[ \t]*\n(?!\s*</parameter>)))([\w-]+)[ \t]*[>\n]"
 )
-_SCRAP_RE = re.compile(
+# Up to the next tag of the call, if that tag can follow the value.
+_REST_RE = re.compile(
     rf"((?:(?!</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>).){{0,120}})"
     rf"(?:</parameter>(?=\s*(?:{_AFTER_VALUE}))|(?={_AFTER_VALUE}))",
     re.DOTALL,
 )
-_TAG_SCRAP_RE = re.compile(
-    r"</?(?:param|function|tool|arg_|value|invoke|[<?|]|[a-z_]*\Z)|</\s|=[\w-]+\n"
-    r"|[\s<>='/]*\Z|[\w <=]{0,40}\w>\W*\Z"
+_CALL_TAG_RE = re.compile(r"</?parameter>|<parameter=[\w-]+>|</?function[>=]|</?tool_call>")
+# Tags of no document, so behind a value's close tag they are the call's own.
+_REST_IS_MARKUP_RE = re.compile(
+    r"\s*(?:[^\n<]{0,40}</?(?:param|function|tool|arg_|value|invoke)|</?[<?|=]|</\s|</?[a-z_]*\Z"
+    r"|<?=[\w-]+(?:>|\s*\n)|[\s<>='/]*\Z|[^\n<]{0,40}\w>\W*(?:\n|\Z))"
 )
-_SCRAP_WITH_VALUE_RE = re.compile(r"(?!</)[^\w\s]*\s*(?:parameter\W*)?[\w-]+>\W*\w")
+_SCRAP_RE = re.compile(r"</?[\w-]+>?|[\w-]+>")
 # A comma not followed by a key is part of a bare Gemma value.
 _GEMMA_NEXT_KEY_RE = re.compile(r'\s*(?:"[^"\\]*(?:\\.[^"\\]*)*"|[A-Za-z_][\w.\-]*)\s*:')
 
@@ -1182,17 +1185,13 @@ def _marker_coverage(content: str, markers) -> list[tuple[int, int]]:
     return coverage
 
 
-def _only_tag_scraps(rest: str) -> bool:
-    """The rest of a tag the model lost its way in, holding neither a parameter with a value nor plain text."""
-    rest = rest.strip()
-    return not rest or bool(_TAG_SCRAP_RE.match(rest) and not _SCRAP_WITH_VALUE_RE.match(rest))
-
-
-def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]]]":
-    """Mends tags between a call's values, never a value; also (new, old) positions where the text goes on."""
+def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]], set[int]]":
+    """Mends tags between a call's values, never a value. Also (new, old) positions where the text goes on, and
+    the calls that hold markup nobody can read: those must not run."""
     moved: list[tuple[int, int]] = []
+    unread: set[int] = set()
     if "<function=" not in content or _DAMAGED_CALL_RE.search(content) is None:
-        return content, moved
+        return content, moved, unread
     out: list[str] = []
     done = length = 0
 
@@ -1211,8 +1210,13 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]]]":
     pos = 0
     while (call := _CALL_OPEN_RE.search(content, pos)) is not None:
         at = call.end()
+        opened = length + call.start() - done
         if not call.group(2):
             put(call.start(), at, call.group(1) + ">")
+        if not _VALUE_OPEN_RE.match(content, at) and not _BROKEN_OPEN_RE.match(content, at):
+            first = _CALL_TAG_RE.search(content, at)
+            if first is not None and first.group() == _PARAM_CLOSE_TAG:
+                unread.add(opened)
         while True:
             opener = _VALUE_OPEN_RE.match(content, at)
             if opener is not None:
@@ -1244,17 +1248,26 @@ def _mend_call_tags(content: str) -> "tuple[str, list[tuple[int, int]]]":
                 elif _BROKEN_OPEN_RE.match(content, at):
                     closed = True
                 else:
-                    scrap = _SCRAP_RE.match(content, at)
-                    if scrap is not None and _only_tag_scraps(scrap.group(1)):
-                        at = put(at, scrap.end())
-                        closed = True
+                    rest = _REST_RE.match(content, at)
+                    words = rest.group(1) if rest else content[at : at + 200]
+                    if not _REST_IS_MARKUP_RE.match(words):
+                        continue
+                    if rest is None or re.search(r"\w", _SCRAP_RE.sub("", words)):
+                        unread.add(opened)
+                        break
+                    at = put(at, rest.end())
+                    closed = True
                 if closed:
                     break
             if not closed:
                 break
         pos = max(at, call.end())
     out.append(content[done:])
-    return "".join(out), moved
+    return "".join(out), moved, unread
+
+
+def has_unread_call(content: str) -> bool:
+    return bool(_mend_call_tags(content)[2])
 
 
 def _unmoved(moved: list, pos: int) -> int:
@@ -1371,9 +1384,9 @@ def parse_tool_calls_from_text(
     client_calls: bool = False,
 ):
     """Rehearsals in think blocks are skipped; the block stays so literal tags in args survive."""
-    moved = []
+    moved, unread = [], ()
     if allow_incomplete or client_calls:
-        content, moved = _mend_call_tags(content)
+        content, moved, unread = _mend_call_tags(content)
     _think_spans = _think_spans_outside_tool_markup(content)
     _think_starts = [s for s, _e in _think_spans]
 
@@ -1706,6 +1719,8 @@ def parse_tool_calls_from_text(
             arguments = _json_object_body(body) or arguments
 
         span_start = fm.start()
+        if span_start in unread:
+            continue
         ws_start = span_start
         while ws_start > 0 and content[ws_start - 1].isspace():
             ws_start -= 1
