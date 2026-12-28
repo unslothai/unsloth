@@ -2688,6 +2688,7 @@ function useStudioRuntimeAdapters(
   detached = false,
 ): StudioRuntimeAdapters {
   const signalReady = useAppShellReadySignal();
+  const splitLoadFailed = useContext(SplitLoadErrorContext);
   const aui = useAui();
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
@@ -3037,6 +3038,10 @@ function useStudioRuntimeAdapters(
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
           if (!isExpectedBackgroundChatStorageError(error)) {
+            if (splitLoadFailed && remoteId === reloadReadyThreadId) {
+              splitLoadFailed();
+              return completeLoad({ messages: [] }, remoteId);
+            }
             toast.error(translate("chatComposer.toast.loadChatFailed"), {
               id: `load-chat-${remoteId}`,
               description: error instanceof Error ? error.message : undefined,
@@ -3364,6 +3369,7 @@ function useStudioRuntimeAdapters(
       pairId,
       reloadReadyThreadId,
       signalReady,
+      splitLoadFailed,
     ],
   );
 
@@ -4989,6 +4995,7 @@ function ThreadBackendAutosave({
 // False while chat tab is hidden: runtime stays mounted, views unmount.
 export const ChatActiveContext = createContext(true);
 export const SplitDraftHiddenContext = createContext(false);
+export const SplitLoadErrorContext = createContext<(() => void) | null>(null);
 
 // False while a Run handoff owns the model picker: composer can't take focus.
 export const ChatComposerFocusableContext = createContext(true);
@@ -5094,13 +5101,15 @@ export function ChatRuntimeProvider({
     runtimeHook,
     adapter: createStudioDbAdapter(modelType, pairId, projectId, listThreads, newThreadSwitchStateRef, detached),
   });
+  const splitLoadFailed = useContext(SplitLoadErrorContext);
   const signalFailedInitialSwitchReady = useCallback(() => {
+    if (splitLoadFailed) return splitLoadFailed();
     if (onInitialHistoryReady) {
       onInitialHistoryReady();
     } else if (modelType === "base" && !pairId) {
       signalReady();
     }
-  }, [modelType, onInitialHistoryReady, pairId, signalReady]);
+  }, [modelType, onInitialHistoryReady, pairId, signalReady, splitLoadFailed]);
 
   const aui = useAui({});
   useEffect(endLeftTemporaryChats, []);

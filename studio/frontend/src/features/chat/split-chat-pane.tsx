@@ -7,16 +7,17 @@ import { useAuiState } from "@assistant-ui/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactElement, useEffect, useLayoutEffect, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useLayoutEffect, useState } from "react";
 
 import { Thread } from "@/components/assistant-ui/thread";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { subscribeChatHistoryUpdated } from "./api/chat-api";
-import { ChatRuntimeProvider } from "./runtime-provider";
+import { ChatRuntimeProvider, SplitLoadErrorContext } from "./runtime-provider";
 import { isAsleep } from "./utils/chat-sleep";
 import type { SplitPaneStatus } from "./split-pane-status";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
@@ -73,24 +74,36 @@ type PaneProps = {
 };
 
 export function SplitChatPane(props: PaneProps): ReactElement {
+  const [attempt, setAttempt] = useState(0);
+  return <SplitAttempt key={attempt} {...props} retry={() => setAttempt(attempt + 1)} />;
+}
+
+function SplitAttempt({ retry, ...props }: PaneProps & { retry: () => void }): ReactElement {
   const { split } = props;
+  const [failed, setFailed] = useState(false);
+  const fail = useCallback(() => setFailed(true), []);
   return (
-    <ChatRuntimeProvider
-      modelType="base"
-      projectId={split.projectId}
-      initialThreadId={split.threadId}
-      syncActiveThreadId={false}
-      listThreads={false}
-      splitPane={true}
-      onCompactionCountChange={props.onCompactionCountChange}
-    >
-      {props.children}
-      <SplitContent {...props} />
-    </ChatRuntimeProvider>
+    <SplitLoadErrorContext.Provider value={fail}>
+      <ChatRuntimeProvider
+        modelType="base"
+        projectId={split.projectId}
+        initialThreadId={split.threadId}
+        syncActiveThreadId={false}
+        listThreads={false}
+        splitPane={true}
+        onCompactionCountChange={props.onCompactionCountChange}
+      >
+        {props.children}
+        <SplitContent {...props} retry={failed ? retry : undefined} />
+      </ChatRuntimeProvider>
+    </SplitLoadErrorContext.Provider>
   );
 }
 
-function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps): ReactElement {
+function SplitContent({ split, attachmentTargetKey, focused, status, retry }: PaneProps & { retry?: () => void }): ReactElement {
+  const ready = useAuiState(({ threadListItem, thread }) =>
+    threadListItem.remoteId === split.threadId && !thread.isLoading,
+  );
   const running = useAuiState(({ thread }) => thread.isRunning);
   useLayoutEffect(() => {
     if (!running) return;
@@ -214,11 +227,20 @@ function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps
         data-thread-scroll-host=""
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
-        <NativeAttachmentTargetContext.Provider value={{ key: attachmentTargetKey, threadId }}>
-          <CharacterStage threadId={threadId} splitPane={true}>
-            <Thread hideWelcome={true} targetThreadId={split.threadId} />
-          </CharacterStage>
-        </NativeAttachmentTargetContext.Provider>
+        {retry ? (
+          <div role="alert" className="m-auto flex flex-col items-center gap-3 text-sm">
+            {t("chatComposer.toast.loadChatFailed")}
+            <Button variant="outline" size="sm" onClick={retry}>{t("messageActions.retry")}</Button>
+          </div>
+        ) : !ready ? (
+          <Spinner className="m-auto" label={t("common.loading")} />
+        ) : (
+          <NativeAttachmentTargetContext.Provider value={{ key: attachmentTargetKey, threadId }}>
+            <CharacterStage threadId={threadId} splitPane={true}>
+              <Thread hideWelcome={true} targetThreadId={split.threadId} />
+            </CharacterStage>
+          </NativeAttachmentTargetContext.Provider>
+        )}
       </div>
     </section>
   );

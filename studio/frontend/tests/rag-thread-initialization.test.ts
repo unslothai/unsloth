@@ -347,6 +347,7 @@ function harness(
     get threadReads() {
       return threadReads;
     },
+    get threadScope() { return scopes.at(-3); },
     get projectScopes() {
       return scopes.filter(
         (scope) => (scope as { type?: string } | null)?.type === "project",
@@ -557,6 +558,18 @@ function manageFiles(tree: StubElement): StubElement {
 function kbDialog(tree: StubElement): StubElement | undefined {
   return findElement(tree, "KnowledgeBaseDialog");
 }
+
+test("a parked document keeps indexing when its draft gets a saved id off focus", async () => {
+  const options: { propId: string | null } = { propId: null };
+  const app = harness(options);
+  app.render();
+  app.pick();
+  await flush();
+  app.render();
+  options.propId = ID;
+  app.render(false);
+  assert.equal((app.threadScope as Scope | null)?.threadId, ID);
+});
 
 test("a pane never displays another chat's knowledge base before first focus", () => {
   const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });

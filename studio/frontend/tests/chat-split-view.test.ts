@@ -342,6 +342,29 @@ test("only a response in the watched history can block remote changes", () => {
   assert.equal(editing(), "B1");
 });
 
+test("materializing a document draft does not replace the parked project composer", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const landing = page.slice(page.indexOf("function ProjectLanding("));
+  const selector = landing.match(/const unsent = useAuiState\(([\s\S]*?)\);/)![1];
+  const unsent = new Function("activeThreadId", "return (" + selector.trim().replace(/,$/, "") + ")")("draft");
+  const threadListItem = { remoteId: "draft" };
+  assert.equal(unsent({ threadListItem, thread: { messages: [] } }), true);
+  assert.equal(unsent({ threadListItem, thread: { messages: [{}] } }), false);
+  assert.match(landing, /if \(unsent\) return;[\s\S]*?setPendingNewThreadId\(activeThreadId\)/);
+});
+
+test("the split waits for the requested chat, with a retry instead of a bootstrap draft", () => {
+  const pane = readSrc("features/chat/split-chat-pane.tsx");
+  const selector = pane.match(/const ready = useAuiState\(([\s\S]*?)\);/)![1];
+  const ready = new Function("split", "return (" + selector.trim().replace(/,$/, "") + ")")(chat("B"));
+  for (const remoteId of [undefined, "A", "B"]) {
+    for (const isLoading of [false, true]) {
+      assert.equal(ready({ threadListItem: { remoteId }, thread: { isLoading } }), remoteId === "B" && !isLoading);
+    }
+  }
+  assert.match(pane, /onClick=\{retry\}[\s\S]*?!ready \?[\s\S]*?<Thread hideWelcome/);
+});
+
 test("a mirror cannot delete a message on an idle branch until streaming ends", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const code = thread.slice(thread.indexOf("function useDeleteMessage()"), thread.indexOf("const DeleteMessageButton: FC"));

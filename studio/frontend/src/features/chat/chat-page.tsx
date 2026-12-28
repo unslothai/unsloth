@@ -172,7 +172,7 @@ import {
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderAttachmentIcon, FolderExportIcon } from "@/lib/folder-icons";
-import { useAui } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate } from "@tanstack/react-router";
@@ -2355,6 +2355,9 @@ function ProjectLanding({
   const active = useChatActive();
   const wasActiveRef = useRef(active);
   const activeThreadId = useMainThreadId();
+  const unsent = useAuiState(({ thread, threadListItem }) =>
+    threadListItem.remoteId === activeThreadId && thread.messages.length === 0,
+  );
   // Captured in render: an earlier sibling's mount effect blanks activeThreadId first.
   const [initialActiveThreadId] = useState(
     () => useChatRuntimeStore.getState().activeThreadId,
@@ -2602,6 +2605,7 @@ function ProjectLanding({
     ) {
       return;
     }
+    if (unsent) return;
     // Adopt the attach choice before this swap unmounts its bar, and only under this composer's claim.
     const captured = pendingTargetClaimRef.current;
     useChatRuntimeStore
@@ -2614,6 +2618,7 @@ function ProjectLanding({
   }, [
     active,
     activeThreadId,
+    unsent,
     initialActiveThreadId,
     pendingNewThreadId,
     newThreadNonce,

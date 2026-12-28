@@ -982,13 +982,14 @@ export function ThreadDocumentsBar({
   const paired = useChatRuntimeStore((s) => !s.threadScopedSettingsPending);
   const hidden = useChatRuntimeStore((s) => s.ragPanelHidden);
   const current = focused && paired;
+  const threadItemId = useAuiState(({ threadListItem }) => threadListItem.id);
   const previous = useRef<{
-    threadId: string | null; enabled: boolean; source: typeof source; hidden: boolean;
+    threadItemId: string; enabled: boolean; source: typeof source; hidden: boolean;
   } | null>(null);
   useEffect(() => {
-    if (current) previous.current = { threadId, enabled, source, hidden };
-  }, [current, threadId, enabled, source, hidden]);
-  const saved = previous.current?.threadId === threadId ? previous.current : null;
+    if (current) previous.current = { threadItemId, enabled, source, hidden };
+  }, [current, threadItemId, enabled, source, hidden]);
+  const saved = previous.current?.threadItemId === threadItemId ? previous.current : null;
   const ragEnabled = current ? enabled : saved?.enabled ?? false;
   const ragSource = current ? source : saved?.source ?? { type: "thread" as const };
   const setRagSource = useChatRuntimeStore((s) => s.setRagSource);
@@ -1208,7 +1209,6 @@ export function ThreadDocumentsBar({
   );
 
   // The list item id is stable while a new chat materializes.
-  const threadItemId = useAuiState(({ threadListItem }) => threadListItem.id);
   const { enqueue: queueAttach, queued } = useUploadQueue<RagUploadItem>(
     attach,
     uploading || projectUploading,
