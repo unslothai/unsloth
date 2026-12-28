@@ -571,12 +571,22 @@ def snapshot_chat_usage(conn, thread_ids: Optional[Iterable[str]]) -> tuple:
     own transaction before any row changes. Pass it to ``retain_chat_usage`` after the delete."""
     scope = None if thread_ids is None else _usage_scope(conn, thread_ids)
     events = [event for _, _, event in _scan_messages(conn, scope) if event is not None]
-    return scope, events
+    live = {row["id"] for row in conn.execute("SELECT id FROM chat_threads")}
+    return scope, events, live if scope is None else live & scope
 
 
 def retain_chat_usage(conn, snapshot: tuple) -> None:
     """Archive the usage the delete removed from the counted rows, so the Profile tab keeps it."""
-    scope, before = snapshot
+    scope, before, live = snapshot
+    # A chat archived once and then re-imported under its old id was counted live just now, so its
+    # earlier archive rows are superseded by what this delete archives.
+    gone = sorted(live)
+    for start in range(0, len(gone), _IN_CHUNK):
+        chunk = gone[start : start + _IN_CHUNK]
+        conn.execute(
+            f"DELETE FROM chat_usage_archive WHERE thread_id IN ({','.join('?' * len(chunk))})",
+            chunk,
+        )
     if not before:
         return
     remaining: Counter = Counter()

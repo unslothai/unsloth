@@ -2114,6 +2114,9 @@ def test_a_reimported_chat_is_not_counted_twice(stats_db):
     finally:
         conn.close()
     invalidate_profile_stats_cache()
-    after = compute_profile_stats(days = 7)
+    assert _usage_view(compute_profile_stats(days = 7)) == _usage_view(before)
 
-    assert _usage_view(after) == _usage_view(before)
+    # Deleting the restored chats again archives them once, not on top of the first archive.
+    studio_db.clear_chat_history()
+    invalidate_profile_stats_cache()
+    assert _usage_view(compute_profile_stats(days = 7)) == _usage_view(before)
