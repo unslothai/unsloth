@@ -41297,7 +41297,7 @@ async def produce_openai_chat_completions(
                     _stream_timings = None
                     _stream_finish = None
                     checkpoint = None
-                    return_progress = (payload.model_extra or {}).get("return_progress") is True
+                    return_progress = bool((payload.model_extra or {}).get("return_progress"))
                     last_processed = 0
                     while True:
                         if cancel_event.is_set():
@@ -41325,7 +41325,7 @@ async def produce_openai_chat_completions(
                                 ):
                                     yield stall_line
                                     continue
-                                # Lease renewals also count resets. Clients only see increases.
+                                # Resets renew the lease, but progress is monotonic per stream.
                                 progress = _gguf_prefill_signal.prompt_progress
                                 processed = _live_count(progress.get("processed"))
                                 if processed is None or processed <= last_processed:

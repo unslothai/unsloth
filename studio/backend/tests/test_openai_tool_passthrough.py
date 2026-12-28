@@ -5187,12 +5187,12 @@ class TestGgufVisionToolRouting:
         deltas = [p["choices"][0].get("delta", {}) for p in result.payloads if p.get("choices")]
         assert "".join(d.get("content", "") for d in deltas) == "hi"
 
-    @pytest.mark.parametrize("return_progress", [False, True])
+    @pytest.mark.parametrize("return_progress", [False, True, 1])
     def test_standard_gguf_prompt_progress(self, monkeypatch, return_progress):
         monkeypatch.setattr(inf_mod, "_LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S", 0.005)
 
         def generate(*, perf_callback, **_kwargs):
-            for processed in (100, 50, 200):
+            for processed in (0, 100, 100, 50, 100, 200):
                 perf_callback({"prompt_progress": {"processed": processed, "total": 400}})
                 time.sleep(0.05)
             yield "Hi"
