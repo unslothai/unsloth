@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Proves the llama.cpp install loads on every supported macOS version.
-
 name: Mac Unsloth Install Matrix CI
 
 on:
@@ -15,49 +13,41 @@ on:
       - 'install.sh'
       - '.github/scripts/assert-llama-loads.sh'
       - '.github/workflows/studio-mac-install-matrix.yml'
-      # Imported by install_llama_prebuilt.py, which this matrix guards.
       - 'studio/backend/__init__.py'
       - 'studio/backend/utils/__init__.py'
       - 'studio/backend/utils/auth_safe.py'
       - 'studio/backend/utils/prebuilt/__init__.py'
       - 'studio/backend/utils/prebuilt/llama_backend.py'
       - 'studio/backend/vendor/truststore/**'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/uv-cache-restore/action.yml'
       - '.github/actions/uv-cache-save/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
-      # Reached by the install this workflow asserts on. Not requirements/** or pyproject:
-      # clean-machine-install-ci covers generic macOS install breakage.
+      # Not requirements/** or pyproject: clean-machine-install-ci covers generic macOS install breakage.
       - 'studio/install_python_stack.py'
       - 'studio/prebuilt_core.py'
       - 'studio/install_manifest.py'
       - 'studio/nvidia_probe.py'
   push:
     branches: [main]
-    # Same list as the PR filter, to spare the account-wide macOS slots.
     paths:
       - 'studio/install_llama_prebuilt.py'
       - 'studio/setup.sh'
       - 'install.sh'
       - '.github/scripts/assert-llama-loads.sh'
       - '.github/workflows/studio-mac-install-matrix.yml'
-      # Imported by install_llama_prebuilt.py, which this matrix guards.
       - 'studio/backend/__init__.py'
       - 'studio/backend/utils/__init__.py'
       - 'studio/backend/utils/auth_safe.py'
       - 'studio/backend/utils/prebuilt/__init__.py'
       - 'studio/backend/utils/prebuilt/llama_backend.py'
       - 'studio/backend/vendor/truststore/**'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/uv-cache-restore/action.yml'
       - '.github/actions/uv-cache-save/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
-      # Reached by the install this workflow asserts on. Not requirements/** or pyproject:
-      # clean-machine-install-ci covers generic macOS install breakage.
       - 'studio/install_python_stack.py'
       - 'studio/prebuilt_core.py'
       - 'studio/install_manifest.py'
@@ -66,7 +56,6 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on PR branches; on main nothing running is killed, pending runs are replaced.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -84,13 +73,13 @@ jobs:
       matrix:
         include:
           # Not redundant: a PR touching only this file runs no other macOS 15 ARM job.
-          - os: macos-15        # Apple Silicon, macOS 15 Sequoia
+          - os: macos-15
             experimental: false
-          - os: macos-26        # Apple Silicon, macOS 26 Tahoe
+          - os: macos-26
             experimental: false
-          - os: macos-15-intel  # Intel x86_64, macOS 15 (informational)
+          - os: macos-15-intel
             experimental: true
-          - os: macos-26-intel  # Intel x86_64, macOS 26 (last Intel macOS)
+          - os: macos-26-intel
             experimental: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

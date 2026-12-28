@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""gpt-oss developer block must match openai-harmony, not the HF chat_template.jinja.
-
-The HF template (openai/gpt-oss-120b discussion #85) appends "\\n\\n" after the
-instructions even without tools; harmony and vLLM do not.
-"""
+"""Without tools, harmony and vLLM add no newlines after instructions; the HF template does."""
 
 import pytest
 from tokenizers import Tokenizer, models

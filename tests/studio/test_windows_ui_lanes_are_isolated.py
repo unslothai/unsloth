@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each Windows UI lane needs its own UNSLOTH_STUDIO_HOME; a shared auth dir races between them."""
+"""A shared Studio auth dir races between Windows UI lanes."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ LANES = ("chat", "extra")
 
 
 def _strip_comments(text: str) -> str:
-    """Assertions use comment-stripped text, since a comment above the code would satisfy a raw match."""
+    """Comments are stripped because one above the code would satisfy a raw match."""
     out = []
     for line in text.split("\n"):
         stripped = re.sub(r"(^|\s)#.*$", "", line)
@@ -48,7 +48,6 @@ def _step_body() -> str:
 
 
 def test_the_boot_script_honours_a_per_lane_studio_home() -> None:
-    """The enabling change. Without it the lanes share one auth directory."""
     body = _strip_comments(BOOT.read_text(encoding = "utf-8"))
     assert "UNSLOTH_STUDIO_HOME" in body, (
         "boot-studio-api-only.sh no longer reads UNSLOTH_STUDIO_HOME, so it is back to "
@@ -80,7 +79,6 @@ def test_each_lane_gets_its_own_port_and_studio_home() -> None:
 
 
 def test_each_lane_links_the_installed_venv_and_pins_llama_cpp() -> None:
-    """A bare per-lane home is not a usable Unsloth root; see the module docstring."""
     body = _lane_body()
     assert "unsloth_studio" in body and re.search(r"mklink|ln -sfn", body), (
         "the lane home does not link the installed venv. UNSLOTH_STUDIO_HOME is the "
@@ -95,7 +93,6 @@ def test_each_lane_links_the_installed_venv_and_pins_llama_cpp() -> None:
 
 
 def test_the_lane_boot_does_not_write_the_shared_github_env() -> None:
-    """Concurrent lanes appending one file is the shared state this change removes."""
     body = _lane_body()
     assert "env -u GITHUB_ENV" in body, (
         "the lane boots without unsetting GITHUB_ENV. boot-studio-api-only.sh appends "
@@ -132,7 +129,6 @@ def test_the_step_waits_on_every_lane_and_propagates_failure() -> None:
 
 
 def test_every_suite_that_used_to_be_a_step_still_runs() -> None:
-    """The silent failure: a lane that quietly drops a suite still goes green."""
     body = _lane_body()
     for suite in (
         "tests/studio/playwright_chat_ui.py",
@@ -148,7 +144,6 @@ def test_every_suite_that_used_to_be_a_step_still_runs() -> None:
 
 
 def test_the_guard_is_reading_real_files() -> None:
-    """Every assertion above passes vacuously if these stop being found."""
     for path in (LANE, BOOT, WORKFLOW):
         assert path.is_file(), path
     assert len(_lane_body()) > 500, "lane script body looks empty after comment stripping"

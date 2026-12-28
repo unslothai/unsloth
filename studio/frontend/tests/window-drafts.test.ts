@@ -121,6 +121,7 @@ function makeWorld() {
   };
   const loaded: Props = {};
   const real: Record<string, string> = {
+    "@/features/chat/sandbox-level": "features/chat/sandbox-level.ts",
     "@/stores/window-drafts": "stores/window-drafts.ts",
     "../stores/personalization-drafts-store": "features/settings/stores/personalization-drafts-store.ts",
     "../utils/prompt-variables": "features/chat/utils/prompt-variables.ts",
@@ -146,7 +147,7 @@ function makeWorld() {
     useSkillsCatalog: () => ({ skills: [], initialized: true, error: null }),
     useChatProjects: () => ({ projects: [] }),
     useModelDisplayNamesVersion: () => 0,
-    useExternalProvidersStore: (select: any) => select({ providers: [], connectionsEnabled: false }),
+    useExternalProvidersStore: (select: any) => select({ providers: [] }),
     parseExternalModelId: () => null,
     subscribeModelCatalog: nothing,
     modelCatalogVersion: () => 0,

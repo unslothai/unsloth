@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No imports: shared by several modules and loaded as is by node tests.
-
 export interface McpUiEnvelope {
   resourceUri: string;
   content?: { type?: string; data?: string; [key: string]: unknown }[];
@@ -27,7 +25,6 @@ function isEnvelope(value: unknown): value is McpUiEnvelope {
   );
 }
 
-/** Pulls the last __MCP_UI__ line off an MCP result; one JSON line, so an image envelope may follow. */
 export function extractMcpUiEnvelope(
   raw: string,
   toolName: string,
@@ -42,14 +39,14 @@ export function extractMcpUiEnvelope(
   try {
     ui = JSON.parse(raw.slice(start + MCP_UI_MARKER.length, end));
   } catch {
-    // A tool that merely prints the marker keeps its whole output.
+    // Tools merely printing the marker keep output.
   }
   return isEnvelope(ui)
     ? { text: raw.slice(0, start) + raw.slice(end), ui }
     : { text: raw, ui: null };
 }
 
-/** Name-gated: an imported conversation can store any object under any tool name. */
+/** Name-gated: imports can store any object under any name. */
 export function isMcpUiToolResult(
   val: unknown,
   toolName?: string,
@@ -84,12 +81,9 @@ export function toolApprovalScope(
 
 export const MAX_REVIEW_ARGS_CHARS = 20_000;
 
-// Every default-ignorable code point (bidi controls, tags, variation selectors, fillers), plus line separators.
 const HIDDEN_CHARS = /[\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 
-/** Bidi and invisible characters as `\uXXXX`, so what a card shows can't read reordered or hide text. */
 export function forReview(text: string): string {
-  // Per UTF-16 unit, so an astral character becomes a surrogate pair JSON.parse still reads.
   return text.replace(HIDDEN_CHARS, (c) =>
     Array.from(
       { length: c.length },
@@ -98,12 +92,10 @@ export function forReview(text: string): string {
   );
 }
 
-/** A widget call's arguments as they will be sent; a very long one is cut with a note saying so. */
 export function toolArgsForReview(args: Record<string, unknown>): string {
   if (Object.keys(args).length === 0) return "";
   let text: string;
   try {
-    // Escaped inside JSON strings, so the shown text still parses to the sent arguments.
     text = forReview(JSON.stringify(args, null, 2));
   } catch {
     return "(the arguments cannot be shown)";
@@ -113,7 +105,6 @@ export function toolArgsForReview(args: Record<string, unknown>): string {
   return `${text.slice(0, MAX_REVIEW_ARGS_CHARS)}\n… ${hidden.toLocaleString()} more characters are sent but not shown`;
 }
 
-/** The tool-result seed: server blocks, image bytes put back from the images envelope in order. */
 export function toolResultParams(
   ui: McpUiEnvelope,
   images: { data: string; mimeType: string }[] = [],
@@ -175,7 +166,7 @@ export function cspFrameQuery(csp: unknown): string {
   return query.toString();
 }
 
-/** getRandomValues, not randomUUID (missing over plain-HTTP LAN); null without Web Crypto. */
+/** randomUUID is missing over plain-HTTP LAN. */
 export function newBridgeToken(): string | null {
   const bytes = globalThis.crypto?.getRandomValues?.(new Uint8Array(16));
   return bytes
@@ -183,7 +174,6 @@ export function newBridgeToken(): string | null {
     : null;
 }
 
-/** A MessageChannel port bound to THIS document (a navigated page cannot use it), exposed as window.parent/top. */
 export function bridgeShim(token: string, hostOrigin: string): string {
   return `(() => { try {
   const real = window.parent, channel = new MessageChannel(), port = channel.port1;
@@ -199,17 +189,17 @@ export function bridgeShim(token: string, hostOrigin: string): string {
 } catch (e) {} })();`;
 }
 
-/** Parsed, not pattern-matched: a textual <head> can sit inside a comment or script string. */
+/** Parsed: a textual <head> may sit in a comment or script. */
 export function withBridgeShim(html: string, shim: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const script = doc.createElement("script");
   script.textContent = shim;
   const parent = doc.head ?? doc.documentElement;
   parent.insertBefore(script, parent.firstChild);
-  // Only an existing doctype: adding one to a quirks-mode template changes its layout.
+  // A doctype would change a quirks-mode template's layout.
   const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>\n` : "";
   return doctype + doc.documentElement.outerHTML;
 }
 
-// Height for a view that never reports one, at max-content: scrollHeight never drops below the frame.
+// max-content, because scrollHeight never drops below the frame.
 export const RESIZE_FALLBACK = `<script>(()=>{let last=0;const post=()=>{const html=document.documentElement,prev=html.style.height;html.style.height="max-content";const h=Math.ceil(html.getBoundingClientRect().height);html.style.height=prev;if(h!==last){last=h;parent.postMessage({mcpAppHeight:h},"*");}};const ro=new ResizeObserver(post);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);addEventListener("load",post);post();})();</script>`;

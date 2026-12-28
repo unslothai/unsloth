@@ -9,7 +9,6 @@ import { useNpuStatus } from "./use-npu-status";
 
 let listed = false;
 
-/** A lookup from NPU model id or path to its display name (null when unlisted); `npuInUse` lists the catalog once. */
 export function useNpuDisplayNames(
   npuInUse: boolean,
 ): (idOrPath: string | null | undefined) => string | null {
@@ -17,7 +16,7 @@ export function useNpuDisplayNames(
   const wantsListing = npuInUse && models === null && !listed;
   const [status] = useNpuStatus(wantsListing);
   useEffect(() => {
-    // Loaded models are named before listing; lemond starts only on a validated runtime.
+    // List only when ready: lemond starts only on a validated runtime.
     if (!wantsListing || status?.ready !== true) return;
     listed = true;
     void refreshNpuModels().then((ok) => {

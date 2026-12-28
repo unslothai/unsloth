@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""PPOTrainer's rollout, reference and training log-probs (and entropy metric) scored from hidden states by the zoo
-fused linear kernel; the value head keeps reading the critic backbone."""
+"""PPO log-probs are scored by the zoo fused linear kernel."""
 
 from __future__ import annotations
 

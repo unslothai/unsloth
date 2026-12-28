@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks whether code that looks like a link definition strips a reply's code-block controls."""
-
 import json
 import os
 import sys
@@ -35,7 +33,7 @@ def info(message: str) -> None:
 
 
 def warm_up(page) -> None:
-    """Waits for the lazy Shiki and code action bar chunk, since a quiet interval reads unloaded as zero."""
+    """Waits for the lazy Shiki chunk, since a quiet interval reads unloaded as zero."""
     page.goto(f"{BASE}/{PAGE}?case=plain", wait_until = "domcontentloaded")
     page.wait_for_function("() => window.__probe && window.__probe.ready()", timeout = 60_000)
     page.wait_for_function(

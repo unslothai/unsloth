@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_VLLM_STANDBY: RLOO and OnlineDPO must put a standby (enable_sleep_mode) engine to sleep for the
-training phase, as GRPO does. TRL only sleeps when args.vllm_enable_sleep_mode is set, which Unsloth set for
-GRPO alone, so the engine kept its 0.9 of VRAM through every optimizer step. OnlineDPO on TRL < 0.29 has no
-sleep code at all, so Unsloth wraps its colocate generate with wake_up / sleep."""
-
 import importlib.util
 import os
 import sys
@@ -14,7 +9,7 @@ import types
 
 import pytest
 
-# TRL rloo_trainer.RLOOTrainer.__init__ / experimental OnlineDPOTrainer.__init__, colocate vLLM part only.
+# TRL RLOO / OnlineDPO __init__, colocate vLLM part only.
 _INIT_SOURCE = """
 class {name}:
     def __init__(self, model, args):
@@ -35,8 +30,6 @@ class {name}:
 
 
 class _Engine:
-    """Unsloth's shared fast_inference engine, built with or without sleep mode."""
-
     shared_weights = True
 
     def __init__(self, sleep_mode):
@@ -93,7 +86,7 @@ def test_standby_engine_sleeps_at_init(tmp_path, monkeypatch, trainer_file, name
 
 @pytest.mark.parametrize("trainer_file, name, level", _TRAINERS, ids = ["rloo", "online_dpo"])
 def test_engine_without_sleep_mode_is_left_awake(tmp_path, monkeypatch, trainer_file, name, level):
-    # The vision standby gate can build the engine without sleep mode even when the env var is set.
+    # The vision standby gate can build the engine without sleep mode despite the env var.
     monkeypatch.setenv("UNSLOTH_VLLM_STANDBY", "1")
     engine = _Engine(sleep_mode = False)
     model = types.SimpleNamespace(name_or_path = "tiny", vllm_engine = engine)
@@ -157,7 +150,7 @@ def test_vllm_generation_trainers_follow_engine_sleep_mode(
     assert trainer.vllm_generation["enable_sleep_mode"] is sleep_mode
 
 
-# trl 0.24 online_dpo_trainer.OnlineDPOTrainer._generate_vllm_colocate: no sleep / wake of its own.
+# trl 0.24 OnlineDPOTrainer._generate_vllm_colocate: no sleep / wake of its own.
 _LEGACY_COLOCATE = textwrap.dedent(
     """
     def _generate_vllm_colocate(self, prompts, images = None):
@@ -189,7 +182,7 @@ def test_legacy_online_dpo_generate_wakes_and_sleeps(monkeypatch, sleep_mode, ex
     assert engine.calls == expected
 
 
-# trl >= 0.29 experimental OnlineDPOTrainer._generate_vllm_colocate: sleeps / wakes by tag itself.
+# trl >= 0.29 experimental OnlineDPOTrainer colocate generation sleeps / wakes by tag itself.
 _TAGGED_COLOCATE = textwrap.dedent(
     """
     def _generate_vllm_colocate(self, prompts, images = None):
@@ -208,8 +201,7 @@ _TAGGED_COLOCATE = textwrap.dedent(
 @pytest.mark.parametrize(
     "shared, expected",
     [
-        # Unsloth's allocator keeps the shared weights, so a weights-only wake leaves vLLM's runtime / cudagraph pools
-        # unmapped (vLLM >= 0.34): wake everything.
+        # Unsloth's allocator keeps shared weights; a weights-only wake leaves pools unmapped (vLLM >= 0.34).
         (True, ["wake_up", "wake_up", "generate", ("sleep", 2)]),
         (False, [("wake_up", ["weights"]), ("wake_up", ["kv_cache"]), "generate", ("sleep", 2)]),
     ],

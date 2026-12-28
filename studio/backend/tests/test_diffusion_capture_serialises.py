@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CUDA graph recording on one Studio thread survives the CUDA work every other Studio thread does meanwhile.
-
-Measured (torch 2.14, CUDA 13): while a global-mode capture records, another thread's event query, host read, pinned
-alloc, ``empty_cache``, stream sync or first cuBLAS / cuDNN call invalidates it (and raises in that thread); in
-thread_local mode only a device-wide synchronize does, so captures record thread_local, exclude each other, and
-Studio's device syncs wait for another thread's recording."""
+"""Captures use thread_local mode; in global mode other threads' CUDA calls invalidate a recording."""
 
 from __future__ import annotations
 
@@ -19,7 +14,7 @@ import torch
 import core.inference.diffusion_cuda_graph as cg
 
 _CUDA = torch.cuda.is_available()
-# Long enough that the other thread's call lands inside the recording; short, because the fixed code holds it out.
+# Long enough for another thread's call to land mid-recording; the fixed code waits it out.
 WINDOW_S = 1.0
 
 
@@ -33,8 +28,6 @@ def _fresh_gate(monkeypatch):
 
 
 class _Step(torch.nn.Module):
-    """A denoiser step; while it records it opens ``window`` and holds the recording open until ``done`` (or 1 s)."""
-
     def __init__(
         self,
         window = None,
@@ -74,7 +67,6 @@ def _run_in_thread(fn):
 
 
 def _record_while(other):
-    """Record ``_Step`` on this thread while ``other`` runs on a fresh thread inside the recording window."""
     window, done = threading.Event(), threading.Event()
     step = _Step(window, done).cuda()
     handle = cg.GraphedForward(step).enable()
@@ -113,8 +105,6 @@ def _expect_graph_kept(step, handle, x, first, again):
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_a_recording_survives_another_threads_decode_tail():
-    """A recording must survive another thread's decode; its noise uses an explicit generator."""
-
     def decode_tail():
         gen = torch.Generator(device = "cuda").manual_seed(0)
         w = torch.randn(64, 64, device = "cuda", generator = gen)
@@ -138,10 +128,7 @@ def _torch_at_least(major: int, minor: int) -> bool:
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_another_threads_default_generator_draw_during_a_recording():
-    """Up to torch 2.11 a capture flags the device's DEFAULT generator as capturing for every thread, so another
-    thread's ``torch.randn(device = "cuda")`` raises "Offset increment outside graph capture encountered
-    unexpectedly" in THAT thread; the recording itself is kept. torch 2.12 keys the RNG capture state by capture id
-    (pytorch#176752), so the draw just runs. Studio draws its noise from explicit generators for that reason."""
+    """Before torch 2.12 a capture flags the default CUDA generator for every thread (pytorch#176752)."""
 
     def default_draw():
         return torch.randn(64, device = "cuda").sum().item()
@@ -152,13 +139,11 @@ def test_another_threads_default_generator_draw_during_a_recording():
     else:
         assert "Offset increment outside graph capture" in box.get("error", ""), box
     _expect_graph_kept(step, handle, x, first, again)
-    # The default generator still draws once the recording ended.
     torch.randn(4, device = "cuda").sum().item()
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_two_threads_recording_at_once_both_keep_their_graphs():
-    """A second capture's entry waits out the first's recording instead of breaking it."""
     other = _Step().cuda()
     other_handle = cg.GraphedForward(other).enable()
     y = torch.randn(8, 64, device = "cuda")
@@ -182,7 +167,7 @@ def test_two_threads_recording_at_once_both_keep_their_graphs():
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_a_studio_device_sync_on_another_thread_waits_for_the_recording():
-    """A device-wide synchronize breaks a recording in any capture mode: Studio's sync waits the recording out."""
+    """A device-wide synchronize breaks a recording in any capture mode, so Studio's sync waits."""
     seen = {}
 
     def studio_sync():
@@ -193,7 +178,7 @@ def test_a_studio_device_sync_on_another_thread_waits_for_the_recording():
     step, handle, x, first, again, box = _record_while(studio_sync)
     assert "error" not in box, box["error"]
     _expect_graph_kept(step, handle, x, first, again)
-    assert seen["waited_s"] >= WINDOW_S * 0.5  # held out until the recording ended
+    assert seen["waited_s"] >= WINDOW_S * 0.5
 
 
 def test_the_whole_step_records_thread_local():
@@ -222,7 +207,7 @@ def test_a_capture_waits_for_another_threads_recording():
 
     t = threading.Thread(target = second)
     t.start()
-    assert not second_in.wait(0.3)  # held out while the first records
+    assert not second_in.wait(0.3)
     release.set()
     first.join(10)
     assert second_in.wait(10)
@@ -266,11 +251,10 @@ def test_synchronize_outside_capture_waits_and_holds_captures_off(monkeypatch):
     t = threading.Thread(target = cg.synchronize_outside_capture, args = ("cuda:0",))
     t.start()
     time.sleep(0.3)
-    assert calls == []  # waiting for the recording to end
+    assert calls == []
     release.set()
     first.join(10)
     t.join(10)
-    # ran with no recording, and counted, so no capture could enter during it
     assert calls == [("cuda:0", False, 1)]
 
 
@@ -285,7 +269,7 @@ def test_synchronize_inside_this_threads_recording_does_not_wait_on_itself(monke
 
 
 def test_synchronize_under_hold_off_capture_does_not_retake_the_lock(monkeypatch):
-    """The ring drop syncs under ``hold_off_capture`` (the lock is not reentrant): that sync runs straight away."""
+    """hold_off_capture holds the non-reentrant lock, so the sync must not retake it."""
     calls = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: calls.append(device))
     done = threading.Event()
@@ -304,7 +288,6 @@ def test_synchronize_under_hold_off_capture_does_not_retake_the_lock(monkeypatch
 
 
 def test_a_captures_own_sync_is_refused_but_a_plain_sync_still_runs_after_the_wait(monkeypatch):
-    """Past the wait a capture's pre-record sync refuses; any other sync still runs."""
     calls = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: calls.append(device))
     monkeypatch.setattr(cg, "RETIRED_FLUSH_WAIT_S", 0.2)
@@ -341,7 +324,6 @@ class _FakeDriver:
 
 
 def _fake_arena(monkeypatch, calls):
-    """A mapped ``VmmArena`` over a fake driver, so the finalizer path runs on any host."""
     import contextlib
 
     import core.inference.diffusion_stable_arena as sa
@@ -364,7 +346,6 @@ def _fake_arena(monkeypatch, calls):
 
 
 def _on_thread_with_timeout(fn, timeout = 5.0):
-    """Run ``fn`` on a fresh thread: a deadlock fails the test instead of hanging it."""
     box = {}
 
     def target():
@@ -383,8 +364,6 @@ def _on_thread_with_timeout(fn, timeout = 5.0):
 
 
 def test_an_arena_finalizer_under_this_threads_capture_lock_defers_not_deadlocks(monkeypatch):
-    """GC can run an arena finalizer on a thread inside the gate's own ``Condition`` setup (lock held, no flag set):
-    it must queue the release, not re-take the non-reentrant lock; the next gated sync frees it after a device sync."""
     monkeypatch.setattr(cg, "_DEFERRED_RELEASES", __import__("collections").deque(), raising = False)
     calls = []
     sa, arena = _fake_arena(monkeypatch, calls)
@@ -398,7 +377,7 @@ def test_an_arena_finalizer_under_this_threads_capture_lock_defers_not_deadlocks
     _on_thread_with_timeout(finalizer_under_lock)
     _on_thread_with_timeout(lambda: cg.synchronize_outside_capture("cuda:0"))
     assert arena.closed and not arena.mapped and len(cg._DEFERRED_RELEASES) == 0
-    # the gated sync, then the deferred close: its own sync with no capture recording, before the memory goes
+    # Memory is freed only after a sync with no capture recording.
     assert calls == [("sync", False), ("sync", False), "unmap", "release", "free"]
 
 
@@ -414,12 +393,11 @@ def test_an_arena_finalizer_during_another_threads_recording_waits_for_the_captu
     assert entered.wait(10)
     try:
         _on_thread_with_timeout(lambda: sa._close_ranges([types_ns(arena = arena)]))
-        assert calls == [] and arena.mapped  # never freed under a recording
+        assert calls == [] and arena.mapped
     finally:
         release.set()
         first.join(10)
     assert not first.is_alive()
-    # drained by the capture's exit, with no capture recording
     assert arena.closed and not arena.mapped
     assert calls == [("sync", False), "unmap", "release", "free"]
 

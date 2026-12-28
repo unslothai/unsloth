@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The account contract every isolation change builds on: one account resolves EXACTLY as it did before accounts existed, and a second account can never reach the first one's storage or generations."""
-
 from __future__ import annotations
 
 import asyncio
@@ -308,7 +306,7 @@ def test_a_load_never_evicts_another_accounts_active_generation(monkeypatch):
 
 
 def test_reusing_a_resident_model_leaves_the_loader_in_control(monkeypatch):
-    """An already-loaded fast path re-asserts CHAT as a claim on the GPU, not a load, so it must not rewrite the account that loaded what is resident: doing so hid the loader from its own model."""
+    """Reusing a resident model is a claim, not a load: it must not rewrite the loading account."""
     from auth import policy
     from core.inference import gpu_arbiter as arb
     from hub.services.models import account_access as access

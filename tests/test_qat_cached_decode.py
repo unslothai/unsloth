@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Cached decode must not bypass torchao QAT fake quantization.
-
-fast_linear_forward and the batch-1 lm_head torch.mv read raw weights, so a QAT linear (weight-only,
-activation + weight, or adapter-only) must run its own forward, while plain layers keep the fast path.
-"""
+"""fast_linear_forward and lm_head torch.mv read raw weights, bypassing QAT fake quantization."""
 
 import types
 

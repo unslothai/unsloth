@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF load with offload_layers records its GGUF before the block swap is planned, so the swap's disk tier
-can read packed blocks in place from the .gguf (unsloth_zoo.block_swap_disk.checkpoint_index needs the record)."""
-
 import ast, os
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

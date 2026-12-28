@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { useBrowserStore } from "@/features/browser";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -26,11 +27,13 @@ export const useCommitDrafts = create<Record<string, string>>(() => ({}));
 
 export const useUnticked = create<Record<string, Unticked>>(() => ({}));
 
+export type ChangesScope = "uncommitted" | "branch" | "history";
+
 export const useAskedChanges = create<{
-  scope: "uncommitted" | "history" | null;
+  scope: ChangesScope | null;
 }>(() => ({ scope: null }));
 
-export function openChanges(scope: "uncommitted" | "history"): void {
+export function openChanges(scope: ChangesScope): void {
   useAskedChanges.setState({ scope });
   useBrowserStore.getState().openSurface({ surface: "edits" });
 }
@@ -46,30 +49,54 @@ export function useGitState(
 ): GitRead {
   const [read, setRead] = useState<GitRead & { of: string }>();
   const [polls, setPolls] = useState(0);
+  const asking = useRef<AbortController | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh and polls only ask again
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
-    getGitState(projectId, controller.signal).then(
-      (found) => setRead({ of: projectId, refresh, ...found }),
-      () => undefined,
-    );
+    asking.current = controller;
+    getGitState(projectId, controller.signal)
+      .then(
+        (found) => setRead({ of: projectId, refresh, ...found }),
+        () => undefined,
+      )
+      .finally(() => {
+        if (asking.current === controller) asking.current = null;
+      });
     return () => controller.abort();
   }, [projectId, refresh, polls]);
   const found = read && read.of === projectId ? read : NOTHING;
-  const waiting = useReplyElsewhere(found.state?.replying);
+  const elsewhere = useReplyElsewhere(found.state?.replying);
+  const waiting = elsewhere || Boolean(found.state?.inUse);
   const waited = useRef(false);
   useEffect(() => {
     if (waited.current && !waiting) rereadProject();
     waited.current = waiting;
     if (!waiting) return;
-    const timer = setInterval(
-      () => setPolls((count) => count + 1),
-      REPLY_POLL_MS,
-    );
+    // Asking again drops the read under way, so a slow repository would never answer.
+    const timer = setInterval(() => {
+      if (!asking.current) setPolls((count) => count + 1);
+    }, REPLY_POLL_MS);
     return () => clearInterval(timer);
   }, [waiting]);
   return found;
+}
+
+export function LoadFailed() {
+  const t = useT();
+  return (
+    <div data-load-failed="" className="flex flex-col items-center gap-2">
+      {t("auth.loadFailed")}
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        onClick={rereadProject}
+      >
+        {t("browser.reload")}
+      </Button>
+    </div>
+  );
 }
 
 export function useReplyElsewhere(replying: string[] | undefined): boolean {

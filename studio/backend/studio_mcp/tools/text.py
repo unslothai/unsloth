@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text tools: ``chat``, ``embed`` and ``system_one``."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,6 @@ from studio_mcp.tools import READ_ONLY, WRITES, integer, number, opt_text, prese
 
 MAX_EMBED_INPUTS = 2048
 DEFAULT_TOP_K = 10
-# The chat route takes 128 MiB of base64 images per request.
 MAX_CHAT_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 EMBED_DOWNLOAD_HINT = (
     "Download the embedding model in Unsloth Studio first (Settings), or load an embedding GGUF with "
@@ -49,7 +46,6 @@ class ChatTurn(BaseModel):
 
 
 def _same_model(requested: str, answered: str) -> bool:
-    # A GGUF id may come back with its quant pinned (repo:Q4_K_M).
     return answered.lower() == requested.lower() or answered.lower().startswith(
         requested.lower() + ":"
     )
@@ -101,18 +97,10 @@ async def chat(
     ] = None,
     ctx: Optional[Context] = None,
 ) -> ChatResult:
-    """Chat with the model loaded in Unsloth Studio and return its reply.
-    Send either ``prompt`` (one user turn) or ``messages`` (the whole conversation), plus an optional ``system`` prompt.
-    ``images`` go with the last user turn and need a vision model.
-    ``model`` names which loaded model should answer; without it the active one does.
-    Load a model with load_model first.
-    A thinking model spends tokens on reasoning before the reply, so leave ``max_tokens`` unset or give it a few hundred or more.
-    ``enable_thinking`` turns that reasoning on or off, and ``reasoning_effort`` sets its depth on models with effort levels.
-    ``response_format`` asks for JSON ({"type": "json_object"}) or a JSON schema; a backend that cannot constrain the reply refuses it.
-    Unsloth Studio's server-side tools are not used.
-    While the reply is being written, the call reports progress every few seconds.
-    To be able to stop a long reply from another call, pass your own ``cancel_id`` (8-64 letters, digits, - or _) and call cancel(kind="chat", id=cancel_id).
-    """
+    """Chat with the loaded model: ``prompt`` (one turn) or ``messages``, plus ``system``. ``images`` need a vision model; ``model`` picks one of several loaded ones.
+    A thinking model needs ``max_tokens`` unset or at least a few hundred; ``enable_thinking`` and ``reasoning_effort`` control its reasoning.
+    ``response_format``: {"type": "json_object"} or a JSON schema. No server-side tools.
+    To stop the reply from another call, pass your own ``cancel_id`` (8-64 letters, digits, - or _), then cancel(kind="chat", id=cancel_id)."""
     if (messages is None) == (prompt is None):
         raise ToolError("Send either prompt or messages, not both and not neither.")
     turns = (
@@ -131,9 +119,7 @@ async def chat(
         "model": model or "default",
         "messages": turns,
         "stream": False,
-        # `unsloth studio run` turns tools on for an omitted field; MCP chat never runs them.
         "enable_tools": False,
-        # Per-run id (the route scopes it to the caller's account), so only a cancel aimed at this chat stops it.
         "cancel_id": cancel_id,
         **present(
             max_tokens = max_tokens,
@@ -143,7 +129,6 @@ async def chat(
             response_format = response_format,
         ),
     }
-    # Beats a CLI --enable-tools too; forward's task copies this context into the route.
     with tools_force_disabled():
         payload = await route_json("POST", "/v1/chat/completions", json_body = body)
     choices = payload.get("choices") if isinstance(payload, dict) else None
@@ -196,12 +181,7 @@ async def embed(
         ),
     ] = None,
 ) -> EmbedResult:
-    """Embed up to 2048 texts and return one vector per text, in order.
-    Uses the embedding GGUF loaded in Unsloth Studio when there is one, else Unsloth Studio's configured embedding model.
-    ``model`` names a specific one; the result names the model that answered.
-    Compare vectors with cosine similarity.
-    With ``query`` (and at most 2047 texts), the call ranks the texts by cosine similarity to it and returns the ``top_k`` best (default 10) as ``matches``, with no vectors.
-    """
+    """One vector per text (up to 2048), from the loaded embedding GGUF, else the configured model, or ``model``. With ``query``: the ``top_k`` texts closest to it (cosine) as ``matches``, without vectors."""
     if top_k is not None and query is None:
         raise ToolError("top_k needs query.")
     if query is not None and len(texts) > MAX_EMBED_INPUTS - 1:
@@ -243,7 +223,6 @@ async def embed(
 
 
 MAX_DECISION_QUESTIONS = 64
-# The Decision API's own image limits: PNG or JPEG, 4 MiB each, 8 MiB together.
 MAX_DECISION_IMAGES = 4
 MAX_DECISION_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_DECISION_IMAGES_BYTES = 8 * 1024 * 1024
@@ -287,7 +266,7 @@ async def system_one(
     images: Annotated[Optional[list[ImageInput]], Field(max_length = MAX_DECISION_IMAGES)] = None,
     model: str = "default",
 ) -> SystemOneResult:
-    """Ask Unsloth Studio's decision model (SystemOne) typed questions about a state, given as text or JSON. ``questions`` maps a name you pick to {"type", "instructions", "criteria"}, for example {"urgent": {"type": "noul", "instructions": "Does this need a reply within the hour?"}}. "noul" is yes or no and answers a probability; "choice" needs criteria mapping each option name to a description; "score" needs criteria listing 1 to 10 levels, lowest first. ``images`` (at most 4, PNG or JPEG) need a Clef model. ``model`` "default" uses the model picked in Settings. The Decision API must be on (Settings > API)."""
+    """Ask the decision model typed questions about a state. ``questions``: {name: {"type", "instructions", "criteria"}}. "noul": the probability of yes; "choice": criteria maps each option to a description; "score": criteria lists 1 to 10 levels, lowest first. ``images`` (up to 4) need a Clef model. The Decision API must be on (Settings > API)."""
     body: dict[str, Any] = {
         "state": state,
         "model": model,

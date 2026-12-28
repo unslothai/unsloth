@@ -177,13 +177,12 @@ test("the connection form stores Auto-compact at with the connection", () => {
   assert.match(dialog, /id="provider-auto-compact-tokens"/);
   assert.match(dialog, /parseAutoCompactPercent\(autoCompactPercentDraft\)/);
   assert.match(dialog, /autoCompactPercent != null \? \{ autoCompactTokens: null \} : \{\}/);
-  assert.match(dialog, /autoCompactTokens: updated\.auto_compact_tokens \?\? undefined/);
+  assert.match(dialog, /\.\.\.savedConnectionFields\(updated\),/);
   const api = readSrc("features/chat/api/providers-api.ts");
   assert.equal(api.match(/auto_compact_percent: payload\.autoCompactPercent/g)?.length, 2);
   assert.equal(api.match(/auto_compact_tokens: payload\.autoCompactTokens/g)?.length, 2);
   const sync = readSrc("features/chat/sync-external-providers.ts");
-  assert.match(sync, /autoCompactTokens: config\.auto_compact_tokens \?\? undefined/);
-  assert.match(sync, /autoCompactPercent: normalizeAutoCompactPercent\(config\.auto_compact_percent\)/);
+  assert.match(sync, /\.\.\.savedConnectionFields\(config\),/);
 });
 
 test("the composer offers no Compact chip: the header meter shows the context", () => {

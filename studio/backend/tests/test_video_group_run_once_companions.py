@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Group offload streams LTX-2's run-once text connectors beside a streamed DiT: off the card for the denoise and the
-decode, out of the floor and out of the group tiers' planner floors."""
-
 import sys
 import types
 
@@ -83,9 +80,6 @@ def _plan(
     )
 
 
-# ── floor ──────────────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("te", [False, True])
 def test_group_floor_counts_the_connectors_resident_until_their_hooks_say_otherwise(
     monkeypatch, te
@@ -93,10 +87,10 @@ def test_group_floor_counts_the_connectors_resident_until_their_hooks_say_otherw
     import core.inference.video as video
 
     pipe = _pipe()
-    # before placement: resident, as main (the installer streams them only if the host can pin them)
+    # Before placement they count as resident: streaming needs the host to pin them.
     assert video._video_offload_vram_floor_mib(pipe, _plan("group", te = te)) == 3 + 6 + 4
     assert video._video_offload_vram_floor_mib(pipe, _plan("group", te = te), phase = "decode") == 3 + 6
-    # after placement with the connectors hooked: vae 3 + DiT window (2x2 MiB), the connectors streamed
+    # Hooked: VAE 3 + DiT window (2x2 MiB), with the connectors streamed.
     monkeypatch.setattr(video, "_video_group_hooked", lambda module: module is not pipe.vae)
     assert video._video_offload_vram_floor_mib(pipe, _plan("group", te = te), applied = True) == 3 + 4
     assert (
@@ -110,7 +104,6 @@ def test_group_floor_counts_the_connectors_resident_until_their_hooks_say_otherw
 def test_resident_dit_group_plan_keeps_the_connectors_resident():
     from core.inference.video import _video_offload_vram_floor_mib
     pipe = _pipe()
-    # the DiT is resident (8) and the connectors with it; nothing streamed
     assert (
         _video_offload_vram_floor_mib(pipe, _plan("group", te = True, stream_transformer = False))
         == 8 + 3 + 6
@@ -126,9 +119,6 @@ def test_applied_floor_counts_connectors_that_refused_their_hooks_as_resident(mo
     assert video._video_offload_vram_floor_mib(pipe, _plan("group"), applied = True) == 3 + 6 + 4
     monkeypatch.setattr(video, "_video_group_hooked", lambda module: module is not pipe.vae)
     assert video._video_offload_vram_floor_mib(pipe, _plan("group"), applied = True) == 3 + 4
-
-
-# ── _apply_group_offload ───────────────────────────────────────────────────────
 
 
 def _stub_group(
@@ -201,14 +191,13 @@ def test_group_offload_streams_the_connectors_pinned_when_they_fit(monkeypatch):
     hooked = _hooks(calls)
     assert hooked[id(pipe.transformer)][0] == "block_level"
     assert hooked[id(pipe.connectors)] == ("leaf_level", False, True)
-    # never placed on the card whole; the VAE still is
     assert pipe.connectors.moved_to == []
     assert pipe.vae.moved_to
 
 
 @pytest.mark.parametrize("defer", [False, True])
 def test_group_offload_keeps_the_connectors_resident_when_host_ram_is_short(monkeypatch, defer):
-    # the 8 MiB DiT pins, the 6 MiB connectors would not: main's resident placement, no hooks and no pins
+    # The 8 MiB DiT pins under this budget, but the 6 MiB connectors would not.
     calls, deferred = _stub_group(monkeypatch, 9, defer = defer)
     pipe = _pipe()
     if defer:
@@ -265,9 +254,6 @@ def test_a_connector_hook_failure_keeps_them_resident(monkeypatch):
     assert pipe.connectors.moved_to
 
 
-# ── peak calibration key ───────────────────────────────────────────────────────
-
-
 def test_calibration_key_separates_streamed_and_resident_connectors(monkeypatch):
     import core.inference.video as video
 
@@ -293,5 +279,4 @@ def test_calibration_key_is_unchanged_without_run_once_companions():
     pipe = _pipe()
     del pipe.components["connectors"]
     assert video._video_calibration_companions(pipe) == {}
-    # the request path keys its peaks with the entry
     assert "**_video_calibration_companions(state.pipe)" in inspect.getsource(video)

@@ -256,6 +256,48 @@ def test_wheel_that_does_not_load_is_removed(uv, has_uv, uninstall):
     assert run.installer_calls[-1] == uninstall
 
 
+def test_a_kernel_that_smart_app_control_blocks_is_named_so(uv, capsys):
+    uv(True)
+    blocked = (
+        "ImportError: DLL load failed while importing causal_conv1d_cuda: "
+        "An Application Control policy has blocked this file."
+    )
+    run = _Runner([False, False])
+    refuse = lambda cmd, **kwargs: SimpleNamespace(
+        **{**vars(run(cmd, **kwargs)), "stderr": blocked}
+    )
+    assert (
+        kernel_install.install_kernel("causal_conv1d", _COLAB, run = refuse, exists = lambda url: True)
+        == 1
+    )
+    said = capsys.readouterr().out
+    assert "blocked by Windows Smart App Control" in said and "does not load with" not in said
+
+
+@pytest.mark.parametrize("has_uv", [True, False])
+@pytest.mark.parametrize("on, installed", [(True, 0), (True, 1), (False, 0)])
+def test_a_new_wheel_gets_its_signed_copies_before_it_is_tried(monkeypatch, has_uv, on, installed):
+    monkeypatch.setattr(wheel_utils.shutil, "which", lambda name: "uv" if has_uv else None)
+    monkeypatch.setattr(wheel_utils, "smart_app_control_is_on", lambda: on)
+    signed, tried = [], []
+    monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", "x")
+
+    def sign(cmd, env, **kwargs):
+        assert "UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET" not in env
+        signed.append((cmd[2:], len(tried)))
+
+    monkeypatch.setattr(wheel_utils.subprocess, "run", sign)
+
+    def run(cmd, **kwargs):
+        tried.append(cmd)
+        return SimpleNamespace(returncode = installed)
+
+    url = f"{_OURS}/causal_conv1d-1.7.0%2Bcu13torch2.14cxx11abiTRUE-cp313-cp313-win_amd64.whl"
+    wheel_utils.install_wheel(url, python_executable = "python", use_uv = has_uv, run = run)
+    client = str(_REPO / "unsloth" / "_windows_signed_files.py")
+    assert signed == ([([client, "causal_conv1d"], 1)] if on and not installed else [])
+
+
 def test_dry_run_prints_url_only(capsys):
     run = _Runner([])
     assert (
@@ -446,8 +488,6 @@ def test_mamba_ssm_is_skipped_on_sm75_with_an_old_triton(monkeypatch, capsys, tr
     [("3.4.0", True), ("3.6.0+git1a2b3c", True), ("3.3.1", False), (None, False)],
 )
 def test_triton_is_read_from_the_module(uv, monkeypatch, triton, installs):
-    """pytorch-triton and other providers ship the `triton` import under another
-    distribution name, so the version comes from `triton.__version__`."""
     uv(False)
     monkeypatch.delenv("UNSLOTH_MAMBA_PRE_AMPERE_FAST", raising = False)
     run = _Runner([False, True], capability = "7 5", triton = triton)
@@ -518,8 +558,7 @@ def test_causal_conv1d_still_installs_below_sm80(uv):
     [("None", False), ("7 0", False), ("9 0", True)],
 )
 def test_mamba_ssm_needs_a_visible_sm80_gpu(uv, monkeypatch, capability, installs):
-    # No visible GPU or a pre-Ampere one skips. Linux, so Windows' triton-windows gate (its own
-    # test) does not answer first.
+    # Linux, so the Windows triton-windows gate does not answer first.
     uv(False)
     monkeypatch.setattr(kernel_install.sys, "platform", "linux")
     monkeypatch.setattr(kernel_install, "_triton_version", lambda run: (3, 3))
@@ -1061,8 +1100,7 @@ def test_install_wheel_never_falls_back_to_pip_under_uv_offline(monkeypatch):
 
 
 def _process_gone(pid):
-    """True once pid exits or is a zombie; a zombie still answers kill(0), so its /proc state is
-    read too; a ProcessLookupError mid-read also means gone."""
+    """A zombie still answers kill(0), so its /proc state is read too."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

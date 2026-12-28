@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Engram table is part of a download's identity: a start for the same quant with another
-// table is not "already downloading", and adopting a backend job takes the table it reports.
-
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { register } from "node:module";

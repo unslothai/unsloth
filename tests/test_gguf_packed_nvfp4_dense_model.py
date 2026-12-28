@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 
@@ -162,15 +149,26 @@ def test_dense_base_for_exports_holds_every_weight(pair, tmp_path, merged):
     got = {}
     for file in (tmp_path / "out").glob("*.safetensors"):
         got.update(load_file(file))
-    # The LoRA is merged by the caller: the base is written without it, also after merge_adapter().
+    # The caller merges the LoRA, so the base excludes it, even after merge_adapter().
     assert got.keys() == want.keys()
     for name, value in want.items():
         torch.testing.assert_close(got[name], value, rtol = 1e-5, atol = 1e-6)
 
 
+def test_plain_save_pretrained_reloads_with_the_same_weights(pair, tmp_path):
+    from transformers import AutoModelForCausalLM
+
+    packed, dense = pair
+    packed.save_pretrained(str(tmp_path))
+    again = AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.float32).state_dict()
+    for name, value in dense.state_dict().items():
+        torch.testing.assert_close(again[name], value, rtol = 1e-5, atol = 1e-6)
+    assert _linears(packed)
+
+
 @pytest.mark.parametrize("unmerged", (False, True), ids = ("merged", "unmerged_again"))
 def test_merged_save_finds_its_base_after_merge_adapter(files, tmp_path, monkeypatch, unmerged):
-    # A 16-bit head and LoRA on every Linear: no packed layer is left, and the GGUF folder is no checkpoint.
+    # No packed layer is left here, and the GGUF folder is no checkpoint.
     peft = pytest.importorskip("peft")
     monkeypatch.setattr(gp._gguf_packed_head(), "keep_head_packed", lambda *a, **k: False)
     targets = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
@@ -184,7 +182,7 @@ def test_merged_save_finds_its_base_after_merge_adapter(files, tmp_path, monkeyp
 
 
 def test_codes_in_host_memory_decode_on_the_scales_device(pair):
-    # "meta" stands in for the GPU; the codes stay on the CPU, as the int8 LoRA base keeps them.
+    # "meta" stands in for the GPU; codes stay on CPU, as in the int8 LoRA base.
     module = next(iter(_linears(pair[0]).values())).to("meta")
     module.weight_packed = torch.nn.Parameter(
         torch.zeros(module.weight_packed.shape, dtype = torch.uint8), requires_grad = False

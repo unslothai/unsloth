@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image VRAM budget controls in the real frontend with simulated APIs; no GPU required.
-
-Run with BASE_URL pointing to Vite. Verifies persistence, unsupported hosts/backends,
-failed saves, and flushing a pending edit when navigating away.
-"""
+"""Needs BASE_URL pointing to Vite; APIs are simulated."""
 
 import os
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
-from playwright_image_model_footprint import _api_payload
+from playwright_image_model_footprint import _api_payload, open_advanced
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:4173")
 
@@ -68,13 +64,13 @@ def run_case(browser, case):
     page = context.new_page()
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(f"{BASE}/images", wait_until = "domcontentloaded")
-    page.get_by_role("button", name = "Advanced", exact = True).click()
+    open_advanced(page)
     memory = page.get_by_role("combobox", name = "Memory", exact = True)
     memory.scroll_into_view_if_needed()
     expect(memory).to_be_visible()
     value = page.locator('input[aria-label="VRAM Budget"]')
     if case in {"cpu", "mac", "old-backend"}:
-        # Let the GPU inventory and settings reads settle before checking absence.
+        # Let GPU inventory and settings reads settle before checking absence.
         page.wait_for_timeout(800)
         expect(value).to_have_count(0)
     else:

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The browser panel's frame shell is one script assembled from several Python strings (BROWSER_NETWORK_JS and
-_PAGE_STORAGE_JS are pasted into _FRAME_HTML's boot function). Each piece can parse on its own while the assembled
-script does not, for example a `const route` in the network code beside the history code's `let route`. Then no
-page renders in the panel at all. Parse every inline script exactly as it is served."""
+"""Each inline script of the browser panel parses as served: pieces that parse alone can clash (`const` / `let route`)."""
 
 import os
 import re
@@ -78,3 +75,25 @@ def test_the_frame_check_catches_a_name_two_pasted_pieces_both_declare(tmp_path)
         for i, s in enumerate(_inline_scripts(broken))
     ]
     assert any(e and "route" in e for e in errors), errors
+
+
+def test_a_url_vue_router_builds_from_location_maps_to_the_pages_site():
+    frame = browser_mod._FRAME_HTML
+    to_page = frame[frame.index("const toPage = ") : frame.index("// Routers resolve paths")]
+    script = (
+        """
+const cfg = { url: "https://example.com/" }, shellOrigin = null, pageUrl = "https://example.com/news?p=2";
+%s
+const urls = ["about:///", "about:///doc/1?a=b#c", "about:////other.example/x", "about:blank", "https://other.example/x"];
+console.log(urls.map((url) => toPage(new URL(url))).join("\\n"));
+"""
+        % to_page
+    )
+    result = subprocess.run([_node(), "-e", script], capture_output = True, text = True, timeout = 60)
+    assert result.stdout.split() == [
+        "https://example.com/",
+        "https://example.com/doc/1?a=b#c",
+        "https://example.com//other.example/x",
+        "about:blank",
+        "https://other.example/x",
+    ], result.stderr

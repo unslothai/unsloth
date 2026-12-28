@@ -19,7 +19,7 @@ import {
 } from "./skills-api";
 import { skillMentionNames } from "./skill-tools";
 
-/** `from` is the global list it was read beside: a newer one means the skills changed, so read again. */
+/** `from` is the global list read beside it; a newer one means read again. */
 type Entry = { skills: readonly SkillRecord[]; from: readonly SkillRecord[] };
 
 const useProjectSkillsStore = create<Record<string, Entry>>(() => ({}));
@@ -67,7 +67,6 @@ export function useChatSkills(): { skills: readonly SkillRecord[]; loading: bool
   return { skills: entry?.skills ?? skills, loading: loading || (stale && !entry), projectId };
 }
 
-/** The same list for a send, re-read when it could be out of date. */
 export async function settleChatSkills(projectId: string | null, text: string): Promise<readonly SkillRecord[]> {
   await settleSkillsForText(text);
   if (!projectId) return getSkillsSnapshot().skills;

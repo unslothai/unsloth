@@ -13,12 +13,14 @@ export interface RecordedThreadWrite {
 export const threadRows = {
   writes: [] as RecordedThreadWrite[],
   rows: new Map<string, Record<string, unknown>>(),
-  failNext: false,
+  failNext: false as boolean | string,
   afterWrite: null as null | (() => Promise<void>),
+  duringRead: null as null | (() => Promise<void>),
   reset(): void {
     threadRows.writes.length = 0;
     threadRows.rows.clear();
     threadRows.afterWrite = null;
+    threadRows.duringRead = null;
     threadRows.failNext = false;
   },
   writesFor(threadId: string): RecordedThreadWrite[] {
@@ -37,7 +39,7 @@ export async function updateStoredChatThread(
   },
   _options?: { signal?: AbortSignal },
 ): Promise<void> {
-  if (threadRows.failNext) {
+  if (threadRows.failNext === true || threadRows.failNext === threadId) {
     threadRows.failNext = false;
     throw new Error("stubbed thread write failure");
   }
@@ -61,5 +63,6 @@ export async function getStoredChatThread(
   threadId: string,
 ): Promise<{ settings: Record<string, unknown> } | null> {
   const row = threadRows.rows.get(threadId);
+  await threadRows.duringRead?.();
   return row ? { settings: row } : null;
 }

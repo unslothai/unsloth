@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel evaluation and cached generate on a gloo CPU world vs one process, fp32.
-
-- The HF Trainer with eval_strategy = "steps" (every step), Trainer.evaluate and Trainer.predict on a tp model
-  (and dp x tp after shard_model): the gather covers the dp replicas only, so eval_loss / predictions equal
-  one process (the tp ranks of a replica hold identical results; a world gather would count each tp times).
-- Cached greedy generate after a forward wrapper is installed over the tensor parallel forward guard (what the
-  GRPO hidden states wrapper in models/rl.py does to the model the GRPO trainer generates with): the gathered
-  replica decodes with a KV cache instead of being refused mid-run."""
-
 import multiprocessing
 import os
 
@@ -31,7 +22,7 @@ from test_tp_native_oracle import LLAMA, _batch, build  # noqa: E402
 
 
 def _case_eval(rank, world, tmp, dp, tp):
-    """3 Trainer steps evaluating every step, then evaluate() and predict() on 7 rows (a dp remainder)."""
+    """7 eval rows leave a dp remainder."""
     import transformers
 
     error = _import_checkout_unsloth()
@@ -81,7 +72,6 @@ def _case_eval(rank, world, tmp, dp, tp):
 
 
 def _case_generate(rank, world, tmp, tp):
-    """Greedy cached generate after the GRPO hidden states forward wrapper wraps the tp forward guard."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}

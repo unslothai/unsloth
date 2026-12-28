@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Optimizer state bytes per weight for the memory planners (optimizers/auto_fit.py, models/fsdp2_perf.py), for
-the optimizers whose state is not torch AdamW's two moments in the weight's dtype."""
-
 import importlib
 import importlib.util
 import os
@@ -22,7 +19,7 @@ __all__ = [
 
 
 def _sibling(name):
-    """unsloth.optimizers.<name>, or the file beside this one when this module was loaded by path (tests)."""
+    """Falls back to the file beside this one when this module was loaded by path."""
     if __package__:
         return importlib.import_module(f"{__package__}.{name}")
     key = f"_unsloth_state_size_{name}"
@@ -37,14 +34,13 @@ def _sibling(name):
     return module
 
 
-# torchao low-bit AdamW, per moment: (block elements, code bytes per element, float32 code-map entries), as built by
-# (torchao.optim.adam._AdamBase._new_buffer).
+# Per moment: (block elements, code bytes per element, float32 code-map entries), as torchao's _new_buffer.
 _TORCHAO = {
     "adamw_torch_8bit": (256, 1.0, 256),
     "adamw_torch_4bit": (128, 0.5, 16),
     "adamw_torch_fp8": (256, 1.0, 0),
 }
-# Unlike bitsandbytes under the Trainer, torchao quantizes embeddings like any weight (no 32-bit override).
+# torchao quantizes embeddings like any weight, with no 32-bit override.
 _TORCHAO_CLASSES = {
     "Adam8bit": "adamw_torch_8bit",
     "AdamW8bit": "adamw_torch_8bit",
@@ -64,8 +60,7 @@ def torchao_layout_name(optimizer_cls):
 
 
 _TORCHAO_MIN = 4096
-# optim = "adamw_4bit_unsloth" (optimizers/adamw_4bit.py): packed 4-bit m and v codes plus a float32 scale per 128
-# elements each, and v's float32 column scale; others keep float32 moments.
+# adamw_4bit_unsloth state: 4-bit m and v codes, a float32 scale per 128 elements, v's float32 column scale.
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
@@ -99,7 +94,6 @@ def _bnb_embedding_ids(
     own_adam = False,
     device = None,
 ):
-    """ids of nn.Embedding weights kept float32 by the Trainer's 32-bit override. own_adam: unpaged 8-bit Adam/AdamW."""
     if model is None:
         return set()
     # Only GPU init loads own_8bit. By name: fsdp2_perf loads this file by path.
@@ -117,7 +111,6 @@ def _bnb_embedding_ids(
 
 
 def resolve_optim_name(args):
-    """TrainingArguments.optim, with the placeholder + optim_args marker optims (muon, adamw_4bit_unsloth) by name."""
     optim = getattr(args, "optim", "") or ""
     name = str(getattr(optim, "value", optim)).strip().lower()
     if _sibling("muon").is_muon_marked(args):
@@ -142,9 +135,7 @@ def _adamw_4bit_options(
     options,
     kwargs_built = False,
 ):
-    """(min_4bit_numel, embedding numels, their state bits): optim_args, then explicit optimizer kwargs.
-    kwargs_built (a class from optimizer_cls_and_kwargs): only the Trainer's optim name path matches embeddings,
-    so they keep 4-bit state unless the kwargs ask otherwise."""
+    """Returns (min_4bit_numel, embedding numels, their state bits); explicit kwargs override optim_args."""
     module = _sibling("adamw_4bit")
     settings = {**_parsed_optim_args(module, args), **(options or {})}
     explicit = (
@@ -170,7 +161,7 @@ def _adamw_4bit_options(
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
         embeddings = set(module.embedding_numels(model))
     rows = _adamw_4bit_token_rows(model, settings, kwargs_built, bits)
-    # As the optimizer: the CPU default reads the trained tensors' device; use_cpu fixes it before they move.
+    # As the optimizer: the CPU default reads the trained tensors' device.
     if (
         bits == 8
         and not explicit
@@ -185,7 +176,6 @@ def _adamw_4bit_options(
 
 
 def _adamw_4bit_token_rows(model, options, kwargs_built, bits):
-    """ids of the PEFT token rows and input embedding factors AdamW4bitFromTrainer may give the embedding state bits."""
     if bits == 4:
         return set()
     if kwargs_built:
@@ -196,8 +186,7 @@ def _adamw_4bit_token_rows(model, options, kwargs_built, bits):
 
 
 def _muon_adamw_ids(model, options):
-    """Weights UnslothMuon routes to AdamW: explicit adamw_param_ids (a custom optimizer's kwargs), else the
-    model's embeddings / lm_head (get_muon_cls_and_kwargs)."""
+    """Weights UnslothMuon routes to AdamW: explicit adamw_param_ids, else embeddings / lm_head."""
     if options and "adamw_param_ids" in options:
         return set(options["adamw_param_ids"] or ())
     return set(_sibling("muon").adamw_param_ids_for(model)) if model is not None else set()
@@ -219,17 +208,14 @@ def state_bytes_fn(
     sharded = False,
     device = None,
 ):
-    """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
-    options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
-    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world."""
+    """Returns p -> state bytes, or None if priced elsewhere; world > 1 charges the costliest shard times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     kwargs_built = options is not None
     options = options or {}
     layout = bnb_layout(name) if name not in _TORCHAO else None
     if layout is not None:
         states, eight, paged = layout
-        # Base bitsandbytes classes (optimizer_cls_and_kwargs) take the precision and paging as kwargs;
-        # AdamW8bit and friends only accept optim_bits = 32 "for compatibility" and stay 8-bit.
+        # AdamW8bit and friends accept optim_bits = 32 only for compatibility and stay 8-bit.
         if not eight and "32bit" not in name and options.get("optim_bits") == 8:
             eight = True
         paged = paged or bool(options.get("is_paged", False))
@@ -237,12 +223,12 @@ def state_bytes_fn(
         own_adam = states == 2 and not paged and not options.get("skip_zeros", False)
         embeddings = _bnb_embedding_ids(model, own_adam, device) if eight else set()
 
-        # As fsdp2_bnb_optim does: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
+        # As fsdp2_bnb_optim: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
         ragged_fp32 = "ademamix" in name and (sharded or world > 1)
         flat_type = None if device is None else torch.device(device).type
 
         def per_shard(p, shape, n):
-            # Precision follows the full weight (fsdp2_bnb_optim picks it on the full size), bytes the shard.
+            # Precision follows the full weight's size, bytes follow the shard.
             quantized = eight and id(p) not in embeddings and p.numel() >= min_8bit
             if (
                 quantized
@@ -285,22 +271,21 @@ def state_bytes_fn(
             if embedding and embedding_bits == 8:
                 # uint8 m and v, a float32 absmax per 256 each, two 256-entry float32 maps
                 return 2 * n + 2 * (-(n // -_BNB_BLOCK)) * 4 + 2 * 256 * 4
-            # As AdamW4bit._bits: the full weight's size picks 4-bit, the local shard's must fit whole blocks.
+            # As AdamW4bit._bits: the full size picks 4-bit, the local shard must fit whole blocks.
             if not embedding and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
                 cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
             return 8 * n
 
     elif name == "muon":
-        # UnslothMuon: one momentum buffer in the gradient's dtype for 2-D / 3-D hidden weights; embeddings,
-        # lm_head, norms and biases take AdamW (two moments in the weight's dtype).
+        # One momentum buffer for 2-D / 3-D hidden weights; the rest take AdamW's two moments.
         adamw_ids = _muon_adamw_ids(model, options)
         muon = _sibling("muon")
         explicit = options.get(
             "momentum_8bit", _parsed_optim_args(muon, args).get("momentum_8bit", None)
         )
         if explicit is None and kwargs_built:
-            explicit = False  # kwargs-built optimizer without the flag: class default
+            explicit = False
         eight_bit = muon.resolve_momentum_8bit(args, model, explicit, sharded = sharded or world > 1)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
         off = ("0", "false", "no", "off")
@@ -310,8 +295,7 @@ def state_bytes_fn(
         )
 
         def sharded_q8(p, shape):
-            # Mirrors muon._q8_eligible for DTensors: stochastically rounded bf16 shards, and 2-D weights without
-            # the owner gather or with rows not whole 256-value blocks, keep full momentum.
+            # Mirrors muon._q8_eligible for DTensors; keep the two in sync.
             if rounding and p.dtype == torch.bfloat16 and p.requires_grad:
                 return False
             if muon._is_dtensor(p) and muon._row_sharded(p, p, p) is None:
@@ -366,17 +350,12 @@ def muon_workspace_bytes(
     options = None,
     world = 1,
 ):
-    """Peak UnslothMuon step workspace: the larger of the AdamW group's foreach temporary and one Newton-Schulz
-    stack (matrices of one shape, at most _MAX_STACK_BYTES of stack dtype: the stack, normalized and next
-    iterates and two Gram matrices per matrix in the NS dtype). world > 1 (FSDP2 row shards): per rank, and the
-    2-D weights are priced by the owner-gather rounds (gathered rows, the next round in flight, Newton-Schulz on
-    the owner and the reply buffers) instead; expert stacks step on each rank's own experts."""
     M = _sibling("muon")
     settings = {**_parsed_optim_args(M, args), **(options or {})}
     adamw_ids = _muon_adamw_ids(model, options)
     world = max(1, int(world))
     counts = {}
-    # The AdamW-routed weights step through torch's foreach AdamW (CUDA): one moment-sized temporary over them.
+    # On CUDA, torch's foreach AdamW holds one moment-sized temporary over the AdamW-routed weights.
     adamw_temp = (
         sum(
             p.numel() * p.element_size()
@@ -417,7 +396,7 @@ def muon_workspace_bytes(
 
 
 def _step_device(p):
-    """The device the step runs on: a meta / host-offloaded weight steps on the current accelerator when there is one."""
+    """A meta or host-offloaded weight steps on the current CUDA device when there is one."""
     device = p.device
     if device.type in ("meta", "cpu") and torch.cuda.is_available():
         return torch.device("cuda", torch.cuda.current_device())

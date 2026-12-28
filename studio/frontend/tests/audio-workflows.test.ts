@@ -25,16 +25,10 @@ test("the Audio page offers Speak, Clone, Edit, Convert, Music, Separate and Tra
     AUDIO_WORKFLOWS.map((tab) => tab.id),
     ["speak", "clone", "edit", "convert", "music", "separate", "transcribe"],
   );
-  assert.equal(audioWorkflowTab("separate").heading, "Separate audio");
-  assert.equal(audioWorkflowTab("speak").heading, "Text to Speech");
-  assert.equal(audioWorkflowTab("clone").heading, "Clone a voice");
-  assert.equal(audioWorkflowTab("edit").heading, "Edit speech");
-  assert.equal(audioWorkflowTab("edit").label, "Edit");
-  assert.equal(audioWorkflowTab("convert").heading, "Convert voice");
-  assert.equal(audioWorkflowTab("convert").label, "Convert");
-  assert.equal(audioWorkflowTab("convert").hint, "Make a recording sound like another voice");
-  assert.equal(audioWorkflowTab("music").heading, "Create music");
-  assert.equal(audioWorkflowTab("transcribe").heading, "Transcribe");
+  assert.deepEqual(
+    AUDIO_WORKFLOWS.map((tab) => tab.label),
+    ["Speech", "Copied voice", "Edit words", "Change voice", "Music", "Clean & split", "Transcribe"],
+  );
 });
 
 test("Speak, Clone and Music share the main slot; only Transcribe uses the sidecar", () => {

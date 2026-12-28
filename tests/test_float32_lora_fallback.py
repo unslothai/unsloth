@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float32 base weights are no fused-kernel skip reason, and fp32 NF4 dequantizes with the fp32 kernel."""
-
 from __future__ import annotations
 
 import types
@@ -31,7 +29,7 @@ def test_base_weight_dtype_reads_quant_state():
 
 
 def test_float32_base_is_not_a_skip_reason():
-    # float32 bases are not a skip reason: fused kernels run them only under bfloat16 autocast.
+    # Fused kernels run float32 bases only under bfloat16 autocast.
     assert _fused_lora_skip_reason(0, "none") == ""
     with pytest.raises(TypeError):
         _fused_lora_skip_reason(0, "none", float32_base = True)

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Detects Windows code integrity refusals (Smart App Control, WDAC, AppLocker) in failed launches"""
 
 from __future__ import annotations
 
@@ -47,7 +46,6 @@ _POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked"
 
 
 def is_bad_image_text(error: object) -> bool:
-    """True when Windows reported a Bad Image, whatever the cause."""
     text = error if isinstance(error, str) else str(error)
     return bool(text) and _BAD_IMAGE_RE.search(text) is not None
 
@@ -66,7 +64,7 @@ def smart_app_control_is_on() -> bool:
 
 @functools.lru_cache(maxsize = 1)
 def _local_violation_text() -> str:
-    """Windows' own words for error 4551. A failed import carries only this translated text, no code."""
+    """A failed import carries only Windows' translated 4551 text, no code."""
     if sys.platform != "win32":
         return ""
     try:
@@ -78,7 +76,6 @@ def _local_violation_text() -> str:
 
 
 def code_integrity_block_reason(error: object) -> str | None:
-    """Return a human reason when ``error`` is a code integrity refusal, else None."""
     winerror = getattr(error, "winerror", None)
     if isinstance(winerror, int):
         reason = _BLOCK_WINERRORS.get(winerror)
@@ -160,8 +157,12 @@ def code_integrity_user_message(binary: str, reason: str) -> str:
     )
 
 
-def refused_library_message(error: BaseException, feature: str) -> str | None:
-    """Text for the user when ``error`` comes from an import that Windows refused, else None."""
+def refused_library_message(
+    error: BaseException,
+    feature: str,
+    *,
+    rest_works: bool = True,
+) -> str | None:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
@@ -180,7 +181,8 @@ def refused_library_message(error: BaseException, feature: str) -> str | None:
             return (
                 f"{feature} is not available: Windows blocked {library} that it needs. This comes from Smart App "
                 "Control or another Application Control policy, not from a broken install. Windows can allow a file "
-                "after it has checked it, so try again in a few minutes. The rest of Unsloth still works."
+                "after it has checked it, so try again in a few minutes."
+                + (" The rest of Unsloth still works." if rest_works else "")
             )
         current = current.__cause__ or current.__context__
     return None
