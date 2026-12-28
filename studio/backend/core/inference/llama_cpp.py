@@ -16696,6 +16696,10 @@ _CARD24_DFLASH_FIT_TARGET_MIB = 1344
 _CARD24_DFLASH_GROW_FLOOR_MIB = 448
 _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
+_CARD24_SM86_DESKTOP = (
+    ((20992, 23000), "2048", 1376),
+    ((22 * 1024, 23552), "1536", 1216),
+)
 
 
 # RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
@@ -16739,6 +16743,7 @@ def _card24_fit_target_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
+    sm86: bool = False,
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -16746,19 +16751,25 @@ def _card24_fit_target_argv(
         ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
     except ValueError:
         return None
-    # Below 22 GiB only with the RTX 40 step kernels: an RTX 3090 there was not timed.
+    # Below 22 GiB only the cards timed there apply: RTX 4090 (has step kernels) or RTX 3090.
     fused = env.get("GGML_CUDA_HC_STEP_FUSE") == "1"
-    low = (_QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24)[0]
+    free = _QWEN4_4090_FREE_MIB if fused else _KV_LEND_FREE_MIB_24
+    want = _CARD24_DFLASH_FIT_TARGET_MIB
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    have_free = free_mib[0] if len(free_mib or ()) == 1 else 0
+    if ubatch != _CARD24_DFLASH_UBATCH:
+        free = (0, 0)
+    if sm86 and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0"):
+        for room, size, target in _CARD24_SM86_DESKTOP:
+            if ubatch == size and room[0] < have_free <= room[1]:
+                free, want = room, target
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if (
         arch not in _QWEN4_ARCHS
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or not 0 < have < _CARD24_DFLASH_FIT_TARGET_MIB
+        or not 0 < have < want
         or ctx <= _CARD24_DFLASH_MIN_CTX
-        or free_mib is None
-        or len(free_mib) != 1
-        or not low < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != _CARD24_DFLASH_UBATCH
+        or not free[0] < have_free <= free[1]
         or "draft-dflash" not in _accumulated_spec_types(cmd, env)
         or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
         or not _moe_cache_on(cmd, env)
@@ -16767,7 +16778,7 @@ def _card24_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_CARD24_DFLASH_FIT_TARGET_MIB)
+    out[at] = str(want)
     return out
 
 
@@ -17691,7 +17702,6 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
-# An RTX 4090 whose desktop holds up to 3 GB keeps the launch of a free one. Above any 20 GB card.
 _QWEN4_4090_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
@@ -18098,6 +18108,14 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
         and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
         > _CARD24_DFLASH_MIN_CTX
     )
+
+
+def _qwen4_prompts_24gb_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_prompts_24gb_sm86(cmd, env)
+
+
+def _qwen4_copy_drafts_desktop_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_prompts_24gb_desktop_sm86(cmd, env) and _dflash_beside_moe_cache(cmd, env)
 
 
 def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -19876,22 +19894,14 @@ _PIN_OPT_INS = (
             when = when,
             host = _x86_64_linux,
             free_mib = free,
-            cuda_sms = frozenset({89}),
+            cuda_sms = frozenset({sm}),
         )
-        for free, when in (
-            (_KV_LEND_FREE_MIB_24, _qwen4_prompts_from_ram_24gb),
-            (_QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop),
+        for sm, free, when in (
+            (89, _KV_LEND_FREE_MIB_24, _qwen4_prompts_from_ram_24gb),
+            (89, _QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop),
+            (86, _KV_LEND_FREE_MIB_24, _qwen4_prompts_24gb_sm86),
+            (86, _QWEN4_4090_FREE_MIB, _qwen4_prompts_24gb_desktop_sm86),
         )
-    ),
-    _PinOptIn(
-        "LLAMA_MOE_PROMPT_CHAIN",
-        "UNSLOTH_MOE_PROMPT_CHAIN",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_prompts_24gb_sm86,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB_24,
-        cuda_sms = frozenset({86}),
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
@@ -21019,6 +21029,7 @@ _PIN_OPT_INS = (
         for sms, free, when in (
             (frozenset({86, 89}), _KV_LEND_FREE_MIB_24, _dflash_beside_moe_cache),
             (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop),
+            (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
     ),
 )
@@ -45814,6 +45825,19 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = fit_target_margin_in(user_args or (), os.environ)
+        self._card24_sm86 = (
+            _arch in _QWEN4_ARCHS
+            and margin is None
+            and _x86_64_linux()
+            and not _is_wsl()
+            and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+            and _pin_backend() == "cuda"
+            and _pin_cuda_sm() == 86
+        )
+        if not self._card24_sm86:
+            # Without the reserve the longer drafts do not fit beside a desktop.
+            alone = (_qwen4_prompts_24gb_desktop_sm86, _qwen4_copy_drafts_desktop_sm86)
+            rows = tuple(r for r in rows if r.when not in alone)
         if (
             margin is not None
             and (_single_device_fit_margin(cmd, _env) or 0)
@@ -45876,7 +45900,11 @@ class LlamaCppBackend:
             and _x86_64_linux()
             and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
             and _card24_fit_target_argv(
-                cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+                cmd,
+                _env,
+                _arch,
+                getattr(self, "_detected_gpu_free_mib", None),
+                self._card24_sm86,
             )
         ):
             floor = _CARD24_DFLASH_GROW_FLOOR_MIB
@@ -46049,7 +46077,9 @@ class LlamaCppBackend:
             raised = (
                 _qwen4_16gb_lend_argv(cmd, env, arch)
                 or _measured_reserve_argv(cmd, env, arch, total_mib)
-                or _card24_fit_target_argv(cmd, env, arch, free_mib)
+                or _card24_fit_target_argv(
+                    cmd, env, arch, free_mib, getattr(self, "_card24_sm86", False)
+                )
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
