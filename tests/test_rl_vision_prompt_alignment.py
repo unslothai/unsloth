@@ -16,7 +16,14 @@ IMAGE, PAD, BOS = 9, 0, 1
 
 
 class _Tokenizer:
-    bos_token = "1"
+    bos_token, bos_token_id, eos_token_id = "1", BOS, 2
+
+    def __call__(
+        self,
+        text,
+        return_tensors = None,
+    ):
+        return {"input_ids": [[BOS] + [int(x) for x in row.split()] for row in text]}
 
 
 class _Processor:
@@ -47,7 +54,6 @@ def _call(source, target):
     for node in ast.walk(ast.parse(textwrap.dedent(source))):
         if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target:
             code = ast.unparse(node.value)
-            # TRL 0.24's generate call goes through the helper, which hands pictures to the processor.
             if code.startswith(("self.processing_class(", "_unsloth_tokenize_prompts(")):
                 return code
     return None
@@ -64,6 +70,7 @@ def _run(
     namespace,
     prompts,
     use_vllm = False,
+    key = "token_type_ids",
 ):
     images = [["a"] for _ in prompts]
     scope = {
@@ -81,12 +88,13 @@ def _run(
         "images": images,
         "kwargs": {"images": images},
     }
-    return eval(code, namespace, scope)["token_type_ids"]
+    return eval(code, namespace, scope)[key]
 
 
 @pytest.mark.parametrize("bos_in_template", [True, False])
 @pytest.mark.parametrize("name", ["GRPO", "RLOO", "Distillation"])
-def test_token_types_follow_the_left_padded_prompts(name, bos_in_template):
+def test_token_types_follow_the_left_padded_prompts(name, bos_in_template, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RL_SINGLE_BOS", raising = False)
     module = pytest.importorskip(f"trl.trainer.{name.lower()}_trainer")
     cls = getattr(module, f"{name}Trainer")
     assert cls.__name__.startswith("Unsloth"), f"{cls} was not patched"
@@ -108,6 +116,18 @@ def test_token_types_follow_the_left_padded_prompts(name, bos_in_template):
     types = _run(code, namespace, prompts)
     if generate is not None:
         assert types.tolist() == _run(generate, namespace, prompts).tolist()
+        ids = _run(generate, namespace, prompts, key = "input_ids")
+        bos_seen = (ids == BOS).sum(1).tolist()
+        # RLOO keeps TRL's add_special_tokens = False, GRPO adds the BOS that plain text lacks.
+        assert bos_seen == [1 if bos_in_template or name == "GRPO" else 0] * 2
+        if name == "GRPO":
+            assert _run(code, namespace, prompts, True, "input_ids").tolist() == (
+                _Processor()(prompts, padding_side = "left")["input_ids"].tolist()
+            )
+            monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", "0")
+            for call in (code, generate):
+                ids = _run(call, namespace, prompts, key = "input_ids")
+                assert (ids == BOS).sum(1).tolist() == [1 + bos_in_template] * 2
         return
     assert types.tolist() == (prompt_ids == IMAGE).long().tolist()
 

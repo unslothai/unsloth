@@ -114,6 +114,16 @@ def test_plain_and_no_bos_batches_take_the_stock_call_once():
     assert tokenize_prompts(tokenizer, prompts)["input_ids"] == [[0, 4], [0, 0, 6], [5]]
 
 
+def test_processor_with_only_the_bos_text(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RL_SINGLE_BOS", raising = False)
+    from unsloth.utils.single_bos import tokenize_prompts
+
+    processor = _Counting(_tokenizer())
+    processor.bos_token = "<s>"  # as MllamaProcessor, which has no bos_token_id
+    prompts, expected = CASES["mixed"]
+    assert tokenize_prompts(processor, prompts, padding = False)["input_ids"] == expected
+
+
 def test_kill_switch(monkeypatch):
     from unsloth.utils.single_bos import tokenize_prompts
     monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", "0")
@@ -211,24 +221,29 @@ def test_grpo_generate_call_kill_switch(version, monkeypatch):
     assert out["input_ids"].tolist() == [[0, 0, 4]]
 
 
-def test_grpo_generate_call_leaves_pictures_to_the_processor():
-    calls = []
+@pytest.mark.parametrize(
+    "prompts, switch, bos",
+    [
+        (["<s> hi"], "1", 1),
+        (["hi"], "1", 1),
+        (["<s> hi", "hi"], "1", 2),
+        (["<s> hi"], "0", 2),
+    ],
+)
+def test_grpo_generate_call_with_pictures_is_one_processor_call(prompts, switch, bos, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_RL_SINGLE_BOS", switch)
+    pictures, calls = [["picture"]] * len(prompts), []
 
-    def processor(**kwargs):
-        calls.append(kwargs)
-        return "processed"
+    class Processor:
+        bos_token, tokenizer = "<s>", _tokenizer()
 
-    processor.bos_token = "<s>"
-    assert _run_older_call("0.24", processor, ["<s> hi"], images = [["picture"]]) == "processed"
-    assert calls == [
-        {
-            "text": ["<s> hi"],
-            "return_tensors": "pt",
-            "padding": True,
-            "padding_side": "left",
-            "images": [["picture"]],
-        }
-    ]
+        def __call__(self, images, **kwargs):
+            calls.append(images)
+            return self.tokenizer(**kwargs)
+
+    out = _run_older_call("0.24", Processor(), prompts, images = pictures)
+    assert calls == [pictures]
+    assert int((out["input_ids"][0] == 0).sum()) == bos
 
 
 _CPU_PROBE = """

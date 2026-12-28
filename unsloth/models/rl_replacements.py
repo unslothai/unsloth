@@ -3945,6 +3945,12 @@ def rl_trainer_align_vision_prompts(function_name, function):
         layout = 'padding_side="left", '
         if "add_special_tokens=False" in function:
             layout += "add_special_tokens=self.use_vllm or self.use_transformers_paged, "
+        elif "_unsloth_tokenize_prompts(" in function:
+            function = function.replace(
+                "prompt_inputs = self.processing_class(text=prompts_text, padding=True, ",
+                "prompt_inputs = _unsloth_tokenize_prompts(self.processing_class, prompts_text, padding=True, "
+                'padding_side="left", add_special_tokens=self.use_vllm or self.use_transformers_paged or None, ',
+            )
     elif function_name == "_generate_and_score_completions":
         layout = "**_unsloth_vision_prompt_kwargs(self.processing_class, prompts_text), "
     else:
