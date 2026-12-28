@@ -485,6 +485,11 @@ def _fold_archived(conn, fold: _MessageFold, zone, on_usage: Optional[UsageSink]
     previous: Optional[int] = None
     for row in rows:
         event = _ChatEvent(*row)._replace(has_usage = bool(row["has_usage"]))
+        if event.role is None:
+            # A deleted chat whose messages a surviving fork now counts: it stays in the chat total,
+            # while the day's messages and chats are the fork's.
+            fold.threads.add(event.conversation_id)
+            continue
         if event.thread_id != current_thread:
             current_thread, previous = event.thread_id, None
         fold.session_seconds += _session_gap(previous, event.created_at)
@@ -572,21 +577,32 @@ def retain_chat_usage(conn, snapshot: tuple) -> None:
     scope, before = snapshot
     if not before:
         return
-    remaining = Counter(
-        _event_identity(event) for _, _, event in _scan_messages(conn, scope) if event is not None
-    )
-    lost = []
+    remaining: Counter = Counter()
+    present: set[str] = set()
+    for _, conversation_id, event in _scan_messages(conn, scope):
+        present.add(conversation_id)
+        if event is not None:
+            remaining[_event_identity(event)] += 1
+    rows = []
     for event in before:
         key = _event_identity(event)
         if remaining[key]:
             remaining[key] -= 1
+            if event.conversation_id not in present:
+                # A fork's clone now counts this message; keep only that the deleted chat existed.
+                rows.append(
+                    _ChatEvent(
+                        event.thread_id, event.conversation_id, None, event.created_at, 0, False
+                    )
+                )
+                present.add(event.conversation_id)
         else:
-            lost.append(event)
-    if lost:
+            rows.append(event)
+    if rows:
         conn.executemany(
             f"INSERT INTO chat_usage_archive ({', '.join(_ARCHIVE_COLUMNS)}) "
             f"VALUES ({', '.join('?' * len(_ARCHIVE_COLUMNS))})",
-            [(*event[:5], int(event.has_usage), *event[6:]) for event in lost],
+            [(*event[:5], int(event.has_usage), *event[6:]) for event in rows],
         )
 
 

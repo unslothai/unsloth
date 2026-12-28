@@ -2002,17 +2002,25 @@ def test_deleting_a_forked_source_keeps_one_copy_of_shared_history(stats_db):
         conn.commit()
     finally:
         conn.close()
-    before = compute_profile_stats(days = 7)["totals"]
+    before = compute_profile_stats(days = 7)
 
     studio_db.delete_chat_threads(["root"])
     invalidate_profile_stats_cache()
-    after = compute_profile_stats(days = 7)["totals"]
+    after = compute_profile_stats(days = 7)
 
-    assert before["totalTokens"] == after["totalTokens"] == 150
-    assert before["messages"] == after["messages"] == 2
+    assert before["totals"]["totalTokens"] == after["totals"]["totalTokens"] == 150
+    assert before["totals"]["messages"] == after["totals"]["messages"] == 2
+    # The deleted source was a chat too, so the chat count and the day's chats hold.
+    assert before["totals"]["threads"] == after["totals"]["threads"] == 3
+    assert before["daily"] == after["daily"]
     conn = studio_db.get_connection()
     try:
-        assert conn.execute("SELECT COUNT(*) FROM chat_usage_archive").fetchone()[0] == 0
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM chat_usage_archive WHERE role IS NOT NULL"
+            ).fetchone()[0]
+            == 0
+        )
     finally:
         conn.close()
 
