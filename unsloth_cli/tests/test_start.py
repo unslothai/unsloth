@@ -5115,7 +5115,6 @@ def test_agent_too_old_to_send_the_flags_keeps_the_server_pin(
     result = CliRunner().invoke(start.start_app, [agent, mode, *_SESSION_FLAGS])
     assert result.exit_code == 0, result.output
     assert "cannot send --temperature, --top-k itself" in result.output
-    # Pi takes reasoning as its thinking level, which every version has.
     assert ("cannot send --reasoning off itself" in result.output) is (agent == "codex")
     if agent == "pi":
         models = tmp_path / "agents" / "pi" / ".pi" / "agent" / "models.json"
