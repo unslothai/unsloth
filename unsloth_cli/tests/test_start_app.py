@@ -177,7 +177,6 @@ def test_codex_app_opens_the_chatgpt_app_or_says_so(
         commands.append(command)
         return start.subprocess.CompletedProcess(command, returncode)
 
-    # Only the names the function reads: patching os.name itself breaks pathlib.
     monkeypatch.setattr(start, "sys", SimpleNamespace(platform = platform))
     monkeypatch.setattr(start, "os", SimpleNamespace(name = name))
     monkeypatch.setattr(start.subprocess, "run", run)

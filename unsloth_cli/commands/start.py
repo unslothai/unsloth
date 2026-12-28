@@ -9267,7 +9267,7 @@ def _recover_codex_app() -> Optional[dict]:
     return None
 
 
-# Codex is part of the ChatGPT app since July 2026, which kept the Codex app's ids.
+# The ChatGPT app has kept the Codex app's ids since July 2026.
 _OPEN_CODEX_APP_WINDOWS = """
 $app = Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex_*!*' } | Select-Object -First 1
 if (-not $app) { exit 1 }
