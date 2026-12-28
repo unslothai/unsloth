@@ -43,7 +43,10 @@ function hooks() {
     start: () => {
       at = 0;
     },
-    useState: (init: () => unknown) => [(slots[at++] ??= { value: init() }).value],
+    useState: (init: unknown) => {
+      const slot = (slots[at++] ??= { value: typeof init === "function" ? init() : init });
+      return [slot.value, (next: (value: unknown) => unknown) => { slot.value = next(slot.value); }];
+    },
     useMemo: (make: () => unknown, deps: unknown[]) => {
       const { slot, stale } = changed(deps);
       if (stale) slot.value = make();
@@ -58,9 +61,10 @@ function hooks() {
   };
 }
 
-async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number }[] = [{}]) {
+async function bridge(messages: Message[], answer: () => Promise<unknown>, renders: { messages?: Message[]; turns?: number; upload?: boolean }[] = [{}], wait = 0) {
   const { start, ...react } = hooks();
   let turns = 0;
+  const sandboxUploadListeners = new Set<(session: string) => void>();
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
   const asked: { reply: Reply; paths: string[] }[] = [];
   const thread = { messages, isRunning: false };
@@ -75,6 +79,7 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
       "@hugeicons/core-free-icons": {},
       "@hugeicons/react": {},
       "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor: () => "s" },
+      "@/components/assistant-ui/sandbox-upload": { sandboxUploadListeners },
       "@/components/ui/dropdown-menu": {},
       "@/components/ui/tooltip": {},
       "@/i18n": {},
@@ -109,8 +114,10 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
   for (const next of renders) {
     thread.messages = next.messages ?? messages;
     turns = next.turns ?? 0;
+    if (next.upload) for (const listener of sandboxUploadListeners) listener("s");
     start();
     EditsBridge();
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
   }
   await new Promise((resolve) => setTimeout(resolve, 20));
   const shown = (list: unknown) =>
@@ -174,4 +181,15 @@ test("a later message of the reply made again is compared again, and nothing els
     { messages: [...before, more("a3")] },
   ]);
   assert.deepEqual(again.asked.map(({ reply }) => reply.ids).at(-1), ["a1", "a3"]);
+});
+
+test("a file uploaded to the chat folder is compared again, as it can replace an edited one", async () => {
+  const messages = [prompt("u1"), reply("a1", "a.py")];
+  const asks = async (upload: boolean) => {
+    const answers = ["modified", "unchanged"];
+    const answer = async () => ({ files: [change("a.py", answers.shift() ?? "too many")], latest: [] });
+    return (await bridge(messages, answer, [{}, { upload }], 5)).files;
+  };
+  assert.deepEqual(await asks(false), [["a.py", "modified", 1]]);
+  assert.deepEqual(await asks(true), [["a.py", "unchanged", 1]]);
 });

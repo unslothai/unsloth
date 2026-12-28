@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
+import { sandboxUploadListeners } from "@/components/assistant-ui/sandbox-upload";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,6 +63,14 @@ export function EditsBridge() {
       : 0,
   );
   const turns = useFilesProjectTurns();
+  const [uploads, setUploads] = useState(0);
+  useEffect(() => {
+    const listener = () => setUploads((count) => count + 1);
+    sandboxUploadListeners.add(listener);
+    return () => {
+      sandboxUploadListeners.delete(listener);
+    };
+  }, []);
   const files = useMemo(
     () => (shown ? editsByFile(found, session, folder, unmarkedFolder) : []),
     [found, session, shown, folder, unmarkedFolder],
@@ -70,7 +79,7 @@ export function EditsBridge() {
   const reply = useAuiState(({ thread }) =>
     turnId === undefined ? "" : replyIds(thread.messages, turnId).join("\n"),
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished, turns and uploads only ask again
   useEffect(() => {
     const listed = {
       files,
@@ -103,7 +112,7 @@ export function EditsBridge() {
     return () => {
       current = false;
     };
-  }, [files, turnId, reply, session, threadId, folder, finished, turns]);
+  }, [files, turnId, reply, session, threadId, folder, finished, turns, uploads]);
   useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }
