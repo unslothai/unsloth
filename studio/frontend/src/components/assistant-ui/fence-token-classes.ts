@@ -3,8 +3,7 @@
 
 import type { ThemeRegistrationAny } from "shiki";
 
-// WebKit shares no computed style across inline-styled elements (3x style work), so token colours are classes written once.
-// Must be installed before any chat renders: a sheet edited later restyles the whole document on WebKit.
+// Install before any chat renders: later sheet edits restyle the whole document on WebKit.
 
 const COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
 const COLOR_PROPERTIES = ["--sdm-c", "--shiki-dark"] as const;

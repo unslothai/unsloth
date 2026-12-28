@@ -9,7 +9,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { useEnabledMcpServersStore } from "./stores/mcp-servers-dialog-store";
+import { useEnabledMcpServersStore } from "./stores/enabled-mcp-servers-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 
 export function ToolCallsPausedNotice({

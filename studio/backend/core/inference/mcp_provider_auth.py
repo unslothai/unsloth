@@ -119,6 +119,8 @@ async def bearer(
     url,
     oauth,
     refused = None,
+    *,
+    final_refusal = False,
 ):
     """Serialize refresh with other Studio clients and preserve rotating refresh tokens."""
     if (
@@ -135,6 +137,14 @@ async def bearer(
         await auth._initialize()
         auth.context.oauth_metadata = metadata(url)
         tokens = auth.context.current_tokens
+        if final_refusal:
+            # Another request may have rotated the token while this retry was in flight.
+            if tokens and tokens.access_token == refused:
+                await auth.token_storage_adapter.clear()
+                mcp_client._invalidate_oauth_catalog(
+                    oauth.get("oauth_server_id"), oauth["oauth_session"]
+                )
+            return
         if has_access(tokens, oauth):
             expiry = await auth.token_storage_adapter.get_token_expiry()
             if refused != tokens.access_token and (expiry is None or expiry > time.time() + 30):

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Quantized-export offload with packed GGUF blocks in host RAM next to their int8 codes: the dispatch snapshot and
-the single-device check place those blocks on their GPU (helpers extracted from save.py with ast)."""
+"""Helpers are extracted from save.py with ast."""
 
 import ast
 import os

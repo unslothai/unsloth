@@ -6,27 +6,21 @@ import sys
 
 __all__ = ["apply_debug_distributed_env", "keep_debug_nccl_env"]
 
-# Read at process group / communicator creation, so they only need to precede init_process_group.
+# Read at process group creation, so set these before init_process_group.
 _DEBUG_DISTRIBUTED_ENV = (
     ("TORCH_NCCL_DESYNC_DEBUG", "1"),
     ("TORCH_NCCL_DUMP_ON_TIMEOUT", "1"),
     ("NCCL_DEBUG", "INFO"),
 )
-# Flight recorder ring size. Both names are needed: the recorder reads TORCH_FR_BUFFER_SIZE first
-# (torch >= 2.8), but ProcessGroupNCCL gates dump on timeout on TORCH_NCCL_TRACE_BUFFER_SIZE alone
-# (ProcessGroupNCCL.hpp, through 2.13), the only name torch 2.6 / 2.7 know. Costs torch >= 2.8 one
-# deprecation warning.
+# Both are needed: ProcessGroupNCCL gates dump on timeout on TORCH_NCCL_TRACE_BUFFER_SIZE alone.
 _FR_BUFFER_NAMES = ("TORCH_FR_BUFFER_SIZE", "TORCH_NCCL_TRACE_BUFFER_SIZE")
 _FR_BUFFER_SIZE = "2000"
-# torch 2.15 builds backend "nccl" as ProcessGroupNCCL2, which ignores TORCH_NCCL_DESYNC_DEBUG: a timeout
-# dumps the flight recorder on the timed-out rank only and names no lagging rank. TORCH_DIST_USE_NCCL2=0
-# still selects the legacy ProcessGroupNCCL there, whose watchdog writes the desync report and every
-# rank's dump. torch 2.16 OSS no longer builds the legacy backend, so nothing restores it.
+# torch 2.15 defaults to ProcessGroupNCCL2, which ignores TORCH_NCCL_DESYNC_DEBUG.
 _LEGACY_NCCL_SELECTOR = ("TORCH_DIST_USE_NCCL2", "0")
 
 
 def _torch_version():
-    """(major, minor) of the installed torch, read from its metadata: this runs before torch is imported."""
+    """This runs before torch is imported."""
     try:
         from importlib.metadata import version
         major, minor = version("torch").split(".")[:2]
@@ -40,12 +34,7 @@ def _enabled(environ):
 
 
 def apply_debug_distributed_env(environ = None):
-    """Under UNSLOTH_DEBUG_DISTRIBUTED=1, enable NCCL / c10d hang diagnostics.
-
-    Variables the user already set are left alone. The two flight recorder names are
-    one setting: a value given under either is copied to the other, so an explicit
-    TORCH_NCCL_TRACE_BUFFER_SIZE=0 is not overridden. Returns the names that were set.
-    """
+    """A value under either flight recorder name is copied to the other."""
     environ = os.environ if environ is None else environ
     if not _enabled(environ):
         return []
@@ -55,7 +44,6 @@ def apply_debug_distributed_env(environ = None):
     except Exception:
         initialized = False
     if initialized:
-        # Too late once a process group exists; setenv races NCCL's getenv, so leave it alone.
         print(
             "Unsloth: UNSLOTH_DEBUG_DISTRIBUTED=1 is set but the process group already exists, "
             "so it was not applied. Import unsloth before init_process_group, or export "
@@ -89,12 +77,7 @@ def apply_debug_distributed_env(environ = None):
 
 
 def keep_debug_nccl_env(environ = None):
-    """Under UNSLOTH_DEBUG_DISTRIBUTED=1, snapshot NCCL_DEBUG and return a callable restoring it.
-
-    unsloth_zoo's import sets NCCL_DEBUG=WARN unconditionally when UNSLOTH_ENABLE_LOGGING=1 or
-    UNSLOTH_COMPILE_DEBUG=1, which would drop the INFO logs (or the user's own value) chosen here.
-    Off, or with NCCL_DEBUG unset, the callable does nothing.
-    """
+    """unsloth_zoo's import may set NCCL_DEBUG=WARN; call the returned function after it to restore."""
     environ = os.environ if environ is None else environ
     saved = environ.get("NCCL_DEBUG") if _enabled(environ) else None
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-level merged and LoRA exports under exports/<name> are discovered safely."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ def studio(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def delete(monkeypatch):
-    """The Chat picker's delete: DELETE /api/models/delete-finetuned for an exported row."""
     monkeypatch.setattr(
         models_module, "exports_root", lambda: run_as(OWNER, storage_roots.exports_root)
     )
@@ -41,11 +38,20 @@ def delete(monkeypatch):
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
     client = TestClient(app)
 
-    def _delete(path, export_type = "merged"):
+    def _delete(
+        path,
+        export_type = "merged",
+        gguf_variant = None,
+    ):
         return client.request(
             "DELETE",
             "/api/models/delete-finetuned",
-            json = {"model_path": str(path), "source": "exported", "export_type": export_type},
+            json = {
+                "model_path": str(path),
+                "source": "exported",
+                "export_type": export_type,
+                "gguf_variant": gguf_variant,
+            },
         )
 
     return _delete
@@ -246,6 +252,59 @@ def test_stray_or_hidden_subfolder_does_not_hide_the_export(delete):
     assert names == ["with-hidden", "with-stray"]
     # Removing the row would still take the stray weights: delete stays conservative.
     assert delete(stray).status_code == 409
+
+
+def _make_vision_gguf(directory: Path, *quants: str) -> list[Path]:
+    directory.mkdir(parents = True)
+    for name in ("model.BF16-mmproj.gguf", "export_metadata.json", "Modelfile"):
+        (directory / name).write_bytes(b"{}")
+    weights = [directory / f"model.{quant}.gguf" for quant in quants]
+    for weight in weights:
+        weight.write_bytes(b"GGUF")
+    return weights
+
+
+def test_deleting_the_last_gguf_quant_removes_the_whole_export(delete):
+    run = run_as(OWNER, storage_roots.exports_root) / "run"
+    q4, q8 = _make_vision_gguf(run / "checkpoint-1", "Q4_K_M", "Q8_0")
+
+    assert delete(q4, "gguf", "Q4_K_M").status_code == 200
+    assert sorted(p.name for p in q8.parent.iterdir()) == [
+        "Modelfile",
+        "export_metadata.json",
+        "model.BF16-mmproj.gguf",
+        "model.Q8_0.gguf",
+    ]
+
+    assert delete(q8, "gguf", "Q8_0").status_code == 200
+    assert not run.exists()
+
+
+def test_deleting_the_last_gguf_quant_keeps_files_the_export_did_not_write(delete):
+    export = run_as(OWNER, storage_roots.exports_root) / "run"
+    (q4,) = _make_vision_gguf(export, "Q4_K_M")
+    (export / "notes.txt").write_text("mine", encoding = "utf-8")
+    (export / "mmproj-Other.F16.gguf").write_bytes(b"GGUF")
+    (export / "mmproj-model.F16.gguf").write_bytes(b"GGUF")
+
+    assert delete(q4, "gguf", "Q4_K_M").status_code == 200
+    assert sorted(p.name for p in export.iterdir()) == [
+        "Modelfile",
+        "export_metadata.json",
+        "mmproj-Other.F16.gguf",
+        "notes.txt",
+    ]
+
+
+def test_projector_marker_inside_a_model_name_is_not_stripped(delete):
+    export = run_as(OWNER, storage_roots.exports_root) / "run"
+    export.mkdir(parents = True)
+    weight = export / "a-model.Q4_K_M.gguf"
+    other = export / "mmproj-a-mmproj-model.BF16.gguf"
+    for path in (weight, other, export / "mmproj-a-model.BF16-00001-of-00001.gguf"):
+        path.write_bytes(b"GGUF")
+    assert delete(weight, "gguf", "Q4_K_M").status_code == 200
+    assert list(export.iterdir()) == [other]
 
 
 def test_eagle3_folder_before_its_manifest_is_written():

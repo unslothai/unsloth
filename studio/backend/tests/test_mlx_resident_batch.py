@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Replies joining and leaving a batch the MLX worker keeps open."""
-
 import functools
 import importlib
 import inspect
@@ -33,10 +31,16 @@ def _stub_if_missing(name, attrs):
 
 
 _stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 
 from core.inference import worker  # noqa: E402
 from core.inference.worker import RowRefused  # noqa: E402
 from core.inference.worker import StopLedger  # noqa: E402
+
+try:  # here, while the stub is in place: conftest drops it once this file is collected
+    from core.inference.inference import InferenceBackend  # noqa: E402
+except ImportError:
+    InferenceBackend = None
 
 
 class _RespQueue:
@@ -48,8 +52,6 @@ class _RespQueue:
 
 
 class _Session:
-    """A batch that hands back whatever the test scripted for each reply."""
-
     def __init__(self, *, width):
         self.opened_at = width
         self.rows, self.ending, self.refusals = [], [], []
@@ -249,7 +251,6 @@ IDLE = object()
 
 
 def _run_loop(monkeypatch, backend, cmds):
-    """Drive the real worker loop over a scripted queue."""
     import queue as _stdqueue
 
     from utils.hardware import hardware as _hw
@@ -295,7 +296,6 @@ def _run_loop(monkeypatch, backend, cmds):
 
 
 def test_a_one_slot_load_runs_its_reply_without_ever_opening_a_batch(monkeypatch):
-    """A batch one reply wide is one nothing can join, so it is never opened."""
     backend = _Backend()
 
     resp = _run_loop(monkeypatch, backend, [_cmd("r1", parallel_slots = 1), IDLE])
@@ -361,7 +361,6 @@ _HOLD_CASES = [
 
 @pytest.mark.parametrize("case", _HOLD_CASES)
 def test_the_hold_releases_its_head_and_keeps_its_order(monkeypatch, case):
-    """The hold's whole contract, over the traffic that breaks each part of it."""
     backend = _Backend()
     backend.script = {(name, None): events for name, events in case["script"].items()}
     if "refuse" in case:
@@ -438,7 +437,6 @@ def _run(
 
 
 def test_a_declined_request_set_is_decoded_one_reply_at_a_time():
-    """Reporting the command done without decoding would answer a caller's two."""
     backend, sent = _run("a reply asks for stop sequences")
     kinds = [event["type"] for event in sent if event["type"] != "batch_state"]
     tokens = [event for event in sent if event["type"] == "token"]
@@ -461,7 +459,6 @@ def test_a_declined_request_set_is_decoded_one_reply_at_a_time():
 
 
 def test_a_cancelled_fallback_still_reports_every_row_done():
-    """A row nobody decoded is still a row somebody is waiting on."""
     _backend, sent = _run("a reply asks for stop sequences", cancelled = True)
 
     assert [event["type"] for event in sent if event["type"] != "batch_state"] == [
@@ -474,8 +471,6 @@ def test_a_cancelled_fallback_still_reports_every_row_done():
 
 
 def test_a_batch_that_will_not_open_still_answers_the_reply(monkeypatch):
-    """Building the batch is what fails, and the reply predates any batch existing."""
-
     def refuse(**_kwargs):
         raise RuntimeError("BatchGenerator.insert missing")
 
@@ -488,11 +483,11 @@ def test_a_batch_that_will_not_open_still_answers_the_reply(monkeypatch):
 
 
 def test_a_row_override_the_backend_cannot_take_is_dropped_not_raised():
-    """The route varies the seed per row, and the fallback decodes on backends without one."""
-    InferenceBackend = pytest.importorskip("core.inference.inference").InferenceBackend
+    if InferenceBackend is None:
+        pytest.skip(reason = "core.inference.inference cannot be imported here")
 
     class _NoSeedBackend(_DecliningBackend):
-        """Transformers-shaped: wraps() carries the real signature, which declares no seed."""
+        """wraps() carries the real signature, which declares no seed."""
 
         @functools.wraps(InferenceBackend.generate_chat_response)
         def generate_chat_response(self, *args, **kwargs):
@@ -506,7 +501,6 @@ def test_a_row_override_the_backend_cannot_take_is_dropped_not_raised():
 
 
 def test_a_count_is_refused_while_the_batch_decodes(monkeypatch):
-    """Dispatched generations hold no orchestrator lock, so the loop keeps its promise."""
     backend = _Backend(script = {("r1", None): ["a", None]})
     backend.count_chat_tokens, backend.active_model_name = (lambda *a, **k: 7), "m"
     count = {"type": "count_tokens", "request_id": "c1", "messages": []}
@@ -592,3 +586,13 @@ def test_only_a_screenshot_request_its_context_affords_reaches_the_model_as_take
     replies = _queue.Queue()
     worker._handle_image_tokens(_Undeclared(16384), {"width": 8, "height": 8}, replies)
     assert {"tokens", "error"}.isdisjoint(replies.get()), "an engine without the budget must say so"
+    engine = _Shots(16384)
+    engine.image_tokens = lambda width, height, screenshot = True: 1120 if screenshot else 280
+    for asked, tokens in (({}, 1120), ({"screenshot": True}, 1120), ({"screenshot": False}, 280)):
+        worker._handle_image_tokens(engine, {"width": 8, "height": 8, **asked}, replies)
+        assert replies.get()["tokens"] == tokens
+
+
+def test_the_fake_unsloth_does_not_outlive_collection():
+    """find_spec("unsloth") raises on a module without a spec, for every later test."""
+    assert getattr(sys.modules.get("unsloth"), "__spec__", True) is not None

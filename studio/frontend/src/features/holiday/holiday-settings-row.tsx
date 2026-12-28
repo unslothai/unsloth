@@ -56,7 +56,7 @@ export function HolidayNavSettingsRow() {
       <HugeiconsIcon
         icon={phase === "christmas" ? GiftIcon : SnowflakeIcon}
         strokeWidth={1.75}
-        className="size-4 text-foreground/80"
+        className="ml-2 size-4 text-foreground/80"
       />
       <span className="text-ui-13 text-foreground">{label}</span>
       <Switch

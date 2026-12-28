@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Evaluates language models on the combined AIME dataset: test2024, test2025-I and test2025-II."""
 
 import json

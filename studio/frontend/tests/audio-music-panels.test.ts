@@ -169,16 +169,18 @@ test("the steps range follows the declared range and recommended default", () =>
   );
 });
 
-test("the Music studio's Advanced hides speech sampling it never sends", () => {
-  const page = readSrc("features/audio/pages/music-page.tsx");
-  assert.match(
-    page,
-    /musicGeneration=\{false\}\s*samplingControls=\{false\}\s*inputs=\{\s*<MusicStudioInputs/,
+test("every box that takes a recording lets go of the mic when Audio is hidden", () => {
+  const boxes = readSrc("features/audio/simple/tool-boxes.tsx");
+  assert.equal(
+    boxes.match(/<(?:SourceBox|SongChange)$/gm)?.length,
+    boxes.match(/^\s+active=\{active\}$/gm)?.length,
   );
-});
-
-test("Music's source card releases the mic when Audio is hidden, as Clone's does", () => {
-  const host = readSrc("features/audio/audio-page.tsx");
-  assert.match(host, /<AudioActiveProvider value=\{active\}>\s*<MusicRail/);
-  assert.match(host, /<AudioActiveProvider value=\{active\}>\s*<CloneRail/);
+  assert.match(
+    readSrc("features/audio/audio-page.tsx"),
+    /<AudioPageShownProvider value=\{active\}>/,
+  );
+  assert.match(
+    readSrc("features/audio/tools/clone-panels.tsx"),
+    /const shown = useAudioPageShown\(\);[\s\S]*?active=\{shown\}/,
+  );
 });

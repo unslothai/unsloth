@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/conftest.py re-sets the worker's torch thread count after every test.
-
-torch.set_num_threads on any thread (CpuStepEngine's worker sets its own) also stores ATen's process-wide count,
-which every new thread and every Inductor CPU kernel's first call inherit. A flex_attention kernel compiled at the
-worker's share and then run wider overran its per-thread scratch and aborted the worker (gemma3 flex tests after
-tests/test_cpu_optimizer_step_ga_stage_cap.py). The two tests run in order on one worker: the first leaks a wider
-count from a side thread, the second checks a fresh thread no longer inherits it."""
+"""Side threads' set_num_threads can abort flex_attention."""
 
 import threading
 
@@ -40,7 +34,6 @@ def test_1_a_side_thread_widens_the_process_count():
     worker = threading.Thread(target = lambda: torch.set_num_threads(main + 2))
     worker.start()
     worker.join()
-    # The main thread does not see it, but a thread started now does: this is the leak.
     assert torch.get_num_threads() == main
     assert _fresh_thread_count() == main + 2
 

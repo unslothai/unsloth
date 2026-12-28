@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gloo CPU tensor parallel vs one process: MoE experts sharded by index, padding, kill switch, dropped reduction."""
-
 import multiprocessing
 import os
 
@@ -68,9 +66,9 @@ def _case_parity(
         os.environ["UNSLOTH_TP_MOE_SHARD"] = "0"
     else:
         os.environ.pop("UNSLOTH_TP_MOE_SHARD", None)
-    if fault == "reduce":  # the partial expert outputs are never summed over tp
+    if fault == "reduce":
         tpn._experts_reduce = lambda y, group: y
-    elif fault == "copy":  # the experts' input / routing-weight gradients are never summed over tp
+    elif fault == "copy":
         tpn._experts_copy = lambda x, group: x
     overrides = _overrides(experts, aux)
     ref = build(QWEN3_MOE, overrides, **MOE_LORA)
@@ -212,17 +210,16 @@ def _check_parity(results):
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-5, atol = 1e-5, msg = name)
         assert losses == pytest.approx(ref_losses, rel = 1e-5, abs = 1e-5), (rank, losses, ref_losses)
         assert norms[0] == pytest.approx(ref_norms[0], rel = 1e-5), (rank, norms, ref_norms)
-        # Later AdamW steps amplify fp32 reduction-order noise (replicated path too); step-1 checks catch reductions.
+        # Later AdamW steps amplify fp32 reduction-order noise, so only step 1 is checked tightly.
         assert norms == pytest.approx(ref_norms, rel = 2e-3), (rank, norms, ref_norms)
         assert res["generated"] == (1, 4)
         worst = tuple(max(a, b) for a, b in zip(worst, _diffs(res)))
-    # Before any step the saved adapter must match exactly (gather, lora_B unpermute, padding trim).
     saved_tp, saved_ref = results[0]["saved0_tp"], results[0]["saved0_ref"]
     assert set(saved_tp) == set(saved_ref)
     for key in saved_ref:
-        assert saved_tp[key].shape == saved_ref[key].shape, key  # padding experts dropped on save
+        assert saved_tp[key].shape == saved_ref[key].shape, key
         torch.testing.assert_close(saved_tp[key], saved_ref[key], rtol = 0, atol = 0, msg = key)
-    # After AdamW steps only the layout: g / sqrt(v) amplifies reduction-order noise up to ~lr.
+    # After AdamW steps check only the layout: g / sqrt(v) amplifies reduction-order noise.
     saved_tp, saved_ref = results[0]["saved_tp"], results[0]["saved_ref"]
     assert set(saved_tp) == set(saved_ref)
     for key in saved_ref:
@@ -293,7 +290,6 @@ def test_kill_switch_keeps_experts_replicated():
 
 
 def test_unfused_experts_stay_replicated_and_match_one_process():
-    """transformers 4.x per-expert modules: never sharded (whatever the switch says), output mean path, parity."""
     if not _FUSED:
         try:
             _require_fused_experts()
@@ -320,12 +316,12 @@ def test_dropped_backward_reduction_breaks_grad_parity():
     results = _spawn("parity", 2, experts = 4, fault = "copy")
     _check_sharded(results, 4, 2)
     diffs = [_diffs(res) for res in results]
-    assert max(d[0] for d in diffs) < 1e-5, diffs  # the forward is untouched
+    assert max(d[0] for d in diffs) < 1e-5, diffs
     assert max(d[1] for d in diffs) > 1e-3, diffs
 
 
 class _Experts(torch.nn.Module):
-    """A fused experts module; `dense` reads routing weights as [tokens, experts] (indexed by expert id)."""
+    """`dense` reads routing weights as [tokens, experts], indexed by expert id."""
 
     def __init__(self, experts, hidden, dense):
         super().__init__()
@@ -565,3 +561,54 @@ def test_lora_b_layout_is_resolved_per_wrapper(monkeypatch):
     assert tpn._lora_b_layout(wrapper, "default") == "rank_major"
     assert calls == [(wrapper, "default")]
     assert tpn._lora_b_layout() == "grouped_by_expert"
+
+
+def test_routed_rows_stay_out_of_compiled_layers(monkeypatch):
+    import types
+
+    from torch.utils.checkpoint import checkpoint
+
+    monkeypatch.setattr(tpn, "_experts_copy", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_experts_reduce", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: None)
+    E, H, T, local = 4, 3, 40, 2
+    rows_per_layer = (11, 17, 23, 29)
+    traced = []
+
+    def backend(graph, inputs):
+        traced.extend(tuple(t.shape) for t in inputs if isinstance(t, torch.Tensor))
+        return graph.forward
+
+    def layer(experts, hidden, index, weights):
+        return hidden + experts(torch.tanh(hidden), index, weights)
+
+    compiled = torch.compile(layer, backend = backend)
+    torch.manual_seed(0)
+    hidden = start = torch.randn(T, H, requires_grad = True)
+    plain = start.detach().clone().requires_grad_(True)
+    reference = plain
+    for rows in rows_per_layer:
+        prior = _Experts(local, H, dense = False)
+        shard = types.SimpleNamespace(
+            block = torch.nn.Module(),
+            leaf = prior,
+            group = None,
+            lo = 0,
+            hi = local,
+            per_rank = local,
+            experts = E,
+            swaps = [],
+            frozen = {},
+            by_expert = None,
+        )
+        experts = tpn._tp_experts_forward(shard, prior.forward)
+        index = torch.full((T, 1), E - 1)
+        index[:rows] = torch.arange(rows)[:, None] % local
+        weights = torch.rand(T, 1)
+        hidden = checkpoint(compiled, experts, hidden, index, weights, use_reentrant = False)
+        reference = layer(experts, reference, index, weights)
+    hidden.square().sum().backward()
+    reference.square().sum().backward()
+    assert traced, "the layer did not compile"
+    assert not [s for s in traced if s and s[0] in rows_per_layer], traced
+    torch.testing.assert_close(start.grad, plain.grad, rtol = 1e-5, atol = 1e-5)

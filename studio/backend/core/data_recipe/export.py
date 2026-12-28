@@ -31,7 +31,7 @@ class RecipeDatasetExportError(ValueError):
 
 
 class _JsonNumber(str):
-    """A validated JSON number that must be emitted without string quotes."""
+    """A validated JSON number, emitted unquoted."""
 
 
 def _parquet_dir(dataset_path: Path) -> Path:
@@ -44,8 +44,7 @@ def _parquet_dir(dataset_path: Path) -> Path:
 
 
 def _parquet_files(parquet_dir: Path) -> list[Path]:
-    """The real shards, without the ``._batch.parquet`` companions a macOS volume leaves beside
-    them: the glob matches those but no reader can parse one. Same call the worker makes."""
+    """Skips macOS ._*.parquet companions, which the glob matches but no reader can parse."""
     return drop_appledouble_metadata(sorted(parquet_dir.glob("*.parquet")))
 
 
@@ -96,8 +95,7 @@ class _TooDeep(Exception):
 
 
 def _is_plain_json(value: Any, depth: int = 0) -> bool:
-    """Exact str / int / bool / None / finite float leaves under str-keyed dicts and lists, which
-    one ``json.dumps`` writes byte-for-byte as the sanitize + per-value path does."""
+    """True only where one json.dumps matches the sanitize + per-value path byte for byte."""
     value_type = type(value)
     if value_type is str or value_type is int or value_type is bool or value is None:
         return True
@@ -169,14 +167,12 @@ def _json_dumps_row(row: dict[str, Any]) -> str:
 
 
 def write_jsonl_rows(handle, rows: list[dict[str, Any]]) -> None:
-    """Write JSONL rows with the same durable value encoding used for parquet artifacts."""
     for row in rows:
         handle.write(_json_dumps_row(row))
         handle.write("\n")
 
 
 def _write_jsonl_from_parquet(parquet_dir: Path, destination: Path) -> None:
-    """Stream sorted parquet shards through the one supported JSONL reader."""
     try:
         import pyarrow.parquet as pyarrow_parquet  # type: ignore
     except ImportError as exc:
@@ -223,8 +219,7 @@ def _processor_parquet_dirs(dataset_path: Path) -> list[Path]:
 
 
 def download_filename(*, artifact_path: str, export_format: ExportFormat, stem: str) -> str:
-    """The name the export will have, and the checks ``build_dataset_download`` will make, so a
-    run whose shards are gone is refused while the caller can still be told."""
+    """Makes build_dataset_download's checks early, so missing shards are refused while the caller can be told."""
     try:
         dataset_path = _resolve_recipe_artifact_path(artifact_path)
     except RecipeDatasetPublishError as exc:
@@ -245,7 +240,7 @@ def _add_images_to_archive(archive: zipfile.ZipFile, dataset_path: Path) -> None
         if not image_file.is_file():
             continue
         relative_path = image_file.relative_to(images_dir)
-        # Stored, not deflated: deflating already-compressed images bought nothing and cost 7x.
+        # Stored, since deflating already-compressed images gains nothing.
         archive.write(
             image_file,
             arcname = str(Path("images") / relative_path),

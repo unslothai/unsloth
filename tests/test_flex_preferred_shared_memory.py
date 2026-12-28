@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Gemma 3 keeps flex attention only where its head_dim 256 template fits the card (#14439)."""
 
 from types import SimpleNamespace
 from unittest import mock
@@ -21,7 +20,6 @@ class SupportsFlex:
 L4 = 101376
 A100 = 166912
 B200 = 232448
-# capability per shared memory class, so the sm8x small-tile gate sees a real-looking card
 CAPABILITY = {L4: (8, 9), A100: (8, 0), B200: (10, 0)}
 
 
@@ -62,7 +60,6 @@ def _resolve(config):
 
 @pytest.mark.parametrize("torch_version,env", [("2.9.1", ""), ("2.14.0", "0")])
 def test_gemma3_leaves_flex_where_the_template_does_not_fit(cards, monkeypatch, torch_version, env):
-    # Without the sm8x small tiles (torch < 2.10, or switched off) the default template must not run.
     monkeypatch.setattr(_utils.torch, "__version__", torch_version)
     monkeypatch.setenv("UNSLOTH_FLEX_SMALL_SMEM_TILES", env)
     cards(L4)
@@ -116,7 +113,7 @@ def test_rocm_cpu_and_a_failing_probe_keep_flex(cards, monkeypatch):
 
 
 def test_l4_float32_gemma3_does_not_get_the_small_tiles(cards, monkeypatch):
-    # fp32 small tiles overflow L4 smem ("No valid triton configs"), so fp32 keeps eager.
+    # fp32 small tiles overflow L4 shared memory, so fp32 keeps eager.
     import torch
 
     monkeypatch.setattr(_utils.torch, "__version__", "2.10.0+cu130")
@@ -135,6 +132,5 @@ def test_l4_float32_gemma3_does_not_get_the_small_tiles(cards, monkeypatch):
     assert resolve(torch.bfloat16) == "eager"
     monkeypatch.delenv("UNSLOTH_FORCE_FLOAT32")
     cards(A100)
-    # A100 float32 at head_dim 256 leaves flex_attention (slow compile); bf16 keeps it.
     assert resolve(torch.float32) == "eager"
     assert resolve(torch.bfloat16) == "flex_attention"

@@ -206,10 +206,10 @@ def test_image_and_audio_share_one_note():
 def test_independent_structured_content_is_kept_beside_attachments():
     flat = _flatten_result(_result(_image(), structured = {"rows": 3, "max": 41.5}))
     body, payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)
-    assert body == "{'rows': 3, 'max': 41.5}\n[1 image returned]"
+    assert body == '{"rows": 3, "max": 41.5}\n[1 image returned]'
     assert json.loads(payload) == [{"data": PNG_B64, "mimeType": "image/png"}]
     assert _flatten_result(_result(_audio(), structured = {"duration_s": 1.0})) == (
-        "{'duration_s': 1.0}\n[audio attachment (audio/wav) not shown to the model]"
+        '{"duration_s": 1.0}\n[audio attachment (audio/wav) not shown to the model]'
     )
 
 
@@ -233,7 +233,7 @@ def test_partially_mirrored_structured_content_keeps_its_own_fields():
     }
     flat = _flatten_result(_result(_audio(), structured = structured))
     assert flat == (
-        "{'duration_s': 1.0, 'transcript': 'hello'}\n"
+        '{"duration_s": 1.0, "transcript": "hello"}\n'
         "[audio attachment (audio/wav) not shown to the model]"
     )
     blob = _blob_resource(mime = "application/pdf", uri = "file:///out/report.pdf")
@@ -257,15 +257,15 @@ def test_partially_mirrored_structured_content_keeps_its_own_fields():
         "content": [{"type": "audio", "data": WAV_B64, "mimeType": "audio/wav"}],
     }
     assert _flatten_result(_result(_audio(), structured = wrapped)) == (
-        "{'type': 'success'}\n[audio attachment (audio/wav) not shown to the model]"
+        '{"type": "success"}\n[audio attachment (audio/wav) not shown to the model]'
     )
     nested = {"type": "success", "attachment": {"type": "audio", "data": WAV_B64}}
     assert _flatten_result(_result(_audio(), structured = nested)) == (
-        "{'type': 'success'}\n[audio attachment (audio/wav) not shown to the model]"
+        '{"type": "success"}\n[audio attachment (audio/wav) not shown to the model]'
     )
     colocated = {"type": "audio", "data": WAV_B64, "mimeType": "audio/wav", "transcript": "hello"}
     assert _flatten_result(_result(_audio(), structured = colocated)) == (
-        "{'transcript': 'hello'}\n[audio attachment (audio/wav) not shown to the model]"
+        '{"transcript": "hello"}\n[audio attachment (audio/wav) not shown to the model]'
     )
     inner = {
         "content": [
@@ -281,7 +281,7 @@ def test_partially_mirrored_structured_content_keeps_its_own_fields():
         ]
     }
     assert _flatten_result(_result(blob, structured = inner)) == (
-        "{'content': [{'resource': {'pages': 12}}]}\n"
+        '{"content": [{"resource": {"pages": 12}}]}\n'
         "[file attachment (application/pdf) <file:///out/report.pdf> not shown to the model]"
     )
 
@@ -294,7 +294,7 @@ def test_audio_only_error_keeps_error_prefix():
 
 def test_structured_content_fallback_still_used():
     flat = _flatten_result(_result(structured = {"ok": True}))
-    assert flat == "{'ok': True}"
+    assert flat == '{"ok": true}'
 
 
 def test_call_tool_sync_passes_raise_on_error_false_and_keeps_error_images(monkeypatch):
@@ -425,17 +425,19 @@ def test_resource_link_keeps_its_uri():
 
 def test_resource_link_does_not_displace_structured_content():
     flat = _flatten_result(_result(_resource_link(), structured = {"path": "/out/gen.png"}))
-    assert flat == "[resource: <file:///out/gen.png>]\n{'path': '/out/gen.png'}"
+    assert flat == '[resource: <file:///out/gen.png>]\n{"path": "/out/gen.png"}'
 
 
 def test_independent_structured_content_is_kept_beside_status_text():
     flat = _flatten_result(_result(_resource_link(), _text("done"), structured = {"total": 42}))
-    assert flat == "[resource: <file:///out/gen.png>]\ndone\n{'total': 42}"
+    assert flat == '[resource: <file:///out/gen.png>]\ndone\n{"total": 42}'
+    flat = _flatten_result(_result(_text("42"), structured = {"temperatureF": "42"}))
+    assert flat == '42\n{"temperatureF": "42"}'
 
 
 def test_structured_content_keeps_the_tool_error_prefix():
     flat = _flatten_result(_result(_text("Error: request failed"), structured = {"code": "E_FAIL"}))
-    assert flat == "Error: request failed\n{'code': 'E_FAIL'}"
+    assert flat == 'Error: request failed\n{"code": "E_FAIL"}'
     assert is_tool_error(flat)
 
 
@@ -458,7 +460,7 @@ def test_unwrapped_split_list_only_drops_complete_mirrors():
     assert (
         _flatten_result(_result(first, second, structured = rows)) == f"{first.text}\n{second.text}"
     )
-    assert _flatten_result(_result(first, structured = rows)) == f"{first.text}\n{rows}"
+    assert _flatten_result(_result(first, structured = rows)) == f"{first.text}\n{json.dumps(rows)}"
     assert _flatten_result(_result(_text("[true]"), structured = [1])) == "[true]\n[1]"
 
 
@@ -525,7 +527,7 @@ def test_json_wrapped_result_text_is_not_duplicated():
 
 def test_json_boolean_and_number_are_distinct_results():
     text = '{"ok": true}'
-    assert _flatten_result(_result(_text(text), structured = {"ok": 1})) == f"{text}\n{{'ok': 1}}"
+    assert _flatten_result(_result(_text(text), structured = {"ok": 1})) == f'{text}\n{{"ok": 1}}'
 
 
 def test_wrapped_list_mirrored_as_separate_blocks_is_not_duplicated():
@@ -540,7 +542,7 @@ def test_a_partial_text_list_keeps_its_structured_result():
     structured = {"result": [{"id": 1}, {"id": 2}]}
     assert (
         _flatten_result(_result(_text(first_row), structured = structured))
-        == f"{first_row}\n{structured}"
+        == f"{first_row}\n{json.dumps(structured)}"
     )
 
 
@@ -765,3 +767,23 @@ def test_lifted_image_follows_block_images_so_a_widget_keeps_its_own():
     )
     payload = json.loads(flat.split("\n" + MCP_IMAGES_SENTINEL, 1)[1])
     assert [p["data"] for p in payload] == [PNG_B64, BIG_PNG_B64]
+
+
+def test_inline_copy_of_an_image_block_is_not_added_twice():
+    other = PNG_B64 + "B" * 4096
+    flat = _flatten_result(
+        _result(_image(BIG_PNG_B64), _text(_unreal_capture()), _text(_unreal_capture(other)))
+    )
+    body, payload = flat.split("\n" + MCP_IMAGES_SENTINEL, 1)
+    assert body.endswith("[2 images returned]")
+    assert [p["data"] for p in json.loads(payload)] == [BIG_PNG_B64, other]
+
+
+def test_filesystem_style_content_mirror_is_not_duplicated():
+    text = "line one\nline two"
+    assert _flatten_result(_result(_text(text), structured = {"content": text})) == text
+    extra = {"content": text, "size": len(text)}
+    assert _flatten_result(_result(_text(text), structured = extra)) == f"{text}\n{json.dumps(extra)}"
+    assert _flatten_result(_result(_text("ok"), structured = {"content": "other"})) == (
+        'ok\n{"content": "other"}'
+    )

@@ -146,7 +146,8 @@ def _make_generation(
     self.accelerator = types.SimpleNamespace(
         state = types.SimpleNamespace(deepspeed_plugin = deepspeed, fsdp_plugin = fsdp)
     )
-    self.model = types.SimpleNamespace(peft_config = {"default": object()} if peft else None)
+    self.model = torch.nn.Module()  # its own parameters are the stand-ins of _iter_named_params
+    self.model.peft_config = {"default": object()} if peft else None
     self._iter_named_params = lambda: iter(params)
     return self
 

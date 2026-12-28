@@ -6,6 +6,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type FC, Fragment, type ReactNode, type Ref, useState } from "react";
+import { createPortal } from "react-dom";
 
 /** A `<details>` summary: label, a right chevron beside it that turns down while open, and an optional value at the end. */
 export function DisclosureSummary({
@@ -30,7 +31,11 @@ export function DisclosureSummary({
         strokeWidth={1.75}
         className="size-3.5 shrink-0 text-muted-foreground transition-[transform,color] group-hover/disclosure:text-foreground [details[open]>summary>&]:rotate-90"
       />
-      {value != null ? <span className="ml-auto shrink-0 pl-3 tabular-nums text-muted-foreground">{value}</span> : null}
+      {value != null ? (
+        <span className="ml-auto shrink-0 pl-3 tabular-nums text-muted-foreground">
+          {value}
+        </span>
+      ) : null}
     </summary>
   );
 }
@@ -59,7 +64,11 @@ export type ContextSummaryData = {
     detail?: ReactNode;
   }[];
   reserve?: { tokens: number; label: string; freeLabel?: string };
-  inventories?: readonly { key: string; label: string; items: readonly string[] }[];
+  inventories?: readonly {
+    key: string;
+    label: string;
+    items: readonly string[];
+  }[];
   compactAt?: number | null;
   prompt?: string | null;
 };
@@ -72,6 +81,8 @@ export function ContextSummary({
   className,
   exactCounts = false,
   technicalDetails,
+  technicalHost,
+  beforeDetails,
   ref,
 }: {
   data?: ContextSummaryData;
@@ -81,6 +92,8 @@ export function ContextSummary({
   className?: string;
   exactCounts?: boolean;
   technicalDetails?: ReactNode;
+  technicalHost?: HTMLElement | null;
+  beforeDetails?: ReactNode;
   ref?: Ref<HTMLElement>;
 }) {
   const t = useT();
@@ -102,11 +115,18 @@ export function ContextSummary({
           heading={heading}
           exactCounts={exactCounts}
           technicalDetails={technicalDetails}
+          technicalHost={technicalHost}
+          beforeDetails={beforeDetails}
         />
       ) : (
         <>
           {heading}
-          {status && <p role="status" className="text-muted-foreground">{status}</p>}
+          {status && (
+            <p role="status" className="text-muted-foreground">
+              {status}
+            </p>
+          )}
+          {beforeDetails}
         </>
       )}
       {children}
@@ -137,11 +157,15 @@ function Breakdown({
   heading,
   exactCounts,
   technicalDetails,
+  technicalHost,
+  beforeDetails,
 }: {
   data: ContextSummaryData;
   heading: ReactNode;
   exactCounts: boolean;
   technicalDetails?: ReactNode;
+  technicalHost?: HTMLElement | null;
+  beforeDetails?: ReactNode;
 }) {
   const t = useT();
   const { capacity, used, compactAt, prompt } = data;
@@ -155,12 +179,17 @@ function Breakdown({
       tokens: unused - reserved,
       color: "color-mix(in oklab, var(--muted-foreground) 25%, transparent)",
     },
-    ...(data.reserve ? [{
-      key: "reserve",
-      label: data.reserve.label,
-      tokens: reserved,
-      color: "color-mix(in oklab, var(--muted-foreground) 50%, transparent)",
-    }] : []),
+    ...(data.reserve
+      ? [
+          {
+            key: "reserve",
+            label: data.reserve.label,
+            tokens: reserved,
+            color:
+              "color-mix(in oklab, var(--muted-foreground) 50%, transparent)",
+          },
+        ]
+      : []),
   ];
   const percent = Math.min(100, Math.round((100 * used) / capacity));
   const formatTokens = exactCounts ? exactTokenLabel : tokenLabel;
@@ -173,6 +202,32 @@ function Breakdown({
     compactAt != null && compactAt > 0
       ? t("context.compactsAt", { tokens: format(compactAt) })
       : null;
+  const technical = technicalDetails ? (
+    <details className="border-t border-border/60 pt-2.5">
+      <DisclosureSummary className="text-ui-13 font-normal leading-5">
+        {t("common.technicalDetails")}
+      </DisclosureSummary>
+      <div className="mt-2 grid gap-2">
+        <p>{exactSummary}</p>
+        <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
+          {rows.map(({ key, label, tokens }) => (
+            <Fragment key={key}>
+              <dt>{label}</dt>
+              <dd className="text-right tabular-nums">
+                {exactTokenLabel(tokens)}
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
+        {compactAt != null && compactAt > 0 && (
+          <p>{compactionLabel(exactTokenLabel)}</p>
+        )}
+        <div className="border-t border-border/60 pt-2">
+          {technicalDetails}
+        </div>
+      </div>
+    </details>
+  ) : null;
   return (
     <>
       <div className="grid gap-2">
@@ -190,18 +245,11 @@ function Breakdown({
               </span>
             </div>
           </div>
-          <div className="relative" aria-hidden="true">
-            <div
-              className="h-1 rounded-full rtl:-scale-x-100"
-              style={{ background: trackBackground(rows) }}
-            />
-            {compactAt != null && compactAt > 0 && (
-              <div
-                className="absolute -inset-y-0.5 w-px bg-muted-foreground"
-                style={{ insetInlineStart: `${Math.min(100, (100 * compactAt) / capacity)}%` }}
-              />
-            )}
-          </div>
+          <div
+            aria-hidden="true"
+            className="h-1 rounded-full rtl:-scale-x-100"
+            style={{ background: trackBackground(rows) }}
+          />
         </div>
         <dl className="mt-0.5 grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-3 gap-y-1">
           {rows.map(({ key, ...row }) => (
@@ -214,17 +262,25 @@ function Breakdown({
           ))}
         </dl>
       </div>
-      {data.inventories?.filter((group) => group.items.length > 0).map((group) => (
-        <details key={group.key}>
-          <DisclosureSummary value={group.items.length}>{group.label}</DisclosureSummary>
-          <ul className="mt-1 max-h-40 overflow-y-auto text-xs leading-5 text-muted-foreground">
-            {group.items.map((item, index) => <li key={index} className="break-words">{item}</li>)}
-          </ul>
-        </details>
-      ))}
-      {((compactAt != null && compactAt > 0) || prompt) && (
+      {data.inventories
+        ?.filter((group) => group.items.length > 0)
+        .map((group) => (
+          <details key={group.key}>
+            <DisclosureSummary value={group.items.length}>
+              {group.label}
+            </DisclosureSummary>
+            <ul className="mt-1 max-h-40 overflow-y-auto text-xs leading-5 text-muted-foreground">
+              {group.items.map((item, index) => (
+                <li key={index} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      {((!beforeDetails && compactAt != null && compactAt > 0) || prompt) && (
         <div className="grid gap-1 text-xs leading-4 text-muted-foreground">
-          {compactAt != null && compactAt > 0 && (
+          {!beforeDetails && compactAt != null && compactAt > 0 && (
             <p title={compactAt.toLocaleString()}>
               {compactionLabel(formatTokens)}
             </p>
@@ -232,28 +288,8 @@ function Breakdown({
           {prompt && <PromptToggle prompt={prompt} />}
         </div>
       )}
-      {technicalDetails && (
-        <details className="border-t border-border/60 pt-2.5">
-          <DisclosureSummary className="text-ui-13 font-normal leading-5">
-            {t("common.technicalDetails")}
-          </DisclosureSummary>
-          <div className="mt-2 grid gap-2">
-            <p>{exactSummary}</p>
-            <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
-              {rows.map(({ key, label, tokens }) => (
-                <Fragment key={key}>
-                  <dt>{label}</dt>
-                  <dd className="text-right tabular-nums">{exactTokenLabel(tokens)}</dd>
-                </Fragment>
-              ))}
-            </dl>
-            {compactAt != null && compactAt > 0 && (
-              <p>{compactionLabel(exactTokenLabel)}</p>
-            )}
-            <div className="border-t border-border/60 pt-2">{technicalDetails}</div>
-          </div>
-        </details>
-      )}
+      {beforeDetails}
+      {technicalHost && technical ? createPortal(technical, technicalHost) : technical}
     </>
   );
 }
@@ -327,9 +363,17 @@ const PromptToggle: FC<{ prompt: string }> = ({ prompt }) => {
           type="button"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
-          className={TEXT_BUTTON}
+          className={cn(TEXT_BUTTON, "group/prompt flex items-center gap-1")}
         >
           {open ? t("context.hidePrompt") : t("context.showPrompt")}
+          <HugeiconsIcon
+            icon={ChevronRightStandardIcon}
+            strokeWidth={1.75}
+            className={cn(
+              "size-3.5 shrink-0 transition-transform",
+              open && "rotate-90",
+            )}
+          />
         </button>
         {open ? (
           <button
@@ -342,9 +386,11 @@ const PromptToggle: FC<{ prompt: string }> = ({ prompt }) => {
         ) : null}
       </div>
       {open ? (
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-[12px] bg-muted px-3 py-2 font-mono">
-          {prompt}
-        </pre>
+        <div className="overflow-hidden rounded-[12px] bg-muted">
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-ui-11 leading-4">
+            {prompt}
+          </pre>
+        </div>
       ) : null}
     </div>
   );

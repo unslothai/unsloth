@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A scoped job must not complete with no weights when snapshot_download returns an existing folder."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +25,6 @@ COMMIT = "c" * 40
 
 
 def _offline_worker(monkeypatch, tmp_path):
-    """Metadata lookups all fail and the Hub cache is a tmp dir."""
     monkeypatch.setattr(
         hf_download,
         "_model_info_with_retry",
@@ -50,7 +47,7 @@ def _offline_worker(monkeypatch, tmp_path):
 
 @pytest.fixture()
 def offline(monkeypatch, tmp_path):
-    """An earlier download left refs/main and its snapshot: offline, the worker pins that commit (#16422)."""
+    """Offline, the worker pins the commit in refs/main (#16422)."""
     repo_dir = _offline_worker(monkeypatch, tmp_path)
     (repo_dir / "refs").mkdir(parents = True)
     (repo_dir / "refs" / "main").write_text(COMMIT, encoding = "utf-8")
@@ -68,7 +65,7 @@ def _run(scope = "diffusion"):
 
 
 def test_offline_with_no_cached_revision_refuses_before_downloading(monkeypatch, tmp_path):
-    """No metadata and no refs/main: there is no immutable revision to pin, so nothing is fetched."""
+    """No metadata and no refs/main means no immutable revision to pin."""
     _offline_worker(monkeypatch, tmp_path)
     calls = []
 

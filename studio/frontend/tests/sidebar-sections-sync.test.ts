@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import type { SidebarDropPlace } from "../src/features/chat/lib/sidebar-drag.ts";
 import * as rowQuery from "../src/features/chat/utils/sidebar-row-query.ts";

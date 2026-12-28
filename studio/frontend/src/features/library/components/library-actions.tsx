@@ -17,12 +17,13 @@ import {
   ArrowTurnBackwardIcon,
   Download01Icon,
   Edit03Icon,
+  FlimSlateIcon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon, FolderAddIcon, FolderClosedIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { LibraryFolder } from "../api";
 import { hasImagePreview, isDeletable, isFileItem, isModelItem } from "../file-kind";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
@@ -62,7 +63,7 @@ function currentFolderId(target: LibraryTarget): string | null {
   return target.kind === "item" ? target.item.folderId : target.folder.parentId;
 }
 
-export function LibraryActionsMenu({
+export const LibraryActionsMenu = memo(function LibraryActionsMenu({
   target,
   variant,
   className,
@@ -97,9 +98,9 @@ export function LibraryActionsMenu({
             variant === "overlay"
               ? cn(
                   OVERLAY_CONTROL,
-                  "size-8 text-muted-foreground opacity-0 hover:text-foreground group-hover/library-card:opacity-100 dark:text-white dark:hover:bg-neutral-600",
+                  "size-8 text-muted-foreground opacity-0 hover:text-foreground group-hover/library-card:opacity-100 pointer-coarse:opacity-100 dark:text-white dark:hover:bg-neutral-600",
                 )
-              : "size-8 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/library-row:opacity-100",
+              : "size-8 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/library-row:opacity-100 pointer-coarse:opacity-100",
             className,
           )}
         >
@@ -116,10 +117,16 @@ export function LibraryActionsMenu({
           {t(item && isModelItem(item) ? "library.menu.chatWithModel" : "library.menu.chatAboutThis")}
         </DropdownMenuItem>
         {item && hasImagePreview(item) && (
-          <DropdownMenuItem onSelect={() => actions.editImage(item)}>
-            <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className={ICON} />
-            {t("library.menu.editImage")}
-          </DropdownMenuItem>
+          <>
+            <DropdownMenuItem onSelect={() => actions.editImage(item)}>
+              <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className={ICON} />
+              {t("library.menu.editImage")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => actions.makeVideo(item)}>
+              <HugeiconsIcon icon={FlimSlateIcon} strokeWidth={1.75} className={ICON} />
+              {t("library.menu.makeVideo")}
+            </DropdownMenuItem>
+          </>
         )}
         {origin && (
           <DropdownMenuItem onSelect={origin.open}>
@@ -192,4 +199,4 @@ export function LibraryActionsMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});

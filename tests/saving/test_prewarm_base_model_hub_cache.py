@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import os
 import types
 from pathlib import Path
@@ -32,8 +33,6 @@ class _FakePeftModel:
 
 
 class _Recorder:
-    """Callable that records calls and returns/raises per configuration."""
-
     def __init__(
         self,
         result = None,
@@ -69,7 +68,6 @@ def _build_env(
     sibling_source = None,
     index_weight_map = None,
 ):
-    """Exec the extracted helper with stubbed collaborators; returns (fn, stubs)."""
     shards = (
         shards
         if shards is not None
@@ -116,7 +114,6 @@ def _build_env(
         hf_hub_download.results_fn = _hub_dl
     snapshot_download = _Recorder()
     determine_base_model_source = _Recorder(result = base_source)
-    # FP8 -> 16bit sibling swap: re-resolving the sibling returns its 16bit source.
     if fp8_sibling is not None:
         _sib_src = sibling_source or (fp8_sibling, False, None, False, None)
         determine_base_model_source.results_fn = (
@@ -156,6 +153,10 @@ def _build_env(
     prints = []
     namespace = {
         "os": os,
+        "math": math,
+        "_MERGE_FREE_SPACE_RESERVE": 0.95,
+        "_shares_filesystem": lambda cache, export: True,
+        "model_16bit_bytes": lambda model: 42 * 10**9,
         "shutil": fake_shutil,
         "PeftModel": _FakePeftModel,
         "get_model_name": lambda name, load_in_4bit: name.removesuffix("-bnb-4bit"),
@@ -312,7 +313,6 @@ def test_gpt_oss_bf16_mxfp4_swap_skips(monkeypatch, tmp_path):
 
 
 def test_missing_config_skips_cleanly(monkeypatch, tmp_path):
-    # A None config must skip silently, not print a misleading "Could not pre-cache" warning.
     fn, stubs = _build_env(monkeypatch, tmp_path)
     model = _FakePeftModel()
     model.config = None
@@ -333,7 +333,6 @@ def test_relative_hub_cache_does_not_falsely_skip(monkeypatch, tmp_path):
 
 
 def test_generic_save_calls_prewarm_before_merge():
-    """unsloth_generic_save must pre-warm the cache before merge_and_overwrite_lora."""
     tree = ast.parse(_SOURCE)
     fn = next(
         node
@@ -349,7 +348,6 @@ def test_generic_save_calls_prewarm_before_merge():
 
 
 def test_prewarm_downloads_into_live_env_cache(monkeypatch, tmp_path):
-    # Download must target the live-env cache (what the merge reads).
     fn, stubs = _build_env(monkeypatch, tmp_path, live_hub_cache = "/mnt/persistent/hf/hub")
     fn(_FakePeftModel(), save_method = "merged_16bit")
     assert stubs.snapshot_download.calls[0][1]["cache_dir"] == "/mnt/persistent/hf/hub"
@@ -379,7 +377,7 @@ def test_cached_probe_uses_live_env_cache(monkeypatch, tmp_path):
 
 
 def test_fp8_base_prewarms_16bit_sibling_not_fp8_repo(monkeypatch, tmp_path):
-    # An FP8 base with a 16bit sibling merges onto the sibling, so cache the sibling, not the FP8 repo.
+    # An FP8 base with a 16bit sibling merges onto the sibling, so cache the sibling.
     fn, stubs = _build_env(
         monkeypatch,
         tmp_path,
@@ -443,3 +441,58 @@ def test_prewarm_keeps_all_shards_when_index_matches(monkeypatch, tmp_path):
     allow = stubs.snapshot_download.calls[0][1]["allow_patterns"]
     assert "model-00001-of-00002.safetensors" in allow
     assert "model-00002-of-00002.safetensors" in allow
+
+
+_MXFP4 = (True, "mxfp4")
+
+
+@pytest.mark.parametrize(
+    "free, kind, dtype, other_disk, push, cached",
+    [
+        (50, _MXFP4, None, False, False, 0),
+        (60, _MXFP4, None, False, False, 0),
+        (70, _MXFP4, None, False, False, 1),
+        (50, _MXFP4, None, True, False, 1),
+        (50, _MXFP4, None, False, True, 1),
+        (50, (False, None), None, False, False, 0),
+        (70, (False, None), None, False, False, 1),
+        (70, (True, "fp8"), None, False, False, 0),
+        (80, (True, "fp8"), None, False, False, 1),
+        (100, _MXFP4, "float32", False, False, 0),
+        (140, _MXFP4, "float32", False, False, 1),
+    ],
+)
+def test_the_export_gets_the_disk_before_the_cache(
+    monkeypatch, tmp_path, free, kind, dtype, other_disk, push, cached
+):
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        shards = [(f"model-{i:05}-of-00003.safetensors", 4_600_000_000) for i in (1, 2, 3)],
+        free_bytes = free * 10**9,
+        base_source = ("unsloth/gpt-oss-20b", False, None, *kind),
+    )
+    fn.__globals__["_shares_filesystem"] = lambda cache, export: not other_disk
+    call = next(
+        node
+        for node in ast.walk(ast.parse(_extract_function("unsloth_generic_save")))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "_prewarm_base_model_hub_cache"
+    )
+    names = dict(model = _FakePeftModel(), token = None, save_method = "merged_16bit")
+    names.update(save_directory = str(tmp_path / "export"), push_to_hub = push, dtype = dtype)
+    names["_requests_float32"] = lambda dtype: dtype == "float32"
+    names["_prewarm_base_model_hub_cache"] = fn
+    eval(compile(ast.Expression(call), str(_SAVE_PY), "eval"), names)
+    assert len(stubs.snapshot_download.calls) == cached
+
+
+def test_a_16bit_original_keeps_the_old_rule(monkeypatch, tmp_path):
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        shards = [("model.safetensors", 41 * 10**9)],
+        free_bytes = 83 * 10**9,
+    )
+    fn(_FakePeftModel(), save_method = "merged_16bit", save_directory = str(tmp_path / "export"))
+    assert len(stubs.snapshot_download.calls) == 1

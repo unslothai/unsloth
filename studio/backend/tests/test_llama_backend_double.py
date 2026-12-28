@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shared double must not claim attributes LlamaCppBackend lacks, and routes must tolerate it."""
-
 from __future__ import annotations
 
 import pytest
@@ -18,9 +16,8 @@ from .llama_backend_double import FakeLlamaCppBackend
 
 
 def test_status_runtime_fields_survive_a_double_that_answers_none():
-    """Runtime fields that reject None need a real value on the double, since /status mirrors them all."""
     fields = inference_route._llama_runtime_fields(FakeLlamaCppBackend())
-    # supplied by the route, not the backend, so _llama_runtime_fields excuses it
+    # requires_trust_remote_code is supplied by the route, not the backend.
     fields["requires_trust_remote_code"] = False
 
     try:
@@ -35,7 +32,6 @@ def test_status_runtime_fields_survive_a_double_that_answers_none():
 
 
 def test_the_double_claims_nothing_the_real_backend_lacks():
-    """Every attribute the double declares exists on the real backend."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     declared = {
@@ -59,8 +55,6 @@ def test_the_double_claims_nothing_the_real_backend_lacks():
 
 
 def test_a_bare_double_can_still_serve_a_chat_completion(monkeypatch):
-    """Canary: the real route on the shared double alone; a new attribute read fails by name."""
-
     class _Backend(FakeLlamaCppBackend):
         def generate_chat_completion(self, **kwargs):
             yield "hi"

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Background jobs started over MCP. Some work (an export, a model load) outlasts an agent's tool call, so it runs as a task held here and get_job reports on it; a client that gives up on the call never stops the work. Jobs are keyed by account, and an id from another account reads as unknown."""
+"""Work that outlasts an agent's tool call runs as a task held here; a client that gives up never
+stops it. Jobs are keyed by account; another account's id reads as unknown.
+"""
 
 from __future__ import annotations
 
@@ -27,7 +29,6 @@ class Job:
     error: Optional[str] = None
     result: Any = None
     finished_at: Optional[float] = None
-    # Held here so the task outlives the tool call that started it.
     task: Optional[asyncio.Task] = field(default = None, repr = False)
 
     @property
@@ -59,7 +60,6 @@ class JobStore:
             self.jobs.pop(oldest)
 
     def start(self, job: Job, run: Callable[[Job], Awaitable[Any]]) -> Job:
-        """Run ``run(job)`` as a task the store holds; its return value becomes ``job.result``."""
         self.add(job)
         job.task = asyncio.get_running_loop().create_task(self._drive(job, run))
         return job
@@ -114,7 +114,7 @@ def finish(
 
 
 async def settle(job: Job, timeout: float) -> None:
-    """Wait up to ``timeout`` seconds for the job's task to finish on its own, without cancelling it."""
+    """Waits up to timeout seconds without cancelling the task."""
     if job.task is not None and not job.task.done() and timeout > 0:
         await asyncio.wait({job.task}, timeout = timeout)
 

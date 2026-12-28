@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expected strings = the official Mistral-7B-Instruct-v0.2 chat_template output, inlined for offline runs."""
+"""Expected strings are Mistral-7B-Instruct-v0.2's official template output, for offline runs."""
 
 import pytest
 from tokenizers import Tokenizer, models
@@ -11,7 +11,6 @@ from unsloth.chat_templates import get_chat_template
 
 @pytest.fixture(autouse = True)
 def _scratch_cwd(tmp_path, monkeypatch):
-    # get_chat_template writes a scratch dir under CWD.
     monkeypatch.chdir(tmp_path)
 
 

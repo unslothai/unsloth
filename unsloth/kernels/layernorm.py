@@ -60,7 +60,23 @@ def layernorm_forward(
     # explicit float32 scalar ensures correct type promotion on HIP/ROCm.
     eps_f32 = tl.full((), eps, tl.float32)
     inv_var = tl.math.rsqrt(row_var + eps_f32)
-    tl.store(r, inv_var)
+    saved_inv_var = inv_var
+    # "not <=" also catches NaN: near the float32 max the row sum can hit +inf and -inf.
+    if not (row_var <= 3.4028234663852886e38):
+        # Squares overflowed: redo the row scaled to at most 16, where eps vanishes. Centering on one
+        # of its values first, exact under fma, keeps a constant row at 0; its inverse std is 0, not inf.
+        max_abs = tl.max(tl.abs(X_row), axis = 0)
+        scale = 8.0 / max_abs
+        half_shift = tl.max(tl.where(mask, X_row, -3.4028234663852886e38), axis = 0) * 0.5
+        XX = tl.where(mask, (X_row * 0.5 - half_shift) * (scale * 2.0), 0)
+        mean_scaled = tl.sum(XX, axis = 0) / n_cols
+        XX = tl.where(mask, XX - mean_scaled, 0)
+        row_var = tl.sum(XX * XX, axis = 0) / n_cols
+        inv_var = tl.where(row_var == 0, 0.0, tl.math.rsqrt(row_var))
+        # backward reads r and mu in input units
+        saved_inv_var = inv_var * scale
+        mean_X = (half_shift + mean_scaled * (max_abs * 0.0625)) * 2.0
+    tl.store(r, saved_inv_var)
     tl.store(mu, mean_X)
     output = (XX * inv_var) * W_row
     if HAS_BIAS:
@@ -226,11 +242,7 @@ def _dw_slots(device):
         return 128, 32
 
 
-# num_warps per (compute capability, n_cols), replacing calculate_settings' where a sweep (fp16 + bf16 on
-# sm_80+, fp16 on T4; 2k and 16k rows) found a width faster outside the run's A/A band in some cell and never
-# slower in any, at least 3% on the geometric mean, with max error vs fp64 no worse than the default's; every
-# entry then won again against main on torch 2.14.1 (same GPU tier, interleaved, outside A/A, never slower).
-# _NUM_WARPS: forward + frozen-W backward; _DW_NUM_WARPS: the dW / dB backward.
+# num_warps overrides per (compute capability, n_cols); _DW_NUM_WARPS is for the dW / dB backward.
 _NUM_WARPS = {
     ((7, 5), 2560): 16,
     ((7, 5), 4096): 16,
@@ -412,6 +424,10 @@ def fast_layernorm(layernorm, X):
     W = layernorm.weight
     bias = layernorm.bias
     eps = layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
+    if X.is_cpu:
+        return torch.nn.functional.layer_norm(
+            X.float(), W.shape, W.float(), None if bias is None else bias.float(), eps
+        ).to(X.dtype)
     out = Fast_Layernorm.apply(X, W, bias, eps)
     return out
 

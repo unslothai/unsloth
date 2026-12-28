@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -227,6 +228,41 @@ def test_default_v1_speech_is_mp3(monkeypatch, root_path):
     assert (fallback.headers["content-type"], fallback.content) == ("audio/wav", _WAV)
 
 
+def test_speech_is_a_wav_when_windows_refuses_the_encoders(monkeypatch):
+    from core.inference import stt_sidecar
+
+    tried = []
+
+    class Refuse:
+        def find_spec(
+            self,
+            name,
+            path = None,
+            target = None,
+        ):
+            if name == "av":
+                tried.append(name)
+                raise ImportError(
+                    "DLL load failed while importing _bundle: "
+                    "An Application Control policy has blocked this file."
+                )
+
+    for name in [name for name in sys.modules if name.partition(".")[0] == "av"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
+    cli, calls, saved = _make_client(monkeypatch)
+    body = {"model": "kokoro", "input": "hello sloth"}
+    for asked, loads in (({}, 1), ({"response_format": "wav"}, 0)):
+        tried.clear()
+        resp = cli.post("/v1/audio/speech", json = {**body, **asked})
+        assert (resp.status_code, resp.content, len(tried)) == (200, _WAV, loads)
+    resp = cli.post("/v1/audio/speech", json = {**body, "response_format": "mp3"})
+    assert resp.status_code == 400
+    assert "Use wav." in resp.text
+    with pytest.raises(stt_sidecar.SttUnavailableError, match = "Windows blocked a library"):
+        stt_sidecar._decode_audio_bounded(_WAV)
+
+
 def test_empty_input_is_rejected(monkeypatch):
     cli, calls, saved = _make_client(monkeypatch)
     resp = cli.post("/v1/audio/speech", json = {"input": ""})
@@ -260,8 +296,7 @@ def test_wav_duration_seconds_reads_header():
 
 
 def test_the_speech_route_asks_for_the_full_audio_token_budget(monkeypatch):
-    """CreateSpeech has no field for it, so the chat default of 2048 silently truncated
-    any input past roughly half a minute and still returned HTTP 200 with a short WAV."""
+    """CreateSpeech has no token field, and the 2048 chat default silently truncates audio."""
     from core.inference.orchestrator import AUDIO_GENERATION_MAX_TOKENS
 
     cli, calls, _saved = _make_client(monkeypatch)
@@ -293,8 +328,6 @@ def test_the_budget_leaves_room_for_the_prompt(monkeypatch):
 
 
 def test_an_over_context_prompt_is_a_client_error(monkeypatch):
-    """Flooring at one token forwarded the whole over-context prompt anyway and failed deep
-    in generation. Both routes share this guard through _generate_tts_wav."""
     from fastapi import HTTPException
 
     monkeypatch.setattr(routes_module, "_monitor_context_length", lambda: 2048)
@@ -386,8 +419,7 @@ def test_the_gallery_is_bounded_so_an_api_client_cannot_fill_the_disk(monkeypatc
 
 
 def test_the_gallery_is_bounded_by_bytes_not_only_by_count(monkeypatch, tmp_path):
-    """A count alone does not bound the disk: 2000 clips of maximum-length speech is tens
-    of gigabytes, and stopping /v1/audio/speech filling the disk is what the cap is for."""
+    """A clip count alone does not bound disk use."""
     monkeypatch.setattr(gallery, "gallery_dir", lambda: tmp_path)
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "1000")
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_BYTES", str(4 * 1024))

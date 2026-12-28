@@ -28,7 +28,6 @@ import { Download01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useId, useMemo, useRef, useState } from "react";
 
-import { useHolidayStore } from "../../holiday/holiday-store";
 import { COLOR_THEMES } from "../lib/color-themes";
 import {
   applyAppearanceSnapshot,
@@ -36,9 +35,8 @@ import {
   exportThemeFile,
   portableGlass,
   readAppearanceSnapshot,
-  readLoadedAppearanceSnapshot,
   readThemeFile,
-  restoreBackground,
+  rememberLook,
   withLoadableFonts,
 } from "./snapshot";
 import {
@@ -258,8 +256,7 @@ function ImportForm({
   async function apply() {
     setBusy(true);
     try {
-      const before = await readLoadedAppearanceSnapshot();
-      const { restorePalette, removedSeason } = useHolidayStore.getState();
+      const { before, restore } = await rememberLook();
       const [loadable, badFonts] = applyAssets
         ? await withLoadableFonts(theme)
         : [theme, []];
@@ -283,16 +280,10 @@ function ImportForm({
             label: t(`${K}.undo`),
             // Undo puts back the whole look from before the import.
             onClick: () => {
-              applyAppearanceSnapshot(
+              void restore(
                 undoTarget(before, readAppearanceSnapshot()),
-              );
-              // Undo is not a holiday pick: restore the holiday state as it was.
-              useHolidayStore.setState({ restorePalette, removedSeason });
-              const restoring =
-                next.background === "keep"
-                  ? Promise.resolve(true)
-                  : restoreBackground(before.background);
-              void restoring.then((ok) =>
+                next.background !== "keep",
+              ).then((ok) =>
                 ok
                   ? toast(t(`${K}.undone`))
                   : toast.warning(t(`${K}.undoneWithoutBackground`)),

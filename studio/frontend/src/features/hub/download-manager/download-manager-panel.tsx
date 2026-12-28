@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { useHubDownloadQueue, useQueuedHubEntries } from "./use-hub-download-queue";
 import {
   Tooltip,
@@ -12,7 +13,9 @@ import {
   audioCppDisplayName,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { useIsAccountOwner } from "@/features/auth/account-session";
 import { hasAuthToken, mustChangePassword } from "@/features/auth/session";
+import { followRunningNpuDownloads } from "@/features/npu/npu-catalog-store";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
@@ -282,7 +285,7 @@ function DownloadRow({
       ) : null}
       {!starting && job.details?.length ? (
         <details className="text-ui-11">
-          <summary>Installation details</summary>
+          <DisclosureSummary className="w-fit">Installation details</DisclosureSummary>
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all">
             {job.details.join("\n")}
           </pre>
@@ -313,6 +316,12 @@ export function DownloadManagerPanel({
     if (!enabled) return;
     hydrateDownloadManager();
   }, [enabled]);
+
+  // On desktop the panel stays enabled on /login, so signing in has to trigger this too.
+  const isOwner = useIsAccountOwner();
+  useEffect(() => {
+    if (enabled && isOwner) void followRunningNpuDownloads();
+  }, [enabled, isOwner]);
 
   const selectOrderedJobKeys = useMemo(createOrderedJobKeysSelector, []);
   const jobKeys = useDownloadManagerStore(selectOrderedJobKeys);

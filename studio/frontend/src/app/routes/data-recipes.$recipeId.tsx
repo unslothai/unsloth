@@ -23,6 +23,6 @@ export const Route = createRoute({
 
 function DataRecipeEditorRoute(): ReactElement {
   const { recipeId } = Route.useParams();
-  // Keyed: a save still pending for the previous recipe must not lend its version to this one.
+  // Keyed: pending saves stay per-recipe
   return <EditRecipePage key={recipeId} recipeId={recipeId} />;
 }

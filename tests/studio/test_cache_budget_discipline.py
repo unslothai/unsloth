@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cache budget is shared 50 GiB LRU: PR-ref saves evict main's copies, so only main may save."""
-
 import re
 from pathlib import Path
 
@@ -12,20 +10,15 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 
-# Jobs whose pip cache earns its place (torch/transformers-class installs). They use the
-# pip-cache-restore / pip-cache-save pair, not setup-python's `cache: 'pip'`, which saves
-# ungated on PR refs and evicts main's shared entry.
+# Use pip-cache-restore/save: setup-python's `cache: 'pip'` saves on PR refs and evicts main's entry.
 PIP_CACHE_JOBS = {
     ("consolidated-tests-ci.yml", "consolidated"),
-    # Same install as consolidated: restores read-only, never saves (see READ_ONLY_BORROWERS).
+    # Read-only borrower of consolidated's pip cache: restores, never saves.
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
     ("consolidated-tests-ci.yml", "llama-cpp-smoke"),
     ("mlx-ci.yml", "dispatch"),
     ("notebooks-ci.yml", "api-introspect"),
-    # Eight matrix legs install the same 709-line Colab freeze; cron and dispatch only.
     ("notebooks-ci.yml", "smoke-install"),
-    ("studio-backend-ci.yml", "pytest"),
-    ("studio-backend-ci.yml", "repo-cpu-tests"),
     ("studio-export-capability-ci.yml", "capability"),
     ("version-compat-ci.yml", "zoo-imports-under-spoof"),
     ("version-compat-ci.yml", "grpo-fake-run"),
@@ -34,7 +27,7 @@ PIP_CACHE_JOBS = {
 # Partial saves on purpose: ccache checksums entries, so a truncated cache only costs misses.
 PARTIAL_SAVE_JOBS = {("prebuilt-cuda-wheels.yml", "warm")}
 
-# Restores another job's pip cache and never saves; mirrors READ_ONLY_BORROWERS (owner side).
+# Mirrors READ_ONLY_BORROWERS (owner side).
 PIP_CACHE_READ_ONLY_JOBS = {
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
 }
@@ -49,7 +42,7 @@ def _workflows():
     for f in sorted(WORKFLOWS.glob("*.yml")):
         try:
             doc = yaml.safe_load(f.read_text(encoding = "utf-8"))
-        except yaml.YAMLError as exc:  # a broken workflow is another test's problem
+        except yaml.YAMLError as exc:
             pytest.fail(f"{f.name} does not parse: {exc}")
         if isinstance(doc, dict) and isinstance(doc.get("jobs"), dict):
             yield f.name, doc
@@ -63,7 +56,6 @@ def _jobs():
 
 
 def _split_top(expr: str, op: str) -> list[str]:
-    """``expr`` split on its TOP-LEVEL ``op``, ignoring occurrences in parens or quotes."""
     parts, depth, quote, buf, i = [], 0, "", [], 0
     while i < len(expr):
         ch = expr[i]
@@ -93,7 +85,6 @@ def _split_top(expr: str, op: str) -> list[str]:
 
 
 def _balanced(expr: str) -> bool:
-    """Whether parentheses in ``expr`` are balanced outside quotes."""
     depth, quote = 0, ""
     for ch in expr:
         if quote:
@@ -110,13 +101,11 @@ def _balanced(expr: str) -> bool:
     return depth == 0
 
 
-# A positive equality against main in either quote style; `!=` must not match.
 _MAIN_ONLY = re.compile(r"github\.ref\s*==\s*['\"]refs/heads/main['\"]")
 _LEAF_MAIN = re.compile(
     r"github\.ref\s*==\s*['\"]refs/heads/main['\"]|['\"]refs/heads/main['\"]\s*==\s*github\.ref"
 )
-# Staging repos never push their own main, so upstream-main seeds their caches; the equality counts
-# only beside an AND-ed guard excluding this repo, where it should save nothing.
+# Staging repos seed from upstream-main; it counts only AND-ed with a guard excluding this repo.
 _LEAF_SEED = re.compile(
     r"github\.ref\s*==\s*['\"]refs/heads/upstream-main['\"]"
     r"|['\"]refs/heads/upstream-main['\"]\s*==\s*github\.ref"
@@ -125,7 +114,6 @@ _NOT_THIS_REPO = re.compile(r"github\.repository\s*!=\s*['\"]unslothai/unsloth['
 
 
 def _restricted_to_main(expr: str) -> bool:
-    """An OR restricts only if every branch does, an AND if any does; negated expressions are refused."""
     if not expr.strip():
         return False
 
@@ -142,17 +130,13 @@ def _restricted_to_main(expr: str) -> bool:
             return all(restricted(p) for p in ors)
         ands = _split_top(part, "&&")
         if len(ands) > 1:
-            # The seed branch needs an AND sibling excluding this repo, not an outer guard.
             guarded = any(_NOT_THIS_REPO.fullmatch(strip(p)) for p in ands)
             return any(restricted(p, seed_ok = guarded) for p in ands)
         if re.search(r"!(?!=)", part):
             return False
         if seed_ok and _LEAF_SEED.fullmatch(part):
             return True
-        # The leaf must BE the equality, not contain it. Searching inside accepted
-        # every wrapper that quotes it and inverts it: `(...) == false`, `... != true`,
-        # and `startsWith(..., 'false')`, which is true off main because GitHub casts
-        # the inner boolean to a string. A whitelist ends the class.
+        # The leaf must BE the equality: wrappers such as `== false` or startsWith() can invert it.
         return bool(_LEAF_MAIN.fullmatch(part))
 
     return restricted(expr)
@@ -174,7 +158,6 @@ def _restricted_to_main(expr: str) -> bool:
         ),
         ("github.ref == 'refs/heads/main' && contains(x, 'a||b')", True),
         ("", False),
-        # A `||` inside parens is still a `||`.
         (
             "always() && (github.ref == 'refs/heads/main' "
             "|| github.event_name == 'pull_request')",
@@ -184,7 +167,6 @@ def _restricted_to_main(expr: str) -> bool:
         ("(github.ref == 'refs/heads/main') && always()", True),
         ("(github.ref == 'refs/heads/main') == false", False),
         ("github.ref == 'refs/heads/main' != true", False),
-        # String functions cast the inner boolean, so this is true only off main.
         ("startsWith(github.ref == 'refs/heads/main', 'false')", False),
         ("contains(github.ref == 'refs/heads/main', 'false')", False),
         ("'refs/heads/main' == github.ref", True),
@@ -196,7 +178,6 @@ def _restricted_to_main(expr: str) -> bool:
         ),
         ("github.ref == 'refs/heads/upstream-main'", False),
         ("github.ref == 'refs/heads/upstream-main' && always()", False),
-        # The repository guard must be an AND sibling of the seed equality itself.
         (
             "github.repository != 'unslothai/unsloth' && (github.ref == 'refs/heads/upstream-main'"
             " || github.event_name == 'pull_request')",
@@ -213,27 +194,25 @@ def _restricted_to_main(expr: str) -> bool:
     ],
 )
 def test_the_main_only_expression_check_reads_the_expression(expr, restricted):
-    """The guard below is only as good as this predicate, so the predicate is tested too."""
     assert _restricted_to_main(expr) is restricted, expr
 
 
 def _composite_actions():
-    """Yields every composite action's steps too, so rules still apply once logic is moved into one."""
     for f in sorted((REPO / ".github" / "actions").rglob("action.yml")):
         doc = yaml.safe_load(f.read_text(encoding = "utf-8"))
         if isinstance(doc, dict):
             yield f.parent.name, ((doc.get("runs") or {}).get("steps") or [])
 
 
-#: `workflow_call` runs on the caller's ref, so a PR caller saves on the PR ref.
+# `workflow_call` runs on the caller's ref, so a PR caller saves on the PR ref.
 _PR_REACHABLE_TRIGGERS = frozenset({"pull_request", "pull_request_target", "workflow_call"})
 
-# Triggers that never run on a PR ref unprompted; unlisted events such as merge_group stay indicted.
+# These never run on a PR ref unprompted; unlisted events such as merge_group stay indicted.
 _REF_SAFE_TRIGGERS = frozenset({"schedule", "repository_dispatch", "workflow_dispatch"})
 
 
 def _triggers(doc: dict) -> dict:
-    """Normalises the on: block to a dict; YAML 1.1 parses a bare on: key as True, so both are checked."""
+    """YAML 1.1 parses a bare on: key as True."""
     raw = doc.get("on", doc.get(True))
     if isinstance(raw, str):
         return {raw: None}
@@ -243,10 +222,8 @@ def _triggers(doc: dict) -> dict:
 
 
 def _pull_request_reachable(doc: dict) -> bool:
-    """Reachable unless on: proves otherwise; an unfiltered push or unknown trigger counts as reachable."""
     triggers = _triggers(doc)
     if not triggers:
-        # No parseable `on:` says nothing, so it is not exempt.
         return True
     for event, spec in triggers.items():
         if event in _PR_REACHABLE_TRIGGERS:
@@ -271,27 +248,22 @@ def _pull_request_reachable(doc: dict) -> bool:
         ({"pull_request": None}, True),
         ({"pull_request_target": {"types": ["opened"]}}, True),
         ({"workflow_call": None}, True),
-        # No `branches` filter means every branch, where PRs here come from.
         ({"push": None}, True),
         ({"push": {"branches": ["main", "release/**"]}}, True),
         ({"push": {"tags": ["v*"]}}, True),
         ({"workflow_dispatch": None, "pull_request": {"paths": ["x"]}}, True),
         ({"repository_dispatch": {"types": ["x"]}}, False),
-        # The merge queue runs on refs/heads/gh-readonly-queue/..., not main.
         ({"merge_group": None}, True),
         ({"release": {"types": ["published"]}}, True),
         ({}, True),
     ],
 )
 def test_the_pull_request_reachability_check_reads_the_trigger_block(on_block, reachable):
-    """The reachability predicate is tested directly, since a bug in it silently disables the rule."""
     assert _pull_request_reachable({"on": on_block}) is reachable, on_block
-    # YAML 1.1 turns a bare `on:` key into True.
     assert _pull_request_reachable({True: on_block}) is reachable, on_block
 
 
 def test_no_workflow_saves_a_cache_on_a_pull_request_ref():
-    """Saves on a PR ref are flagged by trigger, not by filename; composite actions are always flagged."""
     offenders = []
     for name, steps in _composite_actions():
         for step in steps:
@@ -308,13 +280,13 @@ def test_no_workflow_saves_a_cache_on_a_pull_request_ref():
                 continue
             for step in job.get("steps") or []:
                 uses = _uses(step)
-                # setup-python's `cache:` saves via an ungated post-step on whatever ref the job ran on.
+                # setup-python's `cache:` saves in an ungated post-step on whatever ref the job ran on.
                 if "setup-python" in uses and (step.get("with") or {}).get("cache"):
                     offenders.append(f"{name}:{jid}: setup-python implicit post-step save")
                     continue
                 if "actions/cache" not in uses:
                     continue
-                saves = "/restore@" not in uses  # read-write and /save@ both write
+                saves = "/restore@" not in uses
                 if not saves:
                     continue
                 if not _restricted_to_main(str(step.get("if", ""))):
@@ -326,7 +298,6 @@ def test_no_workflow_saves_a_cache_on_a_pull_request_ref():
 
 
 def test_no_job_uses_setup_pythons_built_in_pip_cache():
-    """setup-python cache: 'pip' saves on any ref ungated; use pip-cache-restore and pip-cache-save."""
     offenders = [
         f"{name}:{jid}"
         for name, jid, job in _jobs()
@@ -340,7 +311,6 @@ def test_no_job_uses_setup_pythons_built_in_pip_cache():
 
 
 def _pip_cache_users():
-    """Every job that touches either half of the pip-cache action pair, discovered."""
     return {
         (name, jid)
         for name, jid, job in _jobs()
@@ -351,7 +321,6 @@ def _pip_cache_users():
 
 
 def test_only_the_allowlisted_jobs_use_the_pip_cache_actions():
-    """Checks real pip cache usage against PIP_CACHE_JOBS, so a new job cannot escape the other checks."""
     extra = _pip_cache_users() - PIP_CACHE_JOBS
     assert not extra, (
         f"these jobs use the pip cache without being listed in PIP_CACHE_JOBS: "
@@ -363,7 +332,6 @@ def test_only_the_allowlisted_jobs_use_the_pip_cache_actions():
 
 
 def test_every_pip_cache_user_actually_installs_something_heavy():
-    """Each PIP_CACHE_JOBS entry must still install something heavy; a thin job should not keep a cache."""
     thin = []
     for name, jid in sorted(_pip_cache_users()):
         job = dict(_workflows())[name]["jobs"][jid]
@@ -378,7 +346,6 @@ def test_every_pip_cache_user_actually_installs_something_heavy():
 
 
 def _pip_cache_steps(name, jid):
-    """(restore step, save step) for a job, either of which may be None."""
     job = dict(_workflows())[name]["jobs"][jid]
     restore = save = None
     for step in job.get("steps") or []:
@@ -392,7 +359,6 @@ def _pip_cache_steps(name, jid):
 
 @pytest.mark.parametrize("name,jid", sorted(PIP_CACHE_JOBS))
 def test_every_pip_cache_scopes_its_key_to_what_it_installs(name, jid):
-    """Scope pip cache keys to the files each job installs from, or any requirements edit orphans them."""
     restore, _ = _pip_cache_steps(name, jid)
     assert restore is not None, f"{name}:{jid} no longer restores a pip cache"
     files = [
@@ -405,7 +371,6 @@ def test_every_pip_cache_scopes_its_key_to_what_it_installs(name, jid):
 
 @pytest.mark.parametrize("name,jid", sorted(PIP_CACHE_JOBS))
 def test_every_restored_pip_cache_is_also_saved_and_wired_to_its_restore(name, jid):
-    """A restore without a save fills nothing; a save reading the wrong restore outputs writes nothing."""
     restore, save = _pip_cache_steps(name, jid)
     if (name, jid) in PIP_CACHE_READ_ONLY_JOBS:
         assert (
@@ -426,7 +391,6 @@ def test_every_restored_pip_cache_is_also_saved_and_wired_to_its_restore(name, j
 
 
 def test_the_pip_cache_save_action_is_gated_on_the_default_branch():
-    """The one place the gate lives, now that nine call sites share it."""
     doc = yaml.safe_load(
         (REPO / ".github" / "actions" / "pip-cache-save" / "action.yml").read_text(encoding = "utf-8")
     )
@@ -442,7 +406,6 @@ def test_the_pip_cache_save_action_is_gated_on_the_default_branch():
 
 
 def test_the_pip_cache_key_carries_the_interpreter_minor_not_its_patch():
-    """Key on the interpreter minor, not patch: each image bump would duplicate the whole cache."""
     body = (REPO / ".github" / "actions" / "pip-cache-restore" / "action.yml").read_text(
         encoding = "utf-8"
     )
@@ -463,7 +426,6 @@ def _workflows_by_name():
 
 @pytest.mark.parametrize("name,jid", sorted(PIP_CACHE_JOBS))
 def test_every_allowed_pip_cache_job_still_exists_and_still_earns_it(name, jid):
-    """The list must not outlive the jobs, or it silently permits nothing."""
     doc = dict(_workflows()).get(name)
     assert doc is not None, f"{name} no longer exists; drop it from PIP_CACHE_JOBS"
     job = doc["jobs"].get(jid)
@@ -476,7 +438,6 @@ def test_every_allowed_pip_cache_job_still_exists_and_still_earns_it(name, jid):
 
 
 def test_the_cold_install_lanes_never_restore_a_cache():
-    """Cold-install lanes must not restore a cache: a warm run proves nothing about a cold install."""
     cold = [
         "clean-machine-install-ci.yml",
         "desktop-app-clean-machine-ci.yml",
@@ -498,7 +459,6 @@ def test_the_cold_install_lanes_never_restore_a_cache():
 
 
 def test_every_setup_python_step_still_pins_an_interpreter():
-    """Each setup-python step must pin python-version, or the job silently runs the image's Python."""
     offenders = [
         f"{name}:{jid}"
         for name, jid, job in _jobs()
@@ -509,7 +469,6 @@ def test_every_setup_python_step_still_pins_an_interpreter():
 
 
 def test_a_cache_save_of_downloaded_artifacts_waits_for_the_download_to_succeed():
-    """Saves of downloaded artifacts must gate on the download's outcome, since always() stores partials."""
     offenders = []
     for name, jid, job in _jobs():
         if (name, jid) in PARTIAL_SAVE_JOBS:
@@ -537,11 +496,11 @@ def test_a_cache_save_of_downloaded_artifacts_waits_for_the_download_to_succeed(
 
 
 def test_every_cache_key_path_resolves_where_the_job_checked_out():
-    """Cache-key globs are resolved under the job's own checkout; a miss hashes empty and collapses keys."""
+    """Cache-key globs resolve under the job's checkout; a miss hashes empty and collapses keys."""
     offenders = []
     for name, jid, job in _jobs():
         steps = job.get("steps") or []
-        # Foreign-repo paths can't be resolved here, so skip; no `repository:` means this repo.
+        # Foreign-repo paths can't be resolved here; no `repository:` means this repo.
         own_prefixes, foreign_prefixes = [], []
         for s in steps:
             if "actions/checkout" not in _uses(s):
@@ -566,7 +525,6 @@ def test_every_cache_key_path_resolves_where_the_job_checked_out():
                     continue
                 if any(p and line.startswith(p + "/") for p in foreign_prefixes):
                     continue
-                # Prefix must match a checkout of this repo and the rest must resolve to an existing file.
                 relative = None
                 for prefix in sorted(own_prefixes, key = len, reverse = True):
                     if not prefix:
@@ -593,7 +551,6 @@ def test_every_cache_key_path_resolves_where_the_job_checked_out():
 
 
 def test_no_setup_python_step_declares_a_cache_path_without_a_cache():
-    """A leftover cache-dependency-path is inert but reads as a cache that is not in force; remove it."""
     offenders = [
         f"{name}:{jid}"
         for name, jid, job in _jobs()
@@ -631,23 +588,18 @@ def test_local_action_references_use_the_nested_checkout_path():
     )
 
 
-# Caches are ~470 MB each; test_ui_shard_engines.py checks key tokens against shards, so this
-# catches identical engines under different keys; tokens come from workflows, so new ones fail here.
-
 _PW_EXPR = re.compile(r"\$\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}")
-# `install-deps` cannot match: `install` must be followed by whitespace.
 _PW_INSTALL = re.compile(r"playwright\s+install\s+([^\n|&;]+)")
 
 PW_ENGINES = ("chromium", "firefox", "webkit")
 
 
 def _uses(step):
-    """Casefolded, since GitHub resolves owner/repo case-insensitively; Actions/Cache is actions/cache."""
+    """GitHub resolves owner/repo case-insensitively."""
     return str(step.get("uses", "")).casefold()
 
 
 def _matrix_rows(job) -> list[dict]:
-    """Expands base lists, then applies exclude and include in GitHub's order, as Actions does."""
     matrix = (job.get("strategy") or {}).get("matrix") or {}
     if not isinstance(matrix, dict):
         return [{}]
@@ -671,7 +623,6 @@ def _matrix_rows(job) -> list[dict]:
     for combo in combos:
         row = dict(combo)
         for i, inc in enumerate(include):
-            # Mergeable when it overwrites nothing original; keys outside the base matrix are additions.
             if all(str(inc[k]) == str(combo[k]) for k in set(inc) & set(combo)):
                 row.update(inc)
                 matched.add(i)
@@ -683,7 +634,6 @@ def _matrix_rows(job) -> list[dict]:
 
 
 def _resolve(text: str, row: dict) -> str:
-    """Substitutes matrix.* only; runner.os and step outputs stay literal, so keys compare as strings."""
     return _PW_EXPR.sub(lambda m: row.get(m.group(1), m.group(0)), text)
 
 
@@ -691,7 +641,6 @@ _PRIMARY_KEY = re.compile(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.cache-pri
 
 
 def _forwarded_key(key: str, steps: list, row: dict) -> str:
-    """Maps a forwarded cache-primary-key output to its restore key, so a save matches its restore."""
     m = _PRIMARY_KEY.fullmatch(key.strip())
     if not m:
         return key
@@ -702,7 +651,6 @@ def _forwarded_key(key: str, steps: list, row: dict) -> str:
 
 
 def _playwright_jobs():
-    """(label, engines, restore_keys, save_keys) for every job that caches the engines."""
     for name, jid, job in _jobs():
         steps = job.get("steps") or []
         installs = [
@@ -736,7 +684,6 @@ def _playwright_jobs():
 
 
 def test_playwright_caches_key_the_same_engines_the_same_way():
-    """Two Playwright cache keys naming the same engine set means a second copy of the same bytes."""
     by_engines, by_key = {}, {}
     for label, engines, restore, save in _playwright_jobs():
         assert engines, (
@@ -769,12 +716,11 @@ def test_playwright_caches_key_the_same_engines_the_same_way():
 
 
 def test_every_playwright_cache_saves_under_the_key_it_restored():
-    """A save that drifts from its restore refills a key nothing reads, forever."""
     offenders = [
         f"{label}: restores {sorted(set(restore))}, saves {sorted(set(save))}"
         for label, _engines, restore, save in _playwright_jobs()
         if save and sorted(set(restore)) != sorted(set(save))
-    ]  # identities are (key, path); a save matching on only one of the two is drift
+    ]  # identities are (key, path) pairs
     assert not offenders, (
         "these jobs save the Playwright engines under a key they did not restore:\n  "
         + "\n  ".join(offenders)

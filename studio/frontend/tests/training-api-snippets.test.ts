@@ -419,8 +419,7 @@ test("the Train header leads its page links with the API button, which opens the
   assert.doesNotMatch(monitor, /TrainingApiExamples/);
 });
 
-// studio/backend/tests/test_training_api_snippet_contract.py sends these bodies through the fine-tuning
-// route's validation; UPDATE_TRAINING_API_BODIES=1 rewrites them after an intended change.
+// UPDATE_TRAINING_API_BODIES=1 rewrites the fixture.
 const BODIES = new URL("../../backend/tests/fixtures/training_api_job_bodies.json", import.meta.url);
 
 test("the backend contract fixture is what the examples send", () => {

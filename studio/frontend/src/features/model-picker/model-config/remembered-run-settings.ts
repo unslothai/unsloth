@@ -28,11 +28,9 @@ import {
   savePerModelConfig,
 } from "./per-model-config";
 
-// Every picker row asks, so answers are cached until the next write rather than re-parsing the map per row.
 let savedByKey = new Map<string, PerModelConfig | null>();
 const listeners = new Set<() => void>();
 let detach: (() => void) | null = null;
-// What the cache was read from while unsubscribed, when only a re-read can notice a write.
 let cachedRaw: string | null | undefined;
 
 function invalidate(): void {
@@ -52,13 +50,12 @@ function settingsKey(target: ModelPickTarget): [string, string | null] {
   return [target.configId ?? target.id, target.ggufVariant ?? null];
 }
 
-/** The settings this row would load with, or null when nothing is saved for it. */
 export function rememberedRunSettings(
   target: ModelPickTarget,
 ): PerModelConfig | null {
   const [id, variant] = settingsKey(target);
   const key = modelStorageKey(id, variant);
-  // Cached either way, since useSyncExternalStore needs a stable snapshot before it subscribes.
+  // Keeps the snapshot stable before subscribe.
   if (!detach) {
     const raw = storedRaw();
     if (raw !== cachedRaw) {
@@ -74,7 +71,7 @@ export function rememberedRunSettings(
   const value = resolved.remembered ? resolved.config : null;
   savedByKey.set(key, value);
   if (!detach) {
-    // The first read can migrate legacy records into the store; that is not a new write.
+    // The first read may migrate; that is no new write.
     cachedRaw = storedRaw();
   }
   return value;
@@ -90,8 +87,6 @@ function notify(): void {
 export function subscribeRememberedRunSettings(onChange: () => void): () => void {
   listeners.add(onChange);
   if (!detach && typeof window?.addEventListener === "function") {
-    // Writes made while nobody listened never invalidated the cache; an unchanged store keeps
-    // the snapshot React already rendered, so subscribing doesn't force a second render.
     if (storedRaw() !== cachedRaw) {
       invalidate();
     }
@@ -127,7 +122,6 @@ export function useHasRememberedRunSettings(
   );
 }
 
-// An editor opened after the reset seeded defaults; left alone, its next load forgets again.
 function restoreDraftAfterUndo(
   draftKey: string,
   atReset: ModelConfigDraftSnapshot | null,
@@ -151,8 +145,6 @@ function restoreDraftAfterUndo(
   setModelConfigDraftRemember(draftKey, true, true);
 }
 
-/** Drops a model's saved run settings here and on the server, like the panel's Forget. Returns an
- *  undo that puts them back, or null when there was nothing to forget or the delete failed. */
 export function forgetRunSettings(
   target: ModelPickTarget,
 ): (() => boolean) | null {
@@ -165,7 +157,7 @@ export function forgetRunSettings(
   if (!deletePerModelConfig(id, variant)) {
     return null;
   }
-  // Back on Default, as a server-side forget does: a set left selected would no longer load.
+  // Reset to Default: a set left selected would no longer load.
   const selected = getSelectedRunSettings(id, variant);
   const pinned = getPinnedRunSettings(id, variant);
   if (typeof selected === "string") {
@@ -178,14 +170,13 @@ export function forgetRunSettings(
   if (mirrored) {
     syncModelOverride(id, variant, null);
   }
-  // The loaded model's editor stays mounted in the sidebar, so its draft would keep saying saved.
+  // The sidebar editor stays mounted, so its draft would still say saved.
   const draftKey = modelConfigDraftKey(id, variant);
   const draft = readModelConfigDraft(draftKey);
   if (draft?.savedRemember) {
     setModelConfigDraftRemember(draftKey, false, false);
   }
   return () => {
-    // A save since the reset (this tab or another) is newer than the snapshot.
     if (
       resolveInitialConfig(id, variant).remembered ||
       !savePerModelConfig(id, variant, snapshot)
