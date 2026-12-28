@@ -355,3 +355,19 @@ print("OUT " + json.dumps(out + [tried(), sys.modules["bitsandbytes"] is package
     refused, eight_bit, off, package, kept = run(tmp_path, body)
     assert "UNSLOTH_BNB_SHIM_INT8=1" in refused and eight_bit is True and "No module named" in off
     assert package is False and kept
+
+
+def test_kept_weights_take_a_quarter_of_the_computer_not_of_each_process(tmp_path):
+    body = """import unsloth, json, os, sys, types
+import bitsandbytes.functional as F
+F._CPU_DENSE_CHECK_SECONDS, out = 0, []
+real, F._free_ram = F._free_ram, lambda: 8000
+for processes in ("1", "2", "4", "x"):
+    os.environ["LOCAL_WORLD_SIZE"] = processes; out.append(F._cpu_dense_limit())
+sys.modules["unsloth_zoo.cpu.runtime"] = types.SimpleNamespace(available_ram = lambda: 100)
+out.append(real())
+print("OUT " + json.dumps(out))
+"""
+    *limits, container = run(tmp_path, body)
+    assert limits == [2000, 1000, 500, 2000]
+    assert container == 100 or sys.platform == "win32"
