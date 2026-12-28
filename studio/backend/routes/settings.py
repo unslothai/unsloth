@@ -5311,9 +5311,9 @@ def get_tool_hooks_setting(
 ) -> ToolHooksResponse:
     try:
         rules = get_tool_hooks()
-    except DamagedToolHooks:
+    except DamagedToolHooks as exc:
         logger.warning("settings.tool_hooks_damaged subject=%s", current_subject)
-        return ToolHooksResponse(rules = [], damaged = True)
+        return ToolHooksResponse(rules = exc.rules, damaged = True)
     except Exception as exc:
         raise log_and_http_error(
             exc,

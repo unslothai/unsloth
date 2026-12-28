@@ -186,6 +186,10 @@ class TestEvaluate:
             "X=1 Y='a b' rm -rf x",
             "sudo rm -rf x",
             "env X=1 rm -rf x",
+            "sh -c 'rm -rf x'",
+            'bash -lc "cd / && rm -rf x"',
+            "eval 'rm -rf x'",
+            "echo x | xargs rm -rf",
         ],
     )
     def test_an_anchored_pattern_matches_every_command_in_the_line(self, rules, owner, command):
@@ -218,6 +222,26 @@ class TestEvaluate:
             assert "could not read the tool rules" in hooks.denial(
                 "terminal", {"command": "ls"}, confirm_tool_calls = True
             )
+        finally:
+            hooks.invalidate()
+
+    def test_one_invalid_stored_rule_refuses_and_the_rest_load_as_damaged(self, monkeypatch, owner):
+        import storage.studio_db as studio_db
+
+        stored = [
+            {"id": "ok", "tool": "terminal", "pattern": "ls", "action": "ask"},
+            {"id": "old", "tool": "terminal", "pattern": "git push", "action": "allow"},
+        ]
+        monkeypatch.setattr(studio_db, "get_app_setting", lambda _key, fallback = None: stored)
+        monkeypatch.setattr(studio_db, "get_app_settings", lambda keys: {k: stored for k in keys})
+        hooks.invalidate()
+        try:
+            assert "damaged" in hooks.denial(
+                "terminal", {"command": "pwd"}, confirm_tool_calls = True
+            )
+            with pytest.raises(hooks.DamagedRules) as raised:
+                hooks.get_tool_hooks()
+            assert [rule["id"] for rule in raised.value.rules] == ["ok"]
         finally:
             hooks.invalidate()
 
@@ -533,13 +557,15 @@ class TestRoute:
 
         make, state = build
 
+        kept = hooks.normalize_rules([{"id": "ok", "tool": "terminal"}])
+
         def damaged():
-            raise hooks.DamagedRules("The saved tool rules are damaged.")
+            raise hooks.DamagedRules("The saved tool rules are damaged.", kept)
 
         monkeypatch.setattr(settings, "get_tool_hooks", damaged)
         with make(OWNER) as client:
             got = client.get("/tool-hooks")
-            assert got.status_code == 200 and got.json() == {"rules": [], "damaged": True}
+            assert got.status_code == 200 and got.json() == {"rules": kept, "damaged": True}
             assert client.put("/tool-hooks", json = {"rules": []}).status_code == 200
         assert state["rules"] == []
 

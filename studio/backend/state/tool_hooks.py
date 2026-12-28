@@ -147,7 +147,18 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
 
 
 class DamagedRules(ValueError):
-    """The stored rules are there but not a list of rules: refused, never read as no rules."""
+    """Stored rules that do not all read as rules: refused, never read as fewer rules.
+
+    ``rules`` holds the ones that did read, so the settings page can show them for a save.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        rules: Optional[list[dict[str, Any]]] = None,
+    ):
+        super().__init__(message)
+        self.rules = rules or []
 
 
 def get_tool_hooks() -> list[dict[str, Any]]:
@@ -171,7 +182,8 @@ def get_tool_hooks() -> list[dict[str, Any]]:
                 kept.extend(normalize_rules([item]))
             except ValueError:
                 continue
-        return kept
+        # A rule that no longer reads may have been a Block: refuse rather than drop it.
+        raise DamagedRules("The saved tool rules are damaged.", kept) from None
 
 
 def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
@@ -268,7 +280,11 @@ _COMMAND_BREAK = re.compile(r"&&|\|\||\$\(|[;&|\n()`{}]")
 _LEADING_ASSIGNMENT = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*\s+"
 )
-_LEADING_WRAPPER = re.compile(r"(?:sudo|env|command|exec|nohup|time|builtin|nice)\s+")
+# Words that run the rest of the command, including shells handed it as a string.
+_LEADING_WRAPPER = re.compile(
+    r"(?:sudo|env|command|exec|nohup|time|builtin|nice|eval|xargs(?:\s+-\S+)*"
+    r"|(?:ba|z|da|k|fi)?sh(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*c[A-Za-z]*)\s+['\"]?"
+)
 
 
 def _plain_shell(text: str) -> str:
