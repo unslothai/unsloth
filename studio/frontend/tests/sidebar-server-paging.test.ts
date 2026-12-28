@@ -456,6 +456,7 @@ function loadRowPages(options: {
       },
       "../utils/chat-thread-tombstones": {
         isChatThreadDeleted: (id: string) => id === "gone",
+        noteThreadsListed: () => {},
       },
       "../utils/remote-history-watch": { watchRemoteHistory: () => () => {} },
       "../utils/sidebar-row-pager": { RowPager },

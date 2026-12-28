@@ -12,7 +12,7 @@ import {
   listStoredChatThreads,
   settleLegacyChatImport,
 } from "../utils/chat-history-storage";
-import { isChatThreadDeleted } from "../utils/chat-thread-tombstones";
+import { isChatThreadDeleted, noteThreadsListed } from "../utils/chat-thread-tombstones";
 import { watchRemoteHistory } from "../utils/remote-history-watch";
 import { repairLegacyChatTitles } from "../utils/repair-legacy-chat-titles";
 import { type RowPageResult, RowPager } from "../utils/sidebar-row-pager";
@@ -121,8 +121,10 @@ export async function fetchSidebarRowPage(
     serverPages !== false &&
     (await settleLegacyChatImport())
   ) {
+    const askedAt = Date.now();
     const page = await fetchSidebarRows({ ...query, limit, cursor });
     if (page) {
+      noteThreadsListed(page.rows.flatMap((row) => (row.threadIds?.length ? row.threadIds : [row.id])), askedAt);
       serverPages = true;
       const shown = page.rows.flatMap((row) =>
         (row.threadIds?.length ? row.threadIds : [row.id]).map((id, index) => ({
