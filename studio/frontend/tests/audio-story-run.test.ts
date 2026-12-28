@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 import * as zustand from "zustand";
+import * as middleware from "zustand/middleware";
 
 import type { VoiceCard } from "../src/features/audio/records/voice-cards.ts";
 import * as storyLines from "../src/features/audio/story/story-lines.ts";
+import * as storyVoices from "../src/features/audio/story/story-voices.ts";
 import type { StoryJob } from "../src/features/audio/story/story-run.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -20,12 +22,22 @@ let joinFails: () => string | null = () => null;
 let hold: (text: string) => Promise<void> | null = () => null;
 let count = 0;
 
-const run = loadWithStubs<typeof import("../src/features/audio/story/story-run.ts")>(
+const disk = new Map<string, string>();
+/** The page as a reload finds it. */
+const load = () => loadWithStubs<typeof import("../src/features/audio/story/story-run.ts")>(
   new URL("../src/features/audio/story/story-run.ts", import.meta.url),
   {
     zustand,
-    "zustand/middleware": { persist: (create: unknown) => create },
+    "zustand/middleware": middleware,
+    "@/features/characters/guarded-storage": {
+      guardedLocalStorage: {
+        getItem: (name: string) => disk.get(name) ?? null,
+        setItem: (name: string, value: string) => void disk.set(name, value),
+        removeItem: (name: string) => void disk.delete(name),
+      },
+    },
     "./story-lines": storyLines,
+    "./story-voices": storyVoices,
     "../api": {
       runAudio: async (request: Asked) => {
         asked.push(request);
@@ -49,7 +61,8 @@ const run = loadWithStubs<typeof import("../src/features/audio/story/story-run.t
     "../records/when-ready": { greetNewClip: async (id: string) => void greeted.push(id) },
   },
 );
-const { useStoryRun, useStoryDesk, readTheStory, stopTheStory, storyModelIs, tryAgain, finishWithout, startOver, timeLeft, onStoryMade, deskFor } = run;
+const run = load();
+const { useStoryRun, useStoryDesk, readTheStory, pauseTheStory, stopTheStory, storyModelIs, tryAgain, finishWithout, startOver, timeLeft, onStoryMade, deskFor } = run;
 const state = () => useStoryRun.getState();
 
 const HEART = { id: "made:heart", name: "Heart", option: "af_heart", saved: null } as unknown as VoiceCard;
@@ -63,6 +76,15 @@ const job = (...parts: ReturnType<typeof line>[][]): StoryJob => ({
   sayings: [],
   parts: parts.map((lines, i) => ({ title: `Part ${i + 1}`, prompt: "p", lines })),
 });
+/** Holds the line that says it until it is let go. */
+const holdAt = (words: string) => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((go) => {
+    release = go;
+  });
+  hold = (text) => (text === words ? gate : null);
+  return () => release();
+};
 const until = async (phase: string) => {
   for (let i = 0; i < 400 && state().phase !== phase; i += 1) await new Promise((go) => setTimeout(go, 1));
   assert.equal(state().phase, phase);
@@ -160,6 +182,24 @@ test("another model stops the reading before it changes voice", async () => {
   assert.deepEqual([asked.length, state().error, state().ready], [2, "Another model was loaded.", 2]);
 });
 
+test("makes way for another model once its line is read, and goes on from there", async () => {
+  const release = holdAt("One.");
+  const story = job([line("a", "One."), line("b", "Two.")]);
+  readTheStory(story);
+  let clear = false;
+  const paused = pauseTheStory().then(() => {
+    clear = true;
+  });
+  await new Promise((go) => setTimeout(go, 5));
+  assert.equal(clear, false);
+  release();
+  await paused;
+  assert.deepEqual([state().phase, state().ready, asked.length], ["stopped", 1, 1]);
+  readTheStory(story);
+  await until("done");
+  assert.equal(asked.length, 2);
+});
+
 test("what was decided for one story stays through an edit and leaves with it", () => {
   const story = `"Yes," said Tom.\n\n"No."\n\nIt rained on the old town all day long.`;
   deskFor(story);
@@ -169,6 +209,28 @@ test("what was decided for one story stays through an edit and leaves with it", 
   deskFor(`"Will you?" asked Anna.\n\n"No."\n\n"Please," said Anna.`);
   const { choices, skipped, picks } = useStoryDesk.getState();
   assert.deepEqual([choices, skipped, picks], [{}, [], { tom: "w1" }]);
+});
+
+test("a reload keeps what was decided for the story, and only for it", () => {
+  const story = Array.from({ length: 3000 }, (_, i) => `"Line ${i} of the lamp story," said Tom.`).join("\n\n");
+  const decided = { choices: { "no|#0": "Mina" }, picks: { tom: "w1" }, skipped: ["Chapter 1#0"], added: ["Old man"], voices: { tom: "w1" } };
+  deskFor(story);
+  useStoryDesk.setState(decided);
+  const again = load();
+  const { text, ...kept } = again.useStoryDesk.getState();
+  assert.deepEqual(kept, decided);
+  assert.ok(text.length < story.length);
+  again.deskFor(`${story}\n\nThe end.`);
+  assert.deepEqual(again.useStoryDesk.getState().choices, decided.choices);
+  load().deskFor(`"Will you?" asked Anna.\n\n"No."\n\nOld man: Rain.`);
+  assert.deepEqual(load().useStoryDesk.getState(), {
+    text: `"Will you?" asked Anna.\n\n"No."\n\nOld man: Rain.`,
+    choices: {},
+    picks: { tom: "w1" },
+    skipped: [],
+    added: ["Old man"],
+    voices: {},
+  });
 });
 
 test("can finish without a line", async () => {
@@ -186,6 +248,19 @@ test("stops when the model is gone instead of failing every line", async () => {
   await until("stopped");
   assert.equal(asked.length, 6);
   assert.deepEqual([state().error, state().failed], ["No model is loaded.", {}]);
+});
+
+test("goes on past lines the model can never read", async () => {
+  failing = (text) => (/^(?:Two|Three|Four)/.test(text) ? "The model sent no sound." : null);
+  const all = job([line("a", "One."), line("b", "Two."), line("c", "Three."), line("d", "Four."), line("e", "Five.")]);
+  readTheStory(all);
+  await until("stopped");
+  readTheStory(all);
+  await until("trouble");
+  assert.deepEqual(Object.keys(state().failed), ["b", "c", "d"]);
+  finishWithout();
+  await until("done");
+  assert.deepEqual(joined[0].lines.map(({ text }) => text), ["“One.”", "“Five.”"]);
 });
 
 test("a chapter at a time, and a finished one is not read again", async () => {
@@ -213,6 +288,14 @@ test("a part deleted from the history is made again", async () => {
   assert.deepEqual(asked.map(({ text }) => text), ["One.", "Two.", "Two."]);
 });
 
+test("a very long title does not keep the lines from being joined", async () => {
+  const long = job([line("a", "One.")]);
+  long.parts[0].title = "word ".repeat(100);
+  readTheStory(long);
+  await until("done");
+  assert.equal(joined[0].title.length, 300);
+});
+
 test("a join that fails keeps the lines", async () => {
   joinFails = () => "The disk is full.";
   readTheStory(job([line("a", "One.")]));
@@ -232,6 +315,33 @@ test("starting over deletes the parts", async () => {
   startOver();
   assert.equal(deleted.length, 1);
   assert.equal(state().phase, "idle");
+});
+
+test("a stopped story keeps its lines while another is read", async () => {
+  const release = holdAt("Four.");
+  const book = { ...job([line("a", "One."), line("b", "Two."), line("c", "Three."), line("d", "Four.")]), text: "book" };
+  readTheStory(book);
+  while (asked.length < 4) await new Promise((go) => setTimeout(go, 1));
+  stopTheStory();
+  release();
+  readTheStory({ ...job([line("a", "Short.")]), text: "short" });
+  await until("done");
+  assert.deepEqual(deleted, []);
+  asked = [];
+  readTheStory(book);
+  await until("done");
+  assert.deepEqual(asked.map(({ text }) => text), []);
+  assert.equal(joined.at(-1)?.lines.length, 4);
+});
+
+test("lines left over from another voice go when their story is done", async () => {
+  failing = (text) => (text === "Two." ? "No." : null);
+  readTheStory(job([line("a", "One."), line("b", "Two.")]));
+  await until("trouble");
+  failing = () => null;
+  tryAgain(job([line("a", "One.", WALTER), line("b", "Two.")]));
+  await until("done");
+  assert.deepEqual([deleted.length, state().made], [1, {}]);
 });
 
 test("time left comes only from lines that were timed", () => {

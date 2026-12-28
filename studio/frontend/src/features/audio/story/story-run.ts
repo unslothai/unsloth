@@ -2,13 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 
+import { guardedLocalStorage } from "@/features/characters/guarded-storage";
 import { deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
 import { joinClips } from "../records/sound-tools-api";
 import type { VoiceCard } from "../records/voice-cards";
 import { greetNewClip } from "../records/when-ready";
 import { type StoryKind, type StoryLine, type StoryPart, lineKey } from "./story-lines";
+import { OWN_VOICE } from "./story-voices";
 import type { Saying } from "./story-words";
 
 export interface StoryJob {
@@ -35,6 +37,8 @@ interface StoryRun {
   clips: { id: string; title: string; seconds: number; part: number }[];
   joined: number[];
   made: Record<string, string>;
+  /** What was decided for the job's text, once the page has another. */
+  desk: StoryDesk | null;
 }
 
 export const useStoryRun = create<StoryRun>()(
@@ -53,6 +57,7 @@ export const useStoryRun = create<StoryRun>()(
       clips: [],
       joined: [],
       made: {},
+      desk: null,
     }),
     // Ids only: the text is not kept on this computer.
     { name: "unsloth_audio_story_parts", version: 1, partialize: ({ made }) => ({ made }) },
@@ -61,18 +66,33 @@ export const useStoryRun = create<StoryRun>()(
 const { getState: get, setState: set } = useStoryRun;
 
 const GIVE_UP = 3;
+/** What a clip's name may be. */
+const MOST_TITLE = 300;
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : "The model sent no sound.");
 
 let turn = 0;
+let working: Promise<void> = Promise.resolve();
+/** Another model waits for the line being read. */
+let givesWay = false;
 let loaded: string | null = null;
 export function storyModelIs(model: string | null) {
   loaded = model;
 }
 const inFlight = new Map<string, Promise<string>>();
+/** Lines made for the story being read: another that was stopped keeps its own. */
+let ours = new Set<string>();
+/** Lines the reading gave up at: when it goes on and they fail again, they are to blame after all. */
+let hard = new Set<string>();
 let greet: ((clipId: string) => void) | null = null;
 export function onStoryMade(listener: ((clipId: string) => void) | null) {
   greet = listener;
 }
+
+/** Hears of a reading that ended before the story did. */
+export const onStoryStopped = (listener: (run: StoryRun) => void) =>
+  useStoryRun.subscribe((now, was) => {
+    if (now.phase !== was.phase && (now.phase === "stopped" || now.phase === "trouble")) listener(now);
+  });
 
 async function speak(voice: VoiceCard, text: string, voiceOption: string | null) {
   const response = await runAudio(
@@ -104,9 +124,11 @@ function make(line: StoryLine, job: StoryJob): Promise<string> {
   const busy = inFlight.get(key);
   if (busy) return busy;
   const started = Date.now();
+  const mine = ours;
   const next = speak(line.voice, line.spoken, job.voiceOption)
     .then(({ id }) => {
       const { made, measured } = get();
+      mine.add(key);
       set({
         made: { ...made, [key]: id },
         measured: {
@@ -147,7 +169,7 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
     try {
       const clip = await joinClips({
         kind: job.kind,
-        title: part.title,
+        title: part.title.slice(0, MOST_TITLE),
         prompt: part.prompt,
         lines: lines.map((line) => ({
           clip_id: made[keyOf(line, job)],
@@ -187,7 +209,7 @@ async function work(job: StoryJob, mine: number, without: boolean) {
       set({ now: { part: at, line } });
       let problem: unknown = null;
       for (let go = 0; go < 2; go += 1) {
-        if (loaded !== null && loaded !== job.model) {
+        if (givesWay || (loaded !== null && loaded !== job.model)) {
           set({ phase: "stopped", now: null, error: "Another model was loaded.", ready: countReady(job), ...pauseClock() });
           return;
         }
@@ -205,9 +227,10 @@ async function work(job: StoryJob, mine: number, without: boolean) {
         streak = 0;
         continue;
       }
-      streak += 1;
+      if (!hard.has(keyOf(line, job))) streak += 1;
       set(({ failed }) => ({ failed: { ...failed, [line.id]: message(problem) } }));
       if (streak >= GIVE_UP) {
+        for (const { lines } of job.parts) for (const one of lines) if (get().failed[one.id]) hard.add(keyOf(one, job));
         set({ phase: "stopped", now: null, error: message(problem), failed: {}, ...pauseClock() });
         return;
       }
@@ -232,15 +255,29 @@ async function work(job: StoryJob, mine: number, without: boolean) {
 
 function forgetParts() {
   const { made } = get();
-  set({ made: {} });
-  for (const id of new Set(Object.values(made))) void deleteAudioClip(id).catch(() => undefined);
+  const parts = Object.entries(made);
+  set({ made: Object.fromEntries(parts.filter(([key]) => !ours.has(key))) });
+  for (const [key, id] of parts) if (ours.has(key)) void deleteAudioClip(id).catch(() => undefined);
+  ours = new Set();
 }
 
 function go(job: StoryJob, without = false) {
   const mine = ++turn;
   set({ phase: "making", error: null, now: null, since: Date.now() });
   set({ ready: countReady(job), total: job.parts.reduce((sum, { lines }) => sum + lines.length, 0) });
-  void work(job, mine, without);
+  working = work(job, mine, without);
+}
+
+/** Before the model goes: the line being read is finished, the rest waits. */
+export async function pauseTheStory() {
+  const { phase } = get();
+  if (phase !== "making" && phase !== "joining") return;
+  givesWay = true;
+  try {
+    await working;
+  } finally {
+    givesWay = false;
+  }
 }
 
 function keptOf(was: StoryJob, job: StoryJob): Pick<StoryRun, "joined" | "clips"> {
@@ -272,8 +309,12 @@ export function readTheStory(job: StoryJob) {
   if (phase === "making" || phase === "joining") return;
   if (was !== null && phase !== "done" && phase !== "idle") set(keptOf(was, job));
   else set({ joined: [], clips: [], spent: 0 });
+  if (was?.text !== job.text) {
+    ours = new Set();
+    hard = new Set();
+  }
   if (was?.model !== job.model) set({ measured: { letters: 0, ms: 0, lines: 0 } });
-  set({ job, failed: {} });
+  set({ job, failed: {}, desk: null });
   go(job);
 }
 
@@ -301,6 +342,9 @@ export function finishWithout() {
 
 export function startOver() {
   turn += 1;
+  // Those from before a reload too.
+  const { job } = get();
+  if (job) for (const { lines } of job.parts) for (const line of lines) ours.add(keyOf(line, job));
   set({
     phase: "idle",
     job: null,
@@ -313,7 +357,9 @@ export function startOver() {
     since: null,
     joined: [],
     clips: [],
+    desk: null,
   });
+  hard = new Set();
   forgetParts();
 }
 
@@ -342,26 +388,73 @@ export function hearLine(voice: VoiceCard, text: string, key: string, voiceOptio
   return next;
 }
 
-export const useStoryDesk = create<{
+interface StoryDesk {
   text: string;
   choices: Record<string, string>;
   picks: Record<string, string>;
   skipped: readonly string[];
   added: readonly string[];
-}>()(() => ({ text: "", choices: {}, picks: {}, skipped: [], added: [] }));
+  /** Who has which voice now, picked or not. */
+  voices: Record<string, string>;
+}
+/** As much of a story as it takes to know it again after a reload. */
+const ENOUGH = 20_000;
+
+/** What the reader decided by hand. */
+export const useStoryDesk = create<StoryDesk>()(
+  persist((): StoryDesk => ({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} }), {
+    name: "unsloth_audio_story_desk",
+    version: 1,
+    storage: createJSONStorage(() => guardedLocalStorage),
+    partialize: (desk) => ({ ...desk, text: desk.text.slice(0, ENOUGH) }),
+  }),
+);
+
+/** The cast as it is on the page. A model without voices of its own takes nobody's away. */
+export function keepVoices(voices: ReadonlyMap<string, VoiceCard>) {
+  const had = useStoryDesk.getState().voices;
+  const now = [...voices].flatMap(([id, voice]) => {
+    const kept = voice.id === OWN_VOICE.id ? had[id] : voice.id;
+    return kept ? [[id, kept] as const] : [];
+  });
+  if (now.length !== Object.keys(had).length || now.some(([id, voice]) => had[id] !== voice))
+    useStoryDesk.setState({ voices: Object.fromEntries(now) });
+}
 
 function phrasesOf(text: string): Set<string> {
   const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   return new Set(words.map((_, i) => words.slice(i, i + 3).join(" ")));
 }
 
+function sameStory(before: string, now: string): boolean {
+  // An edit leaves both ends as they were; only another text is compared phrase by phrase.
+  const most = Math.min(before.length, now.length);
+  let same = 0;
+  while (same < most && before[same] === now[same]) same += 1;
+  let end = 0;
+  while (end < most - same && before[before.length - 1 - end] === now[now.length - 1 - end]) end += 1;
+  if ((same + end) * 4 >= Math.max(before.length, now.length)) return true;
+  const [had, has] = [phrasesOf(before), phrasesOf(now)];
+  return [...has].filter((phrase) => had.has(phrase)).length * 4 >= Math.min(had.size, has.size);
+}
+
+/** The voices picked stay for the next story; who says which line, the names added and the chapters left out do not. */
 export function deskFor(text: string) {
-  const { text: before, choices, skipped } = useStoryDesk.getState();
+  const { text: before, added } = useStoryDesk.getState();
   if (!text.trim() || text === before) return;
-  if (Object.keys(choices).length > 0 || skipped.length > 0) {
-    const [had, now] = [phrasesOf(before), phrasesOf(text)];
-    const shared = [...now].filter((phrase) => had.has(phrase)).length;
-    if (shared * 4 < Math.min(had.size, now.size)) useStoryDesk.setState({ choices: {}, skipped: [] });
+  if (sameStory(before, text)) useStoryDesk.setState({ text });
+  else {
+    if (get().job?.text === before) set({ desk: useStoryDesk.getState() });
+    const here = new Set(text.split("\n").map((line) => line.split(/[:：]/, 1)[0].trim().toLowerCase()));
+    useStoryDesk.setState({ text, choices: {}, skipped: [], voices: {}, added: added.filter((name) => here.has(name.toLowerCase())) });
   }
-  useStoryDesk.setState({ text });
+}
+
+/** The text of the story that stopped, and everything decided for it. */
+export function backToStory(): string | null {
+  const { job, desk } = get();
+  if (!job) return null;
+  if (desk) useStoryDesk.setState({ ...desk, text: job.text });
+  set({ desk: null });
+  return job.text;
 }

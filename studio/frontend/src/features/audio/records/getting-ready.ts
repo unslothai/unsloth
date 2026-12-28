@@ -26,7 +26,12 @@ export function useGettingReady({
   download: string | null;
   onStop: () => void;
   onStopOpening?: (() => void) | null;
-}): [GettingReady | null, (id: string, work: Promise<unknown>) => void] {
+}): [
+  GettingReady | null,
+  (id: string, work: Promise<unknown>) => void,
+  /** Nothing is on its way any more. */
+  () => void,
+] {
   const [start, setStart] = useState<{ id: string | null; since: number } | null>(null);
   const [asking, setAsking] = useState(0);
   const going = asking > 0 || loading || download !== null;
@@ -52,7 +57,8 @@ export function useGettingReady({
     const done = () => setAsking((n) => n - 1);
     void work.then(done, done);
   }, []);
-  if (!start || (!going && opened.current)) return [null, begin];
+  const drop = useCallback(() => setStart(null), []);
+  if (!start || (!going && opened.current)) return [null, begin, drop];
   return [
     {
       id: download ?? start.id,
@@ -63,6 +69,7 @@ export function useGettingReady({
       onStop: loading ? onStopOpening : download ? onStop : null,
     },
     begin,
+    drop,
   ];
 }
 

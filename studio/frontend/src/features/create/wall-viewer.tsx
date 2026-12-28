@@ -7,7 +7,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 
 import { ViewerPill } from "@/components/media-viewer";
 import {
@@ -34,7 +34,7 @@ import { isExampleKey } from "./example-viewer";
 import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
 import { archiveFromWall, deleteFromWall } from "./wall-actions";
-import { type WallMedia, leaving, wallMedia } from "./wall-items";
+import { type WallMedia, beside, leaving, wallMedia } from "./wall-items";
 
 function ToolsMenu({
   item,
@@ -127,7 +127,7 @@ export function WallViewer({
     () => items.find(({ id }) => id === viewing) ?? null,
     [items, viewing],
   );
-  const pictures = useMemo(
+  const listed = useMemo(
     () =>
       stacks
         .flatMap((stack) =>
@@ -138,6 +138,14 @@ export function WallViewer({
         .filter(({ id }) => wallMedia(id) !== "audio"),
     [stacks, viewing],
   );
+  const around = useRef<readonly LibraryItem[]>([]);
+  const pictures = useMemo(
+    () => beside(item, listed, around.current, items),
+    [item, listed, items],
+  );
+  useEffect(() => {
+    around.current = viewing ? pictures : [];
+  }, [viewing, pictures]);
   useEffect(
     () => (active ? () => setViewing(null) : undefined),
     [active, setViewing],

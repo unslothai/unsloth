@@ -47,6 +47,54 @@ export function editUsesStrength(action: MusicEditAction | null): boolean {
   return action === "cover" || action === "restyle";
 }
 
+/** Each family has its own word for the same change. */
+const TWIN: Partial<Record<MusicEditAction, MusicEditAction>> = {
+  repaint: "inpaint",
+  inpaint: "repaint",
+  cover: "restyle",
+  restyle: "cover",
+};
+
+/** What was asked for, as a model with these actions calls it; null when it cannot. */
+export function actionFor(
+  actions: readonly MusicEditAction[],
+  wanted: MusicEditAction | null,
+): MusicEditAction | null {
+  if (wanted === null) return actions[0] ?? null;
+  const twin = TWIN[wanted];
+  return actions.includes(wanted)
+    ? wanted
+    : twin && actions.includes(twin)
+      ? twin
+      : null;
+}
+
+type SongToChange = Pick<MusicEditDraft, "action" | "source">;
+
+/** Whether a model does what was asked, to a song of this length. */
+export const canChange = (rule: MusicModeRule, draft: SongToChange): boolean =>
+  actionFor(rule.actions ?? [], draft.action) !== null &&
+  editSourceTooLong(rule, draft.source?.durationS ?? null) === null;
+
+const EDITORS: readonly [RegExp, MusicModeRule][] = [
+  [
+    /ACE-Step/i,
+    { id: "edit", actions: ["repaint", "extend", "cover"], max_source_s: 600 },
+  ],
+  [
+    /Stable-Audio-3-Medium/i,
+    { id: "edit", actions: ["inpaint", "restyle"], max_source_s: 380 },
+  ],
+  [
+    /Stable-Audio-3-Small-Music/i,
+    { id: "edit", actions: ["inpaint", "restyle"], max_source_s: 120 },
+  ],
+];
+
+/** The same from a model's name alone, before it is open. */
+export const nameChanges = (id: string, draft: SongToChange): boolean =>
+  EDITORS.some(([name, rule]) => name.test(id) && canChange(rule, draft));
+
 export function editMaxRanges(
   rule: MusicModeRule,
   action: MusicEditAction | null,
@@ -80,7 +128,7 @@ export function editSourceTooLong(
 ): string | null {
   if (rule.max_source_s === undefined || sourceDurationS === null) return null;
   return sourceDurationS > rule.max_source_s
-    ? `Edit clips up to ${formatEditLimit(rule.max_source_s)}. Trim it first.`
+    ? `This song is too long. Up to ${formatEditLimit(rule.max_source_s)} works. Trim it first.`
     : null;
 }
 
@@ -119,7 +167,7 @@ export function editRangeProblem(
     }
     if (range.end_s > sourceDurationS + editBeyondEndS(action) + EPSILON) {
       return action === "repaint"
-        ? `A repaint can reach at most ${REPAINT_BEYOND_END_S} s past the end.`
+        ? `The new part can run at most ${REPAINT_BEYOND_END_S} seconds past the end.`
         : "A selected part runs past the end of the clip.";
     }
   }

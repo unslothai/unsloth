@@ -54,10 +54,8 @@ export interface EditRunInput {
 
 export interface EditAdapter {
   family: string;
-  label: string;
   style: "markup" | "sentence" | "instructions";
   claims: readonly string[];
-  maxChanges: number | null;
   /** speed is [min, max, step], raise-only pitchSteps [min, max]; null without delivery control. */
   delivery: {
     speed: readonly [number, number, number];
@@ -147,10 +145,8 @@ const plural = (count: number, word: string) =>
 export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   dots_tts: {
     family: "dots_tts",
-    label: "DotTTS Edit",
     style: "markup",
     claims: STRUCTURAL_CLAIMS,
-    maxChanges: null,
     delivery: null,
     howItEdits: (changes) =>
       changes > 1
@@ -179,10 +175,8 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
   vevo2: {
     family: "vevo2",
-    label: "Vevo2",
     style: "sentence",
     claims: STRUCTURAL_CLAIMS,
-    maxChanges: null,
     delivery: null,
     howItEdits: () =>
       "The whole sentence is spoken again, in the same voice.",
@@ -193,10 +187,8 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
   firered_audio: {
     family: "firered_audio",
-    label: "FireRedAudio",
     style: "instructions",
     claims: ["template_name", "instruction"],
-    maxChanges: FIRERED_MAX_CHANGES,
     delivery: { speed: [0.5, 2, 0.1], pitchSteps: [1, 6] },
     howItEdits: (changes) =>
       changes > 1

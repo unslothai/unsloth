@@ -20,7 +20,7 @@ import { formatSeconds } from "../components/waveform-peaks";
 import { transcriptTitle } from "../transcript/transcript-document";
 import type { TranscriptRecord } from "../transcript-stream";
 import { dayOf } from "./clip-list";
-import { IconTile, LIST_HEAD, ROW, RowEnd, SOFT, SmallButton } from "./look";
+import { ANY_WAY, IconTile, LIST_HEAD, ROW, RowEnd, SOFT, SmallButton } from "./look";
 
 export function SimpleTranscripts({
   records,
@@ -86,10 +86,10 @@ export function SimpleTranscripts({
               />
               <IconTile icon={ClosedCaptionIcon} seed={record.id} size={44} />
               <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
-                <span className="truncate text-ui-15 font-medium">
+                <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-15 font-medium")}>
                   {transcriptTitle(record.title)}
                 </span>
-                <span className="truncate text-ui-13 text-muted-foreground">
+                <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-13 text-muted-foreground")}>
                   {record.text.slice(0, 200) || "No words"}
                 </span>
               </span>

@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { type VoiceGender, genderIn } from "../records/voice-gender";
 import { GenderPick } from "../simple/gender-pick";
@@ -43,9 +43,23 @@ export function SaveVoiceDialog({
   voiceId?: string;
   onSubmit: (details: VoiceDetails) => Promise<void>;
 }) {
+  const typed = useRef(false);
+  const keep = (event: Event) => {
+    if (typed.current) event.preventDefault();
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={cn(DIALOG, "sm:max-w-md")}>
+      <DialogContent
+        onOpenAutoFocus={() => {
+          typed.current = false;
+        }}
+        onInput={() => {
+          typed.current = true;
+        }}
+        onInteractOutside={keep}
+        onEscapeKeyDown={keep}
+        className={cn(DIALOG, "sm:max-w-md")}
+      >
         {/* Content unmounts on close, so each open starts from its own values. */}
         <SaveVoiceForm
           mode={mode}

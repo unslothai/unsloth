@@ -1,4 +1,5 @@
-
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 /** Mirrors _STEM_ORDER in studio/backend/routes/inference.py. */
 export const STEM_ORDER: readonly string[] = [
@@ -38,3 +39,21 @@ export function orderStems<T extends string>(ids: readonly T[]): T[] {
     .sort((a, b) => rank(a.id) - rank(b.id) || a.index - b.index)
     .map(({ id }) => id);
 }
+
+interface SongPart {
+  role?: string | null;
+  group_id?: string | null;
+  workflow?: string | null;
+}
+
+/** A split song is listed as whichever part was saved last; what is done with it is done with its voice. */
+export const voicePart = <T extends SongPart>(
+  clip: T,
+  clips: readonly T[],
+): T =>
+  (clip.group_id &&
+    clip.workflow === "separate" &&
+    clips.find(
+      ({ group_id, role }) => group_id === clip.group_id && role === "vocals",
+    )) ||
+  clip;

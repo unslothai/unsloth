@@ -9,7 +9,6 @@ import {
   type MouseEvent,
   type ReactNode,
   type RefObject,
-  createContext,
   useRef,
 } from "react";
 
@@ -23,16 +22,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import type { PromptKind } from "@/features/chat/api/prompts-api";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
@@ -146,8 +137,6 @@ export function ComposerModel({
     </div>
   );
 }
-
-export const ComposerChipsSlot = createContext<HTMLElement | null>(null);
 
 export function ComposerPrompt({
   pictures,
@@ -314,95 +303,6 @@ export function ComposerChip({
         {popover}
       </ComposerPopover>
     </Popover>
-  );
-}
-
-export function ComposerSelect({
-  id,
-  icon,
-  label,
-  value,
-  onChange,
-  options,
-  disabled,
-}: {
-  id?: string;
-  icon: ReactNode;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: readonly { value: string; label: string }[];
-  disabled?: boolean;
-}) {
-  return (
-    <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger
-        id={id}
-        aria-label={label}
-        title={label}
-        className={cn(
-          COMPOSER_CHIP,
-          "!w-auto max-w-52 !bg-wash-5 shadow-none hover:!bg-wash-10 data-[size=default]:h-[calc(34px*var(--ui-space-scale,1))]",
-        )}
-      >
-        {icon}
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent side="top" align="start" className="create-menu">
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-export function ComposerToggle({
-  icon,
-  label,
-  title,
-  on,
-  onChange,
-  disabled,
-  id,
-}: {
-  icon: ReactNode;
-  label: string;
-  title?: string;
-  on: boolean;
-  onChange: (on: boolean) => void;
-  disabled?: boolean;
-  id?: string;
-}) {
-  return (
-    <Button
-      id={id}
-      type="button"
-      role="switch"
-      variant="ghost"
-      aria-checked={on}
-      disabled={disabled}
-      title={title}
-      onClick={() => onChange(!on)}
-      className={cn(
-        COMPOSER_CHIP,
-        on &&
-          "bg-control-accent/15 text-foreground hover:bg-control-accent/25 dark:hover:bg-control-accent/25",
-      )}
-    >
-      {on ? (
-        <HugeiconsIcon
-          icon={Tick02Icon}
-          strokeWidth={2.25}
-          className="size-4 text-control-accent"
-        />
-      ) : (
-        icon
-      )}
-      {label}
-    </Button>
   );
 }
 

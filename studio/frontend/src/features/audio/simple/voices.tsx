@@ -418,9 +418,7 @@ function Way({
   );
 }
 
-const nothing = () => undefined;
-
-function AddVoice({
+export function AddVoice({
   open,
   clips,
   onClose,
@@ -432,13 +430,20 @@ function AddVoice({
   onAdded: (voice: AudioVoice) => void;
 }) {
   const [value, setValue] = useState<AudioSourceSelection | null>(null);
+  const [coming, setComing] = useState(false);
   useEffect(() => {
     if (!open) setValue(null);
   }, [open]);
+  // Only its own buttons let go of a recording and what is written about it.
+  const keep = (event: Event) => {
+    if (value || coming) event.preventDefault();
+  };
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
         aria-describedby={undefined}
+        onInteractOutside={keep}
+        onEscapeKeyDown={keep}
         className={cn(DIALOG, "max-h-[92dvh] overflow-y-auto sm:max-w-lg")}
       >
         <DialogTitle className="text-ui-21">Copy a voice</DialogTitle>
@@ -452,7 +457,9 @@ function AddVoice({
           }}
           value={value}
           onChange={setValue}
-          onStatus={nothing}
+          onStatus={({ phase }) =>
+            setComing(phase === "recording" || phase === "uploading")
+          }
           handle={null}
           clips={clips}
           active={open}

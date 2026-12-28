@@ -63,6 +63,8 @@ import { PICK, PopupList, popupFocus, popupKeys } from "./popup-list";
 import { Wave } from "./wave";
 
 export interface SourceAsk {
+  /** Names the box, where another tool can be opened while it is being filled. */
+  box?: string;
   title: string;
   line: string;
   file: string;
@@ -106,6 +108,7 @@ export function SourceBox({
     maxRecordSeconds: seconds,
     active,
     keep: true,
+    box: ask.box,
   });
   const { status } = source;
   const statusChange = useRef(onStatus);
@@ -273,7 +276,7 @@ export function AddHere({
       {onPress && (
         <button
           type="button"
-          aria-label={title}
+          aria-label={addTitle(title)}
           disabled={disabled}
           onClick={onPress}
           className="absolute inset-0 cursor-pointer rounded-[19px] outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
@@ -281,7 +284,14 @@ export function AddHere({
       )}
       <div className="pointer-events-none grid gap-1">
         <p className={cn("font-heading font-medium", slim ? "text-ui-16" : "text-ui-18")}>
-          {dragging ? "Drop it here" : title}
+          {dragging ? (
+            "Drop it here"
+          ) : (
+            <>
+              <span className="pointer-coarse:hidden">{title}</span>
+              <span className="hidden pointer-coarse:inline">{addTitle(title)}</span>
+            </>
+          )}
         </p>
         <p
           role={problem ? "alert" : undefined}
@@ -473,7 +483,13 @@ export function Chosen({
   );
 }
 
+/** What a press does, and all there is on a touch screen: "Add a song". */
+export const addTitle = (title: string) =>
+  title.replace(/^Drop (.+) here$/, "Add $1");
+
 const MANY = 6;
+/** Older ones are found by name. */
+const MOST = 200;
 
 export function PickSound({
   clips,
@@ -503,7 +519,7 @@ export function PickSound({
     [items],
   );
   const words = query.trim().toLowerCase();
-  const rows = clips
+  const rows = (open ? clips : [])
     .map((clip) => ({ clip, item: byId.get(`audio:${clip.id}`) }))
     .filter((row): row is { clip: AudioGalleryClip; item: LibraryItem } =>
       Boolean(row.item),
@@ -516,7 +532,8 @@ export function PickSound({
     }))
     .filter(({ title, line }) =>
       `${title} ${line}`.toLowerCase().includes(words),
-    );
+    )
+    .slice(0, MOST);
   const kept = voiceFirst
     ? voices.filter(({ name }) => name.toLowerCase().includes(words))
     : [];

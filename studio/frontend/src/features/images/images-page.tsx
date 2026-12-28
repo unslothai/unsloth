@@ -208,6 +208,7 @@ import {
   SizeBoxes,
   type WallPending,
   readPicture,
+  showComposer,
   useCreateView,
   usePromptHistory,
   useOverPictures,
@@ -938,7 +939,7 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
-  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your picture…";
+  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your image…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
@@ -2845,6 +2846,7 @@ export function ImagesPage({
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
+  const startRun = useCreateView((s) => s.startRun);
   const fullWidth = useCreateView((s) => s.fullWidth);
   const railPane = useToolRailPane(fullWidth);
 
@@ -3148,6 +3150,7 @@ export function ImagesPage({
     if (maskOptions.maskBlur !== undefined) setMaskBlur(maskOptions.maskBlur);
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
     if (maskOptions.padding !== undefined) setInpaintPadding(maskOptions.padding);
+    showComposer();
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
@@ -6365,6 +6368,7 @@ export function ImagesPage({
       if (busy !== null || !imagePresets.hydrated) return;
       compareOnce.current = run;
       setCompareRun(run);
+      startRun("image");
       try {
         await handleGenerate();
       } finally {
@@ -6372,7 +6376,7 @@ export function ImagesPage({
         setCompareRun(null);
       }
     },
-    [busy, handleGenerate, imagePresets.hydrated],
+    [busy, handleGenerate, imagePresets.hydrated, startRun],
   );
   const compareAvailable = runsHere && Boolean(status?.loaded) && workflow === "create";
   const canQueue = runsHere && Boolean(status?.loaded);
@@ -6578,9 +6582,10 @@ export function ImagesPage({
       };
       restoreSettings(image, true, "vary");
       setViewing(null);
+      startRun("image");
       setVaryQueued(true);
     },
-    [busy, loraCapable, restoreSettings, sdCaps, setViewing, status],
+    [busy, loraCapable, restoreSettings, sdCaps, setViewing, startRun, status],
   );
   useEffect(() => {
     if (!varyQueued || busy !== null) return;
@@ -7187,6 +7192,7 @@ export function ImagesPage({
         void navigateSelf({ to: "/video" });
       });
     const { prompt: words, style, size: [w, h] } = example;
+    showComposer();
     if (stageShown) flushSync(showWall);
     const typed = prompts.create.trim().replace(/[\s,.;]+$/, "");
     const subject = typed || "Your subject";
@@ -7263,6 +7269,7 @@ export function ImagesPage({
     if (starting.current) return;
     starting.current = true;
     startedAt.current = performance.now();
+    startRun("image");
     void handleGenerateWithRecall().finally(() => {
       starting.current = false;
     });
@@ -7283,6 +7290,7 @@ export function ImagesPage({
     }
     if (claimed !== editRequest.current) return;
     setViewing(null);
+    startRun("image");
     setWorkflow("upscale");
     setPromptFor("upscale", image.prompt);
     exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
@@ -7501,7 +7509,13 @@ export function ImagesPage({
             />
           )
         }
-        onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
+        onHome={
+          pageMode === "train"
+            ? () => (useCreateView.getState().favorites ? showWall() : setPageMode("create"))
+            : stageShown
+              ? showWall
+              : undefined
+        }
         back={pageMode === "train"}
       >
         {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
@@ -7859,6 +7873,7 @@ export function ImagesPage({
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
+                    dir="auto"
                     rows={1}
                     aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
                     className={COMPOSER_INPUT}
@@ -8641,6 +8656,7 @@ export function ImagesPage({
                                 if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
                               }}
                               list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
+                              aria-label={`LoRA ${i + 1}`}
                               placeholder="owner/name or owner/name:file.safetensors"
                               spellCheck={false}
                               autoCapitalize="none"

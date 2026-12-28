@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -656,9 +657,14 @@ def sweep(
             if input_id != keep and not kept and _touched(meta) + ttl <= now:
                 removed += _remove(directory, input_id)
                 continue
-            size = _size(directory / f"{input_id}.wav") + sum(
-                _size(p) for p in _derived_from(derived, directory, input_id)
-            )
+            copies = _derived_from(derived, directory, input_id)
+            if kept:
+                # The recording stays for good; its working copy is made again when needed.
+                for copy in copies:
+                    if _mtime(copy) + ttl <= now:
+                        with contextlib.suppress(OSError):
+                            copy.unlink(missing_ok = True)
+            size = _size(directory / f"{input_id}.wav") + sum(map(_size, copies))
             live.append((kept, _touched(meta), input_id, size))
         live.sort(reverse = True)
         running = {True: 0, False: 0}
@@ -762,8 +768,7 @@ def prepared_path(
     layout = "stereo" if stereo else "mono"
     dst = inputs_dir() / f"{prefix}{source.id}.{int(rate)}.{layout}{cap}.wav"
     if dst.is_file() and _mtime(dst) >= _mtime(source.path):
-        if source.kind != "input":
-            os.utime(dst)
+        os.utime(dst)
         return dst
     transcode(
         source.path,

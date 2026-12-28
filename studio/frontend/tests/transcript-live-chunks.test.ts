@@ -128,6 +128,21 @@ Object.assign(globalThis, {
   },
 });
 
+test("a recording stops short of the half hour a connection takes, even when the timer is late", async () => {
+  const { setTimeout: real } = window;
+  const waits: number[] = [];
+  window.setTimeout = ((run: () => void, ms: number) => {
+    waits.push(ms);
+    return real(run, ms);
+  }) as typeof window.setTimeout;
+  const { start, now } = recording();
+  await start(false);
+  window.setTimeout = real;
+  now().discard();
+  assert.equal(waits.length, 1);
+  assert.ok(waits[0] <= 1798_000 && waits[0] > 1780_000, String(waits[0]));
+});
+
 test("leaving the page while recording keeps the recording", async () => {
   const { at, view, start, now } = recording();
   await start(false);

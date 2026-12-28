@@ -305,8 +305,20 @@ export function useStagedDownload({
     [downloadedBytes, totalBytes, plan, etaSeconds],
   );
   const cancel = useCallback(() => {
-    for (const job of jobs) if (job?.state === "running") void downloadManager.cancel(job.key);
-  }, [jobs]);
+    const entries = queueRef.current;
+    if (!entries) return;
+    generation.current += 1;
+    // Also what is still being asked for, which has no job yet.
+    run.current?.staged.cancel();
+    run.current = null;
+    for (const entry of entries) {
+      const { job } = entryJob(useDownloadManagerStore.getState(), entry, variantOf(entry));
+      if (job?.state === "running") void downloadManager.cancel(job.key);
+    }
+    queueRef.current = null;
+    setQueue(null);
+    onCancelledRef.current?.();
+  }, [variantOf]);
 
   return { stage, cancel, remaining: queue, staging: queue !== null, progress };
 }

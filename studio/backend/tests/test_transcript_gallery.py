@@ -27,6 +27,16 @@ def test_round_trip_preserves_text_and_origin():
     assert gallery.list_transcripts()["transcripts"] == [gallery.summary(record)]
 
 
+def test_a_clip_keeps_the_slashes_of_its_text_in_its_title():
+    def titled(kind, title):
+        source = {"kind": kind, "id": "a" * 32, "name": title}
+        return gallery.save({"text": "x", "model": "tiny", "source": source}, title)["title"]
+
+    assert titled("clip", "Call me at 5/6 or any time") == "Call me at 5/6 or any time"
+    assert titled("voice", "24/7 support/") == "24/7 support/"
+    assert titled("input", "C:\\recordings\\speech.wav") == "speech.wav"
+
+
 def test_cursor_survives_new_records_and_deletion():
     first, second = save(), save()
     page = gallery.list_transcripts(limit = 1)

@@ -46,7 +46,12 @@ export interface Run {
   ready: boolean;
   why: string | null;
   onRun: () => void;
-  making: { status: string; onStop: (() => void) | null } | null;
+  making: {
+    status: string;
+    /** Out of a hundred. Beside the status, not in it: a screen reader would read out every change. */
+    percent?: number | null;
+    onStop: (() => void) | null;
+  } | null;
 }
 
 export const MAIN_FIELD = "audio-prompt";
@@ -128,7 +133,7 @@ export function Box({
             />
           )
         )}
-        <div className="flex min-w-0 items-center gap-1.5 @max-[19rem]/composer:-mx-1 @max-[19rem]/composer:gap-1">
+        <div className="flex min-w-0 items-center gap-1.5 @max-[20rem]/composer:-mx-1 @max-[20rem]/composer:gap-1">
           {left}
           <span
             className={cn(
@@ -140,6 +145,7 @@ export function Box({
             )}
           >
             <span role="status" className="h-5">{run.making?.status}</span>
+            {run.making?.percent != null && `, ${Math.round(run.making.percent)}%`}
             {!run.making && <span className="whitespace-nowrap @max-[34rem]/composer:hidden">{note}</span>}
           </span>
           <span className={cn("flex min-w-0", run.making && "@max-[34rem]/composer:hidden")}>
@@ -276,7 +282,7 @@ function Opening({ getting, waits }: { getting: GettingReady; waits: boolean }) 
     <div className="simple-in grid gap-2.5 rounded-[20px] bg-wash-4 px-4 py-3">
       <div className="flex min-h-9 items-center gap-3">
         <div className="grid min-w-0 flex-1">
-          <p className="truncate text-ui-15 font-medium">
+          <p role="status" className="truncate text-ui-15 font-medium">
             {name ? (
               <>
                 Opening <span translate="no">{name}</span>
@@ -285,10 +291,7 @@ function Opening({ getting, waits }: { getting: GettingReady; waits: boolean }) 
               getting.line
             )}
           </p>
-          <p
-            role="status"
-            className="truncate text-ui-13 tabular-nums text-muted-foreground"
-          >
+          <p className="truncate text-ui-13 tabular-nums text-muted-foreground">
             {[
               name && "This takes a few seconds.",
               then,
@@ -372,6 +375,7 @@ export function WriteField({
       {...field}
       ref={box}
       id={id}
+      dir="auto"
       data-type-to-activate={id === MAIN_FIELD ? "prompt" : undefined}
       aria-label={label}
       rows={rows}

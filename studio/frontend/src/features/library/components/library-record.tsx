@@ -11,21 +11,20 @@ import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import { cn } from "@/lib/utils";
 import type { LibraryItem } from "../api";
-import { toggleLibraryAudio, usePlayback } from "../audio-playback";
+import { libraryTrack, toggleTrack, usePlayback } from "../audio-playback";
 
 function usePlayButton(item: LibraryItem) {
   const t = useT();
   const { track, playing: sounding } = usePlayback();
   const playing = sounding && track?.id === item.id;
+  const name = itemTitle(item);
   return {
     playing,
     button: {
       type: "button",
-      "aria-label": t(playing ? "library.audio.pause" : "library.audio.play", {
-        name: itemTitle(item),
-      }),
-      "aria-pressed": playing,
-      onClick: () => void toggleLibraryAudio(item),
+      "aria-label": t(playing ? "library.audio.pause" : "library.audio.play", { name }),
+      "data-playing": playing || undefined,
+      onClick: () => void toggleTrack({ ...libraryTrack(item), name }),
     } as const,
   };
 }

@@ -82,38 +82,9 @@ export function insertSectionTag(
   };
 }
 
-export interface InstrumentalChoice {
-  shown: boolean;
-  enabled: boolean;
-  value: boolean;
-  reason: string | null;
-}
-
-export function instrumentalChoice(
-  rule: MusicModeRule,
-  picked: boolean,
-): InstrumentalChoice {
-  switch (rule.instrumental) {
-    case "toggle":
-      return { shown: true, enabled: true, value: picked, reason: null };
-    case "always":
-      return {
-        shown: false,
-        enabled: false,
-        value: true,
-        reason: "This model makes instrumentals only.",
-      };
-    case "never":
-      return {
-        shown: true,
-        enabled: false,
-        value: false,
-        reason: "This model always sings the lyrics.",
-      };
-    default:
-      return { shown: false, enabled: false, value: false, reason: null };
-  }
-}
+/** What was picked counts only for a model that can do both. */
+export const isInstrumental = (rule: MusicModeRule, picked: boolean): boolean =>
+  rule.instrumental === "toggle" ? picked : rule.instrumental === "always";
 
 export function lyricsShown(
   rule: MusicModeRule,
@@ -176,7 +147,7 @@ export function reloadNotice(
   if (!rules || rules.how !== "batch" || variations <= rules.loaded)
     return null;
   const name = modelName?.trim() || "the model";
-  return `Reloads ${name} to make ${variations} variations at once, about 15 s the first time.`;
+  return `Reloads ${name} to make ${variations} takes at once, about 15 s the first time.`;
 }
 
 export function exampleLyrics(
@@ -204,10 +175,7 @@ export interface MusicInputs {
 export function musicBlocker(inputs: MusicInputs): string | null {
   const { rule } = inputs;
   if (rule.id === "song") {
-    const instrumental = instrumentalChoice(
-      rule,
-      inputs.song.instrumental,
-    ).value;
+    const instrumental = isInstrumental(rule, inputs.song.instrumental);
     const description = inputs.description.trim();
     const lyrics = inputs.lyrics.trim();
     if (rule.description === "required" && !description)
@@ -239,10 +207,7 @@ export function buildMusicRunRequest(
     seed: inputs.seed ?? null,
   };
   if (rule.id === "song") {
-    const instrumental = instrumentalChoice(
-      rule,
-      inputs.song.instrumental,
-    ).value;
+    const instrumental = isInstrumental(rule, inputs.song.instrumental);
     const sendLyrics = lyricsShown(rule, instrumental);
     return {
       ...base,

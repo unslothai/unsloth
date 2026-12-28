@@ -17,7 +17,7 @@ const {
   durationNote,
   effectiveMusicMode,
   insertSectionTag,
-  instrumentalChoice,
+  isInstrumental,
   lyricsShown,
   musicBlocker,
   wantedDuration,
@@ -40,7 +40,7 @@ const STABLE = {
       lyrics: "unused",
       description: "required",
       instrumental: "always",
-      duration: { min: 1, max: 120, default: 30, approximate: false },
+      duration: { min: 1, max: 120, default: 30 },
       variations: { max: 4, how: "batch", loaded: 1 },
     },
     {
@@ -60,7 +60,7 @@ const MINIMAX = {
       description: "required",
       instrumental: "never",
       section_case: "lower",
-      duration: { min: 5, max: 240, default: 30, approximate: true },
+      duration: { min: 5, max: 240, default: 30 },
       variations: null,
     },
   ],
@@ -74,7 +74,7 @@ const YUE = {
       description: "required",
       instrumental: "toggle",
       section_case: "title",
-      duration: { min: 5, max: 240, default: 30, approximate: true },
+      duration: { min: 5, max: 240, default: 30 },
     },
   ],
 };
@@ -142,11 +142,9 @@ test("a section tag lands on its own line at the cursor", () => {
 
 test("instrumental: toggle, always and never", () => {
   const song = (raw: unknown) => caps(raw).modes[0];
-  assert.deepEqual(instrumentalChoice(song(YUE), true).value, true);
-  assert.equal(instrumentalChoice(song(STABLE), false).value, true);
-  assert.equal(instrumentalChoice(song(MINIMAX), true).value, false);
-  assert.equal(instrumentalChoice(song(MINIMAX), true).enabled, false);
-  assert.ok(instrumentalChoice(song(MINIMAX), true).reason);
+  assert.equal(isInstrumental(song(YUE), true), true);
+  assert.equal(isInstrumental(song(STABLE), false), true);
+  assert.equal(isInstrumental(song(MINIMAX), true), false);
   assert.equal(lyricsShown(song(STABLE), true), false);
   assert.equal(lyricsShown(song(YUE), true), false);
   assert.equal(lyricsShown(song(YUE), false), true);

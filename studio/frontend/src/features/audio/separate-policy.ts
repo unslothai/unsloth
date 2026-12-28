@@ -70,28 +70,8 @@ export function separateBlocker({
   return null;
 }
 
-// GPU seconds per second of audio.
-const GPU_SECONDS_PER_SECOND: Record<string, number> = {
-  htdemucs: 0.032,
-  htdemucs_6stems: 0.036,
-  bs_roformer: 0.056,
-  mel_band_roformer: 0.056,
-};
-const ROFORMER_NO_OVERLAP_SECONDS_PER_SECOND = 0.016;
-
-export function estimateSeparateSeconds(
-  family: string | null | undefined,
-  durationS: number | null | undefined,
-  overlap: boolean,
-): number | null {
-  if (!family || !durationS || durationS <= 0) return null;
-  const rate =
-    ROFORMER_FAMILIES.has(family) && !overlap
-      ? ROFORMER_NO_OVERLAP_SECONDS_PER_SECOND
-      : GPU_SECONDS_PER_SECOND[family];
-  if (rate === undefined) return null;
-  return Math.max(1, Math.round(rate * durationS + durationS / 60));
-}
+/** The rate was measured on these only. */
+const TIMED_ON_CPU = new Set(["htdemucs", "htdemucs_6stems"]);
 
 export function separateCpuWarning(
   family: string | null | undefined,
@@ -99,11 +79,11 @@ export function separateCpuWarning(
 ): string | null {
   if (device !== "cpu" || !family) return null;
   if (ROFORMER_FAMILIES.has(family)) {
-    return "RoFormer models are very slow on the CPU: expect minutes for a short clip. Load into GPU when you can.";
+    return "This model is very slow in CPU RAM: a short recording can take minutes. Under Load model into, Automatic uses the GPU if there is one.";
   }
-  return Object.hasOwn(GPU_SECONDS_PER_SECOND, family)
-    ? "Separating on the CPU is slower; expect about a second per second of audio."
-    : "This model is slower on the CPU. Load into GPU when you can.";
+  return TIMED_ON_CPU.has(family)
+    ? "Slower in CPU RAM: about a second for each second of sound."
+    : "This model is slower in CPU RAM. Under Load model into, Automatic uses the GPU if there is one.";
 }
 
 export interface OverlapValue {
@@ -125,22 +105,19 @@ export function overlapReloads(
 
 const GOAL_COPY: Record<
   SeparationGoal,
-  { verb: string; emptyTitle: string; oneFile: boolean }
+  { verb: string; oneFile: boolean }
 > = {
-  stems: { verb: "Separating", emptyTitle: "Stems will appear here", oneFile: false },
+  stems: { verb: "Separating", oneFile: false },
   voice: {
     verb: "Isolating the voice",
-    emptyTitle: "The clean voice will appear here",
     oneFile: true,
   },
   restore: {
     verb: "Restoring",
-    emptyTitle: "The restored audio will appear here",
     oneFile: true,
   },
   speakers: {
     verb: "Separating",
-    emptyTitle: "Each speaker will appear here",
     oneFile: false,
   },
 };
@@ -181,7 +158,7 @@ export function separatePresentation(
     case "finishing":
       return {
         ...presentation,
-        status: goalCopy(goal).oneFile ? "Saving…" : "Saving stems…",
+        status: goalCopy(goal).oneFile ? "Saving…" : "Saving the parts…",
       };
     case "stopping":
       return { ...presentation, status: "Stopping…" };

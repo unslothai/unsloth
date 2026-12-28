@@ -73,12 +73,15 @@ export function useRunQueue({
   busyRef,
   model,
   held = false,
+  onDropped,
 }: {
   run: RunGeneration;
   busy: AudioBusy;
   busyRef: MutableRefObject<AudioBusy>;
   model?: string | null;
   held?: boolean;
+  /** Nothing is left to wait for, and no run will end to say so. */
+  onDropped?: () => void;
 }): RunGeneration {
   const waiting = useRunQueueStore((state) => state.waiting);
   const start = useCallback(
@@ -108,7 +111,8 @@ export function useRunQueue({
         { description: "The model they were for is no longer loaded." },
       );
     if (next) void start(next);
-  }, [held, busy, busyRef, waiting, model, start]);
+    else onDropped?.();
+  }, [held, busy, busyRef, waiting, model, start, onDropped]);
   const last = useRef({ what: "", at: 0 });
   return useCallback(
     async (job) => {

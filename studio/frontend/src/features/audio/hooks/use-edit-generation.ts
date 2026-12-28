@@ -29,7 +29,7 @@ import {
 import type { EditCoreInputs } from "../tools/types";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
-import { REFERENCE_EXPIRED_MESSAGE } from "./audio-source-state";
+import { RECORDING_GONE } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
@@ -55,10 +55,13 @@ export function useEditGeneration({
   runGeneration,
   audioOptionValues,
   sttRepo,
+  sttReady,
 }: Pick<AudioHostState, "status"> & {
   runGeneration: RunGeneration;
   audioOptionValues: AudioOptionValues;
   sttRepo: string | null;
+  /** The model that listens is here, so this never starts a download. */
+  sttReady: boolean;
 }) {
   const source = useAudioEditStore((state) => state.source);
   const transcript = useAudioEditStore((state) => state.transcript);
@@ -178,12 +181,13 @@ export function useEditGeneration({
   const autoTranscribed = useRef<string | null>(null);
   const transcribe = transcriber.transcribe;
   useEffect(() => {
-    if (!source || sourceBusy || sourceExpired) return;
+    if (!sttReady || !source || sourceBusy || sourceExpired) return;
     if (transcriptFor === source.id || transcript.trim()) return;
     if (autoTranscribed.current === source.id) return;
     autoTranscribed.current = source.id;
     void transcribe(source);
   }, [
+    sttReady,
     source,
     sourceBusy,
     sourceExpired,
@@ -278,7 +282,7 @@ export function useEditGeneration({
         if (!gone) return null;
         setExpiredSourceId(recording.id);
         sourceHandle.current?.markExpired();
-        return REFERENCE_EXPIRED_MESSAGE;
+        return RECORDING_GONE;
       },
       setError: setGenerationError,
       onEnd: () => setPhaseLabel(null),

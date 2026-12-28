@@ -24,6 +24,7 @@ import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
 import { speakerColour } from "../records/colours";
+import { modelLabel } from "../records/getting-ready";
 import { TranscriptExportItems } from "../transcript-gallery";
 import type { TranscriptExportFormat } from "../transcript-export";
 import {
@@ -169,7 +170,7 @@ export function TranscriptDetails({
             {[
               length ? formatSeconds(length) : "",
               languageName(language).replace(/^./, (first) => first.toUpperCase()),
-              model.split("/").pop(),
+              modelLabel(model),
             ]
               .filter(Boolean)
               .join(" · ")}

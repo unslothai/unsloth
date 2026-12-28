@@ -12,6 +12,7 @@ import {
   toggleTrack,
   usePlayback,
 } from "@/features/library/audio-playback";
+import { acquireObjectUrl } from "@/lib/object-url-cache";
 import { type AudioGalleryClip, fetchAudioBlob } from "../api";
 import { useBlobSound, useItemSound } from "./record-sound";
 
@@ -47,6 +48,15 @@ export function useTrackPlay(track: Track, length: number | null) {
   };
 }
 
+let releaseSource: (() => void) | null = null;
+/** Read once however often Before is pressed, and let go for the next clip's. */
+function sourceSound(path: string): Promise<string> {
+  const file = acquireObjectUrl(`source:${path}`, () => fetchAudioBlob(path));
+  releaseSource?.();
+  releaseSource = file.release;
+  return file.url;
+}
+
 export function useBefore(
   item: LibraryItem,
   items: readonly LibraryItem[],
@@ -55,7 +65,7 @@ export function useBefore(
   const changed =
     item.audio &&
     (["edit", "convert"].includes(item.audio.workflow) ||
-      item.audio.role === "effect");
+      clip?.settings?.process != null);
   const source = changed && clip ? (clip.source_clip_id ?? null) : null;
   const from = source
     ? items.find(({ id }) => id === `audio:${source}`)
@@ -73,7 +83,7 @@ export function useBefore(
       name: "Before",
       url: from
         ? libraryTrack(from).url
-        : async () => URL.createObjectURL(await fetchAudioBlob(saved)),
+        : () => sourceSound(saved),
     }),
     [item.id, from, saved],
   );

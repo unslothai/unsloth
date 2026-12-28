@@ -24,7 +24,6 @@ const {
   removeRange,
   secondsBeyondEnd,
   secondsToFraction,
-  secondsToPx,
   timelineEnd,
 } = await import("../src/features/audio/components/waveform-range.ts");
 
@@ -39,7 +38,6 @@ test("pixels and seconds map across the timeline, tail included", () => {
   assert.equal(pxToSeconds(-20, 200, 10), 0);
   assert.equal(pxToSeconds(400, 200, 10), 10);
   assert.equal(pxToSeconds(10, 0, 10), 0);
-  assert.equal(secondsToPx(2.5, 200, 10), 50);
   assert.equal(secondsToFraction(15, 15), 1);
   assert.equal(secondsToFraction(20, 15), 1);
   assert.equal(secondsToFraction(1, 0), 0);

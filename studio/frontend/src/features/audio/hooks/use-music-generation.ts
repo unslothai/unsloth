@@ -11,7 +11,7 @@ import {
 } from "../audio-options";
 import { selectionExpired } from "../audio-run-request";
 import type { AudioSourceInputHandle } from "../simple/source-context";
-import { musicEditProblem } from "../music/music-edit-rules";
+import { canChange, musicEditProblem } from "../music/music-edit-rules";
 import {
   buildMusicRunRequest,
   durationNote,
@@ -42,7 +42,7 @@ const MUSIC_PREVIEW_CAPABILITIES: MusicCapabilities = {
       description: "optional",
       instrumental: "toggle",
       section_case: "lower",
-      duration: { min: 5, max: 600, default: 30, approximate: false },
+      duration: { min: 5, max: 600, default: 30 },
       variations: null,
     },
   ],
@@ -52,14 +52,14 @@ const PREVIEWS: Partial<Record<MusicMode, MusicModeRule>> = {
   song: MUSIC_PREVIEW_CAPABILITIES.modes[0],
   sfx: {
     id: "sfx",
-    duration: { min: 1, max: 120, default: 8, approximate: false },
+    duration: { min: 1, max: 120, default: 8 },
     variations: null,
   },
   edit: {
     id: "edit",
     actions: ["repaint", "extend", "cover"],
     max_ranges: 1,
-    max_source_s: 240,
+    max_source_s: 600,
   },
 };
 
@@ -104,15 +104,20 @@ export function useMusicGeneration({
   );
   const sfx = useAudioMusicStore((state) => state.sfx);
   const edit = useAudioMusicStore((state) => state.edit);
+  const loaded = useMemo(
+    () => parseMusicCapabilities(status?.audio_music),
+    [status?.audio_music],
+  );
+  const loadedEdit = loaded?.modes.find(({ id }) => id === "edit") ?? null;
+  const changesThis = loadedEdit !== null && canChange(loadedEdit, edit);
   const capabilities = useMemo(() => {
-    const whole =
-      parseMusicCapabilities(status?.audio_music) ??
-      (musicLoaded ? null : MUSIC_PREVIEW_CAPABILITIES);
+    const whole = loaded ?? (musicLoaded ? null : MUSIC_PREVIEW_CAPABILITIES);
     const preview = PREVIEWS[pickedMode];
-    return whole && preview && !whole.modes.some(({ id }) => id === pickedMode)
-      ? { modes: [...whole.modes, preview] }
+    const can = whole?.modes.filter(({ id }) => id !== "edit" || changesThis) ?? [];
+    return whole && preview && !can.some(({ id }) => id === pickedMode)
+      ? { modes: [...can, preview] }
       : whole;
-  }, [status?.audio_music, musicLoaded, pickedMode]);
+  }, [loaded, musicLoaded, pickedMode, changesThis]);
   const rule = capabilities
     ? effectiveMusicMode(capabilities, pickedMode)
     : null;
@@ -123,17 +128,13 @@ export function useMusicGeneration({
   });
   const sourceHandle = useRef<AudioSourceInputHandle | null>(null);
 
-  const editActions = useMemo(
-    () => capabilities?.modes.find((mode) => mode.id === "edit")?.actions ?? [],
-    [capabilities],
-  );
   useEffect(() => {
-    useAudioMusicStore.getState().setLoadedEditActions(editActions);
-  }, [editActions]);
-
-  const setMusicMode = useCallback((mode: MusicMode) => {
-    useAudioMusicStore.getState().setMode(mode);
-  }, []);
+    useAudioMusicStore
+      .getState()
+      .setLoadedEditActions(
+        loaded?.modes.find(({ id }) => id === "edit")?.actions ?? [],
+      );
+  }, [loaded]);
 
   const variations = rule ? requestedVariations(rule, song, sfx) : 1;
   const notice = rule ? reloadNotice(rule, variations, modelName) : null;
@@ -212,11 +213,11 @@ export function useMusicGeneration({
         if (lengthNote) toast.info(lengthNote);
         setRunStatus(
           reloads
-            ? `Reloading ${modelName ?? "the model"} for ${variations} variations…`
+            ? `Reloading ${modelName ?? "the model"} for ${variations} takes…`
             : rule.id === "edit"
               ? "Editing the clip…"
               : variations > 1
-                ? `Making ${variations} variations…`
+                ? `Making ${variations} takes…`
                 : rule.id === "sfx"
                   ? "Making the sound…"
                   : "Making the music…",
@@ -265,7 +266,7 @@ export function useMusicGeneration({
     studio: capabilities !== null,
     capabilities,
     rule,
-    setMusicMode,
+    changesThis,
     song,
     sfx,
     edit,

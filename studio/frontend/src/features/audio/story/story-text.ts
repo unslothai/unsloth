@@ -36,6 +36,8 @@ export interface StoryParagraph {
   id: string;
   kind: "text" | "heading" | "break";
   spans: StorySpan[];
+  /** Straight under the line before it. */
+  runsOn?: true;
 }
 export interface StoryChapter {
   title: string | null;
@@ -311,15 +313,19 @@ function findQuotes(text: string, marks: Marks): Quote[] {
   return quotes;
 }
 
+/** 「おはよう」と田中さんは言った: nothing inside such a quote says that it ends. */
+const SAID_EAST = /^と(?!い[うっ])[^。「」]{0,12}?(?:言(?!葉)|答|聞|尋|叫|話|笑|つぶや|呟|ささや|囁)/;
+
 function isSpeech(text: string, quote: Quote, after: string, before: string): boolean {
   const inner = text.slice(quote.from + 1, quote.open ? quote.to : quote.to - 1).trim();
   if (!LETTER.test(inner)) return false;
   const words = inner.split(/\s+/).length;
-  const ends = /[.,!?…—–-]$/.test(inner);
+  const ends = /[.,!?…—–。，！？؟،-]$/.test(inner);
   const lead = text.slice(0, quote.from).trimEnd();
   if (!lead && !text.slice(quote.to).trim()) return true;
   const said = hintBefore(before);
   const last = lead.slice(-1);
+  if (last === "：" || SAID_EAST.test(after)) return true;
   if (last && LETTER.test(last)) {
     if (!said.verb || !said.hint) return false;
     return /^\p{Lu}/u.test(inner) || words > 5;
@@ -389,7 +395,7 @@ function dashParagraph(text: string, lead: number, hyphen: boolean): Piece[] {
   return pieces;
 }
 
-const NARRATING = /^(?:the )?(?:narrator|narration|voice ?over|vo|erzähler(?:in)?|narrateur|narradora?|verteller)$/i;
+const NARRATING = /^(?:the )?(?:narrator|narration|voice ?over|vo|erzähler(?:in)?|narrateur|narradora?|verteller|旁白|ナレーター|ナレーション|해설|내레이션)$/i;
 
 function scriptParagraph(block: Block): Piece[] {
   const { label = "", name = "", text } = block;
@@ -626,19 +632,23 @@ function castLines(paras: readonly Para[], people: People) {
       who ??= people.find(SOMEONE);
     }
     if (!who && quiet > 0 && subject && waiting.length === 0) who = subject;
+    // The line before was left open, so the same person goes on.
+    const goesOn = waiting.at(-1)?.at(-1)?.open === true && /^[“"«‘„]/.test(speech[0].text);
     if (who) {
       let speaking = who;
       for (const piece of speech) {
         speaking = piece.who ?? speaking;
         piece.who = speaking;
       }
+      if (goesOn) for (const piece of waiting.pop() ?? []) piece.who = speech[0].who;
       if (waiting.length > 0) {
         other = upcoming(paras, index, who, people);
         settle(speech[0].who ?? who);
         other = null;
       }
       for (const piece of speech) if (piece.who) speaks(piece.who);
-    } else waiting.push(speech);
+    } else if (goesOn) waiting.at(-1)?.push(...speech);
+    else waiting.push(speech);
     open = speech.at(-1)?.open ? (speech.at(-1)?.who ?? null) : null;
     subject = null;
     quiet = 0;
@@ -664,9 +674,12 @@ function called(paras: readonly Para[], index: number, speaker: string, people: 
   return null;
 }
 
+/** How far ahead a conversation is looked through for a name; a long one may have none. */
+const AHEAD = 60;
+
 function upcoming(paras: readonly Para[], index: number, speaker: string, people: People): string | null {
   let quiet = 0;
-  for (let i = index + 1; i < paras.length && quiet <= LULL && paras[i].kind === "text"; i += 1) {
+  for (let i = index + 1; i < Math.min(paras.length, index + AHEAD) && quiet <= LULL && paras[i].kind === "text"; i += 1) {
     const speech = paras[i].pieces.filter(({ said }) => said);
     quiet = speech.length === 0 ? quiet + 1 : 0;
     for (const { hint } of speech) {
@@ -714,20 +727,32 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
             : proseParagraph(block.text, marks),
   }));
   const people = new People();
+  const said = paras.flatMap(({ pieces }) => pieces.filter((piece) => piece.said));
+  const words = said.map((piece) => keyText(piece.text));
+  const total = new Map<string, number>();
+  for (const one of words) total.set(one, (total.get(one) ?? 0) + 1);
   const seen = new Map<string, number>();
+  // By the line before it too, or another "No." would take its place; "!" is on words said once.
+  said.forEach((piece, i) => {
+    const place = `${words[i]}|${words[i - 1]?.slice(0, 40) ?? ""}`;
+    const times = seen.get(place) ?? 0;
+    seen.set(place, times + 1);
+    piece.key = `${place}#${times}${total.get(words[i]) === 1 ? "!" : ""}`;
+  });
+  const saidOnce = new Map(
+    Object.entries(choices).flatMap(([key, name]) => (key.endsWith("!") ? [[key.split("|")[0], name] as const] : [])),
+  );
+  const chosenFor = (key: string) =>
+    choices[key] ?? (key.endsWith("!") ? (choices[key.slice(0, -1)] ?? saidOnce.get(key.split("|")[0])) : choices[`${key}!`]);
   for (const { pieces } of paras)
     for (const piece of pieces) {
       if (!piece.said) continue;
-      const words = keyText(piece.text);
-      const times = seen.get(words) ?? 0;
-      seen.set(words, times + 1);
-      piece.key = `${words}#${times}`;
       if (piece.hint && "name" in piece.hint) people.find(piece.hint.name);
     }
   // After the names, or "Walter" would hide "Walter Finch".
   for (const { pieces } of paras)
     for (const piece of pieces) {
-      const chosen = piece.key && choices[piece.key];
+      const chosen = piece.key && chosenFor(piece.key);
       if (!chosen) continue;
       piece.hint = nameHint(chosen);
       if (piece.hint && "name" in piece.hint) people.find(piece.hint.name);
@@ -749,7 +774,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           return { id: `${id}:${i}`, text: piece.text, speaker, said: piece.said, key: piece.key ?? "" };
         });
         at += 1;
-        return { id, kind: block.kind, spans };
+        return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }) };
       }),
     }),
   );

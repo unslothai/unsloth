@@ -688,12 +688,17 @@ const TrainPanel = memo(function TrainPanel({
   }
 
   // On first activation, load the dataset list and preselect a trainable base.
+  const preselected = useRef(false);
   useEffect(() => {
     if (!active) return;
     void refreshInfo().then((i) => {
+      if (!i) return;
+      const first = !preselected.current;
+      preselected.current = true;
       setDataset((cur) => {
-        if (cur !== UPLOAD_DATASET && i?.datasets.some((d) => d.name === cur)) return cur;
-        return i && i.datasets.length > 0 ? i.datasets[0].name : UPLOAD_DATASET;
+        // The form for a new set stays open once it was shown.
+        if (cur === UPLOAD_DATASET ? !first : i.datasets.some((d) => d.name === cur)) return cur;
+        return i.datasets[0]?.name ?? UPLOAD_DATASET;
       });
     });
   }, [active, refreshInfo]);
@@ -1768,6 +1773,7 @@ const TrainPanel = memo(function TrainPanel({
           </FieldLabel>
           <Textarea
             value={samplePromptsText}
+            aria-label="Sample prompts"
             placeholder={instancePrompt.trim() || "a photo in mystyle"}
             onChange={(e) => setSamplePromptsText(e.target.value)}
             rows={2}
@@ -2112,6 +2118,7 @@ const TrainPanel = memo(function TrainPanel({
             {effectiveBase === CUSTOM_BASE && (
               <Input
                 value={customBase}
+                aria-label="Base model repo or folder"
                 placeholder="Repo id or local folder"
                 spellCheck={false}
                 onChange={(e) => {
@@ -2404,6 +2411,7 @@ const TrainPanel = memo(function TrainPanel({
               </FieldLabel>
               <Input
                 value={instancePrompt}
+                aria-label="Trigger prompt"
                 placeholder={isH3 ? "a clip in mystyle" : "a photo in mystyle"}
                 onChange={(e) => setInstancePrompt(e.target.value)}
                 className="h-8 text-xs"
@@ -2418,6 +2426,7 @@ const TrainPanel = memo(function TrainPanel({
             </FieldLabel>
             <Input
               value={outputDir}
+              aria-label="Adapter name"
               placeholder="my-style"
               spellCheck={false}
               onChange={(e) => setOutputDir(e.target.value)}

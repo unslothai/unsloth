@@ -42,6 +42,7 @@ import {
 import { useElapsed } from "../records/clock";
 import { type SimpleTool, isDesigned, toolOf } from "./jobs";
 import {
+  ANY_WAY,
   type ArtSize,
   Cover,
   IconTile,
@@ -158,8 +159,26 @@ export const dayOf = (ts: number) => {
   });
 };
 
+/** What the search finds; nothing typed finds everything. */
+export function clipsFound(items: readonly LibraryItem[], query: string) {
+  const words = query.trim().toLowerCase();
+  if (!words) return items;
+  return items.filter((item) =>
+    [
+      recordTitle(item),
+      item.media?.prompt ?? "",
+      item.audio?.voiceName ?? "",
+      item.audio?.style ?? "",
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(words),
+  );
+}
+
 export function ClipList({
   items,
+  found,
   waiting,
   name,
   steps,
@@ -169,6 +188,8 @@ export function ClipList({
   empty,
 }: {
   items: readonly LibraryItem[];
+  /** Those of them the search leaves. */
+  found: readonly LibraryItem[];
   waiting: readonly Waiting[];
   name: string;
   steps: (item: LibraryItem) => readonly RecordStep[];
@@ -184,24 +205,7 @@ export function ClipList({
   useEffect(() => setShown(PAGE), [query]);
   const picked = useCreateView((state) => state.picked);
   const setPicked = useCreateView((state) => state.setPicked);
-  const words = query.trim().toLowerCase();
-  const found = useMemo(
-    () =>
-      words
-        ? items.filter((item) =>
-            [
-              recordTitle(item),
-              item.media?.prompt ?? "",
-              item.audio?.voiceName ?? "",
-              item.audio?.style ?? "",
-            ]
-              .join(" ")
-              .toLowerCase()
-              .includes(words),
-          )
-        : items,
-    [items, words],
-  );
+  const words = query.trim();
   if (items.length === 0 && waiting.length === 0) return empty;
   const away = openId !== null && !found.slice(0, shown).some(({ id }) => id === openId);
   return (
@@ -243,7 +247,7 @@ export function ClipList({
       </ul>
       {words && found.length === 0 && (
         <p className="px-2.5 py-6 text-ui-14 text-muted-foreground">
-          Nothing called “{query.trim()}”.
+          Nothing called “{words}”.
         </p>
       )}
       {found.length > shown && (
@@ -372,7 +376,7 @@ function ClipRow({
         />
       </button>
       <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
-        <span className="truncate text-ui-15 font-medium">{title}</span>
+        <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-15 font-medium")}>{title}</span>
         <span className="truncate text-ui-13 text-muted-foreground">
           {[
             (!item.audio?.voiceName && !isDesigned(item) && item.audio?.style) ||

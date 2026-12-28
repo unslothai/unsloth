@@ -111,6 +111,15 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   }
 }
 
+/* The model button has no border to color, and on the green one it does not show. */
+html:not([data-input-modality="pointer"])
+  :is([data-media-rail-root], [role="dialog"])
+  :is(.unsloth-model-selector-trigger, .aui-composer-send):focus-visible {
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 4px var(--ring);
+}
+
 .dark .create-rail {
   --composer-shadow: 0 0 0 1px
     color-mix(in srgb, var(--foreground) 5%, transparent), 0 2px 8px -2px

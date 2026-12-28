@@ -12,10 +12,11 @@ import { useLibraryStore } from "@/features/library/store";
 import { prefersReducedMotion } from "@/features/settings";
 import { cn } from "@/lib/utils";
 import type { AudioGalleryClip } from "../api";
+import { useClip } from "../components/with-clip";
 import type { RecordPage, RecordStep } from "../records/record-page";
 import { recordTitle } from "../records/use-record";
 import { ClipDetails } from "./clip-details";
-import { ClipList, type Waiting, members } from "./clip-list";
+import { ClipList, type Waiting, clipsFound, members } from "./clip-list";
 import { Examples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
@@ -153,9 +154,15 @@ export function SimplePage({
       : made;
     return inOrder(kept, sort, (item) => recordTitle(item), (item) => sizeOf(members(item, all)));
   }, [made, starred, sort, favorites, all]);
+  const query = useCreateView((state) => state.query);
+  const found = useMemo(() => clipsFound(mine, query), [mine, query]);
   const anyClips = mine.length > 0;
   useEffect(() => useSimpleFilter.setState({ anyClips }), [anyClips]);
-  const open = viewing && !picking ? (all.find(({ id }) => id === viewing) ?? null) : null;
+  const open =
+    viewing && !picking
+      ? (all.find(({ id, archived }) => id === viewing && !archived) ?? null)
+      : null;
+  const clip = useClip(open?.id ?? null, clips);
   const rowOf = useMemo(() => {
     if (!open) return null;
     const run = new Set([open.id, ...runSiblings(all, open).map(({ id }) => id)]);
@@ -164,7 +171,7 @@ export function SimplePage({
   const details = open && (
     <ClipDetails
       item={open}
-      clip={clips.find(({ id }) => `audio:${id}` === open.id) ?? null}
+      clip={clip}
       page={page}
       onClose={() => {
         const row = rowOf ?? open.id;
@@ -184,7 +191,7 @@ export function SimplePage({
   }, [tool]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another list, another filter
   useEffect(resetSimpleFilter, [place]);
-  const searching = useCreateView((state) => state.query.trim() !== "");
+  const searching = query.trim() !== "";
   useEffect(() => {
     if (searching)
       document
@@ -231,6 +238,7 @@ export function SimplePage({
             <div id="simple-list" data-tour="audio-output" className="min-w-0 scroll-mt-8">
               <ClipList
                 items={mine}
+                found={found}
                 waiting={waiting}
                 name={every ? "every clip" : list}
                 steps={steps}
@@ -280,7 +288,7 @@ export function SimplePage({
         )}
       >
         <div className="@container/list flex flex-col items-center gap-3 px-4 pb-4">
-          {listed && <SelectedClips shown={mine} />}
+          {listed && <SelectedClips shown={found} />}
           <Player onOpen={(item) => onView(item.id)} />
         </div>
       </div>

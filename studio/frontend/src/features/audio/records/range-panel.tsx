@@ -5,7 +5,11 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Slider } from "@/components/ui/slider";
 import type { LibraryItem } from "@/features/library/api";
-import { playTrack, stopLibraryAudio } from "@/features/library/audio-playback";
+import {
+  getPlayback,
+  playTrack,
+  stopLibraryAudio,
+} from "@/features/library/audio-playback";
 import { useLibraryStore } from "@/features/library/store";
 import { toast } from "@/lib/toast";
 import { formatSeconds } from "../components/waveform-peaks";
@@ -86,7 +90,7 @@ export function RangePanel({
     onPick(tool === "sound" ? [0, 1] : [0.3, 0.45]);
     return () => {
       if (!heard.current) return;
-      stopLibraryAudio();
+      if (getPlayback().track?.id === previewId) stopLibraryAudio();
       URL.revokeObjectURL(heard.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -100,8 +104,8 @@ export function RangePanel({
     ...(trimmed ? { start_s: from, end_s: to } : {}),
     ...(fade
       ? {
-          fade_in_s: Math.min(1, length / 6),
-          fade_out_s: Math.min(1.5, length / 5),
+          fade_in_s: Math.min(1, (to - from) / 6),
+          fade_out_s: Math.min(1.5, (to - from) / 5),
         }
       : {}),
     ...(effect ? { effect, amount } : {}),
@@ -145,6 +149,9 @@ export function RangePanel({
         </p>
         <Slider
           aria-label="Part of the clip"
+          thumbValueText={(at, i) =>
+            `${i === 0 ? "From" : "To"} ${formatSeconds(at)}`
+          }
           min={0}
           max={Math.max(LEAST_S, length)}
           step={0.1}
@@ -230,7 +237,6 @@ export function RangePanel({
           <button
             type="button"
             className={STRONG}
-            disabled={!onRedo}
             onClick={() => onRedo?.({ start_s: from, end_s: to })}
           >
             Redo this part
@@ -259,12 +265,6 @@ export function RangePanel({
           Cancel
         </button>
       </div>
-      {tool === "redo" && !onRedo && (
-        <p className="text-ui-13 leading-snug text-muted-foreground">
-          The loaded model can't redo one part. ACE-Step can: pick it in Music,
-          then come back here.
-        </p>
-      )}
     </div>
   );
 }

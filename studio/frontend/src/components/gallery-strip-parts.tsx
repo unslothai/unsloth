@@ -271,6 +271,7 @@ export function StripSelectionBar({
   return (
     <div className={cn("pointer-events-none flex justify-center @container", place)}>
     <div
+      data-bottom-bar=""
       role="toolbar"
       aria-label="Selected items"
       className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-background p-1 pl-4 shadow-lg ring-1 ring-border"

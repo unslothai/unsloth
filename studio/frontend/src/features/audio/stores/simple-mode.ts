@@ -28,7 +28,9 @@ export const useSimpleMode = create<{
   setVoice: (voice: string) => void;
   models: Partial<Record<SimpleTool, KeptModel>>;
   setModel: (tool: SimpleTool, model: KeptModel) => void;
-  asker: SimpleTool | null;
+  /** Picked for a tool and not open yet. It stays that tool's choice until it opens, fails or is stopped. */
+  picks: Partial<Record<SimpleTool, KeptModel>>;
+  setPick: (tool: SimpleTool, model: KeptModel | null) => void;
   sides: Partial<Record<string, SimpleTool>>;
   failed: OpenFailure | null;
 }>()(
@@ -41,7 +43,11 @@ export const useSimpleMode = create<{
       models: {},
       setModel: (tool, model) =>
         set(({ models }) => ({ models: { ...models, [tool]: model } })),
-      asker: null,
+      picks: {},
+      setPick: (tool, model) =>
+        set(({ picks }) => ({
+          picks: { ...picks, [tool]: model ?? undefined },
+        })),
       sides: {},
       failed: null,
     }),

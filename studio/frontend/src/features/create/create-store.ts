@@ -47,6 +47,9 @@ interface CreateView {
   subject: Record<SingleKind, string | null>;
   setSubject: (kind: SingleKind, id: string | null) => void;
   showNew: () => void;
+  /** How often Generate was pressed there; the wall then shows what comes of it. */
+  runs: Record<SingleKind, number>;
+  startRun: (kind: SingleKind) => void;
   picked: StripSelection;
   setPicked: (picked: StripSelection) => void;
   viewing: string | null;
@@ -72,7 +75,13 @@ export const useCreateView = create<CreateView>()(
       setQuery: (query) => set({ query }),
       favorites: false,
       setFavorites: (favorites) =>
-        set({ favorites, favoriteKind: null, starred: false, origin: "all" }),
+        set({
+          favorites,
+          favoriteKind: null,
+          starred: false,
+          origin: "all",
+          picked: NO_SELECTION,
+        }),
       favoriteKind: null,
       setFavoriteKind: (favoriteKind) => set({ favoriteKind }),
       stacked: true,
@@ -96,7 +105,16 @@ export const useCreateView = create<CreateView>()(
           subject[kind] === id ? {} : { subject: { ...subject, [kind]: id } },
         ),
       showNew: () =>
-        set({ starred: false, origin: "all", favorites: false, query: "" }),
+        set({
+          starred: false,
+          origin: "all",
+          favorites: false,
+          favoriteKind: null,
+          query: "",
+        }),
+      runs: { image: 0, video: 0 },
+      startRun: (kind) =>
+        set(({ runs }) => ({ runs: { ...runs, [kind]: runs[kind] + 1 } })),
       picked: NO_SELECTION,
       setPicked: (picked) => set({ picked }),
       viewing: null,
@@ -137,6 +155,12 @@ export const useCreateView = create<CreateView>()(
 
 export const useOnlyFavorites = () =>
   useCreateView((s) => s.favorites && s.favoriteKind === null);
+
+/** What was put in the composer has to be in sight, and all favorites together hide it. */
+export const showComposer = () => {
+  const { favorites, favoriteKind, setFavorites } = useCreateView.getState();
+  if (favorites && favoriteKind === null) setFavorites(false);
+};
 
 let carried = false;
 export const carryFavorites = () => {

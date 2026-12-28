@@ -65,8 +65,11 @@ export const CONVERT_EXPIRED_MESSAGE = {
   source: "This recording expired. Add it again.",
   target: "This target voice expired. Add it again.",
 } as const;
+/** The server's words for it; people see `RECORDING_GONE`. */
 export const REFERENCE_EXPIRED_MESSAGE =
   "This reference expired. Add it again.";
+export const RECORDING_GONE =
+  "That recording is no longer kept here. Add it again.";
 
 export function audioSourceReducer(
   state: AudioSourceState,

@@ -541,8 +541,8 @@ def listed(record: dict[str, Any]) -> dict[str, Any]:
     lines = settings.get("lines") if isinstance(settings, dict) else None
     if not isinstance(lines, list) or len(lines) <= _LISTED_LINES_MAX:
         return record
-    kept = {key: value for key, value in settings.items() if key != "lines"}
-    return {**record, "settings": kept}
+    # None says they were left out: the clip asked for by its id has them.
+    return {**record, "settings": {**settings, "lines": None}}
 
 
 def list_audio(

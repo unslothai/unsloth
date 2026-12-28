@@ -5,13 +5,35 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { subscribeGalleryChanged } from "@/lib/gallery-flags";
 import { toast } from "@/lib/toast";
-import { type AudioGalleryClip, listAudioGallery } from "../api";
+import {
+  type AudioGalleryClip,
+  type AudioGalleryCursor,
+  audioGalleryCursor,
+  listAudioGallery,
+} from "../api";
 import { PAGE_SIZE } from "../audio-workspace-constants";
 import { clipFileName } from "../clip-file-name";
 import { saveAudio } from "../save-audio";
 import { clipWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
 
+const OLDER_PAGE = 200;
+
+/** Every clip after the first page. Null when `live` ends first. */
+export async function olderClips(
+  before: AudioGalleryCursor | null,
+  live: () => boolean,
+): Promise<AudioGalleryClip[] | null> {
+  const older: AudioGalleryClip[] = [];
+  for (let next = before; next && live(); ) {
+    const page = await listAudioGallery(0, OLDER_PAGE, next);
+    older.push(...page.audio);
+    next = page.has_more ? audioGalleryCursor(page) : null;
+  }
+  return live() ? older : null;
+}
+
+/** What each clip was made with, which the Library's own list does not say. */
 export const galleryCache: {
   clips: AudioGalleryClip[];
   selectedId: string | null;
@@ -35,10 +57,26 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
   const refreshGallery = useCallback(async (): Promise<AudioGalleryClip[]> => {
     const generation = ++refreshGeneration.current;
     try {
-      const { audio } = await listAudioGallery(0, PAGE_SIZE, null);
-      if (generation !== refreshGeneration.current) return audio;
-      galleryCache.clips = audio;
-      setClips(audio);
+      const live = () => generation === refreshGeneration.current;
+      const page = await listAudioGallery(0, PAGE_SIZE, null);
+      const { audio } = page;
+      // Return the caller's fetch: a persisted generation must not be told otherwise.
+      if (!live()) return audio;
+      const show = (older: readonly AudioGalleryClip[]) => {
+        const newest = new Set(audio.map(({ id }) => id));
+        galleryCache.clips = [
+          ...audio,
+          ...older.filter(({ id }) => !newest.has(id)),
+        ];
+        setClips(galleryCache.clips);
+      };
+      // The older ones stay as they were until they are read again.
+      show(page.has_more ? galleryCache.clips : []);
+      if (page.has_more)
+        void olderClips(audioGalleryCursor(page), live).then(
+          (older) => older && show(older),
+          () => undefined,
+        );
       if (
         fallbackClipRef.current?.saved &&
         audio.some(({ id }) => id === galleryCache.selectedId)

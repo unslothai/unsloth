@@ -95,6 +95,7 @@ import {
   loadedModelRef,
   modelSettings,
   sameSettings,
+  showComposer,
   useCreateView,
   usePromptHistory,
   useOverPictures,
@@ -1634,6 +1635,7 @@ function VideoGenerator({
   const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
   const holdStart = useCallback((start: VideoStart, from: "animate" | "continue" = "animate") => {
     setPageMode("create");
+    showComposer();
     setStartFrom(from);
     setHeldStart(start);
     if (start.prompt) setPrompt((current) => (current.trim() ? current : (start.prompt ?? "")));
@@ -2161,6 +2163,7 @@ function VideoGenerator({
         toast.success("Settings restored. Add the source clip again to reproduce this clip.");
         return;
       }
+      showComposer();
       // A loading pick must not apply defaults or rollback over this restore.
       restoredClip.current = null;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
@@ -4003,6 +4006,7 @@ function VideoGenerator({
     }
     const provider = hosted?.provider_name ?? null;
     setFollowed({ provider });
+    useCreateView.getState().startRun("video");
     setGenStep(null);
     genVideoId.current = null;
     admitting.current = true;
@@ -4524,6 +4528,7 @@ function VideoGenerator({
         describeTarget,
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
+    showComposer();
     const use = (dataUrl: string) => {
       if (target === "describe") void ideas.offer(dataUrl);
       else if (target === "add") addStart(dataUrl);
@@ -4897,6 +4902,7 @@ function VideoGenerator({
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
+                    dir="auto"
                     rows={1}
                     aria-label="Prompt"
                     className={COMPOSER_INPUT}

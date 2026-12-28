@@ -363,7 +363,7 @@ def normalize(
             text = _join_words([w["word"] for w in words])
 
     if native_segments and (family in _MARKED_TEXT_FAMILIES or _MARKER_RE.search(text)):
-        text = " ".join(s["text"] for s in segments if s["text"])
+        text = _join_words([s["text"] for s in segments if s["text"]])
     elif _MARKER_RE.search(text):
         text = " ".join(_MARKER_RE.sub(" ", text).split())
     text = _clean_lines(text)

@@ -715,8 +715,8 @@ _MIN_SPEECH_OUTPUT_TOKENS = 64
 # Headroom for the codec delimiters backends wrap around the text.
 _TTS_PROMPT_FORMAT_RESERVE = 32
 _MINIMAX_MUSIC3_DEFAULT_FRAMES = 750
-# audio_cpp_backend caps a clip at 240 seconds; 25 frames per second.
-_AUDIO_CPP_MUSIC_MAX_FRAMES = 240 * 25
+# audio_cpp_backend reads 25 frames a second, up to 600 seconds and to each model's own longest.
+_AUDIO_CPP_MUSIC_MAX_FRAMES = 600 * 25
 # 24 GB cards report slightly under 24 GiB free when idle.
 _MINIMAX_MUSIC3_RESIDENT_GB = 23.0
 _MINIMAX_PROMPT_OVERFLOW = _re.compile(r"The assembled prompt has \d+ tokens; the maximum is \d+")

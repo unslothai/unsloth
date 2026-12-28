@@ -24,6 +24,7 @@ import { currentDay, formatCardTime, formatItemCount, formatSize } from "../form
 import { useSeen } from "@/hooks/use-seen";
 import { useColumnCount, useLibraryThumbnail } from "../hooks";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
+import { CARD_WORDS } from "../shown-name";
 import { CARD_COLUMNS, PICTURE_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
 import { useCardSelection } from "./card-selection";
@@ -91,8 +92,6 @@ export function CardBody({
     </div>
   );
 }
-
-const CARD_WORDS = 12;
 
 const loadedRatios = new Map<string, number>();
 

@@ -28,7 +28,7 @@ import { neighbour } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
 import { StopRing } from "./composer";
-import type { SingleKind } from "./create-store";
+import { type SingleKind, useCreateView } from "./create-store";
 import { type ExampleUse, type WallExample, exampleKey } from "./example-viewer";
 import type { WallPending } from "./media-wall";
 import { thumbClass, useNearThumbnail } from "./picture-thumbs";
@@ -145,6 +145,7 @@ function StripButton({
       type="button"
       aria-label={name}
       aria-pressed={current}
+      data-current={current || undefined}
       title={name}
       onClick={() => onPick(id)}
       className={cn(thumbClass(current), "cursor-pointer")}
@@ -207,13 +208,18 @@ function Strip({
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex((stack) => holds(stack, subject));
-  // biome-ignore lint/correctness/useExhaustiveDependencies: when another one is shown
+  // Not its place in the list, which a finished job changes too.
+  const asked = useCreateView(({ query, origin, favorites, sorts }) =>
+    JSON.stringify([query, origin, favorites, sorts]),
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when another one is shown, or the list is searched or sorted
   useLayoutEffect(() => {
     const box = ref.current;
-    const now = box?.querySelector<HTMLElement>("[aria-pressed=true]");
+    // By its own mark: the star of a favorite is pressed too.
+    const now = box?.querySelector<HTMLElement>("[data-current]");
     now?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });
-  }, [subject]);
+  }, [subject, asked]);
   const label = `Show all ${noun}`;
   return (
     <div className="create-rail-clear pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-height,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">

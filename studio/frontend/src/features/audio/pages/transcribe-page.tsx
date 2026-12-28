@@ -44,7 +44,7 @@ import { TranscriptGallery, type TranscriptSendHandlers } from "../transcript-ga
 import { transcriptProgressPercent } from "../transcript-stream";
 import { chatAboutTranscript } from "../transcript/chat-about-transcript";
 import { TranscribeOptions } from "../transcript/transcribe-options";
-import { transcriptTitle } from "../transcript/transcript-document";
+import { isEnglish, transcriptTitle } from "../transcript/transcript-document";
 import { UnsentRecordings } from "../transcript/unsent-recordings";
 import { stopSourceSound } from "../transcript/use-source-sound";
 import { Box, type BoxFrame } from "../simple/box";
@@ -353,7 +353,7 @@ export function TranscribePage({
             onCopy={() => void transcription.handleCopyTranscript()}
             onReadAloud={sent.speak}
             onTranslate={
-              switches.translate && transcriptDetails.source && !/^en\b/i.test(spokenLanguage ?? "")
+              switches.translate && transcriptDetails.source && !isEnglish(spokenLanguage)
                 ? () => void transcription.translateTranscript({ language: spokenLanguage ?? "", timestamps: switches.request.timestamps })
                 : undefined
             }
@@ -420,8 +420,8 @@ export function TranscribePage({
           making:
             stage === "working"
               ? {
-                  status:
-                    share === null ? workingTitle() : `${workingTitle()}, ${Math.round(share)}%`,
+                  status: workingTitle(),
+                  percent: share,
                   onStop: transcriptionStopping ? null : stop,
                 }
               : null,

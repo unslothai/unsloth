@@ -558,6 +558,38 @@ def shifted_lines(lines: Any, start_s: float, end_s: float) -> Any:
 class JoinPart(NamedTuple):
     path: Path
     gap_s: float
+    # Parts of one voice are levelled together; without one a part stays as loud as it is.
+    voice: Optional[str] = None
+
+
+def _levels(parts: list[JoinPart], near: Path) -> dict[Optional[str], float]:
+    """A gain per voice that brings them together: one model's own voices lie 12 dB apart. A line
+    whispered or shouted stays so beside the others of its voice."""
+    heard: dict[str, _Loudness] = {}
+    peaks: dict[str, float] = {}
+    for path, voice in {(part.path, part.voice) for part in parts}:
+        if voice is None:
+            continue
+        loudness = heard.setdefault(voice, _Loudness())
+        with _samples(path, near) as source:
+            step = _hop(source.rate) * _HOPS_PER_BLOCK
+            for at in range(0, source.frames, step):
+                block = source.read(at, step)
+                loudness.add(block, source.rate)
+                peaks[voice] = max(peaks.get(voice, 0.0), float(np.abs(block).max()))
+    levels = {voice: loudness.rms for voice, loudness in heard.items() if loudness.rms}
+    if len(levels) < 2:
+        return {}
+    together = math.exp(sum(map(math.log, levels.values())) / len(levels))
+    return {
+        voice: min(max(together / level, 0.5), 4.0, _CEILING / peaks[voice])
+        for voice, level in levels.items()
+    }
+
+
+def _louder(data: bytes, gain: float) -> bytes:
+    samples = np.rint(np.frombuffer(data, dtype = "<i2") * gain)
+    return np.clip(samples, -32768, 32767).astype("<i2").tobytes()
 
 
 def _shape(path: Path) -> tuple[int, int, bool]:
@@ -581,6 +613,7 @@ def join(parts: list[JoinPart], dst: Path) -> tuple[dict[str, Any], list[tuple[f
     rate = min(MAX_RATE, max(shape[0] for shape in shapes.values()))
     channels = min(2, max(shape[1] for shape in shapes.values()))
     scratch = dst.with_name(f".{uuid.uuid4().hex}.join.tmp")
+    levels = _levels(parts, dst)
     spans, frames = [], 0
     try:
         with wave.open(str(dst), "wb") as out:
@@ -610,7 +643,10 @@ def join(parts: list[JoinPart], dst: Path) -> tuple[dict[str, Any], list[tuple[f
                         )
                     # FFmpeg makes mono parts 3 dB quieter.
                     doubled = reader.getnchannels() < channels
+                    gain = levels.get(part.voice, 1.0)
                     while data := reader.readframes(1 << 18):
+                        if gain != 1.0:
+                            data = _louder(data, gain)
                         if doubled:
                             data = np.repeat(np.frombuffer(data, dtype = "<i2"), 2).tobytes()
                         out.writeframesraw(data)

@@ -122,13 +122,6 @@ function pagesFor(
   return hubRow ? PAGES.filter((page) => page !== "separate") : ["speak"];
 }
 
-export function allowedPages(
-  row: PageModelRow,
-  prefs: PageModelPrefs,
-): AudioWorkflowId[] {
-  return [...pagesFor(row, prefs, true)];
-}
-
 export function rowOnPage(
   page: AudioWorkflowId,
   row: PageModelRow,

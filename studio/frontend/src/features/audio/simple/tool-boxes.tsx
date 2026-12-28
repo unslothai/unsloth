@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { PanelSlider } from "@/features/create";
+import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import type { AudioGalleryClip } from "../api";
@@ -77,11 +78,13 @@ import { SongChange } from "./song-change";
 import { type SourceAsk, SourceBox } from "./source-box";
 
 const LYRICS_FIELD = "music-lyrics";
+const PUT_AWAY = "audio:music:put-away";
 const READ_ALOUD =
   "The tide was out and the boats lay on their sides, waiting for someone to bring the water back.";
 
 const ASKS = {
   clone: {
+    box: "clone",
     title: "Whose voice?",
     line: "Ten seconds of clear speech is enough. Only copy a voice you may use.",
     file: "Choose a file",
@@ -90,12 +93,14 @@ const ASKS = {
     read: READ_ALOUD,
   },
   convert: {
+    box: "convert",
     title: "Drop a recording here",
     line: "Someone talking or singing, up to five minutes.",
     file: "Choose a file",
     first: "file",
   },
   target: {
+    box: "target",
     title: "And the new voice?",
     line: "A few seconds is enough.",
     file: "Choose a file",
@@ -104,18 +109,21 @@ const ASKS = {
     read: READ_ALOUD,
   },
   edit: {
+    box: "edit",
     title: "Drop a recording here",
     line: `One person talking, up to ${EDIT_SOURCE_MAX_SECONDS} seconds.`,
     file: "Choose a file",
     first: "file",
   },
   separate: {
+    box: "separate",
     title: "Drop a song here",
     line: "Up to ten minutes.",
     file: "Choose a song",
     first: "file",
   },
   clean: {
+    box: "separate",
     title: "Drop a noisy recording here",
     line: "Up to ten minutes.",
     file: "Choose a file",
@@ -180,7 +188,9 @@ function ListenForMe({
   const start = useListening({ transcriber, source, listener, empty });
   if (transcriber.transcribing) return null;
   if (!ready && arriving)
-    return <span role="status">Getting a model that listens.</span>;
+    return (
+      <span role="status">Getting a model that listens.</span>
+    );
   if (!ready)
     return (
       <span>
@@ -431,10 +441,7 @@ export function EditBox({
               placeholder="Type what the recording says now, word for word"
             />
             {(transcriber.error || listener.arriving) && (
-              <p
-                role="status"
-                className="px-1.5 text-pretty text-ui-13 text-muted-foreground"
-              >
+              <p role="status" className="px-1.5 text-pretty text-ui-13 text-muted-foreground">
                 {transcriber.error || "Getting a model that listens."}
               </p>
             )}
@@ -516,7 +523,6 @@ export function EditChips({
           title="Go on and change them"
           onClick={() => {
             onFixing(false);
-            useAudioEditStore.getState().resetEdited();
             intoField(EDIT_CHANGES_FIELD_ID);
           }}
           className={cn(SOFT, BARE.narrow)}
@@ -692,7 +698,6 @@ export function useLyrics({
 }) {
   const [writing, setWriting] = useState(false);
   const typed = useRef(false);
-  const kept = useRef("");
   useEffect(() => {
     if (!typed.current && lyrics === "") setWriting(false);
     typed.current = false;
@@ -719,12 +724,12 @@ export function useLyrics({
     },
     toggle: () => {
       if (shown) {
-        kept.current = lyrics;
+        saveLastPrompt(PUT_AWAY, lyrics);
         setWriting(false);
         onLyrics("");
         return;
       }
-      write(kept.current);
+      write(readLastPrompt(PUT_AWAY));
       setTimeout(() => document.getElementById(LYRICS_FIELD)?.focus());
     },
   };

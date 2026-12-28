@@ -70,7 +70,7 @@ export const AUDIO_WORKFLOWS: ReadonlyArray<{
   },
   {
     id: "separate",
-    label: "Split song",
+    label: "Clean & split",
     icon: SplitIcon,
     slot: "speak",
     createTrain: false,

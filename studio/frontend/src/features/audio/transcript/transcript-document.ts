@@ -25,12 +25,19 @@ export const isRightToLeft = (text: string) =>
 
 export function languageName(code: string | null | undefined): string {
   if (!code) return "";
+  // Some models say "chinese" or "Chinese", not "zh".
+  if (!/^[a-z]{2,3}(?:-|$)/i.test(code))
+    return code.charAt(0).toUpperCase() + code.slice(1);
   try {
     return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
   } catch {
     return code;
   }
 }
+
+/** By code or by name, as models differ. */
+export const isEnglish = (language: string | null | undefined): boolean =>
+  /^en(glish)?\b/i.test(language ?? "");
 
 export { titleOf as transcriptTitle };
 

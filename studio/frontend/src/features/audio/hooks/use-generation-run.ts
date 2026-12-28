@@ -94,7 +94,6 @@ export interface GenerationJob {
   workflow?: RunResult["workflow"];
   tool?: string;
   model?: string | null;
-  onStart?: () => void;
   ready?: () => boolean;
   requiredOptions?: {
     specs: readonly AudioOptionSpec[];
@@ -159,7 +158,6 @@ export function useGenerationRun({
       if (busyRef.current) return;
       busyRef.current = "generating";
       setBusy("generating");
-      job.onStart?.();
       updateGenerationPhase("preparing");
       const release = () => {
         updateGenerationPhase(null);

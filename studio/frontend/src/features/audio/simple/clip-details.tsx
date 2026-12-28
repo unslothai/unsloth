@@ -32,6 +32,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { GalleryItemMenu } from "@/components/gallery-item-menu";
 import { WallTileMenu } from "@/features/create";
+import { leaving } from "@/features/create/wall-items";
 import type { LibraryItem } from "@/features/library/api";
 import {
   SKIP_S,
@@ -54,7 +55,7 @@ import { formatSeconds } from "../components/waveform-peaks";
 import { modelLabel } from "../records/getting-ready";
 import { RangePanel, type RangeTool } from "../records/range-panel";
 import { useRecordDownloads } from "../records/record-download";
-import { isLyrics } from "../records/record-name";
+import { songRecipe } from "../records/record-name";
 import { useItemOutline, useItemSound } from "../records/record-sound";
 import {
   type RecordPage,
@@ -67,6 +68,7 @@ import { recordTrack, useRecord } from "../records/use-record";
 import { stemLabel } from "../separation-stems";
 import { ClipArt } from "./clip-list";
 import {
+  ANY_WAY,
   CARD,
   CARD_TITLE,
   MENU_BUTTON,
@@ -127,7 +129,9 @@ export function ClipDetails({
   const outline = useItemOutline(item);
   const text = useFullText(item);
   const sung = item.audio?.workflow === "music";
-  const lyrics = sung && isLyrics(text);
+  const song = sung
+    ? songRecipe({ prompt: text, settings: clip?.settings })
+    : null;
   const [tool, setTool] = useState<RangeTool | null>(null);
   const [pick, setPick] = useState<readonly [number, number]>([0, 1]);
   const [renaming, setRenaming] = useState(false);
@@ -161,14 +165,17 @@ export function ClipDetails({
     ? (settings.lines as SpokenLine[])
     : undefined;
   const about =
-    [settings.description, settings.instructions, sung && !lyrics ? text : ""]
+    [settings.instructions, song?.about]
       .filter((one): one is string => typeof one === "string")
       .find(Boolean) ?? null;
   const steps = page
     .steps(item, clip)
     .filter(({ id }) => id !== "redo" || page.onRedo);
   const takes = !split && members.length > 1 ? members : [];
-  const spoken = !split && (lyrics || !sung) && text !== "";
+  const words = song ? song.lyrics : text;
+  // Which of its words a cut clip still says is only known line by line.
+  const heard = settings.cut !== true || lines !== undefined;
+  const spoken = !split && words !== "" && heard;
   const shared = {
     favorite,
     open: menu,
@@ -204,7 +211,8 @@ export function ClipDetails({
         }
         if (event.key !== "Escape") return;
         event.stopPropagation();
-        onClose();
+        if (tool) setTool(null);
+        else onClose();
       }}
       className={cn(
         "grid min-w-0 gap-5 outline-none",
@@ -223,7 +231,9 @@ export function ClipDetails({
               maxLength={200}
               onFocus={(event) => event.target.select()}
               onKeyDown={(event) => {
-                if (event.key === "Enter") event.currentTarget.blur();
+                // In Japanese or Chinese, Enter first settles the word.
+                if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                  event.currentTarget.blur();
                 if (event.key !== "Escape") return;
                 event.preventDefault();
                 setRenaming(false);
@@ -241,8 +251,9 @@ export function ClipDetails({
             />
           ) : (
             <h2
+              dir="auto"
               onDoubleClick={() => setRenaming(true)}
-              className={CARD_TITLE}
+              className={cn(ANY_WAY, CARD_TITLE)}
             >
               {record.title}
             </h2>
@@ -298,7 +309,17 @@ export function ClipDetails({
                 onAddToProject={actions.onAddToProject}
               />
             ) : (
-              <WallTileMenu {...shared} item={item} active={true} />
+              <WallTileMenu
+                {...shared}
+                item={item}
+                active={true}
+                alone={!split}
+                onGone={() => {
+                  const { next } = leaving(item, items);
+                  if (next) onOpenItem(next);
+                  else onClose();
+                }}
+              />
             )}
           </span>
           <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} />
@@ -422,9 +443,9 @@ export function ClipDetails({
         <>
           {spoken && (
             <RecordWords
-              text={text}
+              text={words}
               lines={lines}
-              sung={lyrics}
+              sung={sung}
               sound={record.sound}
               seconds={record.length}
               loaded={record.loaded}

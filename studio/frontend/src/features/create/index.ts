@@ -16,13 +16,10 @@ export {
   RUN_AWAY,
   COMPOSER_STOP,
   ComposerChip,
-  ComposerChipsSlot,
   ComposerModel,
   ComposerPopover,
   ComposerPrompt,
-  ComposerSelect,
   ComposerSlot,
-  ComposerToggle,
   RunArrow,
   keepPlace,
   keepQueuePlace,
@@ -37,7 +34,6 @@ export {
   CreatePanel,
   RatioGlyph,
   RatioTiles,
-  TOOL_STAGE_PANE,
   TOOL_STRIP_PANE,
   WallControls,
 } from "./create-layout";
@@ -68,7 +64,7 @@ export { TRAIN_TOOL, useTrainBlocked } from "./create-tools";
 export { DictateButton } from "./dictate-button";
 export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";
-export { useCreateView, useLeaveFavorites, useOnlyFavorites } from "./create-store";
+export { showComposer, useCreateView, useLeaveFavorites, useOnlyFavorites } from "./create-store";
 export { PictureGrid, PictureStrip } from "./picture-thumbs";
 export {
   type FormSettings,

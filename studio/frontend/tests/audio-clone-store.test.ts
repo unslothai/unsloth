@@ -25,6 +25,7 @@ const SAVED = {
   version: 1,
 };
 const KEY = "unsloth_audio_clone_v1";
+const CREATE = "unsloth_last_prompt:audio";
 store.set(KEY, JSON.stringify(SAVED));
 
 const { useAudioCloneStore, withoutCopiedVoices } = await import(
@@ -32,15 +33,30 @@ const { useAudioCloneStore, withoutCopiedVoices } = await import(
 );
 const { toolValueKey } = await import("../src/features/audio/tools/select.ts");
 
-test("the draft comes back after a reload", () => {
+test("the draft of an older build comes back, with its text in Create", () => {
   const state = useAudioCloneStore.getState();
   assert.deepEqual(state.reference, SAVED.state.reference);
   assert.equal(state.referenceText, "Hello there.");
-  assert.equal(state.text, "Read this.");
   assert.equal(state.language, "English");
   assert.deepEqual(state.toolValues["m:clone:qwen3-timbre"], {
     timbreOnly: true,
   });
+  assert.equal(state.text, "");
+  assert.equal(store.get(CREATE), "Read this.");
+});
+
+test("its text moves once, and never over something written in Create", () => {
+  const load = (version: number) => {
+    store.set(KEY, JSON.stringify({ ...SAVED, version }));
+    void useAudioCloneStore.persist.rehydrate();
+    return useAudioCloneStore.getState().text;
+  };
+  store.set(CREATE, "Mine");
+  assert.equal(load(1), "Read this.");
+  assert.equal(store.get(CREATE), "Mine");
+  store.delete(CREATE);
+  assert.equal(load(2), "Read this.");
+  assert.equal(store.get(CREATE), undefined);
 });
 
 test("edits are written through, actions are not", () => {
@@ -109,7 +125,7 @@ test("a transcript lands only on the clip it was made from, and stays with it", 
   assert.equal(after.reference?.transcript, "clip a words");
 });
 
-test("removing a clip drops its transcript but keeps typed words", () => {
+test("another clip never keeps the last one's words, heard or typed", () => {
   const a = {
     kind: "input" as const,
     id: "a2",
@@ -132,9 +148,13 @@ test("removing a clip drops its transcript but keeps typed words", () => {
   store().adoptReference(b);
   assert.equal(store().referenceText, "clip b words");
   store().setReferenceText("my own words");
-  store().adoptReference(null);
-  store().adoptReference(a);
+  store().adoptReference(b);
   assert.equal(store().referenceText, "my own words");
+  store().adoptReference(a);
+  assert.equal(store().referenceText, "clip a words");
+  store().setReferenceText("my own words");
+  store().adoptReference(null);
+  assert.equal(store().referenceText, "");
 });
 
 test("Add it again under Generate drops the expired clip's transcript too", () => {
@@ -219,7 +239,7 @@ test("a reference longer than the 30 s cut brings no transcript, since only 30 s
   assert.equal(store().referenceText, "Hi.");
 });
 
-test("a transcript sent with its recording replaces words typed for another", () => {
+test("a transcript sent with its recording replaces words typed for it before", () => {
   const store = () => useAudioCloneStore.getState();
   const sent = {
     kind: "clip" as const,
@@ -228,9 +248,10 @@ test("a transcript sent with its recording replaces words typed for another", ()
     durationS: 3,
     transcript: "the sent words",
   };
-  store().setReferenceText("typed for the old clip");
   store().adoptReference(sent);
-  assert.equal(store().referenceText, "typed for the old clip");
+  store().setReferenceText("typed for it before");
+  store().adoptReference(sent);
+  assert.equal(store().referenceText, "typed for it before");
   store().applyTranscript(sent, "the sent words");
   assert.equal(store().referenceText, "the sent words");
 });

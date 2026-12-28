@@ -143,7 +143,7 @@ const WALL: Record<MediaRailKind, WallMedia> = {
 };
 
 const SWITCH_TAB =
-  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5";
+  "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5 @max-[26rem]/header:px-1.5";
 
 function MediaSwitch({
   kind,
@@ -167,10 +167,17 @@ function MediaSwitch({
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
     const row = nav.current;
-    const tab = row?.querySelector<HTMLElement>("[aria-current=page]");
-    if (row && tab && row.scrollWidth > row.clientWidth)
-      row.scrollLeft =
-        tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
+    if (!row) return;
+    const show = () => {
+      const tab = row.querySelector<HTMLElement>("[aria-current=page]");
+      if (tab && row.scrollWidth > row.clientWidth)
+        row.scrollLeft =
+          tab.offsetLeft - row.offsetLeft + tab.offsetWidth - row.clientWidth;
+    };
+    show();
+    const observer = new ResizeObserver(show);
+    observer.observe(row);
+    return () => observer.disconnect();
   }, [current, any]);
   const open = (value: MediaRailKind | "favorites") => {
     setFavorites(value === "favorites");
@@ -208,7 +215,7 @@ function MediaSwitch({
           </button>
           <span
             aria-hidden={true}
-            className="ml-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-1 @max-[44rem]/header:ml-0"
+            className="ml-1 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mr-1 @max-[44rem]/header:ml-0 @max-[26rem]/header:mr-0"
           />
         </>
       )}
@@ -282,7 +289,7 @@ function WallFilter({ kind }: { kind: MediaRailKind }) {
 }
 
 const HEADER_CIRCLE =
-  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground aria-pressed:text-foreground";
+  "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground data-on:text-foreground";
 
 const ONE: Record<SingleKind, string> = {
   image: "Focus on one image",
@@ -433,7 +440,7 @@ function SettingsButton() {
         <button
           type="button"
           aria-label={label}
-          aria-pressed={open}
+          data-on={open || undefined}
           data-settings-button=""
           onClick={() => setOpen(!open)}
           className={HEADER_CIRCLE}
@@ -601,7 +608,7 @@ export function CreateHeader({
   return (
     <div
       data-create-header={
-        isMobile || (!pinned && isTauri) ? "shared" : undefined
+        isMobile || (!pinned && isTauri) ? "shared" : ""
       }
       className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,336px),var(--create-panel-cap,0px))]"
     >
@@ -620,7 +627,7 @@ export function CreateHeader({
         )}
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
-          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[5.2em] @max-[38rem]/header:mr-0">
+          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
               <span className="-ml-2 flex">
                 <HeaderButton
@@ -803,7 +810,6 @@ export function RatioTiles({
 
 export const TOOL_STRIP =
   "beside:[--tool-strip:max(calc(80px*var(--ui-space-scale,1)+var(--rail-names,0px)),calc(50%-55rem*var(--ui-space-scale,1)))]";
-export const TOOL_STAGE_PANE = "[--dock-rail:0px]";
 export const TOOL_STRIP_PANE =
   `[--dock-rail:0px] ${TOOL_STRIP}`;
 
@@ -871,9 +877,11 @@ export function CreatePanel({
     const panel = ref.current;
     if (!panel || !covering) return;
     const from = document.activeElement;
-    const behind = [...(panel.parentElement?.children ?? [])].filter(
-      (element) => element !== panel && !element.matches("[data-scrim]"),
-    );
+    const page = panel.closest(`[${MEDIA_RAIL_ROOT_ATTR}]`);
+    const behind = [
+      ...(page?.querySelectorAll("[data-create-header]") ?? []),
+      ...(panel.parentElement?.children ?? []),
+    ].filter((element) => element !== panel && !element.matches("[data-scrim]"));
     for (const element of behind) element.setAttribute("inert", "");
     panel.focus();
     return () => {
@@ -883,9 +891,7 @@ export function CreatePanel({
       const back =
         from instanceof HTMLElement && from.isConnected && from !== document.body
           ? from
-          : panel
-              .closest(`[${MEDIA_RAIL_ROOT_ATTR}]`)
-              ?.querySelector<HTMLElement>("[data-settings-button]");
+          : page?.querySelector<HTMLElement>("[data-settings-button]");
       back?.focus();
     };
   }, [covering]);
@@ -899,7 +905,7 @@ export function CreatePanel({
           data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
-          className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
+          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
       <aside

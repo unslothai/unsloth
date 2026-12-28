@@ -13,14 +13,12 @@ import type { AudioWorkflowId } from "../workflows";
 export interface Starter {
   id: string;
   title: string;
-  note: string;
   name: string;
 }
 
-const starter = (model: string, title: string, note: string): Starter => ({
+const starter = (model: string, title: string): Starter => ({
   id: model.includes("/") ? model : `${AUDIO_CPP_REPO}/${model}`,
   title,
-  note,
   name: pickLabel(model.split("/").at(-1) ?? model),
 });
 const MING = "audio-cpp/Ming-3.0-TTS-0.5B-GGUF";
@@ -29,97 +27,57 @@ const VOICE_ISOLATOR = "Etherll/voice-isolator-GGUF";
 
 export const STARTERS: Record<AudioWorkflowId, readonly Starter[]> = {
   speak: [
-    starter(
-      "PocketTTS-GGUF",
-      "Speaks and copies voices",
-      "26 voices, a good first choice",
-    ),
-    starter(MING, "The most natural", "Four English voices, copies others"),
-    starter("Kokoro-82M-GGUF", "Voices in nine languages", "Pick one and type"),
-    starter(
-      "VoxCPM2-GGUF",
-      "Thirty languages",
-      "Copies voices too, more to download",
-    ),
+    starter("PocketTTS-GGUF", "Speaks and copies voices"),
+    starter(MING, "The most natural"),
+    starter("Kokoro-82M-GGUF", "Voices in nine languages"),
+    starter("VoxCPM2-GGUF", "Thirty languages"),
   ],
   clone: [
-    starter("PocketTTS-GGUF", "A quick copy", "A good first choice"),
-    starter(MING, "The most natural copy", "In seven languages"),
-    starter("VoxCPM2-GGUF", "The closest copy", "In thirty languages, the most to download"),
+    starter("PocketTTS-GGUF", "A quick copy"),
+    starter(MING, "The most natural copy"),
+    starter("VoxCPM2-GGUF", "The closest copy"),
   ],
   edit: [
-    starter(
-      "DotTTS-Edit-GGUF",
-      "Changes just the words",
-      "A good first choice",
-    ),
-    starter(
-      "Vevo2-GGUF",
-      "Changes words and delivery",
-      "Speaks the whole sentence again",
-    ),
+    starter("DotTTS-Edit-GGUF", "Changes just the words"),
+    starter("Vevo2-GGUF", "Changes words and delivery"),
   ],
   convert: [
-    starter("Chatterbox-GGUF", "Any voice to any voice", "A good first choice"),
-    starter("SeedVC-MLX-GGUF", "Keeps the tune", "For singing too"),
-    starter("Vevo2-GGUF", "Voice and accent", "More to download"),
+    starter("Chatterbox-GGUF", "Any voice to any voice"),
+    starter("SeedVC-MLX-GGUF", "Keeps the tune"),
+    starter("Vevo2-GGUF", "Voice and accent"),
   ],
   music: [
-    starter(
-      "Stable-Audio-3-Small-Music-GGUF",
-      "Tunes without words",
-      "A good first choice",
-    ),
-    starter(
-      "Stable-Audio-3-Small-SFX-GGUF",
-      "Sound effects",
-      "Rain, doors, crowds",
-    ),
-    starter("ACE-Step1.5-GGUF", "Songs with singing", "Changes songs too, the most to download"),
-    starter(ACE_MUSIC, "Newer songs with singing", "Still experimental"),
+    starter("Stable-Audio-3-Small-Music-GGUF", "Tunes without words"),
+    starter("Stable-Audio-3-Small-SFX-GGUF", "Sound effects"),
+    starter("ACE-Step1.5-GGUF", "Songs with singing"),
+    starter(ACE_MUSIC, "Newer songs with singing"),
   ],
   separate: [
-    starter(
-      "HTDemucs-GGUF",
-      "Voice, drums, bass and the rest",
-      "A good first choice",
-    ),
-    starter("HTDemucs-6stems-GGUF", "Guitar and piano too", "Six parts"),
-    starter(VOICE_ISOLATOR, "Just the voice", "Takes the noise away"),
+    starter("HTDemucs-GGUF", "Voice, drums, bass and the rest"),
+    starter("HTDemucs-6stems-GGUF", "Guitar and piano too"),
+    starter(VOICE_ISOLATOR, "Just the voice"),
   ],
   transcribe: [
-    starter("Cohere-Transcribe-2-GGUF", "Fewest mistakes", "In 14 languages, a good first choice"),
-    starter("Qwen3-ASR-0.6B-GGUF", "Thirty languages", "Small and quick"),
-    starter("MOSS-Transcribe-Diarize-GGUF", "Knows who is speaking", "For talks and meetings"),
+    starter("Cohere-Transcribe-2-GGUF", "Fewest mistakes"),
+    starter("Qwen3-ASR-0.6B-GGUF", "Thirty languages"),
+    starter("MOSS-Transcribe-Diarize-GGUF", "Knows who is speaking"),
   ],
 };
 
 export const JOB_STARTERS: Record<SimpleJob, readonly Starter[]> = {
   sounds: [
-    starter(
-      "Stable-Audio-3-Small-SFX-GGUF",
-      "Any sound you can describe",
-      "A good first choice",
-    ),
-    starter(
-      "Stable-Audio-3-Medium-GGUF",
-      "Sounds and music",
-      "Richer, more to download",
-    ),
+    starter("Stable-Audio-3-Small-SFX-GGUF", "Any sound you can describe"),
+    starter("Stable-Audio-3-Medium-GGUF", "Sounds and music"),
   ],
   clean: [
-    starter(VOICE_ISOLATOR, "Just the voice", "A good first choice"),
-    starter("Sidon-GGUF", "Repairs a bad recording", "Echo, hiss and dropouts"),
-    starter("Apollo-GGUF", "Repairs music", "For squashed MP3 files"),
+    starter(VOICE_ISOLATOR, "Just the voice"),
+    starter("Sidon-GGUF", "Repairs a bad recording"),
+    starter("Apollo-GGUF", "Repairs music"),
   ],
   design: [
-    starter(
-      "Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF",
-      "Any voice you can describe",
-      "A good first choice",
-    ),
-    starter("VoxCPM2-GGUF", "Copies voices too", "In 30 languages"),
-    starter("Maya1-GGUF", "Laughs, sighs and whispers", "The most to download"),
+    starter("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF", "Any voice you can describe"),
+    starter("VoxCPM2-GGUF", "Copies voices too"),
+    starter("Maya1-GGUF", "Laughs, sighs and whispers"),
   ],
 };
 

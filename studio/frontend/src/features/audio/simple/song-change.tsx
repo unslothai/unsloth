@@ -12,6 +12,7 @@ import {
   MUSIC_EDIT_ACTION_HINT,
   MUSIC_EDIT_ACTION_LABEL,
   MUSIC_EDIT_DEFAULT_STRENGTH,
+  actionFor,
   editActions,
   editBeyondEndS,
   editMaxRanges,
@@ -57,10 +58,11 @@ export function SongChange({
   const { source } = draft;
   const length = source?.durationS ?? null;
   const [adding, setAdding] = useState<number | null>(null);
-  const first = actions[0] ?? null;
+  // One is always chosen: the same change by another name, or else the first.
+  const next = actionFor(actions, draft.action) ?? actions[0] ?? null;
   useEffect(() => {
-    if (action === null && first !== null) onChange({ action: first });
-  }, [action, first, onChange]);
+    if (action === null && next !== null) onChange({ action: next });
+  }, [action, next, onChange]);
   const parts = editUsesRanges(action);
   const strength = action ? MUSIC_EDIT_DEFAULT_STRENGTH[action] : undefined;
   const tooLong = editSourceTooLong(rule, length);
@@ -73,6 +75,7 @@ export function SongChange({
       <SourceBox
         inRow={true}
         ask={{
+          box: "song",
           title: "Drop a song here",
           line: rule.max_source_s
             ? `Up to ${formatEditLimit(rule.max_source_s)}.`

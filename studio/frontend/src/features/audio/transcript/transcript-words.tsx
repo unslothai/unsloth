@@ -102,6 +102,7 @@ const TurnText = memo(function TurnText({
   started,
   lit,
   stop,
+  plays,
   fixing,
   editing,
   onDone,
@@ -112,6 +113,7 @@ const TurnText = memo(function TurnText({
   started: boolean;
   lit: boolean;
   stop: number;
+  plays: boolean;
   fixing: boolean;
   editing: number | null;
   onDone: (index: number, typed: string | null, step: -1 | 0 | 1) => void;
@@ -133,7 +135,7 @@ const TurnText = memo(function TurnText({
           <span
             data-word={index}
             data-now={now || undefined}
-            role={fixing ? "button" : undefined}
+            role={fixing || plays ? "button" : undefined}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: arrow keys walk the words, Enter plays or fixes one
             tabIndex={index === stop ? 0 : -1}
             title={unsure ? "The model wasn't sure about this word" : undefined}
@@ -361,6 +363,7 @@ export function TranscriptWords({
                 started={started}
                 lit={timing !== "guess"}
                 stop={stop >= turn.from && stop < turn.to ? stop : -1}
+                plays={canPlay && timing !== "none"}
                 fixing={fixing}
                 editing={
                   editing !== null && editing >= turn.from && editing < turn.to

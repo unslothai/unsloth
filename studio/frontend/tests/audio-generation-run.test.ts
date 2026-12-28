@@ -59,7 +59,6 @@ const ENDED = ["phase null", "busy null"];
 test("a run goes through its phases and frees the page before the queued pick loads", async () => {
   const { calls, host, press } = await page();
   await press({
-    onStart: () => calls.push("start"),
     run: async ({ finishing }) => {
       calls.push("run");
       await press({ run: async () => void calls.push("second") });
@@ -68,7 +67,7 @@ test("a run goes through its phases and frees the page before the queued pick lo
     onEnd: () => calls.push("end"),
   });
   assert.deepEqual(calls, [
-    "busy generating", "start", "phase preparing", "phase generating", "run", "phase finishing", "end", ...ENDED, "replay",
+    "busy generating", "phase preparing", "phase generating", "run", "phase finishing", "end", ...ENDED, "replay",
   ]);
   assert.equal(host.busyRef.current, null);
   assert.equal(host.generateAbort.current, null);

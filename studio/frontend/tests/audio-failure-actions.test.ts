@@ -140,5 +140,5 @@ test("CPU recovery after a generation failure reloads the resident model, not a 
   assert.equal(records.length, 1);
   assert.ok(records[0] > success && records[0] < failure);
   // The failed load's own toast still retries that attempt.
-  assert.match(slot, /handlers\.selectCpuDevice\(\);\s*void retryLoad\("cpu"\);/);
+  assert.match(slot, /handlers\.selectCpuDevice\(\);\s*void loadAgain\("cpu", tool\);/);
 });

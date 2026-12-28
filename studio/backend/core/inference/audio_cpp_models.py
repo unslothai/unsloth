@@ -2718,8 +2718,11 @@ def resolve(
     with _resolve_lock:
         hit = _resolve_cache.get(key)
         generation = _forget_generation
-    if hit is not None and time.monotonic() - hit[0] < (_RESOLVE_TTL_SECONDS if network else 20.0):
-        return hit[1]
+    if hit is not None:
+        # A folder of the official repo is always there, so "none" means the Hub did not answer.
+        unsure = not network or (hit[1] is None and is_umbrella_id(ref.id))
+        if time.monotonic() - hit[0] < (20.0 if unsure else _RESOLVE_TTL_SECONDS):
+            return hit[1]
     if gguf_hint and ref.repo_id and not is_umbrella_id(ref.id):
         header = _probe_header(ref, [RepoFile(gguf_hint)], hf_token, network)
         if header is not None and not header.is_audio_cpp and not spec_vouched_family(ref.repo_id):

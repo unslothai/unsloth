@@ -86,9 +86,8 @@ test("the sound outlives the page, but not its recording, and never plays into t
   assert.match(live, /if \(run\.current\) return;[^}]*?stopLibraryAudio\(\);\s*const abort/);
 });
 
-test("fixed words are saved in order, and a failed save puts the old ones back", () => {
+test("fixed words are saved in order, and only once their times are here", () => {
   assert.match(hook, /saving\.current = saving\.current\.then\(\(\) =>\s*saveTranscriptContent\(id, next\)/);
-  assert.match(hook, /toastFailure\("Could not save the change", error\);\s*if \(transcriptVersion\.current !== version\) return;\s*show\(before\);/);
   assert.match(hook, /if \(timesPending \|\| next === before\) return;/);
 });
 

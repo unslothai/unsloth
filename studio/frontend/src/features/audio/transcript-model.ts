@@ -60,6 +60,13 @@ export function hasSpeakers({
   );
 }
 
+const CJK =
+  /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
+/** Chinese and Japanese sentences follow each other without a space, as on the server. */
+export const spaceBetween = (before: string, after: string): boolean =>
+  !(CJK.test(before.slice(-1)) && CJK.test(after.charAt(0)));
+
 export function paragraphs(
   segments: readonly TranscriptSegment[],
 ): { speaker?: string; text: string }[] {
@@ -68,7 +75,8 @@ export function paragraphs(
     const text = raw.trim();
     if (!text) continue;
     const last = result[result.length - 1];
-    if (last && last.speaker === speaker) last.text += ` ${text}`;
+    if (last && last.speaker === speaker)
+      last.text += spaceBetween(last.text, text) ? ` ${text}` : text;
     else result.push({ speaker, text });
   }
   return result;

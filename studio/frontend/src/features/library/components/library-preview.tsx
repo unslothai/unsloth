@@ -25,7 +25,6 @@ import {
   fetchLibraryThumbnail,
   writeLibraryText,
 } from "../api";
-import { stopLibraryAudio } from "../audio-playback";
 import {
   fileKind,
   hasImagePreview,
@@ -513,11 +512,6 @@ export function LibraryPreview({
   const revealLabel = useRevealLabel();
   const originOf = useLibraryOrigin();
   const origin = item && !atHome ? originOf(item) : null;
-  // The preview has its own player: a card left playing would talk over it.
-  const open = item !== null;
-  useEffect(() => {
-    if (open) stopLibraryAudio();
-  }, [open]);
 
   async function trySave(): Promise<string | null> {
     if (!item || draft === null || !unsaved) return null;

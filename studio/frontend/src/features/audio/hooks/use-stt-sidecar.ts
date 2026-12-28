@@ -36,10 +36,17 @@ import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
 import { useSimpleMode } from "../stores/simple-mode";
 
+/** Progress reads that may fail in a row before the download is given up for lost. */
+const MISSED_READS = 5;
+
 export function useSttSidecar({
   setBusy,
   activeRef,
-}: Pick<AudioHostState, "setBusy" | "activeRef">) {
+  onFetchStopped,
+}: Pick<AudioHostState, "setBusy" | "activeRef"> & {
+  /** The download was stopped anywhere, so nothing waits for it. */
+  onFetchStopped: React.RefObject<() => void>;
+}) {
   const [lastSttRepo, setLastSttRepoChoice] = usePersistedChoice("unsloth:audio:last-stt-model", "");
   const [lastSttVariant, setLastSttVariant] = usePersistedChoice("unsloth:audio:last-stt-variant", "");
   const [lastSttEngine, setLastSttEngine] = usePersistedChoice("unsloth:audio:last-stt-engine", "");
@@ -87,6 +94,7 @@ export function useSttSidecar({
       setLastSttRepoChoice(repo);
       setLastSttVariant(sttGgufVariants.current.get(repo.toLowerCase()) ?? "");
       setLastSttEngine(sttEngines.current.get(repo.toLowerCase()) ?? "");
+      useSimpleMode.getState().setPick("transcribe", null);
     },
     [setLastSttRepoChoice, setLastSttVariant, setLastSttEngine],
   );
@@ -154,8 +162,13 @@ export function useSttSidecar({
         repoIdForSidecarKey: sttRepoIdForSidecarKey,
         engineForRepo: sttEngineFor,
       });
-      // A pick made during this read owns the selection.
-      if (selectedSttRepoRef.current !== selectedRepo) return;
+      // A pick made during this read, or still on its way, owns the selection.
+      if (
+        selectedSttRepoRef.current !== selectedRepo ||
+        (selectedRepo !== null &&
+          useSimpleMode.getState().picks.transcribe?.id === selectedRepo)
+      )
+        return;
       if (reconciled && residency) {
         sttEngines.current.set(reconciled.toLowerCase(), residency.engine);
       }
@@ -179,11 +192,12 @@ export function useSttSidecar({
   );
 
   const forgetSttSelection = useCallback(() => {
+    const picked = useSimpleMode.getState().picks.transcribe?.id ?? null;
     deferredSttLoad.current = null;
-    selectedSttRepoRef.current = null;
+    selectedSttRepoRef.current = picked;
     sttLoadGeneration.current += 1;
     sttLoadedByThisPage.current = null;
-    setSelectedSttRepo(null);
+    setSelectedSttRepo(picked);
   }, []);
 
   const releaseTranscribeSelection = useCallback(async () => {
@@ -252,6 +266,13 @@ export function useSttSidecar({
         engine === "audiocpp"
           ? (sttGgufVariants.current.get(repoId.toLowerCase()) ?? null)
           : null;
+      const { setPick } = useSimpleMode.getState();
+      setPick("transcribe", { id: repoId, file: ggufVariant });
+      let fetching = false;
+      const stillPicked = () =>
+        useSimpleMode.getState().picks.transcribe?.id === repoId;
+      selectedSttRepoRef.current = repoId;
+      setSelectedSttRepo(repoId);
       try {
         try {
           await loadSttModel(
@@ -285,26 +306,43 @@ export function useSttSidecar({
               ggufVariant,
               download.download_id,
             ).catch(() => toast.error("Could not stop the download."));
+          fetching = true;
           setSttFetch({ repoId, since: Date.now() });
           setBusy(null);
+          let missed = 0;
           // Re-check ownership around every await: an old pick could replace a newer one.
           for (;;) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             const stt = await fetchSttStatusLight(
               engine === "transformers" ? sidecarKey : undefined,
-            );
+            ).catch((error) => {
+              if (++missed > MISSED_READS) throw error;
+              return null;
+            });
+            if (!stt) continue;
+            missed = 0;
             const block = sttEngineStatusFor(stt, sidecarKey, engine);
             const download = block?.download;
             // Never load a partial checkpoint.
-            if (download?.cancelled) return;
+            if (download?.cancelled) {
+              // The next one is refused until this one has let go.
+              if (download.downloading) continue;
+              if (stillPicked()) {
+                setPick("transcribe", null);
+                onFetchStopped.current();
+              }
+              return;
+            }
             if (download?.error) throw new Error(download.error);
             if (!download?.downloading) break;
           }
-          setSttFetch(null);
+          fetching = false;
           if (!isCurrent()) {
-            void refreshSttStatus();
+            // Still on its way until the list has it, or one that is here takes its place.
+            await refreshSttStatus();
             return;
           }
+          setSttFetch(null);
           setBusy("loading");
           await loadSttModel(
             sidecarKey,
@@ -322,7 +360,9 @@ export function useSttSidecar({
         return false;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Transcription model failed.";
-        if (isCurrent()) {
+        // Left for another tool it is said on the way back.
+        if (stillPicked() && (fetching || !controller.signal.aborted)) {
+          setPick("transcribe", null);
           useSimpleMode.setState({
             failed: {
               tool: "transcribe",
@@ -345,7 +385,7 @@ export function useSttSidecar({
           ) {
             setBusy(null);
           }
-        }
+        } else if (!stillPicked()) void refreshSttStatus();
         if (sttLoadAbort.current === controller) sttLoadAbort.current = null;
       }
     },

@@ -10,6 +10,8 @@ import {
   cornerInsets,
   watchComposerClearance,
 } from "../src/lib/toast-offset.ts";
+import { open } from "./helpers/component-view.ts";
+import { createShell } from "./helpers/create-shell.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 type Box = { left: number; top: number; width: number; height: number };
@@ -158,6 +160,17 @@ test("each menu of the Create prompt bar moves the corner cards out of its way",
   assert.match(readSrc("features/create/composer.tsx"), /<ClearCornerCards of="\.create-popover" \/>/);
 });
 
+test("the corner cards make room for what plays a clip", () => {
+  for (const [file, player] of [
+    ["features/audio/simple/player.tsx", "simple-player"],
+    ["features/audio/records/now-playing.tsx", "now-playing"],
+  ]) {
+    const source = readSrc(file);
+    assert.ok(source.includes(`<ClearCornerCards of=".${player}" />`));
+    assert.match(source, new RegExp(`<section[^>]*className="${player} `));
+  }
+});
+
 for (const [width, height, left, top, waits] of [
   [1024, 768, 544, 178, true],
   [1440, 900, 742, 310, false],
@@ -169,3 +182,17 @@ for (const [width, height, left, top, waits] of [
     assert.equal(at.hidden(), waits);
   });
 }
+
+test("the update card moves above what stands at the foot of the large view", async () => {
+  const { load } = createShell({
+    "@/features/interface-zoom": { registerZoomScope: () => undefined },
+    "@/features/images/edit-bar/edit-session": { useEditSession: () => undefined },
+    "./project-submenu": { useProjectSubmenu: () => ({}) },
+  });
+  const { MediaViewer } = load<{ MediaViewer: (props: Record<string, unknown>) => unknown }>("../../components/media-viewer.tsx");
+  const view = open(MediaViewer, () => ({ open: true, title: "Cat", noun: "image", media: true, variant: "lightbox", actions: {}, footer: "Use prompt" }));
+  await view.settle();
+  const [foot] = view.find("div", { "data-viewer-footer": "" });
+  assert.deepEqual(foot.props.children[0], { type: "ClearCornerCards", props: { of: "[data-viewer-footer]" }, key: undefined });
+  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /data-edit-bar=""[^>]*>\s*<ClearCornerCards of="\[data-edit-bar\]" \/>/);
+});

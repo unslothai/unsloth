@@ -9,6 +9,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import type { LibraryItem } from "@/features/library/api";
 import {
   SKIP_S,
@@ -30,7 +31,7 @@ import { useBlobSound, useItemSound } from "../records/record-sound";
 import { useClock } from "../records/clock";
 import { recordTitle } from "../records/use-record";
 import { ClipArt } from "./clip-list";
-import { ICON, PlayDot, SmallButton, Voice } from "./look";
+import { ANY_WAY, ICON, PlayDot, SmallButton, Voice } from "./look";
 import { Wave } from "./wave";
 
 const AFTER_END_MS = 8000;
@@ -110,6 +111,7 @@ function PlayerCard({
       aria-label="Now playing"
       className="simple-player simple-in pointer-events-auto flex w-[min(calc(44.5rem*var(--ui-space-scale,1)),100%)] items-center gap-3 rounded-[26px] bg-card p-2.5 shadow-[var(--composer-shadow)]"
     >
+      <ClearCornerCards of=".simple-player" />
       <button
         type="button"
         disabled={!item}
@@ -119,7 +121,7 @@ function PlayerCard({
       >
         {item ? <ClipArt item={item} size={44} /> : <Voice name={title} size={44} />}
         <span className="grid min-w-0">
-          <span className="truncate text-ui-14 font-medium">{title}</span>
+          <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-14 font-medium")}>{title}</span>
           <span className="truncate text-ui-13 tabular-nums text-muted-foreground">
             {formatSeconds(ended ? length : now)} of {formatSeconds(length)}
           </span>

@@ -85,9 +85,7 @@ export function LibraryItemViewer({
     };
   };
   const sound = item !== null && isSound(item);
-  const clip = useClip(
-    sound && item.id.startsWith("audio:") ? item.id.slice("audio:".length) : null,
-  );
+  const clip = useClip(sound ? item.id : null);
   const originOf = useLibraryOrigin();
   const revealLabel = useRevealLabel();
   const elsewhere: RecordPage = {
@@ -115,7 +113,8 @@ export function LibraryItemViewer({
         icon: MessageCircleIcon,
         run: () => void chatAboutItems(navigate, [shown]),
       },
-      ...(shown.audio
+      // The Audio page does not list an archived clip.
+      ...(shown.audio && !shown.archived
         ? [
             {
               id: "audio",

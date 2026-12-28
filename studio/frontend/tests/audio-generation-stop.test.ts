@@ -16,14 +16,12 @@ const { audioGenerationPresentation } = await import(
 test("a run that reloads the model first can be stopped while it switches", () => {
   assert.deepEqual(audioGenerationPresentation("switching"), {
     status: "Switching model…",
-    actionLabel: "Stop",
     canStop: true,
   });
   assert.deepEqual(
     audioGenerationPresentation("switching", "Switching Chatterbox to talking…"),
     {
       status: "Switching Chatterbox to talking…",
-      actionLabel: "Stop",
       canStop: true,
     },
   );
@@ -71,7 +69,7 @@ test("generation progress follows the request-owned lifecycle", () => {
 
 test("opening another tool leaves the clip being made alone", () => {
   const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
-  assert.match(slot, /if \(!canTransitionAudioMode\(busyRef\.current\)\)/);
+  assert.match(slot, /if \(!canTransitionAudioMode\(busyRef\.current\)/);
   assert.doesNotMatch(slot, /handleStopGeneration/);
 });
 

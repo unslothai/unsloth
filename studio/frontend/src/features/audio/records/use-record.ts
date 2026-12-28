@@ -6,7 +6,7 @@ import { useMemo } from "react";
 import type { LibraryItem } from "@/features/library/api";
 import { SPOKEN_ROLES, runSiblings } from "@/features/library/audio-items";
 import { fileKind } from "@/features/library/file-kind";
-import { streamsPreview } from "@/features/library/file-name";
+import { fileExtension, streamsPreview } from "@/features/library/file-name";
 import {
   type Track,
   libraryTrack,
@@ -22,7 +22,7 @@ import { useItemSounds } from "./record-sound";
 
 const KINDS: Record<string, string> = {
   speak: "Speech",
-  clone: "Cloned voice",
+  clone: "Copied voice",
   edit: "Edited speech",
   convert: "New voice",
   music: "Song",
@@ -51,7 +51,10 @@ export function recordTitle(
   most?: number,
 ): string {
   const own = item.fileName ?? item.name;
-  if (item.name !== own) return baseName(item.name);
+  // "Interview 12.05" has no ending to take off.
+  if (item.name !== own)
+    return fileExtension(item.name) === fileExtension(own) ? baseName(item.name) : item.name;
+  // A story's file is named after its title; its prompt is the whole text.
   if (ROLES[item.audio?.role ?? ""] && item.audio?.role !== "effect")
     return baseName(own);
   const prompt = item.media?.prompt ?? "";

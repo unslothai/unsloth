@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import {
   type Track,
+  getPlayback,
   playTrack,
   toggleTrack,
   usePlayback,
@@ -117,6 +118,9 @@ async function hearVoice(
   return url;
 }
 
+/** Counts the presses: only the last voice asked for is played. */
+let asked = 0;
+
 export function useVoicePlay(host: VoiceSpeaker, line: string) {
   const playback = usePlayback();
   const [waiting, setWaiting] = useState<string | null>(null);
@@ -133,17 +137,28 @@ export function useVoicePlay(host: VoiceSpeaker, line: string) {
       playback.track?.id === `voice:${voice.id}:${line}` && !playback.ended,
     toggle: async (voice: VoiceCard) => {
       const track = trackOf(voice);
-      if (playback.track?.id === track.id) return toggleTrack(track);
+      if (playback.track?.id === track.id) {
+        asked += 1;
+        setWaiting(null);
+        return toggleTrack(track);
+      }
+      if (waiting === voice.id) return;
+      const mine = ++asked;
+      const before = getPlayback().track;
       setWaiting(voice.id);
       try {
         const url = await track.url();
+        const now = getPlayback().track;
+        // Something else was started while it was made.
+        if (mine !== asked || (now && now !== before)) return;
         await playTrack({ ...track, url: async () => url });
       } catch (error) {
+        if (mine !== asked) return;
         toast.error(`Could not play ${voice.name}`, {
           description: error instanceof Error ? error.message : undefined,
         });
       } finally {
-        setWaiting(null);
+        setWaiting((now) => (now === voice.id ? null : now));
       }
     },
   };

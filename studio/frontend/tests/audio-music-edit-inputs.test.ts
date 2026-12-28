@@ -96,7 +96,7 @@ test("each missing piece is named, in the order it is fixed", () => {
 test("a clip past the model's limit asks for a trim", () => {
   assert.equal(
     musicEditProblem(aceRule, draft(), 300),
-    "Edit clips up to 4 minutes. Trim it first.",
+    "This song is too long. Up to 4 minutes works. Trim it first.",
   );
   assert.equal(musicEditProblem(aceRule, draft(), 240), null);
   assert.equal(formatEditLimit(60), "1 minute");
@@ -164,7 +164,7 @@ test("only a repaint may run past the end, and only so far", () => {
       draft({ ranges: [{ start_s: 18, end_s: 60 }] }),
       20,
     ),
-    "A repaint can reach at most 30 s past the end.",
+    "The new part can run at most 30 seconds past the end.",
   );
   assert.equal(
     musicEditProblem(

@@ -9,6 +9,7 @@ import {
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { useCreateView } from "@/features/create/create-store";
 import type { LibraryItem } from "@/features/library/api";
 import {
@@ -37,6 +38,7 @@ const EDGE = 20;
 const OPEN = 400;
 const AFTER_END_MS = 6000;
 
+/** Beside a bar at the foot of the page when there is room, above it when there is not, and never on the side menu. Close beside the bar, the rest opens upwards. */
 function useSpot(path: string) {
   const [spot, setSpot] = useState({ left: EDGE, bottom: EDGE, up: false });
   // biome-ignore lint/correctness/useExhaustiveDependencies: another page has another prompt bar
@@ -49,14 +51,14 @@ function useSpot(path: string) {
       const edge = (main?.getBoundingClientRect().left ?? 0) + EDGE;
       const bars = [
         ...document.querySelectorAll<HTMLElement>(
-          ".create-dock > *, .aui-composer-root",
+          ".create-dock > *, .aui-composer-root, [data-bottom-bar]",
         ),
       ]
         .map((bar) => ({ bar, box: bar.getBoundingClientRect() }))
         .filter(
           ({ bar, box }) =>
             box.height > 0 &&
-            (bar.matches(".create-dock > *") ||
+            (!bar.matches(".aui-composer-root") ||
               box.bottom > window.innerHeight - 160),
         );
       for (const { bar } of bars)
@@ -209,6 +211,7 @@ function Bar({
       className="now-playing fixed z-40 flex items-center rounded-[24px] p-2"
       style={{ left: spot.left, bottom: spot.bottom }}
     >
+      <ClearCornerCards of=".now-playing" />
       <Ring share={length ? now / length : 0} />
       <button
         type="button"

@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 import { acquireObjectUrl } from "@/lib/object-url-cache";
 import { type LibraryItem, errorMessage, fetchLibraryBlob, fetchLibraryStreamUrl } from "./api";
 import { embeddedBlobType, itemVersion, streamsPreview } from "./file-name";
+import { joinParts, levelsFor } from "./song-parts";
 
 export interface Track {
   id: string;
@@ -33,8 +34,19 @@ export const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 export const SKIP_S = 10;
 
 const NONE: ReadonlySet<string> = new Set();
-const DRIFT_S = 0.06;
+/** Closer than this, parts in players of their own are left alone: every seek is a gap in the sound. */
+const LOST_S = 0.3;
+const READY_WITHIN_MS = 4000;
 let player: HTMLAudioElement | null = null;
+let single: HTMLAudioElement | null = null;
+/** Plays a song's parts as one sound, so they cannot come apart. Its player is no use for anything else. */
+let mixer: { context: AudioContext; audio: HTMLAudioElement; source: AudioNode } | null = null;
+let gains: ReadonlyMap<string, GainNode> = new Map();
+/** The last song put together, until the player is closed. */
+let song: { key: string; url: string } | null = null;
+let joining: AbortController | null = null;
+/** Players of their own are being set to one moment. */
+let gathering: symbol | null = null;
 let layers: { id: string; audio: HTMLAudioElement }[] = [];
 let state: Playback = {
   track: null,
@@ -87,6 +99,53 @@ function dropLayers(): void {
     audio.removeAttribute("src");
   }
   layers = [];
+  gathering = null;
+  joining?.abort();
+  restMixer();
+}
+
+const restMixer = (): void => void mixer?.context.suspend().catch(() => undefined);
+
+/** Called while the press is still being handled: the browser lets neither of them sound otherwise. */
+function wakeMixer(): void {
+  try {
+    if (!mixer) {
+      const context = new AudioContext();
+      const audio = new Audio();
+      mixer = { context, audio, source: context.createMediaElementSource(audio) };
+      audio.load();
+    }
+    void mixer.context.resume().catch(() => undefined);
+  } catch {
+    mixer = null;
+  }
+}
+
+/** The parts as one sound; null where they have to play in players of their own. */
+async function joined(ids: readonly string[], urls: readonly string[]): Promise<string | null> {
+  if (!mixer) return null;
+  const { context, source } = mixer;
+  const work = new AbortController();
+  joining = work;
+  const late = setTimeout(() => work.abort(), READY_WITHIN_MS);
+  try {
+    const key = ids.join();
+    if (song?.key !== key) {
+      const sound = await joinParts(urls, (data) => context.decodeAudioData(data), work.signal);
+      if (song) URL.revokeObjectURL(song.url);
+      song = { key, url: URL.createObjectURL(sound) };
+    }
+    await Promise.race([
+      context.resume(),
+      new Promise((_, stop) => work.signal.addEventListener("abort", stop, { once: true })),
+    ]);
+    gains = levelsFor(source, ids);
+    return song.url;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(late);
+  }
 }
 
 export function stopLibraryAudio(): void {
@@ -94,8 +153,11 @@ export function stopLibraryAudio(): void {
   startAt = null;
   player?.pause();
   dropLayers();
-  if (state.track !== null)
-    set({ track: null, playing: false, ended: false, duration: null, quiet: NONE, levels: {} });
+  if (song) URL.revokeObjectURL(song.url);
+  song = null;
+  if (state.track === null) return;
+  announce(null);
+  set({ track: null, playing: false, ended: false, duration: null, quiet: NONE, levels: {} });
 }
 
 export function stopLibraryAudioUnlessShown(shown: ReadonlySet<string>): void {
@@ -114,21 +176,39 @@ function failed(track: Track, error: unknown, mine: number): void {
   generation += 1;
   startAt = null;
   dropLayers();
+  announce(null);
   set({ track: null, playing: false, ended: false, duration: null });
   toast.error(translate("library.audio.playFailed", { name: track.name }), {
     description: errorMessage(error),
   });
 }
 
+/** Sounds that play outside the page, where nothing can be found to pause. */
+const elsewhere = new Set<() => void>();
+
+/** Another sound begins: the player pauses, and calls `stop` when it plays again. Call what this returns once the sound has ended. */
+export function soundStarted(stop?: () => void): () => void {
+  if (state.playing) pausePlayback();
+  announce(null);
+  if (stop) elsewhere.add(stop);
+  return () => {
+    if (stop) elsewhere.delete(stop);
+  };
+}
+
 function quietOthers(): void {
+  for (const stop of [...elsewhere]) stop();
   if (typeof document === "undefined") return;
-  for (const other of document.querySelectorAll("audio")) other.pause();
+  for (const other of document.querySelectorAll<HTMLMediaElement>("audio, video"))
+    if (!other.muted) other.pause();
 }
 
 async function load(track: Track, from: number, again: boolean): Promise<void> {
   const mine = ++generation;
   player?.pause();
   dropLayers();
+  const parts = track.layers ?? [];
+  if (parts.length > 0) wakeMixer();
   startAt = from;
   set({
     track,
@@ -140,18 +220,22 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
   });
   let url: string;
   let others: string[];
+  let whole: string | null = null;
   try {
     [url, ...others] = await Promise.all([
       track.url(),
-      ...(track.layers ?? []).map((layer) => layer.url()),
+      ...parts.map((layer) => layer.url()),
     ]);
+    if (mine === generation && parts.length > 0)
+      whole = await joined([track.first ?? "", ...parts.map(({ id }) => id)], [url, ...others]);
   } catch (error) {
     failed(track, error, mine);
     return;
   }
   if (mine !== generation) return;
-  player ??= new Audio();
-  const audio = player;
+  single ??= new Audio();
+  const audio = whole && mixer ? mixer.audio : single;
+  player = audio;
   audio.onloadedmetadata = () => {
     if (mine !== generation) return;
     if (startAt) audio.currentTime = startAt;
@@ -161,8 +245,10 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
   };
   audio.onplay = () => mine === generation && set({ playing: true, ended: false });
   audio.onpause = () => {
-    if (mine !== generation) return;
+    if (mine !== generation || gathering) return;
     for (const layer of layers) layer.audio.pause();
+    // Played again since, it needs the mixer.
+    if (audio.paused) restMixer();
     set({ playing: false });
   };
   audio.onended = () => {
@@ -176,8 +262,8 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
     if (mine === generation && reached > 0 && !again) void load(track, reached, true);
     else failed(track, audio.error?.message ?? "", mine);
   };
-  audio.src = url;
-  layers = (track.layers ?? []).map(({ id }, i) => {
+  audio.src = whole ?? url;
+  layers = (whole ? [] : parts).map(({ id }, i) => {
     const layer = new Audio(others[i]);
     layer.preload = "auto";
     return { id, audio: layer };
@@ -188,17 +274,65 @@ async function load(track: Track, from: number, again: boolean): Promise<void> {
 }
 
 function keepTogether(): void {
+  if (gathering) return;
   const at = player?.currentTime ?? 0;
   for (const { audio } of layers) {
-    if (Math.abs(audio.currentTime - at) > DRIFT_S) audio.currentTime = at;
-    if (audio.playbackRate !== state.rate) audio.playbackRate = state.rate;
-    if (state.playing && audio.paused && !audio.ended) void audio.play().catch(() => undefined);
+    if (audio.ended) continue;
+    if (Math.abs(audio.currentTime - at) > LOST_S) audio.currentTime = at;
+    if (state.playing && audio.paused) void audio.play().catch(() => undefined);
   }
+}
+
+/** Once it can sound at once; a broken or slow one does not hold the others up. */
+function ready(audio: HTMLAudioElement): Promise<void> {
+  return new Promise((go) => {
+    const waits = new AbortController();
+    const done = () => {
+      clearTimeout(late);
+      waits.abort();
+      go();
+    };
+    const late = setTimeout(done, READY_WITHIN_MS);
+    const look = () => {
+      if (audio.error || audio.ended || (audio.readyState >= 3 && !audio.seeking)) done();
+    };
+    for (const event of ["canplay", "seeked", "error"])
+      audio.addEventListener(event, look, { signal: waits.signal });
+    look();
+  });
+}
+
+/** Sets every part to the same moment; true when all may begin, in one tick. */
+async function gather(mine: number): Promise<boolean> {
+  const here = Symbol();
+  gathering = here;
+  const all = [player as HTMLAudioElement, ...layers.map(({ audio }) => audio)];
+  for (const audio of all) audio.pause();
+  set({ playing: true, ended: false });
+  const allReady = () => Promise.all(all.map(ready));
+  const current = () => gathering === here && mine === generation;
+  await allReady();
+  if (!current()) return false;
+  const at = playbackSeconds();
+  for (const audio of all) {
+    audio.playbackRate = state.rate;
+    if (audio.currentTime !== at) audio.currentTime = at;
+  }
+  await allReady();
+  if (!current()) return false;
+  gathering = null;
+  // Played from its very end it would start over.
+  if (player?.ended) set({ playing: false, ended: true });
+  return state.playing;
 }
 
 function applyQuiet(): void {
   if (!player) return;
   const { track, quiet, levels } = state;
+  if (player === mixer?.audio) {
+    for (const [id, gain] of gains) gain.gain.value = quiet.has(id) ? 0 : (levels[id] ?? 1);
+    return;
+  }
   player.muted = Boolean(track?.first && quiet.has(track.first));
   player.volume = levels[track?.first ?? ""] ?? 1;
   for (const { id, audio } of layers) {
@@ -220,6 +354,13 @@ export function setQuiet(quiet: ReadonlySet<string>): void {
 function start(track: Track, mine: number): void {
   quietOthers();
   announce(track);
+  if (player === mixer?.audio) wakeMixer();
+  if (layers.length > 0) void gather(mine).then((met) => met && begin(track, mine));
+  else begin(track, mine);
+}
+
+function begin(track: Track, mine: number): void {
+  for (const { audio } of layers) void audio.play().catch(() => undefined);
   player?.play().catch((error: unknown) => {
     const refused = error instanceof Error ? error.name : "";
     if (refused === "AbortError") return;
@@ -229,21 +370,23 @@ function start(track: Track, mine: number): void {
   });
 }
 
-function announce(track: Track): void {
+/** The system's media keys and panel; null gives them back to whatever sounds next. */
+function announce(track: Track | null): void {
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
   if (typeof MediaMetadata === "undefined") return;
-  navigator.mediaSession.metadata = new MediaMetadata({ title: track.name, artist: "Unsloth" });
-  navigator.mediaSession.setActionHandler("play", resumePlayback);
-  navigator.mediaSession.setActionHandler("pause", pausePlayback);
-  navigator.mediaSession.setActionHandler("seekbackward", () => skipBy(-SKIP_S));
-  navigator.mediaSession.setActionHandler("seekforward", () => skipBy(SKIP_S));
+  const session = navigator.mediaSession;
+  session.metadata = track && new MediaMetadata({ title: track.name, artist: "Unsloth" });
+  session.setActionHandler("play", track && resumePlayback);
+  session.setActionHandler("pause", track && pausePlayback);
+  session.setActionHandler("seekbackward", track && (() => skipBy(-SKIP_S)));
+  session.setActionHandler("seekforward", track && (() => skipBy(SKIP_S)));
 }
 
 export function playTrack(track: Track, from = 0): Promise<void> {
   if (state.track?.id === track.id && player && startAt === null) {
     player.currentTime = from;
     set({ ended: false });
-    if (player.paused) start(track, generation);
+    if (player.paused || layers.length > 0) start(track, generation);
     return Promise.resolve();
   }
   return load(track, from, false);
@@ -267,15 +410,12 @@ export async function toggleTrack(track: Track): Promise<void> {
   else resumePlayback();
 }
 
-export const toggleLibraryAudio = (item: LibraryItem): Promise<void> =>
-  toggleTrack(libraryTrack(item));
-
 export function seekTo(seconds: number): void {
   if (!(player && state.track)) return;
   const at = Math.min(Math.max(0, seconds), state.duration ?? seconds);
   if (startAt === null) {
     player.currentTime = at;
-    for (const { audio } of layers) audio.currentTime = at;
+    if (layers.length > 0 && state.playing) start(state.track, generation);
   } else startAt = at;
   set({ ended: false });
 }
@@ -284,6 +424,7 @@ export const skipBy = (seconds: number): void => seekTo(playbackSeconds() + seco
 
 export function setPlaybackRate(rate: number): void {
   if (player) player.playbackRate = rate;
+  for (const { audio } of layers) audio.playbackRate = rate;
   set({ rate });
 }
 
@@ -298,18 +439,12 @@ export const getPlayback = current;
 export const usePlayback = (): Playback =>
   useSyncExternalStore(subscribe, current, current);
 
-export function useLibraryAudioPlaying(id: string): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    () => state.playing && state.track?.id === id,
-  );
-}
-
 if (typeof document !== "undefined")
   // Capture: media events do not bubble.
   document.addEventListener(
     "play",
-    ({ target }) =>
-      state.playing && !(target as HTMLMediaElement).muted && pausePlayback(),
+    ({ target }) => {
+      if (!(target as HTMLMediaElement).muted) soundStarted();
+    },
     true,
   );

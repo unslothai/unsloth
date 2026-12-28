@@ -186,4 +186,12 @@ export const NOT_LABELS = set(`
   note notes warning tip tips example examples summary question answer step contents source sources date time place
   title author subject re ps nb todo important remember ingredients method location address email phone http https
   chapter part scene act cast characters setting topic agenda conclusion introduction int ext cut fade
+  注意 提示 备注 備註 注 例 例如 例子 时间 時間 日期 日時 地点 地點 場所 标题 標題 作者 来源 來源 总结 總結 结论 結論 步骤 步驟
+  问题 問題 答案 重点 重點 目的 材料 他 她 它 他们 她们 我 你 メモ 参考 參考 補足 概要 目次 手順 ヒント まとめ ポイント 備考
+  참고 주의 메모 예 예시 날짜 시간 장소 제목 요약 결론 질문 답변
+  ملاحظة مثال تنبيه الوقت التاريخ المكان العنوان الخلاصة قال قالت سأل سألت أجاب أجابت
+  رد ردت أضاف أضافت همس همست صاح صاحت
+  הערה דוגמה שעה תאריך מקום כותרת סיכום אמר אמרה שאל שאלה ענה ענתה
+  השיב השיבה הוסיף הוסיפה לחש לחשה צעק צעקה
+  नोट उदाहरण समय तारीख स्थान शीर्षक सारांश कहा पूछा बोला बोली
 `);

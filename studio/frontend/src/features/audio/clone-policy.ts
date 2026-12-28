@@ -86,13 +86,13 @@ export function cloneBlocker(
   if (input.referenceExpired) {
     return {
       kind: "reference-expired",
-      reason: "This reference expired.",
+      reason: "That recording is no longer kept here.",
     };
   }
   if (input.referenceBusy) {
     return {
       kind: "reference-busy",
-      reason: "Waiting for the reference to finish uploading.",
+      reason: "Waiting for the recording to finish uploading.",
     };
   }
   if (input.referenceError) {

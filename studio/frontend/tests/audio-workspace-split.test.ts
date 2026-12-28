@@ -43,7 +43,7 @@ test("only the page commits a workflow; the sidebar's request goes through the s
 test("a loaded model opens the page that fits it", () => {
   assert.match(
     slot,
-    /const loadedWorkflow = workflowForLoadedModel\(\{\s*current: useAudioWorkspaceStore\.getState\(\)\.workflow,\s*audioWorkflows: res\.audio_workflows,\s*music: isMusicGenerationModel\(repoId, res\.audio_type\),\s*\}\);[\s\S]{0,200}?rememberModel\(loadedWorkflow, repoId\);[\s\S]{0,420}?if \(modeRef\.current === "speak"\) workspace\.commitWorkflow\(loadedWorkflow\);/,
+    /const loadedWorkflow = workflowForLoadedModel\(\{\s*current: workflowOfTool\(tool\),\s*audioWorkflows: res\.audio_workflows,\s*music: isMusicGenerationModel\(repoId, res\.audio_type\),\s*\}\);[\s\S]{0,200}?rememberModel\(loadedWorkflow, repoId\);[\s\S]{0,420}?if \(modeRef\.current === "speak" && toolRef\.current === tool\)\s*workspace\.commitWorkflow\(loadedWorkflow\);/,
   );
   assert.match(
     host,
@@ -60,7 +60,7 @@ test("?workflow= names the page ahead of ?task=, and both go through the workflo
   // A successful switch keeps only the page in the URL, so a reload reopens it.
   assert.match(
     handoff,
-    /if \(action\.kind === "intent"\) \{[\s\S]{0,120}?if \(!openAddress\(action\.workflow\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
+    /if \(action\.kind === "intent"\) \{[\s\S]{0,120}?if \(!openAddress\(action\.workflow, undefined, asLeft\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
   );
   // The committed page is written back with replace only, and only while Audio is the route.
   assert.match(
@@ -116,7 +116,7 @@ test("Send to lists Audio pages from the shared workflow list", () => {
   assert.match(card, /AUDIO_WORKFLOWS\.filter\(\(tab\) => handlers\[tab\.id\]\)/);
   assert.match(
     host,
-    /if \(!transitionWorkflow\("transcribe"\)\) return;[\s\S]{0,200}?useAudioTranscribeStore\.setState\(\{\s*source: \{\s*kind: "clip",\s*id: clip\.id,/,
+    /if \(!transitionWorkflow\("transcribe"\)\) return;[\s\S]{0,200}?takeTranscribeSource\(reference\(\)\);/,
   );
 });
 
@@ -129,7 +129,7 @@ test("an unlisted clip stays on the page that made it", () => {
 test("switching between Speak and Music passes the same busy gate as a mode switch", () => {
   assert.match(
     slot,
-    /next !== store\.workflow &&\s*mode === "speak" &&\s*slotForWorkflow\(next\) === "speak"\s*\) \{\s*if \(!canTransitionAudioMode\(busyRef\.current\)\) \{[\s\S]{0,200}?return false;/,
+    /next !== store\.workflow &&\s*mode === "speak" &&\s*slotForWorkflow\(next\) === "speak"\s*\) \{[^{]*?if \(!canTransitionAudioMode\(busyRef\.current\) && busyRef\.current !== "loading"\) \{[\s\S]{0,200}?return false;/,
   );
 });
 

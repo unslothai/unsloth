@@ -147,7 +147,7 @@ const WORKFLOW_LABELS: Readonly<Record<string, string>> = {
   edit: "Edit words",
   convert: "Change voice",
   music: "Music",
-  separate: "Split song",
+  separate: "Clean & split",
   transcribe: "Transcribe",
 };
 

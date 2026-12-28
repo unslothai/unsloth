@@ -37,7 +37,6 @@ export interface TranscribeSwitches {
   speakers: TranscribeSwitch;
   accent: TranscribeAccent;
   translate: boolean;
-  notice: string | null;
   request: {
     timestamps: boolean;
     speakers: boolean;
@@ -182,7 +181,6 @@ export function connectionTranscribeSwitches(
     },
     accent,
     translate: false,
-    notice: null,
     request: {
       timestamps: !untimed && prefs.timestamps,
       speakers: false,
@@ -211,7 +209,6 @@ export function transcribeSwitches(
       speakers: off,
       accent: { disabled: true, hint },
       translate: false,
-      notice: null,
       request: {
         timestamps: false,
         speakers: false,
@@ -239,7 +236,7 @@ export function transcribeSwitches(
         ? {
             checked: prefs.timestamps,
             disabled: false,
-            hint: `Adds the time of each line${caps.aligner ? ", using a separate timing aligner" : ""}.${size ? ` The first run downloads it (${size}).` : ""}`,
+            hint: `Adds the time of each line.${size ? ` The first run downloads what that needs (${size}).` : ""}`,
           }
         : {
             checked: false,
@@ -270,22 +267,11 @@ export function transcribeSwitches(
     speakerAccent,
     takesWords: caps.vocabulary === true,
   };
-  const aligner = !request.timestamps || !caps.aligner
-    ? null
-    : size
-      ? `Downloads the timing aligner (${size}) and reloads the model.`
-      : "Reloads the model with its timing aligner if it is not loaded yet.";
-  const notice = !caps.cpu_only
-    ? aligner
-    : aligner
-      ? `${aligner} Runs on the CPU.`
-      : "This model runs on the CPU.";
   return {
     timestamps,
     speakers,
     accent,
     translate: caps.translate === true,
-    notice,
     request,
     sourceHint: transcribeSourceHint(caps.max_seconds),
   };

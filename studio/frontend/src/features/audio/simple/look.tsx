@@ -49,6 +49,9 @@ export const MENU_BUTTON =
 export const PAGE_TITLE =
   "text-balance font-heading text-[clamp(1.5rem,2.7vw,2.05rem)] font-medium leading-[1.08] tracking-[-0.025em]";
 
+/** With dir="auto": the words run their own way, and start where the page does. */
+export const ANY_WAY = "text-left [[dir=rtl]_&]:text-right";
+
 export const CARD_TITLE =
   "truncate font-heading text-ui-20 font-medium tracking-[-0.01em] max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:text-ui-18 max-sm:leading-tight";
 
@@ -141,7 +144,7 @@ export function Cover({
 const YIELDS =
   "transition-opacity group-hover/library-card:opacity-0 group-hover/tile:opacity-0 group-focus-within/library-card:opacity-0 group-focus-within/tile:opacity-0";
 export const TAKES_PLACE =
-  "opacity-0 aria-pressed:opacity-100 group-hover/library-card:opacity-100 group-hover/tile:opacity-100 group-focus-within/library-card:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:not-aria-pressed:pointer-events-none";
+  "opacity-0 data-playing:opacity-100 group-hover/library-card:opacity-100 group-hover/tile:opacity-100 group-focus-within/library-card:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:not-data-playing:pointer-events-none";
 
 export function IconTile({
   icon,

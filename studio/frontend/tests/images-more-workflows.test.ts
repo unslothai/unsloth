@@ -58,5 +58,7 @@ test("an Images workflow picked from a flyout selects it and opens Images", () =
     /useImageWorkflowStore\.getState\(\)\.setWorkflow\(workflowId\);/,
   );
   assert.match(pick, /navigate\(\{ to: "\/images" \}\);/);
+  // Its favorites would stay in front of what was picked.
+  assert.match(pick, /useCreateView\.getState\(\)\.setFavorites\(false\);/);
   assert.match(pick, /closeMobileIfOpen\(\);/);
 });

@@ -4,21 +4,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import * as zustand from "zustand";
 import type * as Queue from "../src/features/audio/hooks/use-run-queue.ts";
+import { open, react, zustandCreate } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const SIGNED_OUT = "signed-out";
 const page = new EventTarget();
 (globalThis as { window?: unknown }).window = page;
 
-const { MOST_WAITING, useRunQueueStore } = loadWithStubs<typeof Queue>(
+const toasts: string[] = [];
+
+const { MOST_WAITING, useRunQueue, useRunQueueStore } = loadWithStubs<typeof Queue>(
   new URL("../src/features/audio/hooks/use-run-queue.ts", import.meta.url),
   {
-    zustand,
-    react: {},
+    zustand: { create: zustandCreate },
+    react,
     "@/features/auth/session-events": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT },
-    "@/lib/toast": {},
+    "@/lib/toast": { toast: { info: (said: string) => void toasts.push(said) } },
   },
 );
 const queue = useRunQueueStore.getState;
@@ -48,5 +50,30 @@ test("clips asked of a model that is gone are dropped, not sent to the next one"
 test("signing out empties the queue", () => {
   queue().add(run("a", "kokoro"));
   page.dispatchEvent(new Event(SIGNED_OUT));
+  assert.deepEqual(ids(), []);
+});
+
+test("a model picked meanwhile opens when the clips it waited for are dropped", async () => {
+  const page = { busy: "generating" as string | null, model: "kokoro" as string | null };
+  const calls: string[] = [];
+  const view = open(() => {
+    useRunQueue({
+      run: async (job) => void calls.push(`run ${job.title}`),
+      busy: page.busy as never,
+      busyRef: { current: page.busy as never },
+      model: page.model,
+      onDropped: () => calls.push("open the picked model"),
+    });
+    return null;
+  });
+  queue().add({ ...run("a", "kokoro"), job: { title: "a", model: "kokoro" } as never });
+  await view.settle();
+  assert.deepEqual(calls, []);
+  // The model went away with the clip that was being made.
+  page.model = null;
+  page.busy = null;
+  await view.settle();
+  assert.deepEqual(calls, ["open the picked model"]);
+  assert.deepEqual(toasts, ["A waiting clip was not made"]);
   assert.deepEqual(ids(), []);
 });

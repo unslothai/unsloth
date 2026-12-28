@@ -32,11 +32,10 @@ import {
 } from "../tools/select";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
-import { REFERENCE_EXPIRED_MESSAGE } from "./audio-source-state";
+import { RECORDING_GONE } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
-export const CLONE_TEXT_FIELD_ID = "clone-text";
 export const CLONE_REFERENCE_TEXT_FIELD_ID = "clone-reference-text";
 
 export function useCloneGeneration({
@@ -244,7 +243,6 @@ export function useCloneGeneration({
       },
       { label: "type it", onClick: focusField(CLONE_REFERENCE_TEXT_FIELD_ID) },
     ],
-    text: [{ label: "Write it", onClick: focusField(CLONE_TEXT_FIELD_ID) }],
   };
   const blocker: GenerateBlocker | null = inputBlocker
     ? {
@@ -310,7 +308,7 @@ export function useCloneGeneration({
         if (!gone) return null;
         setExpiredReferenceId(spoken.id);
         referenceHandle.current?.markExpired();
-        return REFERENCE_EXPIRED_MESSAGE;
+        return RECORDING_GONE;
       },
       setError: setGenerationError,
     });

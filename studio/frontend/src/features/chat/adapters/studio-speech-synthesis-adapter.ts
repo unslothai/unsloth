@@ -4,6 +4,7 @@
 import { takeReadSelection } from "../voice/read-aloud-selection";
 import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
+import { soundStarted } from "@/features/library/audio-playback";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
@@ -704,6 +705,10 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
       stripSearchImageTokens(selected ?? (routed ? routed.text : spokenText)),
     );
     const subscribers = new Set<() => void>();
+    let quiet = () => {};
+    const sounding = () => {
+      quiet = soundStarted(res.cancel);
+    };
 
     const handleEnd = (
       reason: "finished" | "error" | "cancelled",
@@ -722,6 +727,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
           );
       }
       res.status = { type: "ended", reason, error };
+      quiet();
       for (const handler of subscribers) handler();
     };
 
@@ -755,6 +761,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     }
     const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
     const speakWithSystemVoice = (spoken: string, native: boolean) => {
+      sounding();
       if (native) {
         const { ttsRate, ttsPitch, ttsVolume: volume } = useVoiceSettingsStore.getState();
         const rate = voice?.rate ?? ttsRate;
@@ -828,6 +835,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         onEnd,
         () => {
           if (res.status.type === "ended") return;
+          sounding();
           res.status = { type: "running" };
           for (const handler of subscribers) handler();
         },

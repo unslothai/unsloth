@@ -79,18 +79,14 @@ test("a clip's shape finds its silences and survives silence itself", () => {
   const samples = Float32Array.from({ length: 3000 }, (_, i) =>
     i >= 1000 && i < 1500 ? 0 : Math.sin(i),
   );
-  const { seconds, pauses, loud, fine } = soundFromSamples([samples], rate);
+  const { seconds, pauses, fine } = soundFromSamples([samples], rate);
   assert.equal(seconds, 3);
   assert.equal(pauses.length, 1);
   assert.ok(
     Math.abs(pauses[0][0] - 1) < 0.03 && Math.abs(pauses[0][1] - 1.5) < 0.03,
   );
-  for (const level of [loud, fine])
-    assert.ok(level.every((value) => value >= 0 && value <= 1));
+  assert.ok(fine.every((value) => value >= 0 && value <= 1));
   const silent = soundFromSamples([new Float32Array(500)], rate);
-  assert.ok(
-    silent.loud.every((value) => value === 0) &&
-      silent.fine.every((value) => value === 0),
-  );
-  assert.equal(soundFromPeaks([], null).loud.length, 900);
+  assert.ok(silent.fine.every((value) => value === 0));
+  assert.equal(soundFromPeaks([], null).fine.length, 0);
 });

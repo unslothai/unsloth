@@ -321,10 +321,22 @@ def test_accurate_transcription_keeps_beam_search_default(monkeypatch):
         ("ar-SA", "ar"),
         ("iw-IL", "he"),
         ("nb-NO", "no"),
+        # As Qwen3-ASR and Whisper connections report them.
+        ("Japanese", "ja"),
+        ("english", "en"),
+        ("Haitian Creole", "ht"),
+        ("Tagalog", "tl"),
+        ("klingon", "klingon"),
     ],
 )
 def test_normalize_whisper_language_accepts_bcp47(language, expected):
     assert normalize_whisper_language(language) == expected
+
+
+def test_every_whisper_language_has_a_name():
+    from core.inference.stt_sidecar import _LANGUAGE_CODES_BY_NAME, WHISPER_LANGUAGE_CODES
+
+    assert set(_LANGUAGE_CODES_BY_NAME.values()) == set(WHISPER_LANGUAGE_CODES)
 
 
 def test_transcription_normalizes_region_qualified_language(monkeypatch):

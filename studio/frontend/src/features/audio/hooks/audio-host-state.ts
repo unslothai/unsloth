@@ -15,10 +15,8 @@ export interface AudioHostState {
   mode: CreateMode;
   setMode: Dispatch<SetStateAction<CreateMode>>;
   modeRef: RefObject<CreateMode>;
-  generationPhaseRef: RefObject<AudioGenerationPhase>;
   updateGenerationPhase: (nextPhase: AudioGenerationPhase) => void;
   generateAbort: RefObject<AbortController | null>;
-  handleStopGeneration: () => void;
   status: InferenceStatusResponse | null;
   refreshStatus: () => Promise<void>;
   audioDevice: string;

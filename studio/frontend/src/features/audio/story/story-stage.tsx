@@ -45,8 +45,10 @@ import { PICK, PopupList, popupKeys } from "../simple/popup-list";
 import { useEdgeFade } from "../simple/use-edge-fade";
 import {
   type StoryJob,
+  backToStory,
   deskFor,
   finishWithout,
+  keepVoices,
   onStoryMade,
   readTheStory,
   startOver,
@@ -185,6 +187,7 @@ export function StoryStage({
   const picks = useStoryDesk((state) => state.picks);
   const skipped = useStoryDesk((state) => state.skipped);
   const added = useStoryDesk((state) => state.added);
+  const kept = useStoryDesk((state) => state.voices);
   const running = run.phase === "making" || run.phase === "joining";
   const page = running && run.job ? run.job.text : text;
   const read = useDeferredValue(page);
@@ -209,6 +212,7 @@ export function StoryStage({
   }, [pane]);
 
   const voices = useAudioVoicesStore((state) => state.voices);
+  const voicesKnown = useAudioVoicesStore((state) => state.loaded && state.error === null);
   useEffect(() => {
     void useAudioVoicesStore.getState().refresh();
     void readPronunciations().then(setSayings, () => undefined);
@@ -222,8 +226,8 @@ export function StoryStage({
   const language = useMemo(() => languageOf(read.slice(0, 4000)), [read]);
   const everyone = useMemo(() => [...story.cast, ...waitingIn(story)], [story]);
   const cast = useMemo(
-    () => castVoices(everyone, saved, host.ready, picks, language),
-    [everyone, saved, host.ready, picks, language],
+    () => castVoices(everyone, saved, host.ready, picks, language, kept),
+    [everyone, saved, host.ready, picks, language, kept],
   );
   const reading = useMemo(
     () => new Map([...cast.voices].filter(([id]) => story.cast.some((one) => one.id === id))),
@@ -280,30 +284,42 @@ export function StoryStage({
     requestAnimationFrame(() =>
       pane?.querySelector(".story-sheet [data-paper]")?.scrollTo({ top: 0 }),
     );
+  /** Another text in place of this one, which can be brought back. */
+  const change = (next: string, name: string, desk: ReturnType<typeof useStoryDesk.getState>, note?: string) => {
+    const before = text;
+    onText(next);
+    setEditing(false);
+    setWord(null);
+    toTop();
+    if (before.trim())
+      toast(`Opened ${name}`, {
+        description: note,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            deskFor(before);
+            useStoryDesk.setState({ ...desk, text: before });
+            onText(before);
+          },
+        },
+      });
+    else if (note) toast(note);
+  };
+  // It stopped, and something else was written since.
+  const unfinished =
+    run.job !== null &&
+    (run.phase === "stopped" || run.phase === "trouble") &&
+    run.job.text !== text &&
+    (text.trim() === "" || run.desk !== null)
+      ? (run.job.parts[0]?.title ?? says.name)
+      : null;
   const chooser = useRef<HTMLInputElement>(null);
   const open = async (file: File | undefined) => {
     if (!file || running) return;
     setOpening(file.name);
     try {
       const { text: next, note } = await readStoryFile(file);
-      const before = text;
-      const desk = useStoryDesk.getState();
-      onText(next);
-      setEditing(false);
-      setWord(null);
-      toTop();
-      if (before.trim())
-        toast(`Opened ${file.name}`, {
-          description: note ?? undefined,
-          action: {
-            label: "Undo",
-            onClick: () => {
-              useStoryDesk.setState({ ...desk, text: before });
-              onText(before);
-            },
-          },
-        });
-      else if (note) toast(note);
+      change(next, file.name, useStoryDesk.getState(), note ?? undefined);
     } catch (error) {
       toast.error(`Could not open ${file.name}`, { description: error instanceof Error ? error.message : undefined });
     } finally {
@@ -324,6 +340,11 @@ export function StoryStage({
   const narrow = size.width < 900 && !onSide;
   const tight = size.width < 1100;
   const writing = !running && (editing || empty);
+  useEffect(() => {
+    // The cast is of the text before, another story has just let go of them, or not every voice is here yet.
+    if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
+    if (!writing) keepVoices(cast.voices);
+  }, [cast, kept, writing, host.model, voicesKnown, read, page]);
   const ours = run.job?.text === page;
   const now = ours && run.now ? run.now.line : null;
   const failed = useMemo(() => {
@@ -442,7 +463,6 @@ export function StoryStage({
         <button
           type="button"
           onClick={() => setEditing(!editing)}
-          aria-pressed={editing}
           aria-label={editing ? "Done editing" : "Edit text"}
           title={editing ? "See who says what" : "Edit the text"}
           className={cn(CHIP, editing && "bg-foreground text-background hover:bg-foreground hover:opacity-88")}
@@ -599,7 +619,7 @@ export function StoryStage({
                         />
                         {story.script && !running && (
                           <AddLine story={story} cast={everyone} colours={colours} onAdd={(name, line) => {
-                            useStoryDesk.setState(({ added: names }) => ({ added: [...names, name] }));
+                            useStoryDesk.setState(({ added: names }) => (names.includes(name) ? {} : { added: [...names, name] }));
                             onText(withLine(text, `${name}: ${line}`));
                           }} />
                         )}
@@ -623,6 +643,22 @@ export function StoryStage({
                         onSave={say}
                         onClose={() => setWord(null)}
                       />
+                    )}
+                    {unfinished !== null && (
+                      <div className="bg-wash-5 flex items-center gap-3 rounded-2xl py-1.5 pl-4 pr-1.5">
+                        <p className="min-w-0 flex-1 truncate text-ui-14">{`${unfinished} is not finished.`}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const desk = useStoryDesk.getState();
+                            const next = backToStory();
+                            if (next !== null) change(next, unfinished, desk);
+                          }}
+                          className={cn(SMALL, "shrink-0")}
+                        >
+                          Go back to it
+                        </button>
+                      </div>
                     )}
                     <Progress
                       job={job}
@@ -715,6 +751,7 @@ function Writing({
       onChange={(event) => onText(event.target.value, (event.nativeEvent as InputEvent).inputType === "insertFromPaste")}
       aria-label={label}
       placeholder={hint}
+      dir="auto"
       spellCheck={false}
       className="story-write block w-full resize-none overflow-hidden bg-transparent pb-6 pt-[clamp(1.25rem,2.2vw,1.75rem)] text-[clamp(1.1rem,1.55vw,1.42rem)] font-heading font-medium leading-[1.6] tracking-[-0.008em] outline-none placeholder:text-[var(--quiet)] placeholder:opacity-80"
     />
@@ -829,7 +866,7 @@ function Progress({
       <div className="grid gap-3.5">
         <div
           role="progressbar"
-          aria-label="Reading the story"
+          aria-label={job.kind === "talk" ? "Reading the podcast" : "Reading the story"}
           aria-valuemin={0}
           aria-valuemax={run.total}
           aria-valuenow={run.ready}
@@ -951,7 +988,7 @@ function Progress({
                       ? "Go on"
                       : "Try again"
                     : job.kind === "talk"
-                      ? "Read the conversation"
+                      ? "Read the podcast"
                       : job.kind === "long" || empty
                         ? "Read it"
                         : "Read the story"
@@ -1160,6 +1197,7 @@ function AddLine({
         onChange={(event) => setText(event.target.value)}
         aria-label="The next line"
         placeholder="Type the next line"
+        dir="auto"
         className="h-10 min-w-40 flex-1 bg-transparent px-2 text-ui-15 outline-none placeholder:text-[var(--quiet)] focus-visible:underline"
       />
       <button type="submit" disabled={!text.trim()} className={cn(PILL, FILLED, "h-10 px-5 text-ui-14")}>

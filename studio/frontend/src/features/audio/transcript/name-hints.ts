@@ -20,7 +20,7 @@ const eitherCase = (phrase: string) =>
 
 const OWN = [
   `\\b${any(eitherCase("i['’]m|i am|my name is|my name['’]s|call me"))} ${NAME}`,
-  `^(?:${any(eitherCase("hi|hello|hey"))},? )?${NAME} ${any("here|speaking")}\\b`,
+  `^(?:${any(eitherCase("hi|hello|hey"))},? )?${NAME} ${any("here|speaking")}(?=[.,!?…]|$| (?:from|with)\\b)`,
 ].map((rule) => new RegExp(rule, "gu"));
 const MAYBE_OWN = [new RegExp(`^${eitherCase("this is")} ${NAME}`, "gu")];
 const THANKED = [
@@ -35,6 +35,8 @@ const NOT_NAMES = new Set(
   (
     "I I'm I've I'll The This That These Those It He She We You They My Your Our His Her A An And But So Yes No Not Just Very Really " +
     "Sorry Sure Fine Good Great Glad Happy Going Here There God Sir Madam Ma'am Mum Mom Dad Doctor Professor Everyone Everybody Guys Folks All " +
+    "Over Come Right Left Up Down In Out Back Stay Look Get Be Being People Nobody Somebody Someone Anyone Okay Gonna Welcome Basically Actually Well " +
+    "Generally Strictly Broadly Frankly Technically Honestly Roughly Relatively Historically Personally " +
     "Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June July August September October November December Christmas Easter " +
     "American British English Scottish Irish Welsh French German Spanish Italian Portuguese Dutch Swedish Norwegian Danish Finnish Polish Russian Ukrainian Greek Turkish " +
     "Indian Pakistani Chinese Japanese Korean Vietnamese Thai Filipino Indonesian Australian Canadian Mexican Brazilian African Asian European Arab Israeli Iranian " +
@@ -51,7 +53,12 @@ function namesIn(
   return rules.flatMap((rule) =>
     [...text.matchAll(rule)].flatMap(({ 0: said, 1: found }) => {
       const parts = found.replace(/['’]s$/, "").split(" ");
-      if (NOT_NAMES.has(parts[0].toLowerCase())) return [];
+      // "Dr. Smith" is heard up to the dot.
+      if (
+        NOT_NAMES.has(parts[0].toLowerCase()) ||
+        /^(?:Mrs?|Ms|Dr)$/.test(found)
+      )
+        return [];
       const name = parts
         .filter((part) => !NOT_NAMES.has(part.toLowerCase()))
         .join(" ");

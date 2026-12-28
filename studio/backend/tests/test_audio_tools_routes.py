@@ -222,9 +222,23 @@ def test_processing_saves_a_new_clip_that_keeps_the_recipe(client):
     assert (clip["role"], clip["source_clip_id"]) == ("effect", source)
     assert (clip["reference_name"], clip["duration_s"]) == ("Ada", 1.0)
     process = {"start_s": 0.5, "end_s": 1.5, "fade_in_s": 0.1, "effect": "phone", "amount": 0.6}
-    assert clip["settings"] == {**settings, "process": process}
+    assert clip["settings"] == {**settings, "cut": True, "process": process}
+    again = client.post(f"{AUDIO}/gallery/{clip['id']}/process", json = {"effect": "warm"}).json()
+    assert again["settings"]["cut"] is True
+    whole = client.post(f"{AUDIO}/gallery/{source}/process", json = {"start_s": 0, "end_s": 2.0, "effect": "warm"})
+    assert "cut" not in whole.json()["settings"]
+    for made_after in (again, whole.json()):
+        client.delete(f"{AUDIO}/gallery/{made_after['id']}")
     assert client.get(f"{AUDIO}/gallery/{source}/file").content == before
     assert _ids(client) == {source, clip["id"]} and _leftovers() == []
+
+
+def test_a_part_of_a_song_keeps_its_name_when_its_sound_is_changed(client):
+    song = {"prompt": "Golden Hour.mp3", "workflow": "separate", "group_id": GROUP}
+    drums = _clip(role = "drums", **song)
+    made = client.post(f"{AUDIO}/gallery/{drums}/process", json = {"effect": "room"}).json()
+    assert (made["role"], made["group_id"], made["source_clip_id"]) == ("drums", None, drums)
+    assert library._audio_name(made) == "Golden Hour - Drums.wav"
 
 
 @pytest.mark.parametrize(
@@ -290,6 +304,10 @@ def test_joining_a_talk_saves_the_lines_with_their_times_and_drops_the_parts(cli
         ("Hello.", 0.0),
         ("Hi again.", 0.5),
     ]
+    # Still the same conversation, by its own title, whatever was done to its sound.
+    treated = client.post(f"{AUDIO}/gallery/{cut['id']}/process", json = {"effect": "hall"}).json()
+    for made in (cut, treated):
+        assert (made["role"], library._audio_name(made)) == ("talk", "Two friends.wav")
 
 
 def test_joining_can_keep_the_parts_and_never_drops_a_clip_from_history(client):
@@ -311,9 +329,19 @@ def test_a_long_storys_lines_stay_out_of_the_list(client, monkeypatch):
         made = client.post(f"{AUDIO}/gallery/join", json = body).json()
         assert len(made["settings"]["lines"]) == count
         listed = {c["id"]: c for c in client.get(f"{AUDIO}/gallery").json()["audio"]}[made["id"]]
-        assert ("lines" in listed["settings"]) == (count == 2)
+        assert listed["settings"]["lines"] == (made["settings"]["lines"] if count == 2 else None)
         assert listed["settings"]["title"] == "T"
-        assert len(_meta(made["id"])["settings"]["lines"]) == count
+        assert client.get(f"{AUDIO}/gallery/{made['id']}").json() == made
+    with _client(BOB) as other:
+        assert other.get(f"{AUDIO}/gallery/{made['id']}").status_code == 404
+    assert client.get(f"{AUDIO}/gallery/{'0' * 32}").status_code == 404
+
+
+def test_a_very_long_title_is_cut_and_stops_no_story(client):
+    body = {"lines": [{"clip_id": _clip(0.1), "text": "x"}], "prompt": "x", "kind": "long"}
+    made = client.post(f"{AUDIO}/gallery/join", json = {**body, "title": "Long " * 80})
+    assert made.status_code == 200, made.text
+    assert made.json()["settings"]["title"] == ("Long " * 80)[:300]
 
 
 def test_a_failed_join_keeps_every_part(client, monkeypatch):
@@ -659,6 +687,7 @@ def test_a_model_says_what_it_can_be_set_to_before_it_is_opened(isolated, monkey
 
     class Model:
         unsupported = None
+        audio_type = "audiocpp_music"
 
     def resolve(identifier, *, network = True):
         asked.append(network)
@@ -674,7 +703,11 @@ def test_a_model_says_what_it_can_be_set_to_before_it_is_opened(isolated, monkey
     for known in ("audio-cpp/audio.cpp-gguf/ACE-Step1.5-GGUF", "Zyphra/ZONOS2-GGUF"):
         answer = client.get(f"{AUDIO}/model-options", params = {"model": known})
         assert answer.status_code == 200
-        assert answer.json() == {"audio_options": [{"name": "seed"}], "active_model": known}
+        assert answer.json() == {
+            "audio_type": "audiocpp_music",
+            "audio_options": [{"name": "seed"}],
+            "active_model": known,
+        }
         assert asked == [False, True]
         asked.clear()
     not_here = Model()

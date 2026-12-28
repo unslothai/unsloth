@@ -38,6 +38,7 @@ export function RunSettings({
   musicGeneration,
   audioDevice,
   busy,
+  modelBusy,
   status,
   setAudioDeviceState,
   ttsLoaded,
@@ -82,6 +83,8 @@ export function RunSettings({
 > &
   Pick<AudioHostState, "audioDevice" | "busy"> &
   Pick<AudioModelSlot, "handleEject"> & {
+    /** The model is at work for any tool, so it cannot be moved. */
+    modelBusy: boolean;
     status: Partial<InferenceStatusResponse> | null;
     musicGeneration: boolean;
     setAudioDeviceState: (next: string) => void;
@@ -165,7 +168,7 @@ export function RunSettings({
           <PillTabs
             ariaLabel="Load model into"
             value={audioDevice === "cpu" ? "cpu" : "auto"}
-            disabled={busy !== null}
+            disabled={modelBusy}
             onValueChange={(value) => {
               const next = value === "cpu" ? "cpu" : "auto";
               if (next === audioDevice) return;

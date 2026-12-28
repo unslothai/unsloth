@@ -24,6 +24,8 @@ test("a speaker who says their own name is that name", () => {
     B: "Tomas Rivera",
   });
   assert.deepEqual(hints(["A: hello, José here."]), { A: "José" });
+  assert.deepEqual(hints(["A: Emily speaking", "B: Hi, Ann here from support."]), { A: "Emily", B: "Ann" });
+  assert.deepEqual(hints(["A: Over here we have the plan.", "A: I'm Priya."]), { A: "Priya" });
 });
 
 test("a name said to someone belongs to them", () => {
@@ -46,6 +48,13 @@ test("feelings, places and days are not names", () => {
     "A: I'm British, actually.",
     "A: Thank you so much.",
     "A: So, This is it?",
+    "A: Over here we have the plan.",
+    "A: Come here, look at this.",
+    "A: People here like it.",
+    "A: Nobody here knows",
+    "A: Generally speaking, it works.",
+    "A: Living here is hard.",
+    "A: Thank you, Dr. Smith.",
   ])
     assert.deepEqual(hints([line, "B: Right."]), {}, line);
 });

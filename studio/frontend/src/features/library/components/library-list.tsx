@@ -207,6 +207,9 @@ const BuiltItemRow = memo(function BuiltItemRow({
   const t = useT();
   const actions = useLibraryActions();
   const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
+  const summary = audioSummary(item);
+  // There is room for one: how long it is, or which part of a song.
+  const onPhone = item.audio?.workflow === "separate" ? summary.length - 1 : 0;
   return (
     <Row
       target={target}
@@ -230,9 +233,9 @@ const BuiltItemRow = memo(function BuiltItemRow({
           )}
           {item.audio && (
             <span className="shrink-0 text-muted-foreground text-sm tabular-nums">
-              {audioSummary(item).map((part, i) => (
-                <span key={part} className={cn(i > 0 && "max-sm:hidden")}>
-                  {i > 0 && " · "}
+              {summary.map((part, i) => (
+                <span key={part} className={cn(i !== onPhone && "max-sm:hidden")}>
+                  {i > 0 && <span className="max-sm:hidden"> · </span>}
                   {part}
                 </span>
               ))}

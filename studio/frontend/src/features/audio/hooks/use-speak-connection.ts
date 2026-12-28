@@ -26,6 +26,8 @@ export interface SpeakConnection {
   model: string;
   providerName: string;
   voice: string;
+  /** Chosen for another model, which may have had other voices. */
+  carried: boolean;
   speed: number;
   maxSpeed: number;
 }
@@ -97,14 +99,20 @@ export function useSpeakConnection(active: boolean) {
   );
   const [kept, setModel] = usePersistedChoice("unsloth:audio:speak-connection", "");
   const modelId = kept || null;
-  const [voice, setVoice] = useState("");
+  const [{ voice, carried }, setChosen] = useState({ voice: "", carried: false });
+  const setVoice = useCallback(
+    (next: string) => setChosen({ voice: next, carried: false }),
+    [],
+  );
   const setModelId = useCallback(
     (next: string | null) => {
       const provider = (id: string | null) => models.find((model) => model.id === id)?.providerId;
       if (next && provider(next) !== provider(modelId)) setVoice("");
+      else if (next && next !== modelId)
+        setChosen((now) => ({ ...now, carried: true }));
       setModel(next ?? "");
     },
-    [models, modelId, setModel],
+    [models, modelId, setModel, setVoice],
   );
   const [speed, setSpeed] = useState(1);
   const connection = useMemo<SpeakConnection | null>(() => {
@@ -115,9 +123,10 @@ export function useSpeakConnection(active: boolean) {
       model: option.name,
       providerName: option.providerName,
       voice,
+      carried,
       speed: Math.min(speed, option.maxSpeed),
       maxSpeed: option.maxSpeed,
     };
-  }, [models, modelId, voice, speed]);
+  }, [models, modelId, voice, carried, speed]);
   return { models, modelId, setModelId, connection, setVoice, setSpeed };
 }

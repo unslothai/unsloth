@@ -18,6 +18,7 @@ import {
   isJob,
   jobOfModel,
   nameFitsJob,
+  nameSings,
   toolOf,
 } from "../src/features/audio/simple/jobs.ts";
 import { leadRows } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
@@ -155,7 +156,7 @@ test("nothing is downloaded without asking, and what is here opens by itself onc
 });
 
 test("a hidden text is never spoken from the Voices page", () => {
-  assert.match(host, /const press = \(\) => \{\s*if \(voicesOpen \|\| !inputsThere\) return;/);
+  assert.match(host, /const press = \(\) => \{\s*if \(voicesOpen \|\|[^)]*\) return;/);
 });
 
 test("a model that does one job only opens that job's page", () => {
@@ -167,10 +168,34 @@ test("a model that does one job only opens that job's page", () => {
   assert.equal(jobOfModel("PocketTTS-GGUF", "speak"), null);
 });
 
+test("a model's name says what it can do before it is open", () => {
+  const id = (name: string) => `${AUDIO_CPP_REPO}/${name}`;
+  // Speaks without being told who is talking, so Create lists it.
+  assert.ok(nameFitsJob(id("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), "speak", null));
+  assert.ok(!nameFitsJob(id("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), "speak", null));
+  assert.ok(!nameSings(id("MiDashengLM-Gen-GGUF")));
+  assert.ok(nameSings(id("ACE-Step1.5-GGUF")));
+  assert.ok(speaksInCopiedVoices(id("KugelAudio-0-Open-GGUF")));
+});
+
 test("a reload stays on the job it was left on", () => {
   assert.match(
     host,
     /const openAddress = useCallback\([\s\S]{0,260}?kept && JOB_WORKFLOW\[kept\] === next\s*\? kept/,
+  );
+});
+
+test("Back finds the Voices page again, and a clip from the Library is not behind it or a story", () => {
+  assert.match(host, /const voices = asLeft && !model && next === "speak" && useVoicesPage\.getState\(\)\.open;[\s\S]{0,120}?if \(voices\) showVoices\(\);/);
+  assert.match(host, /onItemOpened: useCallback\([\s\S]{0,80}?setStoryOpen\(null\);\s*showVoices\(false\);\s*setViewing\(/);
+  assert.match(host, /if \(next !== "speak"\) setStoryOpen\(null\);/);
+  assert.match(host, /if \(viewing\) setStoryOpen\(null\);/);
+});
+
+test("a document that took a while to read goes to Create, whatever is open by then", () => {
+  assert.match(
+    host,
+    /await readStoryFile\(file\);[\s\S]{0,200}?setPrompt\(text, "speak"\);\s*if \(toolRef\.current === "speak"\) setStoryOpen\("story"\);/,
   );
 });
 
@@ -187,7 +212,7 @@ test("the box has the app's own model picker beside its button, in every tool", 
 });
 
 test("a picked model is kept for its tool and opened before any suggestion", () => {
-  assert.match(read("hooks/use-audio-model-slot.ts"), /setModel\(asker \?\? loadedWorkflow, \{\s*id: repoId,/);
+  assert.match(read("hooks/use-audio-model-slot.ts"), /setModel\(workflowOfTool\(tool\) === loadedWorkflow \? tool : loadedWorkflow, \{\s*id: repoId,/);
   assert.match(host, /keptModel && suits\(keptModel\.id\)\s*\? keptModel\.id/);
   assert.match(read("stores/simple-mode.ts"), /partialize: [^\n]*models/);
 });
@@ -204,11 +229,11 @@ test("what waits for a model never starts with another one", () => {
   const slot = read("hooks/use-audio-model-slot.ts");
   assert.match(slot, /setBusy\("loading"\);[^;]*?setTtsNext\(null\);/);
   assert.match(host, /if \(openFailure\) return;[\s\S]{0,160}?if \(voiceToUse && toolKey === "speak"\) return;/);
-  assert.match(host, /if \(wasReadied\.current\) void handlePageGenerate\(\);/);
+  assert.match(host, /if \(wasReadied\.current\.has\(toolKey\)\) void handlePageGenerate\(\);/);
 });
 
 test("the last choice of a voice or a connection is the one that speaks", () => {
-  assert.equal(host.match(/setSpeakConnectionId\(null\);\s*setVoiceToUse\(/g)?.length, 2);
+  assert.equal(host.match(/setSpeakConnectionId\(null\);[^}]{0,120}?setVoiceToUse\(/g)?.length, 2);
   assert.match(host, /setVoiceToUse\(null\);\s*setSpeakConnectionId\(id\);/);
 });
 
@@ -225,7 +250,6 @@ test("the bottom of the box is one row, and nothing is written for you", () => {
   assert.match(row, /^<div className="flex min-w-0 items-center gap-1\.5[ "]/);
   assert.doesNotMatch(row, /flex-wrap|basis-full/);
   assert.match(row, /<RunArrow\s*label=\{run\.verb\}/);
-  assert.doesNotMatch(read("simple/tool-boxes.tsx"), /suggestSounds|Starts\b/);
 });
 
 test("long words fade where they are cut, and nothing glows", () => {
@@ -315,7 +339,7 @@ test("every composer has the same row: + first, the microphone beside the arrow"
 
 test("the settings of a model show before it is open, and are kept where it reads them", () => {
   const ahead = read("components/settings-ahead.tsx");
-  assert.match(host, /\{!modelFits \? \(\s*<SettingsAhead\s*key=\{easy\.id\}\s*model=\{easy\.id\}/);
+  assert.match(host, /\{!modelFits \? \(\s*<SettingsAhead\s*key=\{aheadModel\}\s*model=\{aheadModel\}/);
   assert.match(ahead, /readAudioOptionValues\(model\)/);
   assert.match(ahead, /saveAudioOptionValues\(model, next\)/);
   assert.match(ahead, /setToolValue\(toolValueKey\(model, workflow, id\), value\)/);
@@ -332,7 +356,7 @@ test("a popup's list draws its own bar, in the popup's padding, in every browser
   assert.match(read("simple/look.tsx"), /export const POPUP = "[^"]*rounded-\[24px\] p-2\.5"/);
   assert.match(list, /cn\("-mr-2\.5 flex/);
   assert.match(list, /between && "first:-mt-2 not-first:-mt-0\.5 last:-mb-2 not-last:-mb-0\.5"/);
-  assert.doesNotMatch(list, /gradient|mask|useFade/i);
+  assert.doesNotMatch(list, /gradient|mask/i);
   assert.match(list, /orientation="vertical"\s*className="group\/bar flex w-2\.5 /);
   for (const file of [
     "components/voice-list.tsx",

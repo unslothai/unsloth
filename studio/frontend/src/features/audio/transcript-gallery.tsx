@@ -180,7 +180,7 @@ export function TranscriptGallery({
   const [loading, setLoading] = useState(true);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [copyLoad, setCopyLoad] = useState<CopyLoad | null>(null);
-  const [hasArchived, setHasArchived] = useState(false);
+  const [archivedIds, setArchivedIds] = useState<readonly string[]>([]);
   const [menuOf, setMenuOf] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<readonly string[]>([]);
   const query = useCreateView((state) => state.query);
@@ -205,9 +205,10 @@ export function TranscriptGallery({
         if (ticket !== generation.current) return;
         setRecords(page.transcripts);
         setCursor(page.next_cursor);
-        if (!(archived || search) && page.transcripts.length === 0)
+        if (page.transcripts.length > 0) setArchivedIds([]);
+        else if (!(archived || search))
           void listTranscripts(true).then(
-            (kept) => setHasArchived(kept.transcripts.length > 0),
+            (kept) => setArchivedIds(kept.transcripts.map(({ id }) => id)),
             () => undefined,
           );
       })
@@ -371,6 +372,7 @@ export function TranscriptGallery({
   const others = records.filter(
     ({ id }) => !(leaving.includes(id) || (topRow && id === currentId)),
   );
+  const hasArchived = archivedIds.some((id) => !leaving.includes(id));
   const listShown =
     listed && (others.length > 0 || cursor || archived || hasArchived || query !== "");
   const rows = listShown && (
@@ -380,7 +382,7 @@ export function TranscriptGallery({
       loading={loading}
       archived={archived}
       byDay={sort.by === "updated"}
-      onClear={!archived && records.length > 0 ? () => setConfirmingClear(true) : null}
+      onClear={!archived && !query.trim() && records.length > 0 ? () => setConfirmingClear(true) : null}
       onMore={cursor ? () => void loadMore() : null}
       onOpen={(record) => {
         if (canSelect()) onSelect(record);

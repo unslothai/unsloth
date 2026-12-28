@@ -23,6 +23,7 @@ test("a history pick fills the transcript only with speech, not a Music descript
     ["Hello there.", "edit", "Hello there."],
     ["calm piano", "music", null],
     ["take.wav", "edit", null],
+    ["Golden Hour.mp3", "separate", null],
   ];
   for (const [prompt, workflow, transcript] of rows) {
     const ref = clipReference({ ...clip, prompt, workflow });

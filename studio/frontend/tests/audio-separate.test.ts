@@ -13,7 +13,6 @@ const { orderStems, stemLabel } = await import(
 );
 const {
   SEPARATE_MAX_SECONDS,
-  estimateSeparateSeconds,
   overlapReloads,
   overlapRequest,
   roformerOverlapLogic,
@@ -30,7 +29,6 @@ const {
   AUDIO_CPP_MODELS,
   AUDIO_CPP_SEP_AUDIO_TYPE,
   audioCppModelFor,
-  audioCppModelSpeaks,
   audioCppWorkflowsFor,
 } = await import("../src/features/audio/audio-cpp-catalog.ts");
 const { pageModels } = await import("../src/features/audio/page-models.ts");
@@ -105,28 +103,12 @@ test("Generate says what the track needs, in order", () => {
   }
 });
 
-test("the estimate follows the model, the length and the overlap", () => {
-  const cases: [string, number | null, boolean, number | null][] = [
-    ["htdemucs", 180, true, 9],
-    ["bs_roformer", 180, true, 13],
-    ["bs_roformer", 180, false, 6],
-    ["htdemucs", 1, true, 1],
-    ["unknown", 180, true, null],
-    ["htdemucs", null, true, null],
-  ];
-  for (const [family, seconds, overlap, want] of cases) {
-    assert.equal(
-      estimateSeparateSeconds(family, seconds, overlap),
-      want,
-      `${family} ${seconds} ${overlap}`,
-    );
-  }
+test("a model held in CPU RAM says that it is slow, and how slow only where that was measured", () => {
   assert.match(separateCpuWarning("bs_roformer", "cpu") ?? "", /very slow/);
   assert.equal(separateCpuWarning("bs_roformer", "auto"), null);
-  // The per-second rate was measured on HTDemucs only; other models get no promise.
-  assert.match(separateCpuWarning("htdemucs", "cpu") ?? "", /a second per second/);
+  assert.match(separateCpuWarning("htdemucs", "cpu") ?? "", /a second for each second/);
   assert.doesNotMatch(separateCpuWarning("audiosr", "cpu") ?? "", /second per second/);
-  assert.match(separateCpuWarning("audiosr", "cpu") ?? "", /slower on the CPU/);
+  assert.match(separateCpuWarning("audiosr", "cpu") ?? "", /slower in CPU RAM/);
 });
 
 test("Overlap off asks for one pass; on sends nothing; a change is a reload", () => {
@@ -148,7 +130,7 @@ test("Overlap off asks for one pass; on sends nothing; a change is a reload", ()
 });
 
 test("progress copy names the separation phases", () => {
-  const p = { status: "Generating audio…", actionLabel: "Stop", canStop: true };
+  const p = { status: "Generating audio…", canStop: true };
   assert.equal(
     separatePresentation(p, "generating", false)?.status,
     "Separating…",
@@ -159,7 +141,7 @@ test("progress copy names the separation phases", () => {
   );
   assert.equal(
     separatePresentation(p, "finishing", false)?.status,
-    "Saving stems…",
+    "Saving the parts…",
   );
   assert.equal(separatePresentation(null, "generating", false), null);
 });
@@ -193,7 +175,6 @@ test("separation rows list only on Separate; sep catalog models only separate", 
   const seps = AUDIO_CPP_MODELS.filter((model) => model.task === "sep");
   for (const model of seps) {
     assert.deepEqual(audioCppWorkflowsFor(model), ["separate"]);
-    assert.equal(audioCppModelSpeaks(model.id), false);
   }
 });
 
@@ -204,7 +185,7 @@ test("a filter (voice, restore) names what it does and saves one file", () => {
   assert.equal(separateVerb(null), "Separating");
   const shown = { title: "t", subtitle: "s", status: "x" } as never;
   assert.equal(separatePresentation(shown, "finishing", false, "restore")?.status, "Saving…");
-  assert.equal(separatePresentation(shown, "finishing", false, "stems")?.status, "Saving stems…");
+  assert.equal(separatePresentation(shown, "finishing", false, "stems")?.status, "Saving the parts…");
 });
 
 test("a run merges the spec options over the tool panels', and sends none when empty", () => {

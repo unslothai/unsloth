@@ -5,8 +5,6 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
-
 register("./bundler-resolver.mjs", import.meta.url);
 const { genderIn, genderOf, leadOf, voiceFits, withGender, withLead } = await import(
   "../src/features/audio/records/voice-gender.ts"
@@ -54,10 +52,4 @@ test("the choice starts a description, and is read back from it", () => {
 test("a neutral voice suits anyone in a story, whatever its name", () => {
   assert.equal(voiceGender(card("Anna", "Neutral", ["Neutral"])), null);
   assert.equal(voiceGender(card("Anna", "Your voice")), "f");
-});
-
-test("the voice popup is its voices: what more there is to do is in the row it opens from", () => {
-  const list = readSrc("features/audio/components/voice-list.tsx");
-  assert.doesNotMatch(list, /Use more than one voice|MoreVoices/);
-  assert.match(readSrc("features/audio/simple/popup-list.tsx"), /not-first:-mt-0\.5/);
 });

@@ -20,7 +20,7 @@ test("uncached remote TTS GGUFs stage the picked quant through the shared manage
   );
   assert.match(
     source,
-    /const exactGguf = exactGgufLoadSelector\(meta\)[\s\S]*loadOrStageTtsModel\(id, exactGguf, meta\)/,
+    /const exactGguf = exactGgufLoadSelector\(meta\)[\s\S]*loadOrStageTtsModel\(id, exactGguf, meta, tool\)/,
   );
 });
 
@@ -141,6 +141,6 @@ test("Mac sibling inspection reserves the lifecycle slot before awaiting invento
 test("a cancelled, failed or session-reset staged TTS download clears the pending load", () => {
   assert.match(
     source,
-    /useStagedDownload\(\{\s*scopeId: "audio",[\s\S]*?onCancelled: invalidatePendingStagedTts,\s*onReset: invalidatePendingStagedTts,\s*\}\);/,
+    /useStagedDownload\(\{\s*scopeId: "audio",[\s\S]*?onCancelled: forgetStagedTts,\s*onReset: forgetStagedTts,\s*\}\);/,
   );
 });

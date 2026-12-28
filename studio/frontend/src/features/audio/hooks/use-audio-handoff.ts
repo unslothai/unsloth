@@ -18,8 +18,7 @@ import {
   clipWorkflow,
   isAudioWorkflowId,
 } from "../workflows";
-import type { AudioGalleryClip } from "../api";
-import { findClip } from "../components/with-clip";
+import { type AudioGalleryClip, getAudioClip } from "../api";
 import type { AudioHostState } from "./audio-host-state";
 import { type AudioGallery, galleryCache } from "./use-audio-gallery";
 import type { AudioModelSlot } from "./use-audio-model-slot";
@@ -36,7 +35,8 @@ export function useAudioHandoff({
   onItemOpened,
 }: {
   onItemOpened: (clip: AudioGalleryClip) => void;
-  openAddress: (workflow: AudioWorkflowId, model?: string) => boolean;
+  /** False while the page cannot turn. `asLeft` is off for a link to what a tool does, not back to it. */
+  openAddress: (workflow: AudioWorkflowId, model?: string, asLeft?: boolean) => boolean;
 } & Pick<AudioHostState, "active" | "busy" | "busyRef"> &
   Pick<AudioModelSlot, "handleModelSelect"> &
   Pick<AudioGallery, "selectClip">) {
@@ -79,7 +79,8 @@ export function useAudioHandoff({
         return;
       }
       if (action.kind === "intent") {
-        if (!openAddress(action.workflow)) return;
+        const asLeft = isAudioWorkflowId(routeSearch.workflow);
+        if (!openAddress(action.workflow, undefined, asLeft)) return;
         lastSyncedWorkflow.current = action.workflow;
         void navigateSelf({
           to: "/audio",
@@ -184,7 +185,7 @@ export function useAudioHandoff({
     });
     const live = () => lookup === routedLookup.current;
     const known = galleryCache.clips.find(({ id }) => id === routedItem);
-    void (known ? Promise.resolve(known) : findClip(routedItem, live))
+    void (known ? Promise.resolve(known) : getAudioClip(routedItem))
       .catch(() => null)
       .then((clip) => {
         if (!live()) return;

@@ -37,6 +37,8 @@ export function castVoices(
   ready: readonly VoiceCard[],
   picks: Readonly<Record<string, string>>,
   language: string | null,
+  /** The voices they had, by character id: nobody's changes because somebody else is added. */
+  kept: Readonly<Record<string, string>> = {},
 ): CastVoices {
   const all = [...saved, ...(ready.length > 0 ? ready : [OWN_VOICE])];
   const speaks = (voice: VoiceCard) => voice.tags.some((tag) => tag.includes(language ?? "English"));
@@ -55,10 +57,17 @@ export function castVoices(
       one.id === NARRATOR
         ? undefined
         : (saved.find(({ name }) => same(name, one.name)) ?? made.find(({ name }) => same(name, one.name)));
-    const voice = picked ?? named;
+    const taken = named !== undefined && cast.some(({ id }) => id !== one.id && kept[id] === named.id);
+    const voice = picked ?? (taken ? undefined : named);
     if (voice) give(one, voice);
   }
   const free = (voice: VoiceCard) => !uses.has(voice.id);
+  const keptBy = (one: StoryCharacter) => all.find(({ id }) => id === kept[one.id]);
+  const byHand = new Set(cast.map(({ id }) => picks[id]));
+  for (const one of cast) {
+    const voice = voices.has(one.id) ? undefined : keptBy(one);
+    if (voice && (free(voice) || byHand.has(voice.id))) give(one, voice);
+  }
   const narrator = cast.find(({ id }) => id === NARRATOR);
   if (narrator && !voices.has(NARRATOR)) give(narrator, made.find(free) ?? made[0]);
   for (const one of cast) {
@@ -84,7 +93,7 @@ export function castVoices(
         (uses.get(candidate.id) ?? 0)
       );
     };
-    give(one, [...made, ...saved].sort((x, y) => cost(x) - cost(y))[0]);
+    give(one, keptBy(one) ?? [...made, ...saved].sort((x, y) => cost(x) - cost(y))[0]);
     sharing.push(one);
   }
   return { voices, sharing };

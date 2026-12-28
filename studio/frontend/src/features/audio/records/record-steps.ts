@@ -89,13 +89,18 @@ export function recordSteps(
   }
   if (workflow === "separate") {
     return [
-      ...step("singer", "New singer", ArrowReloadHorizontalIcon, send.convert),
+      ...step(
+        "singer",
+        clip.role === "vocals" ? "New singer" : "Another voice",
+        ArrowReloadHorizontalIcon,
+        send.convert,
+      ),
       keep("Keep the voice"),
       ...step("words", "Write down the words", ClosedCaptionIcon, send.transcribe),
     ];
   }
-  if (["story", "talk", "long"].includes(clip.role ?? ""))
-    return [...step("again", "Change the story", BookOpen02Icon, () => actions.again(clip)), sound];
+  const read = { story: "Change the story", talk: "Change the podcast", long: "Change the text" }[clip.role ?? ""];
+  if (read) return [...step("again", read, BookOpen02Icon, () => actions.again(clip)), sound];
   if (clip.prompt === DESIGN_LINE && clip.settings?.instructions)
     return [
       keep("Keep this voice"),

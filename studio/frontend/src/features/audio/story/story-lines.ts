@@ -3,6 +3,7 @@
 
 
 import type { VoiceCard } from "../records/voice-cards";
+import { lettersToSay } from "../text-language.ts";
 import { NARRATOR, type Story, type StoryChapter } from "./story-text.ts";
 import type { Saying } from "./story-words.ts";
 
@@ -48,7 +49,7 @@ function shorten(sentence: string, most: number): string[] {
   let rest = sentence.trim();
   while (rest.length > most) {
     const head = rest.slice(0, most);
-    const clause = Math.max(...[", ", "; ", ": ", " — ", " – "].map((mark) => head.lastIndexOf(mark)));
+    const clause = Math.max(...[", ", "; ", ": ", " — ", " – ", "，", "、", "；", "："].map((mark) => head.lastIndexOf(mark)));
     const space = head.lastIndexOf(" ");
     const cut = clause > most * 0.4 ? clause + 1 : space > 0 ? space : most;
     out.push(rest.slice(0, cut).trim());
@@ -58,7 +59,8 @@ function shorten(sentence: string, most: number): string[] {
   return out;
 }
 
-export function splitLong(text: string, most = MOST): string[] {
+export function splitLong(text: string, letters = MOST): string[] {
+  const most = Math.floor((letters * text.length) / Math.max(1, lettersToSay(text)));
   if (text.trim().length <= most) return text.trim() ? [text.trim()] : [];
   const out: string[] = [];
   for (const sentence of sentences(text).flatMap((one) => (one.trim().length > most ? shorten(one, most) : [one.trim()]))) {
@@ -72,8 +74,11 @@ export function splitLong(text: string, most = MOST): string[] {
 
 export const spokenText = (text: string) =>
   text
-    .replace(/(\*\*|__|\*|_)(\S|\S.*?\S)\1/g, "$2")
-    .replace(/^[\s"“”„«»‹›「」『』—–―-]+|[\s"“”„«»‹›「」『』]+$/gu, "")
+    .replace(/(?<!\d)(\*\*|\*)(\S|\S.*?\S)\1(?!\d)/g, "$2")
+    // Not the ones inside my_file.txt or a model's own <|speed_slow|>.
+    .replace(/(?<![\p{L}\p{N}])(__|_)(\S|\S.*?\S)\1(?![\p{L}\p{N}])/gu, "$2")
+    .replace(/^\*+(?=\s*\S)|(?<=\S)\*+$/g, "")
+    .replace(/^(?:[\s"“”„«»‹›「」『』—–―]|-(?!\d))+|[\s"“”„«»‹›「」『』]+$/gu, "")
     .replace(/^[‘']+(?=.*[’']$)/u, "")
     .replace(/([.,!?…])[’']+$/u, "$1")
     .replace(/\s*[—–―]\s*$/u, "")
@@ -128,8 +133,15 @@ function chapterLines(
   return lines;
 }
 
-const written = (chapter: StoryChapter) =>
-  chapter.paragraphs.map(({ spans }) => spans.map(({ text }) => text).join("")).join("\n\n");
+/** Reads the same again: a name that had a line to itself needs its colon now. */
+const written = (paragraphs: StoryChapter["paragraphs"]) =>
+  paragraphs
+    .map(({ spans, runsOn }) => {
+      const text = spans.map(({ text, speaker }) => (speaker === null ? text.replace(/^(\p{Lu}[^:：.]*)\s$/u, "$1: ") : text)).join("");
+      return `${runsOn ? "\n" : "\n\n"}${text}`;
+    })
+    .join("")
+    .trim();
 
 export function storyParts(
   story: Story,
@@ -151,10 +163,11 @@ export function storyParts(
     );
     if (lines.length === 0) return [];
     const name = story.chapters.length > 1 && chapter.title ? `${title}, ${chapter.title}` : title;
-    if (lines.length <= MOST_LINES) return [{ title: name, prompt: written(chapter), lines }];
+    if (lines.length <= MOST_LINES) return [{ title: name, prompt: written(chapter.paragraphs), lines }];
     return Array.from({ length: Math.ceil(lines.length / MOST_LINES) }, (_, i) => {
       const some = lines.slice(i * MOST_LINES, (i + 1) * MOST_LINES);
-      return { title: `${name}, part ${i + 1}`, prompt: some.map(({ text }) => text).join("\n\n"), lines: some };
+      const [from, to] = [some[0], some[some.length - 1]].map(({ id }) => Number(id.split(":")[1]));
+      return { title: `${name}, part ${i + 1}`, prompt: written(chapter.paragraphs.slice(from, to + 1)), lines: some };
     });
   });
   const people = story.cast.some(({ id }) => id !== NARRATOR);
@@ -163,7 +176,7 @@ export function storyParts(
 
 export const guessSeconds = (parts: readonly StoryPart[]) =>
   parts.reduce(
-    (sum, { lines }) => sum + lines.reduce((all, { spoken, gap }) => all + spoken.length * SECONDS_A_LETTER + gap, 0),
+    (sum, { lines }) => sum + lines.reduce((all, { spoken, gap }) => all + lettersToSay(spoken) * SECONDS_A_LETTER + gap, 0),
     0,
   );
 

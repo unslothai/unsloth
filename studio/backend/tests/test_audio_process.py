@@ -323,6 +323,41 @@ def test_a_mono_part_is_as_loud_beside_a_stereo_one(tmp_path):
     assert np.array_equal(out[int(0.6 * RATE) :], _read(stereo)[0])
 
 
+def _loud(samples: np.ndarray) -> float:
+    return 20 * np.log10(np.sqrt(np.square(samples).mean()))
+
+
+def test_the_voices_of_a_story_are_brought_together_and_a_whisper_stays_one(tmp_path):
+    part = audio_process.JoinPart
+    lines = [("Alba", 0.12), ("Bill", 0.03), ("Bill", 0.006), ("Alba", 0.12)]
+    parts = [
+        part(_write(tmp_path / f"{n}.wav", _noise(1.0, level)), 0.2, voice)
+        for n, (voice, level) in enumerate(lines)
+    ]
+    out = tmp_path / "out.wav"
+    _info, spans = audio_process.join(parts, out)
+    samples, rate = _read(out)
+    alba, bill, whisper, again = [
+        _loud(samples[int(start * rate) : int(end * rate)]) for start, end in spans
+    ]
+    assert abs(alba - bill) < 3 and abs(alba - again) < 0.1
+    assert bill - whisper == pytest.approx(14, abs = 0.5)
+    assert np.abs(samples).max() < 0.98
+
+
+@pytest.mark.parametrize("voices", [("Alba", "Alba"), (None, None), ("Alba", None)])
+def test_one_voice_is_joined_sample_for_sample(tmp_path, voices):
+    loud, quiet = _noise(0.5, 0.2), _noise(0.5, 0.01)
+    parts = [
+        audio_process.JoinPart(_write(tmp_path / f"{n}.wav", samples), 0.0, voice)
+        for n, (samples, voice) in enumerate(zip((loud, quiet), voices))
+    ]
+    out = tmp_path / "out.wav"
+    audio_process.join(parts, out)
+    whole = np.concatenate([_read(part.path)[0] for part in parts])
+    assert np.array_equal(_read(out)[0], whole)
+
+
 def test_line_times_follow_a_trim():
     lines = [
         {"text": "a", "start_s": 0.0, "end_s": 1.0},

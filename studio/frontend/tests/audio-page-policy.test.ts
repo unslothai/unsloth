@@ -25,7 +25,6 @@ import {
   nativeAudioInstructionsKind,
   persistedClipForGeneration,
   reconcileSttSelection,
-  resolveSttLoadedModel,
   resolveSttResidency,
   selectAutoGgufVariant,
   settledDeleteMarkers,
@@ -63,22 +62,18 @@ test("audio generation phases expose truthful indeterminate presentation", () =>
   assert.equal(audioGenerationPresentation(null), null);
   assert.deepEqual(audioGenerationPresentation("preparing"), {
     status: "Preparing audio…",
-    actionLabel: "Preparing…",
     canStop: false,
   });
   assert.deepEqual(audioGenerationPresentation("generating"), {
     status: "Generating audio…",
-    actionLabel: "Stop",
     canStop: true,
   });
   assert.deepEqual(audioGenerationPresentation("stopping"), {
     status: "Stopping audio…",
-    actionLabel: "Stopping…",
     canStop: false,
   });
   assert.deepEqual(audioGenerationPresentation("finishing"), {
     status: "Finishing audio…",
-    actionLabel: "Finishing…",
     canStop: false,
   });
 
@@ -90,10 +85,7 @@ test("audio generation phases expose truthful indeterminate presentation", () =>
   ] as const) {
     const presentation = audioGenerationPresentation(phase);
     assert.ok(presentation);
-    assert.doesNotMatch(
-      `${presentation.status} ${presentation.actionLabel}`,
-      /%|percent|eta|remaining/i,
-    );
+    assert.doesNotMatch(presentation.status, /%|percent|eta|remaining/i);
   }
 });
 
@@ -315,7 +307,7 @@ test("STT residency reads the selected engine instead of Transformers-only legac
     mtmd: { loaded_model: "qwen3-asr-0.6b", loading: false },
   };
   assert.equal(
-    resolveSttLoadedModel(qwenStatus, "mtmd", false),
+    resolveSttResidency(qwenStatus, "mtmd", false)?.model,
     "qwen3-asr-0.6b",
   );
 
@@ -324,7 +316,7 @@ test("STT residency reads the selected engine instead of Transformers-only legac
     mtmd: { loaded_model: null, loading: false },
     gguf: { loaded_model: "small", loading: false },
   };
-  assert.equal(resolveSttLoadedModel(whisperStatus, null, false), "small");
+  assert.equal(resolveSttResidency(whisperStatus, null, false)?.model, "small");
   assert.deepEqual(resolveSttResidency(whisperStatus, "gguf", false), {
     model: "small",
     engine: "gguf",
@@ -338,8 +330,8 @@ test("a pending engine selection is not replaced by an older resident sidecar", 
     transformers: { loaded_model: "small", loading: false },
     mtmd: { loaded_model: null, loading: false },
   };
-  assert.equal(resolveSttLoadedModel(status, "mtmd", true), null);
-  assert.equal(resolveSttLoadedModel(status, "mtmd", false), "small");
+  assert.equal(resolveSttResidency(status, "mtmd", true), null);
+  assert.equal(resolveSttResidency(status, "mtmd", false)?.model, "small");
 });
 
 test("MediaRecorder setup failures release the acquired microphone stream", () => {
@@ -426,10 +418,6 @@ test("a Transcribe recording is stopped at the 30 minute limit the inputs route 
   // 30 minutes of 16 kHz PCM is ~58 MB, under the backend cap's 200 MB floor.
   assert.match(audioPageSource, /const RECORDING_MAX_SECONDS = 30 \* 60;/);
   assert.match(
-    readSrc("features/audio/transcript/use-live-transcript.ts"),
-    /session\.limit = window\.setTimeout\(\s*\(\) => void stop\(\),\s*RECORDING_MAX_SECONDS \* 1000,?\s*\);/,
-  );
-  assert.match(
     audioSourceCard,
     /window\.setTimeout\(\(\) => \{\s*if \(recorder\.state !== "inactive"\) recorder\.stop\(\);\s*\}, maxRecordSeconds \* 1000\);/,
   );
@@ -472,7 +460,6 @@ test("a gguf selection served by Transformers still reads as resident", () => {
     model: "small",
     engine: "gguf",
   });
-  assert.equal(resolveSttLoadedModel(status, "gguf", true), "small");
 
   const live = {
     transformers: { loaded_model: "small", available: true },

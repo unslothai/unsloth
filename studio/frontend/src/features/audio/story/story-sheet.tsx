@@ -28,7 +28,6 @@ const MORE = 240;
 export interface PickedWord {
   word: string;
   speaker: string;
-  known: boolean;
 }
 
 export function StorySheet({
@@ -82,7 +81,7 @@ export function StorySheet({
     if (locked) return false;
     const odd = target.closest<HTMLElement>("[data-word]");
     if (odd) {
-      onWord({ word: odd.dataset.word ?? "", speaker: odd.dataset.by ?? NARRATOR, known: "known" in odd.dataset });
+      onWord({ word: odd.dataset.word ?? "", speaker: odd.dataset.by ?? NARRATOR });
       return true;
     }
     const said = target.closest<HTMLElement>("[data-key]");
@@ -205,6 +204,7 @@ const Paragraph = memo(function Paragraph({
   return (
     <Tag
       ref={box as never}
+      dir="auto"
       data-ahead={ahead || undefined}
       data-out={out || undefined}
       className={cn(
@@ -238,7 +238,6 @@ const Paragraph = memo(function Paragraph({
               data-stop=""
               data-word={piece.text}
               data-by={speaker}
-              data-known={piece.known ? "" : undefined}
               data-on={word === piece.text ? "" : undefined}
               aria-label={`${piece.text}: change how it is said`}
               className="story-odd outline-none"

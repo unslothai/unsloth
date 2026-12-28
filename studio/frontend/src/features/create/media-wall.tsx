@@ -163,7 +163,7 @@ const DOT_ON_HOVER = cn(ON_HOVER, "pointer-coarse:opacity-100");
 const HOVER_PLAY_MS = 180;
 const VIEWER_DRAW_MS = 400;
 const FILES: Record<WallMedia, string> = {
-  image: "pictures",
+  image: "images",
   video: "videos",
   audio: "clips",
 };
@@ -261,14 +261,14 @@ function HoverClip({ item }: { item: LibraryItem }) {
 function TileButton({
   label,
   icon,
-  pressed,
+  filled,
   tabIndex,
   onClick,
   className,
 }: {
   label: string;
   icon: IconSvgElement;
-  pressed?: boolean;
+  filled?: boolean;
   tabIndex?: number;
   onClick: () => void;
   className?: string;
@@ -280,14 +280,13 @@ function TileButton({
           type="button"
           tabIndex={tabIndex}
           aria-label={label}
-          aria-pressed={pressed}
           onClick={onClick}
           className={cn(TILE_BUTTON, className)}
         >
           <HugeiconsIcon
             icon={icon}
             strokeWidth={1.75}
-            className={cn("size-4.5", pressed && "[&_path]:fill-current")}
+            className={cn("size-4.5", filled && "[&_path]:fill-current")}
           />
         </button>
       </TooltipTrigger>
@@ -408,7 +407,7 @@ const WallTile = memo(function WallTile({
       tabIndex={tabIndex}
       label={favorite ? "Remove from favorites" : "Add to favorites"}
       icon={StarPointedIcon}
-      pressed={favorite}
+      filled={favorite}
       onClick={() =>
         void setFavorites(
           tileMembers(item, useLibraryStore.getState().items).map(
@@ -752,7 +751,7 @@ export function ExampleTile({
           tabIndex={tabIndex}
           label={star.favorite ? "Remove from favorites" : "Add to favorites"}
           icon={StarPointedIcon}
-          pressed={star.favorite}
+          filled={star.favorite}
           onClick={star.toggle}
           className={
             star.favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
@@ -880,6 +879,20 @@ export function MediaWall({
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
   const [news, setNews] = useState("");
   const before = useRef<ReadonlySet<string>>(NOTHING);
+  const runs = useCreateView((s) => (kind === "audio" ? 0 : s.runs[kind]));
+  const pressed = useRef(runs);
+  const awaited = useRef(false);
+  const byPress = useRef(false);
+  const [arrived, setArrived] = useState<string | null>(null);
+  // Only a press of Generate changes what is shown. A job that waited its turn does not.
+  useLayoutEffect(() => {
+    if (pressed.current === runs) return;
+    pressed.current = runs;
+    awaited.current = true;
+    if (active) showNew();
+    setSubject(one, null);
+    scroller.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [runs, active, showNew, setSubject, one]);
   useLayoutEffect(() => {
     const last = lastRunning.current;
     lastRunning.current = running;
@@ -887,11 +900,15 @@ export function MediaWall({
       before.current = new Set(useLibraryStore.getState().items.map(({ id }) => id));
       setNews(making(kind, running.length));
       setSettling([]);
-      if (active) showNew();
-      setSubject(one, null);
-      scroller.current?.scrollTo({ top: 0, behavior: "smooth" });
+      const open = lastShown.current?.id;
+      if (!awaited.current && open && useCreateView.getState().subject[one] === null)
+        setSubject(one, open);
+      byPress.current = awaited.current;
+      awaited.current = false;
     } else if (running.length < last.length && active) {
       setSettling(last.filter(({ id }) => !running.some((tile) => tile.id === id)));
+      const press = running.length === 0 ? pressed.current : null;
+      const own = byPress.current;
       void refresh().finally(() => {
         setSettling([]);
         const { items } = useLibraryStore.getState();
@@ -899,13 +916,20 @@ export function MediaWall({
           ({ id }) => !before.current.has(id) && wallMedia(id) === kind,
         );
         setNews(ready(kind, made.map(wallName)));
-        if (!isNewestFirst(useCreateView.getState().sorts[kind]))
-          setArrived(made[0]?.id ?? null);
+        const { single: onlyOne, subject: shownOne, sorts } = useCreateView.getState();
+        // Newest first it lands where it was made; in another order it has to be looked up.
+        if (own && press === pressed.current && !isNewestFirst(sorts[kind]))
+          setArrived(finishedItem(items, before.current, kind)?.id ?? null);
+        const followed =
+          shownOne[one] === null || last.some(({ id }) => id === shownOne[one]);
+        // The one picture shown is the one just made, also once the next job starts.
+        if (press === pressed.current && onlyOne[one] && followed)
+          setSubject(one, finishedItem(items, before.current, kind)?.id ?? null);
         before.current = new Set(items.map(({ id }) => id));
         land(true);
       });
     }
-  }, [running, active, refresh, showNew, setSubject, kind, one, land]);
+  }, [running, active, refresh, setSubject, kind, one, land]);
   const pending = useMemo(
     () => (settling.length > 0 ? [...running, ...settling] : running),
     [running, settling],
@@ -1205,7 +1229,6 @@ export function MediaWall({
   }, [pendingRatios, tiles, view.width, tileHeight]);
   const [used, setUsed] = useState<string | null>(null);
 
-  const [arrived, setArrived] = useState<string | null>(null);
   useLayoutEffect(() => {
     const spot = arrived && spots[places.indexOf(arrived) + shown.length];
     if (!spot || !places.includes(arrived)) return;

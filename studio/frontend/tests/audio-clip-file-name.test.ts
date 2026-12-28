@@ -29,7 +29,7 @@ test("clip file names read '<prompt> - <Workflow>.wav' instead of the clip id", 
     ],
     [{ prompt: 'a/b:c*?"<>|', workflow: "edit" }, "a_b_c______ - Edit words.wav"],
     [{ prompt: "  ", workflow: "speak" }, "Audio - Speech.wav"],
-    [{ prompt: null, workflow: "separate" }, "Audio - Split song.wav"],
+    [{ prompt: null, workflow: "separate" }, "Audio - Clean & split.wav"],
   ];
   for (const [clip, want] of cases) {
     assert.equal(clipFileName(clip), want);

@@ -114,17 +114,13 @@ export function useSpeechGeneration({
     [setDraft],
   );
   const setAudioInstructions = useCallback(
-    (next: string) => setDraft("instructions", next),
+    (next: string, whose?: TtsWorkflow) => setDraft("instructions", next, whose),
     [setDraft],
   );
   const [audioLanguage, setAudioLanguage] = useState("");
   const [temperature, setTemperature] = useState(0.6);
   // Only send temperature once moved: model_fields_set makes it override the per-model recommendation.
   const [temperatureEdited, setTemperatureEdited] = useState(false);
-  const handleTemperatureChange = useCallback((value: number) => {
-    setTemperatureEdited(true);
-    setTemperature(value);
-  }, []);
   const [maxTokens, setMaxTokens] = useState(2048);
   const [mossMaxSeconds, setMossMaxSeconds] = useState(
     MOSS_TTS_DEFAULT_SECONDS,
@@ -139,15 +135,24 @@ export function useSpeechGeneration({
   const mossMaxSecondsLimit =
     (mossFrameLimit ?? MOSS_TTS_MAX_FRAMES) / MOSS_TTS_FRAMES_PER_SECOND;
 
+  const usualTemperature = mossFrameLimit !== null ? 1.7 : 0.6;
+  /** Null for the model's own. */
+  const handleTemperatureChange = useCallback(
+    (value: number | null) => {
+      setTemperatureEdited(value !== null);
+      setTemperature(value ?? usualTemperature);
+    },
+    [usualTemperature],
+  );
+
   useEffect(() => {
-    setTemperature(mossFrameLimit !== null ? 1.7 : 0.6);
-    setTemperatureEdited(false);
+    handleTemperatureChange(null);
     if (mossFrameLimit !== null) {
       setMossMaxSeconds((current) =>
         Math.min(current, mossFrameLimit / MOSS_TTS_FRAMES_PER_SECOND),
       );
     }
-  }, [mossFrameLimit]);
+  }, [mossFrameLimit, handleTemperatureChange]);
 
   const ttsLoaded = Boolean(
     status?.active_model &&

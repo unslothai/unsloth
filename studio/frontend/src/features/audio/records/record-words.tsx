@@ -195,6 +195,7 @@ export function RecordWords({
             // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat
             <p
               key={i}
+              dir="auto"
               className={cn("text-pretty", line.section && i > 0 && "pt-6")}
             >
               {line.section && (
@@ -234,7 +235,7 @@ export function RecordWords({
                         {groups[i - 1]?.speaker === who ? "" : who}
                       </span>
                     )}
-                    <span>
+                    <span dir="auto">
                       <Words
                         words={group.words}
                         at={at}
@@ -248,7 +249,7 @@ export function RecordWords({
               })
             : text.split(/\n+/).map((part, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: paragraphs repeat
-                <p key={i}>{part}</p>
+                <p key={i} dir="auto">{part}</p>
               ))}
         </div>
       )}

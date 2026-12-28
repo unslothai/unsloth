@@ -4,12 +4,10 @@
 
 export interface RecordSound {
   seconds: number | null;
-  loud: Float32Array;
   fine: Float32Array;
   pauses: readonly (readonly [from: number, to: number])[];
 }
 
-const LOUD = 900;
 const FINE = 3000;
 const FRAME_S = 0.02;
 const PAUSE_S = 0.18;
@@ -42,7 +40,6 @@ export function soundFromSamples(
   );
   return {
     seconds,
-    loud: evened(level),
     fine: scaled(fine),
     pauses: pausesIn(level, FRAME_S, seconds),
   };
@@ -53,7 +50,7 @@ export function soundFromPeaks(
   seconds: number | null,
 ): RecordSound {
   const level = Float32Array.from(peaks);
-  return { seconds, loud: evened(level), fine: scaled(level), pauses: [] };
+  return { seconds, fine: scaled(level), pauses: [] };
 }
 
 function scaled(values: Float32Array): Float32Array {
@@ -61,25 +58,6 @@ function scaled(values: Float32Array): Float32Array {
   return top < SILENT
     ? values.map(() => 0)
     : values.map((value) => value / top);
-}
-
-function evened(level: Float32Array): Float32Array {
-  const out = new Float32Array(LOUD);
-  const reach = Math.max(1, level.length / LOUD);
-  for (let i = 0; i < LOUD; i += 1) {
-    const middle = ((i + 0.5) / LOUD) * level.length;
-    const from = Math.max(0, Math.floor(middle - reach));
-    const to = Math.min(level.length, Math.ceil(middle + reach));
-    let sum = 0;
-    for (let j = from; j < to; j += 1) sum += level[j];
-    out[i] = sum / Math.max(1, to - from);
-  }
-  const sorted = Float32Array.from(out).sort();
-  const low = sorted[Math.floor(LOUD * 0.04)];
-  const high = sorted[Math.floor(LOUD * 0.98)];
-  if (high < SILENT) return out.fill(0);
-  const span = Math.max(high - low, high * 0.25);
-  return out.map((value) => Math.min(1, Math.max(0, (value - low) / span)));
 }
 
 function pausesIn(level: Float32Array, frame: number, seconds: number) {

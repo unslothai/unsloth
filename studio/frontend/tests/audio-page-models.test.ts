@@ -7,7 +7,7 @@ import test from "node:test";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { allowedPages, pageModels, pickLabel, rowOnPage } =
+const { pageModels, pickLabel, rowOnPage } =
   await import("../src/features/audio/page-models.ts");
 const { audioModelsForTask } = await import("../src/features/audio/catalog.ts");
 const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } = await import(
@@ -34,6 +34,9 @@ const ids = (
   prefs: Prefs,
   rows = SEED,
 ) => pageModels(page, rows, prefs).map((row) => row.id);
+const PAGES = ["speak", "clone", "edit", "convert", "music", "separate", "transcribe"] as const;
+const pagesOf = (row: Parameters<typeof rowOnPage>[1], prefs: Prefs) =>
+  PAGES.filter((page) => rowOnPage(page, row, prefs));
 const folder = (id: string) => id.split("/").pop();
 
 test("each page lists the seed models whose catalog entry runs there, in the page's order", () => {
@@ -122,21 +125,21 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
     catalog: catalog({ [kokoro]: { workflows: ["clone"] } }),
   };
   assert.deepEqual(
-    allowedPages({ id: kokoro, audioWorkflows: ["music"] }, prefs),
+    pagesOf({ id: kokoro, audioWorkflows: ["music"] }, prefs),
     ["music"],
   );
-  assert.deepEqual(allowedPages({ id: kokoro }, prefs), ["clone"]);
+  assert.deepEqual(pagesOf({ id: kokoro }, prefs), ["clone"]);
   assert.deepEqual(
-    allowedPages({ id: kokoro, task: "text-to-speech" }, { isMac: false }),
+    pagesOf({ id: kokoro, task: "text-to-speech" }, { isMac: false }),
     ["speak"],
   );
   const mio = "x/MioTTS-GGUF";
   assert.deepEqual(
-    allowedPages({ id: mio, task: "text-to-speech" }, { isMac: false }),
+    pagesOf({ id: mio, task: "text-to-speech" }, { isMac: false }),
     ["clone"],
   );
   assert.deepEqual(
-    allowedPages(
+    pagesOf(
       { id: mio, task: "text-to-speech" },
       {
         isMac: false,
@@ -150,14 +153,14 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
 test("a VibeVoice Hub row lists on Speak and Clone, VibeVoice-ASR on Transcribe", () => {
   const hub = { isMac: false };
   assert.deepEqual(
-    allowedPages(
+    pagesOf(
       { id: "audio-cpp/VibeVoice-7B-GGUF", task: "text-to-speech" },
       hub,
     ),
     ["speak", "clone"],
   );
   assert.deepEqual(
-    allowedPages(
+    pagesOf(
       {
         id: "audio-cpp/VibeVoice-ASR-GGUF",
         task: "automatic-speech-recognition",
@@ -174,7 +177,7 @@ test("an unsupported catalog model lands on no page", () => {
     catalog: catalog({ [NEW_ID]: { workflows: [] } }),
   };
   assert.deepEqual(
-    allowedPages({ id: NEW_ID, task: "text-to-speech" }, prefs),
+    pagesOf({ id: NEW_ID, task: "text-to-speech" }, prefs),
     [],
   );
   for (const page of ["speak", "clone", "music", "transcribe"] as const) {
@@ -236,4 +239,12 @@ test("a model's name leaves out its file format", () => {
   assert.equal(pickLabel("HTDemucs-GGUF"), "HTDemucs");
   assert.equal(pickLabel("BS-RoFormer-ep368-GGUF"), "BS-RoFormer-ep368");
   assert.equal(pickLabel("Kokoro-82M"), "Kokoro-82M");
+});
+
+test("a story never says it is read by a provider, as it is read here", () => {
+  const page = readSrc("features/audio/audio-page.tsx");
+  for (const use of ["speakConnection.connection", "speakConnection.models"]) {
+    const asked = page.slice(page.lastIndexOf("ttsWorkflow === \"speak\"", page.indexOf(use)), page.indexOf(use));
+    assert.match(asked, /&& storyOpen === null\s*\?/, use);
+  }
 });

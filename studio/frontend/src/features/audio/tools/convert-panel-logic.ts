@@ -205,10 +205,3 @@ export const vevo2StyleLogic: AudioToolPanelLogic<Vevo2StyleValue> = {
     },
   }),
 };
-
-export const CONVERT_PANEL_LOGIC = [
-  seedVcLogic,
-  rvcLogic,
-  chatterboxConvertLogic,
-  vevo2StyleLogic,
-] as const;

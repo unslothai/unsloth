@@ -64,6 +64,7 @@ function Thumb({
       type="button"
       aria-label={wallName(item) || item.name}
       aria-pressed={current}
+      data-current={current || undefined}
       title={wallName(item)}
       onClick={() => onPick(item)}
       className={cn(thumbClass(current), className)}
@@ -199,7 +200,7 @@ export function PictureStrip({
   useEffect(() => {
     if (active && current)
       ref.current
-        ?.querySelector("[aria-pressed=true]")
+        ?.querySelector("[data-current]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
   if (stacks.length === 0 && offered.length === 0) return null;
@@ -224,6 +225,7 @@ export function PictureStrip({
               type="button"
               aria-label={example.name}
               aria-pressed={example.id === current}
+              data-current={example.id === current || undefined}
               title={example.name}
               onClick={() => onExample(example)}
               className={thumbClass(example.id === current)}

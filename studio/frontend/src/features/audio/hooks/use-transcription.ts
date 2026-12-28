@@ -134,10 +134,14 @@ export function useTranscription({
   const transcriptionAbort = useRef<AbortController | null>(null);
   const [undoable, setUndoable] = useState<TranscriptContent[]>([]);
   const saving = useRef<Promise<void>>(Promise.resolve());
+  /** What the server holds while changes are on their way to it, and the newest of them. */
+  const held = useRef<TranscriptContent | null>(null);
+  const newest = useRef<TranscriptContent | null>(null);
   const writtenDown = useRef<string | null>(null);
 
   const clearTranscript = useCallback(() => {
     setUndoable([]);
+    held.current = null;
     transcriptVersion.current += 1;
     setTranscript("");
     setTranscribedName(null);
@@ -148,6 +152,18 @@ export function useTranscription({
     setTranscriptDetails(EMPTY_TRANSCRIPT_DETAILS);
     setSpeakerNames({});
   }, []);
+
+  /** A clip sent here by another tool takes the page, unless words nobody saved are on it. */
+  const takeSource = useCallback(
+    (source: AudioSourceSelection) => {
+      if (!transcript || transcriptRecord !== null || transcriptExported) {
+        clearTranscript();
+        setTranscriptionStartedAt(null);
+      }
+      useAudioTranscribeStore.setState({ source });
+    },
+    [transcript, transcriptRecord, transcriptExported, clearTranscript],
+  );
 
   const confirmTranscriptReplacement = useCallback(() => {
     if (busyRef.current !== null && busyRef.current !== "generating") return false;
@@ -315,6 +331,10 @@ export function useTranscription({
         setTranscriptModel(result.model);
         setTranscriptRecord(result.record);
         if (result.record && !options.translate) writtenDown.current = source.id;
+        // The server keeps a saved transcript's recording for as long as the transcript.
+        const waiting = useAudioTranscribeStore.getState().source;
+        if (result.record && waiting?.id === source.id)
+          useAudioTranscribeStore.setState({ source: { ...waiting, expiresAt: null } });
         setTranscriptDetails(detailsFrom(result));
         if (result.text && !result.record)
           toast.error(
@@ -363,6 +383,7 @@ export function useTranscription({
   const selectRecord = useCallback((record: TranscriptRecord) => {
     const version = ++transcriptVersion.current;
     setUndoable([]);
+    held.current = null;
     setTranscript(record.text);
     setTranscribedName(record.title);
     setTranscriptModel(record.model);
@@ -408,16 +429,26 @@ export function useTranscription({
       if (!transcriptRecord) return;
       const version = transcriptVersion.current;
       const { id } = transcriptRecord;
+      held.current ??= before;
+      newest.current = next;
       saving.current = saving.current.then(() =>
         saveTranscriptContent(id, next).then(
           (row) => {
-            if (transcriptVersion.current === version) setTranscriptRecord(row);
+            if (transcriptVersion.current !== version) return;
+            held.current = newest.current === next ? null : next;
+            setTranscriptRecord(row);
           },
           (error: unknown) => {
             toastFailure("Could not save the change", error);
-            if (transcriptVersion.current !== version) return;
-            show(before);
-            setUndoable((stack) => stack.filter((content) => content !== before));
+            // A later change carries this one, and its own save decides.
+            if (transcriptVersion.current !== version || newest.current !== next) return;
+            const kept = held.current ?? before;
+            held.current = null;
+            show(kept);
+            setUndoable((stack) => {
+              const at = stack.map(({ text }) => text).lastIndexOf(kept.text);
+              return at < 0 ? stack : stack.slice(0, at);
+            });
           },
         ),
       );
@@ -668,6 +699,7 @@ export function useTranscription({
     canFixWords: !timesPending,
     translateTranscript,
     writtenDown,
+    takeSource,
     live,
     heardLive,
     listenLive,

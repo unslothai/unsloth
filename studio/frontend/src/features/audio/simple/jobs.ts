@@ -15,6 +15,9 @@ export const JOB_WORKFLOW: Record<SimpleJob, AudioWorkflowId> = {
 
 export const isJob = (id: string): id is SimpleJob => id in JOB_WORKFLOW;
 
+export const workflowOfTool = (tool: SimpleTool): AudioWorkflowId =>
+  isJob(tool) ? JOB_WORKFLOW[tool] : tool;
+
 export const DESIGN_LINE =
   "Hello there. This is how I sound when I talk, when I tell a story, and when I ask you a question. So, what should I say next?";
 
@@ -27,7 +30,7 @@ interface OpenModel {
 
 const DESIGNS = /Qwen3-TTS.*VoiceDesign|MOSS-VoiceGenerator|Maya1|VoxCPM2/i;
 
-const NEEDS_DESCRIPTION = /VoiceDesign|MOSS-VoiceGenerator|Maya1/i;
+const NEEDS_DESCRIPTION = /Qwen3-TTS.*VoiceDesign|MOSS-VoiceGenerator|Maya1/i;
 
 const modesOf = (music: unknown): string[] | null => {
   const modes = (music as { modes?: { id?: string }[] } | null)?.modes;
@@ -61,7 +64,8 @@ export function fitsJob(
 const SOUNDS_ONLY = /-SFX|ControlFoley/i;
 const SOUNDS_TOO = /Stable-Audio-3-Medium|MiDashengLM-Gen/i;
 
-export const nameSings = (id: string) => !/Stable-Audio/i.test(id);
+export const nameSings = (id: string) =>
+  !/Stable-Audio|MiDashengLM-Gen/i.test(id);
 
 export function nameFitsJob(
   id: string,

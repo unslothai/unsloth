@@ -23,7 +23,7 @@ import {
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioConvertStore } from "../stores/audio-convert-store";
 import { useAudioMusicStore } from "../stores/audio-music-store";
-import { audioToolPanelsFor } from "../tools/registry";
+import { audioToolPanelsFor, isInstructionPanel } from "../tools/registry";
 import {
   audioModelContextFor,
   claimedOptionNames,
@@ -38,6 +38,8 @@ export function SettingsAhead({
   name,
   workflow,
   text,
+  style,
+  onStyle,
   described = false,
   music,
   rail,
@@ -46,6 +48,9 @@ export function SettingsAhead({
   name: string;
   workflow: AudioWorkflowId;
   text: string;
+  /** How it is said, which the box keeps whatever model is open. */
+  style: string;
+  onStyle: (style: string) => void;
   described?: boolean;
   music: MusicGeneration;
   rail: Omit<
@@ -78,10 +83,15 @@ export function SettingsAhead({
       specs: all.filter((spec) => !claimed.has(spec.name)),
       bare: panels.length === 0 && all.length === 0,
       panelValues: Object.fromEntries(
-        panels.map(({ id }) => [id, stored[toolValueKey(model, workflow, id)]]),
+        panels.map(({ id }) => [
+          id,
+          isInstructionPanel(id)
+            ? { instructions: style }
+            : stored[toolValueKey(model, workflow, id)],
+        ]),
       ),
     };
-  }, [options, workflow, ctx, stored, model]);
+  }, [options, workflow, ctx, stored, model, style]);
   return (
     <>
       {options && (
@@ -100,9 +110,11 @@ export function SettingsAhead({
             ctx={ctx}
             panelValues={panelValues}
             onPanel={(id, value) =>
-              useAudioCloneStore
-                .getState()
-                .setToolValue(toolValueKey(model, workflow, id), value)
+              isInstructionPanel(id)
+                ? onStyle((value as { instructions: string }).instructions)
+                : useAudioCloneStore
+                    .getState()
+                    .setToolValue(toolValueKey(model, workflow, id), value)
             }
             specs={specs}
             core={{ text }}

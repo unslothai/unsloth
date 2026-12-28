@@ -2,10 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-import type {
-  TranscriptDetails,
-  TranscriptSegment,
-  TranscriptWord,
+import {
+  type TranscriptDetails,
+  type TranscriptSegment,
+  type TranscriptWord,
+  paragraphs,
+  spaceBetween,
 } from "../transcript-model.ts";
 
 type Span = readonly [from: number, to: number];
@@ -259,16 +261,18 @@ export function spokenOf(
         (words[next].start + words[next].end) / 2 < until
       )
         next += 1;
-      out.words.push(
-        ...timed(
-          tokensOf(segment.text),
-          line,
-          segment,
-          words.slice(from, next),
-          from,
-          pauses,
-        ),
+      const said = timed(
+        tokensOf(segment.text),
+        line,
+        segment,
+        words.slice(from, next),
+        from,
+        pauses,
       );
+      const last = out.words[out.words.length - 1];
+      if (last && said[0])
+        said[0].space = spaceBetween(last.text, said[0].text);
+      out.words.push(...said);
     });
     out.timing = words.length > 0 ? "words" : "lines";
   }
@@ -400,9 +404,8 @@ export function fixWord(
     tokens.length === spoken.words.length && tokens[index].text === word.text;
   fixed.text = same
     ? splice(content.text, tokens[index], next)
-    : fixed.segments
-        .map(({ text }) => text.trim())
-        .filter(Boolean)
-        .join(" ");
+    : (paragraphs(
+        fixed.segments.map((item) => ({ ...item, speaker: undefined })),
+      )[0]?.text ?? "");
   return fixed;
 }

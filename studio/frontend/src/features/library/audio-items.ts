@@ -19,7 +19,7 @@ const MUSIC_MODES: Record<string, string> = { sfx: "Sound effect", edit: "Edit" 
 
 export const SPOKEN_ROLES: Record<string, string> = {
   story: "Story",
-  talk: "Conversation",
+  talk: "Podcast",
   long: "Reading",
 };
 

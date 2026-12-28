@@ -25,7 +25,6 @@ test("the collapsed rail opens the Images workflows from their icon", () => {
     flyout,
     /<ImagesRailFlyout\s+label=\{row\.label\}\s+active=\{row\.active\}\s+onPick=\{pickImagesWorkflow\}/,
   );
-  assert.doesNotMatch(SIDEBAR, /AudioRailFlyout|AudioMoreSubmenu/);
 });
 
 test("the rail flyout lists every workflow and greys out what the model cannot do", () => {

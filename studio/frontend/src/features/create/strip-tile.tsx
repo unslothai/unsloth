@@ -64,7 +64,6 @@ function StripTile({
         type="button"
         tabIndex={-1}
         aria-label={label}
-        aria-pressed={favorite}
         title={label}
         onClick={onFavorite}
         className={cn(BUTTON, "absolute left-0.5 top-0.5", !favorite && ON_HOVER)}

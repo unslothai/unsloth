@@ -60,6 +60,7 @@ class FakeRecorder {
 
 const stream = { getTracks: () => [{ stop() {} }] };
 let micOpens = 0;
+let playerPauses = 0;
 let loseMicrophone = () => {};
 let micDeviceId = "default";
 Object.defineProperty(globalThis, "navigator", {
@@ -79,6 +80,7 @@ const { openDictationMicrophone, stopStream } = loadWithStubs<
 >(
   new URL("../src/features/chat/adapters/studio-web-speech-dictation-adapter.ts", import.meta.url),
   {
+    "@/features/library/audio-playback": { pausePlayback: () => void playerPauses++ },
     "@/features/settings/stores/settings-dialog-store": {},
     "@/features/settings/stores/voice-settings-store": {
       useVoiceSettingsStore: { getState: () => ({ micDeviceId }) },
@@ -452,4 +454,12 @@ test("a microphone granted after stop is released, not recorded from", async () 
   attach();
   await stopped;
   assert.equal(session.status.type, "ended");
+});
+
+test("a clip that is playing pauses for the microphone, unless it was not wanted after all", async () => {
+  playerPauses = 0;
+  assert.equal(await openDictationMicrophone(() => false), null);
+  assert.equal(playerPauses, 0);
+  assert.equal(await openDictationMicrophone(() => true), stream);
+  assert.equal(playerPauses, 1);
 });

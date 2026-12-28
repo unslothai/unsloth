@@ -29,7 +29,7 @@
   transition: background-color 120ms;
 }
 .story-said:first-child {
-  margin-left: -0.24em;
+  margin-inline-start: -0.24em;
 }
 .story-said:hover {
   background: color-mix(in srgb, var(--tint) 20%, transparent);

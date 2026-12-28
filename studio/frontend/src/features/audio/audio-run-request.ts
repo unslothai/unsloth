@@ -34,11 +34,14 @@ export function clipReference(clip: {
   duration_s: number | null;
   workflow?: string | null;
   reference_name?: string | null;
+  settings?: Record<string, unknown> | null;
 }): AudioSourceSelection {
-  // Only speech is a transcript, not a Music description, Convert label, or file name.
+  // Only speech is a transcript, not a Music description, Convert label, or file name, and only while all of it is heard.
   const spoken =
+    clip.settings?.cut !== true &&
     clip.workflow !== "music" &&
     clip.workflow !== "convert" &&
+    clip.workflow !== "separate" &&
     clip.prompt !== clip.reference_name;
   return {
     kind: "clip",

@@ -27,7 +27,7 @@ test("the Audio page offers Speak, Clone, Edit, Convert, Music, Separate and Tra
   );
   assert.deepEqual(
     AUDIO_WORKFLOWS.map((tab) => tab.label),
-    ["Speech", "Copied voice", "Edit words", "Change voice", "Music", "Split song", "Transcribe"],
+    ["Speech", "Copied voice", "Edit words", "Change voice", "Music", "Clean & split", "Transcribe"],
   );
 });
 

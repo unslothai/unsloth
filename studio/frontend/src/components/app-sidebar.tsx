@@ -3560,6 +3560,7 @@ export function AppSidebar() {
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
+    useCreateView.getState().setFavorites(false);
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });
     closeMobileIfOpen();

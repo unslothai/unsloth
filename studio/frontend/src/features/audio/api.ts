@@ -201,6 +201,18 @@ export async function listAudioGallery(
   return parseJson<AudioGalleryListResponse>(response);
 }
 
+/** One clip in full: the list leaves the lines out of a long story. Null when it is gone. */
+export async function getAudioClip(
+  id: string,
+): Promise<AudioGalleryClip | null> {
+  const response = await authFetch(
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
+  );
+  return response.status === 404
+    ? null
+    : parseJson<AudioGalleryClip>(response);
+}
+
 export async function setAudioClipFlags(
   id: string,
   flags: { archived?: boolean },

@@ -74,7 +74,6 @@ export type AudioGenerationPhase =
 
 export type AudioGenerationPresentation = {
   status: string;
-  actionLabel: string;
   canStop: boolean;
 };
 
@@ -86,31 +85,26 @@ export function audioGenerationPresentation(
     case "preparing":
       return {
         status: "Preparing audio…",
-        actionLabel: "Preparing…",
         canStop: false,
       };
     case "switching":
       return {
         status: detail || "Switching model…",
-        actionLabel: "Stop",
         canStop: true,
       };
     case "generating":
       return {
         status: "Generating audio…",
-        actionLabel: "Stop",
         canStop: true,
       };
     case "stopping":
       return {
         status: "Stopping audio…",
-        actionLabel: "Stopping…",
         canStop: false,
       };
     case "finishing":
       return {
         status: "Finishing audio…",
-        actionLabel: "Finishing…",
         canStop: false,
       };
     case null:
@@ -586,16 +580,6 @@ type SttResidencyStatus = SttEngineResidency & {
   mtmd?: SttEngineResidency;
   audiocpp?: SttEngineResidency;
 };
-
-export function resolveSttLoadedModel(
-  status: SttResidencyStatus,
-  selectedEngine: SttEngine | null,
-  preserveSelected: boolean,
-): string | null {
-  return (
-    resolveSttResidency(status, selectedEngine, preserveSelected)?.model ?? null
-  );
-}
 
 export interface SttResidency {
   model: string;

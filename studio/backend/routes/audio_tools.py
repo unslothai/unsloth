@@ -18,7 +18,7 @@ from typing import Any, Literal, Optional, TypeVar
 from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.background import BackgroundTask
 
 from auth.authentication import get_current_subject
@@ -133,7 +133,7 @@ def _model_options(model_id: str) -> Optional[dict[str, Any]]:
         model = resolve(model_id)
     if model is None or model.unsupported:
         return None
-    return model_info_fields(model)
+    return {"audio_type": model.audio_type, **model_info_fields(model)}
 
 
 @router.get("/audio/model-options")
@@ -160,6 +160,17 @@ async def get_audio_model_options(
     if fields is None:
         raise HTTPException(status_code = 404, detail = "Nothing is known about this model yet.")
     return {**fields, "active_model": model}
+
+
+@router.get("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
+async def get_gallery_audio(audio_id: str, current_subject: str = Depends(get_current_subject)):
+    """One clip in full, with the lines the list leaves out of a long story."""
+
+    def _read() -> dict:
+        path, meta = _owned(audio_id)
+        return audio_gallery._record(audio_id, meta, directory = path.parent)
+
+    return AudioGalleryItem(**await _run(_read))
 
 
 @router.get("/audio/gallery/{audio_id}/download")
@@ -285,18 +296,24 @@ async def process_gallery_audio(
         scratch, meta, info = _processed(audio_id, spec)
         try:
             settings = dict(meta["settings"]) if isinstance(meta.get("settings"), dict) else {}
+            seconds = float(meta["duration_s"])
+            start, end = audio_process.trim_range(seconds, body.start_s, body.end_s)
             if "lines" in settings:
-                settings["lines"] = audio_process.shifted_lines(
-                    settings["lines"],
-                    *audio_process.trim_range(float(meta["duration_s"]), body.start_s, body.end_s),
-                )
+                settings["lines"] = audio_process.shifted_lines(settings["lines"], start, end)
+            if start > 0 or end < seconds:
+                # Its prompt says more than can still be heard.
+                settings["cut"] = True
+            role, workflow = meta.get("role"), audio_gallery._workflow(meta)
+            if role not in _JOIN_GAP_SECONDS and workflow != "separate":
+                # A story and a part of a song are known by their role.
+                role = "effect"
             keep = ("prompt", "model", "audio_type", "reference_name", "voice_id")
             return _saved(
                 scratch,
                 {
                     **{key: meta.get(key) for key in keep},
-                    "workflow": audio_gallery._workflow(meta),
-                    "role": "effect",
+                    "workflow": workflow,
+                    "role": role,
                     "source_clip_id": audio_id,
                     "settings": {**settings, "process": spec},
                 },
@@ -326,10 +343,16 @@ class AudioJoinRequest(BaseModel):
     lines: list[AudioJoinLine] = Field(..., min_length = 1, max_length = 2000)
     kind: Literal["story", "talk", "long"]
     prompt: str = Field(..., min_length = 1, max_length = 1_000_000)
-    title: Optional[str] = Field(None, max_length = 300)
+    title: Optional[str] = Field(None, description = "Kept up to 300 characters")
     keep_parts: bool = Field(
         False, description = "Keep the parts too; a clip from your history always stays"
     )
+
+    @field_validator("title")
+    @classmethod
+    def _short(cls, title: Optional[str]) -> Optional[str]:
+        # Cut, not refused: a heading can run long, and by now every line is made.
+        return title and title[:300]
 
 
 _SHARED_SETTINGS = ("language", "instructions", "voice", "options", "speed", "temperature")
@@ -368,7 +391,8 @@ async def join_gallery_audio(
             if audio_gallery._is_part(line.clip_id):
                 os.utime(path)
             gap = _JOIN_GAP_SECONDS[body.kind] if line.gap_s is None else line.gap_s
-            parts.append(audio_process.JoinPart(path, gap))
+            voice = None if body.kind == "long" else line.voice or line.speaker
+            parts.append(audio_process.JoinPart(path, gap, voice))
             metas.append(meta)
         scratch = _scratch()
         try:

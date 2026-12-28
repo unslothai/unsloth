@@ -169,9 +169,12 @@ def _release_recordings(directory: Path, input_ids: set[str]) -> None:
 
 def save(result: dict, title: str) -> dict:
     transcript_id = uuid.uuid4().hex
+    if (result.get("source") or {}).get("kind") not in ("clip", "voice"):
+        # A file's name may come with its folder; a clip's is its text, slashes and all.
+        title = title.replace("\\", "/").rsplit("/", 1)[-1]
     record = {
         "id": transcript_id,
-        "title": title.replace("\\", "/").rsplit("/", 1)[-1][:255] or "Recording",
+        "title": title[:255] or "Recording",
         "text": result["text"],
         "model": result["model"],
         "duration": result.get("duration"),

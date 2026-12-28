@@ -81,6 +81,7 @@ import {
 import { audioWorkflowOptions } from "./audio-items";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
+import { searchNames, shownName } from "./shown-name";
 import { useLibraryStore } from "./store";
 import {
   SORT_STATES,
@@ -152,7 +153,7 @@ type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
 
-const nameHaystack = createHaystackCache((entry: { name: string }) => [entry.name]);
+const nameHaystack = createHaystackCache(searchNames);
 
 function nameMatches(entry: { name: string }, terms: readonly string[]): boolean {
   return terms.length === 0 || haystackHasTerms(nameHaystack(entry), terms);
@@ -385,7 +386,7 @@ function LibraryView({
       pool = searching || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
       if (sort.key === "modified") return sort.desc ? pool : pool.reverse();
     }
-    return [...pool].sort(compareBySort(sort));
+    return [...pool].sort(compareBySort(sort, shownName));
   }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
 
   const visibleFolders = useMemo(() => {
@@ -627,7 +628,8 @@ function LibraryView({
   }
 
   async function submitName(name: string) {
-    if (!nameDialog) return;
+    // Left as it was, a title in the clip's own words must not become its name.
+    if (!nameDialog || name === nameDialogProps.initialValue) return;
     try {
       if (nameDialog.mode === "rename") {
         const { target } = nameDialog;
@@ -692,7 +694,7 @@ function LibraryView({
     const source = target.item.id.split(":", 1)[0]!;
     const fromChat = target.item.threadId || target.item.projectId;
     return {
-      title: t("library.dialog.deleteTitle", { name: target.item.name }),
+      title: t("library.dialog.deleteTitle", { name: shownName(target.item) }),
       description: t(
         (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
       ),
@@ -1020,7 +1022,7 @@ function LibraryView({
           ),
           submitLabel: t("common.rename"),
           initialValue:
-            nameDialog.target.kind === "item" ? nameDialog.target.item.name : nameDialog.target.folder.name,
+            nameDialog.target.kind === "item" ? shownName(nameDialog.target.item) : nameDialog.target.folder.name,
         }
       : {
           title: t("library.menu.newFolder"),
@@ -1139,6 +1141,7 @@ function LibraryView({
           // Sized to its pills, and scrolls sideways rather than squashing them in a narrow window.
           <div
             ref={selectionBar}
+            data-bottom-bar=""
             role="toolbar"
             aria-label={t("library.selection.countOfTotal", { count: selectedCount, total: orderedKeys.length })}
             tabIndex={-1}

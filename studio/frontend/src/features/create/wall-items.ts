@@ -99,7 +99,7 @@ export function pastPromptItems(
 }
 
 const NOUNS: Record<WallMedia, [one: string, many: string]> = {
-  image: ["picture", "pictures"],
+  image: ["image", "images"],
   video: ["video", "videos"],
   audio: ["clip", "clips"],
 };
@@ -200,6 +200,24 @@ export function leaving(item: LibraryItem, items: readonly LibraryItem[]) {
   if (item.audio?.workflow === "separate") return { gone: members, next: null };
   const next = members.find(({ id }) => id !== item.id)?.id ?? null;
   return { gone: [item], next };
+}
+
+/** What the open picture is among. One that left the list, or was just made from it, keeps the others at its side. */
+export function beside(
+  open: LibraryItem | null,
+  listed: readonly LibraryItem[],
+  before: readonly LibraryItem[],
+  items: readonly LibraryItem[],
+): readonly LibraryItem[] {
+  if (!open || listed.some(({ id }) => id === open.id)) return listed;
+  const now = new Map(items.map((item) => [item.id, item]));
+  const kept = before.flatMap(({ id }) => {
+    const item = now.get(id);
+    return item && !item.archived ? [item] : [];
+  });
+  return kept.length === 0 || kept.some(({ id }) => id === open.id)
+    ? kept
+    : [open, ...kept];
 }
 
 export const starredGroups = (

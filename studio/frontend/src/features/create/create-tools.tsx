@@ -222,12 +222,19 @@ export function ToolBar({
   ...list
 }: ToolList & { className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the open tool scrolls into sight when it changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the open tool scrolls into sight when it or the width changes
   useLayoutEffect(() => {
     const el = ref.current;
-    const on = el?.querySelector<HTMLElement>("[aria-pressed=true]");
-    if (el && on)
-      el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
+    if (!el) return;
+    const show = () => {
+      const on = el.querySelector<HTMLElement>("[aria-pressed=true]");
+      if (on)
+        el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
+    };
+    show();
+    const observer = new ResizeObserver(show);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [list.value]);
   const measure = useEdgeFades(ref, list.value);
   return (

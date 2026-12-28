@@ -69,18 +69,25 @@ test("an old clip gives back its voice and settings, but not its seed", () => {
       "voice",
     ),
     {
-      voice: { ready: "af_heart" },
+      voice: { source: "builtin", voiceId: null, builtin: "af_heart" },
       instructions: "Calm",
       language: "en",
       temperature: 0.7,
       options: { speed: 1.2 },
     },
   );
+  assert.deepEqual(clipRecipe({ voice_id: "v1" }, null)?.voice, {
+    source: "saved",
+    voiceId: "v1",
+    builtin: null,
+  });
+  // Made in the model's own voice, so not in the one that is picked now.
   assert.deepEqual(
-    clipRecipe({ voice_id: "v1", reference_name: "Walter" }, null)?.voice,
+    clipRecipe({ settings: { max_tokens: 2048 } }, null)?.voice,
     {
-      saved: "v1",
-      name: "Walter",
+      source: "builtin",
+      voiceId: null,
+      builtin: null,
     },
   );
 });

@@ -47,6 +47,30 @@ const SECTIONS =
   /\[\s*(?:intro|verse|pre-?chorus|chorus|refrain|hook|bridge|drop|break|solo|inst(?:rumental)?|outro|end)\b[^\]\n]*\]/i;
 export const isLyrics = (text: string) => SECTIONS.test(text);
 
+const oneLine = (text: string) => text.trim().split(/\s+/).join(" ");
+
+/** What a song was made from. Its prompt is the description, or without one the start of its lyrics on one line. */
+export function songRecipe(clip: {
+  prompt: string;
+  settings?: Record<string, unknown> | null;
+}): { lyrics: string; about: string; durationS: number | null } {
+  const { lyrics: kept, duration_s: length } = clip.settings ?? {};
+  const lyrics =
+    typeof kept === "string" && kept.trim()
+      ? kept.trim()
+      : isLyrics(clip.prompt)
+        ? clip.prompt
+        : "";
+  return {
+    lyrics,
+    about:
+      lyrics && oneLine(lyrics).startsWith(oneLine(clip.prompt))
+        ? ""
+        : clip.prompt,
+    durationS: typeof length === "number" ? length : null,
+  };
+}
+
 export interface LyricLine {
   text: string;
   section: string | null;

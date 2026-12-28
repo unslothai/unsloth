@@ -37,6 +37,7 @@ import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
 import {
   CONVERT_EXPIRED_MESSAGE,
+  RECORDING_GONE,
   REFERENCE_EXPIRED_MESSAGE,
 } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
@@ -390,7 +391,7 @@ export function useConvertGeneration({
             : targetHandle
           ).current?.markExpired();
         }
-        return REFERENCE_EXPIRED_MESSAGE;
+        return RECORDING_GONE;
       },
       setError: setGenerationError,
       onEnd: () => setRunningNotice(null),

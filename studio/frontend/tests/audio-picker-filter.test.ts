@@ -12,7 +12,7 @@ const { audioModelsForTask, isMusicGenerationModel } = await import(
   "../src/features/audio/catalog.ts"
 );
 
-const { AUDIO_CPP_MODELS, audioCppModelSpeaks, audioCppWorkflowsFor } =
+const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } =
   await import("../src/features/audio/audio-cpp-catalog.ts");
 const { searchRowFitsDevice } = await import(
   "../src/features/model-picker/components/model-selector/recommended-fit.ts"
@@ -101,7 +101,6 @@ test("voice conversion models list on Convert only; Chatterbox and Vevo2 on Clon
       workflows,
       name,
     );
-    assert.equal(audioCppModelSpeaks(id), false, name);
   }
   assert.deepEqual(
     workflowsFor({
@@ -124,7 +123,7 @@ test("voice conversion models list on Convert only; Chatterbox and Vevo2 on Clon
 test("Speak's catalog rows leave out the clone-only models", () => {
   const speakIds = audioModelsForTask("tts")
     .map((model) => model.id)
-    .filter((id) => audioCppModelSpeaks(id));
+    .filter((id) => listsOn({ id }, "speak"));
   assert.ok(speakIds.includes("audio-cpp/audio.cpp-gguf/VoxCPM2-GGUF"));
   assert.ok(speakIds.includes("audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF"));
   for (const cloneOnly of [
@@ -339,7 +338,6 @@ test("every seeded audio GGUF lists on exactly the pages it runs on", () => {
   for (const model of AUDIO_CPP_MODELS) {
     const workflows = audioCppWorkflowsFor(model);
     assert.deepEqual(listed(model.id.split("/").pop() ?? ""), workflows, model.id);
-    assert.equal(audioCppModelSpeaks(model.id), workflows.includes("speak"), model.id);
   }
   assert.deepEqual(listed("Fish-Audio-S2-Pro-GGUF"), ["speak", "clone"]);
   assert.deepEqual(listed("MioTTS-1.7B-GGUF"), ["clone"]);

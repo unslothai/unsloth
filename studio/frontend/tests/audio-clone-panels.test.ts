@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AudioModelContext } from "../src/features/audio/tools/types.ts";
+import { panelsOf } from "./helpers/audio-panels.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -16,7 +17,6 @@ const {
   toolValueKey,
 } = await import("../src/features/audio/tools/select.ts");
 const {
-  CLONE_PANEL_LOGIC,
   COSYVOICE_INSTRUCTION_MISSING,
   EMOTION_AUDIO_MISSING,
   SAVED_VOICE_DELETED,
@@ -59,7 +59,7 @@ const shown = (
   workflow: "speak" | "clone" = "clone",
   extra = {},
 ) =>
-  CLONE_PANEL_LOGIC.filter((panel) =>
+  panelsOf("clone").filter((panel) =>
     panelApplies(panel, workflow, ctx({ audioFamily: family, ...extra })),
   ).map((panel) => panel.id);
 
@@ -586,7 +586,7 @@ test("Clone's blockers come in rail order", () => {
   assert.equal(cloneBlocker(base)?.kind, "reference");
   assert.equal(
     cloneBlocker({ ...base, referenceExpired: true })?.reason,
-    "This reference expired.",
+    "That recording is no longer kept here.",
   );
   const reference = {
     kind: "input" as const,
@@ -638,7 +638,7 @@ test("deleting the selected saved voice clears Speak's pick", () => {
   const page = readSrc("features/audio/audio-page.tsx");
   assert.match(
     page,
-    /if \(voiceIsGone\)\s*handleToolValueChange\("speak-voice", \{ source: "builtin", voiceId: null, builtin: null \}\);/,
+    /if \(pickIsGone\)\s*handleToolValueChange\("speak-voice", \{ source: "builtin", voiceId: null, builtin: null \}\);/,
   );
 });
 

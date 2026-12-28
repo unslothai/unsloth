@@ -2157,7 +2157,21 @@ def test_speech_api_music_default_is_thirty_seconds():
         )
         == 750
     )
-    assert ri._tts_max_new_tokens(payload, None, audio_type = "audiocpp_music") == 240 * 25
+    assert ri._tts_max_new_tokens(payload, None, audio_type = "audiocpp_music") == 8192
+
+
+def test_a_token_budget_reaches_each_music_models_own_longest_and_no_further():
+    import routes.inference as ri
+    from models.inference import ChatCompletionRequest
+
+    asked = ChatCompletionRequest(messages = [{"role": "user", "content": "x"}], max_tokens = 10**6)
+    budget = ri._tts_max_new_tokens(asked, None, audio_type = "audiocpp_music")
+    for family, longest in (("ace_step", 600.0), ("minimax_music3", 360.0), ("heartmula", 240.0)):
+        b, srv = _backend_with(_speech_model(family, music = acm.MUSIC_SPECS[family]), MUSIC_REPLY)
+        b.generate_audio_response("[verse] oh", instructions = "rock", max_new_tokens = budget)
+        request = srv.calls[-1][1]["request"]
+        sent = {**(request.get("options") or {}), **request}
+        assert sent["duration_seconds"] == longest
 
 
 def test_public_id_of_an_audio_cpp_model_is_the_id_itself():
@@ -2658,6 +2672,24 @@ def test_a_failed_hub_listing_does_not_record_a_cached_guess(hub, monkeypatch):
     assert acm.resolve(row, "small/Q8_0").from_hub is False
     acm.download_target(row, "small/Q8_0")
     assert acm._job_rows == {}
+
+
+def test_an_official_model_the_hub_did_not_answer_for_is_asked_for_again_soon(hub, monkeypatch):
+    _online(monkeypatch, "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf")
+    answers = acm._hub_listing
+    now = [1000.0]
+    monkeypatch.setattr(acm.time, "monotonic", lambda: now[0])
+
+    def refused(*_args, **_kw):
+        raise OSError("429 Too Many Requests")
+
+    monkeypatch.setattr(acm, "_hub_listing", refused)
+    acm.forget()
+    row = f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF"
+    assert acm.resolve(row) is None
+    monkeypatch.setattr(acm, "_hub_listing", answers)
+    now[0] += 21
+    assert acm.resolve(row) is not None
 
 
 def test_a_folder_of_an_unknown_family_still_records_its_row(hub, monkeypatch):
