@@ -166,7 +166,7 @@ def test_fullgraph_compile_has_no_breaks_and_matches_eager(N):
 
     packed, scale, gs = _random_nvfp4(384, 256, "cuda")
     step = lambda X: N.nvfp4_linear(X, packed, scale, gs).float().square().mean()
-    # T4 (sm_75) trains in fp16: Inductor has no native bf16 there.
+    # Inductor has no native bf16 on T4 (sm_75).
     dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
     X = torch.randn(64, 256, device = "cuda", dtype = dtype, requires_grad = True)
     step(X).backward()
@@ -176,7 +176,7 @@ def test_fullgraph_compile_has_no_breaks_and_matches_eager(N):
     assert torch._dynamo.explain(step)(X).graph_break_count == 0
     torch._dynamo.reset()
     compiled = torch.compile(step, fullgraph = True)
-    for rows in (16, 48, 64):  # dynamic-shape recompiles must stay correct
+    for rows in (16, 48, 64):
         Xr = torch.randn(rows, 256, device = "cuda", dtype = dtype, requires_grad = True)
         compiled(Xr).backward()
     compiled(X).backward()

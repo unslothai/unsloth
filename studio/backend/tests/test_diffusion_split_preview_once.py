@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Both split previews share one refinement; the image load re-asks after a LoRA bake (CPU, fake refine)."""
-
 from __future__ import annotations
 
 import ast
@@ -94,7 +92,9 @@ def test_image_load_asks_again_after_a_lora_bake():
                 found = True
     assert found
     source = ast.unparse(tree)
-    assert "split_expected = _layer_split_expected(pipe, plan, split_refine)" in source
+    # before the bake and after it
+    ask = "split_expected = _cut_expected(pipe, plan, fam, target, split_refine, split_speed)"
+    assert source.count(ask) == 2
     assert "_companion_split_expected(pipe, plan, split_refine)" in source
 
 

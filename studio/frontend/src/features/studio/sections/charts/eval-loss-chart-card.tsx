@@ -2,30 +2,29 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-} from "@/components/ui/chart";
+import { ChartContainer } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
 import { useT } from "@/i18n";
 import { ChartAverageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactElement } from "react";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { type ReactElement, memo, useCallback, useMemo } from "react";
+import { Line, LineChart, XAxis, YAxis } from "recharts";
+import {
+  CHART_GRID,
+  CHART_LEGEND,
+  metricTickFormatter,
+  stepTickFormatter,
+  useStepTooltip,
+} from "./chart-parts";
 import {
   CHART_CONTAINER_CLASS,
   DEFAULT_CHART_MARGIN,
   DEFAULT_Y_AXIS_WIDTH,
-  formatAxisMetric,
   formatMetric,
-  formatStepTick,
   placeholderEvalData,
 } from "./utils";
 
-export function EvalLossChartCard({
+export const EvalLossChartCard = memo(function EvalLossChartCard({
   data,
   domain,
   ticks,
@@ -39,9 +38,21 @@ export function EvalLossChartCard({
   evalEnabled: boolean;
 }): ReactElement {
   const t = useT();
-  const evalLossConfig = {
-    loss: { label: t("studio.charts.evalLoss"), color: "#ef4444" },
-  } satisfies ChartConfig;
+  const evalLossConfig = useMemo<ChartConfig>(
+    () => ({
+      loss: { label: t("studio.charts.evalLoss"), color: "#ef4444" },
+    }),
+    [t],
+  );
+  const tooltip = useStepTooltip(
+    useCallback(
+      (_value, _name, item) => [
+        formatMetric(Number(item?.payload?.loss)),
+        t("studio.charts.evalLoss"),
+      ],
+      [t],
+    ),
+  );
 
   return (
     <Card data-tour="studio-eval-loss" size="sm">
@@ -58,7 +69,7 @@ export function EvalLossChartCard({
               accessibilityLayer={true}
               margin={DEFAULT_CHART_MARGIN}
             >
-              <CartesianGrid vertical={false} strokeDasharray="3 3" />
+              {CHART_GRID}
               <XAxis
                 dataKey="step"
                 type="number"
@@ -71,7 +82,7 @@ export function EvalLossChartCard({
                 axisLine={false}
                 tickMargin={8}
                 fontSize={10}
-                tickFormatter={(value) => formatStepTick(Number(value))}
+                tickFormatter={stepTickFormatter}
                 interval="preserveStartEnd"
               />
               <YAxis
@@ -83,23 +94,9 @@ export function EvalLossChartCard({
                 tickCount={5}
                 fontSize={10}
                 width={DEFAULT_Y_AXIS_WIDTH}
-                tickFormatter={(value) => formatAxisMetric(Number(value))}
+                tickFormatter={metricTickFormatter}
               />
-              <ChartTooltip
-                content={
-                  <ChartTooltipContent
-                    labelFormatter={(_value, payload) =>
-                      t("studio.charts.step", {
-                        step: payload?.[0]?.payload?.step ?? "",
-                      })
-                    }
-                    formatter={(_value, _name, item) => [
-                      formatMetric(Number(item?.payload?.loss)),
-                      t("studio.charts.evalLoss"),
-                    ]}
-                  />
-                }
-              />
+              {tooltip}
               <Line
                 type="monotone"
                 dataKey="loss"
@@ -110,7 +107,7 @@ export function EvalLossChartCard({
                 connectNulls={true}
                 isAnimationActive={false}
               />
-              <ChartLegend content={<ChartLegendContent />} />
+              {CHART_LEGEND}
             </LineChart>
           </ChartContainer>
         ) : (
@@ -124,7 +121,7 @@ export function EvalLossChartCard({
                 accessibilityLayer={true}
                 margin={DEFAULT_CHART_MARGIN}
               >
-                <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                {CHART_GRID}
                 <XAxis
                   dataKey="step"
                   type="number"
@@ -174,4 +171,4 @@ export function EvalLossChartCard({
       </CardContent>
     </Card>
   );
-}
+});

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention sink path adds its clipped keys back inside the attention kernel (RFOLD): one launch and one
-pass over the output less per call, ``UNSLOTH_DIFFUSION_INT8_ATTENTION_RESID_FOLD=0`` keeps unsloth_i8resid."""
-
 from __future__ import annotations
 
 import ctypes
@@ -35,8 +32,6 @@ def _params(ptx: bytes) -> int:
 
 @pytest.mark.skipif(not _nvrtc_archs(), reason = "NVRTC ships with the CUDA builds of torch")
 def test_every_card_config_compiles_the_folded_sink_kernel():
-    """Each measured card config and head dim builds the folded kernel: the sink kernel's inputs plus the clipped
-    keys' indices, residuals and row stride."""
     archs = _nvrtc_archs()
     built = 0
     for cap, by_dim in I.KERNEL_CONFIGS.items():
@@ -54,7 +49,7 @@ def test_every_card_config_compiles_the_folded_sink_kernel():
 
 
 def test_the_fold_stages_its_keys_inside_the_tile_buffers():
-    """RF clipped keys (int8 K row, fp32 residual row, K scale) fit the free tile buffers of every config."""
+    """RF clipped keys must fit the free tile buffers of every config."""
     for by_dim in I.KERNEL_CONFIGS.values():
         for head_dim, config in by_dim.items():
             stages = int(config["stages"]) * (
@@ -94,7 +89,7 @@ def test_a_folded_sink_call_is_one_launch():
     I._launch_attention(_plan(True, seen), 0, 77, 0, True)
     assert [s[0] for s in seen] == ["attn"]
     args = seen[0][2]
-    # the sink kernel's pointers, then the clipped keys' indices and residuals and their row stride
+    # Sink pointers, then clipped keys' indices, residuals and row stride.
     assert args[-5:] == (9000, 12000, 10000, 11000, 5)
 
 
@@ -116,8 +111,7 @@ def test_without_sinks_nothing_changes():
 
 
 def test_a_warm_plan_follows_the_kill_switch(monkeypatch):
-    """The switch flipped in a running process reaches the next call on a shape that already has a plan: the plan
-    lookup is keyed on it (the kernel cache always was), so a warm shape does not keep the folded kernel."""
+    """The plan lookup must be keyed on the switch, as the kernel cache is."""
     torch = pytest.importorskip("torch")
     built: list = []
 
@@ -153,8 +147,6 @@ def test_a_warm_plan_follows_the_kill_switch(monkeypatch):
 
 
 def test_a_flipped_switch_races_its_own_kernel(monkeypatch):
-    """The plan's sink-path verdict (accuracy + timing) belongs to its kernel: after the fold switch flips, the new
-    plan races again instead of inheriting the folded kernel's verdict."""
     import contextlib
 
     torch = pytest.importorskip("torch")

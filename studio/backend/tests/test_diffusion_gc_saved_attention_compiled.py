@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saved-attention checkpoint around a compiled block matches a plain checkpoint (pytorch #201158)."""
-
 from __future__ import annotations
 
 import pytest
@@ -46,8 +44,6 @@ class _Lora(torch.nn.Module):
 
 
 class _Block(torch.nn.Module):
-    """No grad reaches q / k / v, so the attention output is a compiled-graph intermediate."""
-
     def __init__(
         self,
         dim = 64,
@@ -95,7 +91,7 @@ def test_saved_attention_around_a_compiled_block_keeps_gradients(monkeypatch):
     assert saving.context_fn is not None
     plain = gb._Checkpoint(save_attention = False)
     kept = _grads(saving)
-    assert saving.saved_attention == 1  # the 1024-key attention really was kept
+    assert saving.saved_attention == 1
     expected = _grads(plain)
     for got, want in zip(kept, expected):
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)

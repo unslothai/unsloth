@@ -164,8 +164,7 @@ def test_uninstall_removes_hf_cache_only_when_ticked(harness, tmp_path, flags, d
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
 @pytest.mark.parametrize("name", ["$HFX", "o'c%HFX%", "%%HFX"])
 def test_uninstall_skips_paths_ntpath_expands_differently(harness, tmp_path, name) -> None:
-    # huggingface_hub would read these literally or differently from ExpandEnvStrings, so neither
-    # the literal folder nor the %-expanded one may be touched.
+    # huggingface_hub reads these literally or unlike ExpandEnvStrings, so neither folder may go.
     literal, _ = _seed(tmp_path / name)
     seeded = [literal]
     if "%HFX%" in name:
@@ -179,7 +178,7 @@ def test_uninstall_skips_paths_ntpath_expands_differently(harness, tmp_path, nam
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
 @pytest.mark.parametrize("hf_home, rel", [(None, ".cache/huggingface"), ("~\\hf", "hf")])
 def test_uninstall_home_follows_userprofile(harness, tmp_path, hf_home, rel) -> None:
-    # Path.home() reads USERPROFILE (here with "/"), not the known-folder profile NSIS calls $PROFILE.
+    # Path.home() reads USERPROFILE, not the known-folder profile NSIS calls $PROFILE.
     home, _ = _seed(tmp_path, tmp_path / rel)
     _run(harness, hf_home, "/TICK", profile = tmp_path.as_posix())
     assert not (home / "hub" / "models--a").exists()
@@ -189,7 +188,7 @@ def test_uninstall_home_follows_userprofile(harness, tmp_path, hf_home, rel) -> 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
 def test_uninstall_does_not_expand_a_tilde_a_variable_introduced(harness, tmp_path) -> None:
-    # expanduser runs before expandvars, so %HFX% -> "~\\hf" stays relative for huggingface_hub.
+    # expanduser runs before expandvars, so a ~ from a variable stays relative.
     home, _ = _seed(tmp_path, tmp_path / "hf")
     _run(harness, "%HFX%", "/TICK", profile = str(tmp_path), HFX = "~\\hf")
     assert (home / "hub" / "models--a" / "f").exists()
@@ -198,7 +197,7 @@ def test_uninstall_does_not_expand_a_tilde_a_variable_introduced(harness, tmp_pa
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
 @pytest.mark.parametrize("var", ["HF_HOME", "XDG_CACHE_HOME", "USERPROFILE"])
 def test_uninstall_rejects_a_drive_relative_home(harness, tmp_path, var) -> None:
-    # huggingface_hub reads "X:" as X:'s current directory; "X:" + "\\hub" would be the drive root.
+    # huggingface_hub reads "X:" as X:'s current directory.
     _run(harness, None, "/DUMP", **{var: tmp_path.drive})
     assert (harness / "resolved.txt").read_text() == "|"
 

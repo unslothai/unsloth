@@ -1,24 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-MTok prices; calculate_cost maps usage to USD, cache writes 1.25x (5m) or 2x (1h), reads 0.1x."""
-
 from __future__ import annotations
 
 import datetime as _dt
 from typing import Any, Optional
 
-# Per-MTok base USD. Cache multipliers apply to `input_per_mtok` (not absolute prices), per Anthropic docs.
+# USD per million tokens; cache multipliers apply to input_per_mtok.
 ANTHROPIC_PRICING: dict[str, dict[str, float]] = {
     "claude-fable-5": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
     "claude-mythos-5": {"input_per_mtok": 10.0, "output_per_mtok": 50.0},
     "claude-opus-5": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
-    # Standard rate; the launch rate below applies until 2026-09-01.
+    # Standard rate; _LAUNCH_PRICING applies until 2026-09-01.
     "claude-sonnet-5": {"input_per_mtok": 3.0, "output_per_mtok": 15.0},
     "claude-opus-4-8": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-7": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-6": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
-    # Alias bare + dated id: backend defaults use the bare form, which won't prefix-match the dated key.
+    # Backend defaults use the bare id, which would not prefix-match the dated key.
     "claude-opus-4-5": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-5-20251101": {"input_per_mtok": 5.0, "output_per_mtok": 25.0},
     "claude-opus-4-1": {"input_per_mtok": 15.0, "output_per_mtok": 75.0},
@@ -33,7 +31,6 @@ ANTHROPIC_PRICING: dict[str, dict[str, float]] = {
 }
 
 OPENAI_PRICING: dict[str, dict[str, float]] = {
-    # Per developers.openai.com pricing; long_context_* applies past the threshold (272k).
     "gpt-5.6-sol": {
         "input_per_mtok": 5.0,
         "output_per_mtok": 30.0,
@@ -77,32 +74,30 @@ OPENAI_PRICING: dict[str, dict[str, float]] = {
     # chat-latest aliases gpt-5.5.
     "gpt-5.3-chat-latest": {"input_per_mtok": 5.0, "output_per_mtok": 30.0},
     "chat-latest": {"input_per_mtok": 5.0, "output_per_mtok": 30.0},
-    # o-series / gpt-4.5 are left off the pricing page
 }
 
 ANTHROPIC_CACHE_5M_WRITE_MULT = 1.25
 ANTHROPIC_CACHE_1H_WRITE_MULT = 2.0
 ANTHROPIC_CACHE_READ_MULT = 0.1
-# Fast mode: Opus 5 / 4.8 only, 2x input + output. Opus 4.6 bills standard.
 ANTHROPIC_FAST_MODE_MULT = 2.0
 ANTHROPIC_FAST_MODE_MULT_BY_MODEL = {
     "claude-opus-5": 2.0,
     "claude-opus-4-8": 2.0,
 }
 
-# OpenAI: cache reads 0.1x; cache writes pay input price.
+# OpenAI cache writes pay the input price.
 OPENAI_CACHE_READ_MULT = 0.1
 
-# Server-tool surcharges. Anthropic code_exec: $0.05/hr marginal (50 free hours/day per org, not shown here).
+# The 50 free code-execution hours per day per org are not deducted.
 ANTHROPIC_WEB_SEARCH_USD_PER_1K = 10.0
 ANTHROPIC_CODE_EXEC_USD_PER_HOUR = 0.05
 
-# OpenAI container bills per memory tier; report the 1g default ($0.09/hr) since the tier isn't surfaced to the ledger.
+# The container memory tier is not known here, so report the 1g default.
 OPENAI_WEB_SEARCH_USD_PER_1K = 10.0
-OPENAI_CONTAINER_USD_PER_HOUR = 0.09  # 1g default tier
+OPENAI_CONTAINER_USD_PER_HOUR = 0.09
 
 
-# Sonnet 5 launch rate $2/$10 through 2026-08-31; standard $3/$15 would bill 50 percent high early. Delete the entry after the cutover.
+# Sonnet 5 launch rate ends 2026-08-31; delete the entry after the cutover.
 _LAUNCH_PRICING: dict[str, tuple[_dt.date, dict[str, float]]] = {
     "claude-sonnet-5": (
         _dt.date(2026, 9, 1),
@@ -139,7 +134,7 @@ def _lookup(provider: str, model: str) -> Optional[dict[str, float]]:
         return None
     if model in table:
         return table[model]
-    # Dash-boundary prefix match: "claude-opus-4-15" must not match "claude-opus-4-1".
+    # "claude-opus-4-15" must not match "claude-opus-4-1".
     for key in sorted(table, key = len, reverse = True):
         if model.startswith(key) and (len(model) == len(key) or model[len(key)] == "-"):
             return table[key]
@@ -147,7 +142,7 @@ def _lookup(provider: str, model: str) -> Optional[dict[str, float]]:
 
 
 def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str, float]:
-    """Unknown model gives ``priced`` False and zero USD, while token counts are still reported."""
+    """Unknown models report priced False and zero USD; token counts are still reported."""
     prices = _lookup(provider, model)
     if prices:
         prices = _launch_prices(provider, model, prices)
@@ -164,7 +159,7 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
         "priced": bool(prices),
     }
 
-    # Anthropic input_tokens exclude cache; OpenAI's include them. Clamp >= 0 for bad payloads.
+    # Anthropic input_tokens exclude cache; OpenAI's include them.
     cache_creation = max(0, int(usage.get("cache_creation_input_tokens") or 0))
     cache_read_native_present = (
         "cache_read_input_tokens" in usage and usage.get("cache_read_input_tokens") is not None
@@ -179,34 +174,32 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
     if has_input_tokens:
         input_tokens = max(0, int(usage.get("input_tokens") or 0))
     else:
-        # chat-style: peel cache buckets back out for Anthropic to get the raw uncached prompt count
+        # Anthropic prompt_tokens here include the cache buckets.
         prompt_tokens = max(0, int(usage.get("prompt_tokens") or 0))
         if provider == "anthropic":
             input_tokens = max(0, prompt_tokens - cache_creation - cache_read)
         else:
             input_tokens = prompt_tokens
-    # Prefer raw output_tokens even when 0 (an `or` would pick a stale completion_tokens).
+    # An explicit 0 counts; `or` would pick a stale completion_tokens.
     if "output_tokens" in usage and usage.get("output_tokens") is not None:
         output_tokens = max(0, int(usage.get("output_tokens") or 0))
     else:
         output_tokens = max(0, int(usage.get("completion_tokens") or 0))
     if provider == "openai":
-        # cached tokens land on input_tokens_details (raw Responses) or prompt_tokens_details (Unsloth chat-style)
+        # Raw Responses use input_tokens_details; Unsloth chat-style uses prompt_tokens_details.
         for key in ("input_tokens_details", "prompt_tokens_details"):
             details = usage.get(key) or {}
             if isinstance(details, dict):
                 cache_read = max(cache_read, int(details.get("cached_tokens") or 0))
-        # OpenAI input_tokens already counts cache_read.
         out["billable_input_tokens"] = input_tokens + cache_creation
     else:
-        # Anthropic input_tokens excludes cache buckets; add them back.
         out["billable_input_tokens"] = input_tokens + cache_creation + cache_read
     out["billable_output_tokens"] = output_tokens
 
     if not prices:
         return out
 
-    # Whole-turn flip strictly above the threshold (OpenAI: ">272K input tokens").
+    # The whole turn is billed at the long-context rate above the threshold.
     lc_thresh = prices.get("long_context_threshold")
     in_long_context_tier = (
         lc_thresh is not None
@@ -222,7 +215,6 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
         base = prices["input_per_mtok"]
         out_per = prices["output_per_mtok"]
 
-    # Anthropic fast-mode multiplier on input and output; cache multipliers stack on top of it.
     if provider == "anthropic" and usage.get("speed") == "fast":
         fast_mult = next(
             (m for k, m in ANTHROPIC_FAST_MODE_MULT_BY_MODEL.items() if model.startswith(k)),
@@ -243,7 +235,6 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
         cc_5m = max(0, int(cc_breakdown.get("ephemeral_5m_input_tokens") or 0))
         cc_1h = max(0, int(cc_breakdown.get("ephemeral_1h_input_tokens") or 0))
         if cc_5m + cc_1h == 0 and cache_creation > 0:
-            # No breakdown -- assume default 5m pool.
             cc_5m = cache_creation
         out["cache_write_usd"] = (cc_5m / 1_000_000.0) * base * ANTHROPIC_CACHE_5M_WRITE_MULT + (
             cc_1h / 1_000_000.0
@@ -258,12 +249,10 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
                 + code_exec_hours * ANTHROPIC_CODE_EXEC_USD_PER_HOUR
             )
     else:
-        # OpenAI folds cache into input_tokens; subtract to avoid double-billing.
         if cache_read > 0:
             non_cached_input = max(0, input_tokens - cache_read)
             out["input_usd"] = (non_cached_input / 1_000_000.0) * base
             out["cache_read_usd"] = (cache_read / 1_000_000.0) * base * OPENAI_CACHE_READ_MULT
-        # OpenAI server-tool surcharges arrive under `openai_tool_use` (normalised by the SSE finaliser)
         srv = usage.get("openai_tool_use") or {}
         if isinstance(srv, dict):
             web_searches = int(srv.get("web_search_requests") or 0)
@@ -285,10 +274,9 @@ def calculate_cost(provider: str, model: str, usage: dict[str, Any]) -> dict[str
 
 
 def pricing_snapshot() -> dict[str, Any]:
-    """Whole pricing table for the /api/providers/pricing endpoint."""
     return {
         "anthropic": {
-            # Same launch-rate overlay calculate_cost bills on, so the /api/providers/pricing table matches the ledger.
+            # Same launch rates calculate_cost bills, so the table matches the ledger.
             "models": {
                 model: _launch_prices("anthropic", model, prices)
                 for model, prices in ANTHROPIC_PRICING.items()

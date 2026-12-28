@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF LoRA record whose base came from the Hugging Face cache keeps the repo id, file name and revision, so
-chat finds the base again after the cache moves; records written before that still load by path."""
-
 from __future__ import annotations
 
 import json
@@ -49,7 +46,6 @@ def _write(
 
 
 def _hub(root: Path) -> Path:
-    """A hub cache with REPO's base as a snapshot symlink into blobs/, like huggingface_hub lays it out."""
     repo_dir = root / f"models--{REPO.replace('/', '--')}"
     blob = _write(repo_dir / "blobs" / ("a" * 64), "model", elements = 4096)
     snap = repo_dir / "snapshots" / "rev1"
@@ -98,7 +94,6 @@ def test_hf_cache_base_record_keeps_repo_and_survives_the_cache_moving(tmp_path,
     assert record["base_filename"] == NAME
     assert record["base_revision"] == "rev1"
 
-    # Move the whole cache: the stored absolute path is gone.
     new_root = tmp_path / "hub_new"
     shutil.move(str(hub["root"]), str(new_root))
     hub["root"] = new_root
@@ -182,7 +177,7 @@ def test_export_never_takes_another_revision_of_a_moved_base(tmp_path, hub):
     shutil.move(str(hub["root"]), str(new_root))
     hub["root"] = new_root
     snaps = new_root / f"models--{REPO.replace('/', '--')}" / "snapshots"
-    # Only a newer revision of the same size is left: not the stamped blob, not the recorded revision.
+    # Only a newer same-size revision is left: neither the stamped blob nor the recorded revision.
     (snaps / "rev1").rename(snaps / "rev2")
     (snaps / "rev2" / NAME).unlink()
     shutil.copyfile(

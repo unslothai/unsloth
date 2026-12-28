@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_FORCE_ROCM_TORCH=1 on a mixed NVIDIA+AMD host is remembered across update, Repair and re-install."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -39,15 +37,13 @@ def _venv(
     remembered: bool = False,
     **keys,
 ) -> Path:
-    """A venv root a previous install left: its manifest, and the marker when =1 was remembered."""
     install_manifest.write_manifest(root = tmp_path, req_root = tmp_path, **keys)
     install_manifest.set_rocm_torch_marker(remembered, tmp_path)
     return tmp_path
 
 
 def _fresh_stack(monkeypatch, root: Path):
-    """install_python_stack as an update in the venv at ``root`` imports it."""
-    # conftest already points venv_root at a per-test directory; this test names its own.
+    # conftest already redirects venv_root, so it is patched again to this test's root.
     monkeypatch.setattr(sys.modules["install_manifest"], "venv_root", lambda: root)
     spec = importlib.util.spec_from_file_location("_unsloth_stack_vendor_record", _STACK)
     module = importlib.util.module_from_spec(spec)
@@ -80,7 +76,6 @@ def test_the_marker_round_trips(tmp_path):
 
 
 def test_the_marker_outlives_every_manifest_copy(tmp_path):
-    """Passes drop the manifest up front and setup.ps1 parks it before pip; neither touches this."""
     _venv(tmp_path, remembered = True, expected_torch_tag = "rocm")
     install_manifest.remove_manifest(tmp_path)
     install_manifest.consume_previous_manifest(tmp_path)
@@ -148,7 +143,7 @@ def test_a_remembered_flag_without_its_amd_card_falls_back_to_cuda(monkeypatch, 
     ids = ["auto-rocm", "rocm-pin"],
 )
 def test_without_the_flag_rocm_on_nvidia_is_still_repaired(monkeypatch, tmp_path, keys):
-    """The KFD-poisoned venv this repair exists for; a past index pin names a wheel family, not a preference (#10450)."""
+    """A past index pin names a wheel family, not a preference (#10450)."""
     _venv(tmp_path, **keys)
     module = _update_on_mixed_host(monkeypatch, tmp_path)
     assert module._rocm_torch_explicitly_requested() is False
@@ -159,7 +154,7 @@ def test_a_pure_nvidia_host_is_unchanged(monkeypatch, tmp_path):
     _venv(tmp_path, expected_torch_tag = "cu130")
     module = _fresh_stack(monkeypatch, tmp_path)
     _mixed_host(module, monkeypatch, request = False, rocm_gpu = False, archs = [])
-    # A cu130 wheel reports torch.version.cuda; left empty it reads as CPU and the real driver repairs it.
+    # An empty torch.version.cuda reads as CPU, and the real driver would repair it.
     monkeypatch.setattr(
         module, "_probe_torch_runtime", lambda *a, **k: (True, True, "2.13.0+cu130", "", "13.0")
     )
@@ -200,8 +195,7 @@ def test_a_rerun_selects_cuda(stack, env, host):
 
 
 def test_install_sh_carries_the_marker_into_the_replacement_venv():
-    """Read before the old venv moves aside, written into the new one before setup, whatever index or pin
-    this run picked: only UNSLOTH_FORCE_ROCM_TORCH=0 clears it."""
+    """Only UNSLOTH_FORCE_ROCM_TORCH=0 clears the marker."""
     text = (_REPO / "install.sh").read_text(encoding = "utf-8")
     marker = install_manifest.ROCM_TORCH_MARKER
     read = text.index(f'[ -f "$VENV_DIR/{marker}" ]')

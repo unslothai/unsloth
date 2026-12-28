@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""compressed-tensors pack-quantized weights: weight_packed int32 [N, ceil(K/pf)], pf = 32 // bits,
-element j at bits [j*bits, (j+1)*bits) as q + 2**(bits-1); weight_scale [N, G]; weight_zero_point
-packed along N as [ceil(N/pf), G]; act-order weight_g_idx [K]; decode exact in fp32."""
+"""compressed-tensors pack-quantized: int32 [N, ceil(K/pf)], element j at bits j*bits as q + 2**(bits-1)."""
 
 import functools
 import inspect
@@ -38,7 +26,7 @@ __all__ = [
 
 
 class Int4QuantState:
-    """Carried as ``weight.quant_state`` so Unsloth's LoRA kernels dispatch like bitsandbytes."""
+    """Carried as weight.quant_state so Unsloth's LoRA kernels dispatch like bitsandbytes."""
 
     __slots__ = (
         "scale",
@@ -67,13 +55,13 @@ class Int4QuantState:
         self._launchers = None
         self.layout = None
         self._fast = None
-        # Owning module in train mode: every caller (incl. the fast LoRA kernels) skips the fused kernel.
+        # Owning module is in train mode: every caller skips the fused kernel.
         self.training = False
 
 
 @triton.jit
 def _as_float(v):
-    # Exact int -> fp32 for |v| < 2**22 without the quarter-rate cvt: place v in the mantissa of 2**23.
+    # Exact int -> fp32 for |v| < 2**22 without the quarter-rate cvt: v goes in the mantissa of 2**23.
     return ((v + 0x4B400000).to(tl.float32, bitcast = True)) - 12582912.0
 
 
@@ -291,8 +279,8 @@ def _has_strided_inputs(packed, qs):
 
 
 def _launch_args(packed, qs):
-    """``((P, S, Z, G), (N, K, KP), strides, constexprs)``, cached on the quant state (decode is launch bound)."""
-    # Cached args alias these tensors, so in-place edits are seen at launch without a version check.
+    """Returns ((P, S, Z, G), (N, K, KP), strides, constexprs), cached on the quant state."""
+    # Cached args alias these tensors, so in-place edits are seen without a version check.
     cached = qs._launch
     if (
         cached is not None
@@ -355,7 +343,7 @@ def _make_launch_args(packed, qs, store):
 
 
 class _on_device:
-    """``torch.cuda.device`` only when ``device`` is not already current (the context costs a few us)."""
+    """Enters torch.cuda.device only when device is not already current: the context is slow."""
 
     __slots__ = ("ctx",)
 
@@ -484,7 +472,7 @@ def int4_dequantize_weight(
     qs,
     dtype = None,
 ):
-    """``fast_dequantize`` contract: ``W`` is the packed weight or its ``.t()``; returns the matching dense view."""
+    """W is the packed weight or its .t(); returns the matching dense view."""
     if W.stride(-1) != 1 and W.dim() == 2 and W.shape[1] == qs.shape[0]:
         return int4_dequantize(W.t(), qs, dtype).t()
     return int4_dequantize(W, qs, dtype)
@@ -499,9 +487,7 @@ def _sm_count(index):
 GEMV_MAX_ROWS = 1
 
 
-# Weights are repacked once at load (in place, no second copy) into vLLM Marlin's layout when vLLM is installed, else
-# tinygemm's (bf16 only; UNSLOTH_INT4_LAYOUT=tinygemm forces it). Rows where the fused kernel beats dequantize + cuBLAS,
-# by CC major (training always dequantizes, so its numerics never depend on the layout):
+# Max rows where the fused kernel beats dequantize + cuBLAS, by CUDA compute capability major.
 MARLIN_MAX_ROWS = {8: 512, 10: 32, 11: 32, 12: 1024}
 TINYGEMM_MAX_ROWS = {8: 16, 10: 4, 11: 4, 12: 16}
 # tile rows, tile columns, tiles advance along N first, destination bit of each source nibble-index bit
@@ -547,7 +533,7 @@ def _marlin_scale_perm():
 
 
 def _repack_words(layout, packed, N, K):
-    """The checkpoint's ``[N, K / 8]`` words in ``layout``, viewed as ``[N, K / 8]`` again."""
+    """Returns the checkpoint's [N, K / 8] words in layout, viewed as [N, K / 8] again."""
     if layout == "marlin":
         ops, _, repack_perm, _, _ = _marlin_api()
         gptq = packed.t().contiguous()  # GPTQ packs along K too, transposed
@@ -558,7 +544,7 @@ def _repack_words(layout, packed, N, K):
         else:
             words = ops.gptq_marlin_repack(gptq, K, N, 4)
     else:
-        # tinygemm wants bytes (q[2j] << 4) | q[2j + 1]; little-endian byte j of a word holds q[2j] low, q[2j + 1] high.
+        # tinygemm wants q[2j] in the high nibble of byte j; the checkpoint has it in the low nibble.
         b = packed.contiguous().view(torch.uint8).reshape(N, K // 2)
         pairs = (b << 4).bitwise_or_(b >> 4)
         words = torch._convert_weight_to_int4pack(pairs, 8)
@@ -566,7 +552,7 @@ def _repack_words(layout, packed, N, K):
 
 
 def _layout_verified(layout, device):
-    """Probe the repack with base-16 digits of each position; it must be the tile bit permutation hard-coded above."""
+    """Probe the repack with base-16 position digits; it must match the bit permutation in _LAYOUTS."""
     key = (layout, device)
     ok = _LAYOUT_OK.get(key)
     if ok is None:
@@ -640,7 +626,7 @@ def _pick_layout(packed, qs):
 
 
 def int4_repack_(packed, qs):
-    """Repack ``packed`` in place into a fused-kernel layout; returns it, or None (left untouched)."""
+    """Repack packed in place; returns the layout name, or None when left untouched."""
     layout = _pick_layout(packed, qs)
     if layout is None or not _layout_verified(layout, packed.device):
         return None
@@ -655,7 +641,7 @@ def int4_repack_(packed, qs):
     return layout
 
 
-# Dense bytes per side of a check chunk: whole-weight decodes would add two dense copies to the load peak.
+# Dense bytes per side of a check chunk: whole-weight decodes would raise the load peak.
 _REPACK_CHECK_BYTES = 16 << 20
 
 
@@ -726,7 +712,7 @@ def _dequant_repacked_kernel(
         tile = tile.to(tl.int64)
     words = tl.load(P + tile[:, None] * 128 + tl.arange(0, 128)[None, :])
     q = (words[:, :, None] >> (tl.arange(0, 8) * 4)[None, None, :]) & 15
-    # The tile's nibble-index bits, grouped by where they land (_LAYOUTS), permuted into row-major [TN, R * TK].
+    # Nibble-index bits, grouped by where they land (_LAYOUTS), permuted into row-major [TN, R * TK].
     if MARLIN:  # E(9:7) D(6:5) C(4:3) B(2) A2(1) A1(0) -> rows C A2 E, columns A1 D B
         q = tl.permute(tl.reshape(q, (R, 8, 4, 4, 2, 2, 2)), (3, 5, 1, 0, 6, 2, 4))
     else:  # E(9:7) D(6:5) C(4:3) B(2) A(1:0) -> rows E, columns C A D B
@@ -807,7 +793,6 @@ def int4_unpack(packed, qs):
 
 
 def _fast_args(packed, qs):
-    """Cached fused-kernel call for a repacked weight, self-checked once per (layout, device, zero points, dtype)."""
     # The call holds repacked scale/zero-point copies, so an in-place edit (version bump) makes it stale.
     scale, zp = qs.scale, qs.zero_point
     fast = qs._fast
@@ -876,7 +861,7 @@ def _fast_args(packed, qs):
                 _sm_count(packed.device.index or 0), dtype = torch.int32, device = packed.device
             )
         mq, sid = packed.view(K // 16, 2 * N), types[zp is not None].id
-        # vLLM's Python wrapper costs ~2 us per call (decode is launch bound): call the op overload.
+        # vLLM's Python wrapper adds overhead per call: call the op overload.
         if new:
             op = torch.ops._C.marlin_gemm.default
             args = _marlin_gemm_args(
@@ -906,7 +891,6 @@ def _fast_args(packed, qs):
     if call is not None and key not in _FAST_CHECKED:
         if _self_check_unsafe(packed.device):
             # The check syncs (.item()) and draws from a Generator: never inside a trace or a graph capture.
-            # int4_fast_self_check runs it eagerly at load; until then take the exact path, uncached.
             return None
         g = torch.Generator(device = packed.device).manual_seed(0)
         probe = torch.randn(4, K, device = packed.device, dtype = qs.dtype, generator = g)
@@ -934,8 +918,7 @@ def _self_check_unsafe(device):
 
 
 def int4_fast_self_check(packed, qs):
-    """Run the fused path's one-time self-check now (eagerly, at load), so the first decode call under
-    torch.compile or CUDA graph capture finds it done. Returns whether the fused path is used."""
+    """Call eagerly at load, before torch.compile or CUDA graph capture; returns whether the fused path is used."""
     if qs.layout is None or qs.dtype != qs.scale.dtype:
         return False
     key = (qs.layout, packed.device, qs.zero_point is not None, qs.dtype)
@@ -946,7 +929,7 @@ def int4_fast_self_check(packed, qs):
 
 
 def _marlin_gemm_args(op, **values):
-    """``marlin_gemm`` (pre, post) ``size_m`` args read from its schema (changes per vLLM release); None if unknown."""
+    """size_m's position is read from the op schema, which changes per vLLM release; None if unknown."""
     pre, post, seen_m = [], [], False
     for arg in op._schema.arguments[1:]:
         if arg.name == "size_m":
@@ -976,22 +959,20 @@ def int4_matmul(
     out = None,
     fast = True,
 ):
-    """``x @ W.T`` for packed ``W``; ``x`` is ``[..., K]``. ``fast = False`` (training) keeps the exact dequantize + matmul."""
+    """x @ W.T for packed W; x is [..., K]. fast = False (training) keeps the exact dequantize + matmul."""
     fast = fast and not qs.training
     shape = x.shape
     x2 = x.reshape(-1, shape[-1])
     M = x2.shape[0]
     N = qs.shape[0]
-    if (
-        M == 0
-    ):  # Nothing to launch; the kernels reject a zero grid and the split below divides by M.
+    if M == 0:  # The kernels reject a zero grid and the split below divides by M.
         return x.new_empty((*shape[:-1], N)) if out is None else out
     if qs.layout is not None:
         call = None
         if (
             fast
             and not torch.is_grad_enabled()
-            # The layout was picked for this compute dtype; a later .float() / .half() leaves the scales behind.
+            # A later .float() / .half() leaves the scales in a dtype the layout was not picked for.
             and qs.dtype == qs.scale.dtype
             and M <= _fast_rows(qs.layout, x2.device.index or 0)
         ):
@@ -1034,13 +1015,13 @@ def int4_matmul(
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
     compiling = torch.compiler.is_compiling()
-    # Traced: data_ptr caches and cached launchers would break the graph (as in int4_dequantize).
+    # Traced: data_ptr caches and cached launchers would break the graph.
     launch = _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
     uncached = not compiling and not _is_cached_launch(qs, launch)
     (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = launch
     BLOCK_N, BLOCK_KP = 8, max(1, 512 // meta["PF"])
     n_blocks = triton.cdiv(N, BLOCK_N)
-    # Split K only when the rows alone cannot fill the GPU (the fp32 atomics cost two extra launches).
+    # Split K only when the rows alone cannot fill the GPU: the fp32 atomics cost extra launches.
     sms = _sm_count(x.device.index or 0)
     split = 1 if n_blocks * M >= sms else min(4, triton.cdiv(sms, n_blocks * M))
     in_out = False
@@ -1101,6 +1082,6 @@ def int4_matmul(
 
 
 def int4_matmul_t(dy, packed, qs):
-    """``dy @ W`` (the dX of ``x @ W.T``) for packed ``W``; ``dy`` is ``[..., N]``."""
+    """dy @ W (the dX of x @ W.T) for packed W; dy is [..., N]."""
     W = int4_dequantize(packed, qs, dy.dtype)
     return torch.matmul(dy, W)

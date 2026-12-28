@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MPS large-attention guard: SDPA calls past the score cap that the prefill kernel does not take run in
-query-row chunks (torch < 2.13 MPS is wrong past about 2^29 score elements), and the split is the same computation.
-CPU tensors stand in for MPS here; tests/test_mps_attention_families.py runs the real kernel on a Mac."""
-
 from __future__ import annotations
 
 import sys
@@ -21,7 +17,6 @@ F = torch.nn.functional
 
 @pytest.fixture
 def as_mps(monkeypatch):
-    """CPU tensors count as MPS, no prefill kernel, and a small cap so the shapes below split."""
     monkeypatch.setattr(G, "_is_mps", lambda t: isinstance(t, torch.Tensor))
     monkeypatch.setattr(G, "_prefill_serves", lambda *a: False)
     monkeypatch.setattr(G, "MPS_SCORE_ELEMENTS", 2 * 3 * 40 * 64)
@@ -49,7 +44,7 @@ def test_chunk_rows_bounds_the_scores(monkeypatch):
     monkeypatch.setattr(G, "MPS_SCORE_ELEMENTS", 1000)
     q = torch.empty(1, 2, 50, 4)
     k = torch.empty(1, 2, 20, 4)
-    assert G.chunk_rows(q, k) == 25  # 2 * 25 * 20 = 1000
+    assert G.chunk_rows(q, k) == 25
     assert G.chunk_rows(q[:, :, :25], k) is None
     assert G.chunk_rows(q[:, :, :1], k) is None
 
@@ -58,7 +53,7 @@ def test_default_cap_is_studios_measured_bound():
     from core.inference.diffusion_qwenimage21_math import MPS_SCORE_ELEMENTS
 
     assert G.MPS_SCORE_ELEMENTS == MPS_SCORE_ELEMENTS == 2**28
-    # flux.1 at 1024 px (24 heads, 4096 + 512 tokens) is past it, a 512 px call is not.
+    # flux.1 at 1024 px (24 heads, 4096 + 512 tokens) is past the cap; 512 px is not.
     assert G.chunk_rows(torch.empty(1, 24, 4608, 1), torch.empty(1, 24, 4608, 1)) is not None
     assert G.chunk_rows(torch.empty(1, 24, 1536, 1), torch.empty(1, 24, 1536, 1)) is None
 
@@ -127,9 +122,9 @@ def test_small_and_prefill_calls_go_straight_through(monkeypatch, as_mps):
 
     guarded = G.guard_sdpa(fake)
     q, k, v = _qkv()
-    guarded(q[:, :, :40], k, v)  # under the cap
+    guarded(q[:, :, :40], k, v)
     monkeypatch.setattr(G, "_prefill_serves", lambda *a: True)
-    guarded(q, k, v)  # the prefill kernel never builds the scores
+    guarded(q, k, v)
     assert G.stats["chunked_calls"] == 0
     assert calls == [(2, 3, 40, 16), (2, 3, 100, 16)]
 
@@ -201,14 +196,12 @@ def test_mps_image_loads_install_the_guard(monkeypatch):
 
 
 def test_broadcast_batch_dims_count_every_score(as_mps):
-    # K / V batch dims broadcast over Q's: SDPA builds 2 * 2 score matrices, not Q's 1 * 2.
     q, k, v = (t[:, :2].clone() for t in _qkv())
     q1 = q[:1].clone()
     assert G.chunk_rows(q1, k[:1]) is None and G.chunk_rows(q1, k) is not None
     out = as_mps(q1, k, v)
     assert G.stats["chunked_calls"] == 1
     assert torch.allclose(out, F.scaled_dot_product_attention(q1, k, v), atol = 1e-12)
-    # GQA: K has fewer heads than Q, and the scores still follow Q's 6 heads.
     q6, k3 = torch.empty(1, 6, 100, 4), torch.empty(1, 3, 64, 4)
     assert G.chunk_rows(q6, k3) == G.MPS_SCORE_ELEMENTS // (6 * 64)
 
@@ -221,7 +214,7 @@ def _compiled(fn, **kwargs):
     return torch.compile(fn, backend = counter, **kwargs), counter
 
 
-@pytest.mark.parametrize("sq", [20, 40, 100, 200])  # under the cap, at it, and past it
+@pytest.mark.parametrize("sq", [20, 40, 100, 200])
 def test_fullgraph_traces_below_and_above_the_cap(as_mps, sq):
     q, k, v = _qkv(sq = sq)
     fn, counter = _compiled(lambda q, k, v: as_mps(q, k, v), fullgraph = True)
@@ -267,8 +260,6 @@ print("TRACED")
 
 
 def test_cold_prefill_check_traces_under_fullgraph():
-    """The real prefill predicate (torch version parse included) traces under fullgraph=True in a fresh process,
-    before anything warmed the regex cache."""
     import os
     import subprocess
     from pathlib import Path

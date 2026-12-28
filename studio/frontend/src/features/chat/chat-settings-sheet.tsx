@@ -3,10 +3,14 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
+import {
+  runSettingsPlace,
+  useInstructionsRequest,
+  useRunSettingsDock,
+} from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
@@ -18,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { CollapsibleSection } from "@/components/collapsible-section";
 import { InfoHint } from "@/components/ui/info-hint";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import {
@@ -62,10 +67,11 @@ import {
 import { useIsCompact } from "@/hooks/use-mobile";
 import { translate, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
-import { Edit03Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import { Edit03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type CSSProperties, Fragment, type ReactNode } from "react";
@@ -132,11 +138,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -185,11 +190,7 @@ function rememberPopoverWidth(width: number): void {
 export { defaultInferenceParams, type Preset } from "./presets/preset-policy";
 export type { InferenceParams } from "./types/runtime";
 
-function canUseStorage(): boolean {
-  return typeof window !== "undefined";
-}
-
-export function ParamSlider({
+export const ParamSlider = steady(function ParamSlider({
   label,
   value,
   min,
@@ -199,6 +200,7 @@ export function ParamSlider({
   onDraft,
   format,
   info,
+  labelAction,
   valueSize,
   disabled,
   inline,
@@ -215,6 +217,7 @@ export function ParamSlider({
   onDraft?: (value: number | null) => void;
   format?: (value: number) => string | undefined;
   info?: ReactNode;
+  labelAction?: ReactNode;
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
@@ -245,8 +248,10 @@ export function ParamSlider({
             {label}
           </span>
           {info && <InfoHint>{info}</InfoHint>}
+          {labelAction}
         </div>
         <Slider
+          aria-label={label}
           min={min}
           max={max}
           step={step}
@@ -277,6 +282,7 @@ export function ParamSlider({
             {label}
           </span>
           {info && <InfoHint>{info}</InfoHint>}
+          {labelAction}
         </div>
         <NumericValueInput
           value={shown}
@@ -292,6 +298,7 @@ export function ParamSlider({
         />
       </div>
       <Slider
+        aria-label={label}
         min={min}
         max={max}
         step={step}
@@ -300,169 +307,7 @@ export function ParamSlider({
       />
     </div>
   );
-}
-
-const COLLAPSIBLE_STATE_KEY = "unsloth_chat_collapsible_state";
-
-function loadCollapsibleState(): Record<string, boolean> {
-  if (!canUseStorage()) return {};
-  try {
-    const raw = localStorage.getItem(COLLAPSIBLE_STATE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      Array.isArray(parsed)
-    ) {
-      return {};
-    }
-    return Object.fromEntries(
-      Object.entries(parsed).filter(
-        (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
-      ),
-    );
-  } catch (error) {
-    console.warn("Failed to load collapsible state from localStorage:", error);
-    return {};
-  }
-}
-
-function saveCollapsibleOpen(label: string, open: boolean) {
-  if (!canUseStorage()) return;
-  try {
-    const state = loadCollapsibleState();
-    state[label] = open;
-    localStorage.setItem(COLLAPSIBLE_STATE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore
-  }
-}
-
-function CollapsibleSection({
-  label,
-  stateKey = label,
-  labelHref,
-  headerAction,
-  onLabelClick,
-  children,
-  defaultOpen = false,
-  first = false,
-  reveal = false,
-  onRevealed,
-}: {
-  label: string;
-  /** Saved open state is filed under this, so it survives a language change. */
-  stateKey?: string;
-  /** Makes the label an external link; link and chevron are siblings, not <a> in <button>. */
-  labelHref?: string;
-  headerAction?: ReactNode;
-  onLabelClick?: () => void;
-  children?: ReactNode;
-  defaultOpen?: boolean;
-  first?: boolean;
-  /** Opens the section and scrolls it into view, whatever was saved; onRevealed then clears it. */
-  reveal?: boolean;
-  onRevealed?: () => void;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(() => {
-    const saved = loadCollapsibleState();
-    return Object.hasOwn(saved, stateKey) ? saved[stateKey] : defaultOpen;
-  });
-  if (reveal && !open) setOpen(true);
-  const sectionRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!reveal) return;
-    sectionRef.current?.scrollIntoView({ block: "nearest" });
-    onRevealed?.();
-  }, [reveal, onRevealed]);
-
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    saveCollapsibleOpen(stateKey, next);
-  };
-
-  const headerClasses = cn(
-    "flex w-full items-center justify-between text-ui-12 font-medium normal-case tracking-[0.04em] text-nav-fg-muted transition-colors focus-visible:outline-none focus-visible:ring-0",
-    // pt-2 centers the first label on the sidebar's New chat row.
-    first ? "pt-2 pb-5" : "py-5",
-  );
-
-  return (
-    <div
-      ref={sectionRef}
-      className={cn(
-        !first && "border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]",
-      )}
-    >
-      {labelHref ? (
-        <div className={headerClasses}>
-          <a
-            href={labelHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex cursor-pointer items-center gap-1 leading-none transition-colors hover:text-nav-fg"
-          >
-            <span>{label}</span>
-            <HugeiconsIcon icon={LinkSquare02Icon} className="size-3" />
-          </a>
-          <button
-            type="button"
-            onClick={toggle}
-            aria-label={open ? t("runSettings.collapseSection", { label }) : t("runSettings.expandSection", { label })}
-            className="flex shrink-0 cursor-pointer items-center leading-none transition-colors hover:text-nav-fg"
-          >
-            <HugeiconsIcon
-              icon={ChevronDownStandardIcon}
-              className={cn("size-3.5", open ? "rotate-0" : "-rotate-90")}
-            />
-          </button>
-        </div>
-      ) : headerAction ? (
-        <div className={headerClasses}>
-          <button
-            type="button"
-            onClick={onLabelClick ?? toggle}
-            className="flex min-w-0 flex-1 cursor-pointer items-center text-left leading-none transition-colors hover:text-nav-fg"
-          >
-            <span className="leading-none">{label}</span>
-          </button>
-          <span className="flex shrink-0 items-center gap-1">
-            {headerAction}
-            <button
-              type="button"
-              onClick={toggle}
-              aria-label={open ? t("runSettings.collapseSection", { label }) : t("runSettings.expandSection", { label })}
-              className="flex shrink-0 cursor-pointer items-center leading-none transition-colors hover:text-nav-fg"
-            >
-              <HugeiconsIcon
-                icon={ChevronDownStandardIcon}
-                className={cn("size-3.5", open ? "rotate-0" : "-rotate-90")}
-              />
-            </button>
-          </span>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={toggle}
-          className={cn("cursor-pointer hover:text-nav-fg", headerClasses)}
-        >
-          <span className="leading-none">{label}</span>
-          <span className="flex shrink-0 items-center leading-none">
-            <HugeiconsIcon
-              icon={ChevronDownStandardIcon}
-              className={cn("size-3.5", open ? "rotate-0" : "-rotate-90")}
-            />
-          </span>
-        </button>
-      )}
-      {open && <div className="pb-5">{children}</div>}
-    </div>
-  );
-}
+}, ["onChange", "onDraft"]);
 
 interface ChatSettingsPanelProps {
   open: boolean;
@@ -508,6 +353,10 @@ function specFallbackMessage({
     case "drafter_unloadable":
       // The file is present but unloadable as a draft, so neither placement nor network is the remedy.
       return translate("runSettings.specFallback.drafterUnloadable");
+    case "drafter_not_published":
+      return translate("runSettings.specFallback.drafterNotPublished", { drafter });
+    case "mtp_not_in_model":
+      return translate("runSettings.specFallback.mtpNotInModel");
     case "drafter_not_found":
       if (drafter === "DSpark") {
         return isLocalGguf
@@ -548,7 +397,8 @@ export function ChatSettingsPanel({
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const characterChat = useIsCharacterChat(activeThreadId);
+  const threadScene = useThreadScene(activeThreadId);
+  const characterChat = threadScene !== null;
   const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
@@ -570,7 +420,10 @@ export function ChatSettingsPanel({
   const showPresencePenalty =
     !isExternalModel || Boolean(providerCapabilities?.presencePenalty);
   const isCompact = useIsCompact();
-  const dockSlot = useRunSettingsDock((state) => state.slot);
+  const slot = useRunSettingsDock((state) => state.slot);
+  const [placed, setPlaced] = useState(slot);
+  const dockSlot = runSettingsPlace(open, placed, slot);
+  if (placed !== dockSlot) setPlaced(dockSlot);
   const [popoverWidth, setPopoverWidth] = useState(storedPopoverWidth);
   const uiSpaceScale = useUiSpaceScale();
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
@@ -683,8 +536,7 @@ export function ChatSettingsPanel({
     platformChatOnlyReason,
     platformMlxInference,
   );
-  // The backend's own classification: the native token survives a switch to a remote GGUF, and
-  // org/name.gguf is a repo id, not a file.
+  // Use the backend's classification: the native token survives a remote-GGUF switch; org/name.gguf is no file.
   const isLocalGguf =
     isGguf && (activeModelIsLocal || isLocalModelPath(currentCheckpoint ?? ""));
   const maxContextLength = useChatRuntimeStore(
@@ -950,8 +802,6 @@ export function ChatSettingsPanel({
   const externalSelection = currentCheckpoint
     ? parseExternalModelId(currentCheckpoint)
     : null;
-  // Budget, duration and dedupe are knobs of Unsloth's own tool loop, which external turns run
-  // only when the provider supports Unsloth tools (`=== true`, the same test the request uses).
   const showStudioToolLoopControls =
     !isExternalModel ||
     providerModelSupportsStudioTools(
@@ -1646,10 +1496,13 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
-          {characterChat ? (
-            // Deep Research still reads this prompt, so show a note rather than hiding it.
+          {threadScene ? (
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
-              {t("runSettings.systemPrompt.characterChat")}
+              {t(
+                threadScene.soloAssistant
+                  ? "runSettings.systemPrompt.assistantChat"
+                  : "runSettings.systemPrompt.characterChat",
+              )}
             </p>
           ) : (
           <div
@@ -1924,6 +1777,7 @@ export function ChatSettingsPanel({
       ref={asideRef}
       data-tour="chat-settings"
       data-slot="chat-settings-panel"
+      data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
         "relative z-50 shrink-0 font-heading",

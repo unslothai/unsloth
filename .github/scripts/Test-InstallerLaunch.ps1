@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-<# Would Windows refuse to start these installers, not just scan them (#25581)? Exit 0: all may start. 1: at least one is refused. 2: this machine cannot tell. #>
+<# Exit 0: all installers may start, 1: one is refused, 2: cannot tell. #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string[]]$Path,
-    # Enforce Smart App Control first. Throwaway Windows 11 runners only: it cannot be undone.
+    # Throwaway Windows 11 runners only: enforcing Smart App Control cannot be undone.
     [switch]$SmartAppControl,
     # Also install this one of -Path silently and open the installed app. Throwaway machines only.
     [string]$Install,
-    # A refusal counts at once, or, with N > 1, only when two of up to N more tries, RecheckSeconds apart, are refused too.
+    # With N > 1, a refusal counts only when two of up to N more tries are refused too.
     [int]$Recheck = 0,
     [int]$RecheckSeconds = 60,
     [int]$SettleSeconds = 10,
@@ -60,7 +60,7 @@ function Get-EventValues([string]$Log, [int[]]$Id, [datetime]$Since, [string]$Na
         Sort-Object -Unique)
 }
 
-# A copy like a browser leaves it, under a name of its own, so an event can only be about it.
+# A browser-like copy under a unique name, so an event can only be about it.
 function New-Download([string]$Source) {
     $file = Join-Path $downloads ('{0}-{1}' -f [guid]::NewGuid().ToString('N').Substring(0, 8), (Split-Path $Source -Leaf))
     Copy-Item -LiteralPath $Source -Destination $file -Force
@@ -82,7 +82,6 @@ function Test-Start([string[]]$Source) {
     }
     foreach ($t in $tries) {
         $blocked = ($t.start -in $blockedErrors) -or ($t.read -in $blockedErrors)
-        # The event that says why can come a little after the refusal.
         foreach ($i in 1..15) {
             $threat = Get-EventValues $defenderLog 1116, 1117 $since $t.name 'Threat Name'
             $policy = Get-EventValues $ciLog 3077 $since $t.name 'Status'
@@ -98,7 +97,7 @@ function Test-Start([string[]]$Source) {
     $tries
 }
 
-# May these installers start? A cloud lookup that times out lets a file start, so one "allowed" is not believed.
+# A cloud lookup that times out lets a file start, so one "allowed" is not believed.
 function Test-Launch([string[]]$Source) {
     $last = @{}; $started = @{}
     foreach ($try in 1..3) {
@@ -106,7 +105,6 @@ function Test-Launch([string[]]$Source) {
         if (-not $open) { break }
         foreach ($t in Test-Start $open) { $last[$t.source] = $t; if (-not $t.start) { $started[$t.source] = $true } }
     }
-    # Any other error every time (a damaged installer) is no start either.
     foreach ($p in $Source) { [pscustomobject]@{ refused = $last[$p].refused -or -not $started[$p]; reason = $last[$p].why -join ', ' } }
 }
 
@@ -121,7 +119,7 @@ function Start-Shell([string]$File, [string]$Arguments) {
     }
 }
 
-# The real thing: what the installer unpacks and what it installs must be allowed too, and the app must stay open.
+# What the installer unpacks and installs must be allowed too, and the app must stay open.
 function Test-Install([string]$Source) {
     $since = Get-Date
     $file = New-Download $Source
@@ -167,9 +165,9 @@ function New-UnsignedProgram([string]$File) {
 $downloads = Join-Path $env:USERPROFILE 'Downloads'
 New-Item -ItemType Directory -Force -Path $downloads | Out-Null
 
-# A user's defaults: hosted images turn all of this off, the release's scan step raises the cloud level.
+# Set a user's Defender defaults: hosted images turn them off; the release's scan step raises the cloud level.
 if ($env:GITHUB_ACTIONS) {
-    # GitHub's own agent on the machine: Defender calls it Trojan:Win32/Gracing.I, and without it the machine hangs for good.
+    # Defender flags GitHub's own agent as Trojan:Win32/Gracing.I; without it the machine hangs.
     foreach ($x in @(Get-Process provjobd* -ErrorAction SilentlyContinue | ForEach-Object Path) + "$env:LOCALAPPDATA\Temp\provjobd.exe*") {
         # lint-allow: AV006 throwaway runner, and not a file of ours
         if ($x) { Add-MpPreference -ExclusionPath $x -ErrorAction SilentlyContinue }
@@ -239,7 +237,6 @@ function New-Row([string]$File, [string]$Label, [bool]$Installed) {
     [pscustomobject]@{ guard = $guard; file = $Label; refused = $null; reason = ''; sha256 = "$sha".ToLowerInvariant(); path = $File; installed = $Installed; again = 0 }
 }
 
-# One answer per row, in their order.
 function Invoke-Check($Rows) {
     $answers = @(if ($Rows[0].installed) { Test-Install $Rows[0].path } else { Test-Launch @($Rows | ForEach-Object path) })
     foreach ($i in 0..($answers.Count - 1)) {
@@ -248,7 +245,7 @@ function Invoke-Check($Rows) {
     $answers
 }
 
-# The cloud can give one unlucky answer, and a lenient one just as well: two more refusals decide.
+# One cloud answer can be wrong, so two more refusals decide.
 function Resolve-Row($Rows) {
     $Rows = @($Rows)
     $answers = @(Invoke-Check $Rows)
@@ -269,7 +266,7 @@ function Resolve-Row($Rows) {
 
 $rows = @(foreach ($p in $Path) { New-Row $p (Split-Path $p -Leaf) $false })
 Resolve-Row $rows
-# "Allowed" is only worth something while the unsigned program is still refused: ask again when Smart App Control had a lenient moment.
+# "Allowed" only counts while Smart App Control still refuses the unsigned program.
 foreach ($round in 1..2) {
     if (-not $SmartAppControl -or -not $proven -or ($rows | Where-Object refused)) { break }
     $proven = Test-UnsignedRefused 2
@@ -287,7 +284,6 @@ foreach ($row in $rows) {
     if ($row.refused) { Write-Host "::error::Windows refuses $($row.file): $($row.reason)" }
     else { Write-Host "allowed: $($row.file)" }
 }
-# Defender worked all the same, so its answers are kept; proven is about Smart App Control.
 if ($Report) { ConvertTo-Json @($rows | Select-Object guard, file, refused, reason, sha256, @{ n = 'proven'; e = { $proven } }) | Set-Content -LiteralPath $Report -Encoding utf8 }
 if ($rows | Where-Object refused) { exit 1 }
 if (-not $proven) {

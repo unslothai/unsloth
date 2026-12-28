@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """PEFT LoRA adapter of the native NemoChonk -> a GGUF adapter our llama.cpp loads next to the model's GGUF."""
 
@@ -42,8 +32,7 @@ _GGUF_NAMES = {
 
 
 def updates_first(rows, config):
-    """Row order of the k, v and beta projections in the GGUF: all heads of one Householder update before the next.
-    Entry i is our row of GGUF row i."""
+    """Our row for each GGUF k, v, beta row: GGUF puts all heads of one Householder update before the next."""
     heads, updates = config.linear_num_heads, config.linear_num_householder
     return torch.arange(rows, device = "cpu").view(heads, updates, -1).transpose(0, 1).reshape(-1)
 
@@ -61,8 +50,7 @@ def gguf_tensor_name(module):
     )
 
 
-def _expert_loras(model, scale):
-    """{GGUF tensor: ([E, r, in], [E, out, r])} of the LoRAs on the expert stacks of a live PEFT model."""
+def _expert_loras(model, alpha):
     from unsloth_zoo.temporary_patches.moe_utils import _extract_lora_from_wrapper
 
     found = {}
@@ -77,10 +65,12 @@ def _expert_loras(model, scale):
                 f"Unsloth: could not read the expert LoRA {name!r} for the GGUF adapter."
             )
         first, second, scaling = extracted[0], extracted[1], extracted[2]
+        a = first.detach().float().cpu().transpose(1, 2)
+        b = second.detach().float().cpu().transpose(1, 2)
         kind = "up" if parameter == "gate_up_proj" else "down"
         found[f"blk.{block[1]}.ffn_{kind}_exps.weight"] = (
-            first.detach().float().cpu().transpose(1, 2),
-            second.detach().float().cpu().transpose(1, 2) * (float(scaling) / scale),
+            a,
+            b * (float(scaling) / (alpha / a.shape[1])),
         )
     return found
 
@@ -92,8 +82,7 @@ def adapter_to_gguf(
     model = None,
     outtype = "f32",
 ):
-    """Write the saved adapter (adapter_config.json + adapter_model.safetensors) as a GGUF adapter. LoRAs on the expert
-    stacks are read from the live `model`: PEFT's file does not say which stack a nested one belongs to."""
+    """PEFT's file does not name the stack of a nested expert LoRA, so read `model`."""
     import gguf
     from safetensors.torch import load_file
 
@@ -103,14 +92,14 @@ def adapter_to_gguf(
     if outtype == "q8_0":
         import gguf.quants  # noqa: F401
 
+    from peft.utils.other import get_pattern_key
+
     with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
         adapter = json.load(f)
     refused = [
         name
         for name in (
             "use_dora",
-            "alpha_pattern",
-            "rank_pattern",
             "modules_to_save",
             "fan_in_fan_out",
         )
@@ -136,9 +125,14 @@ def adapter_to_gguf(
         if match is None:
             raise ValueError(f"Unsloth: unexpected tensor {name!r} in the adapter.")
         pairs.setdefault(match[1], {})[match[2]] = tensor.float()
-    alpha = float(adapter["lora_alpha"])
-    if adapter.get("use_rslora"):
-        alpha *= adapter["r"] ** 0.5  # llama.cpp scales by alpha / r
+    raw_alpha, rslora = float(adapter["lora_alpha"]), adapter.get("use_rslora")
+    alphas = adapter.get("alpha_pattern") or {}
+    if alphas and model is not None:
+        # First match wins, and PEFT before 0.22 saves patterns sorted: reuse the trained order.
+        live = (c.alpha_pattern for c in model.peft_config.values())
+        alphas = next((p for p in live if p == alphas), alphas)
+    # llama.cpp scales each tensor by alpha / its own rank, and reads alpha = 0 as "no scaling".
+    alpha = raw_alpha * (adapter["r"] ** 0.5 if rslora else 1.0) or 1.0
     writer = gguf.GGUFWriter(str(output_file), "nemochonk")
     writer.add_type("adapter")
     writer.add_string("adapter.type", "lora")
@@ -151,12 +145,17 @@ def adapter_to_gguf(
 
     for module in sorted(pairs):
         a, b = pairs[module]["A"], pairs[module]["B"]
+        scale = float(alphas.get(get_pattern_key(alphas, module), raw_alpha))
+        if rslora:
+            scale *= a.shape[0] ** 0.5
+        if scale != alpha:
+            b = b * (scale / alpha)
         name, block, leaf = gguf_tensor_name(module)
         if leaf in ("k_proj", "v_proj", "beta_proj") and config.blocks[block][0] == "M":
             b = b[updates_first(b.shape[0], config)]
         add(name, a, b)
     if model is not None:
-        for name, (a, b) in sorted(_expert_loras(model, alpha / adapter["r"]).items()):
+        for name, (a, b) in sorted(_expert_loras(model, alpha).items()):
             add(name, a, b)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()

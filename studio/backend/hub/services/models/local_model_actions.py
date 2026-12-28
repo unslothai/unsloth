@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reveal and delete for non-HF-cache local models; only inventory-listed paths accepted, so callers
-cannot probe or remove arbitrary files."""
+"""Only inventory-listed paths are accepted, so callers cannot probe or remove arbitrary files."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ async def _listed_row(
         # Ollama tags aliasing one blob share a path; the row id tells them apart.
         and (row_id is None or row_id in (row.id, row.load_id))
     ]
-    # Only distinct Ollama tags over one blob differ; mixed-format rows of one dir act alike.
+    # Only Ollama tags over one blob differ; mixed-format rows of one dir act alike.
     targets = {(row.load_id or row.id) if row.source == "ollama" else None for row in matches}
     if len(targets) > 1:
         raise HTTPException(status_code = 400, detail = "Several models share this path; pass its id")
@@ -76,20 +75,20 @@ def _protected_roots(custom_folders: list[dict]) -> set[str]:
 
 def _delete_blocking(target: Path, protected: set[str]) -> None:
     is_link = target.is_symlink()
-    # A symlink alias is judged by where it sits, not where it points: only the alias is removed.
+    # A symlink is judged by where it sits: only the alias is removed.
     resolved = (
         os.path.join(_identity(target.parent), os.path.normcase(target.name))
         if is_link
         else _identity(target)
     )
-    # HF cache files go through delete-cached, which coordinates downloads and shared blobs.
+    # HF cache deletes must go through delete-cached (downloads, shared blobs).
     for root in _hf_cache_roots():
         if resolved.startswith(root.rstrip(os.sep) + os.sep):
             raise HTTPException(
                 status_code = 400,
                 detail = "This model is in the Hugging Face cache; delete it from there",
             )
-    # A scan root (or its ancestor) as a row would take the whole scanned folder.
+    # A scan root or its ancestor as a row would take the whole folder.
     for root in protected:
         if resolved == root or root.startswith(resolved.rstrip(os.sep) + os.sep):
             raise HTTPException(
@@ -101,13 +100,12 @@ def _delete_blocking(target: Path, protected: set[str]) -> None:
     elif is_link or target.exists():
         from utils.models.model_config import colocated_split_shards
 
-        # A split GGUF row names its first shard; unlink() leaves a symlinked shard's target.
+        # A split GGUF row names its first shard only.
         shards, _ = colocated_split_shards(target)
         for shard in shards or [target]:
             shard.unlink(missing_ok = True)
     else:
         raise HTTPException(status_code = 404, detail = "Model not found on device")
-    # LM Studio nests publisher/repo/: drop folders the delete left empty, up to the scan root.
     parent = Path(os.path.realpath(target.parent))
     while _identity(parent) not in protected and parent != parent.parent:
         try:
@@ -115,6 +113,25 @@ def _delete_blocking(target: Path, protected: set[str]) -> None:
         except OSError:
             break
         parent = parent.parent
+
+
+def _remove_mlx_copies(target: Path) -> None:
+    try:
+        from core.inference import mlx_diffusion_copies as mlx
+
+        root = mlx.copies_root()
+        copies = mlx.list_copies(root, [str(target)])
+        if target.suffix.lower() == ".gguf":
+            key = mlx.file_key(target.name)
+            copies += [
+                copy
+                for copy in mlx.list_copies(root, [str(target.parent)])
+                if mlx.file_key_of(copy) == key
+            ]
+        for copy in copies:
+            mlx.remove_copy(copy)
+    except Exception as exc:  # noqa: BLE001 -- the model itself is gone already
+        logger.warning("Could not remove the converted copies of a model: %s", scrub_paths(exc))
 
 
 def _ollama_ref(row: LocalModelInfo) -> str:
@@ -144,7 +161,6 @@ def _load_state_blocks_delete(paths: tuple[str, ...]) -> str | None:
 
 
 def _primary_loading(path: str) -> bool:
-    # deletion._inference_backend_blocks_delete reads loading_models on kept slots only.
     try:
         from core.inference.orchestrator import peek_inference_backend
         primary = peek_inference_backend()
@@ -189,7 +205,6 @@ async def delete_local_model_response(path: str, row_id: str | None = None) -> d
     row = await _listed_row(path, LOCAL_SOURCES, row_id)
     target = Path(row.path)
     ollama_ref = await asyncio.to_thread(_ollama_ref, row) if row.source == "ollama" else None
-    # A load may name the listed or resolved path, or Ollama's manifest ref or link dirs.
     spellings = [row.path, os.path.realpath(row.path)]
     if ollama_ref:
         spellings.append(ollama_ref)
@@ -206,7 +221,7 @@ async def delete_local_model_response(path: str, row_id: str | None = None) -> d
     if blocks:
         raise HTTPException(status_code = 400, detail = blocks)
 
-    # Not _load_custom_folders: it reads a failure as "no folders", unprotecting every scan root.
+    # _load_custom_folders reads failure as "no folders", which would unprotect scan roots.
     try:
         custom_folders = await asyncio.to_thread(local_inventory.list_scan_folders)
     except Exception as e:  # noqa: BLE001 -- fail closed on any read error
@@ -218,6 +233,7 @@ async def delete_local_model_response(path: str, row_id: str | None = None) -> d
             await asyncio.to_thread(ollama.delete_ollama_model_ref, ollama_ref)
         else:
             await asyncio.to_thread(_delete_blocking, target, protected)
+            await asyncio.to_thread(_remove_mlx_copies, target)
     except HTTPException:
         raise
     except ollama.OllamaModelBusy as e:

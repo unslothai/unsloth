@@ -8,12 +8,20 @@ import { noteAttachmentLength } from "./attachment-length";
 
 export type Readings<T = string> = Map<string, Promise<T>>;
 
+const stops = new WeakMap<Promise<unknown>, AbortController>();
+
+export function dropReading<T>(readings: Readings<T>, id: string): void {
+  const reading = readings.get(id);
+  readings.delete(id);
+  if (reading) stops.get(reading)?.abort();
+}
+
 type Read = { text: string | null; refused?: string | null; warning?: string };
 
 export async function* addWhileReading<T>(
   file: File,
   readings: Readings<T>,
-  read: () => Promise<T>,
+  read: (signal: AbortSignal) => Promise<T>,
   check: (value: T) => Read = (value) => ({ text: value as string | null }),
 ): AsyncGenerator<PendingAttachment, void> {
   const attachment = {
@@ -24,7 +32,9 @@ export async function* addWhileReading<T>(
     file,
     status: { type: "running", reason: "uploading", progress: 0 },
   } satisfies PendingAttachment;
-  const reading = read();
+  const stop = new AbortController();
+  const reading = read(stop.signal);
+  stops.set(reading, stop);
   reading.catch(() => undefined);
   readings.set(attachment.id, reading);
   yield attachment;

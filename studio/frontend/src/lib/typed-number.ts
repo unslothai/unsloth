@@ -8,8 +8,7 @@ function usesDecimalComma(): boolean {
   return new Intl.NumberFormat(locale).format(0.5).includes(",");
 }
 
-// Only a lone separator before three digits is ambiguous: a whole-number box groups it, else a dot is
-// decimal (the boxes show dots) and a comma follows the language.
+// Whole boxes group marks before 3 digits.
 export function normalizeTypedNumber(text: string, whole = false): string {
   const raw = text.replace(/\s/g, "").replace(/(\d)[.,]+$/, "$1");
   const mark = raw[Math.max(raw.lastIndexOf("."), raw.lastIndexOf(","))];

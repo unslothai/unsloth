@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The expert parallel plan vote under rank-local raises and calls: a rank the Trainer's prebuilt optimizer
-check refuses still votes (its peers raise at once instead of waiting in the vote), and a re-apply on one rank
-only ends in a clear error naming the every-rank contract, not a bare backend timeout."""
-
 import multiprocessing
 import os
 
@@ -81,9 +77,7 @@ def _worker(rank, world, tmp, scenario):
         model = _tiny_moe()
         epn.apply_expert_parallel(model, mesh)
         if scenario == "trainer_optimizer" and rank == 1:
-            model = (
-                _tiny_moe()
-            )  # this rank alone rebuilt its model, then built an optimizer over it
+            model = _tiny_moe()  # only this rank rebuilds its model and optimizer
         dist.barrier()
         res["was_ep"] = epn.is_expert_parallel(model)
         start = time.monotonic()
@@ -92,7 +86,7 @@ def _worker(rank, world, tmp, scenario):
                 optimizer = torch.optim.SGD(model.parameters(), lr = 0.1)
                 args = transformers.TrainingArguments(output_dir = tmp, report_to = [], use_cpu = True)
                 transformers.Trainer(model = model, args = args, optimizers = (optimizer, None))
-            elif rank == 0:  # rank_local: only rank 0 re-applies; rank 1 stays connected and idle
+            elif rank == 0:  # only rank 0 re-applies; rank 1 stays connected and idle
                 assert epn.apply_expert_parallel(model, mesh) is model
             else:
                 time.sleep(PG_TIMEOUT + 3)
@@ -147,8 +141,6 @@ def test_trainer_prebuilt_optimizer_refusal_reaches_every_rank_without_waiting()
     zero, one = _spawn("trainer_optimizer")
     assert zero["was_ep"] and not one["was_ep"], (zero, one)
     assert one["error"] and "never update" in one["error"], one
-    # Rank 0 kept its expert parallel model: it must raise with rank 1 at once, not sit in the vote until the
-    # process group timeout.
     assert zero["error"] and "refused on another rank: rank 1" in zero["error"], zero
     assert zero["seconds"] < PG_TIMEOUT - 1, zero
     assert zero["is_ep"] and not one["is_ep"], (zero, one)

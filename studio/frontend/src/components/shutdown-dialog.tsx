@@ -69,7 +69,7 @@ export function ShutdownDialog({
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
             onClick={(event) => {
-              // Keep the dialog open so the error path can retry; success replaces the body.
+              // Keeps the dialog open so errors can be retried
               event.preventDefault();
               void handleStop();
             }}

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The per step live-row check of decode row compaction must not sync the host on CUDA
-(set_sync_debug_mode("error") raises on a blocking read)."""
-
 import os
 import types
 
@@ -52,7 +49,7 @@ def test_check_without_compaction_does_not_sync():
     device = torch.device("cuda")
     compactor, cache, kwargs = _compactor(device)
     compactor._record(torch.zeros(ROWS, dtype = torch.bool, device = device))
-    assert compactor.step(kwargs) is None  # first step: validates the cache layout on the host
+    assert compactor.step(kwargs) is None  # First step validates the layout on the host.
     previous = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("error")
     try:
@@ -63,7 +60,7 @@ def test_check_without_compaction_does_not_sync():
         torch.cuda.set_sync_debug_mode(previous)
     assert compactor.compactions == 0 and compactor.last is None
 
-    # Rows that finish are still dropped, a step or so later, and only finished rows are dropped.
+    # Finished rows may be dropped a step or so later.
     done = torch.zeros(ROWS, dtype = torch.bool, device = device)
     done[::2] = True
     done[1:12:2] = True

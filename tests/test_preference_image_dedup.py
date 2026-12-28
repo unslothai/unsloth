@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vision preference trainers encode each distinct image once: DPO repeats every image for chosen and rejected."""
+"""DPO repeats every image for chosen and rejected."""
 
 from __future__ import annotations
 
@@ -82,12 +82,10 @@ def test_post_installs_on_policy_and_reference(monkeypatch):
 
 def test_post_is_a_no_op_without_zoo_support(monkeypatch):
     post = _lift()["_image_dedup_post"]
-    # An unsloth_zoo without vision_dedup: the import fails and the trainer still builds.
     monkeypatch.setitem(sys.modules, "unsloth_zoo.vision_dedup", None)
     _run_post(post("dpo_trainer"), object(), None)
 
 
-# Real TRL batches on tiny VLMs: the installed TRL builds the repeated images, the dedup must undo it exactly.
 MODELS = {
     "gemma3": "trl-internal-testing/tiny-Gemma3ForConditionalGeneration",
     "qwen2_5_vl": "trl-internal-testing/tiny-Qwen2_5_VLForConditionalGeneration",
@@ -107,7 +105,6 @@ def _images():
 
 
 def _dpo_batch(key, proc):
-    """(model kwargs, completion mask) for one DPO forward, built by the installed TRL."""
     import torch
     from trl.trainer import dpo_trainer
 
@@ -192,7 +189,7 @@ def _load(key):
     try:
         proc = AutoProcessor.from_pretrained(MODELS[key])
         model = AutoModelForImageTextToText.from_pretrained(MODELS[key], dtype = torch.float32)
-    except Exception as e:  # offline without the cached tiny repo
+    except Exception as e:
         pytest.skip(f"{MODELS[key]} unavailable: {e}")
     return proc, model
 
@@ -209,8 +206,7 @@ def _tower(model):
 def _logps(model, kwargs, mask):
     import torch
 
-    # Only the completion tail is scored: tiny Gemma3 keeps the real 262k vocab, so full [2N, T, V] logits
-    # (and their log_softmax and grads, twice per step) took ~7 GB and OOM-killed the 16 GB CPU runners.
+    # Score only the completion tail: full logits on the 262k vocab OOM 16 GB CPU runners.
     T = kwargs["input_ids"].shape[1]
     first = int(mask[:, 1:].any(0).nonzero()[0])
     keep = T - first
@@ -228,7 +224,6 @@ def _dpo_step(
     tower,
     beta = 0.1,
 ):
-    """Policy forward + adapter-off reference forward, as DPOTrainer does on a PEFT model."""
     import torch
     import torch.nn.functional as F
 
@@ -296,7 +291,6 @@ def test_dpo_vision_step_encodes_each_image_once(key, monkeypatch):
         for k in ("images_in", "images_encoded", "deduped_calls", "fallbacks")
     }
 
-    # Policy + reference forward: off, the tower sees all 2N repeated images each time; on, the N distinct ones.
     assert stats == {
         "images_in": 2 * 2 * N,
         "images_encoded": 2 * N,

@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded optimizer saves (native_save_optimizer_sharded) on a gloo CPU world of 2
-whose ranks report different hosts (patched _node_id), so each rank is its own node leader:
-
-* shared storage (one directory both ranks see) saves, commits and resumes bitwise as before;
-* node-local storage (each "node" its own directory) cannot hold a resumable copy: torch's DCP
-  writes `.metadata` on one rank and spreads replicated entries over every rank's file. The save
-  raises on every rank, and each node keeps its previous, complete copy byte for byte (before the
-  fix, node 1 published a directory without `.metadata` and node 0 one missing rank 1's file);
-* a shard found short after dcp.save is refused before any node swaps;
-* a resume where one rank sees a sharded directory and the other does not raises on every rank
-  within seconds, instead of one rank entering dcp.load alone."""
-
 import multiprocessing
 import os
 
@@ -59,7 +47,6 @@ def _resume(native, rank, directory, expected):
 
 
 def _layout(tmp, rank, node_local):
-    """Node r's view of the checkpoint parent: one shared directory, or its own."""
     return os.path.join(tmp, f"node{rank}" if node_local else "shared")
 
 
@@ -74,7 +61,6 @@ def _save_twice(
     native._node_id = lambda: f"node{rank}"  # two hosts: each rank is a node leader
     model, opt = _new(native, 1)
     _train(model, opt, 1, rank)
-    # The first save goes to shared storage on both layouts, so every node starts from a complete copy.
     shared = os.path.join(tmp, "shared")
     if rank == 0:
         os.makedirs(shared, exist_ok = True)
@@ -82,7 +68,6 @@ def _save_twice(
     native.native_save_optimizer_sharded(model, opt, os.path.join(shared, "optimizer_dcp"))
     dist.barrier()
     if node_local:
-        # Node r mounts its own copy from now on.
         mine = os.path.join(tmp, f"node{rank}")
         shutil.copytree(shared, mine)
         dist.barrier()
@@ -135,7 +120,6 @@ def _case_truncated(native, dist, rank, tmp):
 
 
 def _case_mixed_view(native, dist, rank, tmp):
-    """Rank 1's node has no copy of the directory rank 0 resumes from."""
     model, opt = _new(native, 1)
     _train(model, opt, 1, rank)
     shared = os.path.join(tmp, "shared", "optimizer_dcp")
@@ -233,7 +217,7 @@ def test_shared_storage_two_hosts_saves_and_resumes(tmp_path):
     for r in results.values():
         assert r["save_error"] is None, results
         assert r["leftovers"] == [], results
-        assert r["resume"] is True, results  # the second save, bitwise
+        assert r["resume"] is True, results
 
 
 @pytest.mark.parametrize("case", ["node_local", "truncated"])
@@ -241,11 +225,11 @@ def test_incomplete_copy_is_refused_and_previous_kept_on_every_node(tmp_path, ca
     pytest.importorskip("transformers")
     results = _run(case, str(tmp_path))
     for r in results.values():
-        assert r["save_error"] is not None, (case, results)  # no rank runs on
+        assert r["save_error"] is not None, (case, results)
         assert r["elapsed"] < _FAST_S, (case, results)
-        assert r["kept"], (case, results)  # each node's previous copy, byte for byte
+        assert r["kept"], (case, results)
         assert r["leftovers"] == [], (case, results)
-        assert r["resume"] is True, (case, results)  # the previous copy, bitwise
+        assert r["resume"] is True, (case, results)
     if case == "node_local":
         assert "node0" in results[0]["save_error"] and "__1_0.distcp" in results[0]["save_error"]
         assert "node1" in results[1]["save_error"] and ".metadata" in results[1]["save_error"]
@@ -262,7 +246,6 @@ def test_resume_with_mixed_views_raises_everywhere(tmp_path):
 
 
 def test_dcp_dir_gaps(tmp_path):
-    """Unit: the completeness check names a missing .metadata, an absent file and a short one."""
     pytest.importorskip("transformers")
     import torch.distributed.checkpoint as dcp
 

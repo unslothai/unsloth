@@ -36,6 +36,7 @@ import {
   type SurfaceEntry,
   type SurfaceId,
   type SurfaceView,
+  usePanelRunning,
   usePanelRunSettings,
   useSurfaceViews,
 } from "./surfaces";
@@ -114,6 +115,17 @@ function Resolved({ base, tabId, children }: { base: TileBase; tabId: string; ch
   return <>{children({ ...base, hint: base.hint ?? base.label, open: base.run ?? null })}</>;
 }
 
+export function RunningDot({ surface, className }: { surface: OpenTileId | SurfaceId; className?: string }) {
+  const t = useT();
+  const running = usePanelRunning((state) => state.running.some((id) => id === surface));
+  if (!running) return null;
+  return (
+    <span data-surface-running="" className={cn("size-1.5 shrink-0 rounded-full bg-primary", className)}>
+      <span className="sr-only">{t("browser.surfaces.activityRunning")}</span>
+    </span>
+  );
+}
+
 const TILE =
   "relative flex h-[calc(88px*var(--ui-space-scale,1))] min-w-0 flex-col justify-between rounded-[calc(14px*var(--ui-space-scale,1))] bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-5 pt-5 pb-4 text-start transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 const TILE_LIVE =
@@ -129,7 +141,10 @@ function Tile({ tile }: { tile: TileInfo }) {
       onClick={() => tile.open?.()}
       className={cn(TILE, tile.open ? TILE_LIVE : "cursor-default opacity-50")}
     >
-      <HugeiconsIcon icon={tile.icon} strokeWidth={1.75} className={cn(TILE_GLYPH, "text-foreground")} />
+      <span className="flex items-center justify-between">
+        <HugeiconsIcon icon={tile.icon} strokeWidth={1.75} className={cn(TILE_GLYPH, "text-foreground")} />
+        <RunningDot surface={tile.id} />
+      </span>
       <span className="truncate text-ui-15 text-foreground">{tile.label}</span>
     </button>
   );
@@ -347,6 +362,7 @@ function SurfaceMenuItem({ view }: { view: SurfaceView }) {
         className="size-icon"
       />
       {t(view.title)}
+      <RunningDot surface={target.surface} />
       {view.shortcut ? <MenuShortcut id={view.shortcut} /> : null}
     </DropdownMenuItem>
   );

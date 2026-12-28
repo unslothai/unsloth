@@ -3,7 +3,6 @@
 
 import "@/i18n/en/surfaces";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -48,7 +47,7 @@ import { timeAgo } from "../lib/time-ago";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { rereadProject } from "./chat-files-menu";
 import { MenuIcon, MoreMenu, RowAction } from "./edits";
-import { undoLastCommit, useGitAction } from "./git-common";
+import { LoadFailed, undoLastCommit, useGitAction } from "./git-common";
 
 const PAGE = 100;
 const MOST_AT_ONCE = 1000;
@@ -529,20 +528,7 @@ export function GitHistory({
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
           {log?.failed ? (
-            <div
-              data-history-failed=""
-              className="flex flex-col items-center gap-2"
-            >
-              {t("auth.loadFailed")}
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={rereadProject}
-              >
-                {t("browser.reload")}
-              </Button>
-            </div>
+            <LoadFailed />
           ) : commits ? (
             t(
               searched
