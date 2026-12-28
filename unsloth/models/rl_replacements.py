@@ -8601,12 +8601,24 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
     return token_id if token_id in added else None
 
 
+def _paged_generation_takes_id_lists():
+    """Transformers before 5.5 compares each paged token with a single id, so a list never stops an answer."""
+    try:
+        from transformers.generation.continuous_batching import RequestState
+    except ImportError:
+        return False
+    return "_eos_token_ids" in getattr(RequestState, "__dataclass_fields__", {})
+
+
 def rollout_stop_ids(
     trainer,
     tokenizer,
     model = None,
 ):
-    """Every id that ends an answer: what `generate` was given, else the model's own list and the tokenizer's EOS."""
+    """Every id that ends an answer: what `generate` was given, else the model's own list and the tokenizer's EOS.
+
+    With `model`, the value for the trainer's GenerationConfig.
+    """
     import os
 
     ids = getattr(getattr(trainer, "generation_config", None), "eos_token_id", None)
@@ -8617,7 +8629,16 @@ def rollout_stop_ids(
             own = getattr(config, "eos_token_id", None)
             ids += own if isinstance(own, (list, tuple)) else [own]
     ids = ids if isinstance(ids, (list, tuple)) else [ids]
-    return list(dict.fromkeys(i for i in ids if i is not None))
+    ids = list(dict.fromkeys(i for i in ids if i is not None))
+    if model is None:
+        # The loss masks read this on every route, vLLM included.
+        trainer.eos_token_ids = ids
+        return ids
+    if len(ids) < 2:
+        return ids[0] if ids else None
+    if getattr(trainer, "use_transformers_paged", False) and not _paged_generation_takes_id_lists():
+        return tokenizer.eos_token_id
+    return ids
 
 
 def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):

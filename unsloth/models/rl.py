@@ -5625,8 +5625,7 @@ def _stop_rollouts_on_every_eos(source):
     )
     trimmed, cut = re.subn(
         rf"is_eos = completion_ids == {owner}",
-        r"self.eos_token_ids = _unsloth_rollout_stop_ids(self, \1); "
-        r"is_eos = torch.isin(completion_ids, completion_ids.new_tensor(self.eos_token_ids))",
+        r"is_eos = torch.isin(completion_ids, completion_ids.new_tensor(_unsloth_rollout_stop_ids(self, \1)))",
         generated,
     )
     if (given, cut) != (1, 1):

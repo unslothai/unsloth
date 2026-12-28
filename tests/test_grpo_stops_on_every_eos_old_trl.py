@@ -79,6 +79,13 @@ print("SEEN", json.dumps(dict(lengths = seen["lengths"][:3], width = seen["width
 """
 
 
+def _trl_below(release):
+    from importlib.metadata import version
+
+    from packaging.version import Version
+    return Version(version("trl")) < Version(release)
+
+
 def _run(
     tmp_path,
     kind,
@@ -112,20 +119,73 @@ def _run(
 
 @pytest.mark.parametrize("kind", ["grpo", "rloo"])
 def test_an_answer_ends_at_every_end_token_of_the_model(tmp_path, kind):
+    if kind == "rloo" and _trl_below("0.22"):
+        pytest.skip(reason = "the older RLOO trainer has other arguments and is left alone")
     seen = _run(tmp_path, kind, [EOS, END])
     assert seen["lengths"] == [4, 8, LIMIT]
     assert seen["clipped"] == pytest.approx(1 / 3)
 
 
 def test_the_stop_ids_of_the_user_win(tmp_path):
-    from importlib.metadata import version
-
-    from packaging.version import Version
-
-    if Version(version("trl")) >= Version("1.15"):
+    if not _trl_below("1.15"):
         pytest.skip(reason = "TRL has its own rule from 1.15 on")
     assert _run(tmp_path, "grpo", [EOS, END], asked = [EOS])["lengths"] == [LIMIT, 8, LIMIT]
 
 
 def test_a_model_with_one_end_token_is_unchanged(tmp_path):
     assert _run(tmp_path, "grpo", EOS)["lengths"] == [LIMIT, 8, LIMIT]
+
+
+@pytest.mark.parametrize("own", [EOS, [EOS, END], None])
+def test_paged_generation_gets_an_id_it_can_stop_on(own):
+    import dataclasses
+    from types import SimpleNamespace
+
+    cb = pytest.importorskip("transformers.generation.continuous_batching")
+    from unsloth.models.rl_replacements import rollout_stop_ids
+
+    ids = rollout_stop_ids(
+        SimpleNamespace(use_transformers_paged = True),
+        SimpleNamespace(eos_token_id = EOS),
+        SimpleNamespace(generation_config = SimpleNamespace(eos_token_id = own)),
+    )
+    names = {f.name for f in dataclasses.fields(cb.RequestState)}
+    prompt = {
+        name: [5] for name in ("initial_tokens", "prompt_ids", "full_prompt_ids") if name in names
+    }
+    state = cb.RequestState(request_id = "r", eos_token_id = ids, **prompt)
+    state.max_new_tokens = state._new_tokens_limit = LIMIT
+    state.status = type(state.status).DECODING
+    # Renamed in transformers 5.5, with a log probability as second argument.
+    step = getattr(state, "update_with_token", None) or (
+        lambda token: state.update_and_check_completion(token, None)
+    )
+    assert step(9) is False
+    assert step(EOS) is True
+
+
+@pytest.mark.parametrize(
+    "own, expected", [(EOS, EOS), ([EOS], EOS), (None, EOS), ([END, PAD], [EOS, END, PAD])]
+)
+def test_stop_ids_without_generate(own, expected):
+    """vLLM answers skip `generate`: the loss still needs the list, and one end token stays a plain id."""
+    from types import SimpleNamespace
+
+    from unsloth.models.rl_replacements import rollout_stop_ids
+
+    model = SimpleNamespace(generation_config = SimpleNamespace(eos_token_id = own))
+    trainer = SimpleNamespace(model = model)
+    tokenizer = SimpleNamespace(eos_token_id = EOS)
+    assert rollout_stop_ids(trainer, tokenizer, model) == expected
+    every = expected if isinstance(expected, list) else [expected]
+    assert rollout_stop_ids(trainer, tokenizer) == trainer.eos_token_ids == every
+
+
+def test_the_switch_restores_the_tokenizer_eos(tmp_path):
+    if not _trl_below("1.15"):
+        pytest.skip(reason = "TRL has its own rule from 1.15 on")
+    assert _run(tmp_path, "grpo", [EOS, END], UNSLOTH_RL_MODEL_STOPS = "0")["lengths"] == [
+        LIMIT,
+        8,
+        LIMIT,
+    ]
