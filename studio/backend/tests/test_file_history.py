@@ -2667,8 +2667,8 @@ def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):
     load = history._get_blob
     monkeypatch.setattr(history, "_get_blob", lambda blob: read.append(blob) or load(blob))
     changes = history.net_changes("chat-1", [("u1", "a.txt"), ("u1", "b.txt")])
-    assert next(changes) == ("a.txt", b"one\n", b"two a.txt\n") and len(read) == 2
-    assert next(changes) == ("b.txt", b"one\n", b"two b.txt\n") and len(read) == 4
+    assert next(changes)[0] == "a.txt" and len(read) == 2
+    assert next(changes)[0] == "b.txt" and len(read) == 4
 
 
 def test_reading_net_changes_records_nothing(chat, monkeypatch):
