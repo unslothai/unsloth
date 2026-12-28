@@ -66,6 +66,13 @@ test("a card's hover checkbox in the bottom-right, with Chat in the bottom-left,
   );
 });
 
+test("an assistant's description makes way for the card's Chat button and checkbox", () => {
+  assert.match(card, /"hover:\[--card-note-opacity:0\] has-\[\[data-card-action\]:focus-visible\]:\[--card-note-opacity:0\]"/);
+  assert.match(card, /selecting \? "pr-7" : "opacity-\[var\(--card-note-opacity,1\)\]"/);
+  assert.match(card, /line-clamp-2 min-h-\[2lh\]/);
+  assert.equal(card.match(/data-card-action=\{true\}/g)?.length, 2);
+});
+
 test("the selection bar deletes the picked characters after a confirm", () => {
   assert.match(bar, /onClick=\{onDelete\}/);
   assert.match(bar, /overflow-x-auto \[scrollbar-width:none\]/);
