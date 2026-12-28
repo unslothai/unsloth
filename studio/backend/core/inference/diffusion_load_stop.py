@@ -25,16 +25,15 @@ _SCOPE: contextvars.ContextVar[Optional[_Scope]] = contextvars.ContextVar(
 )
 
 
-# The function that puts one tensor in place, per library and version.
 _LIBRARY_STEPS = (
     ("diffusers.models.model_loading_utils", "set_module_tensor_to_device"),
     ("transformers.core_model_loading", "set_param_for_module"),
-    ("transformers.modeling_utils", "_load_parameter_into_model"),  # transformers 4
+    ("transformers.modeling_utils", "_load_parameter_into_model"),
 )
 
 
 def _stop_in_from_pretrained() -> None:
-    """``from_pretrained`` reads and converts whole shards; stays installed, and does nothing outside a load."""
+    """``from_pretrained`` reads whole shards, so each tensor step checks for a stop; stays installed."""
     for module_name, name in _LIBRARY_STEPS:
         try:
             module = importlib.import_module(module_name)
@@ -53,7 +52,7 @@ def _stop_in_from_pretrained() -> None:
 
             checked._unsloth_load_stop = True
             setattr(module, name, checked)
-        except Exception:  # noqa: BLE001 -- another library version: its read ends as before
+        except Exception:  # noqa: BLE001 -- other library versions: skip that step
             continue
 
 

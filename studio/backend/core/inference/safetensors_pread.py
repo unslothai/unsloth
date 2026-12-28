@@ -350,7 +350,7 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
                 ) as handle:
                     get_all = getattr(handle, "get_tensors", None)
                     if callable(get_all) and location == "mps":
-                        return get_all()  # one bulk read there, elsewhere the loop below
+                        return get_all()
                     return {name: _stoppable_tensor(handle, name) for name in _file_order(handle)}
             except Exception:  # diffusers' own read raises its own error on a bad shard
                 raise_if_load_stopped()

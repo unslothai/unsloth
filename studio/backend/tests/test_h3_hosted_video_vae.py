@@ -457,7 +457,6 @@ def _run_load(
 
 @pytest.mark.parametrize("pinned, enabled", [(False, True), (True, True), (False, False)])
 def test_cancel_during_hosted_vae_read(monkeypatch, release, tmp_path, pinned, enabled):
-    """Unload after one real conversion. A stop is neither a pin refusal nor a damaged file."""
     from core.inference import video_minimax_h3_vae_hosted as hosted
 
     path = _write_hosted(release, tmp_path / "hosted" / "v.safetensors")
@@ -469,7 +468,6 @@ def test_cancel_during_hosted_vae_read(monkeypatch, release, tmp_path, pinned, e
         monkeypatch.setenv("UNSLOTH_DIFFUSION_LOAD_STOP", "0")
     monkeypatch.setattr(hosted, "_pin_while_reading", lambda: pinned)
     if pinned:
-        # The CPU test uses ordinary storage for the pinned destination.
         import torch
         monkeypatch.setattr(
             hosted._PinnedRoom, "empty", lambda self, shape, dtype: torch.empty(shape, dtype = dtype)

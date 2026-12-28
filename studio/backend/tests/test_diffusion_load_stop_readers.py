@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cancel during a load stops the readers of weight files between two tensors."""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,8 +25,6 @@ class _Stop(RuntimeError):
 
 
 class _StopAfter:
-    """The cancel arrives while tensor ``n`` is worked on."""
-
     def __init__(self, n):
         self.n, self.seen = n, 0
 
@@ -191,7 +187,7 @@ def _h3_image_shards(monkeypatch, tmp_path, cancel):
     path = _file(tmp_path)
     reader = h3i._ShardReader({f"{i}.weight": path for i in range(TENSORS)})
 
-    class _Open:  # _ShardReader keeps its handles open
+    class _Open:
         def __init__(self, *_args, **_kwargs):
             pass
 
@@ -239,7 +235,7 @@ def _transformers_from_pretrained(monkeypatch, tmp_path, cancel):
     try:
         from transformers import core_model_loading as loading
         name = "set_param_for_module"
-    except ImportError:  # transformers 4
+    except ImportError:
         from transformers import modeling_utils as loading
         name = "_load_parameter_into_model"
     monkeypatch.setattr(loading, name, _counting(cancel, getattr(loading, name)))
@@ -310,8 +306,6 @@ def test_a_cancelled_component_is_not_reported_as_a_failed_one():
     started = []
 
     class _Pipe:
-        """diffusers logs a component that fails and goes on with the next."""
-
         def __init__(self):
             self._component_specs = {
                 name: types.SimpleNamespace(load = lambda name = name, **_k: self._read(name))
@@ -348,7 +342,7 @@ def test_the_library_steps_are_wrapped_once_and_only_ask_a_running_load(monkeypa
         assert model_loading_utils.set_module_tensor_to_device is first
     cancel = _StopAfter(0)
     run = _diffusers_from_pretrained(monkeypatch, tmp_path, cancel)
-    run()  # no load is running, so nobody is asked
+    run()
     assert cancel.seen > TENSORS
 
 
