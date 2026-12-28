@@ -375,8 +375,19 @@ def _gate_fused_lora(
     FSDPModule,
     blocks = None,
 ):
-    from .llama import _decline_fused_lora_for_fsdp, _fused_lora_modules
+    from .llama import (
+        _decline_fused_lora_for_fsdp,
+        _fused_lora_modules,
+        _restore_peft_lora_forwards,
+    )
 
+    if any(
+        isinstance(unit, FSDPModule)
+        for module in model.modules()
+        for name in ("lora_A", "lora_B")
+        for unit in module._modules.get(name, torch.nn.Module()).modules()
+    ):
+        _restore_peft_lora_forwards()
     fused = _fused_lora_modules(model)
     # GGUF int8 codes on bases outside fused kernels (UNSLOTH_GGUF_LORA_INT8=1) would stay whole on every rank.
     try:

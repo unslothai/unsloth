@@ -376,3 +376,118 @@ def test_narrow_fp8_layers_keep_the_old_order(monkeypatch, width):
     layer._unsloth_lora_add, layer.in_features = _float8_tensor_lora_add, width
     _patch_peft_model(monkeypatch, model)
     assert hasattr(layer, "_unsloth_lora_add") == (width >= 2048)
+
+
+def _peft_class_forwards():
+    from unsloth_zoo.compiler import get_lora_layer_modules
+    return {cls: cls.__dict__.get("forward") for cls, _, _ in get_lora_layer_modules()}
+
+
+@pytest.fixture
+def peft_forwards(monkeypatch):
+    """PEFT's own forwards, whatever earlier tests patched; undone after the test."""
+    from unsloth.models import llama
+
+    for cls, forward in _peft_class_forwards().items():
+        if forward is not None:
+            monkeypatch.setattr(cls, "forward", forward)
+    llama._restore_peft_lora_forwards()
+    return _peft_class_forwards()
+
+
+def _small_chain(
+    monkeypatch,
+    dropout,
+    targets,
+    layers = 4,
+):
+    import transformers
+    from peft import LoraConfig, get_peft_model
+
+    torch.manual_seed(0)
+    config = dict(vocab_size = 64, hidden_size = 64, intermediate_size = 128)
+    config.update(num_hidden_layers = layers, num_attention_heads = 4, num_key_value_heads = 4)
+    model = transformers.LlamaForCausalLM(transformers.LlamaConfig(**config)).bfloat16()
+    model.max_seq_length = 64
+    config = LoraConfig(r = 4, lora_dropout = dropout, target_modules = targets)
+    config.task_type = "CAUSAL_LM"
+    return _patch_peft_model(monkeypatch, get_peft_model(model, config)).train()
+
+
+@pytest.mark.parametrize("dropout", [0.0, 0.05])
+def test_every_peft_layer_of_a_chain_adds_the_lora_first(monkeypatch, peft_forwards, dropout):
+    from peft.tuners.lora.layer import Linear
+
+    for _ in range(2):  # a second load keeps the first one's forward
+        model = _small_chain(monkeypatch, dropout, ["q_proj", "v_proj"])
+    first, taken = Linear.forward.__globals__["lora_first_forward"], []
+
+    def counted(*args):
+        out = first(*args)
+        taken.append(out is not None)
+        return out
+
+    monkeypatch.setitem(Linear.forward.__globals__, "lora_first_forward", counted)
+    ids = torch.arange(16).view(1, 16)
+    model(input_ids = ids, labels = ids).loss.backward()
+    assert taken == [True] * 8
+
+
+def test_every_fused_layer_of_a_chain_adds_the_lora_first_with_dropout(monkeypatch, peft_forwards):
+    names = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    model = _small_chain(monkeypatch, 0.05, names)
+    real, taken = fast_lora.matmul_lora, []
+
+    def counted(X, W, W_quant, A, *args, **kwargs):
+        taken.append(A is not None and kwargs["fused"] and kwargs["XA"] is not None)
+        return real(X, W, W_quant, A, *args, **kwargs)
+
+    monkeypatch.setattr(fast_lora, "matmul_lora", counted)
+    X = torch.randn(1, 16, 64).bfloat16().requires_grad_()
+    for layer in model.base_model.model.model.layers:
+        attention = layer.self_attn
+        X = X + attention.apply_o(attention, sum(attention.apply_qkv(attention, X)))
+        X = X + layer.mlp(X)
+    assert taken == [True] * 28
+
+
+def test_a_later_load_prints_nothing_and_other_peft_layers_stay(monkeypatch, peft_forwards, capsys):
+    for _ in range(2):
+        _small_chain(monkeypatch, 0.0, ["q_proj"], layers = 1)
+    assert "could not optimize" not in capsys.readouterr().out
+    changed = {
+        cls.__name__ for cls, f in _peft_class_forwards().items() if f is not peft_forwards[cls]
+    }
+    assert "Linear" in changed and changed <= {"Linear", "Linear4bit"}
+
+
+def test_fsdp1_keeps_and_restores_pefts_forward(monkeypatch, peft_forwards):
+    """lora_A and lora_B are FSDP units of their own there: only their own forward gathers them."""
+    from peft.tuners.lora.layer import Linear
+    from unsloth.models import llama
+
+    monkeypatch.setenv("ACCELERATE_USE_FSDP", "true")
+    _small_chain(monkeypatch, 0.0, ["q_proj"], layers = 1)
+    assert Linear.forward is peft_forwards[Linear]
+    monkeypatch.delenv("ACCELERATE_USE_FSDP")
+    _small_chain(monkeypatch, 0.0, ["q_proj"], layers = 1)
+    assert Linear.forward is not peft_forwards[Linear]
+    llama._restore_peft_lora_forwards()
+    assert Linear.forward is peft_forwards[Linear]
+
+
+@pytest.mark.parametrize("unit", ["lora_A", None])
+def test_fsdp2_units_inside_a_lora_layer_restore_pefts_forward(monkeypatch, peft_forwards, unit):
+    from peft.tuners.lora.layer import Linear
+    from unsloth.models import fsdp2
+
+    model = _small_chain(monkeypatch, 0.0, ["q_proj"], layers = 1)
+
+    class Unit(torch.nn.Linear):
+        pass
+
+    if unit:
+        layer = model.base_model.model.model.layers[0].self_attn.q_proj
+        layer.lora_A["default"].__class__ = Unit
+    fsdp2._gate_fused_lora(None, model, {}, Unit)
+    assert (Linear.forward is peft_forwards[Linear]) == bool(unit)

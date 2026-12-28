@@ -8295,8 +8295,10 @@ def patch_gradient_accumulation_fix(Trainer):
                 from .fsdp2 import fsdp2_trainer_setup
                 keep_fused, reason = fsdp2_trainer_setup(self)
                 if not keep_fused:
-                    from .llama import _decline_fused_lora_for_fsdp
+                    from .llama import _decline_fused_lora_for_fsdp, _restore_peft_lora_forwards
                     _decline_fused_lora_for_fsdp(getattr(self, "model", None), reason)
+                    if reason is None:  # FSDP1
+                        _restore_peft_lora_forwards()
             try:
                 from ..tiling import revalidate_for_trainer
                 revalidate_for_trainer(self)

@@ -94,6 +94,7 @@ from .loader_utils import (
     fsdp_will_wrap,
     fsdp2_keeps_fused_lora,
     fsdp2_requested,
+    fsdp_version_requested,
     planner_class_mismatch_reason,
     planner_model_class,
     planner_config_overrides,
@@ -143,7 +144,7 @@ from ..utils.attention_dispatch import (
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
-from unsloth_zoo.compiler import patch_lora_forwards
+from unsloth_zoo import compiler as _zoo_compiler
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import (
     dtype_from_config,
@@ -4106,6 +4107,36 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
     return n
 
 
+def _patch_peft_lora_forwards():
+    """FastModel's PEFT forward for layers the fused kernels leave out: PEFT's own adds the LoRA to a rounded product."""
+    from peft.tuners.lora.layer import Linear
+
+    # It reads lora_A and lora_B outside their own forward, where FSDP1 has not gathered them.
+    if fsdp_version_requested() == 1 or not hasattr(_zoo_compiler, "_patch_lora_first"):
+        return
+    # Nothing left to patch: unsloth_zoo would print that it could not optimize PEFT.
+    flag = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0")
+    if getattr(Linear.forward, "_unsloth_force_float32", None) == flag:
+        return
+    # The other layers never add the LoRA first, and bitsandbytes' 8-bit one would gain a graph break.
+    others = [
+        (cls, cls.__dict__["forward"])
+        for cls, _, name in _zoo_compiler.get_lora_layer_modules()
+        if name not in ("Linear", "Linear4bit") and "forward" in cls.__dict__
+    ]
+    _zoo_compiler.patch_lora_forwards({})
+    for cls, forward in others:
+        cls.forward = forward
+
+
+def _restore_peft_lora_forwards():
+    """PEFT's own forwards back, for FSDP that gathers lora_A and lora_B only inside their own forward."""
+    for cls, _, _ in _zoo_compiler.get_lora_layer_modules():
+        original = getattr(cls.__dict__.get("forward"), "_unsloth_original_forward", None)
+        if original is not None:
+            cls.forward = original
+
+
 def _fused_lora_layers(layers, mlp_function):
     return [
         layer
@@ -6291,9 +6322,7 @@ class FastLlamaModel:
             functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
-        # Layers the fused kernels leave out (a bias, only some projections trained) run PEFT's forward, FastModel's
-        # version of it: PEFT's own adds the LoRA to a rounded product, which loses small updates.
-        patch_lora_forwards({})
+        _patch_peft_lora_forwards()
         for module in model.modules():
             # matmul_lora's rule: narrow FP8 layers train faster in the old order.
             add = module.__dict__.get("_unsloth_lora_add")
