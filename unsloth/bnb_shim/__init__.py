@@ -3,8 +3,9 @@
 
 """Stand-in for missing or unloadable bitsandbytes, with or without a GPU (not for Intel GPUs, nor
 where MLX runs); always on Windows, where an installed one is never imported: Windows can refuse its
-unsigned libraries, with an error box per try. UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the
-stand-in, unset = Windows only. Stdlib only at import: installed before transformers.
+unsigned libraries, with an error box per try. UNSLOTH_BNB_SHIM: "0" never, "1" always.
+UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only. Stdlib only at import:
+installed before transformers.
 """
 
 import contextlib
@@ -481,8 +482,10 @@ def install():
             "Unsloth's own kernels serve 4-bit and 8-bit on Windows", first = True, quiet = True
         )
     if mode == "auto" and not _real_installed():
-        # Nothing is wrong, so nothing is printed.
-        return replaces_missing() and _register("it is not installed", first = False, quiet = True)
+        if not (replaces_missing() or _has_gpu()):
+            return False
+        # Nothing is wrong, so nothing is printed. Python finds a leftover folder before the last finder.
+        return _register("it is not installed", first = _leftover(), quiet = True)
     if mode == "auto":
         # Without a GPU the probe has nothing to say: the package serves.
         if not _has_gpu() or not _real_unusable():
@@ -523,12 +526,22 @@ def _register(
     return True
 
 
-def _real_installed():
+def _spec():
     import importlib.util
     try:
-        return importlib.util.find_spec(_NAME) is not None
+        return importlib.util.find_spec(_NAME)
     except (ImportError, ValueError):
-        return False
+        return None
+
+
+def _leftover():
+    """A folder without __init__.py, as an uninstall can leave behind: Python finds it, but nothing is in it."""
+    spec = _spec()
+    return spec is not None and getattr(spec, "origin", _NAME) is None
+
+
+def _real_installed():
+    return _spec() is not None and not _leftover()
 
 
 INT8_MESSAGE = (

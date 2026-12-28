@@ -557,6 +557,52 @@ def test_auto_without_gpu_replaces_only_a_missing_package(case, stand_in):
     assert out["got"] is stand_in and ("_ShimFinder" in out["finders"]) is stand_in
 
 
+@pytest.mark.parametrize(
+    "kind, stand_in", [("leftover", True), ("editable", False), ("broken library", False)]
+)
+def test_auto_without_gpu_looks_into_the_folder_it_finds(tmp_path, kind, stand_in):
+    package = tmp_path / "bitsandbytes"
+    (package / "__pycache__").mkdir(parents = True)
+    if kind != "leftover":
+        failed = "lib = None" if kind == "broken library" else ""
+        (package / "__init__.py").write_text(
+            f"__version__ = '0.51.0'\n{failed}\n", encoding = "utf-8"
+        )
+    out = run(
+        f"""
+        import importlib.machinery as machinery
+        find = machinery.PathFinder.find_spec
+        def only_here(name, path = None, target = None):
+            return find(name, [{str(tmp_path)!r}] if name == "bitsandbytes" and path is None else path, target)
+        class Editable:
+            find_spec = staticmethod(lambda name, path = None, target = None: only_here(name) if name == "bitsandbytes" else None)
+        if {kind!r} == "editable":  # pip's finder for one comes before Python's own
+            sys.meta_path.insert(0, Editable)
+        machinery.PathFinder.find_spec = only_here
+        shim._has_gpu = lambda: False
+        shim._mlx_serves = lambda: False
+        got = shim.install()
+        import bitsandbytes
+        print("OUT " + json.dumps([got, getattr(bitsandbytes, "__unsloth_shim__", False)]))
+        """,
+        mode = "auto",
+    )
+    assert out == [stand_in, stand_in]
+
+
+def test_auto_with_gpu_needs_no_torch_metadata():
+    out = run(
+        """
+        shim._real_installed = lambda: False
+        shim._torch_not_intel = lambda: False
+        shim._has_gpu = lambda: True
+        print("OUT " + json.dumps(shim.install()))
+        """,
+        mode = "auto",
+    )
+    assert out is True
+
+
 def test_vllm_gate_and_int8_refusal():
     out = run(
         """
