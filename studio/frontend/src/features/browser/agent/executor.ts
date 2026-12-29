@@ -430,6 +430,7 @@ function checkedAnswer(value: unknown): AgentAnswer | null {
     scrollX: num(raw.scrollX),
     scrollY: num(raw.scrollY),
     documentHeight: num(raw.documentHeight),
+    visibleHeight: num(raw.visibleHeight),
     scrolls: num(raw.scrolls),
     title: typeof raw.title === "string" ? raw.title.slice(0, 300) : undefined,
     info: info

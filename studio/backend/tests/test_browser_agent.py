@@ -478,6 +478,36 @@ def test_full_page_round_trip_preserves_order_and_clears_point_coordinates():
     assert browser_actions.points_of(owner, "s1")[1] is None
 
 
+def test_full_page_reports_actual_ranges_after_minor_reflow():
+    from core.inference.mcp_images import split_images
+
+    result = {"document_height": 8224, "viewport_height": 800, "tiles": [_tile(698)]}
+    text, images = split_images(browser_agent._with_page_tiles("ok", result, 2))
+    assert "698-1498" in text and len(images) == 1
+
+    result.update(document_height = 1900, tiles = [_tile(0), _tile(702), _tile(1100)])
+    text, images = split_images(browser_agent._with_page_tiles("ok", result, None))
+    assert "0-800, 702-1502, 1100-1900" in text and len(images) == 3
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        (1, 700, 1100),
+        (0, 700, 1099),
+        (0, 710, 1100),
+        (0, 700.5, 1100),
+        (0, 700, 1101),
+        (0, 700, 700),
+        (False, 700, 1100),
+    ],
+)
+def test_full_page_rejects_uncovered_edges_and_invalid_offsets(offsets):
+    result = {"document_height": 1900, "viewport_height": 800, "tiles": [_tile(y) for y in offsets]}
+    out = browser_agent._with_page_tiles("ok", result, None)
+    assert out.startswith("Error:") and SENTINEL not in out
+
+
 def test_one_tile_for_a_single_image_model():
     from core.inference.mcp_images import newest_picture, split_images
 

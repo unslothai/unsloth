@@ -8,6 +8,7 @@ import { captureFullPage } from "../src/features/browser/agent/full-page.ts";
 const TOO_LONG = /7 tiles/;
 const RETAKE = /take a new one/;
 const RESTORE_FAILED = /could not restore/;
+const INCOMPLETE = /Incomplete screenshot/;
 
 function page(height = 180, start = 24) {
   let top = start;
@@ -68,6 +69,128 @@ test("an oversized page can be read one tile at a time", async () => {
   );
   assert.deepEqual(p.captured, [350]);
   assert.equal(p.top(), 24);
+});
+
+test("a horizontal scrollbar reduces coverage without changing the screenshot size", async () => {
+  const p = page(1100);
+  const view = async (y?: number, doc?: string) => ({
+    ...(await p.view(y, doc)),
+    width: 640,
+    height: 400,
+    visibleHeight: 383,
+  });
+  const shot = await captureFullPage(view, (at) => {
+    assert.equal(at.height, 400);
+    return p.capture();
+  });
+  assert.deepEqual(p.captured, [0, 335, 670, 717]);
+  assert.equal(shot.viewport_height, 383);
+  assert.equal(p.top(), 24);
+});
+
+test("a tile requested at the current offset can still move during capture", async () => {
+  const p = page(180, 70);
+  let shifted = false;
+  const view = (y?: number, doc?: string) => {
+    if (!shifted && y === 70) {
+      shifted = true;
+      return p.view(69, doc);
+    }
+    return p.view(y, doc);
+  };
+  const shot = await captureFullPage(view, p.capture, 2);
+  assert.deepEqual(p.captured, [69]);
+  assert.equal(shot.tiles[0].y, 69);
+  assert.equal(p.top(), 70);
+});
+
+function position(scrollY: number, documentHeight: number) {
+  return Promise.resolve({
+    ok: true,
+    doc: "r1",
+    width: 1000,
+    height: 800,
+    scrollX: 0,
+    scrollY,
+    documentHeight,
+  });
+}
+
+test("minor reflow reports the captured range and restores the original view", async () => {
+  for (const [total, settled, actual] of [
+    [12169, 12164, 700],
+    [8227, 8224, 698],
+  ]) {
+    let top = 0;
+    let size = total;
+    const view = (y?: number) => {
+      top = y ?? top;
+      return position(top, size);
+    };
+    const shot = await captureFullPage(
+      view,
+      () => {
+        const image = String(top);
+        top = actual;
+        size = settled;
+        return Promise.resolve(image);
+      },
+      2,
+    );
+    assert.deepEqual(shot.tiles, [{ y: actual, image: String(actual) }]);
+    assert.equal(shot.document_height, settled);
+    assert.equal(top, 0);
+  }
+});
+
+test("a small reflow cannot lose either edge or admit scrolling during a capture", async () => {
+  for (const fault of ["none", "first", "last", "moving", "drift", "restore"]) {
+    let top = 50;
+    let size = 1900;
+    const view = (y?: number) => {
+      if (y === undefined) {
+        return position(top, size);
+      }
+      top = Math.min(y, size - 800);
+      if (y === 0 && fault === "first") {
+        top = 1;
+      }
+      if (top === size - 800 && fault === "last") {
+        top--;
+      }
+      if (y === 50 && fault === "restore") {
+        top += 20;
+      }
+      return position(top, size);
+    };
+    const result = captureFullPage(view, () => {
+      const image = String(top);
+      if (fault === "moving" && top >= 700) {
+        top++;
+      }
+      if (fault === "drift") {
+        size += 5;
+      }
+      if (top === 1100) {
+        size = 1905;
+      }
+      return Promise.resolve(image);
+    });
+    if (fault !== "none") {
+      await assert.rejects(result, INCOMPLETE, fault);
+    } else {
+      const shot = await result;
+      assert.deepEqual(
+        shot.tiles.map((t) => t.y),
+        [0, 700, 1105],
+      );
+      assert.equal(shot.document_height, 1905);
+      assert.equal(shot.tiles[2].image, "1105");
+    }
+    if (fault !== "restore") {
+      assert.equal(top, 50);
+    }
+  }
 });
 
 test("failed, cancelled or incomplete captures never return a prefix of the page", async () => {

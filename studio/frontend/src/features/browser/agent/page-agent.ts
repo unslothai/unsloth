@@ -55,6 +55,7 @@ export type AgentAnswer = {
   scrollX?: number;
   scrollY?: number;
   documentHeight?: number;
+  visibleHeight?: number;
   scrolls?: number;
   pending?: boolean;
   hit?: string;
@@ -1972,8 +1973,12 @@ export function installPageAgent(): PageAgent {
             }
             window.scrollTo({ top: command.top, behavior: "instant" });
           }
-          if (page.scrollWidth > page.clientWidth || scrolled() !== page) return { ok: false };
-          return { ok: true, ...view(), documentHeight: Math.max(window.innerHeight, page.scrollHeight) };
+          // A small horizontal overhang need not prevent vertical capture.
+          const overflow = Math.min(8, Math.floor(page.clientWidth / 40));
+          if (page.scrollWidth - page.clientWidth > overflow || scrolled() !== page) return { ok: false };
+          // Classic horizontal scrollbars take up part of the screenshot.
+          const visibleHeight = Math.min(page.clientHeight, window.innerHeight);
+          return { ok: true, ...view(), visibleHeight, documentHeight: Math.max(visibleHeight, page.scrollHeight) };
         }
         case "mask":
           if (command.doc !== undefined && !owns(command.doc)) return { ok: false };

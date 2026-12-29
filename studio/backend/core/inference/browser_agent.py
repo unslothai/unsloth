@@ -1120,10 +1120,22 @@ def _with_page_tiles(body: str, result: dict, tile: Optional[int]) -> str:
     images, ranges = [], []
     remaining = _MAX_PAGE_IMAGE_CHARS
     size = None
+    # Match full-page.ts. Only interior tiles may shift within the overlap.
+    tolerance = min(8, (view - step) // 8)
+    previous = None
     for index, item in enumerate(tiles, start = tile or 1):
-        y = min((index - 1) * step, last)
-        if not isinstance(item, dict) or type(item.get("y")) is not int or item["y"] != y:
+        y = item.get("y") if isinstance(item, dict) else None
+        expected = min((index - 1) * step, last)
+        if (
+            type(y) is not int
+            or not 0 <= y <= last
+            or abs(y - expected) > tolerance
+            or (index == 1 and y != 0)
+            or (index == count and y != last)
+            or (previous is not None and not previous < y < previous + view)
+        ):
             return incomplete
+        previous = y
         image = item.get("image")
         if not isinstance(image, str) or not image.startswith("data:image/"):
             return incomplete
