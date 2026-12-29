@@ -280,13 +280,11 @@ def test_other_loads_do_not_pair(monkeypatch, case):
 
 
 def _as_compiled_on_rtx(pipe, armed):
-    """The hooks of a compiled load: the prompt-length ones stay, a kernel's own goes in the first forward."""
     assert dynamic_text.install(pipe.transformer, dynamic = None)
     int8_fused.run_on_first_call(pipe.transformer, "int8_gemm", lambda t: armed.append(t))
 
 
 def _prompt_length_seen(monkeypatch, router):
-    """What a compile on the second card would read."""
     seen, config = [], dynamic_text._compiler_config()
     submit = mg._ReplicaWorker.submit
 
@@ -307,7 +305,6 @@ def test_a_compiled_load_pairs_too(monkeypatch):
     seen = _prompt_length_seen(monkeypatch, router)
     call = dict(prompts = [p for p, _ in jobs], seeds = [s for _, s in jobs])
     _equal(_render(backend, **call), want)
-    # the first step stays on the first card: it arms the kernels the copy takes over
     assert len(armed) == 1
     assert router.stats["pairs_parallel"] == STEPS - 1, router.stats
     _equal(_render(backend, **call), want)

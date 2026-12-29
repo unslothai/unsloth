@@ -380,7 +380,6 @@ def hook_ids(transformer: Any) -> frozenset:
 
 @contextlib.contextmanager
 def around_calls(transformer: Any):
-    """What the hooks set for one call, for several calls of the transformer or its copies."""
     pre, post = getattr(transformer, "_unsloth_dynamic_text", None) or (None, None)
     enter = None if pre is None else transformer._forward_pre_hooks.get(pre.id)
     leave = None if post is None else transformer._forward_hooks.get(post.id)

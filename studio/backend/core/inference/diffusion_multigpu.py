@@ -3883,7 +3883,6 @@ def _root_hooks(module: Any) -> dict:
 
 
 def _first_forward_hook_ids(module: Any) -> set:
-    """Hooks that arm kernels or pad weights in the first forward and remove themselves there."""
     slots = module.__dict__
     handles = [
         *(slots.get("_unsloth_first_call_hooks") or {}).values(),
@@ -3893,7 +3892,7 @@ def _first_forward_hook_ids(module: Any) -> set:
 
 
 def _run_first_forward_hooks(module: Any) -> None:
-    """A copy made before the first forward would keep the stock kernels: its weights still match the source's."""
+    """Must run before the replica is copied, or the copy keeps the stock kernels."""
     ids = _first_forward_hook_ids(module)
     for i, hook in list(module._forward_pre_hooks.items()):
         if i in ids:
@@ -3901,12 +3900,11 @@ def _run_first_forward_hooks(module: Any) -> None:
 
 
 def _root_hook_refusal(module: Any) -> Optional[str]:
-    """The root hook that keeps a pair started outside ``__call__`` on one card, else None: the second card's call
-    does not run the source's root hooks. Let through by name only, so an unknown hook refuses."""
+    """Refuse a root hook the second card's call would skip; the hooks handled by id below pass."""
     from .diffusion_dynamic_text import hook_ids
 
-    fine = _first_forward_hook_ids(module)  # run_pair waits for them
-    fine |= hook_ids(module)  # run_pair holds them around both calls
+    fine = _first_forward_hook_ids(module)
+    fine |= hook_ids(module)
     # AMD's attention gate: the replica has its own (track_rocm_flash_replica)
     fine |= {h.id for h in module.__dict__.get("_unsloth_rocm_flash_hooks") or ()}
     for i, hook in _root_hooks(module).items():
@@ -5685,7 +5683,6 @@ class CfgParallelRouter:
             return None
         if not inside_call and _root_hooks(module):
             hooked = _root_hook_refusal(module)
-            # the first forward on the source arms the kernels the replica copies
             if hooked is not None or _first_forward_hook_ids(module) & set(_root_hooks(module)):
                 return self._skip_split(hooked or "the first step arms the kernels on one card")
             from .diffusion_dynamic_text import around_calls
