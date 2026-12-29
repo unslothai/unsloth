@@ -58,5 +58,8 @@ test("the picture on the stage can become the reference while a run is in progre
   assert.equal(offersStagePicture({ ...at, workflow: "edit" }), false);
   assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false }), true);
   assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false, hasSource: false }), false);
-  assert.match(readSrc("features/images/images-page.tsx"), /\{offersStagePicture\(\{ workflow,/);
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /\{offersStagePicture\(\{ workflow,/);
+  // The bar that holds the button stays visible during a run in Reference.
+  assert.ok(page.includes('busy === "generating" && workflow !== "reference" && "hidden"'));
 });
