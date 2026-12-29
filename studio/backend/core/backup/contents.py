@@ -62,6 +62,7 @@ class Source:
     mtime_ns: int
     database: bool = False
     executable: bool = False
+    fingerprint: Optional[str] = None
 
 
 def is_skill(name: str) -> bool:
@@ -284,6 +285,7 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
                 info.st_size,
                 info.st_mtime_ns,
                 executable = is_executable(inner, info.st_mode),
+                fingerprint = library._fingerprint(info),
             )
 
 

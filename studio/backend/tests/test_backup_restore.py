@@ -1397,6 +1397,34 @@ def test_files_made_in_chat_come_back_on_another_computer(
     assert Path(tools.get_sandbox_workdir("chat")) == folder
 
 
+@pytest.mark.parametrize("replaced", [False, True])
+def test_chat_labels_follow_the_saved_file_across_a_restart(root, tmp_path, monkeypatch, replaced):
+    folder = _chat_makes("chat", {"page.txt": b"original"})
+    item = "sandbox:chat:page.txt"
+    library_db.update_entry(
+        item, name = "Original.txt", favorite = True, fingerprint = library.fingerprint(item)
+    )
+    if replaced:
+        _write(folder / "next.txt", b"new").replace(folder / "page.txt")
+    made = _back_up(root)
+    _other_computer(tmp_path, monkeypatch)
+    restore.stage(made)
+    add = restore._add_file
+
+    def interrupted(source, target):
+        add(source, target)
+        raise _Crash
+
+    if not replaced:
+        with monkeypatch.context() as patched:
+            patched.setattr(restore, "_add_file", interrupted)
+            with pytest.raises(_Crash):
+                _restart()
+    assert _restart()["ok"]
+    expected = ("page.txt", False) if replaced else ("Original.txt", True)
+    assert _in_library()["chat:page.txt"][:2] == expected
+
+
 def test_a_backup_holds_only_the_chat_files_the_library_lists(root):
     video = library.chat_copy_name("video", "video_" + "a1" * 16)
     folder = _chat_makes("chat", {"generated-image-chart.png": b"chart", video: b"video"})
@@ -1434,7 +1462,7 @@ def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
         file = open_regular(path)
         if path.endswith("broken"):
             read = Mock(side_effect = [b"te", OSError(5, "Input/output error")])
-            return types.SimpleNamespace(read = read, close = file.close)
+            return types.SimpleNamespace(read = read, close = file.close, fileno = file.fileno)
         return file
 
     def at_work(_fraction):
@@ -1489,19 +1517,14 @@ def test_a_restore_brings_chat_files_to_another_drive(root, tmp_path, monkeypatc
     _chat_makes("chat", {"full.txt": b"full", "ok.txt": b"ok"})
     made = _back_up(root)
     other = _other_computer(tmp_path, monkeypatch)
-    rename, copy = os.rename, shutil.copy2
-
-    def other_drive(source, target):
-        if ".restore" in str(source) and "sandbox" in str(target):
-            raise OSError(18, "Invalid cross-device link")
-        rename(source, target)
+    copy = shutil.copy2
 
     def fill_disk(source, target):
         copy(source, target)
         if str(source).endswith("full.txt"):
             raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(os, "rename", other_drive)
+    monkeypatch.setattr(os, "link", Mock(side_effect = OSError(errno.EXDEV, "Other drive")))
     monkeypatch.setattr(shutil, "copy2", fill_disk)
     restore.stage(made)
     assert _restart()["ok"]

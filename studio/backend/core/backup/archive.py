@@ -121,7 +121,24 @@ def drop_local_tables(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TABLE IF EXISTS main.{table}")
 
 
-def copy_database(source: contents.Source, target: Path, missing: set[str]) -> None:
+def chat_labels(conn: sqlite3.Connection) -> dict[str, str]:
+    columns = conn.execute("PRAGMA table_info(library_entries)")
+    if "fingerprint" not in {row[1] for row in columns}:
+        return {}
+    return dict(
+        conn.execute(
+            "SELECT item_id, fingerprint FROM library_entries "
+            "WHERE item_id LIKE 'sandbox:%' AND fingerprint IS NOT NULL"
+        )
+    )
+
+
+def copy_database(
+    source: contents.Source,
+    target: Path,
+    missing: set[str],
+    fingerprints: Optional[dict[str, Optional[str]]] = None,
+) -> None:
     uri = f"{source.path.resolve().as_uri()}?mode=rw"
     with closing(sqlite_gate.connect(uri, uri = True, timeout = 30.0)) as live:
         with closing(sqlite_gate.connect(target)) as copy, copy:
@@ -130,6 +147,15 @@ def copy_database(source: contents.Source, target: Path, missing: set[str]) -> N
             account, name = contents.split_account(source.name)
             if name == "studio.db":
                 drop_local_tables(copy)
+                if fingerprints:
+                    prefix = contents.account_prefix(account)
+                    stale = []
+                    for item, saved in chat_labels(copy).items():
+                        actual = fingerprints.get(prefix + item.replace(":", "/", 2))
+                        if actual is not None and actual != saved:
+                            stale.append((item,))
+                    if stale:
+                        copy.executemany("DELETE FROM library_entries WHERE item_id = ?", stale)
                 if copy.execute("PRAGMA table_info(app_settings)").fetchone():
                     copy.execute("DELETE FROM app_settings WHERE key='network_settings'")
             elif name == "file_history/index.sqlite":
@@ -185,8 +211,17 @@ class _Output(io.FileIO):
 
 class _ChatFile:
     def __init__(self, source: contents.Source):
-        from core.library import _open_regular
+        from core.library import _fingerprint, _open_regular
+
         self._file, self._left = _open_regular(str(source.path)), source.size
+        try:
+            if _fingerprint(os.fstat(self._file.fileno())) == source.fingerprint:
+                return
+        except OSError as exc:
+            self._file.close()
+            raise LookupError(str(exc)) from exc
+        self._file.close()
+        raise LookupError("File replaced during backup")
 
     def __enter__(self) -> "_ChatFile":
         return self
@@ -253,6 +288,7 @@ def create(
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Path:
     chat_files = list(contents.chat_files(root, account_ids, include_media))
+    fingerprints = {s.name: s.fingerprint for s in chat_files}
     sources = sorted(
         contents.sources(root, account_ids, include_media), key = lambda s: not s.database
     )
@@ -280,7 +316,7 @@ def create(
                     path = source.path
                     if source.database:
                         path = work / uuid.uuid4().hex
-                        copy_database(source, path, missing)
+                        copy_database(source, path, missing, fingerprints)
                     try:
                         handle_in = open(path, "rb")
                     except OSError as exc:

@@ -440,9 +440,11 @@ def _add_file(source: Path, target: Path) -> None:
         raise OSError(f"{target.parent} is a link")
     target.parent.mkdir(parents = True, exist_ok = True)
     try:
-        os.rename(source, target)
+        # Keep the staged name for recovery until the Library transaction commits.
+        os.link(source, target)
+    except FileExistsError:
+        raise
     except OSError:
-        # On another drive.
         copy = target.with_name(f".{uuid.uuid4().hex}.part")
         try:
             shutil.copy2(source, copy)
@@ -597,14 +599,7 @@ class _Swap:
             if not folder.is_dir():
                 continue
             with closing(sqlite3.connect(self.root / prefix / "studio.db")) as conn, conn:
-                annotated = set()
-                columns = conn.execute("PRAGMA table_info(library_entries)")
-                if "fingerprint" in {row[1] for row in columns}:
-                    rows = conn.execute(
-                        "SELECT item_id FROM library_entries "
-                        "WHERE item_id LIKE 'sandbox:%' AND fingerprint IS NOT NULL"
-                    )
-                    annotated = {row[0] for row in rows}
+                annotated = set(archive.chat_labels(conn))
                 restored = []
                 for chat in sorted(folder.iterdir()):
                     try:
