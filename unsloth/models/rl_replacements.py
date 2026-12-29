@@ -11782,9 +11782,9 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
     return loss.to(inputs["input_ids"].device)
 
 
-def _unsloth_prepare_frozen_teacher(accelerator, teacher):
+def _unsloth_prepare_frozen_teacher(accelerator, teacher, **placement):
     """prepare_model, but keeps a frozen teacher on another GPU if it fits (UNSLOTH_KD_TEACHER_PLACEMENT=0: off)."""
-    default = lambda: accelerator.prepare_model(teacher, evaluation_mode = True)
+    default = lambda: accelerator.prepare_model(teacher, evaluation_mode = True, **placement)
     if getattr(teacher, "_unsloth_adapter_off_teacher", False):
         # teacher_model = "base" is the student itself with the adapter off: nothing to place or wrap.
         return teacher
@@ -11893,9 +11893,11 @@ def _unsloth_prepare_frozen_teacher(accelerator, teacher):
 def gkd_trainer_prepare_teacher(function_name, function):
     if function_name != "__init__":
         return function
+    # TRL 1.21 adds device_placement = True.
     return re.sub(
-        r"self\.accelerator\.prepare_model\(\s*teacher_model\s*,\s*evaluation_mode\s*=\s*True\s*\)",
-        "_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model)",
+        r"self\.accelerator\.prepare_model\(\s*teacher_model\s*,\s*evaluation_mode\s*=\s*True"
+        r"((?:\s*,\s*device_placement\s*=\s*True)?)\s*\)",
+        r"_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model\1)",
         function,
     )
 
