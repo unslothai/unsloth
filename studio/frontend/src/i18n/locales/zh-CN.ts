@@ -1298,6 +1298,7 @@ export const zhCN = {
     cancel: "取消",
     close: "关闭",
     delete: "删除",
+    discard: "放弃",
     done: "完成",
     error: "错误",
     export: "导出",
@@ -4736,7 +4737,7 @@ export const zhCN = {
         sectionTitle: "备份与恢复",
         make: "立即备份",
         makeDescription: "将聊天、上传的文件、文档搜索、资料库和设置保存到一个文件中。",
-        makeHint: "不包括模型、训练输出、项目文件夹、密码和登录信息。",
+        makeHint: "不包括模型、训练输出、项目文件夹、链接的技能、已安装的软件包、密码和登录信息。",
         makeAction: "备份",
         running: "正在备份… {percent}%",
         checking: "正在检查… {percent}%",
@@ -4758,7 +4759,7 @@ export const zhCN = {
         automatic: "自动",
         restore: "恢复",
         restoreTitle: "恢复此备份？",
-        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。",
+        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。这台电脑上更严格的限制（例如批准和网站访问）会保留。",
         pending: "重启 Unsloth 以恢复 {name}。",
         cancelRestore: "取消恢复",
         restored: "已恢复 {name}。您之前的数据位于 {folder}。自定义存储文件夹中的原有文件仍在原处。",
@@ -4892,6 +4893,11 @@ export const zhCN = {
         label: "绝不在此电脑上运行工具",
         description:
           "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
+      },
+      holdMcpTools: {
+        label: "保持 MCP 工具列表不变",
+        description:
+          "将新匹配到的 MCP 工具添加到你的消息之后，这样服务器就不必重新读取整个对话。如果模型漏用工具或调用了错误的工具，请关闭此选项。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",
@@ -8184,6 +8190,7 @@ export const zhCN = {
       queueTextAndReadyOnly: "回复生成中或消息队列运行时，只能排队文本消息和已就绪的附件。",
       modelLoading: "模型正在加载",
       modelLoadingDescription: "请等待加载完成，或先取消加载。",
+      changesKept: "你对 {model} 的更改已保留，加载该模型后会恢复。",
       finishDictatingBeforeList: "请先完成听写，再运行列表",
       waitForTranscriptionBeforeList: "请等待转录完成，再运行列表",
       removeAttachmentBeforeList: "请先移除待发送的附件，再运行列表",
@@ -8232,6 +8239,9 @@ export const zhCN = {
       retrySend: "请重新发送。",
       waitingForResponse: "正在等待当前回复完成",
       waitingForImages: "正在等待拖入的图片",
+      waitingForPhoto: "正在准备你的照片…",
+      editedPhotoNotKept:
+        "此浏览器无法保留你编辑过的照片。请在重新加载页面前发送消息，或稍后重新附上照片。",
       waitingForAudio: "正在等待拖入的音频",
       waitingForVideo: "正在等待拖入的视频",
       waitingForSettings: "正在加载此聊天的设置",
@@ -9495,6 +9505,7 @@ export const zhCN = {
   chatExtras: {
     edits: {
       note: "来自对话的编辑调用，而非从磁盘读取",
+      scopeNote: "此对话编辑过的文件。仅由命令更改的文件不会列出。",
       filesOne: "1 个文件",
       files: "{count} 个文件",
       added: "由此对话创建",
@@ -9520,6 +9531,7 @@ export const zhCN = {
       filter: "筛选文件",
       noMatch: "没有匹配的文件",
       binary: "二进制文件，没有可比较的文本",
+      noLines: "无法逐行显示此更改",
       loadFailed: "无法加载此更改",
       firstFiles: "显示前 {count} 个文件",
       onlyRenamed: "仅重命名，没有其他更改",
@@ -9783,6 +9795,7 @@ export const zhCN = {
         saved: "已为此模型保存",
         unsaved: "未保存的更改",
         willForget: "已保存的设置将被清除",
+        afterLoad: "模型加载完成后将保存",
       },
     },
     browserUse: {

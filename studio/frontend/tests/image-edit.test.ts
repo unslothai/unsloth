@@ -196,7 +196,7 @@ const connectionRun = loadWithStubs(new URL("../src/features/images/connection-r
 const editJob = (stubs: Record<string, unknown>) =>
   loadWithStubs<Job>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand,
-    "@/components/image-viewer": {},
+    "@/components/image-viewer": { placeEdit: async () => {}, retainPhoto: () => {} },
     "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
     "@/i18n": { translate: (key: string) => key },
     "../connection-cancel": {},

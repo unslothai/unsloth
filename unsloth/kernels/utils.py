@@ -2264,6 +2264,11 @@ _SHIM_ROWS = (
     and bool(getattr(bnb, "__unsloth_shim__", False))
     and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
 )
+_SHIM_AGAIN = _SHIM_ROWS or (
+    _is_rocm_torch(torch)
+    and bool(getattr(bnb, "__unsloth_shim__", False))
+    and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
+)
 # The rows GEMV unrolls at most 8 rows per program.
 _SHIM_ROWS_MAX = max(2, min(8, int(os.environ.get("UNSLOTH_SHIM_ROWS_MAX", "8"))))
 _SHIM_MMA = _SHIM_ROWS and os.environ.get("UNSLOTH_SHIM_MMA", "1") != "0"
@@ -2477,10 +2482,19 @@ _PLAIN_METHODS = torch._C.DisableTorchFunctionSubclass
 _NOTHING = {}
 
 
+def _one_launch_kernel():
+    if _is_rocm_torch(torch):
+        from . import nf4_rows_hip as kernel
+    else:
+        from . import nf4_lora_rows_cuda as kernel
+    return kernel
+
+
 def _shim_remember(X, W, quant_state, bias):
     """The next token has as many rows: keep what shim_one_launch_again needs, in quant_state."""
-    from .nf4_lora_rows_cuda import _FAILED, _address, _Kept, _tensors, base_plan
+    from .nf4_lora_rows_cuda import _address, _Kept, _tensors
 
+    kernel = _one_launch_kernel()
     tensors = _tensors(quant_state)
     now = (W.data_ptr(), _address(bias), X.dtype, X.device, *tensors)
     kept = quant_state.__dict__.get(_AGAIN)
@@ -2491,9 +2505,9 @@ def _shim_remember(X, W, quant_state, bias):
         or any(a is not b for a, b in zip(kept["of"][4:9], now[4:]))
     ):
         N, K = (int(n) for n in quant_state.shape)
-        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, _FAILED, type(W)))
+        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, kernel._FAILED, type(W)))
     if X.numel() not in kept:
-        plan = base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
+        plan = kernel.base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
         if plan is not None:
             kept[X.numel()] = plan
 
@@ -2598,8 +2612,7 @@ def shim_one_launch_again(
     try:
         launch(start, out.data_ptr(), N, K, rows, blocks)
     except Exception as error:
-        from .nf4_lora_rows_cuda import _failed
-        _failed(error)
+        _one_launch_kernel()._failed(error)
         return None
     SHIM_ROWS_STATS["one"] += 1
     return out

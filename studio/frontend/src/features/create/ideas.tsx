@@ -226,6 +226,7 @@ export function usePromptIdeas({
   };
   const undo = () => {
     run.current?.abort();
+    leave.current = null;
     if (written) put(written.before);
     setWritten(null);
   };
