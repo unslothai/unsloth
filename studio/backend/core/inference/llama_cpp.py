@@ -23210,6 +23210,7 @@ _WINDOWS_SCHED_CACHE_COMMIT_MIB = 3840
 
 
 def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
+    """NVIDIA only (Radeon was not measured), and not while the page file's growth is unknown."""
     if (
         sys.platform != "win32"
         or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off"
