@@ -6042,7 +6042,7 @@ class UnslothTrainer:
                     )
 
                 grpo_args = build_training_args(GRPOConfig, **config_args)
-                # Studio sized the eval batch, not the user: Unsloth may still shrink it to save memory.
+                # Studio, not the user, sized this eval batch; Unsloth may shrink it to save memory.
                 grpo_args._unsloth_eval_batch_is_chosen = False
                 self.trainer = GRPOTrainer(
                     model = self.model,

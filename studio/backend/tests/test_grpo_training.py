@@ -3360,5 +3360,4 @@ def test_grpo_eval_batch_matches_a_training_generation_round(monkeypatch, tmp_pa
         eval_steps = 1,
     )
     assert recorded["config"]["per_device_eval_batch_size"] == 8
-    # Not the user's choice, so Unsloth may still shrink it.
     assert recorded["trainer"]["args"]._unsloth_eval_batch_is_chosen is False

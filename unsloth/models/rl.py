@@ -3551,7 +3551,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += check_ga
 
-        # An 8 that nobody chose (TrainingArguments' default) shrinks to the training batch.
         chosen_eval = ""
         if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
             extra_args += "from unsloth.models.rl_config_compat import keeps_chosen_eval_batch\n"

@@ -319,7 +319,6 @@ _CHOSEN_EVAL_BATCH = "_unsloth_eval_batch_is_chosen"
 
 
 def track_chosen_eval_batch(config_class):
-    """Notes on each config whether an eval batch of 8 is a choice: plain TRL configs hold an untouched 8."""
     init = config_class.__init__
     # A signature that defaults to 8 too says nothing about the caller.
     if _init_default(config_class, "per_device_eval_batch_size") in (_MISSING, 8):
@@ -328,7 +327,7 @@ def track_chosen_eval_batch(config_class):
     @functools.wraps(init)
     def __init__(self, *args, **kwargs):
         init(self, *args, **kwargs)
-        # HfArgumentParser, dataclasses.replace and to_dict() pass all fields (over 100), the untouched 8 included.
+        # HfArgumentParser, dataclasses.replace and to_dict() pass 100+ fields, untouched 8 included.
         self.__dict__[_CHOSEN_EVAL_BATCH] = len(args) + len(kwargs) < 50
 
     config_class.__init__ = __init__

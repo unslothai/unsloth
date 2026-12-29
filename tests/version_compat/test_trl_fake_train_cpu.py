@@ -425,7 +425,6 @@ def _preference_trainer(algo, args):
 
 
 def _eval_config(algo, tmp_path, source):
-    """A config whose evaluation batch is 8, from `source`. Only a hand-written Unsloth config made it a choice."""
     import dataclasses
     import warnings
 
@@ -484,7 +483,6 @@ def _reloaded(config, tmp_path):
     ],
 )
 def test_only_a_chosen_eval_batch_of_8_is_kept(tmp_path, algo, source, expected):
-    """TRL's own default is 8 too: nobody chose that one, and it can run out of memory."""
     if algo == "GRPO":
         _skip_if_unsloth_refuses_grpo()
     if algo == "RLOO":
@@ -493,11 +491,9 @@ def test_only_a_chosen_eval_batch_of_8_is_kept(tmp_path, algo, source, expected)
         pytest.skip("8 answers per prompt do not fit the training batch of 2")
     config = _eval_config(algo, tmp_path, source)
     assert config.per_device_eval_batch_size == 8
-    # What a resumed run or a script reads back from training_args.bin.
     reloaded = None if source == "subclass" else _reloaded(config, tmp_path)
     trainer = _preference_trainer(algo, config)
     assert trainer.args.per_device_eval_batch_size == expected
-    # A second trainer on the same config.
     assert _preference_trainer(algo, config).args.per_device_eval_batch_size == expected
     if reloaded is not None:
         assert _preference_trainer(algo, reloaded).args.per_device_eval_batch_size == expected
