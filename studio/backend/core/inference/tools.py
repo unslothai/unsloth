@@ -21343,11 +21343,15 @@ class StartedWebCall:
         ).start()
 
     def _run(self, arguments, timeout, cancel_event, website_policy, search_images) -> None:
-        on_web_call(self._begin)
         try:
+            if self._previous is not None:
+                self._previous.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                self._render = lambda: "Search cancelled."
+                return
             query, url = _resolve_web_search_args(arguments)
             if url:
-                self._begin()
+                self.begun.set()
                 page = _download_page(
                     url,
                     timeout = _url_read_timeout(timeout),
@@ -21358,6 +21362,7 @@ class StartedWebCall:
                     _render_page, page, start = _web_search_start(arguments)
                 )
             else:
+                on_web_call(self.begun.set)
                 found = _find_results(
                     query,
                     timeout = timeout,
@@ -21370,13 +21375,8 @@ class StartedWebCall:
         except BaseException as exc:  # noqa: BLE001 - re-raised to the caller by result()
             self._error = exc
         finally:
-            self._begin()
+            self.begun.set()
             self._done.set()
-
-    def _begin(self) -> None:
-        if self._previous is not None:
-            self._previous.wait()
-        self.begun.set()
 
     def result(self) -> str:
         self._done.wait()
@@ -21802,6 +21802,8 @@ def _find_results(
             if not engine_tiers:
                 raise RuntimeError("no approved search engine is available.")
             _begin_web_call()
+            if cancel_event is not None and cancel_event.is_set():
+                return "Search cancelled."
             # Reset so setup time does not eat the primary budget.
             deadline = time.monotonic() + timeout if timeout else None
             failed_at = _text_search_failed_at

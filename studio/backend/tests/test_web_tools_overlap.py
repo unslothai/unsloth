@@ -905,6 +905,19 @@ def test_cancel_during_text_search_discards_images(monkeypatch, fake_ddgs):
     assert fake_ddgs == []
 
 
+def test_stop_while_waiting_for_previous_search_skips_images(monkeypatch, fake_ddgs):
+    cancel = threading.Event()
+    previous = threading.Event()
+    monkeypatch.setattr(previous, "wait", cancel.set)
+    started = []
+    monkeypatch.setattr(tools._ImageSweep, "start", lambda *args: started.append(args))
+    search = tools.StartedWebCall(
+        {"query": "two"}, 20, cancel, None, search_images = True, previous = previous
+    )
+    assert search.result() == "Search cancelled."
+    assert not started
+
+
 def test_failing_text_engines_hold_back_the_early_image_lookup(monkeypatch, fake_ddgs):
     """While text search keeps failing, only the first failure pays a discarded lookup."""
     monkeypatch.setattr(_FakeDDGS, "text_error", RuntimeError("202 Ratelimit"))
