@@ -176,6 +176,9 @@ class ImageGenerationQueue:
         for stale in finished[:-MAX_FINISHED_PER_ACCOUNT]:
             self._jobs.remove(stale)
 
+    def holds(self, *statuses: str) -> bool:
+        return any(job.status in statuses for job in list(self._jobs))
+
     def waiting(self) -> list[ImageJob]:
         """Queued jobs in run order; iterates over a copy, as a render's thread calls this too."""
         queued = [job for job in list(self._jobs) if job.status == QUEUED]

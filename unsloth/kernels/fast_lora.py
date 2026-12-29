@@ -105,6 +105,8 @@ def _active_lora_adapter(proj):
     if adapter is None:
         adapter = getattr(proj, "active_adapter", "default")
     if not isinstance(adapter, str):
+        if not adapter:  # PEFT can leave an empty list here after delete_adapter.
+            return None
         adapter = adapter[0]
     return adapter if adapter in proj.lora_A else None
 
