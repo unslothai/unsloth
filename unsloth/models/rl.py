@@ -2881,6 +2881,7 @@ def _install_grpo_hidden_states_forward_wrapper(model):
         except Exception:
             pass
     wrapped_forward._unsloth_grpo_hidden_states_forward_wrapped = True
+    wrapped_forward._unsloth_wrapped_forward = original_forward
     target_model.forward = wrapped_forward
     setattr(target_model, _UNSLOTH_GRPO_HIDDEN_STATES_WRAPPED_ATTR, True)
     setattr(model, _UNSLOTH_GRPO_HIDDEN_STATES_WRAPPED_ATTR, True)
