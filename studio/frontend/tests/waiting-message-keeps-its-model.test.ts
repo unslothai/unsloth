@@ -34,6 +34,7 @@ const picks = await import("../src/features/chat/utils/local-pick.ts").catch(() 
 const { persistChatModelSelection } = await import(
   "../src/features/chat/utils/chat-model-selection-persistence.ts"
 );
+const { wantsDownloadManagerStaging } = await import("../src/features/chat/utils/model-download-staging.ts");
 const { withRunThreadScopedSettings } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
 const { modelDisplayName } = await import("../src/features/hub/lib/model-identity.ts");
 const { isExternalModelId, parseExternalModelId } = await import("../src/features/chat/external-providers.ts");
@@ -367,6 +368,7 @@ test("a pick counts from the click on, and every way out of the click's own chec
     const scope = {
       stageOrLoad,
       trackLocalPick,
+      wantsDownloadManagerStaging,
       store: store.getState(),
       isSameLoadedModel: false,
       localPicksInFlightRef: { current: 0 },
@@ -398,7 +400,7 @@ test("a pick counts from the click on, and every way out of the click's own chec
   const laterPick = async () => void (picksMade.current += 1);
   for (const [stage, read] of [[async () => {}, slowRead], [async () => {}, laterPick]] as const) {
     run(stage, read);
-    await assert.rejects(send(), /Not sent/, "declined, only downloaded, or given up for a later pick");
+    await assert.rejects(send(), /Not sent/, "declined, or given up for a later pick");
   }
 
   let moved = "";
@@ -410,6 +412,38 @@ test("a pick counts from the click on, and every way out of the click's own chec
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(moved, "chat-a", "it stays the pick of the chat it was made in");
   assert.equal(run(async () => {}, slowRead, { adoptOnly: true }), undefined);
+
+  const hub = { source: "hub", isGguf: true };
+  assert.equal(run(load(() => store.getState().setCheckpoint(NEW)), slowRead, { ...hub, isDownloaded: true }), "loading");
+  assert.equal(await send(), NEW, "it is on the computer");
+
+  const stageAt = page.indexOf("async (pick: SelectedModelInput & {");
+  const stage = ts.transpileModule(`return ${page.slice(stageAt, page.indexOf(",\n    [selectModel, loadingModel", stageAt))};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  let waiting: { originCheckpoint: string } | null = null;
+  const stageScope = {
+    stagePickRef: { current: 0 },
+    wantsDownloadManagerStaging,
+    engramSwitchNeedsDownload: async () => true,
+    readModelLoadEpochs: () => ({ intent: 0 }),
+    userPickCountRef: picksMade,
+    useChatRuntimeStore: store,
+    dismissStartToastsForModelSelection: () => {},
+    chatContextKey: "",
+    setPendingHubAutoLoad: (next: (current: null) => typeof waiting) => void (waiting = next(null)),
+  };
+  const stageOrLoad = new Function(...Object.keys(stageScope), stage)(...Object.values(stageScope));
+  for (const [isDownloaded, noted, what] of [
+    [false, undefined, "nothing or only a part of it is on the computer"],
+    [true, "loading", "only its Engram table is missing"],
+  ] as const) {
+    waiting = null;
+    assert.equal(run(stageOrLoad, slowRead, { ...hub, isDownloaded }), noted);
+    assert.equal(await send(), CLOUD, what);
+    await slowRead();
+    assert.equal(waiting?.["originCheckpoint"], checkpoint(), "it still loads by itself after the download");
+  }
 });
 
 test("another quant of the loaded model counts as loaded only once it is the one selected", async () => {
