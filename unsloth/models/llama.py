@@ -132,6 +132,7 @@ from ..utils.packing import (
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
+from ..utils.packing import allow_overlength as _allow_overlength
 from ..utils.attention_dispatch import (
     AttentionConfig,
     AttentionContext,
@@ -1721,8 +1722,8 @@ def LlamaModel_fast_forward(
         and longest_known_row(kwargs, seq_length) > self.max_seq_length
     ):
         logger.warning_once(
-            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
-            "They are scored whole, which takes more GPU memory than rows that fit. "
+            f"Unsloth: some rows are longer than max_seq_length = {self.max_seq_length}. "
+            "They are read whole, which takes more GPU memory than rows that fit. "
             "If it runs out, lower the completion length or shorten the prompts."
         )
     if hasattr(self, "max_seq_length") and not allow_overlength:
@@ -3589,7 +3590,8 @@ def unsloth_fast_generate(self, *args, **kwargs):
     )
 
     # Decided once per call so the prefill and every decode step agree.
-    with _decode_graphs.generate_scope():
+    # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
+    with _decode_graphs.generate_scope(), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):
