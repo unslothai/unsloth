@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import itertools
 import os
 import subprocess
 import sys
@@ -130,7 +131,7 @@ def graphs(monkeypatch):
 
     monkeypatch.setattr(D, "decode_attention", attend)
     monkeypatch.setattr(D, "supported", lambda *args: True)
-    monkeypatch.setattr(D, "pays_without_padding", lambda *args: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
     log.built = set()
     monkeypatch.setattr(D, "BUILT", log.built)
     monkeypatch.setattr(G, "_capture", capture)
@@ -200,8 +201,7 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     if why in ("no padding", "one row", "one padded row"):
         monkeypatch.setattr(G, "WHOLE_GRAPH", False)
     if why == "a T4":
-        monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 0)
-        monkeypatch.setattr(D, "pays_without_padding", lambda device, groups: groups != 2)
+        monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
     if why == "power of two spans":
         monkeypatch.setattr(G, "FULL", True)
     if why == "switched off":
@@ -219,30 +219,23 @@ def test_programs_per_head(monkeypatch):
     def parts(rows, bsz, **padding):
         return D.parts(torch.empty(rows, 2, bsz, 1, 1, device = "meta"), **padding)
 
-    monkeypatch.setattr(D, "pays_without_padding", lambda *args: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
     assert [parts(2048, n) for n in (1, 2, 3, 16)] == [4] * 4
     assert [parts(2304, n) for n in (1, 2, 3, 16)] == [16, 16, 8, 8]
     assert [parts(2304, n, padding = True) for n in (2, 3, 16)] == [16, 4, 4]
-    monkeypatch.setattr(D, "pays_without_padding", lambda *args: False)
+    monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
     assert parts(2304, 1) == parts(2304, 8) == 4
 
 
-@pytest.mark.parametrize("groups", [8, 9])
-@pytest.mark.parametrize("version", [(3, 2), (3, 4), (3, 5)])
-def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(
-    version, groups, monkeypatch
-):
-    pytest.importorskip("triton")
-    monkeypatch.setattr(D, "TRITON", version)
+def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(monkeypatch):
     cards = [(7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: cards[device])
     D.pays_without_padding.cache_clear()
     try:
-        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index, groups)]
+        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index)]
     finally:
         D.pays_without_padding.cache_clear()
-    timed = [(12, 0)] if version < (3, 5) and groups == 8 else [(8, 0), (8, 6), (8, 9), (12, 0)]
-    assert taken == timed
+    assert taken == [(8, 0), (8, 6), (8, 9), (12, 0)]
 
 
 @pytest.mark.parametrize("whole", [True, False])
@@ -315,6 +308,34 @@ def test_tf32_only_where_torch_may_use_it(allow_tf32):
     assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
 
 
+CARDS = [(6, 1), (7, 0), (7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
+
+
+@pytest.mark.parametrize("version", [(3, 2), (3, 3), (3, 4), (3, 5), (3, 8)])
+def test_cards_that_use_the_kernel(version, monkeypatch):
+    pytest.importorskip("triton")
+    monkeypatch.setattr(D, "TRITON", version)
+    monkeypatch.setattr(D, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: CARDS[device.index])
+
+    def used(
+        card,
+        heads,
+        kv_heads = 2,
+        dim = 64,
+    ):
+        return D.supported(torch.device("cuda", CARDS.index(card)), heads, kv_heads, dim)
+
+    old = version < (3, 5)
+    for card in CARDS:
+        aborts = version == (3, 2) and card[0] >= 10
+        for groups, dim in itertools.product((1, 2, 4, 6, 7, 8, 9, 16), (64, 128)):
+            timed = card == (12, 0) or (card, groups, dim) == ((7, 5), 7, 64)
+            want = (not old or groups > 8 or timed) and not aborts
+            assert used(card, groups * 2, dim = dim) == want, (card, groups, dim)
+        assert not any(used(card, heads, 4) for heads in (2, 6, 35, 66)), card
+
+
 @pytest.mark.parametrize("card", [(7, 5), (8, 0), (12, 0)])
 @pytest.mark.parametrize("version", [(3, 2), (3, 3), (3, 4), (3, 5), (3, 8)])
 def test_rows_and_precision_this_triton_can_compile(version, card, allow_tf32, monkeypatch):
@@ -325,34 +346,25 @@ def test_rows_and_precision_this_triton_can_compile(version, card, allow_tf32, m
         def __getitem__(self, grid):
             return lambda *args, **options: launches.append((args, options))
 
-    def capability(device):
-        assert device in (torch.device("cpu"), torch.device("cuda", 1))  # launch(), supported()
-        return card
-
     monkeypatch.setattr(D, "TRITON", version)
-    monkeypatch.setattr(D, "is_rocm_torch", lambda torch: False)
     monkeypatch.setattr(D, "_decode_attention_kernel", Kernel())
     monkeypatch.setattr(D, "_decode_attention_join_kernel", Kernel())
-    monkeypatch.setattr(torch.cuda, "get_device_capability", capability)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: card)
 
     def launch(groups, dtype = torch.float16):
         launches.clear()
         Q = torch.zeros(3, groups * 2, 1, 16, dtype = dtype).as_subclass(_OnGpu)
         cache, keep = torch.zeros(4, 2, 3, 2, 16, dtype = dtype), torch.ones(3, 4, dtype = torch.bool)
         D.decode_attention(Q, cache, keep, torch.tensor([0]), 0.25)
-        (args, options), (join_args, join) = launches
-        assert join["PAD"] == options["PAD"] and join_args[0] is args[4]
-        assert args[4].shape[0] == 3 * 2 * D.PARTS * options["PAD"]
+        (args, options), (join_args, _) = launches
+        # Scratch grows with the query heads, not with the padded rows.
+        assert join_args[0] is args[4] and args[4].shape[0] == 3 * 2 * D.PARTS * groups
         return options["PAD"], options["PRECISION"]
 
     rows = [launch(groups)[0] for groups in (1, 2, 7, 8, 16, 20)]
     assert rows == ([16, 16, 16, 16, 16, 32] if version < (3, 5) else [1, 2, 8, 8, 16, 32])
-    used = [D.supported(torch.device("cuda", 1), groups * 2, 2, 64) for groups in (1, 2, 4, 5, 8)]
-    slow = version < (3, 5) and card == (7, 5)
-    aborts = version == (3, 2) and card == (12, 0)
-    assert used == [not (slow or aborts)] * 3 + [not aborts] * 2
     exact = version == (3, 2) and card == (7, 5)
-    assert launch(7)[1] == ("ieee" if exact else None)
+    assert launch(7)[1] == ("ieee" if exact else None) and launch(16)[1] is None
     allow_tf32(True)
     assert launch(7, torch.float32)[1] == ("ieee" if exact else "tf32")
     allow_tf32(False)

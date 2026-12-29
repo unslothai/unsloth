@@ -78,23 +78,23 @@ if triton is not None:
             acc = acc * fade[:, None] + tl.dot(p, v, input_precision = PRECISION)
             total = total * fade + tl.sum(p, 1)
             top = now
-        row = part_ptr + (tl.program_id(0) * PAD + heads) * (D + 2)
-        tl.store(row[:, None] + dims[None, :], acc)
-        tl.store(row + D, total)
-        tl.store(row + D + 1, top)
+        row = part_ptr + (tl.program_id(0) * GROUPS + heads) * (D + 2)
+        real = heads < GROUPS
+        tl.store(row[:, None] + dims[None, :], acc, mask = real[:, None])
+        tl.store(row + D, total, mask = real)
+        tl.store(row + D + 1, top, mask = real)
 
     @triton.jit
     def _decode_attention_join_kernel(
         part_ptr,
         out_ptr,
         GROUPS: tl.constexpr,  # query heads that share one K / V head
-        PAD: tl.constexpr,  # power of two >= GROUPS
         D: tl.constexpr,  # head dimension
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
     ):
         head, group = tl.program_id(0) // GROUPS, tl.program_id(0) % GROUPS
         dims, parts = tl.arange(0, D), tl.arange(0, PARTS)
-        row = part_ptr + ((head * PARTS + parts) * PAD + group) * (D + 2)
+        row = part_ptr + ((head * PARTS + parts) * GROUPS + group) * (D + 2)
         acc = tl.load(row[:, None] + dims[None, :])
         total = tl.load(row + D)
         top = tl.load(row + D + 1)
@@ -107,12 +107,13 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     if triton is None or device.type != "cuda" or is_rocm_torch(torch):
         return False
     if TRITON < (3, 5):
-        card = torch.cuda.get_device_capability(device)[0]
-        # 16 rows cost a T4 up to 36%
-        if card < 8 and n_heads <= 4 * n_kv_heads:
-            return False
-        if card >= 10 and TRITON < (3, 3):
-            return False  # aborts the process
+        card = torch.cuda.get_device_capability(device)
+        if TRITON < (3, 3) and card[0] >= 10:
+            return False  # Triton aborts the process
+        # 16 rows for 8 or fewer query heads only where timed and not slower; most models lose up to 16% on a T4
+        if n_heads <= 8 * n_kv_heads and card != (12, 0):
+            if (*card, n_heads / n_kv_heads, head_dim) != (7, 5, 7, 64):
+                return False
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
@@ -133,12 +134,9 @@ _TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
 
 
 @functools.lru_cache(maxsize = None)
-def pays_without_padding(device, groups = 16):
+def pays_without_padding(device):
     """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
-    card = torch.cuda.get_device_capability(device)
-    if groups <= 8 and triton is not None and TRITON < (3, 5):
-        return card == (12, 0)  # only an RTX 5090 was timed
-    return card in _TIMED
+    return torch.cuda.get_device_capability(device) in _TIMED
 
 
 def parts(cache, padding = False):
@@ -168,20 +166,20 @@ def decode_attention(
     out = torch.empty_like(q)
     groups = n_heads // n_kv_heads
     pad = 1 << (groups - 1).bit_length()
-    if TRITON < (3, 5):
-        pad = max(16, pad)  # the least tl.dot takes
     precision = _precision(q.dtype)
-    if TRITON < (3, 3) and q.is_cuda and torch.cuda.get_device_capability(q.device)[0] < 8:
-        precision = "ieee"  # no TF32 on a T4
+    if TRITON < (3, 5) and pad < 16:
+        pad = 16  # the least tl.dot takes
+        if TRITON < (3, 3) and q.is_cuda and torch.cuda.get_device_capability(q.device)[0] < 8:
+            precision = "ieee"  # no TF32 on a T4
     programs = bsz * n_kv_heads * split
-    parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
+    parts = torch.empty((programs * groups, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
         GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = split, PRECISION = precision,
         num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](
-        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = split, num_warps = 1, enable_fp_fusion = True,
+        parts, out, GROUPS = groups, D = head_dim, PARTS = split, num_warps = 1, enable_fp_fusion = True,
     )  # fmt: skip
     BUILT.add(kernel_key(cache, n_heads, split))
     return out.view(bsz, n_heads, 1, head_dim)

@@ -1696,11 +1696,10 @@ def _padded_step(state, model, paged, attention_mask, kv_len):
         return False
     from ..kernels.decode_attention import pays_without_padding, supported
 
-    n_heads = model.config.num_attention_heads
-    if (full or bsz == 1) and not pays_without_padding(paged.device, n_heads // n_kv_heads):
+    if (full or bsz == 1) and not pays_without_padding(paged.device):
         return False
 
-    return supported(paged.device, n_heads, n_kv_heads, head_dim)
+    return supported(paged.device, model.config.num_attention_heads, n_kv_heads, head_dim)
 
 
 def _whole_step_pays(state, kernel, whole, segmented, kv_len):
