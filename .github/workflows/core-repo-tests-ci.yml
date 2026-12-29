@@ -85,6 +85,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # A stalled git download fails after a minute, so the install step's next attempt runs.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   core-plan:
     name: What this pull request can affect
