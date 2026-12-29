@@ -35,7 +35,6 @@ PAGE = (
 def no_torch(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setattr(torch_free, "_torch_spec", lambda: None)
-    monkeypatch.setattr(media_catalog, "family_selectable", lambda _fam: True)
 
 
 def _rows(device = "cpu"):
@@ -66,6 +65,13 @@ def test_the_images_page_and_the_catalog_list_the_same_files(no_torch):
     ggufs = re.findall(r'gguf\("([^"]+)"', page)
     layered = ["unsloth/Qwen-Image-Layered-GGUF"]
     assert [row.id for row in _rows() if row.kind == "image"] == ggufs + layered
+
+
+def test_a_missing_diffusers_hides_no_native_model(no_torch, monkeypatch):
+    listed = _rows()
+    monkeypatch.setitem(sys.modules, "diffusers", None)
+    assert _rows() == listed
+    assert {row.kind for row in listed} == {"image", "video"}
 
 
 def test_with_torch_the_pipelines_are_listed_as_before(monkeypatch):

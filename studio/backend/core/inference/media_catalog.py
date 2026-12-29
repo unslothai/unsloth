@@ -85,17 +85,17 @@ _IMAGE_GGUFS = (
 
 
 def _rows_without_torch() -> List[MediaCatalogModel]:
-    """Only what the native engine draws: a pipeline needs PyTorch and its load is refused."""
+    """Only what the native engine draws: a pipeline needs PyTorch and its load is refused. Diffusers is not needed."""
     from .video_sd_cpp import native_family_names
 
     rows = []
     for repo in _IMAGE_GGUFS:
         fam = detect_family(repo)
-        if fam is not None and family_selectable(fam) and family_sd_cpp_supported(fam):
+        if fam is not None and family_sd_cpp_supported(fam):
             rows.append(_row("image", fam.name, repo, None, low_vram = True))
     native = (*native_family_names(), "minimax-h3")
     for fam in VIDEO_FAMILIES:
-        if fam.gguf_repo and fam.name in native and family_selectable(fam):
+        if fam.gguf_repo and fam.name in native:
             rows.append(_row("video", fam.name, fam.gguf_repo, None, low_vram = True))
     return rows
 
