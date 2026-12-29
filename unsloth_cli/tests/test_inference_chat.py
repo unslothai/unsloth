@@ -1841,6 +1841,18 @@ class _FakeLoadResponse:
         self.closed = True
 
 
+def test_http_backend_shows_gguf_load_warning_on_stderr(monkeypatch, capsys):
+    backend = HttpChatBackend("http://localhost:8888", "token")
+    warning = "Skipped the embedded GGUF chat template because it contains a link."
+    body = json.dumps({"status": "loaded", "memory_warning": warning}).encode()
+    monkeypatch.setattr(backend, "_inference_status", lambda: None)
+    monkeypatch.setattr(backend, "_request", lambda *a, **kw: _FakeLoadResponse(body))
+    backend.ensure_loaded("org/model-GGUF", hf_token = None, max_seq_length = None, load_in_4bit = None)
+    captured = capsys.readouterr()
+    assert warning in captured.err
+    assert warning not in captured.out
+
+
 def test_http_backend_load_forwards_gguf_runtime_options(monkeypatch):
     backend = HttpChatBackend("http://localhost:8888", "token")
     requests = []

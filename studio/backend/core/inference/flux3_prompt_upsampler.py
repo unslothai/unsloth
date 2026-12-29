@@ -1453,6 +1453,9 @@ class PromptUpsamplerSidecar:
                 f"(-ngl {layers} of {_NUM_LAYERS}); a partly CPU caption takes minutes, so this render skips it. "
                 f"{ENV_ALLOW_PARTIAL_OFFLOAD}=1 runs it anyway"
             )
+        from utils.models.gguf_metadata import check_gguf_sidecar_template
+
+        check_gguf_sidecar_template(model)
         sock, port = MtmdSttSidecar._reserve_free_port()
         cmd = [
             binary,

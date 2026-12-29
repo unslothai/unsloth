@@ -1623,6 +1623,8 @@ class HttpChatBackend:
             typer.echo(f"Model load failed: {reason}", err = True)
             raise typer.Exit(code = 1)
         loaded = loaded if isinstance(loaded, dict) else {}
+        if loaded.get("memory_warning"):
+            typer.echo(f"Warning: {loaded['memory_warning']}", err = True)
         if self.image_generator and (
             loaded.get("is_npu")
             or loaded.get("is_audio")

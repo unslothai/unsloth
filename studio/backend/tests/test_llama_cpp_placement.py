@@ -224,6 +224,60 @@ def _launch_auto_spec(
     )
 
 
+@pytest.mark.parametrize(
+    "override", [None, "user", "file", "empty_file", "env", "bundled", "unreadable", "late"]
+)
+def test_embedded_template_link_requires_a_trusted_replacement(tmp_path, monkeypatch, override):
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = [])
+    del backend._read_gguf_metadata
+    key = b"tokenizer.chat_template"
+    template = b"https://example.invalid/hidden"
+    with gguf.open("r+b") as f:
+        f.seek(16)
+        f.write(struct.pack("<Q", 2))
+        f.seek(0, 2)
+        f.write(struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(template)) + template)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", raising = False)
+    own = "{{ messages[0].content }} https://example.org"
+    options = {}
+    if override == "bundled":
+        from core.inference.chat_templates import resolve_effective_chat_template_override
+        own = resolve_effective_chat_template_override(
+            model_identifier = "unsloth/gemma-4-E2B-it-GGUF", user_override = None
+        )
+        options["chat_template_override"] = own
+    elif override == "user":
+        options["chat_template_override"] = own
+    elif override == "unreadable":
+        options["extra_args"] = ["--chat-template-file", str(tmp_path / "missing.jinja")]
+    elif override in ("file", "empty_file"):
+        custom = tmp_path / "custom.jinja"
+        custom.write_text(own if override == "file" else "", encoding = "utf-8")
+        options["extra_args"] = ["--chat-template-file", str(custom)]
+    elif override == "env":
+        monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE", own)
+
+    if override in (None, "empty_file", "unreadable", "late"):
+        if override == "late":
+            # A range probe may have ended before the template. The actual launch must still refuse.
+            monkeypatch.setattr(backend, "_non_chat_gguf_refusal_for_path", lambda *args: None)
+        with patch.object(backend, "_kill_process") as kill:
+            with pytest.raises(ValueError, match = "Model load blocked") as exc:
+                _launch(backend, gguf, **options)
+            if override != "late":
+                kill.assert_not_called()
+        assert "link" in str(exc.value) and "example.invalid" not in str(exc.value)
+        return
+
+    launched = _launch(backend, gguf, **options)
+    cmd = launched["cmd"]
+    assert backend.chat_template is None
+    assert "link" in backend.last_load_warning
+    assert "example.invalid" not in backend.last_load_warning
+    assert llama_cpp_module._user_chat_template(cmd, launched["env"]) == own
+
+
 def _launch_warns(backend, gguf, **load_kwargs):
     captured = _launch(backend, gguf, **load_kwargs)
     assert "expect slow generation" in (backend.last_load_warning or "")

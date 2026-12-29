@@ -755,6 +755,22 @@ def test_a_verified_cached_file_is_judged_without_resolving_it_again(monkeypatch
     )
 
 
+def test_verified_template_refusal_does_not_carry_over_to_a_trusted_override(monkeypatch, tmp_path):
+    _hub_cache(monkeypatch, tmp_path)
+    monkeypatch.setattr(LlamaCppBackend, "_route_verdict_handoff", None)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", raising = False)
+    key, value = b"tokenizer.chat_template.tool_use", b"https://example.invalid"
+    header = _gguf_bytes(arch = "llama", declared_kv = 2)
+    header += struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value
+    cached = _cached_gguf(tmp_path, "chat-Q4_K_M.gguf", header)
+    intent = _intent(verified_gguf = _verified(cached))
+    assert "Model load blocked" in LlamaCppBackend.non_chat_gguf_refusal_for_intent(intent)
+    assert LlamaCppBackend._take_route_verdict(intent.hf_repo, intent.hf_variant) is None
+    trusted = replace(intent, chat_template_override = "{{ messages }}")
+    assert LlamaCppBackend.non_chat_gguf_refusal_for_intent(trusted) is None
+
+
 def test_a_chat_gguf_carried_the_same_way_is_still_not_refused(monkeypatch, tmp_path):
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "chat-Q4_K_M.gguf", _gguf_bytes(arch = "llama"))
