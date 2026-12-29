@@ -3,10 +3,18 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from core.inference import ensure_model, media_switch_backends
+import routes.inference as inf
+from core.inference import (
+    ensure_model,
+    media_switch_backends,
+    sd_cpp_args,
+    torch_free,
+    video_sd_cpp,
+)
 from core.inference.load_policy import LoadPolicy
 from core.inference.torch_free import TORCH_REQUIRED_MSG
 from studio_mcp import loading, model_downloads
@@ -25,6 +33,7 @@ from .test_studio_tools_chat import (  # noqa: F401  (fixtures)
 
 START = model_downloads.start
 H3 = ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va-Q4_K_M.gguf")
+SPEC = SimpleNamespace(name = "torch")
 pytestmark = pytest.mark.usefixtures("isolated_auth", "studio_home", "server_loop")
 
 
@@ -90,26 +99,77 @@ def test_nothing_to_unload_or_when_they_fit_still_downloads(pc, ask, kind, mode,
 
 
 @pytest.mark.parametrize("mode", ["off", "fit", "always"])
-@pytest.mark.parametrize("chat", [True, False])
-@pytest.mark.parametrize("name", ["windows-cuda", "linux-vulkan", "mac-metal", "windows-cpu"])
-def test_a_video_model_without_a_size_is_refused_before_its_download(
-    pc, ask, monkeypatch, name, chat, mode
+@pytest.mark.parametrize("torch", ["absent", "cpu"])
+@pytest.mark.parametrize("name", MACHINES)
+def test_a_video_model_without_a_size_is_answered_as_the_load_answers(
+    pc, ask, monkeypatch, name, torch, mode
 ):
     monkeypatch.setitem(PICKS, "video", H3)
     pc.machine(name)
     pc.memory(200_000)
     pc.mode(mode)
-    if chat:
-        assert pc.load("chat").status_code == 200
+    if torch == "cpu":
+        monkeypatch.setattr(torch_free, "_torch_spec", lambda: SPEC)
+        monkeypatch.setattr(sd_cpp_args, "torch_spec", lambda: SPEC)
+    assert pc.load("chat").status_code == 200
     said, began = ask("video")
     after = pc.load("video")
-    if chat and name in ON_A_GPU:
+    # Beside a CPU PyTorch the route gives this model only a Vulkan card.
+    cards = {"windows-vulkan", "linux-vulkan"}
+    if torch == "absent":
+        cards |= {"windows-cuda", "linux-cuda", "mac-metal"}
+    if name in cards:
         assert began == [] and said.count("load it on the Video page") == 2, said
         assert "When they fit" not in said
         assert after.status_code in (403, 409) and pc.loaded() == {"chat"}
     else:
         assert began == [H3[0]] * 2, said
         assert after.status_code == 200, after.text
+
+
+@pytest.mark.parametrize("mode", ["off", "fit", "always"])
+@pytest.mark.parametrize("name", ["windows-cuda", "linux-vulkan", "mac-metal"])
+def test_a_video_model_without_a_size_downloads_without_a_chat_model(
+    pc, ask, monkeypatch, name, mode
+):
+    monkeypatch.setitem(PICKS, "video", H3)
+    pc.machine(name)
+    pc.mode(mode)
+    assert ask("video")[1] == [H3[0]] * 2
+    assert pc.load("video").status_code == 200
+
+
+def test_always_downloads_beside_a_chat_claim_that_holds_nothing(pc, ask, monkeypatch):
+    monkeypatch.setitem(PICKS, "video", H3)
+    pc.machine("windows-cuda")
+    pc.memory(200_000)
+    pc.mode("always")
+    assert pc.load("chat").status_code == 200
+    inf._llama_cpp_backend.up = False
+    assert ask("video")[1] == [H3[0]] * 2
+    assert pc.load("video").status_code == 200
+
+
+@pytest.mark.parametrize("model", [f"{H3[0]}:Q3_K_XL", H3[0].lower(), H3[0].split("/")[1]])
+def test_other_spellings_of_the_model_are_refused_too(pc, ask, monkeypatch, model):
+    monkeypatch.setitem(PICKS, "video", (model, H3[1]))
+    pc.machine("windows-cuda")
+    pc.mode("fit")
+    assert pc.load("chat").status_code == 200
+    said, began = ask("video")
+    assert began == [] and said.count("load it on the Video page") == 2, said
+
+
+def test_an_error_in_the_check_leaves_the_decision_to_the_load(pc, ask, monkeypatch):
+    def broken(*_a, **_k):
+        raise RuntimeError("no driver")
+
+    monkeypatch.setitem(PICKS, "video", H3)
+    pc.machine("windows-cuda")
+    pc.mode("fit")
+    assert pc.load("chat").status_code == 200
+    monkeypatch.setattr(video_sd_cpp, "h3_target", broken)
+    assert ask("video")[1] == [H3[0]] * 2
 
 
 def test_a_model_that_needs_pytorch_is_not_answered_with_a_setting(pc, ask, monkeypatch):

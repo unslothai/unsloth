@@ -404,20 +404,38 @@ async def _chat_may_load(
             )
 
 
-def _unsized_beside_chat(owner: str, model: str) -> bool:
-    """A MiniMax-H3 GGUF has no size to compare, so on one GPU no setting loads it beside a chat model."""
+def _h3_gguf_on_card(repo: str) -> bool:
+    """The video load route's own device pick for a MiniMax-H3 GGUF."""
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+    from core.inference.sd_cpp_args import forces_cpu_backend
+    from core.inference.video import h3_gguf_engine
+    from core.inference.video_sd_cpp import h3_target
+
+    device = h3_target(resolve_diffusion_device_target()).device
+    if device == "cpu":
+        device, _engine = h3_gguf_engine(repo, None, new_load = True)
+    return device != "cpu" and not forces_cpu_backend(device)
+
+
+def _h3_gguf_unloads_chat(owner: str, model: str) -> Optional[bool]:
+    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
     from core.inference import gpu_arbiter
-    from core.inference.media_switch_backends import load_takes_the_gpu
     from core.inference.video_families import detect_video_family
     from core.inference.video_minimax_h3 import is_h3_native
     from utils.hardware import get_visible_gpu_count
+    from utils.multi_model_settings import get_multi_model_mode
 
     repo = model.partition(":")[0]
     if owner != gpu_arbiter.VIDEO or not placement.is_gguf(repo, None):
+        return None
+    if not is_h3_native(detect_video_family(repo), "gguf"):
+        return None
+    if not _h3_gguf_on_card(repo) or not gpu_arbiter.would_evict(owner):
         return False
-    if not is_h3_native(detect_video_family(repo), "gguf") or get_visible_gpu_count() > 1:
-        return False
-    return load_takes_the_gpu() and gpu_arbiter.would_evict(owner)
+    if get_visible_gpu_count() > 1:
+        return None
+    # Always unloads only a chat claim that holds nothing.
+    return get_multi_model_mode() != "always" or not gpu_arbiter.would_evict(owner, policy = "always")
 
 
 async def _refuse_certain_chat_unload(
@@ -442,10 +460,12 @@ async def _refuse_certain_chat_unload(
         return  # The download plan says that it needs PyTorch, which no setting changes.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
-        unsized = await asyncio.to_thread(_unsized_beside_chat, owner, model)
+        unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, model)
         mode = await asyncio.to_thread(get_multi_model_mode)
-        keeps = not unsized and (
-            mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        keeps = (
+            not unsized
+            if unsized is not None
+            else mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
         )
     except Exception:  # noqa: BLE001 - unread: the route decides
         return
