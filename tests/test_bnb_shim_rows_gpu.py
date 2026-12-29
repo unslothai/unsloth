@@ -380,6 +380,8 @@ def test_a_kept_launch_follows_the_stream_and_the_weight():
 def test_a_card_without_bf16_computes_an_fp16_model_in_fp16():
     out = run(
         """
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
         res = {}
         half, bf = torch.float16, torch.bfloat16
         K, N = 1024, 640
