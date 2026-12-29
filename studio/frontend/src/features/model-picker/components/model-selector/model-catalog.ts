@@ -8,6 +8,7 @@ import {
   type AudioCppTask,
   SEPARATION_GOAL_LABELS,
   audioCppDisplayName,
+  audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../../../audio/audio-cpp-catalog.ts";
 import {
@@ -168,8 +169,8 @@ const AUDIO_GGUF_DESCRIPTIONS: Record<AudioCppTask, string> = {
 
 function audioGgufDescription(model: AudioCppModel): string {
   if (model.task === "sep") return SEPARATION_GOAL_LABELS[model.goal ?? "stems"];
-  const workflows = model.workflows;
-  if (!workflows || workflows.includes("speak")) {
+  const workflows = audioCppWorkflowsFor(model);
+  if (workflows.includes("speak")) {
     return AUDIO_GGUF_DESCRIPTIONS[model.task];
   }
   const clones = workflows.includes("clone");

@@ -3244,7 +3244,9 @@ def test_gguf_variant_blob_hashes_skip_missing_rfilename(monkeypatch):
     monkeypatch.setattr(
         gguf_variants,
         "_fetch_gguf_variant_requirements",
-        lambda _repo_id, _hf_token = None: gguf_variants._build_gguf_variant_requirements(siblings),
+        lambda _repo_id, _hf_token = None, **_: gguf_variants._build_gguf_variant_requirements(
+            siblings
+        ),
     )
 
     result = gguf_variants.gguf_variant_blob_hashes("Org/Malformed", "Q4_K_M", None)

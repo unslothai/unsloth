@@ -31,6 +31,8 @@ export interface AudioCatalogRow {
   task: string;
   separation_goal?: SeparationGoal | null;
   workflows: readonly string[];
+  tools: Readonly<Record<string, string>>;
+  sings?: boolean | null;
   description: string | null;
   languages: readonly string[] | null;
   status: AudioCatalogStatus | null;
@@ -38,7 +40,17 @@ export interface AudioCatalogRow {
   estimated_resident_gb?: number | null;
   smallest_estimated_resident_gb?: number | null;
   downloaded: boolean;
+  downloaded_tools?: readonly string[];
   unsupported_reason: string | null;
+  downloads?: number | null;
+  likes?: number | null;
+  last_modified?: string | null;
+  gated?: boolean;
+}
+
+export interface AudioSearchResponse {
+  models: AudioCatalogRow[];
+  pending: number;
 }
 
 export interface AudioCatalogResponse {
@@ -48,12 +60,10 @@ export interface AudioCatalogResponse {
   models: AudioCatalogRow[];
 }
 
-export interface PageCatalogEntry {
-  workflows: readonly string[];
-  supported: boolean;
-}
+export type AudioCatalogEntry = AudioCatalogRow & { supported: boolean };
 
-export type AudioCatalogEntry = PageCatalogEntry & AudioCatalogRow;
+const isOffered = (row: AudioCatalogRow) =>
+  row.unsupported_reason == null && Object.keys(row.tools).length > 0;
 
 export function catalogById(
   rows: readonly AudioCatalogRow[],
@@ -62,20 +72,30 @@ export function catalogById(
   for (const row of rows) {
     map.set(row.id.trim().toLowerCase(), {
       ...row,
-      supported: row.unsupported_reason == null && row.workflows.length > 0,
+      supported: isOffered(row),
     });
   }
   return map;
 }
 
-const CHAT_TAGS: readonly string[] = ["text-generation", "image-text-to-text"];
-
-export function withCatalogPipelineTag<
-  M extends { pipelineTag?: string | null },
->(byId: ReadonlyMap<string, { task?: string | null }>, id: string, meta: M): M {
-  if (meta.pipelineTag && !CHAT_TAGS.includes(meta.pipelineTag)) return meta;
-  if (byId.get(id.trim().toLowerCase())?.task !== "asr") return meta;
-  return { ...meta, pipelineTag: "automatic-speech-recognition" };
+export function catalogWithFound(
+  catalog: ReadonlyMap<string, AudioCatalogEntry>,
+  ...found: ReadonlyMap<string, AudioCatalogEntry>[]
+): ReadonlyMap<string, AudioCatalogEntry> {
+  if (found.every((byId) => byId.size === 0)) return catalog;
+  const all = new Map(found.flatMap((byId) => [...byId]));
+  for (const [id, row] of catalog) {
+    const whole = all.get(id);
+    all.set(
+      id,
+      whole?.supported && row.supported
+        ? { ...row, tools: { ...whole.tools, ...row.tools } }
+        : whole?.supported
+          ? { ...whole, downloaded: row.downloaded, downloaded_tools: row.downloaded_tools }
+          : row,
+    );
+  }
+  return all;
 }
 
 const STATUS_ORDER: readonly string[] = [
@@ -104,7 +124,7 @@ export function catalogMoreRows(
   runtimeSpecs = false,
 ): AudioCatalogRow[] {
   return rows
-    .filter((row) => row.unsupported_reason == null && row.workflows.length > 0)
+    .filter(isOffered)
     .filter((row) =>
       row.source === "community"
         ? !SEED_IDS.has(row.id.toLowerCase())
@@ -177,6 +197,19 @@ function languageName(code: string): string {
   return code.toUpperCase();
 }
 
+const shortCount = (n: number) =>
+  Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+
+export function searchModelOption(row: AudioCatalogRow) {
+  const option = catalogModelOption(row);
+  const facts = [
+    option.description,
+    row.downloads ? `${shortCount(row.downloads)} downloads` : null,
+    row.gated ? "Needs access on Hugging Face" : null,
+  ];
+  return { ...option, group: "Community", description: facts.filter(Boolean).join(" · ") };
+}
+
 export function audioRowDescription(row: AudioCatalogRow): string {
   const parts: string[] = [];
   const pages = row.workflows.map((w) => WORKFLOW_LABELS[w]).filter(Boolean);
@@ -240,6 +273,7 @@ export function createAudioCatalogStore(
   let snapshot = STATIC_SNAPSHOT;
   let nextFetchAt = 0;
   let inflight: Promise<void> | null = null;
+  let outdated = false;
   const listeners = new Set<() => void>();
   return {
     subscribe(listener: () => void): () => void {
@@ -249,8 +283,12 @@ export function createAudioCatalogStore(
       };
     },
     getSnapshot: (): AudioCatalogSnapshot => snapshot,
-    refresh(): Promise<void> {
-      if (inflight || now() < nextFetchAt) return inflight ?? Promise.resolve();
+    refresh(changed = false): Promise<void> {
+      if (inflight) {
+        outdated ||= changed;
+        return inflight;
+      }
+      if (!changed && now() < nextFetchAt) return Promise.resolve();
       inflight = fetchCatalog()
         .then((response) => {
           const rows = Array.isArray(response?.models) ? response.models : [];
@@ -269,8 +307,68 @@ export function createAudioCatalogStore(
         })
         .finally(() => {
           inflight = null;
+          if (!outdated) return;
+          outdated = false;
+          return this.refresh(true);
         });
       return inflight;
+    },
+  };
+}
+
+export interface AudioSearchSnapshot {
+  rows: readonly AudioCatalogRow[];
+  byId: ReadonlyMap<string, AudioCatalogEntry>;
+  searching: boolean;
+}
+
+export function createAudioSearchStore(
+  fetchSearch: (query: string) => Promise<AudioSearchResponse>,
+) {
+  let snapshot: AudioSearchSnapshot = { rows: [], byId: new Map(), searching: false };
+  let last: string | null = null;
+  let answeredAt = 0;
+  let asked = 0;
+  const listeners = new Set<() => void>();
+  const show = (next: Partial<AudioSearchSnapshot>) => {
+    snapshot = { ...snapshot, ...next };
+    for (const listener of listeners) listener();
+  };
+  return {
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: (): AudioSearchSnapshot => snapshot,
+    async search(text: string): Promise<void> {
+      const query = text.trim().toLowerCase();
+      const same = last === query;
+      if (same && (snapshot.searching || Date.now() - answeredAt < 300_000)) return;
+      const turn = ++asked;
+      last = query;
+      show({ searching: true, ...(same ? {} : { rows: [] }) });
+      try {
+        for (let round = 0; round < 20; round += 1) {
+          const { models, pending } = await fetchSearch(query);
+          if (turn !== asked) return;
+          show({
+            rows: models,
+            byId: new Map([...snapshot.byId, ...catalogById(models)]),
+            searching: pending > 0,
+          });
+          if (pending === 0) break;
+          await new Promise((done) => setTimeout(done, 1500));
+          if (turn !== asked) return;
+        }
+        answeredAt = Date.now();
+        show({ searching: false });
+      } catch {
+        if (turn !== asked) return;
+        last = null;
+        show({ searching: false });
+      }
     },
   };
 }
