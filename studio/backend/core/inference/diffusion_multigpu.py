@@ -2387,21 +2387,19 @@ _WHOLE_FIRST_DENOISERS = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
-# The same, but only on two equal NVIDIA cards from 12 GB on; no smaller and no AMD pair has run them.
+# No smaller or AMD pair has run MOSS-Image whole.
 _WHOLE_FIRST_ON_EQUAL_CARDS = ("MOSSImageTransformer",)
-# Two cards of one model may report a few MiB apart.
 _EQUAL_CARDS_MIB = 256
 
 
 def _two_equal_cards(selection: Any) -> bool:
-    """Exactly two NVIDIA cards of one model and memory size, 12 GB or more; an unreadable name or size is not equal."""
     if len(selection.secondaries) != 1 or _rocm_torch():
         return False
     from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
 
     cards = (int(selection.primary), int(selection.secondaries[0]))
     try:
-        # one source for both: nvidia-smi and PyTorch give the same card totals hundreds of MiB apart
+        # one source for both: nvidia-smi and PyTorch totals differ by hundreds of MiB
         first, second = (_torch().cuda.get_device_properties(o) for o in cards)
         sizes = (int(first.total_memory), int(second.total_memory))
         if min(sizes) < H3_12GB_TIER_GPU_GIB * 1024**3:

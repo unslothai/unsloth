@@ -294,7 +294,7 @@ def test_cards_that_are_not_two_equal_ones_from_12gb_on_keep_their_plan(
         (("A", "A"), (12288, 12288), True),
         (("A", "A"), (12288, 12282), True),
         (("A", "A"), (11909, 11909), True),  # RTX 3060 12 GB, as PyTorch reads it
-        (("A", "A"), (11264, 11264), False),  # 11 GB
+        (("A", "A"), (11264, 11264), False),
         (("A", "A"), (16380, 8188), False),
         (("A", "B"), (12288, 12288), False),
         ((None, None), (12288, 12288), False),

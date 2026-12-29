@@ -31,9 +31,8 @@ def _replica_need_stub(mib):
     return stub
 
 
-# MiB by which PyTorch's total is below nvidia-smi's (the driver keeps them), read on real cards.
 _DRIVER_MIB = {
-    "NVIDIA GeForce RTX 3060": 379,  # 12,288 and 11,909
+    "NVIDIA GeForce RTX 3060": 379,
     "NVIDIA GeForce RTX 3090": 451,
     "NVIDIA GeForce RTX 4080": 535,
     "NVIDIA GeForce RTX 4090": 439,
@@ -55,7 +54,6 @@ class Card:
 
     @property
     def free_mib(self) -> int:
-        """nvidia-smi's total minus used."""
         return self.total_mib - self.used_mib
 
     @property
@@ -679,7 +677,7 @@ def test_a_split_priced_with_the_measured_row_is_a_calibrated_placement(monkeypa
 _WAN5B_T4 = dict(dit = 9582, te = 10836, vae = 1631)
 _WAN5B_BLOCKS = {"transformer": lsp.DenoiserLayout(192, (313,) * 30)}
 _WAN5B_HEADROOM = 7839  # estimate_video_runtime_mib at the family default 1280x704, 121 frames
-# Used on each card once torch holds its context: PyTorch then has 14,806 MiB free on card 0, as read on two T4.
+# Used per card once torch holds its context: 14,806 MiB free on card 0, read on two T4.
 _WAN5B_USED = (103, 281)
 
 
