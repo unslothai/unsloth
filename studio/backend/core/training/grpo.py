@@ -767,36 +767,90 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
     return None if None in values else values
 
 
-_NAMED = _re.compile(rf"\s*([A-Za-z])\s*=\s*({_COORDINATE})\s*")
-_NAMED_TUPLE = _re.compile(
-    rf"\(\s*([A-Za-z](?:\s*,\s*[A-Za-z]){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)"
-)
+# x, x_1, x_{12} or \alpha; a word such as "area" is no name.
+_NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_\w+|_\{\w+\})?"
+_NAMED = _re.compile(rf"\s*({_NAME})\s*=\s*({_COORDINATE})\s*")
+_NAMES = rf"\(\s*{_NAME}(?:\s*,\s*{_NAME}){{1,7}}\s*\)"
+_NAMED_TUPLE = _re.compile(rf"({_NAMES})\s*=\s*\(({_COORDINATES.pattern})\)")
+_NAMED_START = _re.compile(rf"(?:(?<![\\\w]){_NAME}|{_NAMES})\s*=")
+_BOX_START = _re.compile(r"\\boxed\{[^{}]*")
+_ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
 
 
-def _named_values(text: str) -> Optional[dict[str, float]]:
-    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else None."""
-    if "=" not in text:
-        return None
-    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
-    line = next((line for line in reversed(text.splitlines()) if "=" in line), "")
+def _name(text: str) -> str:
+    return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}()\s]", "", text)
+
+
+def _named_line(line: str, is_reference: bool) -> Optional[dict[str, float]]:
     line = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1].strip(" .*")
+    if line.startswith("(") and line.endswith(")") and not _NAMED_TUPLE.fullmatch(line):
+        line = line[1:-1].strip()
+    first = _NAMED_START.search(line)
+    if not first:
+        return None
+    before, line = line[: first.start()], line[first.start() :]
+    if before:
+        bullet = before.startswith("- ") and not before[1:].strip()
+        # "p + q = 9" and "\sin x = 1" give no value to q or x; "So q = 9" does.
+        prose = _re.fullmatch(r"[A-Za-z]{2,}[,.]?", before.split()[-1])
+        if is_reference or not (bullet or prose):
+            return None
     found = _NAMED_TUPLE.fullmatch(line)
     if found:
-        names, numbers = found[1].split(","), found[2].split(",")
-        if len(names) != len(numbers):
+        pairs = list(zip(found[1].split(","), found[2].split(",")))
+        if found[1].count(",") != found[2].count(","):
             return None
-        pairs = list(zip(names, numbers))
     else:
-        if line.startswith("(") and line.endswith(")"):
-            line = line[1:-1]
-        first = _ASSIGNED.search(line)
-        line = line[first.start() :] if first else line
-        named = [_NAMED.fullmatch(part) for part in _AND.sub(",", line).split(",")]
+        named = [_NAMED.fullmatch(part) for part in _re.split("[,;]", _AND.sub(",", line))]
         if not all(named):
             return None
         pairs = [match.groups() for match in named]
-    values = {name.strip(): parse_number("".join(number.split())) for name, number in pairs}
+    values = {_name(name): parse_number("".join(number.split())) for name, number in pairs}
     return None if len(values) != len(pairs) or None in values.values() else values
+
+
+def _named_values(text: str, is_reference: bool) -> Optional[dict[str, float]]:
+    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else None."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    while not is_reference and lines and not any(map(str.isdecimal, lines[-1])):
+        lines.pop()
+    values = {}
+    for line in reversed(lines):
+        found = _named_line(line, is_reference)
+        if not found or found.keys() & values.keys():
+            if is_reference:
+                return None
+            break
+        values.update(found)
+    return values or None
+
+
+def _named_match(
+    reference: str, text: str, tolerance: float, completion: Any, mode: str
+) -> Optional[bool]:
+    """Whether each name has its value; None if either side cannot be compared by name."""
+    if "=" not in text or not all("=" in line for line in reference.splitlines()):
+        return None
+    want = _named_values(_MATH_LAYOUT.sub(" ", _plain_math(reference)), True)
+    if not want or len(want) < 2:
+        return None
+    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
+    got = _named_values(text, False)
+    if not got:
+        return None
+    if not want.keys() <= got.keys():
+        folded = [{name.casefold(): v for name, v in side.items()} for side in (want, got)]
+        if [len(side) for side in folded] != [len(want), len(got)]:
+            return None
+        want, got = folded
+        missing = want.keys() - got.keys()
+        if missing:
+            # The value may be there in a form not read here, in another box or on another line.
+            whole = _completion_text(completion)
+            text += whole if mode == "last_line" else " ".join(_BOX_START.findall(whole))
+            seen = {_name(name).casefold() for name in _ANY_NAME.findall(text)}
+            return None if missing & seen else False
+    return all(abs(got[name] - value) <= tolerance for name, value in want.items())
 
 
 def _numeric_match(spec: dict) -> Callable:
@@ -814,14 +868,10 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
-            named = _named_values(reference) if mode != "last_number" else None
-            if named and len(named) > 1:
-                given = _named_values(text)
-                if given:
-                    same = given.keys() == named.keys() and all(
-                        abs(given[name] - want) <= tolerance for name, want in named.items()
-                    )
-                    scores.append(1.0 if same else 0.0)
+            if mode != "last_number":
+                named = _named_match(reference, text, tolerance, completion, mode)
+                if named is not None:
+                    scores.append(1.0 if named else 0.0)
                     continue
             pair = _coordinates(reference, True) if mode != "last_number" else None
             if pair is not None:

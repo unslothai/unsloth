@@ -176,6 +176,58 @@ def test_numeric_match_compares_assignments_by_name(answer, reply, score):
     assert _score({"type": "numeric_match"}, completions, [answer]) == [score]
 
 
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("q = 2, p = 7", "q = 2\np = 7", 1),
+        ("q = 2, p = 7", "So p = 7.\n\nThus q = 2.\nDone!", 1),
+        ("q = 2, p = 7", "- $p = 7$\n- $q = 2$", 1),
+        ("q = 2, p = 7", "q = 5\np = 7", 0),
+        ("q = 2, p = 7", "-q = 2\np = 7", 1),
+        ("q = 2, p = 7", "q = \\sqrt{4} = 2\np = 7", 1),
+        ("q = 2, p = 7", "q = 2, p = 7\nThe sum is 9.", 0),
+        ("q = 2, p = 7", "For n = 14, p = 7, q = 2", 1),
+        ("q = 2, p = 7", "(n, p, q) = (14, 7, 2)", 1),
+        ("q = 2, p = 7", "So the pair is (p, q) = (7, 2).", 1),
+        ("q = 2, p = 7", "P = 7; Q = 2", 1),
+        ("q = 2, p = 7", "(2, 7)", 1),
+        ("q = 2, p = 7", "q = 2 cm, p = 7 cm", 1),
+        ("a = 1, A = 2", "A = 1, a = 2", 0),
+        (r"\alpha = 2, \varphi = 3", r"\phi = 3, \alpha = 2", 1),
+        (r"\alpha = 2, \beta = 3", r"\alpha = 9, \beta = 3", 0),
+        ("x_1 = 2, x_2 = 3", "x_{2} = 3, x_{1} = 2", 1),
+        ("x_1 = 2, x_2 = 3", "x_1 = 9, x_2 = 3", 0),
+        ("p + q = 9, r = 3", "q = 4, p = 5, r = 3", 1),
+        (r"\sin x = 1, y = 3", "x = 90, y = 3", 1),
+        ("Since a = 2, b = 3.", "b = 3", 1),
+        ("First x = 2, y = 3.\nThe total is 5.", "x = 2\nThe total is 5", 1),
+        ("x = 2, x = 3", "x = 3", 1),
+        ("x = 5", "x = 4, y = 5", 1),
+    ],
+)
+def test_named_answers_do_not_take_points_from_right_replies(answer, reply, score):
+    completions = [_chat(f"<answer>{reply}</answer>")]
+    assert _score({"type": "numeric_match"}, completions, [answer]) == [score]
+
+
+@pytest.mark.parametrize("mode", ["auto", "boxed", "last_line"])
+def test_named_answers_in_several_boxes_or_lines_keep_their_credit(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    several = _chat("So $\\boxed{q = 2}$\nand $\\boxed{p = 7}$")
+    assert _score(spec, [several], ["q = 2, p = 7"]) == [1]
+    assert _score(spec, [_chat("So $\\boxed{p = 7}$")], ["q = 2, p = 7"]) == [
+        1 if mode == "last_line" else 0
+    ]
+
+
+def test_named_answers_stay_linear_on_endless_output():
+    units = ["a=1,", "a=1\n", "(a,", "x_{a", "\\a_", "- ", " ", "\n", "and "]
+    replies = [_chat("q=2 " + unit * (200_000 // len(unit)) + " p=7") for unit in units]
+    start = time.perf_counter()
+    _score({"type": "numeric_match"}, replies, ["q=2, p=7"] * len(units))
+    assert time.perf_counter() - start < 30
+
+
 def test_named_answers_keep_the_tolerance_last_number_and_single_values():
     spec = {"type": "numeric_match", "tolerance": 0.01}
     answer = [r"\(x = \frac{1}{2}\), \(y = -1\)"]
