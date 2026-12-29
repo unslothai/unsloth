@@ -100,20 +100,30 @@ def media_held_mib() -> dict[int, int]:
         return {}
 
 
-def _native_process_down(owner: str) -> bool:
-    """sd.cpp holds nothing on the card before a video's first clip, after its idle stop and between sd-cli runs."""
+def _weights_place(owner: str) -> str:
+    """Only sd.cpp says "ram" or "pending" (not read yet: no process, or no render since it started)."""
     state = getattr(_media_engine(owner), "_state", None)
     if hasattr(getattr(state, "pipe", None), "server_slot"):
-        process = state.pipe.server_slot
+        slot = state.pipe.server_slot
+        server, flags = getattr(slot, "_server", None), getattr(slot, "launched_flags", None)
     elif getattr(state, "mode", None) in ("server", "oneshot"):
-        process = getattr(state, "server", None)
+        server, flags = getattr(state, "server", None), getattr(state, "offload_flags", None)
     else:
-        return False
-    return process is None or not process.is_alive()
+        return "card"
+    if server is None or not server.is_alive():
+        return "pending"
+    flags = tuple(flags or ())
+    # Weights parked in RAM pass through the card inside the headroom.
+    if "--offload-to-cpu" in flags:
+        return "ram"
+    if not getattr(server, "weights_read", True):
+        return "pending"
+    return "ram" if "--params-backend" in flags else "card"
 
 
 def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
-    return int(need[gpu] if _native_process_down(owner) else getattr(need, "headroom_mib", 0))
+    pending = _weights_place(owner) == "pending"
+    return int(need[gpu] if pending else getattr(need, "headroom_mib", 0))
 
 
 def media_owner_held_mib(owner: str) -> Optional[int]:
@@ -125,7 +135,7 @@ def media_owner_held_mib(owner: str) -> Optional[int]:
         loading, generating = _media_busy(owner)
         if loading:
             return None
-        if not generating and _native_process_down(owner):
+        if not generating and _weights_place(owner) != "card":
             return None
         headroom = 0 if generating else int(getattr(need, "headroom_mib", 0))
         total = sum(max(0, int(mib) - headroom) for mib in need.values())
@@ -1307,8 +1317,8 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)
-        if own is not None and gpu in own:
-            free += max(own[gpu] - _unallocated_when_loaded_mib(owner, own, gpu), 0)
+        if own is not None and gpu in own and _weights_place(owner) == "card":
+            free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
         short = mib + FIT_MARGIN_MIB - free
         if kind in ("image", "video") and row.get("apu_pool"):
