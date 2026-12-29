@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Loads tiny models with Unsloth and gives the cache of one generate call to the next, as in a chat."""
+
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
+from test_trl_fake_train_cpu import _cpu_only_torch, _require_stack  # noqa: E402, F401
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+# conftest undoes the harness's spoof after the first file that loads it.
+_spoof.apply()
+
+OPTIONS = dict(
+    do_sample = False,
+    max_new_tokens = 4,
+    min_new_tokens = 4,
+    return_dict_in_generate = True,
+    output_logits = True,
+)
+
+
+@pytest.fixture(params = ["tiny-Gemma3ForConditionalGeneration", "tiny-LlamaForCausalLM-3.2"])
+def model(request):
+    from unsloth import FastModel
+
+    model, _ = FastModel.from_pretrained(
+        f"trl-internal-testing/{request.param}",
+        load_in_4bit = False,
+        dtype = torch.float32,
+        max_seq_length = 2048,
+        device_map = {"": "cpu"},
+        use_gradient_checkpointing = False,
+    )
+    model.generation_config.pad_token_id = 0
+    return FastModel.for_inference(model) or model
+
+
+# 600 tokens are longer than the sliding window of Gemma 3.
+@pytest.mark.parametrize("length", [20, 600])
+@pytest.mark.parametrize("name", ["past_key_values", "cache"])
+def test_the_returned_cache_can_be_continued(model, length, name):
+    from unsloth.models._cache_kwarg import output_cache
+
+    if name == "cache" and "cache" not in type(model).forward.__code__.co_varnames:
+        import transformers
+        if tuple(map(int, transformers.__version__.split(".")[:2])) < (5, 24):
+            pytest.skip(reason = "this transformers has no cache argument")
+    generator = torch.Generator().manual_seed(0)
+    ids = torch.randint(5, 200, (2, length), generator = generator)
+    mask = torch.ones_like(ids)
+    mask[0, :3] = 0
+    cache = None
+    for _ in range(3):
+        given = {} if cache is None else {name: cache}
+        out = model.generate(input_ids = ids, attention_mask = mask, **given, **OPTIONS)
+        fresh = model.generate(input_ids = ids, attention_mask = mask, **OPTIONS)
+        assert torch.equal(out.sequences, fresh.sequences)
+        for a, b in zip(out.logits, fresh.logits):
+            torch.testing.assert_close(a, b, atol = 1e-3, rtol = 1e-3)
+        cache = output_cache(out)
+        # The next question.
+        question = torch.randint(5, 200, (2, 5), generator = generator)
+        ids = torch.cat((out.sequences, question), dim = 1)
+        mask = torch.cat((mask, mask.new_ones((2, ids.shape[1] - mask.shape[1]))), dim = 1)
+
+
+def test_a_static_cache_the_caller_asked_for_is_left_alone(model):
+    from unsloth.models._cache_kwarg import output_cache
+
+    ids = torch.randint(5, 200, (1, 10))
+    out = model.generate(input_ids = ids, cache_implementation = "static", **OPTIONS)
+    assert not hasattr(output_cache(out), "_unsloth_auto_static")
