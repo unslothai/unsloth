@@ -46,7 +46,6 @@ const cut = (from: string, to: string) => {
   assert.ok(start >= 0 && end > start, from);
   return ADAPTER.slice(start, end);
 };
-// Everything between the send and the request, so the test sees the model the request would name.
 const js = ts.transpileModule(
   `${cut("async function resolveSandboxSessionId(", "const MAX_AUTO_LOAD_ATTEMPTS = 3;")}
 return async function send(send = {}) {
@@ -350,7 +349,6 @@ test("a chat that kept its connected model is not held back by a pick in another
   assert.equal(await send(), CLOUD, "an earlier failed pick is over");
 });
 
-/** With no wait the message is gone before the other chat's load fails. */
 const sendsAtOnce = async (options: Record<string, unknown>, threadId: string | null) => {
   const fails = later(() => failed({ threadId }));
   try {

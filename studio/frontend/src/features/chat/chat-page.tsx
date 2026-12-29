@@ -4298,7 +4298,6 @@ export function ChatPage({
       }
       if (wantManagerStaging) {
         const intent = readModelLoadEpochs().intent;
-        // A model on the computer that only lacks its Engram table was noted at the click.
         useChatRuntimeStore.setState(({ localPick }) => (localPick?.id === selection.id ? { localPick: null } : {}));
         setPendingHubAutoLoad((current) =>
           current &&
@@ -4735,7 +4734,6 @@ export function ChatPage({
       const intentAtStart = readModelLoadEpochs().intent;
       // From the click on, or a message sent during the reads below goes to the model selected before.
       let endPick = () => {};
-      // One that downloads first loads later, so until then the chat keeps its model.
       const downloadsFirst = wantsDownloadManagerStaging({ ...meta, id: value, isDownloaded: meta?.isDownloaded || isSameLoadedModel });
       if (userPick && !downloadsFirst) {
         void trackLocalPick({ id: value, ggufVariant: meta?.ggufVariant }, () => new Promise((resolve) => (endPick = resolve)));

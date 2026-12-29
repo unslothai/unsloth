@@ -19,7 +19,6 @@ export interface LocalPreStreamRunReservation {
 
 export interface PreStreamRunReservationOptions {
   usesLocalModel: boolean;
-  /** The local model picked last when the message was sent. */
   localPick?: LocalPick | null;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;

@@ -13,7 +13,6 @@ export type LocalPick = {
   ggufVariant: string | null;
   threadId: string | null;
   at: number;
-  /** Its place among the picks made by hand in chats. */
   intent: number;
   state: "loading" | "loaded" | "failed";
 };
@@ -26,7 +25,6 @@ export async function trackLocalPick(
   const before = useChatRuntimeStore.getState();
   const modelId = withoutNamedQuant(id, ggufVariant);
   const clicked = before.localPick;
-  // The load belongs to the chat of the click that led to it.
   const sameClick =
     clicked?.state === "loading" && clicked.id === modelId && clicked.ggufVariant === (ggufVariant ?? null);
   const pick: LocalPick = {
@@ -64,7 +62,6 @@ export async function trackLocalPick(
   }
 }
 
-/** A connected model was picked over it. */
 export function endLocalPick(): void {
   useChatRuntimeStore.setState(({ localPick }) =>
     localPick?.state === "loading" ? { localPick: { ...localPick, state: "failed" } } : {},
@@ -74,7 +71,6 @@ export function endLocalPick(): void {
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
 type ChatId = string | null | undefined;
 
-/** While a connected model is still selected, a message must wait for this pick from the click on. */
 export function awaitsLocalPick({ localPick, params }: Pick<ChatRuntime, "localPick" | "params">): boolean {
   return localPick?.state === "loading" && isExternalModelId(params.checkpoint);
 }
@@ -87,12 +83,10 @@ export function unsavedChat(threadId: ChatId, claim: Chat, besideNewChat: boolea
   return last ? { modelId: last.modelId, createdAt: besideNewChat ? Number.POSITIVE_INFINITY : 0 } : claim;
 }
 
-/** A pick made in New chat is for the chats started after it. */
 function pickedIn(pick: LocalPick, chatIds: readonly ChatId[], chat: Chat): boolean {
   return pick.threadId === null ? !chat || chat.createdAt >= pick.at : chatIds.includes(pick.threadId);
 }
 
-/** Another chat's local pick is not for a chat that belongs to a connected model. */
 export function keepsConnectedModel(
   { localPick, params }: Pick<ChatRuntime, "localPick" | "params">,
   chatIds: readonly ChatId[],

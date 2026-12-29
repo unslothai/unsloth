@@ -5072,7 +5072,6 @@ const Composer: FC<{
       void createPromptQueueTarget()
         .then((target) => {
           const currentQueueSettings = useChatRuntimeStore.getState();
-          // A pick still being checked would ask to stop this queue before it loads.
           const pickBeingChecked =
             currentQueueSettings.localPick?.state === "loading" &&
             !currentQueueSettings.modelLoading &&

@@ -3042,7 +3042,7 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
 let lastLocalRuntime: ChatRuntimeState | null = null;
 let watchesLocalRuntime = false;
 
-// The page can select another chat's model as soon as a load ends, before the message that waited goes on.
+// The page can select another chat's model right after a load, before the waiting message goes on.
 function watchLocalRuntime(): void {
   if (watchesLocalRuntime) return;
   watchesLocalRuntime = true;
@@ -3054,7 +3054,7 @@ function watchLocalRuntime(): void {
 
 function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | null): never {
   const { activeThreadId, clearCheckpoint, params } = useChatRuntimeStore.getState();
-  // Or Retry would send it to the connected model.
+  // Otherwise Retry would send it to the connected model.
   if (isExternalModelId(params.checkpoint) && chatIds.includes(activeThreadId)) {
     clearCheckpoint({ persist: false, preserveChatRuns: true });
   }
@@ -5646,7 +5646,6 @@ export function createOpenAIStreamAdapter(
       };
       watchLocalRuntime();
       const bringsItsModel = Boolean(queuedRunSettings || options.pairId);
-      // A side chat uses its main chat's picker, and a new chat may not be the active one yet.
       const sharesPicker = Boolean(options.side) || (startsChat && shownThreadId === null);
       const chatIds = [resolvedThreadId ?? null, ...(sharesPicker ? [shownThreadId, unsentChatId(activeThreadEpoch)] : [])];
       const connectedPickedSince = () =>
@@ -5794,7 +5793,6 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
-      // Read again: looking for a running model can take minutes.
       const connectedPicked = mayUseConnected || connectedPickedSince();
       const isUnpicked = ({ params: { checkpoint } }: ChatRuntimeState) =>
         !connectedPicked && !bringsItsModel && isExternalModelId(checkpoint);
