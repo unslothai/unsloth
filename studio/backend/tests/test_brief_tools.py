@@ -24,7 +24,13 @@ from core.inference.tool_tasks import with_background_tools
 
 EVERY_TOOL = with_background_tools(
     [tool for tool in studio_tools.ALL_TOOLS if tool["function"]["name"] != "view_image"]
-    + [TASK_LIST, studio_tools.READ_SKILL_TOOL, MEMORY_TOOL, studio_tools.ASK_USER_TOOL]
+    + [
+        TASK_LIST,
+        studio_tools.READ_SKILL_TOOL,
+        studio_tools.CONNECT_APP_TOOL,
+        MEMORY_TOOL,
+        studio_tools.ASK_USER_TOOL,
+    ]
 )
 
 
@@ -77,6 +83,12 @@ def test_every_short_text_belongs_to_a_tool_and_is_shorter():
     assert set(SHORT) <= set(tools)
     for name, text in SHORT.items():
         assert len(text) < len(" ".join(_descriptions(tools[name])))
+
+
+def test_connect_app_is_short_in_a_small_window():
+    fitted = {tool["function"]["name"]: tool for tool in fit_tool_descriptions(EVERY_TOOL, 4096)}
+    text = fitted["connect_app"]["function"]["description"]
+    assert text == SHORT["connect_app"] and "only when they ask" in text
 
 
 def test_a_short_web_search_says_at_its_fields_what_they_take():

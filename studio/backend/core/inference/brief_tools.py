@@ -35,6 +35,11 @@ SHORT = {
         "Read an enabled skill by name before doing the kind of work it is for. resource is another "
         "file of that skill, offset the character to read on from."
     ),
+    "connect_app": (
+        "Show the user a card to connect an app or MCP server, only when they ask for one. config is "
+        "its MCP address, command or JSON config; leave it out for a well-known app. Never include a "
+        "key or password."
+    ),
     "background_task": (
         "Check on (status), wait for or stop a python or terminal call that is running in the "
         "background. task_id is in that call's result."
