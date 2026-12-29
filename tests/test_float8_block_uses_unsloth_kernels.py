@@ -232,6 +232,11 @@ def test_compiled_layers_between_eager_ones_share_one_graph(monkeypatch, row_ker
     eager = torch.nn.ModuleList(_weight(monkeypatch, "row", 256, 256) for _ in range(6))
     loader_utils._enable_float8_tensor_backward(torch.nn.ModuleList([blocks, eager]))
     graphs = []
+
+    def multiply(x, w, scale_a, scale_b, out_dtype, **_):
+        return ((x.float() * scale_a) @ (w.float() * scale_b)).to(out_dtype)
+
+    monkeypatch.setattr(torch, "_scaled_mm", multiply)  # not every torch build has it on the CPU
     compiled = torch.compile(
         Block.forward, dynamic = True, backend = lambda graph, _: graphs.append(graph) or graph
     )
