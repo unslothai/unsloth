@@ -45,6 +45,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { toast } from "sonner";
 import { characterModelAnswers } from "@/features/characters/answering-model";
@@ -65,6 +66,7 @@ import {
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   confirmedChatMessageIds,
+  getChatHistoryRevision,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -236,6 +238,7 @@ import {
   subscribeGenerationRecoveryTriggers,
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
+import { createAppliedHistory } from "./utils/applied-history";
 import {
   beginSavedHistoryReconciliation,
   isSavedHistoryReconciliationSuperseded,
@@ -301,7 +304,6 @@ import {
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   isThreadIncognito,
-  listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
   markThreadIncognito,
@@ -2732,6 +2734,9 @@ function useStudioRuntimeAdapters(
   const aui = useAui();
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
+  const [appliedHistory] = useState(() =>
+    createAppliedHistory(getChatHistoryRevision, () => aui.thread().export().messages),
+  );
 
   useEffect(() => {
     // aui.thread() is the visible chat, even in hidden threads' hooks.
@@ -2763,8 +2768,12 @@ function useStudioRuntimeAdapters(
       }
       // After the append barrier, so skipped recoveries supersede no read.
       const generation = beginSavedHistoryReconciliation(remoteId);
-      return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend, backendMessages }) => {
+      return appliedHistory
+        .isCurrent(remoteId)
+        .then((current) => (current ? null : readStoredChatMessages(remoteId)))
+        .then((read) => {
+          if (!read) return true;
+          const { messages, fromBackend, backendMessages } = read;
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
@@ -2799,6 +2808,7 @@ function useStudioRuntimeAdapters(
               }),
               runningAtRead,
             });
+            if (applied === undefined) return false;
             if (applied) {
               try {
                 const thread = aui.thread();
@@ -2828,6 +2838,9 @@ function useStudioRuntimeAdapters(
             ) {
               scheduleGenerationRecovery(remoteId, message, messages, aui);
             }
+          }
+          if (parentsAtRead && !aui.thread().getState().isLoading) {
+            appliedHistory.record(remoteId, read);
           }
           return fromBackend;
         })
@@ -2872,7 +2885,7 @@ function useStudioRuntimeAdapters(
       unsubscribeSwitch();
       unsubscribeWake();
     };
-  }, [aui]);
+  }, [appliedHistory, aui]);
 
   // Mirror Data-tab deletions, or later syncs restore the attachment.
   useEffect(() => {
@@ -3064,13 +3077,17 @@ function useStudioRuntimeAdapters(
           assistant: 2,
         };
         let msgs: MessageRecord[];
+        let loaded: Awaited<ReturnType<typeof readStoredChatMessages>> | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
         try {
           const snapshot = await loadGenerationOverlaySnapshot(
             remoteId,
             getActiveChatGenerationRuns,
-            listStoredChatMessages,
+            async (threadId) => {
+              loaded = await readStoredChatMessages(threadId);
+              return loaded.messages;
+            },
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
@@ -3244,6 +3261,10 @@ function useStudioRuntimeAdapters(
         }
 
         const hasParentIds = msgs.some((m) => m.parentId != null);
+        const finish = (repo: ExportedMessageRepository) => {
+          if (loaded) appliedHistory.record(remoteId, loaded, repo.messages);
+          return completeLoad(repo, remoteId);
+        };
         if (hasParentIds) {
           // Resolve legacy parents in storage order, before parent-first sort.
           const resolveParent = createParentResolver();
@@ -3259,12 +3280,9 @@ function useStudioRuntimeAdapters(
             remoteId,
             messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),
           );
-          return completeLoad({ headId, messages }, remoteId);
+          return finish({ headId, messages });
         }
-        return completeLoad(
-          ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)),
-          remoteId,
-        );
+        return finish(ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)));
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
@@ -3397,6 +3415,7 @@ function useStudioRuntimeAdapters(
       },
     }),
     [
+      appliedHistory,
       aui,
       backgroundedRef,
       modelType,

@@ -96,6 +96,7 @@ export type OwnChatHistoryWrite = {
 };
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
+const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -1276,6 +1277,7 @@ export async function getChatThread(
 }
 
 export type ChatHistoryRevision = {
+  source?: string;
   revision: number;
   threads: Record<string, number>;
 };
@@ -1292,7 +1294,8 @@ export async function getChatHistoryRevision(
     { signal },
   );
   if (response.status === 404 || response.status === 405) return null;
-  return parseJsonOrThrow<ChatHistoryRevision>(response);
+  const data = await parseJsonOrThrow<ChatHistoryRevision>(response);
+  return { ...data, source: response.headers?.get(CHAT_SOURCE_HEADER) ?? undefined };
 }
 
 export class ChatThreadDeletedError extends Error {
@@ -1802,6 +1805,7 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
 
 export async function listChatMessages(
   threadId: string,
+  options: { onRevision?: (revision: number, source: string) => void } = {},
 ): Promise<MessageRecord[]> {
   const response = await authFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
@@ -1809,6 +1813,11 @@ export async function listChatMessages(
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  const source = response.headers?.get(CHAT_SOURCE_HEADER);
+  if (source && revision && Number.isSafeInteger(Number(revision))) {
+    options.onRevision?.(Number(revision), source);
+  }
   return data.messages;
 }
 
