@@ -63,6 +63,7 @@ export interface ListLorasResponse {
 }
 
 export interface LoadModelRequest {
+  strata_local_only?: boolean;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";
@@ -375,6 +376,7 @@ export interface InferenceStatusResponse {
   is_diffusion?: boolean;
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
+  audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
   is_audio?: boolean;
@@ -569,6 +571,12 @@ export interface ApiMonitorQueue {
   free: number;
 }
 
+export interface ApiMonitorModel {
+  model: string;
+  context_length?: number | null;
+  queue?: ApiMonitorQueue | null;
+}
+
 export interface ApiMonitorResponse {
   status: "idle" | "ready" | "generating";
   server_time?: number;
@@ -576,6 +584,8 @@ export interface ApiMonitorResponse {
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
+  /** Can serve while `active_model` is null; older backends omit it. */
+  additional_models?: ApiMonitorModel[];
   /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;
   entries: ApiMonitorEntry[];
@@ -707,6 +717,7 @@ export interface OpenAIChatCompletionsRequest {
     kb_ids?: string[];
     project_id?: string;
     thread_id?: string;
+    main_thread_id?: string;
     default_top_k: number;
     mode: "hybrid" | "lexical" | "dense";
     autoinject?: boolean;

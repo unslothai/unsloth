@@ -608,6 +608,7 @@ def load_h3_quantized_text_encoder(
             )
         return encoder
     except Exception as exc:  # noqa: BLE001 -- fall back to the released bfloat16 encoder
+        raise_if_load_stopped()
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):

@@ -17,6 +17,7 @@ export {
 } from "./api/rag-api";
 export {
   failedIngestions,
+  filesOutsideProject,
   saveMarkdownAsProjectSource,
 } from "./api/save-markdown-source";
 export {

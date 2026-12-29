@@ -1656,6 +1656,12 @@ def read_local_header(path: str | Path) -> Optional[AudioCppHeader]:
     return _cached_header(key, compute)
 
 
+def _token_id(token) -> str:
+    if token is False:
+        return "anon"
+    return hashlib.sha256(token.encode()).hexdigest()[:16] if token else ""
+
+
 def read_remote_header(
     repo_id: str,
     filename: str,
@@ -1684,7 +1690,7 @@ def read_remote_header(
         return header
 
     # Keyed per credential: a gated file an anonymous probe could not read is not missing.
-    token_id = hashlib.sha256(hf_token.encode()).hexdigest()[:16] if hf_token else ""
+    token_id = _token_id(hf_token)
 
     def saved():
         header = _saved_header(sha256, token_id)
@@ -1829,7 +1835,7 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
 def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
 
-    api = HfApi(token = hf_token or None)
+    api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
         repo_id, path_in_repo = folder or None, recursive = True, repo_type = "model"
     )
@@ -1857,9 +1863,9 @@ def list_files(
 ) -> tuple[list[RepoFile], bool]:
     from hub.utils.hf_tokens import normalize_token
 
-    token = normalize_token(hf_token) if hf_token is not False else None
+    token = normalize_token(hf_token)
     use_hub = network and not hf_env_offline()
-    key = (repo_id.lower(), folder.lower(), hashlib.sha1(str(token).encode()).hexdigest()[:8])
+    key = (repo_id.lower(), folder.lower(), _token_id(token))
     if use_hub:
         with _listing_lock:
             hit = _listing_cache.get(key)
@@ -2672,7 +2678,6 @@ def option_schema(
             listed = (_listed_voices(embedded), _listed_voices(spec), own),
         )
     if voices or speakerless:
-        # The built-in voice row is the one voice control; the server reads it for these too.
         out = [o for o in out if o["name"] not in SPEAKER_OPTIONS]
     if voices:
         out.insert(0, voice_option(voices, default))
@@ -2810,6 +2815,13 @@ class AudioCppModel:
     @property
     def is_package(self) -> bool:
         return not self.variant.primary
+
+    @property
+    def exact_file(self) -> Optional[str]:
+        """None for a package: its variants can share a primary file, so only the key tells them apart."""
+        if self.spec_packaged or not self.repo_id:
+            return None
+        return self.variant.primary or None
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -3255,13 +3267,11 @@ def resolve(
     if ref is None:
         return None
     wanted = variant or ref_variant or ref.variant_hint
-    # Per credential: a gated repo one caller cannot list must not read as missing for another.
-    token_id = hashlib.sha256(hf_token.encode()).hexdigest()[:16] if hf_token else ""
     key = (
         ref.id.lower(),
         (wanted or "").lower(),
         bool(network),
-        token_id,
+        _token_id(hf_token),
         tuple(tags),
         gguf_hint or "",
     )
@@ -3479,7 +3489,6 @@ def _family_facts(
     options = option_schema(policy, contract, embedded, known_as = names, header = header)
     defaults = dict(policy.request_defaults)
     voice = next((o["default"] for o in options if o["name"] == "voice"), None)
-    # One voice is no choice: the request's own default speaks it.
     options = tuple(o for o in options if o["name"] != "voice" or len(o["values"]) > 1)
     if voice and ("voice" in defaults or voice != _listed_voices(contract or embedded).default):
         defaults["voice"] = voice
@@ -3525,10 +3534,8 @@ def _variants_of(
         spec = runtime_spec(family) or embedded.get(family)
         table = FAMILIES.get(family)
         if table is not None and table.package:
-            # Keep package order: its first mix is the runtime's default.
             packages[family] = (False, _package_variants(table, listed, ref.folder))
         elif not ref.local_path and (not umbrella or table is None):
-            # Umbrella folders of table families keep loading one GGUF: the table owns their layout.
             rows = spec_package_variants(spec, ref.repo_id, ref.folder, listed)
             if rows is not None:
                 packages[family] = (True, rows)
@@ -3548,7 +3555,6 @@ def _variants_of(
         packed, rows = packages.get(family, (False, None))
         if rows is None:
             rows = sorted(singles.get(family, ()), key = _variant_rank)
-            # The spec's recommended package leads, so two files at one quant pick the right one.
             spec = runtime_spec(family) or embedded.get(family)
             recommended = {f.lower() for f in recommended_gguf_files(spec)}
             if len(recommended) == 1:
@@ -3626,7 +3632,7 @@ def build_model(
     if chosen.primary and not ref.local_path:
         family, header = found.get(chosen.primary, (chosen.facts["family"], None))
         if header is not None and header.source not in (None, chosen.primary):
-            # Quants of one model can embed different specs, so options must come from the file served.
+            # Quants can embed different specs.
             own = read([next(f for f in chosen.files if f.path == chosen.primary)])
             if own is not None and own.known_family and own.spec:
                 facts = _family_facts(ref, own.known_family, own.spec, chosen.primary, own)

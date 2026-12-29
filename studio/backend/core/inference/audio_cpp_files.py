@@ -96,7 +96,17 @@ def is_downloaded(model: AudioCppModel) -> bool:
 
 
 def downloaded_tools(model: AudioCppModel) -> dict[str, str]:
-    return model.tools_among(is_downloaded)
+    from core.inference.audio_cpp_models import resolve
+    def ready(row):
+        if not is_downloaded(row):
+            return False
+        for companion in row.companions:
+            codec = resolve(companion.id, companion.variant, network = False)
+            if codec is None or not is_downloaded(codec):
+                return False
+        return True
+
+    return model.tools_among(ready)
 
 
 def missing_files(

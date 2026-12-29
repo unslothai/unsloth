@@ -437,7 +437,10 @@ test("clearing an inherited model prompt clears matching models and preserves di
   w.store().setCheckpoint(QWEN, null);
   w.open("A");
   assert.equal(w.mod.inheritedSystemPrompt(), modelPrompt);
+  const picked = () => [QWEN, LLAMA, EXTERNAL].map((id) => Boolean(w.mod.latestModelPick([id], "systemPrompt")));
+  assert.deepEqual(picked(), [false, false, false]);
   await w.mod.clearInheritedSystemPrompt(modelPrompt);
+  assert.deepEqual(picked(), [true, true, false], "clearing it is a newer choice for each model it clears");
   assert.equal(w.store().paramsByModel[QWEN]?.systemPrompt, "");
   assert.equal(w.store().paramsByModel[LLAMA]?.systemPrompt, "");
   assert.equal(w.store().paramsByModel[EXTERNAL]?.systemPrompt, "Other model");

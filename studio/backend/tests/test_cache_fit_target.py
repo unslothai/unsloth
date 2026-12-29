@@ -397,7 +397,7 @@ def _q11(kv = KV8, **kw):
     return [*_g16(**{**dict(model = Q11, ctx = "131072", ubatch = "1024", spec = ()), **kw}), *kv]
 
 
-@pytest.mark.parametrize("card", [11019, 11264, 12288])
+@pytest.mark.parametrize("card", [8188, 10240, 11019, 11264, 12288])
 def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
     row = L._measured_reserve(_q11(), LEND, "qwen4exp", (card,))
     assert (row.fit_target, row.grow_floor) == (768, 344)
@@ -410,18 +410,18 @@ def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
 @pytest.mark.parametrize(
     "cmd, env, arch, card",
     [
-        (_q11(), LEND, "qwen4exp", (10240,)),
+        (_q11(), LEND, "qwen4exp", (6144,)),
         (_q11(), LEND, "qwen4exp", (16311,)),
         (_q11(), LEND, "nemochonk", (11264,)),
-        (_q11(), {}, "qwen4exp", (11264,)),
-        (_q11(ctx = "65536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ctx = "32767"), {}, "qwen4exp", (11264,)),
+        (_q11(ctx = "32768"), LEND, "qwen4exp", (8188,)),
+        (_q11(ctx = "65535"), LEND, "qwen4exp", (8188,)),
         (_q11(ubatch = "1536"), LEND, "qwen4exp", (11264,)),
         (_q11(ft = "1024"), LEND, "qwen4exp", (12288,)),
         (_q11(spec = MTP), LEND, "qwen4exp", (12288,)),
         (_q11(spec = ("--spec-type", "draft-dflash")), LEND, "qwen4exp", (12288,)),
         (_q11(load = "mmap"), LEND, "qwen4exp", (11264,)),
-        (_q11(kv = ()), LEND, "qwen4exp", (11264,)),
-        (_q11(model = Q11.replace("Q4_K_XL", "IQ3_XXS")), LEND, "qwen4exp", (11264,)),
+        (_q11(model = Q11.replace("Q4_K_XL", "Q3_K_XL")), LEND, "qwen4exp", (11264,)),
     ],
 )
 def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):

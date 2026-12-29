@@ -113,7 +113,6 @@ def _candidates(query: str) -> list[Any]:
 def _list(query: str, lane: str) -> Optional[list[Any]]:
     from huggingface_hub import HfApi
     try:
-        # Anonymous (False): rows are shared by every account here.
         return list(
             HfApi(token = False).list_models(
                 filter = lane,

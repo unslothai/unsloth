@@ -1248,23 +1248,18 @@ async def _audio_cpp_variants_answer(
         return None
     from core.inference import audio_cpp_files
 
-    def _details():
+    @functools.cache
+    def _companion_sizes(required):
         companions = [
-            audio_cpp_models.resolve(c.id, c.variant, hf_token, network = network)
-            for c in model.companions
+            audio_cpp_models.resolve(c.id, c.variant, hf_token, network = network) for c in required
         ]
-        companions_cached = all(
-            c is not None and audio_cpp_files.cached_files(c) is not None for c in companions
-        )
         companion_bytes = sum(c.variant.size_bytes for c in companions if c is not None)
-        # An unresolved companion has an unknown size, so report no remainder.
-        missing_companion_bytes = (
-            None
-            if any(c is None for c in companions)
-            else sum(
-                c.variant.size_bytes for c in companions if audio_cpp_files.cached_files(c) is None
-            )
-        )
+        if None in companions:
+            return False, companion_bytes, None
+        missing = [c for c in companions if audio_cpp_files.cached_files(c) is None]
+        return not missing, companion_bytes, sum(c.variant.size_bytes for c in missing)
+
+    def _details():
         try:
             incomplete = download_registry.incomplete_blob_hashes(
                 "model", model.repo_id, active_only = True
@@ -1277,10 +1272,13 @@ async def _audio_cpp_variants_answer(
         for variant in model.variants:
             for path in {f.path for f in variant.files}:
                 counts[path] = counts.get(path, 0) + 1
-        gpu_placed = gpu_estimate_applies(model.audio_type)
+        gpu_placed = functools.cache(gpu_estimate_applies)
         rows = []
         for variant in model.variants:
             row_model = model.with_variant(variant)
+            companions_cached, companion_bytes, missing_companion_bytes = _companion_sizes(
+                row_model.companions
+            )
             downloaded = companions_cached and audio_cpp_files.is_downloaded(row_model)
             partial = False
             remaining = None
@@ -1326,8 +1324,8 @@ async def _audio_cpp_variants_answer(
                     size_bytes = variant.size_bytes,
                     download_size_bytes = variant.size_bytes + companion_bytes,
                     estimated_resident_gb = (
-                        estimate_resident_gb(variant.size_bytes, model.family)
-                        if gpu_placed and not row_model.cpu_only
+                        estimate_resident_gb(variant.size_bytes, row_model.family)
+                        if not row_model.cpu_only and gpu_placed(row_model.audio_type)
                         else None
                     ),
                     audio_tools = list(row_model.tools),

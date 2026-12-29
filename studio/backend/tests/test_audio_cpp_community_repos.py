@@ -34,6 +34,19 @@ def no_runtime(tmp_path, monkeypatch):
     audio_cpp_search.forget_searches()
 
 
+def test_public_listing_stays_anonymous_after_an_ordinary_lookup(monkeypatch):
+    seen = []
+
+    def api(token):
+        seen.append(token)
+        return SimpleNamespace(list_repo_tree = lambda *a, **kw: [])
+
+    monkeypatch.setattr("huggingface_hub.HfApi", api)
+    for token in (None, False, False):
+        assert acm.list_files("someone/mixed", hf_token = token) == ([], True)
+    assert seen == [None, False]
+
+
 def test_each_file_of_a_mixed_repo_is_what_its_own_header_says():
     repo = {
         "Kokoro/kokoro-q8_0.gguf": _header("kokoro_tts"),

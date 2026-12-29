@@ -2007,6 +2007,9 @@ def test_status_fields_of_a_loaded_model():
     schema = acm.option_schema(acm.FAMILIES["kokoro_tts"], KOKORO_SPEC, None)
     fields = audio_cpp_backend.model_info_fields(_speech_model("kokoro_tts", options = schema))
     assert fields["audio_family"] == "kokoro_tts" and fields["gguf_variant"] == "Q8_0"
+    assert fields["gguf_file"].endswith(".gguf")
+    local = _speech_model("kokoro_tts", repo_id = None, primary = "/models/voice.gguf")
+    assert audio_cpp_backend.model_info_fields(local)["gguf_file"] is None
     assert [o["name"] for o in fields["audio_options"]] == [
         "voice",
         "speed",
@@ -3595,6 +3598,27 @@ def _sized_host(
 
     monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType[device])
     monkeypatch.setattr(audio_cpp_server, "runtime_runs_on_cpu", lambda: cpu_runtime)
+
+
+def test_mixed_rows_use_their_own_memory_profile_and_codec(hub, monkeypatch):
+    from core.inference.audio_cpp_failures import estimate_resident_gb
+
+    _sized_host(monkeypatch)
+    repo = "someone/mixed"
+    snap = _snapshot(hub, repo)
+    for family in ("kokoro_tts", "parakeet_tdt", "miotts"):
+        _put(snap, f"{family}/model-q8_0.gguf", _gguf_bytes(family = family))
+    rows = {r.filename.split("/")[0]: r for r in _rows(repo, offline = True).values()}
+    assert rows["parakeet_tdt"].estimated_resident_gb is None
+    voice = rows["kokoro_tts"]
+    assert voice.estimated_resident_gb == estimate_resident_gb(voice.size_bytes, "kokoro_tts")
+    assert voice.downloaded and rows["parakeet_tdt"].downloaded
+    assert not rows["miotts"].downloaded
+    model = acm.resolve(repo, network = False)
+    assert set(audio_cpp_files.downloaded_tools(model)) == {"speak", "transcribe"}
+    _put(_snapshot(hub), MIOCODEC_Q8, _gguf_bytes(family = "miocodec"))
+    acm.forget()
+    assert "clone" in audio_cpp_files.downloaded_tools(model)
 
 
 def test_every_umbrella_row_carries_the_load_checks_estimate(hub, monkeypatch):
