@@ -130,30 +130,54 @@ def test_encode_batches_orders_normalizes_and_authenticates(monkeypatch):
     assert backend.dim(model_name = "connection:Scheduler/bge-m3") == 3
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1)])
+def test_encode_accepts_omitted_zero_embedding_index(monkeypatch, order):
+    vectors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    rows = [{"embedding": vectors[0]}] + [
+        {"index": index, "embedding": vector} for index, vector in enumerate(vectors[1:], 1)
+    ]
+    _, http = _server(
+        lambda _request, _n: httpx.Response(200, json = {"data": [rows[index] for index in order]})
+    )
+    monkeypatch.setattr(embed_connection, "_remote_http_client", lambda: http)
+    backend = embed_connection.ConnectionEmbeddingBackend()
+
+    out = backend.encode(["red", "green", "blue"], model_name = "connection:Scheduler/bge")
+
+    np.testing.assert_array_equal(out, vectors)
+
+
 @pytest.mark.parametrize(
     "index_fields",
     [
         [{"index": 0}, {"index": 0}],
-        [{"index": 1}, {}],
+        [{"index": 0}, {}],
+        [{}, {}, {"index": 2}],
         [{"index": 0}, {"index": 2}],
         [{"index": -1}, {"index": 1}],
         [{"index": False}, {"index": 1}],
         [{"index": 0.0}, {"index": 1}],
         [{"index": None}, {"index": None}],
     ],
-    ids = ["duplicate", "missing", "out-of-range", "negative", "boolean", "float", "null"],
+    ids = [
+        "duplicate",
+        "missing-nonzero",
+        "multiple-missing",
+        "out-of-range",
+        "negative",
+        "boolean",
+        "float",
+        "null",
+    ],
 )
 def test_encode_refuses_ambiguous_embedding_indexes(monkeypatch, index_fields):
-    data = [
-        {**fields, "embedding": vector}
-        for fields, vector in zip(index_fields, ([1.0, 0.0], [0.0, 1.0]))
-    ]
+    data = [{**fields, "embedding": [1.0, 0.0]} for fields in index_fields]
     _, http = _server(lambda _request, _n: httpx.Response(200, json = {"data": data}))
     monkeypatch.setattr(embed_connection, "_remote_http_client", lambda: http)
     backend = embed_connection.ConnectionEmbeddingBackend()
 
     with pytest.raises(embed_connection.ConnectionEmbedderError, match = "invalid embedding indexes"):
-        backend.encode(["red", "blue"], model_name = "connection:Scheduler/bge")
+        backend.encode(["chunk"] * len(index_fields), model_name = "connection:Scheduler/bge")
 
 
 def test_encode_preserves_order_when_no_embedding_indexes_are_sent(monkeypatch):

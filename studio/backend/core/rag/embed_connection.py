@@ -192,7 +192,8 @@ class ConnectionEmbeddingBackend:
                     f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
                 )
             if any("index" in item for item in items):
-                indexes = [item.get("index") for item in items]
+                # Gemini omits the zero index. The full set still has to match.
+                indexes = [item.get("index", 0) for item in items]
                 positions = range(len(texts))
                 if any(type(index) is not int for index in indexes) or set(indexes) != set(
                     positions
