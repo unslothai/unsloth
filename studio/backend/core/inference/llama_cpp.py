@@ -6474,6 +6474,54 @@ class _SharedTablePlan(Exception):
 _SHARED_TABLE_PLAN = threading.local()
 
 
+class _WholeCardPlan(Exception):
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        on: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.on = on
+
+    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+        # Layers on the processor cost far more speed than an 8-bit KV cache.
+        if self.on and (spilled or not plan.keeps(self.today._replace(full_kv = False))):
+            raise _WholeCardPlan(self.today, on = False)
+
+
+_WHOLE_CARD_PLAN = threading.local()
+
+
+def _plan_again_whole_on_card(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            # The load again for the CPU runs inside this one.
+            _WHOLE_CARD_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _WholeCardPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info(
+                                "Load cancelled while Auto planned the whole model on the card"
+                            )
+                            return False
+                        _WHOLE_CARD_PLAN.plan = again
+            finally:
+                _WHOLE_CARD_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7076,6 +7124,7 @@ def _trial_backend(backend):
     # The searches below the comparison start from nothing, as in a load of its own.
     inner = (
         _INKLING_MASK_PLAN,
+        _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
         _ONE_CARD_PLAN,
@@ -7590,11 +7639,24 @@ def _paged_load_needs_fit_headroom() -> bool:
 # WDDM spills VRAM overflow to host RAM instead of failing (NVIDIA driver 536.40 and later).
 _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
+# Never for a longer context: a browser started later took 671 MiB.
+_WINDOWS_WHOLE_CARD_RESERVE_MIB = 768
+_WINDOWS_WHOLE_CARD_MAX_TOTAL_MIB = 15 * 1024
+_WINDOWS_WHOLE_CARD_ENV = "UNSLOTH_WINDOWS_WHOLE_CARD"
 
 # The fitter's per-process free omits VRAM any other process holds; WDDM then spills to shared memory.
 _WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
 _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
+
+
+def _user_sized_fit(extra_args: Optional[Iterable[str]]) -> bool:
+    return bool(
+        last_flag_text(extra_args, ("-fit", "--fit")) is not None
+        or os.environ.get("LLAMA_ARG_FIT", "").strip()
+        or fit_target_margin_in(extra_args or (), os.environ) is not None
+        or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+    )
 
 
 def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True) -> float:
@@ -7877,10 +7939,13 @@ def _vram_reserve_floor_mib(total_mib: float, *, sysmem_fallback: bool = False) 
     floor = min(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib)
     if not sysmem_fallback:
         return floor
+    whole = getattr(_WHOLE_CARD_PLAN, "plan", None)
     return max(
         floor,
         min(
-            _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB,
+            _WINDOWS_WHOLE_CARD_RESERVE_MIB
+            if whole is not None and whole.on
+            else _WINDOWS_SYSMEM_FALLBACK_RESERVE_MIB,
             _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION * total_mib,
         ),
     )
@@ -48254,6 +48319,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_whole_on_card
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
@@ -48351,6 +48417,9 @@ class LlamaCppBackend:
                 n_parallel, _slots_from_default = _as_auto_try.slots, False
             elif _as_auto_try.auto_slots:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
+        _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
+        if _whole_card_plan is not None and _whole_card_plan.on:
+            n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
@@ -48588,6 +48657,7 @@ class LlamaCppBackend:
                 and _moe_edge_plan is None
                 and _unused_head_plan is None
                 and _shared_table_plan is None
+                and _whole_card_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and _as_auto is None
@@ -51059,6 +51129,9 @@ class LlamaCppBackend:
                         )
                     if _as_auto_cap:
                         _oom_ctx_cap = min(_oom_ctx_cap or _as_auto_cap, _as_auto_cap)
+                    if _whole_card_plan is not None and _whole_card_plan.on:
+                        _whole_ctx = _whole_card_plan.today.ctx
+                        _oom_ctx_cap = min(_oom_ctx_cap or _whole_ctx, _whole_ctx)
                     if _oom_ctx_cap:
                         effective_ctx = (
                             min(effective_ctx, _oom_ctx_cap) if effective_ctx > 0 else _oom_ctx_cap
@@ -62505,6 +62578,26 @@ class LlamaCppBackend:
                         _shared_table_plan.settle(_this_plan, use_fit, _cache_mib)
                     elif _shared_table_hits and gpu_memory_mode != "manual":
                         raise _SharedTablePlan(_this_plan, _cache_mib)
+                    if _whole_card_plan is not None:
+                        _whole_card_plan.settle(_this_plan, bool(use_fit))
+                    elif (
+                        use_fit
+                        and self._sysmem_fallback_risk(binary)
+                        and gpu_memory_mode != "manual"
+                        and self._architecture is not None
+                        and (self._n_experts or 0) <= 1
+                        and len(_detected_gpus) == 1
+                        and 0
+                        < (_probed_total_by_idx.get(_detected_gpus[0][0]) or 0)
+                        < _WINDOWS_WHOLE_CARD_MAX_TOTAL_MIB
+                        and _this_plan.ctx > 0
+                        and gguf_size - _host_input_embd
+                        < (_detected_gpus[0][1] - _WINDOWS_WHOLE_CARD_RESERVE_MIB) * 1024 * 1024
+                        and not _env_switch_off(_WINDOWS_WHOLE_CARD_ENV)
+                        # A trial plan as Auto has them taken out of extra_args.
+                        and not _user_sized_fit(intent.extra_args)
+                    ):
+                        raise _WholeCardPlan(_this_plan)
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
