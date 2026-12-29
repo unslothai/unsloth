@@ -202,7 +202,6 @@ def interrupted_load(
 
 
 def pin_audio_file(entry: dict, filename: str) -> None:
-    # An older restart note used a variant key. The next note_load clears it by filename.
     with _lock:
         entry["variant"] = filename
 

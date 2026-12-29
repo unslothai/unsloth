@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An API request loads the audio.cpp file it found in the cache, not a sibling of the same quant."""
-
 import asyncio
 
 import pytest
@@ -69,7 +67,6 @@ def test_the_only_downloaded_file_is_the_one_loaded(loads, hub, only, suffix):  
         ),
     )
     [request] = loads
-    # The worker looks the name up again, in the Hub's full listing.
     listed = acm._single_file_variants(LISTED, "MossFormer2-GGUF")
     found = acm.match_variant(
         sorted(listed, key = acm._variant_rank), request.gguf_variant, "MossFormer2-GGUF"
@@ -204,7 +201,6 @@ def test_a_package_that_shares_its_gguf_keeps_its_own_name(monkeypatch):
 
 @pytest.fixture
 def splitter_loaded_offline(hub, monkeypatch):  # noqa: F811
-    """The worker config of a load whose Hub lookup failed; the Hub answers from then on."""
     import multiprocessing
 
     from core.inference import pc_restart_guard
