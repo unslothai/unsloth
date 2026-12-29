@@ -14721,11 +14721,10 @@ RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)
 def _unsloth_follow_trainer_temperature(trainer):
     """The loss reads `trainer.temperature`, but TRL's samplers keep the value of __init__: pass a later change on."""
     temperature = trainer.temperature
-    if temperature == getattr(trainer, "_unsloth_rollout_temperature", temperature):
+    # None: generation_kwargs set the samplers' temperature.
+    if getattr(trainer, "_unsloth_rollout_temperature", None) in (None, temperature):
         return
     trainer._unsloth_rollout_temperature = temperature
-    if "temperature" in (getattr(trainer.args, "generation_kwargs", None) or {}):
-        return
     for name in ("generation_config", "vllm_generation"):
         sampler = getattr(trainer, name, None)
         if sampler is not None:

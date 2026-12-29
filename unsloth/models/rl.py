@@ -4187,7 +4187,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
 
     # fast_inference sizes vLLM max_num_seqs before the trainer exists, so warn if one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
-        RLTrainer_post += "self._unsloth_rollout_temperature = getattr(self, 'temperature', None)\n"
+        RLTrainer_post += (
+            "_unsloth_overrides = getattr(self.args, 'generation_kwargs', None) or {}\n"
+            "self._unsloth_rollout_temperature = None if 'temperature' in _unsloth_overrides else getattr(self, 'temperature', None)\n"
+        )
         RLTrainer_post += (
             "try:\n"
             "    from unsloth.models._vllm_batch_cap import grpo_check_max_num_seqs as _unsloth_check_max_num_seqs\n"

@@ -118,6 +118,8 @@ def test_a_callback_changes_the_temperature_of_sampling_and_loss(
     from transformers import TrainerCallback
 
     trainer, rollouts = _trainer(tmp_path, kind = kind, generation_kwargs = generation_kwargs)
+    # The next trial's override is not this trainer's.
+    trainer.args.generation_kwargs = None if generation_kwargs else {"temperature": 0.9}
 
     class Anneal(TrainerCallback):
         def on_step_end(self, args, state, control, **kwargs):
@@ -153,12 +155,10 @@ def test_a_callback_changes_the_temperature_of_sampling_and_loss(
 def test_a_new_temperature_reaches_every_sampler_unless_the_user_overrides_it():
     from types import SimpleNamespace
     from unsloth.models.rl_replacements import _unsloth_follow_trainer_temperature
-    for override, want in ((None, 0.5), ({"temperature": 0.9}, 0.9)):
-        start = 0.9 if override else 1.0
+    for known, start, want in ((1.0, 1.0, 0.5), (None, 0.9, 0.9)):
         trainer = SimpleNamespace(
-            args = SimpleNamespace(generation_kwargs = override),
             temperature = 0.5,
-            _unsloth_rollout_temperature = 1.0,
+            _unsloth_rollout_temperature = known,
             generation_config = SimpleNamespace(temperature = start),
             vllm_generation = SimpleNamespace(temperature = start),
             generation_kwargs = {"temperature": start},
