@@ -62,7 +62,10 @@ test("the picture on the stage can become the reference while a run is in progre
   assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false }), true);
   assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false, hasSource: false }), false);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /\{offersStagePicture\(\{ workflow,/);
-  // The bar that holds the button stays visible during a run in Reference.
-  assert.ok(page.includes('busy === "generating" && workflow !== "reference" && "hidden"'));
+  assert.match(page, /const stageButton = stagePicture &&\s*offersStagePicture\(\{ workflow,/);
+  // In one column with the progress card, so it never covers it.
+  assert.match(
+    page,
+    /pointer-events-none absolute flex flex-col items-center[\s\S]*?stageButton\}<\/div>[\s\S]*?<GenerateProgressStatus/,
+  );
 });
