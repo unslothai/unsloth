@@ -2063,6 +2063,7 @@ export function ownsUnsentTemporaryChat(): boolean {
 export function forgetUnsentTemporaryChat(): void {
   if (ownsUnsentTemporaryChat()) flushThreadScopedSettingsWrite();
   temporaryChatSettings.delete(UNSENT_TEMPORARY_CHAT);
+  chatsBegunDuringLoad.delete(UNSENT_TEMPORARY_CHAT);
 }
 
 export function takeTemporaryChatSettings(
@@ -2070,6 +2071,11 @@ export function takeTemporaryChatSettings(
   character?: ThreadScopedSettings,
 ): ThreadScopedSettings | undefined {
   const unsent = temporaryChatSettings.get(UNSENT_TEMPORARY_CHAT);
+  const pending = chatsBegunDuringLoad.get(UNSENT_TEMPORARY_CHAT);
+  if (pending && !character && !temporaryChatSettings.has(threadId)) {
+    chatsBegunDuringLoad.set(threadId, pending);
+  }
+  chatsBegunDuringLoad.delete(UNSENT_TEMPORARY_CHAT);
   temporaryChatSettings.delete(UNSENT_TEMPORARY_CHAT);
   return temporaryChatSettings.get(threadId) ?? character ?? unsent;
 }
@@ -6144,9 +6150,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   endModelLoading: (lease) => {
     if (chatModelLifecycleGate.release(lease)) {
       set({ modelLoading: false });
+      const { checkpoint } = get().params;
+      if (!checkpoint) return;
       const threadId = threadScopedSettingsThreadId;
       if (threadId !== null && chatsBegunDuringLoad.delete(threadId)) scheduleThreadScopedSettingsWrite(threadId);
-      const { checkpoint } = get().params;
       if (chatsBegunDuringLoad.size) saveChatsLeftDuringLoad(checkpoint);
     }
   },
@@ -6944,7 +6951,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         typed = { ...chat.typed, ...(sentFromDraft?.threadId === threadId ? sentFromDraft.typed : {}) };
         for (const key of Object.keys(typed)) explicitlyEditedThreadFields.add(key);
       }
-      const begunDuringLoad = threadId !== null && !state.modelLoading && chatsBegunDuringLoad.delete(threadId);
+      const begunDuringLoad = threadId !== null && !state.modelLoading && state.params.checkpoint && chatsBegunDuringLoad.delete(threadId);
       inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
         !heldFields.has("systemPrompt");
       inheritsReasoningEffort = threadId !== null && stored?.reasoningEffort === undefined &&

@@ -17,7 +17,7 @@ const { settingsHttp, deepMerge } = await import("./helpers/store-stubs/settings
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
 const {
   awaitStartedThreadScopedSettingsWrites, beginThreadScopedPairing, chatOwnedSamplingKeys, commitHeldThreadScopedEditsToTheirThread, modelOnPage, threadCapturesSampling,
-  temporaryChatSettingsForRow, useChatRuntimeStore, withChatOwnedSettings, withLoadedModelOverrides, withModelMemory,
+  takeTemporaryChatSettings, temporaryChatSettingsForRow, useChatRuntimeStore, withChatOwnedSettings, withLoadedModelOverrides, withModelMemory,
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 const { snapshotQueuedChatRunSettings } = await import("../src/features/chat/utils/queued-chat-run-settings.ts");
 const { withRunThreadScopedSettings } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
@@ -807,6 +807,34 @@ test("a failed settings write retries the original defaults, not the next load's
   assert.equal(row("retry").systemPrompt, undefined);
   await during(A, () => {});
   assert.equal(row("retry").systemPrompt, OF_B.systemPrompt);
+});
+
+test("a failed load that emptied the slot waits for the fallback model's prompt", async () => {
+  useBoth();
+  let sent!: (id: string) => Params;
+  await during(C, () => {
+    begin("fallback");
+    sent = queue();
+    live().clearCheckpoint();
+  }, "fails");
+  await during(B, () => {});
+  assert.deepEqual([sent(B).systemPrompt, live().params.systemPrompt, row("fallback").systemPrompt], Array(3).fill(OF_B.systemPrompt));
+});
+
+test("a temporary draft with its own slider keeps the answering model's prompt after sending", async () => {
+  useBoth();
+  live().setIncognito(true);
+  await during(B, () => {
+    change({ temperature: 0.45 });
+    live().setActiveThreadId("temp", { draftMaterialized: true, fromDraft: true });
+    live().applyThreadScopedSettings(null, null);
+    live().applyThreadScopedSettings("temp", takeTemporaryChatSettings("temp") ?? null, { temporary: true });
+  });
+  const stored = temporaryChatSettingsForRow("temp");
+  loaded(A);
+  assert.deepEqual([live().params.systemPrompt, stored?.systemPrompt, live().params.temperature], [OF_B.systemPrompt, OF_B.systemPrompt, 0.45]);
+  assert.deepEqual(threadRows.writesFor("temp"), []);
+  live().setIncognito(false);
 });
 
 test("a temporary chat left during a load is not saved", async () => {
