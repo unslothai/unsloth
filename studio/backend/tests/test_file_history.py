@@ -2484,6 +2484,8 @@ def test_unreadable_subfolder_is_not_a_deletion(chat, monkeypatch):
         assert _net(monkeypatch, ("u1", path))[path]["status"] == "added"
     folder.rename(workdir / "moved")
     assert _net(monkeypatch, ("u1", path))[path]["status"] == "unchanged"
+    folder.write_text("replacement", encoding = "utf-8")
+    assert _net(monkeypatch, ("u1", path))[path]["status"] == "unchanged"
 
 
 def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkeypatch):

@@ -210,7 +210,7 @@ def _probe(
 def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
     try:
         key = _probe(workdir, [rel], strict = True).get(rel)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         # A deleted subfolder undoes a creation; a missing project proves nothing.
         return data is None and os.path.isdir(workdir)
     except OSError:
