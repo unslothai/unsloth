@@ -156,7 +156,7 @@ _CHAT_FILES_SECONDS = 5
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_PASSAGE_CHARS = 4_000
 _MAX_SEARCH_PASSAGES_CHARS = 6_000
-# What a run's passages together may take beyond that, at most about 3,500 tokens.
+# What a run's passages together may take beyond that, at most about 3,500 tokens of English.
 _MORE_PASSAGES_CHARS = 10_500
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 _LONG_EVIDENCE_ABOVE_TOKENS = 32_768
@@ -1475,16 +1475,29 @@ def _prompt_cost(text: str) -> int:
     return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
 
 
-def _fit_attachments(attachments: list[str] | list[tuple[str, ...]], room: int, floor: int) -> str:
+def _fit_attachments(
+    attachments: list[str] | list[tuple[str, ...]],
+    room: int,
+    floor: int,
+    passage_room: float = math.inf,
+) -> str:
     limit = max(room, floor)
     while True:
         fitted = _bounded_synthesis_evidence(attachments, limit)
         cost = _prompt_cost(fitted)
         if limit <= floor or cost <= room:
-            free = max(floor - len(fitted), (room - cost) * len(fitted) // max(cost, 1))
-            more = max(0, min(free, _MORE_PASSAGES_CHARS))
-            return _bounded_synthesis_evidence(attachments, limit, more)
+            break
         limit = max(floor, len(fitted) * room * 99 // (cost * 100))
+    free, most = (math.inf, room) if room > floor else (floor - len(fitted), passage_room)
+    low, more = 0, max(0, min(free, _MORE_PASSAGES_CHARS))
+    high = more
+    while low < high:
+        if _prompt_cost(_bounded_synthesis_evidence(attachments, limit, more)) <= most:
+            low = more
+        else:
+            high = more - 1
+        more = (low + high + 1) // 2
+    return _bounded_synthesis_evidence(attachments, limit, more)
 
 
 def _fit_synthesis_context(
@@ -1513,7 +1526,12 @@ def _fit_synthesis_context(
             serialized_payloads.append(placeholder)
     evidence_budget = max(0, total_budget - sum(map(len, serialized_payloads)))
     room -= sum(map(_prompt_cost, serialized_payloads))
-    return _fit_attachments(notes, room, evidence_budget), serialized_payloads
+    # Half the reserve, because prose takes fewer tokens than its cost.
+    window = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS // 2, inference)
+    passage_room = (
+        math.inf if window is None else window - fixed_chars - sum(map(len, serialized_payloads))
+    )
+    return _fit_attachments(notes, room, evidence_budget, passage_room), serialized_payloads
 
 
 def _with_pictures(
