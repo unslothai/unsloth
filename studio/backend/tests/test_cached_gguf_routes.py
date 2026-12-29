@@ -4661,6 +4661,45 @@ def test_a_folder_of_several_models_stays_one_row_where_its_files_cannot_all_be_
     assert {Path(row.path).name for row in rows} == {_KLEIN, _WAN}
 
 
+def test_a_mixed_folder_whose_subfolders_pass_the_cap_stays_one_row(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory as inventory
+
+    folder = tmp_path / "publisher" / "mix"
+    for name, arch in ((_KLEIN, "flux"), (_WAN, "wan")):
+        _arch_gguf(folder / name, arch)
+    for i in range(4):
+        _arch_gguf(folder / f"sub{i}" / f"model{i}-Q4_K_M.gguf", "flux")
+    monkeypatch.setattr(inventory, "_MAX_MODELS_PER_CUSTOM_FOLDER", 5)
+    assert [Path(row.path) for row in inventory._scan_custom_folder(tmp_path)] == [folder]
+
+
+@pytest.mark.parametrize("native", ["lm_dirs", "omlx_dirs"])
+@pytest.mark.parametrize(
+    "files",
+    [
+        [(_KLEIN, "flux"), (_WAN, "wan")],
+        [("Qwen3-4B-Q4_K_M.gguf", "qwen3"), ("gemma-3-4b-it-Q4_K_M.gguf", "gemma3")],
+    ],
+)
+def test_an_lm_studio_folder_added_by_hand_lists_a_mixed_repo_once(
+    tmp_path, monkeypatch, native, files
+):
+    import asyncio
+
+    from hub.services.models import local_inventory as inventory
+
+    root, hub, none = tmp_path / "models", tmp_path / "hub", tmp_path / "none"
+    hub.mkdir()
+    for name, arch in files:
+        _arch_gguf(root / "publisher" / "repo" / name, arch)
+    added = [{"id": 1, "path": str(root), "recursive": False}]
+    monkeypatch.setattr(inventory, "list_scan_folders", lambda: added)
+    sources = inventory._LocalInventorySources(hub, none, none, (), (), (), (), ())
+    sources = sources._replace(**{native: (root,)})
+    response = asyncio.run(inventory.list_local_models_response(str(hub), sources = sources))
+    assert [Path(row.path) for row in response.models] == [root / "publisher" / "repo"]
+
+
 def test_a_mixed_local_gguf_folder_classifies_the_same_in_either_walk_order(tmp_path, monkeypatch):
     """An encoder answering first tags the folder text-generation, hiding it from Images."""
     folder = tmp_path / "AI Models" / "flux-bundle"

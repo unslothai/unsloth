@@ -1569,6 +1569,11 @@ def _collect_models_from_default_sources(
         local_models += _scan_source("Hermes", scan_hermes_dir, hermes_dir)
 
     hermes_identities = {_inventory_physical_identity(str(d)) for d in hermes_dirs}
+    listed_natively = frozenset(
+        _inventory_physical_identity(row.path)
+        for row in (local_models if custom_sources else ())
+        if row.model_format == "gguf" and row.source in ("models_dir", "lmstudio", "omlx")
+    )
 
     def scan_folder(folder_path: Path, hf_caches, recursive: bool) -> List[LocalModelInfo]:
         nested_roots = tuple(nested_scan_roots(folder_path)) if recursive else ()
@@ -1579,6 +1584,7 @@ def _collect_models_from_default_sources(
             active_hub_cache = hf_cache_dir,
             nested_roots = nested_roots,
             materialize_ollama_links = materialize_ollama_links,
+            listed_natively = listed_natively,
         )
         if _inventory_physical_identity(str(folder_path)) in hermes_identities:
             # Hermes downloads come from the Hermes scan; walking would list them twice.
@@ -1682,7 +1688,9 @@ def _holds_several_models(files: list[Path], root: Path) -> bool:
 
 
 def _split_folders_of_several_models(
-    rows: List[LocalModelInfo], root: Path
+    rows: List[LocalModelInfo],
+    root: Path,
+    listed_natively: frozenset[str] = frozenset(),
 ) -> List[LocalModelInfo]:
     """A folder row shows one task, so a video model beside an image model would be on no page."""
     listed = {row.path for row in rows}
@@ -1700,7 +1708,12 @@ def _split_folders_of_several_models(
         )
         # Past the cap the files would be cut off; the folder row reaches them all.
         room = _MAX_MODELS_PER_CUSTOM_FOLDER - total
-        if not 1 < len(ggufs) <= room or not _holds_several_models(ggufs, root):
+        if (
+            not 1 < len(ggufs) <= room
+            or not _holds_several_models(ggufs, root)
+            # Its native row stays, so file rows would list the models twice.
+            or _inventory_physical_identity(row.path) in listed_natively
+        ):
             out.append(row)
             continue
         files = [
@@ -1709,7 +1722,8 @@ def _split_folders_of_several_models(
             if file.model_format == "gguf" and file.path != row.path
         ]
         new = [file for file in files if file.path not in listed]
-        if not files:
+        # new also counts the folder's own subfolders.
+        if not files or len(new) > room:
             out.append(row)
             continue
         total += len(new)
@@ -1726,6 +1740,7 @@ def _scan_custom_folder(
     active_hub_cache: Optional[Path] = None,
     nested_roots: tuple[Path, ...] = (),
     materialize_ollama_links: bool = False,
+    listed_natively: frozenset[str] = frozenset(),
 ) -> List[LocalModelInfo]:
     from utils.models.model_config import detect_gguf_model
 
@@ -1802,7 +1817,7 @@ def _scan_custom_folder(
             if _is_listed(m)
         ]
     selectable = []
-    for model in _split_folders_of_several_models(generic, folder_path):
+    for model in _split_folders_of_several_models(generic, folder_path, listed_natively):
         if model.model_format != "gguf" or model.partial:
             selectable.append(model)
             continue
