@@ -5727,8 +5727,7 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
-# No such room on a card with windows_card_limit. Qwen-Image-2.1 INT8 on 16 GB: 1% faster from text with it, but edits
-# ran out at the limit. Z-Image and FLUX.2 klein do not run out and are 5 to 7% faster with it.
+# Qwen-Image-2.1 edits ran out at the card limit for a 1% text gain; Z-Image and FLUX.2 klein gain 5 to 7% and do not.
 _NO_TE_ROOM_AT_CARD_LIMIT = frozenset({"qwen-image-2.1"})
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows and WSL2 put what an NVIDIA card cannot hold into system memory instead of failing the allocation.
-PyTorch returns its unused cache only after a failed allocation, so there it needs a limit to fail at."""
+"""Windows and WSL2 spill what a full NVIDIA card cannot hold to system memory; PyTorch frees its cache only after a failure, so it needs a limit to fail at."""
 
 from __future__ import annotations
 
@@ -13,18 +12,15 @@ import threading
 from typing import Any, Optional
 
 LIMIT_ENV = "UNSLOTH_DIFFUSION_CARD_LIMIT"
-# CUDA's free reading keeps over 1 GB of the card for itself; this is for small driver buffers of a picture.
 MARGIN_BYTES = 64 << 20
 _LOCK = threading.RLock()  # a finalizer may return a range while this thread holds it
-# card -> bytes that PyTorch and the stable re-pin ranges may hold together
 _SHARE: dict[int, int] = {}
-# (card, kind of picture) -> the share it ran out at: it is not tried there again
+# (card, picture kind) -> share it ran out at; retried once the share is MORE_ROOM_BYTES higher
 _TOO_LARGE: dict[tuple, int] = {}
 MORE_ROOM_BYTES = 256 << 20
 
 
 def _card(device: Any) -> Optional[int]:
-    """Index of a discrete NVIDIA card whose driver spills; None elsewhere."""
     from .video_stream_residency import oversubscribing_host
 
     if device is None or not oversubscribing_host():
@@ -45,7 +41,7 @@ def _card(device: Any) -> Optional[int]:
 def applies(device: Any = "cuda") -> bool:
     try:
         return _card(device) is not None
-    except Exception:  # noqa: BLE001 - unreadable: plan as before
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -68,7 +64,6 @@ def hold(
     logger: Any = None,
     picture: Any = None,
 ) -> Optional[int]:
-    """After a load and before each picture: other programs come and go. Returns the share in bytes."""
     try:
         from .rocm_card_room import _state_device
 
@@ -100,13 +95,12 @@ def hold(
                 found >> 20,
             )
         return found
-    except Exception as exc:  # noqa: BLE001 - no limit, as before
+    except Exception as exc:  # noqa: BLE001
         (logger or logging.getLogger(__name__)).debug("diffusion.card_limit: not set (%s)", exc)
         return None
 
 
 def has_room(index: int, nbytes: int) -> bool:
-    """For a re-pin range, which PyTorch's limit does not see. True without a limit."""
     try:
         with _LOCK:
             share = _SHARE.get(index)
@@ -115,23 +109,22 @@ def has_room(index: int, nbytes: int) -> bool:
             import torch
 
             return int(torch.cuda.memory_reserved(index)) + _mapped(index) + int(nbytes) <= share
-    except Exception:  # noqa: BLE001 - unreadable: map it, as before
+    except Exception:  # noqa: BLE001
         return True
 
 
 def mapped_changed(index: int) -> None:
-    """A re-pin range was mapped or returned."""
     try:
         with _LOCK:
             share = _SHARE.get(index)
             if share is not None:
                 _apply(index, share)
-    except Exception as exc:  # noqa: BLE001 - the next picture sets it again
+    except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).debug("diffusion.card_limit: not followed (%s)", exc)
 
 
 def lift(index: Optional[int] = None) -> bool:
-    """True when a limit was set. The next picture sets a new one."""
+    """Lifts the limit of one card, or of all (forgetting what ran out); True if any was set."""
     with _LOCK:
         if index is None:
             _TOO_LARGE.clear()
@@ -141,19 +134,18 @@ def lift(index: Optional[int] = None) -> bool:
             try:
                 import torch
                 torch.cuda.set_per_process_memory_fraction(1.0, card)
-            except Exception as exc:  # noqa: BLE001 - teardown is best effort
+            except Exception as exc:  # noqa: BLE001
                 logging.getLogger(__name__).debug("diffusion.card_limit: not lifted (%s)", exc)
     return bool(cards)
 
 
 def give_up(state: Any, picture: Any = None) -> bool:
-    """A picture that no smaller step could fit: once more with system memory, slow but finished."""
     if not _SHARE:
         return False
     try:
         from .rocm_card_room import _state_device
         index = _card(_state_device(state))
-    except Exception:  # noqa: BLE001 - no retry
+    except Exception:  # noqa: BLE001
         return False
     if index is None:
         return False

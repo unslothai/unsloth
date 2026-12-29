@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows never fails an allocation on a full card, so PyTorch keeps its old cache: a limit makes it return that first."""
 
 from __future__ import annotations
 
@@ -30,8 +29,6 @@ STATE = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
 
 
 class _Card:
-    """A 16 GB card under Windows with PyTorch's allocator: over its limit it empties the cache and tries once more."""
-
     def __init__(self, monkeypatch):
         self.total, self.others, self.used, self.cached = 16_303, 1_323, 6_922, 0
         self.fraction, self.emptied, self.spilled, self.blocks = 1.0, 0, 0, []
@@ -78,7 +75,7 @@ class _Card:
         self.cached, self.blocks = 0, []
 
     def alloc(self, mib):
-        if mib in self.blocks:  # a block of another size stays in the cache
+        if mib in self.blocks:
             self.blocks.remove(mib)
             self.cached -= mib
         elif self.used + self.cached + mib > self.fraction * self.total and self.fraction < 1:
@@ -112,7 +109,7 @@ def _picture(card):
 
 def test_old_cache_is_returned_before_the_card_overflows(card):
     _picture(card)
-    assert card.spilled > 3_000  # without a limit
+    assert card.spilled > 3_000
     card.empty_all()
     assert W.hold(STATE) == (16_303 - 1_323 - 64) * MIB
     _picture(card)
@@ -176,7 +173,7 @@ def _range(monkeypatch, mib):
 def test_weights_go_back_to_a_card_whose_old_cache_was_returned_first(card, monkeypatch, limited):
     if limited:
         W.hold(STATE)
-    card.cached = 7_500  # the last picture
+    card.cached = 7_500
     encoder, driver = _range(monkeypatch, 3_479)
     assert encoder.map() == "base" and driver.created == 1
     assert card.emptied == limited
@@ -195,7 +192,7 @@ def test_weights_that_do_not_fit_the_card_stay_in_ram(card, monkeypatch):
 def test_unloading_lifts_the_limit(card):
     W.hold(STATE)
     assert card.fraction < 1 and W.lift() and card.fraction == 1.0
-    arena._count_mapped(0, 100 * MIB)  # nothing sets it again
+    arena._count_mapped(0, 100 * MIB)
     assert card.fraction == 1.0 and not W.lift()
 
 
@@ -214,10 +211,10 @@ def test_a_picture_that_ran_out_is_not_tried_at_the_same_limit_again(card):
     W.hold(STATE, None, small)
     assert card.fraction < 1
     assert W.hold(STATE, None, large) is None and card.fraction == 1.0
-    card.others -= 300  # another program ended
+    card.others -= 300
     assert W.hold(STATE, None, large) and card.fraction < 1
     card.others += 300
-    W.lift()  # another model
+    W.lift()
     assert W.hold(STATE, None, large) and card.fraction < 1
 
 
@@ -269,8 +266,6 @@ def test_the_text_encoder_of_qwen_image_21_keeps_no_share_of_a_limited_card(
 
 
 class _FullCardPipe(_CountingPipe):
-    """Out of memory for the first ``fails`` calls."""
-
     def __init__(self, fails):
         super().__init__()
         self.fails, self.calls = fails, 0
