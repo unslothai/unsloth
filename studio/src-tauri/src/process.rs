@@ -1335,7 +1335,6 @@ pub(crate) fn owned_backend_snapshot(
     Ok(snapshot)
 }
 
-/// Once: the log lines and port the window missed.
 pub(crate) fn take_launch_backend(state: &BackendState) -> Option<(Vec<String>, Option<u16>)> {
     let mut proc = match state.lock() {
         Ok(guard) => guard,
