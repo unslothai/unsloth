@@ -222,6 +222,28 @@ def _compiled_forward_steps_aside(args, kwargs):
     return K._USE_NF4_KERNELS and K._TRITON_GEMV_EAGER and _holds_nf4(module, least_elements)
 
 
+def _in_fp16(layer, x, quant_state):
+    """x @ W.T + bias for an fp16 model whose config computes in bf16, on a card without bf16 (T4, RTX 20), or None.
+    Such a card emulates bf16. Staying in fp16 saves two casts, takes the one launch and rounds the result less."""
+    bias = layer.bias
+    if (
+        x.dtype is not torch.float16
+        or layer.compute_dtype is not torch.bfloat16
+        or layer.training  # reentrant checkpointing runs its first pass without gradients
+        or torch.is_grad_enabled()
+        or x.device.index not in K._SHIM_T4
+        or torch.is_autocast_enabled(x.device.type)
+        or (bias is not None and bias.dtype is not torch.float16)
+    ):
+        return None
+    out = K.shim_one_launch_again(x, layer.weight, quant_state, bias)
+    if out is None and x.numel():
+        out = K._shim_one_launch(x.reshape(-1, x.shape[-1]), layer.weight, quant_state, bias)
+        if out is not None:
+            out = out.reshape(*x.shape[:-1], out.shape[-1])
+    return out
+
+
 def install_generic_nf4_decode():
     """Wraps the hook unsloth_zoo's Linear4bit.forward asks before bitsandbytes. True when installed."""
     if (
@@ -249,6 +271,8 @@ def install_generic_nf4_decode():
             out = None
             if x.dtype is self.compute_dtype:
                 out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
+            else:
+                out = _in_fp16(self, x, quant_state)
             return direct(self, x, quant_state) if out is None else out
         out = _own_kernel(self, x, quant_state, plain_eager, on_current_cuda)
         return direct(self, x, quant_state) if out is None else out

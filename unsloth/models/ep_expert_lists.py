@@ -617,13 +617,17 @@ def _grouped_spec(shard, lst, counts):
 def _fake_quantized(experts, names):
     # QAT: the grouped builders read raw weights and would skip the projections' fake quantizers.
     from ..kernels.fast_lora import _has_activation_fake_quantizer
+    from ..kernels.input_rounding import input_rounding
+
     for expert in experts:
         for name in names:
             proj = expert._modules[name]
             base = proj._modules.get("base_layer", proj)
-            if getattr(
-                base, "weight_fake_quantizer", None
-            ) is not None or _has_activation_fake_quantizer(proj):
+            if (
+                getattr(base, "weight_fake_quantizer", None) is not None
+                or _has_activation_fake_quantizer(proj)
+                or input_rounding(base) is not None
+            ):
                 return True
     return False
 

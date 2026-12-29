@@ -6,6 +6,7 @@ __all__ = [
     "vLLMSamplingParams",
 ]
 
+import ast
 import torch
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 import copy
@@ -1716,6 +1717,17 @@ _MEDIA_COLUMN_MARKERS = (
 _TRUNCATION_ATTESTATION_ATTR = "_unsloth_truncated_to"
 
 
+def _columns_that_count(columns):
+    """TRL 1.7+ reads no mask beside labels, so a mask must not decide which rows are dropped."""
+    if "labels" not in columns or len(columns) == 1:
+        return columns
+    try:
+        from unsloth_zoo.dataset_utils import trl_collator_applies_masks
+        return columns if trl_collator_applies_masks() else ["labels"]
+    except Exception:
+        return columns
+
+
 def _attested_within_cap(dataset, cap):
     """Read __dict__, not getattr: _CappedBase forwards to the inner split, whose claim may not hold here."""
     own = getattr(dataset, "__dict__", None)
@@ -2213,7 +2225,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
             columns.append("completion_mask")
         if "assistant_masks" in names:
             columns.append("assistant_masks")
-        return columns
+        return _columns_that_count(columns)
 
     def _cap(
         dataset,
@@ -3674,6 +3686,19 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    except Exception:\n"
                     "        _unsloth_prep_truncates = False\n"
                     "    if getattr(args, 'packing', False): _unsloth_prep_truncates = True\n"
+                    "    _unsloth_first_names = [(train_dataset, _unsloth_columns)] if locals().get('_unsloth_columns') else []\n"
+                    "    def _unsloth_names(_ds):\n"
+                    "        _cols = getattr(_ds, 'column_names', None)\n"
+                    "        if isinstance(_cols, dict): return [_c for _v in _cols.values() for _c in (_v or [])]\n"
+                    "        if _cols is None:\n"
+                    "            from datasets import IterableDataset as _Stream\n"
+                    "            if not isinstance(_ds, _Stream): return None\n"
+                    "            for _seen, _cols in _unsloth_first_names:\n"
+                    "                if _seen is _ds: return _cols\n"
+                    "            _row = next(iter(_ds), None)\n"
+                    "            _cols = list(_row) if isinstance(_row, dict) else []\n"
+                    "            _unsloth_first_names.append((_ds, _cols))\n"
+                    "        return _cols\n"
                     "    def _unsloth_truncatable(_ds):\n"
                     "        if _ds is None or not hasattr(_ds, 'map'): return False\n"
                     "        try:\n"
@@ -3682,9 +3707,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        except Exception:\n"
                     "            return False\n"
                     "        try:\n"
-                    "            _cols = getattr(_ds, 'column_names', None)\n"
-                    "            if isinstance(_cols, dict):\n"
-                    "                _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
+                    "            _cols = _unsloth_names(_ds)\n"
                     # Cutting input_ids of a packed split would leave seq_lengths describing the old row.
                     "            if 'seq_lengths' in (_cols or ()): return False\n"
                     "            if any(_m in str(_c) for _c in (_cols or ()) for _m in "
@@ -3711,7 +3734,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            _unsloth_fmt = _unsloth_fmt if isinstance(_unsloth_fmt, dict) else {}\n"
                     "            _unsloth_shown = _unsloth_fmt.get('columns')\n"
                     "            if _unsloth_fmt.get('output_all_columns') or not _unsloth_shown:\n"
-                    "                _unsloth_shown = getattr(train_dataset, 'column_names', None)\n"
+                    "                _unsloth_shown = _unsloth_names(train_dataset)\n"
                     "            _unsloth_train_sample = {} if _unsloth_is_transformed(train_dataset) else dict.fromkeys(\n"
                     "                _unsloth_shown or [])\n"
                     "            if not _unsloth_train_sample:\n"
@@ -3825,6 +3848,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                else:\n"
                     "                    _out[_k] = [_unsloth_cut_value(_v, _r) for _v, _r in zip(_col, _ids)]\n"
                     "            return _out\n"
+                    "        def _unsloth_truncate_row(_row):\n"
+                    "            _ids = _row['input_ids']\n"
+                    "            if len(_ids) <= _unsloth_cap: return {}\n"
+                    "            return {_k: _unsloth_cut_value(_v, _ids) for _k, _v in _row.items() if not isinstance(_v, (str, bytes, dict))}\n"
+                    "        def _unsloth_has_target(_row, _names):\n"
+                    "            _cols = [(_x != -100 for _x in _row[_n]) if _n == 'labels' else _row[_n] for _n in _names if _row.get(_n) is not None]\n"
+                    "            return not _cols or any(map(all, zip(*_cols)))\n"
                     # IterableDataset.map takes no num_proc and raises TypeError if given one.
                     "        def _unsloth_is_stream(_ds):\n"
                     "            try:    return not hasattr(_ds, '__len__')\n"
@@ -3832,9 +3862,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        def _unsloth_pretokenized(_ds):\n"
                     "            try:\n"
                     # A with_transform split reports backing columns, so probe a row; rows are rebuilt per read, voiding caps.
-                    "                _cols = None if _unsloth_is_transformed(_ds) else getattr(_ds, 'column_names', None)\n"
-                    "                if isinstance(_cols, dict):\n"
-                    "                    _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
+                    "                _cols = None if _unsloth_is_transformed(_ds) else _unsloth_names(_ds)\n"
                     "                if _cols is not None: return 'input_ids' in _cols\n"
                     "                _probe = iter(_ds)\n"
                     "                if _probe is _ds or _probe is iter(_ds): return True\n"
@@ -3855,10 +3883,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        def _unsloth_cap_one(_ds):\n"
                     "            if _ds is None: return _ds, True\n"
                     "            if not _unsloth_truncatable(_ds): return _ds, not _unsloth_pretokenized(_ds)\n"
-                    "            _kw = {} if _unsloth_is_stream(_ds) else _unsloth_map_kw\n"
-                    "            _new = _ds if _unsloth_can_skip_map(_ds) else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
+                    "            if _unsloth_is_stream(_ds):\n"
+                    "                _kw = {}\n"
+                    "                _new = _ds.map(_unsloth_truncate_row)\n"
+                    "            else:\n"
+                    "                _kw = _unsloth_map_kw\n"
+                    "                _new = _ds if _unsloth_can_skip_map(_ds) else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
                     # Drop all -100 rows after truncation; masks as TRL's collator (completion_mask needs completion_only_loss).
-                    "            _unsloth_cols = getattr(_new, 'column_names', None) or ()\n"
+                    "            _unsloth_cols = _unsloth_names(_ds) or ()\n"
                     # Use the mode resolved from the train split for every split, because the collator does.
                     "            _unsloth_masks = []\n"
                     "            if _unsloth_completion_only and 'completion_mask' in _unsloth_cols:\n"
@@ -3867,9 +3899,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                _unsloth_masks.append('assistant_masks')\n"
                     "            try:\n"
                     "                _unsloth_supervision = (['labels'] if 'labels' in _unsloth_cols else []) + _unsloth_masks\n"
+                    "                from unsloth.models.rl import _columns_that_count as _unsloth_columns_that_count\n"
+                    "                _unsloth_supervision = _unsloth_columns_that_count(_unsloth_supervision)\n"
                     # A token is supervised only where labels and all active masks agree, so filter on their intersection.
                     "                if _unsloth_supervision:\n"
-                    "                    _new = _new.filter(lambda _e, _c = tuple(_unsloth_supervision): any(all((_x != -100) if _n == 'labels' else _x for _n, _x in zip(_c, _v)) for _v in zip(*[_e[_n] for _n in _c])), **_kw)\n"
+                    "                    _new = _new.filter(_unsloth_has_target, fn_kwargs = {'_names': _unsloth_supervision}, **_kw)\n"
                     "            except Exception:\n"
                     "                pass\n"
                     # Recorded, not raised: the caller's broad `except Exception` would swallow a raise here.
@@ -3877,7 +3911,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                if _unsloth_supervision and len(_new) == 0: _unsloth_emptied.append(1)\n"
                     "            except TypeError:\n"
                     "                pass\n"
-                    "            return _new, (True if _unsloth_is_stream(_new) else _unsloth_within_cap(_new))\n"
+                    "            if not _unsloth_is_stream(_new): return _new, _unsloth_within_cap(_new)\n"
+                    # Attest the cut: a stream without column names cannot be checked for length.
+                    "            _new._unsloth_truncated_to = _unsloth_cap\n"
+                    "            return _new, True\n"
                     "        _unsloth_emptied = []\n"
                     "        _unsloth_orig_train = train_dataset\n"
                     "        _unsloth_orig_eval = eval_dataset if 'eval_dataset' in locals() else None\n"
@@ -5749,6 +5786,72 @@ def _stop_rollouts_on_every_eos(source):
     )
 
 
+def _refuse_unused_peft_config(model, peft_config, trainer):
+    """Unsloth's trainers do not build a LoRA from peft_config, so without one the run would train nothing."""
+    if peft_config is None or getattr(model, "peft_config", None):
+        return
+    # The adapter can sit on a submodule only.
+    if any(getattr(m, "peft_config", None) for m in getattr(model, "modules", tuple)()):
+        return
+    start = f"Unsloth: {trainer} got a peft_config, but the model has no "
+    if getattr(peft_config, "lora_alpha", None) is None:
+        raise ValueError(
+            f"{start}adapter, and Unsloth's trainers do not add one. Add it with "
+            "model = peft.get_peft_model(model, peft_config) and leave out peft_config."
+        )
+    settings = "".join(
+        f", {name} = {sorted(value) if isinstance(value, set) else value!r}"
+        for name in ("r", "lora_alpha", "lora_dropout", "target_modules")
+        for value in (getattr(peft_config, name, None),)
+        if value is not None
+    )
+    raise ValueError(
+        f"{start}LoRA, and Unsloth's trainers do not add one. "
+        "Load the model with FastLanguageModel.from_pretrained, add the LoRA with "
+        f"model = FastLanguageModel.get_peft_model(model{settings}) and leave out peft_config. "
+        "FastVisionModel and FastModel have the same two functions."
+    )
+
+
+def _passes_peft_config_on(init):
+    """TRL code is left that builds the LoRA (PPO, XPO, Nash, older DPO, GKD through TRL's SFTTrainer)."""
+
+    def live(node):
+        yield node
+        dead = (
+            isinstance(node, ast.If) and isinstance(node.test, ast.Constant) and not node.test.value
+        )
+        for child in node.orelse if dead else ast.iter_child_nodes(node):
+            yield from live(child)
+
+    try:
+        tree = ast.parse("class _:\n" + init)
+    except SyntaxError:
+        return True
+    return any(
+        isinstance(value, ast.Name) and value.id == "peft_config"
+        for call in live(tree)
+        if isinstance(call, ast.Call)
+        and getattr(call.func, "id", "") not in ("isinstance", "getattr", "hasattr", "type")
+        for value in (*call.args, *(k.value for k in call.keywords))
+    )
+
+
+def _check_peft_config(init, trainer_name):
+    header = re.search(r"def __init__\(.*?\).*?:\n", init, flags = re.DOTALL)
+    if header is None or not re.search(r"\bpeft_config\b", header.group(0)):
+        return init
+    if _passes_peft_config_on(init):
+        return init
+    check = (
+        " " * 8
+        + "from unsloth.models.rl import _refuse_unused_peft_config\n"
+        + " " * 8
+        + f"_refuse_unused_peft_config(model, peft_config, '{trainer_name}')\n"
+    )
+    return init[: header.end()] + check + init[header.end() :]
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -5784,6 +5887,7 @@ def patch_functions(
     )
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
+    init = _check_peft_config(init, RLTrainer_name)
 
     # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE).
     add_adapter_block_pattern = (

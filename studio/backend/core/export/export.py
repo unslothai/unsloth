@@ -3521,8 +3521,12 @@ class ExportBackend:
 
         model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
         out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
+        from core._lora_gguf_converter import LORA_CONVERTER_RUNNER
+
         cmd = [
             _sys.executable,
+            "-c",
+            LORA_CONVERTER_RUNNER,
             converter,
             save_directory,
             "--outfile",

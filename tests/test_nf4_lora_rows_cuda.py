@@ -81,8 +81,10 @@ def _dtypes():
 def everywhere(monkeypatch):
     monkeypatch.setattr(L, "_ENV", "all")
     monkeypatch.setattr(L, "_TAKES", {})
+    L._least_rows.cache_clear()  # another test file may have asked before
     before = dict(L.STATS)
     yield lambda: {k: L.STATS[k] - before[k] for k in before}
+    L._least_rows.cache_clear()
 
 
 @needs_gpu
@@ -440,6 +442,11 @@ def card(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = 7))
+    monkeypatch.setattr(L, "_CURRENT_DEVICE", lambda: 0)
+    monkeypatch.setattr(
+        L, "_CURRENT_STREAM", lambda index: (torch.cuda.current_stream().cuda_stream, index, 1)
+    )
+    monkeypatch.setattr(L, "_STREAMS", {})
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
@@ -560,6 +567,18 @@ def test_another_stream_waits_for_the_scratch(card, before, monkeypatch):
     assert [w[:2] for w in waits] == ([(7, 8)] if before else [])
 
 
+def test_the_base_alone_follows_the_current_stream(card, monkeypatch):
+    w, state = _layer(128, 128)
+    streams = []
+    monkeypatch.setattr(L._Arguments, "__call__", lambda self, stream: streams.append(stream))
+    for number in (7, 8, 7, 8):
+        monkeypatch.setattr(
+            torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = number)
+        )
+        L.nf4_base_linear(_on_card(8, 1, 128), w, state)
+    assert streams == [7, 8, 7, 8]
+
+
 def test_two_threads_do_not_mix_their_launches(card, before):
     w, state = _layer(128, 128)
     A, B = _adapters(128, 128)
@@ -603,6 +622,45 @@ def test_a_thread_without_a_cuda_context_makes_one_and_launches_again(monkeypatc
     with pytest.raises(RuntimeError, match = "CUDA error 700"):
         C.launch_failed(700, launch, (1, 2))
     assert len(calls) == 2
+
+
+def test_a_thread_without_a_cuda_context_makes_one_and_loads_the_kernel_again(monkeypatch):
+    made, loads = [], []
+    monkeypatch.setattr(
+        torch.cuda, "current_stream", lambda *a: SimpleNamespace(query = lambda: made.append(1))
+    )
+
+    def load(module, data):
+        loads.append(data.value)
+        return 0 if made else 201
+
+    driver = SimpleNamespace(cuModuleLoadData = load, cuModuleGetFunction = lambda *a: 0)
+    monkeypatch.setattr(C, "library", lambda kind: driver)
+    monkeypatch.setattr(C, "arch", lambda index: 75)
+    monkeypatch.setattr(C, "_build", lambda *a: b"cubin")
+    kernels = {}
+    assert C.function(kernels, "k", 0, "k", "", {}) is kernels["k"]
+    assert loads == [b"cubin", b"cubin"] and made == [1]
+
+
+@needs_gpu
+def test_a_new_thread_loads_a_kernel_as_its_first_cuda_call():
+    code = """
+import sys, threading
+import torch
+from unsloth.kernels import cuda_runtime as C, nf4_lora_rows_cuda as L
+
+config, _ = L._layout(1, 256, 256, 0, C.arch(0), C.processors(0))
+torch.zeros(1, device = "cuda")
+found = []
+work = lambda: found.append(L._function("nf4_lora_rows", 0, 0, config, 0))
+thread = threading.Thread(target = work)
+thread.start()
+thread.join()
+sys.exit(not (found and found[0].value))
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-3000:]
 
 
 @pytest.mark.parametrize("trainable", [None, "base bias", "lora_B"])
@@ -757,6 +815,52 @@ def test_the_short_way_stops_when_anything_it_kept_has_changed(stand_in, monkeyp
     assert again(x, w, state, bias) is not None
     L._FAILED.append(RuntimeError("off"))
     assert again(x, w, state, bias) is None
+
+
+def test_a_chain_is_unpacked_only_by_the_thread_about_to_record(stand_in, monkeypatch):
+    layers = [_nested_layer(128, 128) for _ in range(12)]
+    monkeypatch.setattr(
+        U, "get_lora_parameters_bias", lambda layer: (*layer, None, None, 0.0, None)
+    )
+    for name in ("_has_non_lora_adapter", "_has_multiple_active_adapters", "_has_active_dora_adapter",
+                 "_has_active_lora_bias", "_has_packed_qweight", "_has_qat_linear"):  # fmt: skip
+        monkeypatch.setattr(U, name, lambda layer: False)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", False)
+    dense = lambda *args, **kwargs: _on_card(128, 128)
+    monkeypatch.setattr(U, "fast_dequantize", dense)
+    monkeypatch.setattr(U, "_host_matmul_4bit", lambda X, *_: _on_card(*X.shape[:-1], 128))
+
+    def launches():
+        x, n = _on_card(32, 1, 128), U.SHIM_ROWS_STATS["one"]
+        for layer in layers:
+            x = U.fast_linear_forward(layer, x)
+        return U.SHIM_ROWS_STATS["one"] - n
+
+    def elsewhere(call):
+        found = []
+
+        def run():
+            with torch.no_grad():
+                found.append(call())
+
+        thread = threading.Thread(target = run)
+        thread.start()
+        thread.join()
+        return found[0]
+
+    assert launches() == 12
+    with U.small_layers_unpacked():
+        assert launches() == 0 and elsewhere(launches) == 12
+    assert launches() == 12
+    with pytest.raises(ZeroDivisionError), U.small_layers_unpacked():
+        1 / 0
+    assert launches() == 12
+    mine, other = U.small_layers_unpacked(), U.small_layers_unpacked()
+    mine.__enter__()
+    elsewhere(other.__enter__)
+    mine.__exit__(None, None, None)
+    elsewhere(lambda: other.__exit__(None, None, None))
+    assert launches() == 12 and elsewhere(launches) == 12
 
 
 def test_the_short_way_never_keeps_the_launch_of_another_thread(stand_in):
