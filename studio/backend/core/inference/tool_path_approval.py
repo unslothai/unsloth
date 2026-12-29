@@ -1843,8 +1843,11 @@ _PY_QUALIFIED_READ_CALLS = {
         "datasets": "load_dataset load_from_disk",
         "Dataset": "from_csv from_json from_parquet from_text",
         "pyarrow": "open_file ParquetFile",
-        "fitz": "Document Pixmap",
-        "pymupdf": "Document Pixmap",
+        "fitz": "open Document Pixmap",
+        "pymupdf": "open Document Pixmap",
+        "pdfplumber": "open",
+        "pikepdf": "open",
+        "Pdf": "open",
         "pymupdf4llm": "to_text",
         "docx": "Document",
         "docx2txt": "process",
@@ -2688,7 +2691,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         writing_default = name in _PY_PATH_WRITE_CALLS
         if name in _PY_MODULE_OPEN_CTORS and receiver_name in _PY_MODULE_OPEN_RECEIVERS:
             add(first, _open_call_writes(node, mode_index = 1))
-        elif name in ("open", "fdopen"):
+        elif name in ("open", "fdopen") and name not in _PY_QUALIFIED_READ_CALLS.get(library, ()):
             # Method calls: mode first. Module functions (io.open, gzip.open): path first.
             receiver = receiver_name
             tail = func.value.attr if is_method and isinstance(func.value, ast.Attribute) else ""
@@ -2825,6 +2828,8 @@ def _open_call_writes(node, *, mode_index: int) -> bool:
     for kw in node.keywords or []:
         if kw.arg == "mode":
             mode = kw.value
+    if isinstance(mode, ast.Constant) and mode.value is None:
+        return False
     return _mode_arg_writes(mode)
 
 

@@ -4693,6 +4693,20 @@ _LIBRARY_WRITES = (
     "import av\nc = av.open('{p}', 'w')",
 )
 
+# The second argument is not a mode here, so these only read.
+_LIBRARY_READS_WITH_OPTIONS = (
+    "import fitz\nprint(fitz.open('{p}', None, 'pdf')[0].get_text())",
+    "import pymupdf\nprint(pymupdf.open('{p}', None, 'pdf')[0].get_text())",
+    "from fitz import open as read_pdf\nprint(read_pdf('{p}', None, 'pdf')[0].get_text())",
+    "import fitz\noptions = {{'filetype': 'pdf'}}\nprint(fitz.open('{p}', **options).page_count)",
+    "import pdfplumber\nwith pdfplumber.open('{p}', [1, 2]) as d:\n    print(d.pages)",
+    "from pdfplumber import open\nprint(open('{p}', [1]).pages)",
+    "import pikepdf\noptions = {{'password': 'x'}}\nprint(pikepdf.open('{p}', **options).pages)",
+    "import pikepdf\noptions = {{'password': 'x'}}\nprint(pikepdf.Pdf.open('{p}', **options).pages)",
+    "from pikepdf import Pdf\noptions = {{'password': 'x'}}\nprint(Pdf.open('{p}', **options).pages)",
+    "import av\nprint(av.open('{p}', None, 'mp3').duration)",
+)
+
 # These names mean a file only in the library that has them.
 _LIBRARY_NAMES_WITHOUT_A_FILE = (
     "import fitz\nd = fitz.open()\nd.new_page()\nd.save('out.pdf')",
@@ -4725,6 +4739,16 @@ def test_auto_mode_prompts_when_a_library_opens_an_outside_file(code):
 def test_a_library_write_asks_even_where_reads_are_silent(code):
     system_file = code.format(p = "/usr/share/sounds/file.wav")
     assert is_high_risk_tool_call("python", {"code": system_file}) is True
+
+
+@pytest.mark.parametrize("code", _LIBRARY_READS_WITH_OPTIONS)
+def test_a_library_read_with_options_is_not_a_write(code):
+    from core.inference import tools
+
+    outside = "/media/kuser/MEDIA_SSD/file.bin"
+    assert tools._host_path_operands("python", code.format(p = outside)) == [(outside, False)]
+    system_file = code.format(p = "/usr/share/doc/file.bin")
+    assert is_high_risk_tool_call("python", {"code": system_file}) is False
 
 
 @pytest.mark.parametrize("code", _LIBRARY_NAMES_WITHOUT_A_FILE)
