@@ -822,7 +822,7 @@ test("the adapter applies the answering model's settings to a queued question", 
 
 const { useRunSettingsStore, openCompareSettings, closeCompareSettings, threadCapturesSampling: holdsSampling, samplingPlace } = await import("../src/features/chat/stores/compare-settings-store.ts");
 
-async function footer(kept: Params | null, qwenThinking: () => Params | null = () => null, statusDelay?: Promise<void>) {
+async function footer(kept: Params | null, qwenThinking: () => Params | null = () => null, statusDelay?: Promise<void>, templateDelay?: Promise<void>) {
   const samplingMemory = await import("../src/features/chat/lib/sampling-memory.ts");
   const writes: Array<[string, Params | null]> = [];
   const errors: string[] = [];
@@ -858,7 +858,7 @@ async function footer(kept: Params | null, qwenThinking: () => Params | null = (
     modelOf: modelOnPage,
     chatHoldsSampling: holdsSampling,
     placeOf: samplingPlace,
-    readsThinking: async () => null,
+    readsThinking: async () => { await templateDelay; return null; },
   }));
   const shownFooter = async () => {
     const view = openFooter();
@@ -984,6 +984,42 @@ for (const action of ["switch chats", "move a slider"]) {
     assert.equal(live().params.temperature, 0.3);
   });
 }
+
+test("Reset requested before arrival never replaces a slider moved after arrival", async () => {
+  useBoth();
+  const lease = live().beginModelLoading("loading")!;
+  pick(B);
+  let finish!: () => void;
+  const delay = new Promise<void>((resolve) => { finish = resolve; });
+  const view = await footer(null, undefined, undefined, delay);
+  await view.click("chatExtras.samplingFooter.reset");
+  arrive(B);
+  live().endModelLoading(lease);
+  change({ temperature: 0.25 });
+  finish();
+  await elapse(600);
+  assert.equal(live().params.temperature, 0.25);
+  assert.equal(live().paramsByModel[B].temperature, 0.25);
+});
+
+test("a reopened footer shows a first queued save and its result", async () => {
+  useBoth();
+  const lease = live().beginModelLoading("loading")!;
+  pick(B);
+  const view = await footer(null);
+  await view.remember(true);
+  await view.click("chatExtras.samplingFooter.saveSettings");
+  const again = await view.reopen();
+  const checked = () => again.find("Checkbox")[0].props.checked;
+  const pending = checked();
+  arrive(B);
+  live().endModelLoading(lease);
+  await elapse(600);
+  await again.settle();
+  assert.deepEqual([pending, checked(), again.writes.length], [true, true, 1]);
+  await again.remember(false);
+  assert.ok(again.has("chatExtras.samplingFooter.forgetSettings"));
+});
 
 test("Save during a load, then Forget in a panel closed and opened again, saves nothing", async () => {
   useBoth();

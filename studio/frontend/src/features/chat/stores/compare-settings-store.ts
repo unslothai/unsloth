@@ -32,6 +32,7 @@ import {
   chatOwnedSamplingKeys as heldSamplingKeys,
   inheritedSystemPrompt as newChatInheritedSystemPrompt,
   mergeThreadScopedSettingsIntoRow,
+  samplingEditVersion,
   sendThreadScopedSettingsBeacon,
   settleThreadScopedSettingsForCopy as settleChatSettingsForCopy,
   threadCapturesSampling as chatCapturesSampling,
@@ -221,12 +222,13 @@ export function threadCapturesSampling(): boolean {
   return useCompareSettingsStore.getState().openId !== null || chatCapturesSampling();
 }
 
-export function samplingPlace(): { id: string | null; own: boolean } {
+/** Where the sliders on the page are, and whether they are its own instead of the model's. */
+export function samplingPlace() {
   const { openId } = useCompareSettingsStore.getState();
   const { activeThreadId, params } = useChatRuntimeStore.getState();
-  if (openId !== null) return { id: openId, own: true };
+  if (openId !== null) return { id: openId, own: true, version: edits };
   const own = heldSamplingKeys().length > 0 || params.repetitionPenalty !== threadScopedDefault("repetitionPenalty");
-  return { id: activeThreadId, own };
+  return { id: activeThreadId, own, version: samplingEditVersion };
 }
 
 export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
