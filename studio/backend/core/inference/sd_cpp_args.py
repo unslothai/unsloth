@@ -1292,6 +1292,7 @@ def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 VAE_SHARED_NORM_HELP = "tiles are normalized alike"
 VAE_SMALL_TILE = 256
 VAE_STRIP_OVERLAP = 64
+VAE_REFERENCE_TILE = 1024
 VaeTile = tuple[int, int, Optional[float]]
 SHARED_NORM_VAE_FAMILIES = GROUP_NORM_VAE_FAMILIES | {"moss-image"}
 
@@ -1337,6 +1338,7 @@ def vae_tile_for_picture(
     width: int,
     height: int,
     whole: bool = True,
+    refs: bool = False,
 ) -> Optional[VaeTile]:
     """(w, h, overlap fraction) of the VAE tile in px; None keeps the tile of the load's flags."""
     flags, name = list(flags or ()), (family or "").strip().lower()
@@ -1357,6 +1359,9 @@ def vae_tile_for_picture(
     width, height = -(-width // 16) * 16, -(-height // 16) * 16
     if whole and width * height <= tile * tile:
         return width, height, None
+    # The engine reads a reference photo at about 1 MP: this tile holds it whole, strips would cut it.
+    if refs and tile >= VAE_REFERENCE_TILE:
+        return None
     if name in SHARED_NORM_VAE_FAMILIES and sd_cpp_vae_tiles_share_norm(binary):
         return shared_norm_vae_tile(width, height, tile)
     return None
