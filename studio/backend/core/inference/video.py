@@ -23859,6 +23859,9 @@ class VideoBackend:
             if server_slot is not None:
                 with contextlib.suppress(Exception):
                     server_slot.stop("unload")
+            prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+            if prebuild is not None:
+                prebuild.cancel_all("video")
             lost_card.keep(state)
             return
         self._float_seeds = None
@@ -23882,8 +23885,6 @@ class VideoBackend:
 
             video_batch_compile.close(state)
             # A prebuild child's CUDA context and VAE must not shadow the next load.
-            import sys
-
             prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
             if prebuild is not None:
                 prebuild.cancel_all("video")

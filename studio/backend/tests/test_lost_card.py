@@ -104,6 +104,16 @@ def test_the_cache_of_a_lost_card_is_not_collected(monkeypatch, lost):
     assert bool(collected) is not lost
 
 
+def _children(monkeypatch):
+    """The processes beside Studio's own that an eject still has to end."""
+    from core.inference import diffusion_card_replicas, diffusion_vae_prebuild
+
+    stopped = []
+    monkeypatch.setattr(diffusion_card_replicas, "stop_pool", stopped.append)
+    monkeypatch.setattr(diffusion_vae_prebuild, "cancel_all", stopped.append)
+    return stopped
+
+
 class _Pinned:
     """Stands for page-locked memory: PyTorch would end the process here."""
 
@@ -121,7 +131,10 @@ def test_an_image_model_on_a_lost_card_is_let_go_without_freeing_it(
     backend._state.pipe.pinned = pinned
     del pinned
     monkeypatch.setattr(lost_card, "card_lost", lambda: lost)
+    stopped = _children(monkeypatch)
+    backend._card_replica_pool = "pool"
     assert backend.unload()["loaded"] is False
+    assert stopped == ["pool", "image"]
     gc.collect()
     assert (alive() is not None) is lost
     if lost:
@@ -133,7 +146,7 @@ def test_an_image_model_on_a_lost_card_is_let_go_without_freeing_it(
 def test_a_video_model_on_a_lost_card_is_let_go_without_freeing_it(monkeypatch):
     backend, pinned = video_module.VideoBackend(), _Pinned()
     alive = weakref.ref(pinned)
-    stopped = []
+    stopped = _children(monkeypatch)
     server = types.SimpleNamespace(stop = stopped.append)
     backend._state = types.SimpleNamespace(
         pipe = types.SimpleNamespace(pinned = pinned, server_slot = server)
@@ -144,7 +157,7 @@ def test_a_video_model_on_a_lost_card_is_let_go_without_freeing_it(monkeypatch):
         backend._teardown_state_locked()
     gc.collect()
     assert backend._state is None and alive() is not None
-    assert stopped  # the native engine's own process still ends
+    assert stopped == ["unload", "video"]
 
 
 def test_the_native_video_engine_still_loads_on_a_lost_card(tmp_path, monkeypatch):

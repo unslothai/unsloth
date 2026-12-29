@@ -24773,7 +24773,12 @@ class DiffusionBackend:
         return self.status()
 
     def _unload_locked(self) -> None:
+        # The one-card copies leave their cards before anything is freed or replanned.
+        self._stop_card_replicas()
         if lost_card.card_lost():
+            prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+            if prebuild is not None:
+                prebuild.cancel_all("image")
             lost_card.keep(
                 self._state, dict(self._aux_pipes), dict(self._cn_pipes), dict(self._cn_models)
             )
@@ -24782,8 +24787,6 @@ class DiffusionBackend:
             self._cn_models.clear()
             self._state = None
             return
-        # The one-card copies leave their cards before anything is freed or replanned.
-        self._stop_card_replicas()
         release_load_budget_fraction("image")
         int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
         if int8_gemm_mod is not None:
