@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
-import { withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import { ggufVariantsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { isExternalModelId } from "../external-providers";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
@@ -24,19 +24,29 @@ export async function trackLocalPick(
 ): Promise<void> {
   if (!id || adoptOnly) return load();
   const before = useChatRuntimeStore.getState();
+  const modelId = withoutNamedQuant(id, ggufVariant);
+  const clicked = before.localPick;
+  // The load belongs to the chat of the click that led to it.
+  const sameClick =
+    clicked?.state === "loading" && clicked.id === modelId && clicked.ggufVariant === (ggufVariant ?? null);
   const pick: LocalPick = {
-    id: withoutNamedQuant(id, ggufVariant),
+    id: modelId,
     ggufVariant: ggufVariant ?? null,
     threadId: before.activeThreadId,
     at: Date.now(),
     intent: persistChatModelSelection.intent(),
     state: "loading",
+    ...(sameClick && clicked),
   };
-  const isSelected = (checkpoint: string) => checkpoint === id || checkpoint === pick.id;
+  const isModel = (checkpoint: string) => checkpoint === id || checkpoint === pick.id;
+  const switchesQuant =
+    ggufVariant && isModel(before.params.checkpoint) && !ggufVariantsMatch(ggufVariant, before.activeGgufVariant);
+  const isSelected = ({ params, activeGgufVariant }: Pick<ChatRuntime, "params" | "activeGgufVariant">) =>
+    isModel(params.checkpoint) && !(switchesQuant && activeGgufVariant === before.activeGgufVariant);
   useChatRuntimeStore.setState({ localPick: pick });
   // At once: the page can select another chat's model right after the load.
-  const unsubscribe = useChatRuntimeStore.subscribe(({ localPick, params }) => {
-    if (localPick === pick && isSelected(params.checkpoint)) {
+  const unsubscribe = useChatRuntimeStore.subscribe((state) => {
+    if (state.localPick === pick && isSelected(state)) {
       useChatRuntimeStore.setState({ localPick: { ...pick, state: "loaded" } });
     }
   });
@@ -44,11 +54,12 @@ export async function trackLocalPick(
     await load();
   } finally {
     unsubscribe();
-    useChatRuntimeStore.setState(({ localPick, loadingModelPick, params }) => {
+    useChatRuntimeStore.setState((state) => {
+      const { localPick, loadingModelPick } = state;
       if (localPick !== pick) return {};
       const gaveWay = loadingModelPick !== null && loadingModelPick === before.loadingModelPick;
       if (gaveWay) return { localPick: before.localPick };
-      return { localPick: { ...pick, state: isSelected(params.checkpoint) ? "loaded" : "failed" } };
+      return { localPick: { ...pick, state: isSelected(state) ? "loaded" : "failed" } };
     });
   }
 }

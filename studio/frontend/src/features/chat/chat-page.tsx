@@ -398,6 +398,7 @@ import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
 import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { trackLocalPick } from "./utils/local-pick";
 import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
@@ -4730,6 +4731,11 @@ export function ChatPage({
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
       const intentAtStart = readModelLoadEpochs().intent;
+      // From the click on, or a message sent during the reads below goes to the model selected before.
+      let endPick = () => {};
+      if (userPick) {
+        void trackLocalPick({ id: value, ggufVariant: meta?.ggufVariant }, () => new Promise((resolve) => (endPick = resolve)));
+      }
       const pickConfig =
         meta?.config || meta?.adoptOnly
           ? null
@@ -4799,6 +4805,7 @@ export function ChatPage({
         await stageOrLoad(selection);
       })().finally(() => {
         if (userPick) localPicksInFlightRef.current -= 1;
+        endPick();
       });
     },
     [

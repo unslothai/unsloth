@@ -351,6 +351,88 @@ test("a second question queued while the pick is still being checked is for that
   assert.equal(forLocal(store.getState(), parseExternalModelId), false);
 });
 
+test("a pick counts from the click on, and every way out of the click's own checks ends it", async () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const from = page.indexOf("      const userPick = !meta?.adoptOnly;");
+  const click = ts.transpileModule(`return (value, meta) => {\n${page.slice(from, page.indexOf("\n    },\n    [\n", from))}\n};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  const { trackLocalPick } = picks as unknown as {
+    trackLocalPick: (pick: { id: string; ggufVariant?: string }, load: () => Promise<void>) => Promise<void>;
+  };
+  const picksMade = { current: 0 };
+  const run = (stageOrLoad: () => Promise<void>, readThread = async (): Promise<unknown> => null, meta: object = {}) => {
+    store.getState().setCheckpoint(CLOUD);
+    store.setState({ localPick: null, modelLoading: false, activeThreadId: "chat-a" });
+    const scope = {
+      stageOrLoad,
+      trackLocalPick,
+      store: store.getState(),
+      isSameLoadedModel: false,
+      localPicksInFlightRef: { current: 0 },
+      userPickCountRef: picksMade,
+      readModelLoadEpochs: () => ({ intent: 0 }),
+      resolvePickConfig: async () => null,
+      view: { mode: "single" },
+      activeThreadId: "chat-a",
+      getStoredChatThread: readThread,
+    };
+    const returned = new Function(...Object.keys(scope), click)(...Object.values(scope))(NEW, { ggufVariant: "Q4_K_M", ...meta });
+    void returned?.catch?.(() => undefined);
+    return (store.getState().localPick as { state: string } | null)?.state;
+  };
+  const load = (ends: () => void) => () =>
+    trackLocalPick({ id: NEW, ggufVariant: "Q4_K_M" }, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      ends();
+    });
+  const slowRead = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(run(load(() => store.getState().setCheckpoint(NEW)), slowRead), "loading");
+  assert.equal(await send(), NEW, "sent right after the click");
+
+  assert.equal(run(load(() => {}), slowRead), "loading");
+  later(() => store.setState({ activeThreadId: "chat-b" }));
+  await assert.rejects(send(), /Not sent/, "the load failed");
+
+  const laterPick = async () => void (picksMade.current += 1);
+  for (const [stage, read] of [[async () => {}, slowRead], [async () => {}, laterPick]] as const) {
+    run(stage, read);
+    await assert.rejects(send(), /Not sent/, "declined, only downloaded, or given up for a later pick");
+  }
+
+  let moved = "";
+  run(async () => {
+    await trackLocalPick({ id: NEW, ggufVariant: "Q4_K_M" }, async () => {
+      moved = (store.getState().localPick as { threadId: string }).threadId;
+    });
+  }, async () => store.setState({ activeThreadId: "chat-b" }));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(moved, "chat-a", "it stays the pick of the chat it was made in");
+  assert.equal(run(async () => {}, slowRead, { adoptOnly: true }), undefined);
+});
+
+test("another quant of the loaded model counts as loaded only once it is the one selected", async () => {
+  const { trackLocalPick } = picks as unknown as {
+    trackLocalPick: (pick: { id: string; ggufVariant?: string }, load: () => Promise<void>) => Promise<void>;
+  };
+  const select = store.getState().setCheckpoint as (id: string, variant?: string | null) => void;
+  for (const [variant, works] of [["Q8_0", false], ["Q8_0", true]] as const) {
+    select(OLD, "Q4_K_M");
+    store.setState({ localPick: null, modelLoading: false });
+    const picked = trackLocalPick({ id: OLD, ggufVariant: variant }, async () => {
+      store.setState({ modelLoading: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (works) select(OLD, variant);
+    }).then(() => store.setState({ modelLoading: false }));
+    const sent = send({ pickAtSend: null });
+    if (works) assert.equal(await sent, OLD);
+    else await assert.rejects(sent, /Not sent: old-GGUF did not load/);
+    await picked;
+    assert.equal((store.getState().localPick as { state: string }).state, works ? "loaded" : "failed");
+  }
+});
+
 test("a pick keeps what came of its load, and a newer pick or a running load wins over it", async () => {
   const { trackLocalPick } = picks as unknown as {
     trackLocalPick: (pick: { id: string; adoptOnly?: boolean }, load: () => Promise<void>) => Promise<void>;
