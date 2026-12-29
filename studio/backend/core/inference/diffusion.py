@@ -20552,6 +20552,8 @@ class DiffusionBackend:
         if dense_short_sums.armed(pipe):
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             dense_short_sums.give_back(pipe)
+            optims = tuple(n for n in state.speed_optims if n != dense_short_sums.SPEED_OPTIM)
+            object.__setattr__(state, "speed_optims", optims)
         _adaln_before_loras(state, pipe, desired, logger)
         if desired == current and not replaced:
             self._fuse_constant_loras(state, pipe)
@@ -21679,8 +21681,12 @@ class DiffusionBackend:
                         lora_uncompiled.pause(state, logger)
                 elif lora_uncompiled.paused(state) and not aux_pass:
                     self._apply_loras_with_tp_view(state, None, cancel)
-                    if lora_uncompiled.resume(state, logger):
-                        self._arm_background_compile(state, self._state_device_target(state))
+                    target = self._state_device_target(state)
+                    again = lora_uncompiled.resume(state, target, logger)
+                    if again["short_sums"]:
+                        self._serve_dense_short_sums_on_idle(state, target)
+                    if again["background"]:
+                        self._arm_background_compile(state, target)
                 uncompiled = lora_uncompiled.paused(state)
 
                 bg = state.bg_compile

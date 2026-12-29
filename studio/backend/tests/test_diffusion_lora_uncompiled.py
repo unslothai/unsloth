@@ -144,7 +144,14 @@ def test_the_lora_picture_is_the_one_of_a_model_never_compiled(kind, fuse, tmp_p
         if fuse:
             assert dspeed._fuse_qkv(pipe, None) is True
         torch._dynamo.reset()
-        module.compile(backend = "eager")
+        ran: list = []
+        graphs: list = []
+
+        def count(graph, _inputs):
+            graphs.append(1)
+            return lambda *args: ran.append(1) or graph.forward(*args)
+
+        module.compile(backend = count)
         state = _state(
             pipe, family, speed_optims = ("compiled", "tf32") + (("fused_qkv",) if fuse else ())
         )
@@ -160,6 +167,7 @@ def test_the_lora_picture_is_the_one_of_a_model_never_compiled(kind, fuse, tmp_p
                 restore()
                 bg._FORCE_EAGER.reset(token)
 
+        built = len(graphs)
         for _turn in range(2):
             lu.pause(state, D.logger)
             assert lu.paused(state) and not lu.compiled(state)
@@ -169,10 +177,12 @@ def test_the_lora_picture_is_the_one_of_a_model_never_compiled(kind, fuse, tmp_p
             backend._apply_loras(state, [("style", 0.8)], cancel)
             assert torch.equal(eager(), with_lora)
             backend._apply_loras(state, None, cancel)
-            assert lu.resume(state, D.logger) is False
+            assert not any(lu.resume(state, None, D.logger).values())
             assert lu.compiled(state) and not lu.paused(state)
             assert state.resolved["speed_mode"]["reason"] == "requested"
+            ran.clear()
             assert torch.equal(draw(), compiled)
+            assert ran and len(graphs) == built
     torch._dynamo.reset()
 
 
@@ -182,12 +192,21 @@ def test_the_static_skip_of_auto_waits_and_a_requested_one_stays():
         settings = {**skip.static_skip_settings({}), "auto": auto}
         assert skip.install_static_step_skip(pipe, settings = settings) == lu.TC_STATIC
         layer = skip._find(pipe)
-        state = _state(pipe, family, speed_optims = ("compiled",), transformer_cache = lu.TC_STATIC)
+        entry = {"value": lu.TC_STATIC, "reason": "every 2"}
+        state = _state(
+            pipe,
+            family,
+            speed_optims = ("compiled",),
+            transformer_cache = lu.TC_STATIC,
+            resolved = {"transformer_cache": dict(entry)},
+        )
         lu.pause(state, D.logger)
         assert layer.armed is not auto
         assert (state.transformer_cache is None) is auto
-        lu.resume(state, D.logger)
+        assert (state.resolved["transformer_cache"]["value"] == "off") is auto
+        lu.resume(state, None, D.logger)
         assert layer.armed is True and state.transformer_cache == lu.TC_STATIC
+        assert state.resolved["transformer_cache"] == entry
 
 
 def test_a_background_compile_ends_before_the_lora_and_is_armed_again_after():
@@ -197,4 +216,15 @@ def test_a_background_compile_ends_before_the_lora_and_is_armed_again_after():
     state = _state(pipe, family, speed_optims = ("compiled",), bg_compile = job)
     lu.pause(state, D.logger)
     assert closed == [1] and state.bg_compile is None
-    assert lu.resume(state, D.logger) is True
+    assert lu.resume(state, None, D.logger)["background"] is True
+
+
+def test_the_status_names_only_what_came_back(monkeypatch):
+    pipe, _module, family, _draw = _flux_pipe()
+    padded: list = []
+    monkeypatch.setattr(lu, "_fuse_qkv", lambda pipe, logger: False)
+    monkeypatch.setattr(lu, "_pad_rocm_weights", lambda *a, **kw: padded.append(kw["rearm"]))
+    state = _state(pipe, family, speed_optims = ("compiled", "fused_qkv", "rocm_weight_pitch"))
+    lu.pause(state, D.logger)
+    lu.resume(state, None, D.logger)
+    assert set(state.speed_optims) == {"compiled", "rocm_weight_pitch"} and padded == [True]
