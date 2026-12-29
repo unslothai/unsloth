@@ -10005,6 +10005,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_truncation_w
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_vision_inputs))
 if trl_version >= Version("1.21.0"):
     RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_process_images))
+    RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_video_batch))
+    RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_generate_videos))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_vision_by_sample))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_unsplit_vision))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_videos_by_sample))
@@ -10013,8 +10015,6 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_has_video_ke
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_clean_video_prompts))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_prompt_key))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_video_inputs))
-RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_video_batch))
-RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_generate_videos))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_image_cell))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_reject_grpo_image_list))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_clear_stateful_mrope))
