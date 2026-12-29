@@ -8,7 +8,6 @@ import type { NodeConfig } from "../src/features/recipe-studio/types/index.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-// Stub the dialog module: the store needs only block definitions.
 register(
   `data:text/javascript,${encodeURIComponent(`export const resolve = (specifier, context, next) =>
     specifier === "./render-dialog"

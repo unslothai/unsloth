@@ -72,7 +72,6 @@ type RecipeStudioState = {
   auxNodePositions: Record<string, XYPosition>;
   llmAuxVisibility: Record<string, boolean>;
   configs: Record<string, NodeConfig>;
-  // Names on screen that are empty or taken; `configs` keeps the last usable name.
   nameDrafts: Record<string, string>;
   nameEdit: NameEdit | null;
   processors: RecipeProcessorConfig[];
@@ -860,7 +859,6 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
       return {
         nodes,
         edges: removed.edges,
-        // A removed block may have held a name another one waits for.
         ...(removedIds.length > 0 &&
           applyBlockNames(removed.configs, state.nameDrafts)),
         llmAuxVisibility,

@@ -9,7 +9,6 @@ type Configs = Record<string, NodeConfig>;
 
 export type NameEdit = { base: Configs; result: Configs };
 
-/** Renames blocks and their references; an empty or taken name stays a draft that references cannot follow. */
 export function applyBlockNames(
   base: Configs,
   names: Record<string, string>,
@@ -18,7 +17,6 @@ export function applyBlockNames(
     (id) => base[id] && base[id].name !== names[id],
   );
   const shown = Object.values(withDraftNames(base, names)).filter(
-    // Payloads never carry a source block's name, so it takes none.
     (config) => config.kind !== "seed",
   );
   const uses = new Map<string, number>();
@@ -40,7 +38,6 @@ export function applyBlockNames(
   }
 
   let configs = base;
-  // Through a placeholder, so two blocks can swap names.
   for (const id of ready) {
     configs = applyRenameToConfigs(configs, base[id].name, `\0${id}`);
   }
