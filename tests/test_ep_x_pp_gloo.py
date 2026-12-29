@@ -379,9 +379,10 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
     )
     for r in ranks:
         assert r["loss"] == pytest.approx(one["loss"], abs = 1e-4)
-        # One halved gradient tensor of the attention LoRA moves the norm by only 0.6%.
         assert r["norm"] == pytest.approx(one["norm"], rel = 3e-3 if mode == "attention-gc" else 1e-2)
-    _same_adapter(work, reference, f"{family}-{layout}-{mode}")
+    # Halving one lora_A gradient can move the norms by under 0.02%, the adapter by 4e-4 (4e-6 without it).
+    limit = 1e-4 if mode == "attention-gc" else 1e-3
+    _same_adapter(work, reference, f"{family}-{layout}-{mode}", limit)
 
 
 @pytest.mark.parametrize(
