@@ -182,6 +182,17 @@ def test_extra_trainable_targets_keep_default(ddp_env, attr):
     assert _helper()(_args(), model) is None
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_active_trainable_token_rows_default_to_false(ddp_env, tied):
+    rows = [1, 2] if tied else {"embed_tokens": [1, 2], "lm_head": [1, 2]}
+    model = _lora(_llama(tie_word_embeddings = tied), trainable_token_indices = rows)
+    assert _helper()(_args(), model) is False
+    assert _helper()(_args(ddp_find_unused_parameters = True), model) is True
+    # A trainable tensor outside those wrappers is not covered by the exception.
+    model.get_base_model().model.norm.weight.requires_grad_(True)
+    assert _helper()(_args(), model) is None
+
+
 def test_transformers_native_adapter_keeps_default(ddp_env):
     model = _llama()
     model.add_adapter(peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj"]))
