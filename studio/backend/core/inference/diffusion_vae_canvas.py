@@ -630,13 +630,7 @@ def canvas_decode(
         if race.prints is None:
             race.prints = prints
         elif race.prints != prints:
-            # Weights moved: graphs go stale; recording per render costs more, so decode eager.
-            vae._unsloth_canvas_graphs = False
-            for r in races.values():
-                if r.graphs is not None:
-                    r.graphs.drop()
-            races.clear()
-            stats["graph_off"] = "weights moved between decodes"
+            forget_moved(vae)
             race = None
     canvas = None
     ready = None
@@ -884,6 +878,15 @@ def release_graphs(vae: Any) -> None:
             r.graphs.drop()
             r.graphs = None
         r.reference = None
+
+
+def forget_moved(vae: Any) -> None:
+    """Weights that move once move at every render; recording per render costs more, so decode eager from here."""
+    if "_unsloth_canvas_races" not in vae.__dict__:
+        return
+    release_graphs(vae)
+    vae._unsloth_canvas_graphs = False
+    _stats(vae)["graph_off"] = "weights moved between decodes"
 
 
 def uninstall(vae: Any) -> None:
