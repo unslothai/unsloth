@@ -53,7 +53,7 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
   };
 }
 
-/** Every recommended model that edits and is not in the menu yet. None while one arrives: a second download would take over its state. */
+/** None while one arrives: a second download would take over its state. */
 export function editOffers(cards: readonly StarterCard[], models: readonly EditModel[], edits: (repoId: string) => boolean): StarterCard[] {
   if (models.some(({ kind }) => kind === "arriving")) return [];
   return cards.filter(
@@ -80,7 +80,6 @@ function BeforeAfter() {
 
 type Plan = DiffusionDownloadPlan | null;
 
-/** What each card would download, by its model; a card missing here is still being asked. */
 function useOfferPlans(cards: readonly StarterCard[]): ReadonlyMap<string, Plan> {
   const [plans, setPlans] = useState<ReadonlyMap<string, Plan>>(new Map());
   const asked = useRef(new Set<string>());
@@ -199,7 +198,6 @@ export function EditModelOffers({
   const cards = useEditOffers(models);
   const plans = useOfferPlans(cards);
   const planOf = (card: StarterCard) => plans.get(planKey(card.option));
-  // One this computer cannot load is no other choice.
   const rows = (title === null ? cards : cards.slice(1)).filter((card) => {
     const plan = planOf(card);
     return plan === undefined || (plan !== null && !plan.incompatible_reason);

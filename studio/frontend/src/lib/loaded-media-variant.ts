@@ -4,7 +4,6 @@
 import { ggufQuantLabel } from "@/features/model-picker/model-config/model-identity";
 import type { LoadedMedia } from "./loaded-media-name";
 
-/** Which quant row of the model list is the loaded one; undefined while nothing is loaded. */
 export function loadedMediaVariant(
   status: LoadedMedia | null | undefined,
 ): string | null | undefined {

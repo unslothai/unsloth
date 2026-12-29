@@ -105,7 +105,6 @@ interface ModelSelectorProps {
   loadedModelIdOverride?: string;
   /** Paired with `loadedModelIdOverride`; null means none. */
   loadedGgufVariantOverride?: string | null;
-  /** What the bar calls the loaded model, in place of its list row's name. */
   loadedName?: MediaName | null;
   externalModels?: ExternalModelOption[];
   value?: string;
