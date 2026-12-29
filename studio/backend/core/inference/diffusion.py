@@ -21370,9 +21370,12 @@ class DiffusionBackend:
             # the recorded CUDA graphs replay the bf16 multiply
             cuda_graph.reset_all(getattr(now, "cuda_graphs", ()))
             object.__setattr__(now, "speed_optims", (*now.speed_optims, gguf_int8.speed_optim()))
-            entry = (now.resolved or {}).get("transformer_quant")
+            say(gguf_int8.reason(now.gguf_filename))
+
+        def say(reason: str) -> None:
+            entry = (getattr(current(), "resolved", None) or {}).get("transformer_quant")
             if isinstance(entry, dict):
-                entry["reason"] = gguf_int8.reason(now.gguf_filename)
+                entry["reason"] = reason
 
         gguf_int8.check_on_idle(
             state.pipe,
@@ -21380,6 +21383,7 @@ class DiffusionBackend:
             self._generate_lock,
             renders = lambda: getattr(current(), "generation_count", 0),
             engaged = engaged,
+            refused = lambda: say(gguf_int8.REFUSED_REASON),
             logger = logger,
         )
 

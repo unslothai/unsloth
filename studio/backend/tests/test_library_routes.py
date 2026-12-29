@@ -4064,6 +4064,63 @@ def test_thumbnails_are_cached_by_version_and_attachments_have_them_too(client, 
     assert _thumbnail(client, "attachment:m:a").status_code == 404
 
 
+def _kept(client, item_id, *tags):
+    return client.get(
+        "/api/library/items/thumbnail",
+        params = {"id": item_id},
+        headers = {"If-None-Match": ", ".join(tags)},
+    )
+
+
+def test_a_kept_thumbnail_is_confirmed_without_decoding_it_again(client, monkeypatch):
+    import storage.studio_db as studio_db
+
+    data = base64.b64encode(_png(120, 90, "RGB")).decode("ascii")
+    content = [{"type": "image", "image": f"data:image/png;base64,{data}"}]
+    stored = {("m", "a"): {"type": "image", "contentType": "image/png", "content": content}}
+    monkeypatch.setattr(studio_db, "get_chat_attachment", lambda *ids: stored.get(ids))
+    [image] = _upload(client, ("a.png", _png(40, 30, "RGB"), "image/png"))
+    first = {item_id: _thumbnail(client, item_id) for item_id in (image, "attachment:m:a")}
+    tags = {item_id: response.headers["etag"] for item_id, response in first.items()}
+    assert len(set(tags.values())) == 2
+
+    library._THUMBNAILS.forget()
+    calls = []
+    real = library._decode
+    monkeypatch.setattr(library, "_decode", lambda *args: calls.append(args) or real(*args))
+    for item_id, tag in tags.items():
+        kept = _kept(client, item_id, '"other"', tag)
+        assert (kept.status_code, kept.content) == (304, b"")
+        for name in ("etag", "cache-control", "vary", "x-content-type-options"):
+            assert kept.headers[name] == first[item_id].headers[name]
+    assert calls == []
+    monkeypatch.setattr(library, "_account_key", lambda: "/another/studio.db")
+    assert _thumbnail(client, image).headers["etag"] == tags[image]
+    for tag in (tags["attachment:m:a"], '"other"', "", "*"):
+        sent = _kept(client, image, tag)
+        assert (sent.status_code, sent.content) == (200, first[image].content)
+
+    library.upload_path(_ref(image)).write_bytes(_png(30, 20, "RGB"))
+    changed = _kept(client, image, tags[image])
+    assert changed.status_code == 200 and changed.headers["etag"] != tags[image]
+    monkeypatch.setattr(library, "_THUMBNAIL_WIDTH", 320)
+    assert _kept(client, image, changed.headers["etag"]).status_code == 200
+
+
+def test_a_kept_thumbnail_is_not_confirmed_once_its_item_is_gone(client):
+    [image] = _upload(client, ("a.png", _png(40, 30, "RGB"), "image/png"))
+    tag = _thumbnail(client, image).headers["etag"]
+    assert _kept(client, image, tag).status_code == 304
+    assert _delete(client, image) == 200
+    assert _kept(client, image, tag).status_code == 404
+    assert (
+        _app(None)
+        .get("/api/library/items/thumbnail", params = {"id": image}, headers = {"If-None-Match": tag})
+        .status_code
+        == 401
+    )
+
+
 def _mint(client, item_id):
     return client.get("/api/library/items/stream-url", params = {"id": item_id})
 
@@ -4274,6 +4331,15 @@ def test_a_stream_link_reads_only_its_own_accounts_item(client, two_accounts):
     assert response.status_code == 404 and b"bob" not in response.content
     assert _stream(theirs_id, sign(alice, mine_id)).status_code == 401
     assert _stream(mine_id, sign(OWNER, mine_id)).status_code == 404
+
+
+def test_one_accounts_kept_thumbnail_is_not_confirmed_to_another(two_accounts, monkeypatch):
+    monkeypatch.setattr(library, "_attachment_media", lambda _ref: ("image/png", _png(8, 8, "RGB")))
+    alice, bob = two_accounts
+    with _account_client(alice) as as_alice, _account_client(bob) as as_bob:
+        tag = _thumbnail(as_alice, "attachment:m:a").headers["etag"]
+        assert _kept(as_alice, "attachment:m:a", tag).status_code == 304
+        assert _kept(as_bob, "attachment:m:a", tag).status_code == 200
 
 
 @pytest.mark.parametrize("in_project", [False, True])
