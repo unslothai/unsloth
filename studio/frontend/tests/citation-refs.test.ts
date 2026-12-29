@@ -208,6 +208,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
     `labels = ["1"]; return ['2'];`,
     "values = ([1, 2]); array = np.array([1,2])",
     "values = np.array([1, 2], dtype=int); plot(x, [1, 2]);",
+    "print(values[1], values[2])",
     "Set coords[1, 2] += 20.",
     "Use values[1] + values[2] for the total. Return x[1] * y[2].",
     "if values[1] != 0: return values[1] // 2 + (values[2] << 2)",
@@ -230,6 +231,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
   assert.equal(withoutSourceMarks("Clauses [1, 2] govern the rent [1].", rules), "Clauses [1, 2] govern the rent.");
   assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
   assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
+  assert.equal(withoutSourceMarks("Try [1]. Use `values[2]", LEASE), "Try. Use `values[2]");
   const code = [{ number: 1, text: "Read argv[1], grid[1] and grid[1][2]." }, LEASE[1]];
   assert.equal(withoutSourceMarks("資料【1】です。 Run [1] now.", code), "資料です。 Run now.");
   assert.equal(

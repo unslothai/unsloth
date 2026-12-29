@@ -343,7 +343,7 @@ function belongsToText(
   if (subscript) {
     if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
     if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
-    if (/[\w)\]]\((?:[^()]*,)?[ \t]*$/.test(before)) return true;
+    if (/[\w)\]]\((?:[^()]*,)?[ \t]*[\w.]*$/.test(before)) return true;
     if (
       /[\p{L}\p{N}_-]$/u.test(before) &&
       /^[ \t]*(?:[!?:+\-*/%&|^<>@]{0,3}=|[+\-*/%&|^<>@]{1,3}[ \t]*[\w('"\[+-])/.test(after)
@@ -425,7 +425,9 @@ export function withoutSourceMarks(
     }
     if (node.type !== "text" || !node.position) return;
     const text = shown.slice(start, end);
+    const unfinishedCode = text.search(/(?<!\\)`/);
     for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT)) {
+      if (unfinishedCode >= 0 && index > unfinishedCode) break;
       let from = start + index;
       const to = from + marks.length;
       if (literal.some(([open, close]) => open < from && from < close)) continue;
