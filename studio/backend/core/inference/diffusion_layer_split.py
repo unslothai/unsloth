@@ -37,6 +37,7 @@ LAZY_CLASSES: frozenset[str] = frozenset(
         "MOSSImageTransformer",
         "ChromaTransformer2DModel",
         "CosmosTransformer3DModel",
+        "Cosmos3OmniTransformer",
     }
 )
 # Block lists that run in another order than registered; forward order enters each card once.

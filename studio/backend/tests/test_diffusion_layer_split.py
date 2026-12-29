@@ -418,17 +418,60 @@ def _small_ideogram46():
     )
 
 
+def _small_cosmos3():
+    from diffusers import Cosmos3OmniTransformer
+
+    dit = Cosmos3OmniTransformer(
+        head_dim = 16,
+        hidden_size = 32,
+        intermediate_size = 64,
+        latent_channel = 4,
+        num_attention_heads = 2,
+        num_hidden_layers = 4,
+        num_key_value_heads = 1,
+        patch_latent_dim = 16,
+        vocab_size = 50,
+        rope_axes_dim = (4, 2, 2),
+    )
+    picture = torch.arange(4, 8)
+    return dit, dict(
+        input_ids = torch.arange(4),
+        text_indexes = torch.arange(4),
+        position_ids = torch.arange(8).expand(3, 8),
+        und_len = 4,
+        sequence_length = 8,
+        vision_tokens = [torch.randn(1, 4, 1, 4, 4)],
+        vision_token_shapes = [(1, 2, 2)],
+        vision_sequence_indexes = picture,
+        vision_mse_loss_indexes = picture,
+        vision_timesteps = torch.full((4,), 500.0),
+        vision_noisy_frame_indexes = [torch.tensor([0])],
+    )
+
+
 @pytest.mark.parametrize(
     "build",
-    [_small_moss, _small_moss_batch, _small_chroma, _small_anima, _small_ideogram46],
+    [
+        _small_moss,
+        _small_moss_batch,
+        _small_chroma,
+        _small_anima,
+        _small_ideogram46,
+        _small_cosmos3,
+    ],
     ids = lambda f: f.__name__[7:],
 )
 def test_a_cut_denoiser_hands_its_blocks_results_straight_on(monkeypatch, build):
     torch.manual_seed(0)
     dit, call = build()
     dit = dit.eval()
-    with torch.inference_mode():
-        reference = dit(**call, return_dict = False)[0]
+
+    def draw():
+        with torch.inference_mode():
+            out = dit(**call, return_dict = False)[0]
+        return out[0] if isinstance(out, list) else out
+
+    reference = draw()
     blocks = ls.find_blocks(dit)
     main_list = next(g for _, g, _ in blocks if g in ("layers", "transformer_blocks"))
     mine = [q for q, g, _ in blocks if g == main_list]
@@ -441,12 +484,10 @@ def test_a_cut_denoiser_hands_its_blocks_results_straight_on(monkeypatch, build)
     split = ls._Split(dit, torch.device("cuda", 0), type(dit).__name__ in ls.LAZY_CLASSES)
     ls._install_boundary(dit, plan, blocks, split)
     rec = _Recorder(monkeypatch)
-    with torch.inference_mode():
-        out = dit(**call, return_dict = False)[0]
-    assert torch.equal(out, reference)
+    assert torch.equal(draw(), reference)
     # to card 2 once, and home once at the end of each block list there; MOSS-Image runs its rows one by one
     lists_on_card_2 = len({g for q, g, _ in blocks if q not in before})
-    rows = call["hidden_states"].shape[0]
+    rows = 2 if build is _small_moss_batch else 1
     assert rec.out_moves == (["cuda:1"] + ["cuda:0"] * lists_on_card_2) * rows
     assert split.lazy_calls == 1 and split.eager_calls == 0
 
