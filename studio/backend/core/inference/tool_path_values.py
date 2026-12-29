@@ -581,7 +581,9 @@ class _Values:
         values = self._read(callee, "return", scope, _START, _NEVER)
         sent = self._sent.get((id(node), callee), [None])
         lines_up = len(callee.held.get("return", ())) == 1 and len(values) == len(callee.rows)
-        return [values[i] for i in sent] if lines_up and None not in sent else values
+        if lines_up and None not in sent:
+            return [values[i] for i in sent]
+        return list(map(_maybe, values)) if len(callee.rows) > 1 else values
 
     def _text_rows(self, pieces, scope):
         if sum(len(values) > 1 for values in pieces.values()) < 2:
@@ -629,7 +631,7 @@ class _Values:
 
     def _pass_on(self, node, scope, at) -> None:
         args: "list[list]" = []
-        named: "dict[str, list]" = {}
+        named: "dict[str | None, list]" = {}
         for argument in node.args:
             if isinstance(argument, ast.Starred):
                 held = self._values(argument.value, scope)[:1]
@@ -641,6 +643,8 @@ class _Values:
             if keyword.arg is not None:
                 named[keyword.arg] = values
                 continue
+            if not values or not all(isinstance(v, _Pairs) for v in values):
+                named[None] = [None]
             for key, item in (pair for v in values if isinstance(v, _Pairs) for pair in v):
                 named.setdefault(key, []).append(item)
         own = self._scopes_in(node.func, scope)
@@ -686,9 +690,8 @@ class _Values:
         if spec.kwarg is not None:
             explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
             extra = {key: values for key, values in named.items() if key not in explicit}
-            given[spec.kwarg.arg] = [
-                _Pairs(zip(extra, row)) for row in _rows(extra.values()) or [()]
-            ]
+            options = _rows(extra.values()) or [(None,) * len(extra)]
+            given[spec.kwarg.arg] = [_Pairs(zip(extra, row)) for row in options]
             names.append(spec.kwarg.arg)
         sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
         rows = self._kept(dict.fromkeys([*callee.rows, *sent]))
@@ -768,7 +771,16 @@ class _Values:
                 text = ast.Call(ast.Name("Path"), [text], [])
             func = ast.Attribute(text, func.attr)
         count = len(node.args)
-        keywords = [ast.keyword(k.arg, value) for k, value in zip(node.keywords, code[count:])]
+        keywords = []
+        for kw, value, raw in zip(node.keywords, code[count:], row[count:]):
+            if (
+                kw.arg is None
+                and isinstance(raw, _Pairs)
+                and all(isinstance(k, str) and isinstance(v, str) for k, v in raw)
+            ):
+                keywords.extend(ast.keyword(k, _as_code(v)) for k, v in raw)
+            else:
+                keywords.append(ast.keyword(kw.arg, value))
         return ast.Call(func, code[:count], keywords)
 
 

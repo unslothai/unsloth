@@ -207,10 +207,25 @@ def test_ambiguous_instance_paths_do_not_get_write_access():
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+@pytest.mark.parametrize("options", ["opts.get('mode', 'r')", "**opts"])
 @pytest.mark.parametrize("kwargs", ["", ", mode='r'", ", **{'mode': 'rb'}"])
-def test_keyword_rest_preserves_read_mode(kwargs):
-    code = f"def read(path, **opts):\n    open(path, opts.get('mode', 'r'))\nread('{_A}'{kwargs})"
+def test_keyword_rest_preserves_read_mode(options, kwargs):
+    code = f"def read(path, **opts):\n    open(path, {options})\nread('{_A}'{kwargs})"
     assert _host_path_operands("python", code) == [(_A, False)]
+
+
+@pytest.mark.parametrize("options", ["mode='w'", "**unknown", "mode=unknown"])
+def test_forwarded_write_or_unknown_mode(options):
+    code = f"def save(p, **opts): open(p, **opts)\nsave('{_A}', {options})"
+    assert _host_path_operands("python", code) == [(_A, True)]
+
+
+def test_unaligned_returns_are_not_definite_writes():
+    code = (
+        "def file(p):\n    if p is None: return 'default.txt'\n    return p\n"
+        f"print(file('{_A}'))\nopen(file('{_B}'), 'w')"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
 @pytest.mark.parametrize("alias", ["from io import open as read", "read = open"])
