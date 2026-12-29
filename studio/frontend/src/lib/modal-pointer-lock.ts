@@ -11,7 +11,6 @@ export const MODAL_LOCK_LOWER_ATTR = "data-modal-lock-lower";
 const THREAD_ROOT_CLASS = "aui-thread-root";
 const LAYER_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox"]);
 const LAYER_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
-const RADIX_LAYER_SELECTOR = `:is(${LAYER_SELECTOR})[data-state]`;
 
 type Attr =
   | typeof MODAL_LOCK_THREAD_ATTR
@@ -127,7 +126,6 @@ export function watchModalPointerLock(doc: Document = document): () => void {
     marks: new Map(),
     lower: new Set(),
     structure: new MutationObserver(() => {
-      read();
       if (watcher.locked) syncStructure(doc, watcher);
     }),
     layers: new MutationObserver((records) => {
@@ -138,8 +136,6 @@ export function watchModalPointerLock(doc: Document = document): () => void {
   };
   watchers.set(doc, watcher);
   const read = () => {
-    // Radix keeps the lock when a menu closes with the dialog it sits in.
-    if (isBodyLocked(doc) && !doc.body.querySelector(RADIX_LAYER_SELECTOR)) doc.body.style.pointerEvents = "";
     const next = isBodyLocked(doc);
     if (next === watcher.locked) return;
     if (next) lock(doc, watcher);
