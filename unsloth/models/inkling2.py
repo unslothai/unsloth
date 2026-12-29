@@ -545,10 +545,17 @@ def save_inkling2_merged_16bit(
     source = getattr(base.config, "_name_or_path", None)
     if not source:
         raise RuntimeError("Unsloth: cannot find the Inkling 2 base checkpoint to merge into.")
+    revision = getattr(base.config, "_commit_hash", None)
     loaded_from = source
+    if getattr(model, "_unsloth_hub_subfolder", None):
+        from ..save import _subfolder_merge_base
+        subfolder = _subfolder_merge_base(model, token)
+        if subfolder:
+            source, revision = subfolder(), None
+            loaded_from = source if subfolder.code_root else loaded_from
     source, revision = inkling2_merge_source(
         source,
-        getattr(base.config, "_commit_hash", None),
+        revision,
         token = token,
         save_directory = None if push_to_hub else save_directory,
     )

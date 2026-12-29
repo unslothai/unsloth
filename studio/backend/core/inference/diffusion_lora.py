@@ -1247,6 +1247,41 @@ def _native_lora_family(family: Optional[str]) -> str:
     return next((base for base in ("flux.1", "flux.2", "flux.3") if fam.startswith(base)), fam)
 
 
+_FLUX3_QKV_RE = re.compile(r"^(.+\.)qkv(\..+)$")
+
+
+def _flux3_split_names(key: str) -> list[str]:
+    fused = _FLUX3_QKV_RE.match(key)
+    return [f"{fused[1]}{c}_proj{fused[2]}" for c in "qkv"] if fused else [key]
+
+
+def _flux3_split_qkv_header(header: dict) -> dict:
+    """The engine has no qkv layer. The three names share A's bytes, which sd.cpp reads and strict safetensors refuses."""
+    out: dict = {}
+    for key, info in header.items():
+        names = _flux3_split_names(key)
+        parts = [info] * len(names)
+        if len(names) == 3 and re.search(r"\.(?:lora_B|lora_up)\.", key):
+            rows, *rest = info["shape"]
+            start, end = info["data_offsets"]
+            size = (end - start) // 3
+            if rows % 3 or size * 3 != end - start:
+                raise ValueError("a qkv layer that is not three equal parts")
+            parts = [
+                {
+                    **info,
+                    "shape": [rows // 3, *rest],
+                    "data_offsets": [start + i * size, start + (i + 1) * size],
+                }
+                for i in range(3)
+            ]
+        for name, part in zip(names, parts):
+            if name in out or (len(names) == 3 and name in header):
+                raise ValueError("two tensors name the same layer")
+            out[name] = part
+    return out
+
+
 def _dotted_kohya_name(name: str, fam: str) -> str:
     for prefix in _KOHYA_LORA_PREFIXES:
         if name.startswith(prefix):
@@ -1451,6 +1486,12 @@ def _check_native_lora(
         raise LoraSelectionError(
             f"{name} adapts Krea 2's q, k and v as one layer, which the native sd.cpp engine cannot apply."
         )
+    if _native_lora_family(family) == "flux.3" and any(
+        re.search(r"\.qkv\.(?:lokr|hada)_", key) for key in stems
+    ):
+        raise LoraSelectionError(
+            f"{name} adapts q, k and v as one layer with a LoKr / LoHa, which the {engine} engine cannot apply to {family}."
+        )
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
         raise LoraSelectionError(
@@ -1613,9 +1654,18 @@ def write_native_lora_copy(
             raise ValueError("two tensors name the same layer")
         if known:
             _check_native_lora(original, family, name, flux2_inner_dim)
+        flux3 = _native_lora_family(family) == "flux.3"
+        if flux3:
+            header = _flux3_split_qkv_header(header)
         extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
         scales = {
-            **{native_lora_key(k, family): v for k, v in _metadata_scales(original).items()},
+            **{
+                key: v
+                for k, v in _metadata_scales(original).items()
+                for key in (_flux3_split_names if flux3 else lambda k: [k])(
+                    native_lora_key(k, family)
+                )
+            },
             **_rank_one_scales(src, 8 + header_len, header),
         }
         scale_bytes = struct.pack(f"<{len(scales)}f", *scales.values())

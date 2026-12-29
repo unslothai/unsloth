@@ -94,6 +94,27 @@ def test_lora_init_uses_the_requested_seed(peft_calls, branch):
     assert [c["random_state"] for c in peft_calls] == [42]
 
 
+@pytest.mark.parametrize("checkpointing", ["none", "unsloth"])
+@pytest.mark.parametrize("language", [True, False])
+def test_vision_only_lora_keeps_a_gradient_for_chats_without_pictures(
+    peft_calls, language, checkpointing
+):
+    enabled = []
+    t = tmod.UnslothTrainer()
+    t.is_vlm = True
+    t.model = types.SimpleNamespace(
+        config = types.SimpleNamespace(),
+        named_modules = lambda: iter(()),
+        enable_input_require_grads = lambda: enabled.append(True),
+    )
+
+    assert t.prepare_model_for_training(
+        finetune_language_layers = language, use_gradient_checkpointing = checkpointing
+    )
+
+    assert bool(enabled) is (not language and checkpointing == "none")
+
+
 def test_lora_init_seed_defaults_to_3407(peft_calls):
     t = tmod.UnslothTrainer()
     t.model = types.SimpleNamespace(config = types.SimpleNamespace())
