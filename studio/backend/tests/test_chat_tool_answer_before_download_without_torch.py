@@ -8,6 +8,7 @@ import pytest
 
 from core.inference import ensure_model, media_switch_backends
 from core.inference.load_policy import LoadPolicy
+from core.inference.torch_free import TORCH_REQUIRED_MSG
 from studio_mcp import loading, model_downloads
 from studio_mcp.outputs import DownloadRef, LoadResult
 from utils import hardware
@@ -22,6 +23,7 @@ from .test_studio_tools_chat import (  # noqa: F401  (fixtures)
     studio_home,
 )
 
+START = model_downloads.start
 H3 = ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va-Q4_K_M.gguf")
 pytestmark = pytest.mark.usefixtures("isolated_auth", "studio_home", "server_loop")
 
@@ -42,7 +44,13 @@ def ask(monkeypatch):
     monkeypatch.setattr(loading, "load_media", load)
     monkeypatch.setattr(ensure_model, "current_load_policy", lambda: LoadPolicy.BESIDE_ONLY)
     models = [{"id": repo, "kind": kind} for kind, (repo, _name) in [*PICKS.items(), ("video", H3)]]
-    routes = {**chat_tools.CATALOG, ("GET", "/api/inference/media/catalog"): {"models": models}}
+    models += [{"id": chat_tools.FLUX, "kind": "image"}]
+    needs_torch = {"entries": [], "incompatible_reason": TORCH_REQUIRED_MSG}
+    routes = {
+        **chat_tools.CATALOG,
+        ("GET", "/api/inference/media/catalog"): {"models": models},
+        ("POST", "/api/inference/images/download-plan"): needs_torch,
+    }
     chat_tools.studio(monkeypatch, routes)
 
     def call(kind):
@@ -102,6 +110,16 @@ def test_a_video_model_without_a_size_is_refused_before_its_download(
     else:
         assert began == [H3[0]] * 2, said
         assert after.status_code == 200, after.text
+
+
+def test_a_model_that_needs_pytorch_is_not_answered_with_a_setting(pc, ask, monkeypatch):
+    monkeypatch.setitem(PICKS, "image", (chat_tools.FLUX, None))
+    monkeypatch.setattr(model_downloads, "start", START)
+    pc.machine("windows-cuda")
+    pc.mode("off")
+    assert pc.load("chat").status_code == 200
+    said, _began = ask("image")
+    assert said.count("needs PyTorch") == 2 and "When they fit" not in said, said
 
 
 def test_with_two_cards_the_load_decides(pc, ask, monkeypatch):

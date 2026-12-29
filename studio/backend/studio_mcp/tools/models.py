@@ -435,8 +435,11 @@ async def _refuse_certain_chat_unload(
         media_load_keeps_chat,
     )
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.torch_free import torch_absent
     from utils.multi_model_settings import get_multi_model_mode
 
+    if torch_absent() and not placement.is_gguf(model, None):
+        return  # The download plan says that it needs PyTorch, which no setting changes.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
         unsized = await asyncio.to_thread(_unsized_beside_chat, owner, model)
