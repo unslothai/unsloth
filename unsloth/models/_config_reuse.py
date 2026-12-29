@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+# One config for several trainers: what a trainer fills in for its model stays with that trainer.
+
 import contextlib
 import copy
 import os
@@ -35,6 +37,7 @@ _FIELDS = (
 )
 # Resolved from each trainer's train rows, so a copied config drops them.
 _FROM_ROWS = ("_unsloth_completion_only_loss", "_unsloth_resolved_completion_only")
+# id(config) -> (weak reference, {field: (caller's value, filled value)}, what the model decides).
 # Kept off the config, which is saved in training_args.bin and sent to worker processes.
 _FILLED = {}
 

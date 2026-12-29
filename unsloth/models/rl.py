@@ -4761,6 +4761,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         RLTrainer_name = RLTrainer_name,
         __RLTrainer_doc__ = __RLTrainer_doc__,
         RLTrainer_arguments = RLTrainer_arguments,
+        # SFT asks in unsloth/trainer.py, before the packing choice, which can build the trainer twice.
         RLTrainer_config_reuse = ""
         if trainer_file == "sft_trainer"
         else "        args = config_for_trainer(args, locals().get('model'))\n",
