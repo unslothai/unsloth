@@ -55,8 +55,9 @@ async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ 
   let state = await latest(projectId);
   const { defaultBranch } = await getPullTarget(projectId);
   if (state.mainBranch || state.branch === defaultBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
-  if (draft.commit && state.changed > state.leftOut)
-    await gitCommit(projectId, { message: draft.title, paths: draft.pathsIn(state), head: state.head });
+  const paths = draft.pathsIn(state);
+  if (draft.commit && state.changed > state.leftOut && paths?.length !== 0)
+    await gitCommit(projectId, { message: draft.title, paths, head: state.head });
   state = await latest(projectId);
   const { branch, head } = state;
   if (!branch || !head) throw new Error();

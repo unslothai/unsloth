@@ -104,6 +104,10 @@ test("Create PR leaves out a private or large file its window had not heard of",
   const window = await openWindow({ changed, unticked: ["notes.md"], fresh });
   await window.submit();
   assert.deepEqual(window.commits, [["one.txt"]]);
+
+  const only = await openWindow({ changed: files(".env", "notes.md"), unticked: ["notes.md"], fresh: { secret: [".env"], leftOut: 1 } });
+  await only.submit();
+  assert.deepEqual([only.commits, only.pushes.length], [[], 1], "with nothing left to commit, the earlier commits still go");
 });
 
 test("Create PR sends only the commits when every file was unticked", async () => {
