@@ -196,6 +196,35 @@ def test_restore_keeps_only_skill_scripts_executable(root):
     assert all(not path.stat().st_mode & 0o111 for path in data)
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX file permissions")
+@pytest.mark.parametrize("layout", ["ordinary", "other drive", "docker", "managed"])
+def test_only_the_owner_can_open_a_restored_skill(root, monkeypatch, layout):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    skill = folder / "mine"
+    _write(skill / "SKILL.md", b"text")
+    _write(skill / "references/deep/notes.md", b"text")
+    made = _back_up(root)
+    shutil.rmtree(skill)
+    if layout == "other drive":
+        real = os.rename
+
+        def rename(source, target):
+            if folder in Path(target).parents and folder not in Path(source).parents:
+                raise OSError(18, "Invalid cross-device link")
+            real(source, target)
+
+        monkeypatch.setattr(restore.os, "rename", rename)
+    usual = os.umask(0o022)
+    try:
+        restore.stage(made)
+        assert _restart()["ok"]
+    finally:
+        os.umask(usual)
+    folders = (skill, skill / "references", skill / "references/deep")
+    assert [oct(stat.S_IMODE(path.stat().st_mode)) for path in folders] == ["0o700"] * 3
+
+
 def _personal():
     return {s["name"]: s["enabled"] for s in skills.list_skills() if s["source"] == "agents"}
 

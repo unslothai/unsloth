@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -207,6 +207,9 @@ def stage(
                 _point_documents_here(rag, root / prefix / "rag" / "uploads")
         if os.name != "nt":
             for directory, _, _ in os.walk(staged, topdown = False):
+                if contents.is_skill(Path(directory).relative_to(staged).as_posix()):
+                    with suppress(OSError):
+                        os.chmod(directory, 0o700)
                 _sync_folder(Path(directory))
         _write_json(
             folder / _MARKER,
