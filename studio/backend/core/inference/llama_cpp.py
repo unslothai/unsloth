@@ -10471,7 +10471,7 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 # llama.cpp keep-alive against Windows down-clocking; one GPU, full offload only (unslothai/llama.cpp#610).
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
-# Off by default: +2 to 4% decode on one RTX 5090, but 3 to 4 times slower on some Windows PCs (#24671, #23585).
+# Off by default: +2-4% decode on one RTX 5090, but 3-4x slower on some Windows PCs (#24671, #23585).
 _WIN_CUDA_KEEPALIVE_DEFAULT = False
 # Off on Qwen4: the prompt pause slows b13559's 8K-32K prompts and decode.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
