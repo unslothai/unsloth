@@ -73,6 +73,8 @@ __all__ = [
     "check_mixed_gpu_placement",
     "resolve_encoder_attention_implementation",
     "_set_attn_impl",
+    "explain_router_option_error",
+    "move_router_options_onto_config",
     "set_task_config_attr",
     "patch_fast_lora",
     "validate_loftq_config",
@@ -2465,6 +2467,40 @@ def set_task_config_attr(config, field_name, value):
         and (isinstance(text_config, dict) or hasattr(text_config, "__dict__"))
     ):
         _config_set(text_config, field_name, value)
+
+
+_ROUTER_OPTIONS = ("output_router_logits", "router_aux_loss_coef")
+
+
+def move_router_options_onto_config(config, kwargs):
+    """With `config` given, transformers would pass these to the model's __init__, which refuses them."""
+    try:
+        text_config = config.get_text_config()
+    except Exception:
+        text_config = getattr(config, "text_config", None)
+    for name in _ROUTER_OPTIONS:
+        if kwargs.get(name) is None:
+            kwargs.pop(name, None)
+            continue
+        owners = [c for c in (config, text_config) if hasattr(c, name)]
+        if owners:
+            value = kwargs.pop(name)
+            if name == "router_aux_loss_coef":
+                value = float(value)  # transformers 5 configs refuse an int 0.
+            for owner in owners:
+                setattr(owner, name, value)
+
+
+def explain_router_option_error(error, config):
+    name = next(
+        (n for n in _ROUTER_OPTIONS if f"unexpected keyword argument '{n}'" in str(error)), None
+    )
+    if name is None:
+        return None
+    return TypeError(
+        f"Unsloth: `{name}` cannot be set for {getattr(config, 'model_type', None) or 'this'} models: "
+        f"their config has no such setting in this transformers version. Load without `{name}`."
+    )
 
 
 def _iter_attention_configs(config, seen = None):
