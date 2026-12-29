@@ -832,6 +832,7 @@ export function StartChips({
   onStory: () => void;
   onPodcast: () => void;
 }) {
+  const picked = useRef<(() => void) | null>(null);
   if (hint)
     return (
       <button
@@ -893,9 +894,22 @@ export function StartChips({
             <HugeiconsIcon icon={BookOpen02Icon} strokeWidth={1.75} />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="create-menu w-44">
+        <DropdownMenuContent
+          align="start"
+          className="create-menu w-44"
+          // A page opened before the menu is gone loses the focus, and Escape with it.
+          onCloseAutoFocus={() => {
+            picked.current?.();
+            picked.current = null;
+          }}
+        >
           {ways.map(({ label, icon, run }) => (
-            <DropdownMenuItem key={label} onSelect={run}>
+            <DropdownMenuItem
+              key={label}
+              onSelect={() => {
+                picked.current = run;
+              }}
+            >
               <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
               {label}
             </DropdownMenuItem>

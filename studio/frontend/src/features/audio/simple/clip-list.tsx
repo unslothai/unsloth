@@ -248,7 +248,8 @@ export function ClipList({
         })}
       </ul>
       {words && found.length === 0 && (
-        <p className="px-2.5 py-6 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
+        // WebKit sizes the column to the unbroken word without min-w-0.
+        <p className="min-w-0 px-2.5 py-6 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
           Nothing called “{words}”.
         </p>
       )}
