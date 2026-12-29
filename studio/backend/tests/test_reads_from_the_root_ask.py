@@ -2,7 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import os
-import time
 
 import pytest
 
@@ -295,15 +294,20 @@ def test_backtick_lexing_does_not_repeat_substitutions(monkeypatch):
 
 
 @pytest.mark.parametrize("line", ["{}", "for n in 1; do {}; done", "(ls; {})"])
-def test_many_searches_in_one_line_stay_fast(line):
-    def seconds(count):
-        best = 9.0
-        for turn in range(3):
-            command = line.format("; ".join(["find / -name nvcc"] * (count + turn)))
-            start = time.process_time()
-            _reaches_host_paths("terminal", command)
-            best = min(best, time.process_time() - start)
-        return best
+def test_many_searches_scan_a_linear_number_of_tokens(line, monkeypatch):
+    from core.inference import tools
 
-    seconds(20)
-    assert seconds(1600) < 8 * max(seconds(400), 0.02)
+    visits = 0
+    signs = tools._path_gate._shell_signs
+
+    def counted(tokens, index):
+        nonlocal visits
+        visits += 1
+        return signs(tokens, index)
+
+    monkeypatch.setattr(tools._path_gate, "_shell_signs", counted)
+    command = line.format("; ".join(["find / -name nvcc"] * 400))
+    text, tokens = next(tools._host_path_lexings(command))
+    found = tools._path_gate._terminal_path_operands(tokens, text)
+    assert ("/**", False) not in found
+    assert 0 < visits <= 3 * len(tokens)
