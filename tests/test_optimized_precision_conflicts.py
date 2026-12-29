@@ -9,6 +9,7 @@ import inspect
 import fnmatch
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -279,6 +280,7 @@ def loader():
         _get_dtype = lambda dtype: dtype,
         _revision_for_tokenizer_repo = lambda *args: None,
         _raise_if_modeling_ignores_config = lambda *args: None,
+        default_group_made_here = nullcontext,
         raise_if_fast_inference_under_fsdp2 = lambda fast_inference: None,
         _vllm_will_load_weights = lambda *args: False,
         _refuse_network_share_raw_adapter_base = lambda *args, **kwargs: None,
