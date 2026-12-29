@@ -437,24 +437,27 @@ def _load_identity(device_id: int | str, file_id: int | str) -> tuple[int, int]:
 
 def _stable_identity(path: str, identity: tuple[int, int]) -> str | None:
     stable = project_working_folder_stable_identity(path, identity)
-    # Adding the folder again in an older build changes the anchor and retires the stable identity.
+    # Older builds only update device and inode on reauthorization.
     return f"{identity[0]}:{identity[1]}|{stable}" if stable else None
 
 
 def _current_root_identity(folder: dict) -> tuple[int, int]:
     saved = _load_identity(folder["root_device"], folder["root_inode"])
-    anchor, _, known = (folder["root_stable_identity"] or "").partition("|")
     identity = _root_identity(folder["path"])
     stable = _stable_identity(folder["path"], identity)
     same = identity == saved
+    previous = folder["root_stable_identity"]
+    if same and stable == previous:
+        return identity
+    anchor, _, known = (previous or "").partition("|")
     if stable and known and anchor == f"{saved[0]}:{saved[1]}":
         current = stable.partition("|")[2]
-        # A network drive or a container (device major 0) can get a new disk ID by itself.
+        # Network and container filesystems (major 0) can change IDs in place.
         other_disk = os.major(identity[0]) and known.split(":")[:2] != current.split(":")[:2]
         same = (same and not other_disk) or same_working_folder(known, current)
     if not same:
         raise RuntimeError("Linked folder root identity changed")
-    if stable and stable != folder["root_stable_identity"]:
+    if stable:
         with closing(rag_db.get_connection()) as conn:
             conn.execute(
                 "UPDATE linked_folders SET root_device=?, root_inode=?, root_stable_identity=? "

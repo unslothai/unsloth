@@ -1094,7 +1094,7 @@ def test_reauthorizing_same_path_refreshes_root_identity_and_retains_mappings(
 @pytest.fixture
 def disk(monkeypatch):
     if not hasattr(os, "makedev"):
-        pytest.skip("Windows gives no disk ID")
+        pytest.skip(reason = "These disk-number cases require POSIX device IDs")
     disk = SimpleNamespace(major = 8, number = 0, uuid = "first")
     root_identity = folder_sync._root_identity
 
@@ -1106,6 +1106,7 @@ def disk(monkeypatch):
         folder_sync,
         "project_working_folder_stable_identity",
         lambda path, identity: disk.uuid and f"fsid:{disk.uuid}:{identity[1]}",
+        raising = False,
     )
     return disk
 
@@ -1193,7 +1194,7 @@ def test_another_disk_or_folder_at_the_path_is_refused(
         try:
             source.symlink_to(moved, target_is_directory = True)
         except OSError:
-            pytest.skip("directory symlinks are unavailable")
+            pytest.skip(reason = "This filesystem cannot create directory symlinks")
     else:
         (source / "other.txt").write_text("shared other", encoding = "utf-8")
     disk.number, disk.uuid = number, uuid
