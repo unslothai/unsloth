@@ -3363,7 +3363,9 @@ def _has_contact(text: str) -> bool:
 
 def _footer_link_words(link: re.Match[str]) -> str:
     # "Call us" needs its number, a printed number doesn't.
-    only_in_target = link[2].lower().startswith(("tel:", "mailto:")) and not _has_contact(link[1][:200])
+    only_in_target = link[2].lower().startswith(("tel:", "mailto:")) and not _has_contact(
+        link[1][:200]
+    )
     return link[0] if only_in_target else link[1]
 
 
