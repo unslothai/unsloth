@@ -100,6 +100,7 @@ from .models._utils import (
     lora_saved_relative_to_original_base,
     map_through_disk,
 )
+from ._lora_gguf_converter import LORA_CONVERTER_RUNNER as _LORA_CONVERTER_RUNNER
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
@@ -7301,20 +7302,6 @@ def save_lora_to_custom_dir(model, tokenizer, save_directory):
         push_to_hub = False,
     )
 
-
-# Runs convert_lora_to_gguf.py with the `ndim` its LoRA tensors lack (the Muse Glimmer mapping reads it).
-_LORA_CONVERTER_RUNNER = """
-import os, sys
-path = sys.argv[1]
-sys.argv, sys.path[0], __file__ = sys.argv[1:], os.path.dirname(path), path
-with open(path, encoding = "utf-8") as f:
-    source = f.read()
-method = "    def dim(self) -> int:\\n"
-if "def ndim(self)" not in source:
-    ndim = "    @property\\n    def ndim(self) -> int:\\n        return len(self.shape)\\n\\n"
-    source = source.replace(method, ndim + method, 1)
-exec(compile(source, path, "exec"))
-"""
 
 # Valid output float types for llama.cpp's convert_lora_to_gguf.py.
 _LORA_GGUF_OUTTYPES = ("f32", "f16", "bf16", "q8_0", "auto")

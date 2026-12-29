@@ -274,3 +274,67 @@ def test_install_gives_unsloth_zoo_the_hook(monkeypatch):
     monkeypatch.setattr(zoo_utils, "EAGER_FORWARD_HOOK", [None])
     assert D.install_generic_nf4_decode()
     assert zoo_utils.EAGER_FORWARD_HOOK[0] is D._compiled_forward_steps_aside
+
+
+class _Layer(torch.nn.Module):
+    """A 4-bit layer whose config computes in bf16, asking the fp16 way first."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight, self.bias, self.compute_dtype = torch.eye(IN), None, torch.bfloat16
+
+    def forward(self, x):
+        out = D._in_fp16(self, x, None)
+        return x * 1 if out is None else out
+
+
+@pytest.fixture
+def fp16_launches(monkeypatch):
+    taken = []
+
+    def launch(x, weight, quant_state, bias):
+        taken.append(x.dtype)
+        return x.unsqueeze(1).clone()
+
+    monkeypatch.setattr(D.K, "_SHIM_T4", {None})  # the index of a CPU tensor's device
+    monkeypatch.setattr(D.K, "shim_one_launch_again", lambda *args: None)
+    monkeypatch.setattr(D.K, "_shim_one_launch", launch)
+    return taken
+
+
+def test_every_layer_of_an_fp16_model_answers_in_fp16_on_a_card_without_bf16(fp16_launches):
+    model = torch.nn.Sequential(*(_Layer() for _ in range(5))).eval()
+    x = torch.randn(2, 3, IN, dtype = torch.float16)
+    with torch.no_grad():
+        assert torch.equal(model(x), x)
+    assert fp16_launches == [torch.float16] * 5
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_checkpointed_training_never_answers_in_fp16(fp16_launches, reentrant):
+    from torch.utils.checkpoint import checkpoint
+
+    model = torch.nn.Sequential(_Layer(), _Layer()).train()
+    x = torch.randn(2, 3, IN, dtype = torch.float16, requires_grad = True)
+    checkpoint(model, x, use_reentrant = reentrant).sum().backward()
+    assert x.grad is not None and fp16_launches == []
+
+
+@pytest.mark.parametrize("case", ["fp16", "bf16", "grad", "input", "compute", "card", "bias"])
+def test_everything_else_stays_in_bf16(fp16_launches, monkeypatch, case):
+    layer, x = _Layer().eval(), torch.randn(1, IN, dtype = torch.float16)
+    if case == "input":
+        x = x.to(torch.bfloat16)
+    elif case == "compute":
+        layer.compute_dtype = torch.float16
+    elif case == "card":
+        monkeypatch.setattr(D.K, "_SHIM_T4", set())
+    elif case == "bias":
+        layer.bias = torch.zeros(IN, dtype = torch.bfloat16)
+    autocast = {"fp16": torch.float16, "bf16": torch.bfloat16}.get(case)
+    with (
+        torch.set_grad_enabled(case == "grad"),
+        torch.autocast("cpu", dtype = autocast or torch.bfloat16, enabled = autocast is not None),
+    ):
+        layer(x)
+    assert fp16_launches == []
