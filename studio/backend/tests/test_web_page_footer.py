@@ -259,7 +259,6 @@ def test_a_huge_footer_takes_no_longer_than_the_same_text(line):
         assert "9-5pm" in _read(*page)
         return time.process_time() - start
 
-    # one good pair is enough, so a busy machine cannot fail it
     assert any(
         seconds(f"<footer>{lines}</footer>") < 5 * seconds("", lines.replace("footer>", "section>"))
         for _ in range(3)

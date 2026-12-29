@@ -3342,17 +3342,13 @@ _NOT_IN_A_NUMBER = r"(?<![\d.,:/$€£-])"
 _YEAR = r"(?:19|20)\d\d"
 _DATE = r"\d{1,4}(?P<by>[-./])\d{1,2}(?P=by)\d{1,4}(?!(?P=by)?\d)"
 _FOOTER_CONTACT = re.compile(
-    # 9:00 до 18:00, 9-5pm
     rf"{_NOT_IN_A_NUMBER}{_CLOCK}[^\d\n,;|]{{1,15}}{_CLOCK}"
     rf"|{_NOT_IN_A_NUMBER}\d{{1,2}}\s?(?:{_UNTIL})\s?{_CLOCK}"
-    # | 9:00 | 18:00 |
     rf"|{_NOT_IN_A_NUMBER}{_CELL_CLOCK}[^\d\n,;|]{{0,9}}\|(?:[^\d\n,;|]{{0,9}}\|)?"
     rf"[^\d\n,;|]{{0,4}}{_CELL_CLOCK}"
-    # Saturday 9-5, Mo-Fr 9-18
     rf"|\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?|mo\s?[{_DASHES}]\s?(?:fr|sa|so))\b"
     rf"[^\d\n]{{1,9}}{_HOUR}\s?(?:{_UNTIL})\s?{_HOUR}(?![\d.,:/{_DASHES}])"
     r"|\bopen(?:ed)?\s24\s?(?:h\b|hrs?\b|hours\b|/\s?7\b)|\b24 hours a day\b"
-    # phone numbers
     rf"|tel:\+?\d|(?<![\w/=.-])(?!{_DATE}|{_YEAR}[{_DASHES}\s/]*{_YEAR})"
     rf"(?=[{_DASHES}+\d\s()./]{{8,}}\d)"
     rf"(?:\+\d|\(?\d{{2}}|\d[\s.-]\(?\d{{3}})(?:[{_DASHES}\s()./]{{0,3}}\d){{5,13}}(?!\w)"
@@ -3382,7 +3378,6 @@ def _footer_link_words(link: re.Match[str]) -> str:
     label = _ascii_digits(link[1][:_MAX_FOOTER_LINE_CHARS])
     contact = unquote(contact.partition("?")[0])
     if scheme == "tel":
-        # A printed local number can omit the country code, but not an extension.
         number = re.sub(r"\D", "", contact)
         printed = not re.search("[,;]", contact) and number[-6:] in re.sub(r"\D", "", label)
     else:
@@ -3401,7 +3396,6 @@ def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bo
             continue
         contact = _has_contact(unquote(text) if "](" in text else text)
         if not contact:
-            # Menus are links; an address may be one too, but to a map on another site.
             menu = not re.search(r"\w", _FOOTER_LINK.sub("", line)) and (
                 line != marked or not re.search(r"\d", text)
             )
@@ -3424,7 +3418,6 @@ def footer_contact(source_html: str, page_url: str) -> str:
     rule = "\n\n---"
     parts: list[str] = []
     room = _MAX_FOOTER_CHARS - len(rule)
-    # From the last one, as the page's own footer comes after those of its parts.
     for segment in reversed(renderer.scope_segments):
         kept = []
         remaining = room - 1
