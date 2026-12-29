@@ -604,8 +604,9 @@ PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
-# 12 GB cards with the desktop elsewhere, where a slightly larger file already changed the launch.
-for _free in (11950, 12050, 12200):
+# 12 GB cards with the desktop elsewhere, as nvidia-smi shows them on Linux: RTX 3060 11905 to 11962 MiB free, RTX 4070 11900.
+# No card seen so far had 12050; from about 11970 the UD-IQ3_XXS of 2026-12-28 reads 2048 at a time.
+for _free in (11905, 11962, 12050):
     for _slots in (1, 2):
         PROFILES[f"near_empty_f{_free}" + ("_np2" if _slots == 2 else "")] = {
             "total_mib": 12288,
@@ -924,7 +925,7 @@ def cells(full = None):
                 add(group, model, vram, 4, 64)
         for name in (model, model.removesuffix("_v35")):
             for group in ("cuda-linux", "cuda-win"):
-                for free in (11950, 12050, 12200):
+                for free in (11905, 11962, 12050):
                     for slots in ("", "_np2"):
                         add(group, name, 12, 3, 64, f"near_empty_f{free}{slots}")
     for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):

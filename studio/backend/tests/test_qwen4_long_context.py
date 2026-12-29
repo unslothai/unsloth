@@ -171,21 +171,22 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
 
 
 @pytest.mark.parametrize("files", ["", "_v35"])
-def test_iq3_on_an_empty_12gb_card_keeps_its_settings_at_2048(tmp_path, files):
-    empty = {"free_mib": 12250, "total_mib": 12288, "width": 16, "avail_mib": 57 * 1024}
+def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, files):
+    # An empty RTX 3060 shows 11905 to 11962 MiB free, an RTX 4070 11900: no card seen so far reads 2048 at a time.
+    card = {"total_mib": 12288, "width": 16, "avail_mib": 57 * 1024}
     profiles = {
-        "busy_3060": {**empty, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 11950},
-        "empty_3060": {**empty, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6")},
-        "empty_4070": {**empty, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")},
+        "empty_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 11962},
+        "more_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 12250},
+        "more_4070": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "free_mib": 12250},
     }
     cells = [f"cuda-linux|qwen4_35b_a3b_iq3xxs{files}|v12|g4|r64|{name}" for name in profiles]
     rows = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
-    busy, empty, rtx40 = (rows[cell] for cell in cells)
-    assert [H.flag(r[2], "--ubatch-size") for r in (busy, empty, rtx40)] == ["1536", "2048", "2048"]
-    assert {H.flag(r[2], "-c") for r in (busy, empty, rtx40)} == {"131072"}
-    assert empty[0]["env_added"] == busy[0]["env_added"]
+    empty, more, rtx40 = (rows[cell] for cell in cells)
+    assert [H.flag(r[2], "--ubatch-size") for r in (empty, more, rtx40)] == ["1536", "2048", "2048"]
+    assert {H.flag(r[2], "-c") for r in (empty, more, rtx40)} == {"131072"}
+    assert more[0]["env_added"] == empty[0]["env_added"]
     for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
-        assert name in empty[0]["env_added"], name
+        assert name in more[0]["env_added"], name
         # Not measured there.
         assert name not in rtx40[0]["env_added"], name
 
