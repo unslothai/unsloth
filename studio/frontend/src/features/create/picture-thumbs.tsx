@@ -3,7 +3,14 @@
 
 import { ImageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { StripDropLine } from "@/components/gallery-strip-reorder";
 import {
@@ -20,7 +27,7 @@ import { cn } from "@/lib/utils";
 import { keptExamples, useLoadedExampleMarks } from "./example-marks";
 import type { WallExample } from "./example-viewer";
 import { ExampleStripTile, ItemStripTile } from "./strip-tile";
-import { usePictures } from "./use-wall-stacks";
+import { usePictures, useRests } from "./use-wall-stacks";
 import { fileIdOf, moveOnWall } from "./wall-actions";
 import { tileMoves, wallName } from "./wall-items";
 
@@ -170,16 +177,7 @@ export function PictureGrid({
   );
 }
 
-export function PictureStrip({
-  active,
-  current,
-  examples,
-  onFile,
-  onPick,
-  onExample,
-  lead,
-  onReorder,
-}: {
+interface PictureStripProps {
   active: boolean;
   current: string | null;
   examples: readonly WallExample[];
@@ -190,12 +188,39 @@ export function PictureStrip({
   onExample: (example: WallExample) => void;
   /** Called before a picture is moved, so the page can keep what it shows. */
   onReorder?: () => void;
-}) {
+}
+
+/** The page redraws on every key typed: functions that stay the same let the strip rest. */
+export function PictureStrip(props: PictureStripProps) {
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const [stable] = useState(() => ({
+    onFile: (file: File) => latest.current.onFile(file),
+    onPick: (item: LibraryItem) => latest.current.onPick(item),
+    onExample: (example: WallExample) => latest.current.onExample(example),
+    onReorder: () => latest.current.onReorder?.(),
+  }));
+  return <RestingStrip {...props} {...stable} />;
+}
+
+const RestingStrip = memo(function RestingStrip({
+  active,
+  current,
+  examples,
+  onFile,
+  onPick,
+  onExample,
+  lead,
+  onReorder,
+}: PictureStripProps) {
   const stacks = usePictures(active);
+  const rests = useRests(active, stacks.length > 0);
   const ready = useLibraryStore((s) => s.status === "ready");
   const { marks } = useLoadedExampleMarks(active);
   const offered =
-    ready && stacks.length === 0 ? keptExamples(examples, marks) : [];
+    ready && stacks.length === 0 && !rests ? keptExamples(examples, marks) : [];
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex(({ versions }) =>
@@ -237,7 +262,7 @@ export function PictureStrip({
         ?.querySelector("[data-current]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
-  if (!lead && stacks.length === 0 && offered.length === 0) return null;
+  if (!lead && stacks.length === 0 && offered.length === 0 && !rests) return null;
   return (
     <div className="create-rail-clear pointer-events-none absolute top-(--create-top) right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] z-20 hidden items-center py-2 beside:flex">
       <div
@@ -321,4 +346,4 @@ export function PictureStrip({
       </div>
     </div>
   );
-}
+});

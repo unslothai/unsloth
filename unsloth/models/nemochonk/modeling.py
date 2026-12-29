@@ -165,6 +165,8 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    is_linear = (False,)
+    is_croppable = False
     visible = None
 
     def __init__(self, num_layers):

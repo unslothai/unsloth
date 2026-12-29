@@ -2353,7 +2353,9 @@ def test_vulkan_inference_devices_are_the_pickable_set():
     # ROCm reuses torch.cuda.* and physical IDs, so excluding it hides the multi-GPU picker.
     assert (
         "const diffusionBackend = "
-        'data?.device_backend === "cuda" || data?.device_backend === "rocm";' in src
+        'data?.device_backend === "cuda" || data?.device_backend === "rocm" || '
+        '(nativeOnly && inventory?.backend === "cuda" && '
+        "inventory.gguf_gpu_ids_supported === true);" in src
     )
     assert (
         "diffusionPinnable: diffusionBackend && "

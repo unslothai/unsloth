@@ -54,6 +54,7 @@ import httpx
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
 from hub.services.models.common import _is_decision_folder
+from utils.hardware.lost_card import CARD_LOST_DETAIL, card_lost
 from utils.account_context import (
     OWNER_ACCOUNT_ID,
     account_thread,
@@ -197,7 +198,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
-from core.inference.video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
+from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
@@ -3894,6 +3895,12 @@ from models.inference import (
     ConnectedImageModel,
     ConnectedImageModelsResponse,
     UnreachableImageComputer,
+    ComputerImageLoadRequest,
+    ComputerImageLoadResponse,
+    ComputerImageModels,
+    ComputerImageModelsResponse,
+    PeerImageLoadRequest,
+    PeerImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
@@ -4268,7 +4275,11 @@ from core.inference.studio_tool_loop import (
 )
 from core.inference.tool_time_zone import set_requested_zone
 from core.inference.chat_templates import resolve_effective_chat_template_override
-from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
+from routes.provider_credentials import (
+    provider_config_guard,
+    require_ui_session,
+    resolve_provider_api_key_or_400,
+)
 from storage import providers_db
 from models.providers import (
     normalize_provider_reasoning_config,
@@ -41891,7 +41902,7 @@ async def produce_openai_chat_completions(
             and not _tool_loop_unusable
             and llama_backend.supports_tools
             and (
-                _checkpoint_recall_may_enable_tools(payload)
+                await asyncio.to_thread(_checkpoint_recall_may_enable_tools, payload)
                 or (_cut_recovery is not None and _cut_recovery[1])
             )
         ):
@@ -43939,7 +43950,7 @@ async def produce_openai_chat_completions(
         and not (_sf_tools_on or _sf_mcp_allowed)
         and _sf_recall_loop_usable
         and (
-            _checkpoint_recall_may_enable_tools(payload)
+            await asyncio.to_thread(_checkpoint_recall_may_enable_tools, payload)
             or (_cut_recovery is not None and _cut_recovery[1])
         )
     )
@@ -59892,7 +59903,9 @@ async def _selected_gpu_ordinal(
         return ordinal
     device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
     if device != "cuda":
-        return None
+        from core.inference.video_sd_cpp import takes_gpu_pick
+        if not await asyncio.to_thread(takes_gpu_pick):
+            return None
     # Pass the keyword only when non-default, so a monkeypatched one-arg resolver still fits.
     if allow_ranking:
         return await asyncio.to_thread(resolve_selected_cuda_ordinal, gpu_ids)
@@ -60509,7 +60522,9 @@ async def load_diffusion_model_gated(
     current_subject: str,
     *,
     user_initiated: bool = False,
+    refuse_if_busy: Optional[Callable[[], None]] = None,
 ):
+    """``refuse_if_busy`` raises when this load must not stop what is going on; asked again at the handover."""
     # Automatic loads are cache-only; a manual load opts in with local_files_only.
     allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
@@ -60558,6 +60573,7 @@ async def load_diffusion_model_gated(
         engine_for,
         image_install_accelerator,
         loaded_state_of,
+        native_engine_on_gpu_beside_cpu_torch,
         note_engine_pick,
         off_torch_sd_cpp_device,
         predict_engine,
@@ -60580,7 +60596,6 @@ async def load_diffusion_model_gated(
     from hub.utils.gguf import extract_quant_token
     from core.inference.sd_cpp_args import forces_cpu_backend
     from core.inference.sd_cpp_backend import (
-        managed_sd_cpp_accelerator,
         preferred_accelerator,
         sd_cpp_binaries_all_cpu,
         selected_card_identity,
@@ -60700,16 +60715,10 @@ async def load_diffusion_model_gated(
         # MLX drives the Apple GPU even where torch resolved "cpu": take the arbiter.
         if pending_name == ENGINE_MLX:
             needs_gpu = True
-        # So does a GPU sd.cpp build a CPU torch is routed to (Vulkan beside AMD / Arc, CUDA beside
-        # NVIDIA) or retains, unless the ladder has moved it to the CPU build.
         gpu_build_on_cpu_torch = (
             device == "cpu"
             and off_torch is None
-            and await asyncio.to_thread(
-                lambda: preferred_accelerator(image_install_accelerator("cpu"), None)
-                in ("vulkan", "cuda")
-                or managed_sd_cpp_accelerator() in ("vulkan", "cuda")
-            )
+            and await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch)
         )
         if pending_name == ENGINE_SD_CPP and gpu_build_on_cpu_torch:
             needs_gpu = True
@@ -60791,6 +60800,8 @@ async def load_diffusion_model_gated(
         # Read outside the arbiter lock.
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
         media_names = (request.model_path,)
+        if refuse_if_busy is not None:
+            await asyncio.to_thread(refuse_if_busy)
         replaced_media = await asyncio.to_thread(
             refuse_replacing_media, DIFFUSION, multi_model_mode, media_names
         )
@@ -60808,21 +60819,27 @@ async def load_diffusion_model_gated(
         preflight = preparing_load_token()
         if off_torch is not None and pending_name == ENGINE_SD_CPP:
             # Checked under the preflight lock, so a cancelled load never unloads the video model.
+            def _unload_shared_video():
+                if refuse_if_busy is not None:
+                    refuse_if_busy()
+                _unload_native_video_sharing_the_sd_cpp_tree(multi_model_mode, evicted_slots)
+
             await asyncio.to_thread(
-                run_unless_load_cancelled,
-                _DIFFUSION_LOAD_CANCELLED,
-                _unload_native_video_sharing_the_sd_cpp_tree,
-                multi_model_mode,
-                evicted_slots,
+                run_unless_load_cancelled, _DIFFUSION_LOAD_CANCELLED, _unload_shared_video
             )
         raise_if_load_cancelled(_DIFFUSION_LOAD_CANCELLED)
-        # Select the engine before evicting chat; in Always mode the switch re-checks under the router's transition lock.
+
+        def _may_switch_engine():
+            if multi_model_mode == "always":
+                refuse_replacing_media(DIFFUSION, multi_model_mode, media_names)
+            if refuse_if_busy is not None:
+                refuse_if_busy()
+
+        # Select the engine before evicting chat; the switch re-checks under the router's transition lock.
         engine = await asyncio.to_thread(
             _activate_unless_cancelled,
             preflight,
-            functools.partial(refuse_replacing_media, DIFFUSION, multi_model_mode, media_names)
-            if multi_model_mode == "always"
-            else None,
+            _may_switch_engine,
             functools.partial(
                 select_and_activate_engine,
                 fam,
@@ -60886,7 +60903,7 @@ async def load_diffusion_model_gated(
             needs_gpu = (
                 activated == ENGINE_SD_CPP
                 and gpu_build_on_cpu_torch
-                and not await asyncio.to_thread(sd_cpp_binaries_all_cpu)
+                and await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch, settled = True)
             )
         if activated == ENGINE_MLX:
             needs_gpu = True
@@ -61037,6 +61054,8 @@ async def load_diffusion_model_gated(
                 admitted = []
 
                 def _admit():
+                    if refuse_if_busy is not None:
+                        refuse_if_busy()
                     if preflight is None:
                         return
                     preflight.lock.acquire()
@@ -61080,6 +61099,8 @@ async def load_diffusion_model_gated(
             status_dict = await acquire_then_close(swap, _acquire_and_begin)
         else:
             # CPU-only native load: release (owner-guarded), as a previous GPU load may still be marked DIFFUSION owner.
+            if refuse_if_busy is not None:
+                await asyncio.to_thread(refuse_if_busy)
             await asyncio.to_thread(release, DIFFUSION)
             status_dict = await asyncio.to_thread(
                 begin_media_load, DIFFUSION, multi_model_mode, media_names, _begin_load
@@ -61349,6 +61370,10 @@ def _generate_failure_detail(
     message: str | BaseException, memory_remedies: Sequence[str] = ()
 ) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    from core.inference.diffusion_engine_router import ENGINE_DIFFUSERS, active_engine_name
+
+    if active_engine_name() == ENGINE_DIFFUSERS and card_lost():
+        return f"{_GENERATE_FAILURE_FALLBACK} {CARD_LOST_DETAIL}"
     if isinstance(message, BaseException):
         from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
         if ran_out_of_host_memory(message):
@@ -62263,6 +62288,20 @@ def _serial_image_ticket():
         _serial_image_stops.remove(entry)
 
 
+def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str]) -> bool:
+    """A run that names no workflow: does the loaded model read its photo as an edit or a reference?"""
+    if request.init_image is None:
+        return False
+    if workflows == ["edit"]:
+        return True
+    if request.mask_image is not None or (request.upscale or 0) > 1:
+        return False
+    # Where the engine can also redraw a photo (img2img), only extra photos make it a reference run.
+    return "reference" in workflows and (
+        bool(request.reference_images) or "img2img" not in workflows
+    )
+
+
 async def _generate_diffusion_image_run(
     request: DiffusionGenerateRequest,
     captured: Optional[list] = None,
@@ -62300,9 +62339,9 @@ async def _generate_diffusion_image_run(
         if request.detailer is not None
         else None
     )
-    # An edit naming no size matches Image 1, not the schema's 1024 square default.
+    # An edit or reference run naming no size matches Image 1, not the schema's 1024 square default.
     size_unset = not ({"width", "height"} & request.model_fields_set)
-    size_omitted = request.workflow == "edit" and size_unset
+    size_omitted = request.workflow in ("edit", "reference") and size_unset
     localized_edit = (
         LocalizedEdit(mode = request.localized_edit.mode, image = request.localized_edit.image)
         if request.localized_edit is not None
@@ -62517,7 +62556,7 @@ async def _generate_diffusion_image_run(
                     if loaded
                     else load_identity(None, None, None)
                 )
-        if request.workflow is None and size_unset:
+        if request.workflow is None and (size_unset or request.init_image is not None):
             if status is None:
                 status = probe.pop("status", None) if attempt == 0 else None
             if status is None:
@@ -62529,12 +62568,15 @@ async def _generate_diffusion_image_run(
                     )
             loaded = status is not None and status.get("loaded")
             size = default_txt2img_size(status) if loaded and request.init_image is None else None
-            size_omitted = bool(
-                loaded and request.init_image is not None and status.get("workflows") == ["edit"]
-            )
+            workflows = list(status.get("workflows") or []) if loaded else []
+            conditioned = _photo_is_a_reference(request, workflows)
+            size_omitted = size_unset and conditioned
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
-            if size is not None or size_omitted:
+            if conditioned and "reference" in workflows and request.strength is None:
+                # Named here: the native engine refuses a photo without a workflow.
+                request = request.model_copy(update = {"workflow": "reference"})
+            if size is not None or conditioned:
                 if expected_load is None:
                     expected_load = load_identity(
                         status.get("repo_id"), status.get("base_repo"), status.get("family")
@@ -63958,6 +64000,177 @@ async def connected_image_model_list(
     )
     computers.models = [*cloud, *computers.models]
     return computers
+
+
+def _may_offer_peer_models() -> bool:
+    """With several accounts nothing is listed: a name could be another account's private model."""
+    return account_access.account_scope() is None and _loads_anything()
+
+
+@studio_router.get("/images/peer-models", response_model = PeerImageModelsResponse)
+async def peer_image_model_list(current_subject: str = Depends(get_current_subject)):
+    """For another Unsloth holding a key of this one: the downloaded image models it may load here."""
+    if not _may_offer_peer_models():
+        return PeerImageModelsResponse()
+    from core.inference import peer_image_models
+
+    def read() -> dict:
+        models = peer_image_models.listed_models(_resident_media_status("text-to-image") or {})
+        return {"models": models, "may_unload": peer_image_models.may_unload() if models else []}
+
+    return PeerImageModelsResponse(**await asyncio.to_thread(read))
+
+
+@studio_router.post("/images/peer-models/load")
+@account_access.gpu_busy_route
+async def load_peer_image_model(
+    body: PeerImageLoadRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Loads a listed model as this computer's own pick of it would, from disk only. Refused while an image,
+    a video, a chat reply or another load is going on here."""
+    if not _may_offer_peer_models():
+        raise HTTPException(status_code = 403, detail = "It does not let this connection load models.")
+    from core.inference import peer_image_models
+    from core.inference.chat_swap_kv import preparing_load
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_auto_switch import _start_load
+    from core.inference.media_locality import cached_build
+    from core.inference.media_switch_errors import incomplete_message
+
+    def refuse_if_busy() -> None:
+        why = peer_image_models.in_use(body.load_token, _image_queue)
+        if why is not None:
+            raise HTTPException(status_code = 409, detail = why)
+
+    with preparing_load("image", body.load_token):
+        await asyncio.to_thread(refuse_if_busy)
+        pick = await asyncio.to_thread(peer_image_models.find_listed, body.model)
+        if pick is None:
+            raise HTTPException(status_code = 404, detail = "That model is no longer there.")
+        missing, build = await asyncio.to_thread(cached_build, DIFFUSION, pick)
+        if missing:
+            detail = incomplete_message(body.model, missing, "image")
+            raise HTTPException(status_code = 409, detail = detail)
+        await _start_load(
+            DIFFUSION,
+            pick,
+            current_subject,
+            picked = {"load_token": body.load_token, "refuse_if_busy": refuse_if_busy},
+            **build,
+        )
+    return {"load_id": body.load_token}
+
+
+def _require_computers_owner(via_api_key: bool) -> None:
+    """Loading on another computer spends the owner's saved key: only the owner, only from the page."""
+    require_ui_session(via_api_key)
+    if account_access.managed_account():
+        raise HTTPException(status_code = 403, detail = "Only the owner can load models there.")
+
+
+def _image_computers() -> list[dict]:
+    return [
+        row
+        for row in providers_db.list_providers()
+        if row.get("is_enabled")
+        and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
+        and not row.get("shared_by_owner")
+    ]
+
+
+@studio_router.get("/images/computers/models", response_model = ComputerImageModelsResponse)
+async def computer_image_models(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """What the connected computers running Unsloth have downloaded and could load. One that is off, or too old to
+    say, is left out."""
+    _require_computers_owner(via_api_key)
+    rows = await asyncio.to_thread(_image_computers)
+
+    async def read(row: dict) -> Optional[ComputerImageModels]:
+        try:
+            base_url, headers = await asyncio.to_thread(_remote_unsloth_peer, row)
+        except (HTTPException, ValueError):
+            return None
+        found = await remote_unsloth_images.read_peer_models(
+            _external_http_client(), base_url, headers
+        )
+        if found is None or not found.models:
+            return None
+        return ComputerImageModels(
+            provider_id = row["id"],
+            provider_name = row.get("display_name") or row["provider_type"],
+            **found.model_dump(),
+        )
+
+    found = await asyncio.gather(*map(read, rows))
+    return ComputerImageModelsResponse(computers = [c for c in found if c is not None])
+
+
+@studio_router.post("/images/computers/load", response_model = ComputerImageLoadResponse)
+async def load_on_image_computer(
+    body: ComputerImageLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    _require_computers_owner(via_api_key)
+    rows = await asyncio.to_thread(_image_computers)
+    row = next((r for r in rows if r["id"] == body.provider_id), None)
+    if row is None:
+        raise HTTPException(status_code = 404, detail = "That computer is no longer connected.")
+    try:
+        base_url, headers = await asyncio.to_thread(_remote_unsloth_peer, row)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    name = row.get("display_name") or row["provider_type"]
+    http = _external_http_client()
+    found = await remote_unsloth_images.read_peer_models(http, base_url, headers)
+    listed = next((m for m in found.models if m.id == body.model), None) if found else None
+    if listed is None:
+        raise HTTPException(
+            status_code = 409,
+            detail = f"{name} does not offer that model now. Open Run on again to see what it has.",
+        )
+    load = remote_unsloth_images.RemoteImageLoad(
+        http,
+        base_url,
+        headers,
+        provider_id = row["id"],
+        name = name,
+        model = listed.id,
+        label = listed.label,
+    )
+    try:
+        remote_unsloth_images.begin_load(current_account_id(), load)
+    except remote_unsloth_images.RemoteImageError as exc:
+        raise HTTPException(status_code = exc.status_code, detail = str(exc)) from None
+    return load.answer()
+
+
+@studio_router.get("/images/computers/load", response_model = Optional[ComputerImageLoadResponse])
+async def image_computer_load(
+    provider_id: str = Query(..., max_length = 200),
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """The newest load there and how it goes, also after it ended; null when there was none."""
+    _require_computers_owner(via_api_key)
+    load = remote_unsloth_images.current_load(current_account_id(), provider_id)
+    return load.answer() if load is not None else None
+
+
+@studio_router.delete("/images/computers/load", status_code = 204)
+async def cancel_image_computer_load(
+    provider_id: str = Query(..., max_length = 200),
+    load_id: str = Query(..., max_length = 200),
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    _require_computers_owner(via_api_key)
+    load = remote_unsloth_images.current_load(current_account_id(), provider_id)
+    if load is not None and load.load_id == load_id:  # else a tab names one that is over
+        load.stop()
 
 
 @studio_router.get("/images/status", response_model = DiffusionStatusResponse)

@@ -7,14 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 import functools
 import json
 import os
-import shutil
 import sys
 import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import Callable, List, Optional
 from loggers import get_logger
 from utils.scan_memo import in_scan_memo
 
@@ -2764,18 +2763,7 @@ def _variant_names_same_checkpoint(a: Optional[str], b: Optional[str]) -> bool:
     return False
 
 
-def _delete_gguf_variant_files(
-    root: Path,
-    variant: str,
-    *,
-    exported: bool = False,
-) -> tuple[int, int]:
-    deleted_count = 0
-    deleted_bytes = 0
-    from hub.utils.gguf import remove_appledouble_sidecar
-
-    from hub.utils.gguf import gguf_variant_keys_by_checkpoint
-
+def _gguf_weights_under(root: Path) -> list[tuple[Path, str]]:
     weights: list[tuple[Path, str]] = []
     for path in root.rglob("*"):
         if not path.is_file() or not _is_main_gguf_filename(path.name):
@@ -2787,6 +2775,28 @@ def _delete_gguf_variant_files(
         except ValueError:
             relative = path.name
         weights.append((path, relative))
+    return weights
+
+
+def _delete_gguf_variant_files(
+    root: Path,
+    variant: str,
+    *,
+    exported: bool = False,
+    weights: Optional[list[tuple[Path, str]]] = None,
+    remove: Callable[[Path], None] = Path.unlink,
+) -> tuple[int, int]:
+    deleted_count = 0
+    deleted_bytes = 0
+    from hub.utils.gguf import remove_appledouble_sidecar
+
+    from hub.utils.gguf import gguf_variant_keys_by_checkpoint
+
+    if weights is None:
+        weights = _gguf_weights_under(root)
+    else:
+        # Another delete may have taken some since.
+        weights = [weight for weight in weights if weight[0].is_file()]
     keys = gguf_variant_keys_by_checkpoint(relative for _path, relative in weights)
     for path, relative in weights:
         if keys[relative].lower() != variant.lower():
@@ -2795,15 +2805,19 @@ def _delete_gguf_variant_files(
             deleted_bytes += path.stat().st_size
         except OSError:
             pass
-        path.unlink()
+        remove(path)
         deleted_bytes += remove_appledouble_sidecar(path)
         deleted_count += 1
     if exported and deleted_count and deleted_count == len(weights):
-        deleted_bytes += _delete_orphaned_export_companions(root, weights[0][0])
+        deleted_bytes += _delete_orphaned_export_companions(root, weights[0][0], remove)
     return deleted_count, deleted_bytes
 
 
-def _delete_orphaned_export_companions(root: Path, weight: Path) -> int:
+def _delete_orphaned_export_companions(
+    root: Path,
+    weight: Path,
+    remove: Callable[[Path], None] = Path.unlink,
+) -> int:
     from hub.utils.gguf import gguf_variant_family, remove_appledouble_sidecar
 
     if weight.parent != root:
@@ -2827,7 +2841,7 @@ def _delete_orphaned_export_companions(root: Path, weight: Path) -> int:
             if path.is_symlink() or not path.is_file() or is_appledouble_metadata(path):
                 continue
             size = path.stat().st_size
-            path.unlink()
+            remove(path)
             deleted_bytes += size + remove_appledouble_sidecar(path)
         rest = list(root.iterdir())
         if all(
@@ -2836,11 +2850,44 @@ def _delete_orphaned_export_companions(root: Path, weight: Path) -> int:
         ):
             for path in rest:
                 size = path.stat().st_size
-                path.unlink()
+                remove(path)
                 deleted_bytes += size
     except OSError as e:
         logger.warning("Could not remove the files left beside a deleted GGUF in %s: %s", root, e)
     return deleted_bytes
+
+
+def _check_delete_target(target_path: Path, allowed_root: Path, check_resolved: bool) -> None:
+    if check_resolved and not _is_path_under(target_path, allowed_root):
+        raise HTTPException(
+            status_code = 400,
+            detail = "Model path is outside Unsloth storage",
+        )
+    if target_path == allowed_root:
+        raise HTTPException(
+            status_code = 400,
+            detail = "Refusing to delete storage root",
+        )
+    if not target_path.exists() and not target_path.is_symlink():
+        raise HTTPException(status_code = 404, detail = "Model not found on disk")
+
+
+def _read_before_delete(target: Path, source: str, gguf: bool):
+    if target.is_symlink() and not gguf or not target.is_dir():
+        return None
+    if gguf:
+        return _gguf_weights_under(target)
+    return source == "exported" and has_nested_export(target)
+
+
+async def _purge_off_the_loop(doomed) -> None:
+    await _invalidate_local_scans()
+    try:
+        await asyncio.to_thread(doomed.purge)
+    except BaseException:
+        # The model is back.
+        await _invalidate_local_scans()
+        raise
 
 
 @router.delete("/delete-finetuned")
@@ -2904,18 +2951,19 @@ async def delete_finetuned_model(
     should_check_resolved_path = not delete_path_is_symlink or (
         export_type == "gguf" and gguf_variant
     )
-    if should_check_resolved_path and not _is_path_under(target_path, allowed_root):
-        raise HTTPException(
-            status_code = 400,
-            detail = "Model path is outside Unsloth storage",
-        )
-    if target_path == allowed_root:
-        raise HTTPException(
-            status_code = 400,
-            detail = "Refusing to delete storage root",
-        )
-    if not target_path.exists() and not target_path.is_symlink():
-        raise HTTPException(status_code = 404, detail = "Model not found on disk")
+    _check_delete_target(target_path, allowed_root, should_check_resolved_path)
+
+    [found] = await asyncio.gather(
+        asyncio.to_thread(
+            _read_before_delete, target_path, source, export_type == "gguf" and bool(gguf_variant)
+        ),
+        return_exceptions = True,
+    )
+    # The read ran off the loop: check again, and await nothing before the rename.
+    _check_delete_target(target_path, allowed_root, should_check_resolved_path)
+    from utils.deferred_delete import DeferredDelete
+
+    doomed = DeferredDelete(allowed_root)
 
     if source == "training":
         try:
@@ -3058,22 +3106,29 @@ async def delete_finetuned_model(
                     status_code = 400,
                     detail = "GGUF variant deletion requires an export directory",
                 )
-            deleted_count, deleted_bytes = _delete_gguf_variant_files(
-                target_path,
-                gguf_variant,
-                exported = source == "exported",
-            )
-            if deleted_count == 0:
-                raise HTTPException(
-                    status_code = 404,
-                    detail = f"Variant {gguf_variant} not found on disk",
-                )
+            if isinstance(found, BaseException):
+                raise found
             try:
-                if not any(target_path.iterdir()):
-                    target_path.rmdir()
-                    _prune_empty_parents(target_path, allowed_root)
-            except OSError:
-                pass
+                deleted_count, deleted_bytes = _delete_gguf_variant_files(
+                    target_path,
+                    gguf_variant,
+                    exported = source == "exported",
+                    weights = found,
+                    remove = doomed.take,
+                )
+                if deleted_count == 0:
+                    raise HTTPException(
+                        status_code = 404,
+                        detail = f"Variant {gguf_variant} not found on disk",
+                    )
+                try:
+                    if not any(target_path.iterdir()):
+                        target_path.rmdir()
+                        _prune_empty_parents(target_path, allowed_root)
+                except OSError:
+                    pass
+            finally:
+                await _purge_off_the_loop(doomed)
             _forget_gone_library_entries(source, target_path)
             await _invalidate_local_scans()
             logger.info(
@@ -3089,15 +3144,17 @@ async def delete_finetuned_model(
                 "gguf_variant": gguf_variant,
             }
 
-        if target_path.is_symlink() or target_path.is_file():
+        if target_path.is_symlink():
             target_path.unlink()
         else:
-            if source == "exported" and has_nested_export(target_path):
+            if isinstance(found, BaseException):
+                raise found
+            if found:
                 raise HTTPException(
                     status_code = 409,
                     detail = "This folder holds another exported model; delete that one first",
                 )
-            shutil.rmtree(target_path)
+            doomed.take(target_path)
 
         if target_path.exists() or target_path.is_symlink():
             raise HTTPException(
@@ -3106,6 +3163,7 @@ async def delete_finetuned_model(
             )
 
         _prune_empty_parents(target_path, allowed_root)
+        await _purge_off_the_loop(doomed)
         _forget_gone_library_entries(source, target_path)
 
         await _invalidate_local_scans()

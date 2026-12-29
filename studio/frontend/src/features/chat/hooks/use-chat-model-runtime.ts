@@ -22,7 +22,7 @@ import {
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { shouldRestorePreviousModel } from "../lib/restore-previous-model";
 import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "../lib/load-request";
-import { clearedRuntimeIdentityFields, loadedRuntimeIdentityFields, namedRuntimeRestoreFields } from "../lib/llama-runtime-identity";
+import { clearedRuntimeIdentityFields, loadedRuntimeIdentityFields, namedRuntimeRestoreFields, runtimeSelectionMatches } from "../lib/llama-runtime-identity";
 import { loadRuntimeInfo } from "@/features/settings/api/llama-runtime-profiles";
 import {
   type ServerTuningValues,
@@ -1610,8 +1610,8 @@ export function useChatModelRuntime() {
             ),
           ).catch(() => null);
         const residentStatus = await readPickStatus();
-        // A cold GPU cache passes the pick through unvalidated.
-        if (residentStatus && pendingConfig?.selectedGpuIds !== undefined) {
+        const pickedGpuIds = pendingConfig?.selectedGpuIds;
+        if (residentStatus && pickedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
         }
         const live = useChatRuntimeStore.getState();
@@ -1636,8 +1636,9 @@ export function useChatModelRuntime() {
           comparedConfig.llamaRuntimeId !== "default"
             ? comparedConfig.llamaRuntimeId
             : undefined;
+        const comparePickedSettings = !adoptOnly || pickedGpuIds !== undefined;
         const readRuntimeRevision = async () =>
-          residentStatus && namedChoice
+          residentStatus && comparePickedSettings && namedChoice
             ? (await loadRuntimeInfo(namedChoice).catch(() => null))?.revision
             : undefined;
         // Slot defaults are binary-dependent. Do not use the stock slot estimate for a named build.
@@ -1647,21 +1648,11 @@ export function useChatModelRuntime() {
             ? loadLlamaFlagCatalog(namedChoice, expectedRuntimeRevision).catch(() => null)
             : Promise.resolve(null);
         let namedFlags = await readNamedSlots();
-        const managedFlags = residentStatus && !namedChoice
+        const managedFlags = residentStatus && comparePickedSettings && !namedChoice
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
-        // Hoisted to run twice: another tab can swap the resident model during the awaits.
-        const adoptable = (status: InferenceStatusResponse) =>
-          (status.loading?.length ?? 0) === 0 &&
+        const runsPickedSettings = (status: InferenceStatusResponse) =>
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
-          residentModelMatchesPick(status, {
-            id: modelId,
-            loadPath: adoptPath,
-            ggufVariant,
-          }) &&
-          // A pending audio probe needs /load, or audio stays undetected.
-          status.audio_probe_pending !== true &&
-          // A repairable speculative fallback must reload to retry the drafter.
           !residentSpeculativeNeedsRepair(
             status,
             normalizeSpeculativeType(pendingConfig?.speculativeType) ??
@@ -1720,11 +1711,27 @@ export function useChatModelRuntime() {
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
           });
+        const adoptable = (status: InferenceStatusResponse) =>
+          (status.loading?.length ?? 0) === 0 &&
+          residentModelMatchesPick(status, {
+            id: modelId,
+            loadPath: adoptPath,
+            ggufVariant,
+          }) &&
+          status.audio_probe_pending !== true &&
+          // Passive adoption observes the actual build, but cannot adopt a
+          // stale or incomplete named authority from the server.
+          (!adoptOnly || runtimeSelectionMatches(
+            status,
+            status.llama_runtime_id ?? undefined,
+            status.llama_runtime_revision ?? undefined,
+          )) &&
+          // Only explicit picks can reload with different settings.
+          (adoptOnly || runsPickedSettings(status));
         if (
           residentStatus &&
           adoptable(residentStatus) &&
-          // Server-wide settings saves must force a reload even for an identical pick.
-          !(await readServerWideReloadHints())
+          (adoptOnly || !(await readServerWideReloadHints()))
         ) {
           // Re-read status: the earlier one may describe a model swapped out during the awaits.
           expectedRuntimeRevision = await readRuntimeRevision();
@@ -1737,6 +1744,8 @@ export function useChatModelRuntime() {
               restorePreviousConfig();
               return;
             }
+            const keepsPickedGpus =
+              pickedGpuIds !== undefined && (!adoptOnly || runsPickedSettings(confirmedStatus));
             // Restore before hydrating, so resident status wins over the staged config.
             restorePreviousConfig();
             // maxSeqLength is client-side and no status echoes it.
@@ -1752,9 +1761,13 @@ export function useChatModelRuntime() {
             }
             const previousGgufVariant =
               useChatRuntimeStore.getState().activeGgufVariant;
-            // Adopt this pick's own pin, or Apply would reload an earlier resident.
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
+              ...(modelId !== selectedCheckpoint ||
+              (previousGgufVariant &&
+                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
+                ? { activeNativePathToken: null, activeNativePathExpiresAtMs: null }
+                : {}),
             });
             useChatRuntimeStore
               .getState()
@@ -1765,10 +1778,10 @@ export function useChatModelRuntime() {
             });
             syncModelCapabilities(modelId, confirmedStatus);
             // Keep the pick's GPU selection; hydration would widen it back.
-            if (pendingConfig?.selectedGpuIds !== undefined) {
+            if (keepsPickedGpus) {
               const picked = reconcilePersistedGpuIds(
-                pendingConfig.selectedGpuIds,
-                pendingConfig.selectedGpuIndexKind,
+                pickedGpuIds,
+                pendingConfig?.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
                 confirmedStatus.is_gguf === true &&
                   !ggufOnManagedEngine(true, confirmedStatus.engine),

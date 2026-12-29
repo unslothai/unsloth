@@ -128,6 +128,10 @@ hide_xformers_built_for_another_torch()
 install_torchao_windows_rocm_stub()
 alias_torchao_fqn_to_config()
 
+from utils.native_parts import skip_optional_native_parts
+
+skip_optional_native_parts()
+
 # Conda Python: seed platform._sys_version_cache before attrs/rich/structlog imports or it crashes.
 import _platform_compat  # noqa: F401
 
