@@ -3743,6 +3743,8 @@ def _unsloth_generate_takes_mm_types(trainer):
     model = trainer.accelerator.unwrap_model(trainer.model)
     get_base_model = getattr(model, "get_base_model", None)
     model = get_base_model() if callable(get_base_model) else model
+    # torch.compile's wrapper hides the names of forward's inputs, but generate() runs on the model inside.
+    model = getattr(model, "_orig_mod", model)
     return _unsloth_generate_accepts_kwarg(model, "mm_token_type_ids")
 
 
