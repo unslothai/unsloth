@@ -112,7 +112,6 @@ def test_the_second_card_keeps_working_after_the_weights_moved():
     router.end_render()
     assert router.disabled_reason is None and len(built) == 2
     assert router.stats["steps_parallel"] > shared
-    # nothing moved since: the same copy serves the next picture
     assert torch.equal(_render(dit, latents.clone()), reference)
     assert router.disabled_reason is None and len(built) == 2
 

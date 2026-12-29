@@ -191,7 +191,6 @@ def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(on_card,
             raise torch.OutOfMemoryError("CUDA out of memory")
         return call(self, **kwargs)
 
-    # the real call's signature is what the backend reads
     monkeypatch.setattr(_Pipe, "__call__", functools.wraps(call)(full_once))
     assert len(_edit(backend, 1, batch_size = 4)["images"]) == 4
     assert pipe.rows == [4, 1, 1, 1, 1] and tries == [True] + [False] * 4

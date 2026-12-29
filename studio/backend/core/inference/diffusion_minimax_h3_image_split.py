@@ -323,7 +323,7 @@ class StepSplit:
         import torch
         try:
             self._run(states, gate)
-        except torch.OutOfMemoryError as exc:  # while the halves were handed over or fetched back
+        except torch.OutOfMemoryError as exc:
             STATS["failures"] += 1
             raise StepSplitError(f"{type(exc).__name__}: {exc}"[:300]) from None
 
@@ -431,7 +431,7 @@ def arm(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> None:
     except RuntimeError as exc:  # also StepSplitError and an out-of-memory error
         why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _give_up(pipe)
-        media_load_ids.forget_key("diffusion")  # so Load again tries the second card again
+        media_load_ids.forget_key("diffusion")
     split = pipe._unsloth_h3_split if why is None else None
     times, key = _times(pipe), _key(jobs)
     if (

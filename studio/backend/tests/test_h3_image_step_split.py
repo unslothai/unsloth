@@ -300,7 +300,6 @@ def test_a_second_card_that_is_full_finishes_the_image_on_one(pipe, monkeypatch,
     forgotten = []
     monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     assert torch.equal(_render(pipe)[0], want[0])
-    # the same load pressed again must load afresh, or the second card stays idle for good
     assert forgotten == ["diffusion"]
     assert pipe._unsloth_h3_split_card is None and pipe._unsloth_h3_split is None
 

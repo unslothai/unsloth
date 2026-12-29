@@ -775,9 +775,8 @@ def install(
                         fit[5] = its[5]
                     _write(g, source.split)
             except Exception as exc:  # noqa: BLE001
-                for (
-                    p
-                ) in parts:  # half written columns hold no LoRA: these layers add it on their own
+                # Half written columns hold no LoRA: these layers add it on their own.
+                for p in parts:
                     p.__dict__.pop(REC, None)
                 if not _is_oom(exc):
                     raise

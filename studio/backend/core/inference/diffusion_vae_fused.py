@@ -4107,7 +4107,7 @@ def install_structural(vae: Any, logger: Any = None) -> int:
                 if state.status == "pending":
                     try:
                         calibrate(z, args, kwargs)
-                    except StopRequested:  # says nothing about the kernels: the next decode asks again
+                    except StopRequested:
                         _structural_unpatch(norms, silus)
                         _clear_decoder_cache(vae)
                         raise

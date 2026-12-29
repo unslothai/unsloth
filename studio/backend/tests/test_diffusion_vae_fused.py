@@ -908,7 +908,11 @@ def test_a_stop_during_the_first_decodes_check_leaves_the_check_for_the_next(mon
             super().__init__()
             self.decoder = torch.nn.Sequential(Block(), Block())
 
-        def _decode(self, z, return_dict = True):
+        def _decode(
+            self,
+            z,
+            return_dict = True,
+        ):
             return (self.decoder(z),)
 
     class OnCard(torch.Tensor):

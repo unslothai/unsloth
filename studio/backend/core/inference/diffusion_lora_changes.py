@@ -119,7 +119,7 @@ def set_weights(pipe: Any, weights: dict) -> bool:
             if name in changes
         ]
         out.append((param, shared._changed(name, original, terms)))
-    # a first load's cache is still written from these weights: it would keep the LoRA in the base model
+    # A first load's cache may still be written from these weights.
     before_host_weights_change(logger)
     write = shared.every_copy(root)
     with torch.inference_mode():

@@ -1808,7 +1808,6 @@ def test_the_second_card_follows_a_lora_change_without_a_reload(monkeypatch, cha
 
 
 def test_the_second_card_serves_the_loads_loras_while_the_first_holds_others(monkeypatch):
-    # A request that names no LoRAs gets those of the load, also after another request brought its own.
     from core.inference import diffusion as d
     from core.inference.diffusion_families import load_lora_signature
 
