@@ -648,6 +648,9 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
         "feature_extractor_config.json",
         "generation_config.json",
         "merges.txt",
+        "model_index.json",
+        "modular_model_index.json",
+        "modules.json",
         "params.json",
         "preprocessor_config.json",
         "processor_config.json",
@@ -804,7 +807,7 @@ def _scan_hf_cache(
             # Other weights in the newest snapshot keep their row.
             if any(row.model_format not in ("gguf", "unknown") for row in rows):
                 break
-        # External tools cache tokenizers and configs only: neither installed nor interrupted downloads.
+        # Model pickers can cache configs and module lists before any download starts.
         if (
             len(rows) == 1
             and rows[0].partial
