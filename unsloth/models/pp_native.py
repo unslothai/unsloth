@@ -2804,7 +2804,9 @@ class _LoraNotSaved(RuntimeError):
 
 
 def _gloo_opens():
+    """Voted on before new_group: one stage without gloo would leave the others waiting in it."""
     import torch.distributed as dist
+
     if os.environ.get("UNSLOTH_PP_SAVE_THROUGH_RAM", "1").strip() == "0":
         return False
     try:
@@ -3790,6 +3792,7 @@ class PipelineParallel:
         first,
         failed = None,
     ):
+        """Collective: every stage's adapters in the first stage's RAM, sent in small parts."""
         import torch.distributed as dist
 
         parts, size, most = [[]], 0, 0

@@ -2018,6 +2018,7 @@ def ep_full_adapter_state_dict(
     dst = None,
     to_cpu = False,
 ):
+    """Collective state dict with experts gathered; with an adapter the frozen base experts stay rank-local."""
     import torch.distributed as dist
 
     if adapter is None:
