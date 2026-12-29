@@ -253,7 +253,7 @@ function harness(
         }),
       },
       "./linked-folder-groups": {
-        groupByLinkedFolder: (docs: unknown[]) => ({ loose: docs, folders: [] }),
+        groupForCards: (docs: unknown[]) => ({ loose: docs, folders: [] }),
         useLinkedFolderNames: () => new Map(),
       },
       "./source-folder-copy": sourceFolderCopy,
