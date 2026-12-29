@@ -149,6 +149,13 @@ def _config(N, K, blocksize):
     return block_n, block_k, split, 4, 16
 
 
+@functools.lru_cache(maxsize = None)
+def _rows_per_program(index):
+    """64 rows ran up to 3x slower than the factored norm on a T4, 32 rows faster; 0: a V100 was never timed."""
+    capability = torch.cuda.get_device_capability(index)
+    return 64 if capability[0] >= 8 else 32 if capability == (7, 5) else 0
+
+
 _TYPES = {torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 
 
@@ -198,6 +205,11 @@ def dora_row_norm(
     block_n, block_k, split, num_warps, block_r = _FORCED or _config(N, K, blocksize)
     block_k = max(block_k, blocksize)
     device = weight.device
+    if _FORCED is None and device.type == "cuda":
+        rows = _rows_per_program(device.index)
+        if not rows:
+            return None
+        block_n = min(block_n, rows)
     out = torch.empty((N,), dtype = dtype, device = device)
     partial = torch.empty((split, N), dtype = torch.float32, device = device) if split > 1 else out
     # 8: the least inner size of a float32 tl.dot on NVIDIA cards.
