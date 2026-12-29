@@ -235,11 +235,17 @@ def test_mac(host, ram, free, stays, warm):
     assert _enhance(host) == (99, stays)
 
 
-def test_windows_counts_what_other_programs_hold_on_a_radeon(host, monkeypatch):
+@pytest.mark.parametrize("total", [0, 16 * 1024], ids = ["ryzen", "card"])
+def test_windows_counts_what_other_programs_hold_on_a_radeon(host, monkeypatch, total):
     # Vulkan reports a free card there, whatever the other processes hold.
-    host.vulkan, host.cards = True, [(16 * 1024, 15 * 1024)]
-    monkeypatch.setattr(llama_cpp, "_windows_amd_others_bytes", lambda card_bytes = None: 9 * 1024**3)
+    host.vulkan, host.cards = True, [(total, 15 * 1024)]
+    held, asked = 9 * 1024**3, []
+    monkeypatch.setattr(
+        llama_cpp, "_windows_amd_others_bytes", lambda card = None: asked.append(card) or held
+    )
     assert _enhance(host) == (None, False)
+    # A shared chip has no dedicated memory to compare: all that is committed counts.
+    assert set(asked) == {total << 20 or None}
 
 
 def test_with_pytorch_nothing_is_asked(host, monkeypatch):

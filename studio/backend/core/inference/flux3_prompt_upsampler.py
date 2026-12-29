@@ -1192,16 +1192,17 @@ def _cards_without_torch() -> Optional[list[tuple[int, Optional[int]]]]:
         from utils.hardware.hardware import get_physical_gpu_inventory
         found = get_physical_gpu_inventory()
         return None if found.get("devices") or found.get("unknown") else []
+    # Vulkan on Windows leaves out what other processes hold on a Radeon.
     # llama-server leaves a chip that shares the RAM (total 0) alone beside a real card.
     cards = [(int(free), int(total)) for _index, free, total in rows if total > 0]
     if not cards:
-        return [(LlamaCppBackend._igpu_backed_usable_mib(int(rows[0][1])), None)]
+        held = _windows_amd_others_bytes() or 0
+        free = max(0, int(rows[0][1]) - (held >> 20))
+        return [(int(LlamaCppBackend._igpu_backed_usable_mib(free)), None)]
     if len(cards) == 1:
-        # Vulkan on Windows leaves out what other processes hold on a Radeon.
         free, total = cards[0]
-        held = _windows_amd_others_bytes(total << 20)
-        if held:
-            cards = [(max(0, min(free, total - (held >> 20))), total)]
+        held = _windows_amd_others_bytes(total << 20) or 0
+        cards = [(max(0, min(free, total - (held >> 20))), total)]
     return cards
 
 
