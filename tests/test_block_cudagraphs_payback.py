@@ -541,6 +541,95 @@ def test_each_run_may_have_its_own_length(monkeypatch):
     assert bc._CUDAGRAPH_STATE["off"] is None
 
 
+@pytest.mark.parametrize("isolate", [True, False])
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_no_compiled_block_outlives_its_pool(monkeypatch, checkpoint, isolate):
+    """Real Dynamo: torch < 2.13 (isolate False) finds compiled code by an equal backend."""
+    layers, calls = _blocks(monkeypatch, n = 4)
+    monkeypatch.undo()
+    if isolate and not bc._ISOLATE_RECOMPILES:
+        pytest.skip("this torch has no isolate_recompiles")
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0)
+    monkeypatch.setattr(bc, "_ISOLATE_RECOMPILES", isolate)
+    monkeypatch.setattr(bc, "_auto_static_reason", lambda layer, hs: None)
+    monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), 2e-3, 1e-3))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (40 << 30, 80 << 30))
+    resets, stale = _fake_pool(monkeypatch), []
+
+    def backend(self, gm, example_inputs, **kwargs):
+        tag = "graphs" if self.config.get("triton.cudagraphs") else "plain"
+        born = len(resets)
+
+        def call(*args):
+            calls.append(tag)
+            if tag == "graphs" and born != len(resets):
+                stale.append(born)
+            return gm(*args)
+
+        return call
+
+    monkeypatch.setattr(torch._TorchCompileInductorWrapper, "__call__", backend)
+
+    class RealDecoderLayer(type(layers[0])):
+        def forward(self, hidden_states, **kwargs):
+            return self.proj(hidden_states)
+
+    # Every case shares this code object: drop what the case before compiled for it.
+    torch._dynamo.eval_frame.remove_from_cache(RealDecoderLayer.forward)
+    bc._wrap(RealDecoderLayer, dict(bc._COMPILE_OPTIONS))
+    layers = torch.nn.ModuleList([RealDecoderLayer() for _ in range(4)]).train()
+    name = "recompile_limit" if hasattr(torch._dynamo.config, "recompile_limit") else None
+    limit = name and getattr(torch._dynamo.config, name)
+    try:
+        for run in range(12):
+            trainer = _Trainer(400)
+            bc.install_bucket_collator(trainer)
+            for _ in range(8):
+                _step(layers, calls, checkpoint = checkpoint)
+            # Forward (and recompute) of every layer in the chain.
+            assert calls == ["graphs"] * (4 + 4 * checkpoint), run
+            bc._graphs_off("memory", "off")
+            bc._after_graphs_off(layers[0])
+            assert len(resets) == run + 1
+    finally:
+        if name:
+            setattr(torch._dynamo.config, name, limit)
+    assert not stale
+
+
+def test_lengths_of_many_runs_do_not_pile_up_in_the_pool(monkeypatch):
+    layers, calls = _blocks(monkeypatch, n = 4)
+    resets = _fake_pool(monkeypatch)
+    for length in range(100, 112):
+        assert _run(layers, calls, [length] * 8)[-1] == {"graphs"}, length
+        assert calls == ["graphs"] * 4
+        assert len(bc._CUDAGRAPH_STATE["shapes"]) <= bc._CUDAGRAPH_MAX_SHAPES + 1
+    assert resets == [1] * 3
+
+
+def test_forced_graphs_keep_one_limit_for_the_process(monkeypatch):
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
+    layers, calls = _blocks(monkeypatch)
+    seen = [_run(layers, calls, [length] * 2)[-1] for length in (100, 101, 102, 100)]
+    assert seen == [{"graphs"}, {"graphs"}, {"plain"}, {"plain"}]
+    assert bc._CUDAGRAPH_STATE["off"] == "shapes"
+
+
+@pytest.mark.parametrize("session", [None, {"kind": "DDP"}])
+def test_several_ranks_keep_their_verdict(monkeypatch, session):
+    monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    state = bc._CUDAGRAPH_STATE
+    state["auto"].update(ddp = session, phase = "off", why = "GPU-bound")
+    bc.install_bucket_collator(_Trainer(400))
+    assert (state["auto"]["phase"], state["run"]) == ("off", 0)
+    state["off"] = "memory"
+    bc.install_bucket_collator(_Trainer(400))
+    assert (state["off"], state["auto"]["phase"], state["run"]) == ("memory", "off", 0)
+
+
 def test_a_new_model_starts_with_its_own_plan(monkeypatch):
     layers, calls = _blocks(monkeypatch)
     _train(layers, calls, 15)

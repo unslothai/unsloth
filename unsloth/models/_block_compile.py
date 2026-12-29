@@ -868,13 +868,14 @@ except ValueError:
 
 
 # off: why graphs went off (None = on); ours / built: compile ids; managers: CUDA index to tree manager.
-# pool: pools released so far (a graphed region belongs to one pool); run: training runs so far.
+# pool: pools released so far (a graphed region belongs to one pool); run: training runs so far; shapes: in this pool.
 def _new_cudagraph_state():
     return {
         "off": None,
         "release": None,
         "pool": 0,
         "run": 0,
+        "shapes": set(),
         "ours": set(),
         "built": set(),
         "managers": {},
@@ -1542,7 +1543,15 @@ def _block_backend(options, recomputed = False):
         if recomputed:
             from torch._inductor.compile_fx import compile_fx, compile_fx_inner
 
+        pool = _CUDAGRAPH_STATE["pool"]
+
         class _BlockInductor(torch._TorchCompileInductorWrapper):
+            graph_pool = pool
+
+            def __eq__(self, other):
+                # torch < 2.13: an equal backend gets the code compiled before, here for a released pool.
+                return super().__eq__(other) and getattr(other, "graph_pool", pool) == pool
+
             def __call__(
                 self,
                 *args,
@@ -1679,6 +1688,7 @@ def _release_graph_pool():
     before = sum(torch.cuda.memory_reserved(d) for d in devices)
     cudagraph_trees.reset_cudagraph_trees()
     state["pool"] += 1
+    state["shapes"].clear()
     torch.cuda.empty_cache()
     freed = before - sum(torch.cuda.memory_reserved(d) for d in devices)
     state["release"] = "done"
@@ -3125,17 +3135,34 @@ def _graphs_on_again():
     return True
 
 
+def _pool_is_crowded():
+    """Earlier runs left more shapes in the pool than one run may record, and it can be freed."""
+    state = _CUDAGRAPH_STATE
+    shapes = state["shapes"]
+    return (
+        len(shapes) > max(map(_shape_cap, shapes), default = 0)
+        and _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
+    )
+
+
 def _auto_new_run():
-    """A refusal binds one run, as in a new process: asking again costs a few timed passes (under DDP it stays)."""
+    """A refusal binds one run, as in a new process: asking again costs a few timed passes."""
     state = _CUDAGRAPH_STATE
     auto = state["auto"]
-    state["run"] += 1
     if _CUDAGRAPH_MODE != "auto" or auto["ddp"]:
         return
     off = state["off"]
-    if off is not None and (off in _LASTING_OFF or _auto_world() > 1 or not _graphs_on_again()):
+    alone = _auto_world() <= 1
+    if not alone:
+        # Every rank agreed: only the too-short verdict ends with its run.
+        if off is not None or auto["why"] != _SHORT_RUN_WHY:
+            return
+    else:
+        state["run"] += 1
+    renew = off is not None or (alone and _pool_is_crowded())
+    if renew and (off in _LASTING_OFF or not _graphs_on_again()):
         return
-    if off is not None or auto["phase"] == "off":
+    if renew or auto["phase"] == "off":
         _auto_restart_probe(auto)
         auto.update(phase = "probe", why = None)
         auto["wary"] = off in _COSTLY_OFF
@@ -4384,6 +4411,17 @@ def _call_recompile_limit(cls, kinds, may_split, seen):
     if current == limit:
         return contextlib.nullcontext()
     return config.patch(recompile_limit = limit)
+
+
+def _room_for_another_pool(cls, seen):
+    """torch < 2.13: code compiled for released pools stays in the cache and counts toward the limit."""
+    if _ISOLATE_RECOMPILES:
+        return
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    limit = max(seen[0], getattr(config, name)) + max(8, 8 * _CLASS_KINDS.get(cls, 1))
+    seen[0] = limit
+    setattr(config, name, limit)
 
 
 def _env_recompile_limit():
@@ -7074,6 +7112,7 @@ def _wrap(
             # Their graphs lived in a released pool: calling them again fails.
             graphed_pool[0] = _CUDAGRAPH_STATE["pool"]
             graphed_box[:] = None, None
+            _room_for_another_pool(cls, limit_seen)
         if graphed_box[recomputed] is None:
             _watch_graph_captures()
             options = {**compile_options, "triton.cudagraphs": True}
@@ -7232,6 +7271,7 @@ def _wrap(
                             _graphs_off("memory", _MEMORY_NOTE)
                         else:
                             graph_shapes.add(shape)
+                            _CUDAGRAPH_STATE["shapes"].add(shape)
                 # The flex check runs before the graphs_off read: it may set or clear it for this block.
                 flex = (
                     use_graphs
