@@ -141,13 +141,18 @@ test("every tool a model can serve has a way in on the page", () => {
   }
 });
 
-test("Create switches between speaking and copying a voice, above the text", () => {
+test("Create switches between speaking and cloning a voice, above the text", () => {
   assert.deepEqual(pairOf("clone")?.map(({ id }) => id), ["speak", "clone"]);
   assert.ok(pairOnTop("speak") && pairOnTop("clone"));
   assert.ok(!pairOnTop("clean") && !pairOnTop("separate"));
   const base = { id: `${AUDIO_CPP_REPO}/Qwen3-TTS-12Hz-0.6B-Base-GGUF` };
   assert.ok(!servesTool(base, "speak"));
   assert.ok(servesTool(base, "clone"));
+});
+
+test("opening Voices does not change the side Create reopens on", () => {
+  assert.match(host, /if \(!voicesOpen && pairOf\(toolKey\)\)\s*useSimpleMode\.setState/);
+  assert.match(host, /\}, \[toolKey, voicesOpen\]\);/);
 });
 
 test("the last choice of a voice or a connection is the one that speaks", () => {

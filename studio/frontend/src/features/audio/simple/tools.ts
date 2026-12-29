@@ -71,7 +71,7 @@ interface Side {
 export const PAIRS: Partial<Record<PageTool, readonly [Side, Side]>> = {
   speak: [
     { id: "speak", label: "Speak", icon: AiSpeechIcon },
-    { id: "clone", label: "Copy a voice", icon: Copy02Icon },
+    { id: "clone", label: "Clone a voice", icon: Copy02Icon },
   ],
   separate: [
     { id: "clean", label: "Remove noise", icon: CleanIcon },

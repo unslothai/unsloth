@@ -424,12 +424,14 @@ export function AudioPage({
   toolRef.current = toolKey;
   const transcriptWaits = useRef(false);
   const sttFetchStopped = useRef(() => {});
+  const voicesOpen = useVoicesPage(({ open }) => open);
   useEffect(() => {
-    if (pairOf(toolKey))
+    // Voices runs on speak, which is not a side anyone picked.
+    if (!voicesOpen && pairOf(toolKey))
       useSimpleMode.setState(({ sides }) => ({
         sides: { ...sides, [tabOf(toolKey)]: toolKey },
       }));
-  }, [toolKey]);
+  }, [toolKey, voicesOpen]);
   const { rootStyle: railRootStyle } = useMediaRailWidth("audio");
   const tourSteps = useMemo(
     () => buildAudioTourSteps(pageWorkflow === "transcribe"),
@@ -1417,7 +1419,6 @@ export function AudioPage({
   useEffect(() => {
     if (!transcribeRepo && firstHere) setLastSttRepo(firstHere);
   }, [transcribeRepo, firstHere, setLastSttRepo]);
-  const voicesOpen = useVoicesPage(({ open }) => open);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
   const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
