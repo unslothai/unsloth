@@ -93,9 +93,11 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, Field, BeforeValidator, ValidationError
+from pydantic import Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
+
+from utils.lazy_model import BaseModel
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b

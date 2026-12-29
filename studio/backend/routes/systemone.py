@@ -19,7 +19,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
 from core.inference import usage_cap
@@ -31,6 +31,7 @@ from routes.provider_credentials import provider_config_guard, resolve_provider_
 from storage import providers_db
 from utils import systemone_settings
 from utils.account_context import OWNER, arun_as, is_owner_context, run_as
+from utils.lazy_model import BaseModel
 
 MAX_QUESTIONS = 64
 MAX_CHOICES = 255

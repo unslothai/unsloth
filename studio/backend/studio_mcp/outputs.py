@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Optional, TypeVar, Union, get_args, get_origin
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
+from pydantic import AfterValidator, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from hub.utils.host_paths import redact_paths_in_text
+from utils.lazy_model import BaseModel
 
 RouteText = Annotated[str, AfterValidator(redact_paths_in_text)]
 

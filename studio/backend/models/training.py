@@ -7,7 +7,6 @@ import math
 import re
 from pathlib import Path, PureWindowsPath
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     field_validator,
@@ -23,6 +22,7 @@ from utils.hf_dataset_options import (
     valid_hf_dataset_split_name,
     valid_hf_dataset_split_instruction,
 )
+from utils.lazy_model import BaseModel
 from utils.training_runs import normalize_project_name
 
 

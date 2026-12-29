@@ -12,9 +12,9 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel
 from typing import Callable, List, Optional
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
 
 # Dependency-light leaf (PEP 562 package init): no llama.cpp / torch import chain.
