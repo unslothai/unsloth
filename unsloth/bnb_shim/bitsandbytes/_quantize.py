@@ -411,13 +411,13 @@ def light():
     return os.environ.get("UNSLOTH_BNB_SHIM_LIGHT", "0") == "1" and "unsloth" not in sys.modules
 
 
-def kernel_module(name):
-    """unsloth/kernels/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process,
+def core_module(name):
+    """unsloth/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process,
     loads under its own package: `import unsloth` patches transformers, which Studio's image
     pipelines must not get.
     """
     if not light():
-        return importlib.import_module(f"unsloth.kernels.{name}")
+        return importlib.import_module(f"unsloth.{name}")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     for package, path in ((_LIGHT, root), (f"{_LIGHT}.kernels", os.path.join(root, "kernels"))):
@@ -425,7 +425,15 @@ def kernel_module(name):
             module = types.ModuleType(package)
             module.__path__ = [path]
             sys.modules[package] = module
-    return importlib.import_module(f"{_LIGHT}.kernels.{name}")
+    return importlib.import_module(f"{_LIGHT}.{name}")
+
+
+def kernel_module(name):
+    return core_module(f"kernels.{name}")
+
+
+def is_out_of_memory(error):
+    return core_module("out_of_memory").is_out_of_memory(error)
 
 
 _LIGHT = "_unsloth_bnb_shim_light"
@@ -444,6 +452,7 @@ def triton_quantize_available(device = None):
         try:
             # PTX needs sm70 (Volta) on every visible card; ROCm runs the IEEE variant.
             _KERNELS = kernel_module("nf4_quantize")
+            core_module("out_of_memory").load_triton_kernels_on_a_full_card()
             if light():
                 LIGHT_NF4 = kernel_module("nf4")
             _TRITON = torch.cuda.is_available() and (
@@ -461,8 +470,6 @@ def triton_quantize_available(device = None):
 def triton_failed(error):
     """Switches to torch for good after a Triton failure, unless OOM or compiling."""
     global _TRITON
-    from unsloth.out_of_memory import is_out_of_memory
-
     if is_out_of_memory(error) or torch.compiler.is_compiling():
         return False
     _TRITON = False

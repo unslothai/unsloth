@@ -3,13 +3,17 @@
 
 """One answer to "did the GPU run out of memory": PyTorch and the driver raise different errors for it."""
 
+import functools
+import re
 import sys
 
 import torch
 
-__all__ = ["is_out_of_memory", "out_of_memory_errors"]
+__all__ = ["is_out_of_memory", "out_of_memory_errors", "load_triton_kernels_on_a_full_card"]
 
 _OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
+# The card is named, so host memory or a user's own "out of memory" does not count.
+_FULL_CARD = re.compile(r"\b(cuda|hip|xpu|mps|npu)\b.{0,40}\bout of memory", re.IGNORECASE)
 
 
 def is_out_of_memory(error):
@@ -19,7 +23,7 @@ def is_out_of_memory(error):
     if isinstance(error, _OUT_OF_MEMORY):
         return True
     text = str(error) if isinstance(error, RuntimeError) else ""
-    return "out of memory" in text.lower() or "ALLOC_FAILED" in text
+    return "ALLOC_FAILED" in text or _FULL_CARD.search(text) is not None
 
 
 def out_of_memory_errors():
@@ -28,6 +32,34 @@ def out_of_memory_errors():
         # Nothing is raised while tracing, and torch 2.6 cannot trace sys.exc_info.
         return (_OUT_OF_MEMORY,)
     error = sys.exc_info()[1]
-    if is_out_of_memory(error):
+    # A failed compile quotes the error it wraps: its own handlers decide, as for PyTorch's error.
+    compiling = type(error).__module__.startswith(("torch._dynamo", "torch._inductor"))
+    if not compiling and is_out_of_memory(error):
         return (_OUT_OF_MEMORY, type(error))
     return (_OUT_OF_MEMORY,)
+
+
+def load_triton_kernels_on_a_full_card():
+    """The driver has no room for a kernel while PyTorch keeps unused memory: give that back and load once more."""
+    try:
+        from triton.compiler import CompiledKernel
+    except Exception:
+        return
+    load = getattr(CompiledKernel, "_init_handles", None)
+    if load is None or getattr(load, "_unsloth_full_card", False):
+        return
+
+    @functools.wraps(load)
+    def _init_handles(self):
+        if self.module is not None:
+            return
+        try:
+            return load(self)
+        except out_of_memory_errors():
+            if torch.cuda.is_current_stream_capturing():
+                raise
+        torch.cuda.empty_cache()
+        load(self)
+
+    _init_handles._unsloth_full_card = True
+    CompiledKernel._init_handles = _init_handles

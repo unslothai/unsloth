@@ -210,9 +210,7 @@ def _bf16_triton_ok(device):
 
 def _triton_failed(error):
     """A compile / launch failure (not OOM, not a tracing error) moves every later step to torch."""
-    from unsloth.out_of_memory import is_out_of_memory
-
-    if is_out_of_memory(error) or torch.compiler.is_compiling():
+    if F._Q.is_out_of_memory(error) or torch.compiler.is_compiling():
         return False
     if type(error).__name__ == "Adam8bitUsageError":  # the caller's operands / capture: raise it
         return False
@@ -759,9 +757,7 @@ def _multi_tensor_launch(
                     key[1],
                 )
             except Exception as error:
-                from unsloth.out_of_memory import is_out_of_memory
-
-                if not is_out_of_memory(error):
+                if not F._Q.is_out_of_memory(error):
                     raise
                 plans.clear()
                 return False

@@ -32,7 +32,7 @@ from .._vendor.clef.joint_schema_model import (  # noqa: F401
 )
 from .._vendor.clef.joint_schema_model import JointSchemaHead as ReferenceJointSchemaHead
 from ..kernels.fast_lora import tokens_mm
-from ..out_of_memory import is_out_of_memory
+from ..out_of_memory import out_of_memory_errors
 
 HEAD_FILES = ("joint_head.safetensors", "joint_head_config.json")
 
@@ -509,9 +509,9 @@ class JointSchemaHead(ReferenceJointSchemaHead):
             if function is not None:
                 try:
                     flat = function(*args)
+                except out_of_memory_errors():
+                    raise
                 except Exception as error:
-                    if is_out_of_memory(error):
-                        raise
                     _disable_compile(error)
                     flat = batched_logits(*args)
             else:
