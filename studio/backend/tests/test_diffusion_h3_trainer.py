@@ -970,9 +970,10 @@ def test_the_h3_preflight_runs_before_the_start_route_evicts_anything():
 
     import routes.training as tr
 
+    assert "h3_train_unsupported_reason(cfg)" in inspect.getsource(tr._diffusion_start_refusal)
     src = inspect.getsource(tr.start_diffusion_training)
     # The CALL, not the docstring's mention of it.
-    assert src.index("h3_train_unsupported_reason") < src.index(
+    assert src.index("_diffusion_start_refusal") < src.index(
         "asyncio.to_thread(_free_gpu_for_diffusion_training)"
     )
 
@@ -1221,7 +1222,7 @@ def test_the_start_route_reaches_the_same_modular_verdict_as_the_trainer():
 
     route_src = inspect.getsource(training_routes.start_diffusion_training)
     assert "MODULAR_BASE_FAMILIES" in route_src
-    assert "_assert_trusted_base_model(\n            config.get" in route_src
+    assert "_assert_trusted_base_model,\n            config.get" in route_src
     trainer_src = inspect.getsource(diffusion_h3_trainer)
     assert "MODULAR_BASE_FAMILIES" in trainer_src
     assert "allow_modular = True" not in trainer_src

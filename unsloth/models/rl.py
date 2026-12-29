@@ -4272,7 +4272,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         "max_seq_length": None,
         "num_generations": 8,
         "vllm_mode": "colocate",
-        "generation_kwargs": {},
+        "generation_kwargs": None,
         "bf16": False,
         "fp16": False,
         "report_to": "none",
@@ -4333,6 +4333,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
 
     arguments, route_checkpointing = _route_default_gradient_checkpointing(arguments, call_args)
     extra_args += route_checkpointing
+
+    # A {} default in the signature would be one dict for every config.
+    if "generation_kwargs = generation_kwargs" in call_args:
+        extra_args += "if generation_kwargs is None: generation_kwargs = {}\n"
 
     if "learning_rate" in call_args:
         learning_rate_check = (
@@ -5302,10 +5306,15 @@ def _allow_list_train_dataset(function, source, trainer_file):
 
 # TRL >= 1.0 DPOTrainer / >= 1.10 KTOTrainer copy the default adapter into a "ref" adapter.
 _DPO_REF_ADAPTER_BLOCK = re.compile(
-    r"^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
-    r"(?:default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
-    r"(?P<body>.*?ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
-    flags = re.DOTALL | re.MULTILINE,
+    r"^(?P<indent>[ \t]*)"
+    r"(?:ref_config[ \t]*=[ \t]*default_config[ \t]*\n"
+    r"(?:(?P=indent)(?!model\.add_adapter\b)[^\n]*\n)*"
+    r"(?P=indent))?"
+    r"model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
+    r"(?:ref_config|default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
+    r"(?P<body>(?:(?:(?P=indent)[^\n]*|[ \t]*)\n)*?"
+    r"(?P=indent)[ \t]*ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
+    flags = re.MULTILINE,
 )
 
 
@@ -5402,7 +5411,23 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
             f"{indent}if not self._unsloth_base_reference:\n{body}"
         )
 
-    return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+    # TRL 1.21 counts an unchanged modules_to_save as trained; Unsloth's check does not.
+    init = init.replace(
+        "not is_adapter_zero_initialized(model)",
+        'not self.__dict__.setdefault("_unsloth_base_reference", '
+        f"_unsloth_tp_skip_ref_adapter(model, {trainer!r}))",
+    )
+    guarded, found = _DPO_REF_ADAPTER_BLOCK.subn(_guard, init, count = 1)
+    if (
+        not found
+        and re.search(r"\.add_adapter\(\s*[\"']ref[\"']", init)
+        or "is_adapter_zero_initialized(" in guarded
+    ):
+        logger.warning(
+            f"Unsloth: this TRL version builds the reference of {trainer} in a new way. A run resumed from a "
+            "checkpoint may score against another reference model. Use the TRL version that Unsloth installs."
+        )
+    return guarded
 
 
 def _patch_base_reference_resume(cls):
@@ -7112,6 +7137,18 @@ def _tree_attention_eligible(model, device):
         return False
 
 
+def _async_grpo_tree_paths(tree):
+    """Whole-path boundaries in the row and in tree_kv_index: per segment, or per chain on TRL >= 1.21."""
+    if "tree_cu_chains_k" in tree:
+        return tree["tree_cu_chains_q"].long(), tree["tree_cu_chains_k"].long()
+    if "tree_cu_seqlens_k" in tree:
+        return tree["tree_cu_seqlens_q"].long(), tree["tree_cu_seqlens_k"].long()
+    raise RuntimeError(
+        "Unsloth: this TRL's AsyncGRPOTrainer packs prefix-trie rows in a layout Unsloth does not know "
+        f"({sorted(key for key in tree if key.startswith('tree_'))}). Install trl<=1.21.0."
+    )
+
+
 def _async_grpo_tree_segment_parents(tree):
     # TRL 1.16 sends no tree_segment_parents: the parent holds the path's last token before the segment's own.
     parents = tree.get("tree_segment_parents")
@@ -7165,8 +7202,12 @@ def _async_grpo_tree_seg_info(model, f_kwargs):
         path = []
         for length, parent in zip(lengths, parents.tolist()):
             path.append(length + (path[parent] if parent >= 0 else 0))
-        cu_k = f_kwargs["tree_cu_seqlens_k"].cpu().long()
-        if (cu_k[1:] - cu_k[:-1]).tolist() != path or seg.T != position_ids.shape[1]:
+        cu_q, cu_k = _async_grpo_tree_paths(f_kwargs)
+        # A chain's path is that of its last segment.
+        ends = (torch.searchsorted(offsets, cu_q[1:].cpu()) - 1).tolist()
+        if (cu_k[1:] - cu_k[:-1]).tolist() != [
+            path[end] for end in ends
+        ] or seg.T != position_ids.shape[1]:
             return None
     except Exception:
         return None
@@ -7192,9 +7233,9 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
     # Unroll each root-to-leaf path into its own packed sequence; read each trie position back from one copy.
     tree = {key: f_kwargs.pop(key) for key in list(f_kwargs) if key.startswith("tree_")}
     position_ids = f_kwargs.get("position_ids")
+    cu_q, cu_k = _async_grpo_tree_paths(tree)
     parents = _async_grpo_tree_segment_parents(tree)
-    cu_seqlens_k = tree["tree_cu_seqlens_k"].long()
-    path_lengths = cu_seqlens_k[1:] - cu_seqlens_k[:-1]
+    path_lengths = cu_k[1:] - cu_k[:-1]
     if bool((parents < 0).all()):
         f_kwargs["packed_seq_lengths"] = path_lengths.to(torch.int32)
         return head_forward(*f_args, **f_kwargs)
@@ -7202,11 +7243,14 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
     device = position_ids.device
     leaf = torch.ones(parents.numel(), dtype = torch.bool, device = parents.device)
     leaf[parents[parents >= 0].long()] = False
+    # The segment each path ends in: its own, or a chain's last one.
+    ends = torch.searchsorted(tree["tree_cu_seqlens_q"].long(), cu_q[1:]) - 1
+    leaf = leaf[ends.to(leaf.device)]
     kv_index = tree["tree_kv_index"].to(device)
-    segment_of = torch.repeat_interleave(
-        torch.arange(parents.numel(), device = device), path_lengths.to(device)
+    path_of = torch.repeat_interleave(
+        torch.arange(path_lengths.numel(), device = device), path_lengths.to(device)
     )
-    index = kv_index[leaf.to(device)[segment_of]]
+    index = kv_index[leaf.to(device)[path_of]]
     _ASYNC_GRPO_TREE_COUNTS["unrolled"] += 1
     _ASYNC_GRPO_TREE_COUNTS["unrolled_tokens"] += index.numel()
     _ASYNC_GRPO_TREE_COUNTS["unique_tokens"] += length
