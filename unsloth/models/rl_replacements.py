@@ -4266,7 +4266,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
         if hasattr(self.model, 'for_training'):
             _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
-            self.model.for_training(use_gradient_checkpointing=_use_gc)"""
+            self.model.for_training(use_gradient_checkpointing=_use_gc)
+            # Score held-out completions in the same mode as the loss, without disabling checkpointing.
+            if mode == "eval":
+                self.model.eval()"""
 
     # TRL 0.22.x-0.23.x has no forward_kwargs / num_images, so a multi-image row is sliced as several rows.
     _legacy_vision_prologue = """
@@ -11787,9 +11790,9 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
     return loss.to(inputs["input_ids"].device)
 
 
-def _unsloth_prepare_frozen_teacher(accelerator, teacher):
+def _unsloth_prepare_frozen_teacher(accelerator, teacher, **placement):
     """prepare_model, but keeps a frozen teacher on another GPU if it fits (UNSLOTH_KD_TEACHER_PLACEMENT=0: off)."""
-    default = lambda: accelerator.prepare_model(teacher, evaluation_mode = True)
+    default = lambda: accelerator.prepare_model(teacher, evaluation_mode = True, **placement)
     if getattr(teacher, "_unsloth_adapter_off_teacher", False):
         # teacher_model = "base" is the student itself with the adapter off: nothing to place or wrap.
         return teacher
@@ -11898,9 +11901,11 @@ def _unsloth_prepare_frozen_teacher(accelerator, teacher):
 def gkd_trainer_prepare_teacher(function_name, function):
     if function_name != "__init__":
         return function
+    # TRL 1.21 adds device_placement = True.
     return re.sub(
-        r"self\.accelerator\.prepare_model\(\s*teacher_model\s*,\s*evaluation_mode\s*=\s*True\s*\)",
-        "_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model)",
+        r"self\.accelerator\.prepare_model\(\s*teacher_model\s*,\s*evaluation_mode\s*=\s*True"
+        r"((?:\s*,\s*device_placement\s*=\s*True)?)\s*\)",
+        r"_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model\1)",
         function,
     )
 
