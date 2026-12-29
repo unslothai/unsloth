@@ -1811,20 +1811,17 @@ type MessagesPage = {
   messages: MessageRecord[];
   digests?: string[];
   more?: boolean;
-  /** Of the chat at the moment of the answer; older servers send none. */
   at?: { revision: number; source: string };
 };
 type MessagesRead = Pick<MessagesPage, "messages" | "at">;
 
 type HeldMessages = Map<string, { digest: string; message: MessageRecord }>;
 
-/** Chats that took more than one page, last read last, so a later read asks only for what changed. */
 const heldByThread = new Map<string, HeldMessages>();
 let heldInSession = 0;
 // An export reads every chat, which would otherwise all stay in memory.
 const MAX_HELD_CHATS = 4;
 
-/** Read in pages, so its server is not an older one. */
 export function isLongChat(threadId: string): boolean {
   return heldByThread.has(threadId);
 }
@@ -1852,7 +1849,6 @@ async function parseMessagesPage<T extends MessagesPage>(response: Response): Pr
   return page;
 }
 
-/** null for a thread the server does not have. */
 async function fetchMessagesPage(threadId: string, query: string): Promise<MessagesPage | null> {
   const response = await authFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages${query}`,
@@ -1860,7 +1856,6 @@ async function fetchMessagesPage(threadId: string, query: string): Promise<Messa
   return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
 }
 
-/** null when the server cannot tell; the chat is then read in full. */
 async function readChangedMessages(threadId: string, messages: HeldMessages): Promise<MessagesRead | null> {
   for (;;) {
     const known = Object.fromEntries(Array.from(messages, ([id, { digest }]) => [id, digest]));
@@ -1884,7 +1879,6 @@ async function readChangedMessages(threadId: string, messages: HeldMessages): Pr
 }
 
 async function readMessages(threadId: string): Promise<MessagesRead> {
-  // Another account may have signed in.
   const session = getAuthSessionEpoch();
   if (heldInSession !== session) heldByThread.clear();
   heldInSession = session;
@@ -1901,7 +1895,6 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
   heldByThread.delete(threadId);
   const query = `?pageBytes=${MESSAGES_PAGE_BYTES}`;
   let page = await fetchMessagesPage(threadId, query);
-  // An older server ignores the query and sends everything, without `more`.
   if (!page?.more) return page ?? { messages: [] };
   const { at } = page;
   const messages: HeldMessages = new Map();
@@ -2131,7 +2124,6 @@ export async function syncChatMessages(
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
-  // publishForkBoundary reads the stored rows after a delete.
   const deletes =
     options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
   const readBack = deletes && isLongChat(threadId);

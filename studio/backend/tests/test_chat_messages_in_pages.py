@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A long chat can be read in pages, and then again as only what changed."""
-
 import os
 import sys
 
@@ -33,7 +31,13 @@ def client(tmp_path, monkeypatch):
     return client
 
 
-def _put(client, message_id, created_at, text = "hi", **fields):
+def _put(
+    client,
+    message_id,
+    created_at,
+    text = "hi",
+    **fields,
+):
     message = {
         "id": message_id,
         "threadId": "t1",
@@ -47,7 +51,6 @@ def _put(client, message_id, created_at, text = "hi", **fields):
 
 
 def _json(response):
-    """The body, with the revision and source from the headers that date it."""
     assert response.status_code == 200, response.text
     headers = (chat_history.CHAT_REVISION_HEADER, chat_history.CHAT_SOURCE_HEADER)
     return {**response.json(), "at": [response.headers[name] for name in headers]}
@@ -69,14 +72,17 @@ def _known(pages):
     }
 
 
-def _changed(client, known, page_bytes = 1_000_000):
+def _changed(
+    client,
+    known,
+    page_bytes = 1_000_000,
+):
     response = client.post(f"{URL}:changed", json = {"known": known, "pageBytes": page_bytes})
     return _json(response)
 
 
 @pytest.mark.parametrize("page_bytes", [1, 200, 2_000, 1_000_000])
 def test_pages_hold_every_message_once_and_in_order(client, page_bytes):
-    # Equal times are ordered by id; one message is longer than some pages.
     for i, text in enumerate(["a", "b" * 5_000, "é’\u2028", "d", "e" * 300, "f"]):
         _put(client, f"m{9 - i}", 10 + i // 3, text)
     whole = _json(client.get(URL))
@@ -112,7 +118,6 @@ def test_a_write_between_two_pages_shows_in_the_revision(client):
     second = _json(client.get(f"{URL}?pageBytes=1&after=m0"))
     assert second["messages"][0]["id"] == "m1"
     assert second["at"] != first["at"]
-    # The message the next page follows is gone.
     client.put(URL, json = {"messages": [], "pruneMissing": True, "deletedMessageIds": ["m1"]})
     third = _json(client.get(f"{URL}?pageBytes=1&after=m1"))
     assert (third["messages"], third["more"]) == ([], False)
@@ -135,7 +140,6 @@ def test_only_what_changed_is_sent_again(client):
     everything = {m["id"]: m for m in client.get(URL).json()["messages"]}
     assert all(message == everything[message["id"]] for message in changed["messages"])
 
-    # A page at a time, until nothing differs.
     rounds = 0
     while True:
         page = _changed(client, known, 1)

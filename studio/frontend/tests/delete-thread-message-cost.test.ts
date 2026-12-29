@@ -269,6 +269,5 @@ test("a delete in a long chat sends only the messages it moved", async () => {
     return [records.map(({ id, parentId }) => `${id}<${parentId}`), storedMessageIds];
   };
   assert.deepEqual(await sent(true), [["u2<u1"], ["u0", "a0", "u1", "a2"]]);
-  // The server of a short chat may be an older one, which drops what is left out.
   assert.deepEqual(await sent(false), [["u0<null", "a0<u0", "u1<a0", "u2<u1", "a2<u2"], []]);
 });

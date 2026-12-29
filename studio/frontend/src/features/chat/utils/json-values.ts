@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Object.keys order decides JSON text; undefined, functions and symbols are left out of it. */
 function written(value: unknown): boolean {
   return value !== undefined && typeof value !== "function" && typeof value !== "symbol";
 }
@@ -35,7 +34,6 @@ export function copyJson<T>(value: T): T {
   return copy as T;
 }
 
-/** JSON.stringify(a) === JSON.stringify(b), without writing either. */
 export function sameJson(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || !isPlain(a) || !isPlain(b)) {

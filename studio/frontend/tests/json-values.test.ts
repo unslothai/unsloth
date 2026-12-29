@@ -30,7 +30,6 @@ function value(depth: number): unknown {
   if (kind < 2) return leaf();
   if (kind === 2) {
     const list = Array.from({ length: random(4) }, () => value(depth + 1));
-    // A hole is written as null.
     if (random(10) === 0) list.length += 1;
     return list;
   }

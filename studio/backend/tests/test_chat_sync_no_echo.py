@@ -198,7 +198,6 @@ def test_a_message_deleted_in_another_window_is_not_reported_missing(client):
 
 
 def _delete(messages, target):
-    """What the page keeps and names when a message is deleted (deleteThreadMessage)."""
     gone = [target["id"]]
     if target["role"] == "user":
         gone += [
@@ -223,7 +222,6 @@ def test_a_delete_that_leaves_out_stored_messages_ends_like_the_whole_one(client
         url = f"/api/chat/threads/{thread_id}/messages"
         _create(client, thread_id)
         messages = _messages(thread_id, 3)
-        # A second reply to the first prompt, and one that another window added.
         for name, at in (("b", 50), ("other-window", 60)):
             messages.append({**messages[1], "id": f"{thread_id}-{name}", "createdAt": at})
         client.put(url, json = {"messages": messages})

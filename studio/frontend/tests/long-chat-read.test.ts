@@ -14,26 +14,22 @@ type ApiModule = {
   confirmedChatMessageIds: (threadId: string) => Set<string>;
 };
 
-/** A server with `perPage` messages to a page; `old` is one from before pages. */
 function harness(perPage: number, { old = false } = {}) {
   const server = {
     messages: [] as Message[],
     revision: 1,
     session: 0,
-    /** What the read said about the chat's revision. */
     readAt: null as string | null,
     exists: true,
     knowsChanged: true,
     asked: [] as string[],
     sent: 0,
     beforeAnswer: undefined as ((request: string) => void) | undefined,
-    /** Holds back answers already made. */
     slow: undefined as Promise<void> | undefined,
   };
   const digest = (message: Message) => JSON.stringify(message);
   const answer = (body: { messages: Message[] } | null, dated = !old) => {
     server.sent += body?.messages.length ?? 0;
-    // What crosses the network is a copy.
     const text = JSON.stringify(body);
     const headers: Record<string, string> = {
       "X-Unsloth-Chat-Revision": String(server.revision),
@@ -148,12 +144,10 @@ test("a long chat arrives in pages, and a later read brings only what changed", 
   assert.deepEqual(await read(), server.messages);
   assert.deepEqual([server.asked, server.sent], [["changed"], 0]);
 
-  // Edited, deleted, added and reordered.
   server.messages = [server.messages[2], { id: "m0", text: "edited" }, ...server.messages.slice(3), { id: "m9", text: "new" }];
   assert.deepEqual(await read(), server.messages);
   assert.deepEqual([server.asked, server.sent], [["changed"], 2]);
 
-  // More changes than one page holds.
   server.messages = server.messages.map((message) => ({ ...message, text: `${message.text}!` }));
   assert.deepEqual(await read(), server.messages);
   assert.deepEqual([server.asked, server.sent], [["changed", "changed", "changed"], 5]);
@@ -294,7 +288,6 @@ test("every kind of read says at which revision the chat was", async () => {
       await read();
       assert.equal(server.readAt, `db ${server.revision}`);
     }
-    // Caught up with a write: the revision after it.
     server.beforeAnswer = (request) => { if (request === "after m1") server.revision += 1; };
     server.session += 1;
     await read();

@@ -2446,7 +2446,6 @@ def get_thread_messages(
 
 
 class ChatMessagesChangedRequest(BaseModel):
-    # Message id to digest, as given out with the messages.
     known: dict[str, str]
     pageBytes: int = Field(ge = 1)
 

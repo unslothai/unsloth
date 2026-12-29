@@ -6533,7 +6533,6 @@ class ChatMessagesPage(NamedTuple):
     more: bool
     # Of the same moment as the messages; moves with every write to the thread.
     revision: int
-    # Every message of the thread, in order.
     ids: list[str] = []
 
 
@@ -6547,7 +6546,6 @@ def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
 def list_chat_messages_page(
     thread_id: str, after: Optional[str], max_bytes: int
 ) -> ChatMessagesPage:
-    """The messages after the id `after`: up to max_bytes, but at least one."""
     conn = get_connection()
     try:
         conn.execute("BEGIN")
@@ -6582,7 +6580,6 @@ def list_chat_messages_page(
 def list_chat_messages_changed(
     thread_id: str, known: Mapping[str, str], max_bytes: int
 ) -> ChatMessagesPage:
-    """The messages whose digest is not the known one: up to max_bytes, but at least one."""
     conn = get_connection()
     try:
         ids: list[str] = []
