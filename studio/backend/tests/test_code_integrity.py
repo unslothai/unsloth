@@ -259,7 +259,6 @@ def test_windows_own_text_is_recognised():
 
 
 def test_a_failed_import_names_a_library_that_was_refused_before_it(monkeypatch):
-    # numpy's refusal reached the user as "cannot import name 'NP_SUPPORTED_MODULES'".
     late = ImportError("cannot import name 'NP_SUPPORTED_MODULES' from 'torch._dynamo.utils'")
     plain = f"Failed to import ML libraries: {late}"
     own = "Failed to import embedding libraries. Ensure they are installed."
@@ -288,7 +287,6 @@ def test_a_failed_import_that_is_a_refusal_itself_keeps_the_short_message():
 
 @pytest.mark.parametrize("python", [(3, 12), (3, 13)])
 def test_a_refused_pytorch_dll_keeps_its_name_and_the_advice(monkeypatch, python):
-    # torch loads its DLLs through kernel32, so only the text of the import hook names the file.
     path = Path(__file__).resolve().parents[3] / "unsloth" / "_windows_refused_libraries.py"
     spec = importlib.util.spec_from_file_location("_hook_under_test", path)
     hook = importlib.util.module_from_spec(spec)

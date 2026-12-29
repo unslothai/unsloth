@@ -44,7 +44,7 @@ _BAD_IMAGE_RE = re.compile(
 _SAC_TEXT_RE = re.compile(r"blocked by smart app control", re.IGNORECASE)
 _ADMIN_POLICY_TEXT_RE = re.compile(r"blocked by group policy", re.IGNORECASE)
 _POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked", re.IGNORECASE)
-# What unsloth/_windows_refused_libraries.py writes into the error: the only place that names a refused PyTorch DLL.
+# Must match the text unsloth/_windows_refused_libraries.py writes; no other error text names a torch DLL.
 _IMPORT_HOOK_TEXT_RE = re.compile(
     r"Smart App Control blocked (?P<file>.+?) \(or a library it loads\)"
     r".*?(?P<advice>If it stays blocked, .+? )?Windows said:",
@@ -199,7 +199,7 @@ def refused_library_message(
 
 
 def _refused_in_this_process() -> list[str]:
-    """What the import hook (unsloth/_windows_refused_libraries.py) could not load, newest last."""
+    """Files the import hook (unsloth/_windows_refused_libraries.py) could not load, in the order first refused."""
     hook = importlib.machinery.ExtensionFileLoader.create_module
     refused = getattr(hook, "__globals__", {}).get("_still_refused", ())
     return list(dict.fromkeys(re.split(r"[\\/]", str(file))[-1] for _, file, _ in refused))
