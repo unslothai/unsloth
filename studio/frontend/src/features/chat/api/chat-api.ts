@@ -14,6 +14,8 @@ import {
   abortError,
   combineAbortSignals,
   disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
 } from "@/features/hub/lib/abort-signals";
 // eslint-disable-next-line no-restricted-imports
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -860,6 +862,21 @@ export async function listCachedGguf(
   const response = await authFetch("/api/hub/cached-gguf", { signal });
   const data = await parseJsonOrThrow<{ cached: CachedGgufRepo[] }>(response);
   return data.cached;
+}
+
+export async function listCachedStrataModels(
+  signal?: AbortSignal,
+): Promise<{ repo_id: string; quant: string }[]> {
+  const request = signal ? pollSignal(signal, 5000) : disposableTimeoutSignal(5000);
+  try {
+    return await withAbort(
+      authFetch("/api/engines/strata/cached-models", { signal: request.signal })
+        .then(parseJsonOrThrow<{ repo_id: string; quant: string }[]>),
+      request.signal,
+    );
+  } finally {
+    request.dispose();
+  }
 }
 
 export interface CachedModelRepo {
