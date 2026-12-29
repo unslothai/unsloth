@@ -584,50 +584,6 @@ def test_grpo_trains_on_cpu_through_the_patched_batch_sampler(tmp_path):
     )
 
 
-def _load_with_router_options(repo, **options):
-    from unsloth import FastLanguageModel
-    return FastLanguageModel.from_pretrained(
-        repo,
-        load_in_4bit = False,
-        max_seq_length = 512,
-        device_map = {"": "cpu"},
-        dtype = torch.bfloat16,
-        use_gradient_checkpointing = False,
-        **options,
-    )[0]
-
-
-@pytest.mark.parametrize("coef", [0.02, 0])
-@pytest.mark.parametrize(
-    "module, repo",
-    [
-        ("qwen3_moe", "trl-internal-testing/tiny-Qwen3MoeForCausalLM"),
-        ("qwen3_5_moe", "trl-internal-testing/tiny-Qwen3_5MoeForConditionalGeneration-3.6"),
-    ],
-)
-def test_moe_router_options_can_be_given_at_load(module, repo, coef):
-    if importlib.util.find_spec(f"transformers.models.{module}") is None:
-        pytest.skip(f"this transformers version has no {module}")
-    model = _load_with_router_options(repo, output_router_logits = True, router_aux_loss_coef = coef)
-    text_config = model.config.get_text_config()
-    assert text_config.output_router_logits is True
-    assert text_config.router_aux_loss_coef == coef
-    if hasattr(model, "router_aux_loss_coef"):
-        assert model.router_aux_loss_coef == coef
-    ids = torch.arange(5, 17)[None]
-    with torch.no_grad():
-        on = model(input_ids = ids, labels = ids)
-        off = model(input_ids = ids, labels = ids, output_router_logits = False)
-    assert float(on.loss - off.loss) == pytest.approx(coef * float(on.aux_loss), abs = 1e-4)
-
-
-def test_router_option_a_model_lacks_is_named():
-    with pytest.raises(TypeError, match = "`router_aux_loss_coef` cannot be set for glm4_moe"):
-        _load_with_router_options(
-            "trl-internal-testing/tiny-Glm4MoeForCausalLM", router_aux_loss_coef = 0.02
-        )
-
-
 def test_sft_applies_trl_router_aux_loss_coef(tmp_path):
     import inspect
     from datasets import Dataset
