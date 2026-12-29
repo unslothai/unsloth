@@ -278,7 +278,6 @@ def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     assert not has_room(None)
     assert has_room(int(59.4 * 1024), 4096) and not has_room(int(59.3 * 1024), 4096)
     # A small Windows page file means the commit must also hold the GPU memory.
-    # Today's llama.cpp also reserves scheduler memory; one that does not needs 3,840 MiB less.
     commit = 90_000
     assert has_room(64 * 1024)
     commit = 86_000

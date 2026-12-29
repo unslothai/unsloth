@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows plans fit the commit limit (RAM plus page file): first a smaller prompt cache, then a memory-mapped load."""
-
 from __future__ import annotations
 
 import sys
@@ -23,12 +21,10 @@ pytestmark = pytest.mark.xdist_group("windows_commit_plan")
 
 MIB = 1024 * 1024
 OFF = {"UNSLOTH_WINDOWS_COMMIT_PLAN": "0", "UNSLOTH_MOE_PIN_SIZED_CACHE": "0"}
-# The llama.cpp whose schedulers reserve no more commit than each graph needs.
 NEW_LIB = {"lib_names": ("GGML_SCHED_FIT_CONTEXT",)}
 GEMMA = "cuda-win|gemma4_26b_a4b_q4kxl|v12|g4|r32"
 QWEN4 = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r32"
 DENSE = "cuda-win|qwen38_27b_q4kxl|v32|g4|r32"
-# Free commit (GB) with 15 GB in use on a 32 GB PC: a small fixed page file, a 16 GB one, a large one.
 COMMIT_GB = {"small": 18, "fixed": 33, "large": 90}
 KEPT = ("-c", "--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints", "--moe-cache-mib")
 
@@ -72,10 +68,8 @@ def _fit(
 def test_the_price_counts_the_card_and_every_expert_in_ram(monkeypatch):
     backend = _backend(monkeypatch, commit_mib = 40_000)
     spare = backend._windows_commit_spare_mib
-    # 40,000 free - 2,048 kept - 896 more for the server - (11,000 on the card + 1,000 KV + 14,000 of experts in RAM).
     assert spare(_fit(11_000, 14_000)) == 11_056
     assert spare(_fit(11_000, 14_000), expert_extra_bytes = 6000 * MIB) == 5_056
-    # Mapped: the card's 12,000 and the 500 MiB of host memory that are not read from the file.
     assert spare(_fit(25_000, 1_500), mapped = True, file_backed_bytes = 1000 * MIB) == 24_556
 
 
@@ -104,7 +98,6 @@ def test_all_of_the_page_file_growth_counts(monkeypatch):
 
 
 def test_a_load_the_card_holds_whole_is_not_checked(monkeypatch):
-    # Mapped, it would cost the same commit.
     backend = _backend(monkeypatch, commit_mib = 8_000)
     assert backend._pinned_load_mode_keeps(_fit(10_000), 1024 * MIB)
 
@@ -204,7 +197,6 @@ def test_a_dense_model_beside_little_commit_only_loses_prompt_cache(plans):
 
 def test_the_prompt_cache_gives_way_before_the_page_lock(plans):
     off, on = plans
-    # The 16 GB page file holds the locked experts beside a smaller prompt cache, the small one does not.
     cell = f"{QWEN4}|fixed"
     assert _flags(on[cell], "--load-mode") == [None]
     assert lc._MOE_PIN_SIZED_CACHE_MIN_MIB <= _cache_ram(on[cell]) < _cache_ram(off[cell])
@@ -213,7 +205,6 @@ def test_the_prompt_cache_gives_way_before_the_page_lock(plans):
 
 
 def test_a_load_that_works_today_keeps_its_page_lock(tmp_path):
-    """24 GB of RAM, 25 GB of free commit: mapped with the lock and no prompt cache already without the check."""
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     cell = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r24|tight"
@@ -231,7 +222,6 @@ def test_a_load_that_works_today_keeps_its_page_lock(tmp_path):
 
 
 def test_a_capped_card_is_charged_what_the_server_uses(monkeypatch):
-    """18 GB of free commit cap a 32 GB card at 17 GB; the margin keeps the other 15 GB free as well."""
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {0: 14_746})
     fit = {"gpus": [(0, 17_203)], "fit_margin_mib": 17_800}
     assert LlamaCppBackend._fit_vram_bytes(fit) == (17_203 + 14_746 - 17_800) * MIB
@@ -277,7 +267,6 @@ PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
 
 
 def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
-    """32 GB of RAM, 4 GB of page file: fixed it is too small for these loads, managed by Windows it is not."""
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     growth = {"fixed": 0, "managed": 32 * 1024, "unread": None}
@@ -308,7 +297,6 @@ def test_a_radeon_card_keeps_its_launch(tmp_path):
 
 
 def test_a_load_that_no_longer_fits_loaded_keeps_its_page_lock(tmp_path):
-    """Loaded into RAM it filled the limit; read from the file, the lock fits beside a small prompt cache."""
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     commit = {"commit_mib": (28 * 1024, 34 * 1024), "pagefile_growth": 0}

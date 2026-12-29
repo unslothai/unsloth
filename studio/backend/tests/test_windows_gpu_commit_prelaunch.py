@@ -276,7 +276,6 @@ class TestPageFile:
         assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("custom", 0)
 
     def test_a_page_file_on_a_missing_drive_is_partly_unread(self, monkeypatch):
-        """Windows then keeps its page file on another drive, whose growth is not in the registry entry."""
         monkeypatch.setattr(sys, "platform", "win32")
         self._registry(monkeypatch, ["D:\\pagefile.sys 0 0"])
         monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
@@ -408,7 +407,6 @@ def test_load_model_logs_the_prelaunch_estimate_and_settles_it(tmp_path, monkeyp
     assert seen["binary"] == "/fake/llama-server"
     assert seen["settled"] == (warning, 2**31 - 1, "/fake/llama-server")
     assert seen["settled_cmd"] == captured["cmd"]
-    # Only a load that failed asks for a larger page file.
     assert warning not in (seen["warning_at_settle"] or "")
     assert warning not in (backend._last_load_warning or "")
     assert backend.prelaunch_load_notice is None

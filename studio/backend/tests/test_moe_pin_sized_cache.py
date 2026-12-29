@@ -39,7 +39,6 @@ SAME = [
     "cuda-win|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail22",
     "rocm-linux|inkling2_mini_q4kxl|v16|g4|r64|avail24",
 ]
-# The llama.cpp that Windows plans check the commit limit for.
 NEW_LIB = ("GGML_SCHED_FIT_CONTEXT",)
 INK = {
     **H.PROFILES["ink_r15"],
@@ -79,15 +78,13 @@ def test_too_little_commit_never_pins_the_experts(tmp_path, commit_gb):
         [(cells, {SWITCH: "on", "UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}), (cells, {SWITCH: "on"})],
         profiles,
     )
-    # Today's pins do not fit, Inkling 2's with its expert cache and Qwen3.6's without one.
     assert _flags(off[inkling], "--moe-cache-mib", "--load-mode") == ["auto", "none"]
     assert _flags(off[qwen36], "--moe-cache-mib", "--load-mode") == [None, "none"]
     for cell in cells:
         assert _flags(on[cell], "--moe-cache-mib", "--load-mode") == ["auto", None]
         assert _flags(on[cell], *KEPT) == _flags(off[cell], *KEPT)
-        # Locked pages count as commit, so nothing locks the mapped experts.
         assert on[cell][0]["env_added"]["GGML_CUDA_REGISTER_HOST"] == "0"
-    # Inkling 2 looks its experts up on the CPU without the switch.
+    # Qwen3.6 looks its experts up on the CPU, as GPU lookups would lock them.
     assert on[qwen36][0]["env_added"]["LLAMA_MOE_CACHE_DEVICE"] == "0"
 
 

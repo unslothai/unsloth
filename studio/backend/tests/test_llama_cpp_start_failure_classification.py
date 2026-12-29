@@ -2215,10 +2215,10 @@ class TestWindowsVirtualMemory:
     @pytest.mark.parametrize(
         ("output", "low", "size"),
         [
-            (_GPU, 16, "make it at least 20 GB larger"),  # 18.1 GB asked, 1 GB kept, nothing free
+            (_GPU, 16, "make it at least 20 GB larger"),
             (_GPU, 9_000, "make it at least 11 GB larger"),
             (_GPU, None, None),
-            (_BAD_ALLOC, 16, "make it larger"),  # the size that failed is not in the log
+            (_BAD_ALLOC, 16, "make it larger"),
         ],
     )
     def test_the_advice_names_what_was_missing(self, output, low, size):

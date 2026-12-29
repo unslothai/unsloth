@@ -38,7 +38,7 @@ class _Host:
         return False
 
     def _windows_commit_room_mib(self):
-        return None  # RAM only here; test_windows_commit_plan.py covers the commit limit
+        return None
 
     _COMMIT_CARD_TERMS = LlamaCppBackend._COMMIT_CARD_TERMS
     _fit_vram_bytes = staticmethod(LlamaCppBackend._fit_vram_bytes)

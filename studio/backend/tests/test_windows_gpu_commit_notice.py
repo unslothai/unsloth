@@ -39,7 +39,6 @@ def test_report_numbers_warn_with_page_file_advice():
     assert message is not None
     assert "15.9 GiB" in message
     assert "1.1 GiB" in message
-    # What is missing, not the 15.9 GiB that llama-server holds.
     assert "at least 3 GiB" in message
     assert "Virtual memory" in message
     grows = LlamaCppBackend._gpu_commit_headroom_message(16_265, 1_150, growth_mib = 8_192)
