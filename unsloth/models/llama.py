@@ -12,6 +12,7 @@ from typing import Optional, Tuple, List, Union
 from ._accelerate_onload import (
     install_accelerate_onload,
     onload_offloaded,
+    refuse_training_offloaded_weights,
     release_offloaded,
 )
 from ._utils import *
@@ -6270,6 +6271,9 @@ class FastLlamaModel:
                 logger.warning_once(
                     f"Unsloth: Failed to ensure weight tying between embeddings and lm_head: {e}"
                 )
+
+        if train_embed_tokens or train_lm_head:
+            refuse_training_offloaded_weights(model)
 
         if train_embed_tokens:
             print("Unsloth: Training embed_tokens in mixed precision to save VRAM")
