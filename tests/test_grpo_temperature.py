@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO scores a rollout with the temperature that it was made with."""
-
 import importlib.util
 import os
 import re

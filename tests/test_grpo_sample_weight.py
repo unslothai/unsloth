@@ -229,7 +229,7 @@ def test_off_eval_and_unsupported_loss_types_return_none(monkeypatch):
         assert caught
     monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "")
     edited = _trainer("dapo", lengths)
-    edited.loss_type, edited.args.loss_type = "dapo", "grpo"  # the config of the next trial
+    edited.loss_type, edited.args.loss_type = "dapo", "grpo"
     assert sample_weight(edited, "train", rpf, mask, None, slice(0, 16)) is not None
     monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "sequence")
     with pytest.raises(ValueError):

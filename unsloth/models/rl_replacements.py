@@ -10339,7 +10339,7 @@ def grpo_trainer_compute_loss(function_name, function):
             logit_scale_multiply, logit_scale_divide = _unsloth_resolve_logit_scales(model_config)
 
         max_left_pad = inputs.get("max_left_pad", 0)
-        # The values the rollout was made with, as TRL. `args` can already hold those of the next trial.
+        # Read the trainer's values: `args` can already hold the next trial's.
         temperature = getattr(self, "temperature", self.args.temperature)
         loss_type = getattr(self, "loss_type", getattr(self.args, "loss_type", None))
         max_completion_length = getattr(

@@ -8078,8 +8078,7 @@ def _async_grpo_stop_token_ids(trainer):
 
 
 def _pin_async_grpo_server_url(args, kwargs):
-    # TRL >= 1.18 pickles the config at train start, after the user's URL is restored or the config was edited for the
-    # next trial, while its loss keeps the temperature of __init__: use a copy.
+    # TRL >= 1.18 pickles the config at train start, after the URL is restored and later edits: copy it.
     positional = len(args) > 0 and hasattr(args[0], "vllm_server_base_url")
     config = args[0] if positional else kwargs.get("config")
     if config is None:

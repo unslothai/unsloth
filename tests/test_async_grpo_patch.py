@@ -842,7 +842,6 @@ def test_trl_118_rollout_worker_keeps_the_in_process_server_url(fake_trl):
     trainer = mod.AsyncGRPOTrainer(
         _fast_inference_peft(CausalLM(FastBackbone())), None, args = external
     )
-    # An edit for the next trial, before this trainer starts its worker, must not reach its sampling.
     external.temperature = 0.25
     assert vars(trainer.rollout_worker.config) == {**vars(external), "temperature": 1.0}
 

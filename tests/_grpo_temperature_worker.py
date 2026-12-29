@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sampling and loss use the settings their trainer was made with, or what a callback set on the trainer since."""
-
 import sys
 from pathlib import Path
 
@@ -98,7 +96,7 @@ def _assert_same(run, reference):
 def test_the_loss_uses_the_settings_of_the_rollout(tmp_path, beta, loss_type, setting, next_value):
     reference = _train(*_trainer(tmp_path, beta = beta, loss_type = loss_type))
     trainer, rollouts = _trainer(tmp_path, beta = beta, loss_type = loss_type)
-    setattr(trainer.args, setting, next_value)  # for the next trial, before this one runs
+    setattr(trainer.args, setting, next_value)
     _assert_same(_train(trainer, rollouts), reference)
 
 

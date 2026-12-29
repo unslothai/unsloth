@@ -770,7 +770,6 @@ def test_grpo_add_distillation_advantages_end_to_end(monkeypatch):
     )
     kl = trainer._metrics["train"]["distillation/teacher_kl"]
     assert len(kl) == 2
-    # An edit of the config for the next trial does not change the temperature of this trainer's scores.
     first = output["unsloth_distillation_advantages"]
     del output["sampling_per_token_logps"]
     opd.grpo_add_distillation_advantages(trainer, output)

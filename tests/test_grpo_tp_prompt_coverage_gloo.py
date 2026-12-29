@@ -130,7 +130,6 @@ def test_resize_follows_subclassed_repeat_sampler_and_split_batches():
     npr = type("_UnslothNPRSampler", (base,), {})
     assert _fake_sampler_case("UnslothGRPOTrainer", npr).batch_size == 1
     assert _fake_sampler_case("UnslothRLOOTrainer", base, dp = 2).batch_size == 2
-    # The config was edited for the next trial after this trainer was made.
     assert _fake_sampler_case("UnslothGRPOTrainer", base, next_trial = 4).batch_size == 1
     # split_batches: one batch of 4 rows dealt over 2 replicas, 2 prompts per block.
     assert _fake_sampler_case("UnslothGRPOTrainer", base, split = True, dp = 2, bs = 2).batch_size == 2
