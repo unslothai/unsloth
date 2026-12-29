@@ -1200,6 +1200,7 @@ def _torchcodec_blocker() -> "str | None":
 
 _TORCH_RUNTIME_PROBE: "tuple[bool, bool, str | None, str, str] | None" = None
 _TORCH_RUNTIME_XPU: str = ""
+_TORCH_RUNTIME_XPU_CARD: str = ""
 
 _TORCH_PROBE_MARKER = "UNSLOTH_TORCH_PROBE|"
 
@@ -1241,7 +1242,9 @@ def _torch_version_py_value(name: str) -> str:
     return match.group(1) if match else ""
 
 
-def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
+def _probe_torch_runtime(
+    *, ask_xpu_card: bool = False
+) -> "tuple[bool, bool, str | None, str, str]":
     """Classify the venv's torch with ONE `import torch` subprocess per install run.
 
     Returns ``(ran, importable, version, hip, cuda)``:
@@ -1266,10 +1269,13 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     on-disk fallback ran. One probe per repair point bounds that at a single 90s wait.
 
     A policy refusal is retried in a new process; if it stays refused, the wheel is not broken, so no reinstall.
+
+    ask_xpu_card starts the Intel driver, so only the move to XPU asks.
     """
-    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU
+    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD
     if _TORCH_RUNTIME_PROBE is not None:
         return _TORCH_RUNTIME_PROBE
+    card = "str(torch.xpu.is_available()) if x else ''" if ask_xpu_card else "''"
     try:
         for attempt in range(_TORCH_PROBE_REFUSED_ATTEMPTS):
             if attempt:
@@ -1286,7 +1292,8 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
                         "h = getattr(_v, 'hip', '') or ''; "
                         "c = getattr(_v, 'cuda', '') or ''; "
                         "x = getattr(_v, 'xpu', '') or ''; "
-                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x)))"
+                        f"d = {card}; "
+                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x, d)))"
                     ),
                 ],
                 stdout = subprocess.PIPE,
@@ -1326,7 +1333,7 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     if _marked:
         _fields = _marked[-1][len(_TORCH_PROBE_MARKER) :].split("|")
         version, hip, cuda = (_fields + ["", "", ""])[:3]
-        _TORCH_RUNTIME_XPU = (_fields + ["", "", "", ""])[3]
+        _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD = (_fields + [""] * 5)[3:5]
     _TORCH_RUNTIME_PROBE = (True, probe.returncode == 0, version, hip, cuda)
     return _TORCH_RUNTIME_PROBE
 
@@ -3819,9 +3826,11 @@ def _keep_cpu_torch(why: str, *, tried: bool = False) -> None:
 
 
 def _disk_short_for_xpu_torch() -> str:
-    """The folder with too little room, or "". uv unpacks in its cache and then links or copies."""
+    """The folder with too little room, or "". uv unpacks in its cache, or like pip in the temp folder without one."""
     folders = [sys.prefix]
-    if USE_UV:
+    if not USE_UV or _uv_env_flag("UV_NO_CACHE"):
+        folders.append(tempfile.gettempdir())
+    else:
         cache = os.environ.get("UV_CACHE_DIR") or os.path.join(
             os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "uv"
         )
@@ -3862,12 +3871,20 @@ def _move_cpu_torch_to_xpu() -> None:
         f"about 7 GB on disk; set UNSLOTH_DISABLE_XPU_AUTO=1 to keep the CPU build)"
     )
     before = _torch_trio_versions()
-    installed = pip_install_try(*_xpu_torch_install_args(pin), constrain = False)
+    with _install_heartbeat("XPU PyTorch"):
+        installed = pip_install_try(*_xpu_torch_install_args(pin), constrain = False)
     _invalidate_torch_runtime_probe()
-    ran, importable, version, _hip, _cuda = _probe_torch_runtime()
+    ran, importable, version, _hip, _cuda = _probe_torch_runtime(ask_xpu_card = True)
     works = bool(ran and importable and version)
     if installed and works and "+xpu" in version.lower():
         _record_torch_choice("xpu", False)
+        if _TORCH_RUNTIME_XPU_CARD == "False":
+            _safe_print(
+                "   XPU PyTorch is installed but finds no Intel GPU, so training stays off: Intel's "
+                "compute driver (Level Zero) is missing or too old. Install intel-compute-runtime "
+                "and oneapi-level-zero on Fedora, or libze-intel-gpu1 and libze1 on Ubuntu 24.04 "
+                "and newer, then restart Unsloth"
+            )
         return
     if not works or _torch_trio_versions() != before:
         # A full disk can stop uv between the removal and the copy, and a stuck driver can hang the import.
@@ -3882,6 +3899,11 @@ def _move_cpu_torch_to_xpu() -> None:
 
 def _restore_cpu_torch(versions: dict[str, str]) -> None:
     """pip_install stops the update if this fails too: a pass without a working torch is no success."""
+    left = _torch_trio_versions()
+    for name in versions:
+        # A copy cut off by a full disk has no metadata, so uv would leave its files and need their space.
+        if name not in left:
+            shutil.rmtree(Path(sysconfig.get_path("platlib")) / name, ignore_errors = True)
     pip_install(
         "CPU torch restore",
         "--force-reinstall",
@@ -5694,14 +5716,12 @@ _KEEPING_RECORDED_ROCM_TORCH = (
 )
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
 _XPU_MOVE_TRIED = (install_manifest.read_manifest() or {}).get(_XPU_MOVE_TRIED_KEY)
-if not IS_WINDOWS and install_manifest.read_manifest() is None:
-    # The copy that finishes an update which replaced this file finds only the parked manifest.
-    _parked = install_manifest.read_previous_manifest() or {}
-    _XPU_MOVE_TRIED = _parked.get(_XPU_MOVE_TRIED_KEY)
-    if (
-        _parked.get("expected_torch_tag") == "cpu"
-        and _parked.get("expected_torch_tag_pinned") is True
-    ):
+# The pass that this file finishes deleted the manifest before it replaced the installer.
+_RERUN_KEPT_CPU_ENV = "UNSLOTH_INSTALLER_KEPT_CPU_TORCH"
+_RERUN_XPU_TRIED_ENV = "UNSLOTH_INSTALLER_XPU_MOVE_TRIED"
+if install_manifest.read_manifest() is None:
+    _XPU_MOVE_TRIED = os.environ.get(_RERUN_XPU_TRIED_ENV) or None
+    if os.environ.get(_RERUN_KEPT_CPU_ENV) == "1":
         _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = "cpu", True
 
 # Set by install.sh; empty (standalone `studio update`) re-detects.
@@ -10913,6 +10933,10 @@ def _rerun_replaced_installer() -> int:
     env = dict(os.environ)
     env[_INSTALLER_RERUN_ENV] = "1"
     env[_LAST_PASS_ENV] = str(_LAST_PASS_MS)
+    if not IS_WINDOWS:
+        kept_cpu = _RECORDED_TORCH_TAG == "cpu" and _RECORDED_TORCH_TAG_PINNED
+        env[_RERUN_KEPT_CPU_ENV] = "1" if kept_cpu else ""
+        env[_RERUN_XPU_TRIED_ENV] = str(_XPU_MOVE_TRIED or "")
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
         env = env,
