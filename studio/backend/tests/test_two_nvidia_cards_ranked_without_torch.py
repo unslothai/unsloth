@@ -50,6 +50,7 @@ def pc(monkeypatch):
         )
         monkeypatch.setattr(hw, "DEVICE", hw.DeviceType(device))
         monkeypatch.setattr(hw, "get_physical_gpu_count", lambda: len(rows))
+        monkeypatch.setattr(hw, "_physical_gpu_count", len(rows))
         monkeypatch.setattr(hw, "_integrated_cuda_rows", lambda _ids: ({}, "index"))
         monkeypatch.setattr(
             nvidia,
