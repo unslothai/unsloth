@@ -44,14 +44,12 @@ export function SaveVoiceDialog({
   onSubmit: (details: VoiceDetails) => Promise<void>;
 }) {
   const typed = useRef(false);
-  const shown = useRef<HTMLDivElement>(null);
   const keep = (event: Event) => {
     if (typed.current) event.preventDefault();
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        ref={shown}
         onOpenAutoFocus={() => {
           typed.current = false;
         }}
@@ -62,38 +60,35 @@ export function SaveVoiceDialog({
         onEscapeKeyDown={keep}
         className={cn(DIALOG, "sm:max-w-md")}
       >
-        {/* Content unmounts on close, so each open starts from its own values. */}
         <SaveVoiceForm
           mode={mode}
           initial={initial}
           voiceId={voiceId}
           onCancel={() => onOpenChange(false)}
-          onSubmit={async (details) => {
-            const saved = shown.current;
-            await onSubmit(details);
-            // Closed while saving and opened again: that one is not done.
-            if (shown.current === saved) onOpenChange(false);
-          }}
+          onSubmit={onSubmit}
+          onSaved={() => onOpenChange(false)}
         />
       </DialogContent>
     </Dialog>
   );
 }
 
-export function SaveVoiceForm({
+export function SaveVoiceForm<T>({
   mode,
   initial,
   voiceId,
   bare = false,
   onCancel,
   onSubmit,
+  onSaved,
 }: {
   mode: "create" | "edit";
   initial: VoiceDetails;
   voiceId?: string;
   bare?: boolean;
   onCancel: () => void;
-  onSubmit: (details: VoiceDetails) => Promise<void>;
+  onSubmit: (details: VoiceDetails) => Promise<T>;
+  onSaved: (result: T) => void;
 }) {
   const [name, setName] = useState(initial.name.slice(0, 80));
   const [transcript, setTranscript] = useState(initial.transcript);
@@ -118,18 +113,19 @@ export function SaveVoiceForm({
     ),
   );
 
-  const submit = async () => {
+  const submit = async (form: HTMLFormElement) => {
     if (!clean || taken || saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onSubmit({
+      const result = await onSubmit({
         name: clean,
         transcript: transcript.trim(),
         language,
         description: description.trim(),
         gender,
       });
+      if (form.isConnected) onSaved(result);
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Could not save the voice.",
@@ -143,7 +139,7 @@ export function SaveVoiceForm({
       className="grid gap-5"
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        void submit(event.currentTarget);
       }}
     >
       {!bare && (

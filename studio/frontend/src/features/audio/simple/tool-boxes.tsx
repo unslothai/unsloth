@@ -835,12 +835,11 @@ export function StartChips({
   const picked = useRef<(() => void) | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  // A wider box hides the button, and an open menu has nothing left to sit on.
   useEffect(() => {
     const button = trigger.current;
     if (!menuOpen || !button) return;
-    const observer = new ResizeObserver(() => {
-      if (button.offsetWidth === 0) setMenuOpen(false);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === 0) setMenuOpen(false);
     });
     observer.observe(button);
     return () => observer.disconnect();

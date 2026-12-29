@@ -98,26 +98,32 @@ test("the story and podcast menu closes when a wider box hides its button", asyn
   t.after(() => {
     globalThis.ResizeObserver = before;
   });
-  let resized = () => {};
+  let resized: (width: number) => void = () => assert.fail("observer not created");
+  let observed: unknown;
   globalThis.ResizeObserver = class {
-    constructor(run: () => void) {
-      resized = run;
+    constructor(run: (entries: { contentRect: { width: number } }[]) => void) {
+      resized = (width) => run([{ contentRect: { width } }]);
     }
-    observe() {}
-    disconnect() {}
+    observe(button: unknown) {
+      observed = button;
+    }
+    disconnect() {
+      observed = null;
+    }
   } as unknown as typeof ResizeObserver;
   const view = open(boxes.StartChips, () => ({ hint: null, tight: false }));
   await view.settle();
   const menu = () => view.find("DropdownMenu")[0].props;
-  const button = { offsetWidth: 36 };
+  const button = {};
   (view.find("button", { "aria-label": "Story or podcast" })[0].props.ref ?? {}).current = button;
   menu().onOpenChange?.(true);
   await view.settle();
-  resized();
+  assert.equal(observed, button);
+  resized(36);
   await view.settle();
   assert.equal(menu().open, true);
-  button.offsetWidth = 0;
-  resized();
+  resized(0);
   await view.settle();
   assert.equal(menu().open, false);
+  assert.equal(observed, null);
 });
