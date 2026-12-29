@@ -1626,10 +1626,21 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.split("-")[1] == "win":
-        sys.platform = "win32"
+    _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
+
+
+def _pretend_system(group):
+    """Fake the group's PC on a Mac: a chip query there opens Metal, and macOS ends any fork that does."""
+    if sys.platform == "darwin":
+        import platform
+
+        platform.system = lambda: "Linux"
+        platform.machine = lambda: "x86_64"
+        sys.platform = "linux"
+    if group.split("-")[1] == "win":
+        sys.platform = "win32"
 
 
 def _import_studio(hf_home):
@@ -1933,8 +1944,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].split("-")[1] == "win":
-            sys.platform = "win32"
+        _pretend_system(run["group"])
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
 

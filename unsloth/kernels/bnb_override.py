@@ -344,7 +344,7 @@ def _nf4_lora_add(self, x):
 
 
 def _nf4_forward(self, x: torch.Tensor):
-    if _U._SHIM_ROWS and not torch.compiler.is_compiling() and x.dtype is self.compute_dtype:
+    if _U._SHIM_AGAIN and not torch.compiler.is_compiling() and x.dtype is self.compute_dtype:
         parameters = self._parameters
         weight = parameters.get("weight")
         out = _U.shim_one_launch_again(
