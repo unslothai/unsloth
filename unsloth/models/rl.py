@@ -911,6 +911,8 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
         **kwargs
     ):
         if args is None: args = Unsloth{RLConfig_name}()
+        from unsloth.models._config_reuse import config_for_trainer, config_values, noting_config_changes
+{RLTrainer_config_reuse}        _unsloth_config_given = config_values(args)
 {RLTrainer_extra_args}
         # [TODO] Fix up DataParallel multiplying batch sizes
         # [TODO] DDP works, but DP seems to not work? [TODO]
@@ -938,7 +940,7 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 pass
         from unsloth.import_fixes import naming_an_empty_dataset
         from unsloth._template_drops import counting_dropped_text
-        with naming_an_empty_dataset(locals().get("train_dataset")), counting_dropped_text(locals().get("model")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        with naming_an_empty_dataset(locals().get("train_dataset")), counting_dropped_text(locals().get("model")), noting_config_changes(args, _unsloth_config_given, locals().get("model")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
@@ -3517,13 +3519,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # bfloat16 model in a float16 autocast. See unslothai/unsloth#4891.\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16 else 'fp16'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16 else 'fp16'\n"
-            "if float32 and user_float32:\n"
-            # Accelerate keeps the last trainer's precision; only creating a config clears it.
-            "    from accelerate.state import AcceleratorState as _unsloth_state\n"
-            "    amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
-            "    _unsloth_shared = _unsloth_state._shared_state\n"
-            "    if _unsloth_shared.get('_mixed_precision', amp) != amp and _unsloth_shared.get('distributed_type') != 'DEEPSPEED':\n"
-            "        _unsloth_state._reset_state()\n"
+            # Accelerate keeps the last trainer's precision and refuses another one; only creating a config clears it.
+            "from accelerate.state import AcceleratorState as _unsloth_state\n"
+            "amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
+            "_unsloth_shared = _unsloth_state._shared_state\n"
+            "if _unsloth_shared.get('_mixed_precision', amp) != amp and _unsloth_shared.get('distributed_type') != 'DEEPSPEED':\n"
+            "    _unsloth_state._reset_state()\n"
             "\n"
         )
         extra_args += mixed_precision
@@ -4759,6 +4760,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         RLTrainer_name = RLTrainer_name,
         __RLTrainer_doc__ = __RLTrainer_doc__,
         RLTrainer_arguments = RLTrainer_arguments,
+        # SFT asks in unsloth/trainer.py, before the packing choice, which can build the trainer twice.
+        RLTrainer_config_reuse = ""
+        if trainer_file == "sft_trainer"
+        else "        args = config_for_trainer(args, locals().get('model'))\n",
         RLTrainer_extra_args = RLTrainer_extra_args,
         RLTrainer_call_args = RLTrainer_call_args,
         RLTrainer_kwargs = ",**kwargs"[1 if RLTrainer_call_args.endswith(",") else 0 :],
