@@ -87,9 +87,26 @@ def test_fast_inference_keeps_the_engine_tokenizer(resolve):
 
 
 def test_speech_without_architectures_needs_a_processor(resolve):
-    from transformers import Wav2Vec2Config
+    from transformers import AutoModelForCTC, Wav2Vec2Config
     from unsloth.models.loader import _checkpoint_needs_processor
-    assert resolve(WHOLE, require_processor = _checkpoint_needs_processor(Wav2Vec2Config())) is None
+
+    needs = _checkpoint_needs_processor(Wav2Vec2Config(), AutoModelForCTC, False)
+    assert resolve(WHOLE, require_processor = needs) is None
+
+
+def test_seamless_text_and_speech_use_different_files(tmp_path):
+    from transformers import AutoModelForSeq2SeqLM, AutoModelForSpeechSeq2Seq, SeamlessM4TConfig
+    from unsloth.models.loader import _checkpoint_needs_processor
+
+    for name in WHOLE:
+        (tmp_path / name).write_text("{}")
+    config = SeamlessM4TConfig()
+    for task, expected in (
+        (AutoModelForSeq2SeqLM, str(tmp_path)),
+        (AutoModelForSpeechSeq2Seq, None),
+    ):
+        needs = _checkpoint_needs_processor(config, task, False)
+        assert L._resolve_checkpoint_tokenizer_name(str(tmp_path), {}, needs) == expected
 
 
 def test_an_explicit_tokenizer_name_wins(resolve):

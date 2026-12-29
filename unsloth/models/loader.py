@@ -3320,18 +3320,12 @@ except:
     from transformers import AutoModelForVision2Seq
 
 
-def _checkpoint_needs_processor(config):
-    if _is_text_seq2seq_config(config):
+def _checkpoint_needs_processor(config, auto_model, is_vlm):
+    if getattr(config, "audio_config", None) is not None:
+        return True
+    if getattr(auto_model, "__name__", "") == "AutoModelForSeq2SeqLM":
         return False
-    return (
-        _has_vision_config(config)
-        or any(
-            name.endswith("ForConditionalGeneration")
-            for name in (getattr(config, "architectures", None) or ())
-        )
-        or getattr(config, "audio_config", None) is not None
-        or _config_maps_audio_auto_class(config)
-    )
+    return is_vlm or _has_vision_config(config) or _config_maps_audio_auto_class(config)
 
 
 class FastModel(FastBaseModel):
@@ -4312,14 +4306,6 @@ class FastModel(FastBaseModel):
                 supports_sdpa = False
         auto_model = _compiled_auto_model(auto_model)
 
-        tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name,
-            kwargs,
-            _checkpoint_needs_processor(model_config),
-            hub_adapter,
-            fast_inference,
-        )
-
         _qwen3_asr_key_mapping = None
         # vLLM reads the package layout (thinker_config) itself, so fast_inference keeps the repo config.
         if user_config is None and not fast_inference:
@@ -4561,6 +4547,14 @@ class FastModel(FastBaseModel):
             else:
                 auto_model = _resolve_non_vlm_auto_model(model_config, **_probe_hub_kwargs)
         _sync_registered_auto_classes(auto_model)
+
+        tokenizer_name = _resolve_checkpoint_tokenizer_name(
+            old_model_name,
+            kwargs,
+            _checkpoint_needs_processor(model_config, auto_model, is_vlm),
+            hub_adapter,
+            fast_inference,
+        )
 
         load_in_4bit_kwargs = load_in_4bit
         load_in_8bit_kwargs = load_in_8bit
