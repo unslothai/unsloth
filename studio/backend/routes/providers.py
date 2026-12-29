@@ -55,6 +55,7 @@ from core.inference.providers import (
     get_connectable_provider_info,
     get_provider_info,
     list_available_providers,
+    provider_base_url_for_key,
     provider_default_models,
     provider_probes_with_chat,
     validate_provider_base_url,
@@ -99,6 +100,7 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
+from utils.encryption_support import EncryptionUnavailable
 from utils.log_redaction import redact_url_logins
 from utils.origin_policy import origin_of
 from utils.paths.storage_roots import cache_root
@@ -290,6 +292,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         shared = bool(row.get("shared")),
         request_usage = bool(row.get("request_usage")),
         remote_tools_only = bool(row.get("remote_tools_only")),
+        hold_mcp_tools = bool(row.get("hold_mcp_tools")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -591,6 +594,7 @@ async def create_provider_config(
             shared = payload.shared,
             request_usage = payload.request_usage,
             remote_tools_only = payload.remote_tools_only,
+            hold_mcp_tools = payload.hold_mcp_tools,
             auto_compact_tokens = payload.auto_compact_tokens,
             first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
@@ -720,6 +724,7 @@ async def update_provider_config(
         "shared",
         "request_usage",
         "remote_tools_only",
+        "hold_mcp_tools",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -776,6 +781,7 @@ async def update_provider_config(
             shared = payload.shared,
             request_usage = payload.request_usage,
             remote_tools_only = payload.remote_tools_only,
+            hold_mcp_tools = payload.hold_mcp_tools,
         )
         if max_output_tokens_requested:
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
@@ -820,11 +826,18 @@ async def update_provider_config(
         shared = bool(existing.get("shared")),
         request_usage = bool(existing.get("request_usage")),
         remote_tools_only = bool(existing.get("remote_tools_only")),
+        hold_mcp_tools = bool(existing.get("hold_mcp_tools")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared", "request_usage", "remote_tools_only"):
+        if field in (
+            "is_enabled",
+            "shared",
+            "request_usage",
+            "remote_tools_only",
+            "hold_mcp_tools",
+        ):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 
@@ -1375,7 +1388,9 @@ async def test_provider(
             allow_saved_key = not via_api_key,
         )
 
-    base_url = payload.base_url or info["base_url"]
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     if payload.provider_type == "custom":
         if not base_url:
             return ProviderTestResult(
@@ -1871,7 +1886,12 @@ async def chat_served_window(provider_id: str, model: str, thread_id: str, reque
             row = await asyncio.to_thread(providers_db.get_provider, provider_id)
             if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
                 return None
-            api_key = await asyncio.to_thread(credential_secrets.get_provider_api_key, row["id"])
+            try:
+                api_key = await asyncio.to_thread(
+                    credential_secrets.get_provider_api_key, row["id"], strict = True
+                )
+            except EncryptionUnavailable:
+                return None
         headers = row.get("extra_headers")
     try:
         client = await asyncio.to_thread(
@@ -1947,7 +1967,9 @@ async def list_provider_models(
             if shared_models is None or m in shared_models
         ]
 
-    base_url = payload.base_url or info["base_url"]
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
     except ValueError as exc:

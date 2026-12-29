@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Callable
+from typing import Callable, Optional
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
@@ -55,9 +55,14 @@ def _kb_scopes(kb_id: str | Sequence[str] | None) -> list[str]:
     return [kb_scope(i) for i in ids if i]
 
 
+def _thread_scopes(thread_id: str | Sequence[str] | None) -> list[str]:
+    ids = [thread_id] if isinstance(thread_id, str) else (thread_id or [])
+    return [thread_scope(i) for i in ids]
+
+
 def _resolve_scope(
     scope_kb_id: str | Sequence[str] | None,
-    scope_thread_id: str | None,
+    scope_thread_id: str | Sequence[str] | None,
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
 ) -> str | list[str] | None:
@@ -67,8 +72,8 @@ def _resolve_scope(
     scopes = _kb_scopes(scope_kb_id)
     if scope_project_id:
         scopes.append(project_scope(scope_project_id))
-    if scope_thread_id and not scope_kb_id:
-        scopes.append(thread_scope(scope_thread_id))
+    if not scope_kb_id:
+        scopes.extend(_thread_scopes(scope_thread_id))
     if not scopes:
         return None
     return scopes[0] if len(scopes) == 1 else scopes
@@ -126,6 +131,7 @@ def format_conversation_recall(
     hits,
     *,
     trim_overlap = False,
+    changed_by: Optional[dict] = None,
 ) -> tuple[str, list[dict]]:
     if not hits:
         return "No matching turns were found in this conversation.", []
@@ -152,7 +158,10 @@ def format_conversation_recall(
                 "score": round(float(h.score), 4) if h.score is not None else None,
             }
         )
-    return render_conversation_sources(sources, rows = rows if trim_overlap else None), sources
+    text = render_conversation_sources(
+        sources, rows = rows if trim_overlap else None, changed_by = changed_by
+    )
+    return text, sources
 
 
 def _conversation_overlap(previous, current) -> int:
@@ -186,8 +195,25 @@ def _conversation_overlap(previous, current) -> int:
     return overlap if previous["text"].endswith(text[:overlap]) else 0
 
 
-def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
-    """Trim only the model's copy after final selection. Citations retain the complete chunks."""
+def _may_change(turn, later: list) -> str:
+    if turn is None or not later:
+        return ""
+    if len(later) == 1:
+        return f"\nTurn {later[0]} was said later and may change turn {turn}."
+    named = f"{', '.join(map(str, later[:-1]))} and {later[-1]}"
+    return f"\nTurns {named} were said later and may change turn {turn}."
+
+
+def render_conversation_sources(
+    sources: list[dict],
+    *,
+    rows = None,
+    changed_by: Optional[dict] = None,
+) -> str:
+    """Trim only the model's copy after final selection. Citations retain the complete chunks.
+
+    ``changed_by`` names the later passages that may change one: a correction seldom names its subject."""
+    turns = {s.get("chunkId"): s.get("turn") for s in sources}
     blocks: list[str] = []
     previous = None
     for i, s in enumerate(sources, 1):
@@ -199,9 +225,10 @@ def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
             text = text[_conversation_overlap(previous, current) :]
             previous = current
         turn_attr = f" turn={quoteattr(str(turn))}" if turn is not None else ""
+        later = {turns.get(chunk_id) for chunk_id in (changed_by or {}).get(s.get("chunkId"), ())}
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{_quoted(text)}\n</chunk>'
+            f'{turn_attr}>\n{_quoted(text)}\n</chunk>{_may_change(turn, sorted(later - {None, turn}))}'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
@@ -416,7 +443,7 @@ def search_knowledge_base_with_sources(
     *,
     query: str,
     scope_kb_id: str | Sequence[str] | None = None,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
     top_k: int | None = None,
@@ -487,7 +514,7 @@ def search_for_autoinject(
     *,
     query: str,
     scope_kb_id: str | Sequence[str] | None = None,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     scope_project_id: str | None = None,
     top_k: int | None = None,
     min_dense_score: float | None = 0.70,
@@ -530,7 +557,8 @@ def search_for_autoinject(
             # Below the floor, callers' unfloored fallback searches reserve the named file themselves.
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:
-                named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
+                threads = _thread_scopes(scope_thread_id)
+                named_scopes = [s for s in named_scopes if s not in threads]
             strong = _prioritize_named_documents(
                 conn, named_scopes, query, admitted, k, hits, {d["id"] for d in documents}
             )
@@ -635,10 +663,12 @@ def _sources_in_order(rows) -> list[dict]:
     return sources
 
 
-def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
+def document_opening(*, scope_thread_id: str | Sequence[str], document_id: str) -> list[dict]:
     conn = rag_db.get_connection()
     try:
-        rows = opening_chunks(conn, thread_scope(scope_thread_id), config.CHUNK_TOKENS, document_id)
+        rows = []
+        for scope in _thread_scopes(scope_thread_id):
+            rows = rows or opening_chunks(conn, scope, config.CHUNK_TOKENS, document_id)
     finally:
         conn.close()
     return _sources_in_order(rows)
@@ -646,7 +676,7 @@ def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
 
 def whole_document_context(
     *,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     max_tokens: int,
     count_tokens: Callable[[str], float] | None = None,
 ) -> tuple[str, list[dict]] | None:
@@ -656,7 +686,7 @@ def whole_document_context(
     # A non-positive budget disables whole-document injection, not the limit.
     if max_tokens <= 0:
         return None
-    scope = thread_scope(scope_thread_id)
+    scope = _thread_scopes(scope_thread_id)
     conn = rag_db.get_connection()
     try:
         # Stored counts are the embedder's and may run high, so a real count gets the last word.
@@ -683,7 +713,7 @@ def search_knowledge_base(
     *,
     query: str,
     scope_kb_id: str | Sequence[str] | None = None,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     scope_project_id: str | None = None,
     top_k: int | None = None,
     min_score: float = 0.0,

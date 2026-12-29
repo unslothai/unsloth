@@ -116,6 +116,7 @@ type VaryBuild = {
   attention_backend?: string | null;
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
+  lora_slots?: number | null;
 };
 const VARY_BUILD_KEYS = [
   "engine",
@@ -134,7 +135,10 @@ export function varyBuildMismatch(image: VaryBuild & { schema_version?: number |
   if (!image.schema_version || !image.engine)
     return "This image does not record which engine and build made it, so Vary cannot check it matches the current load.";
   const differs: string[] = VARY_BUILD_KEYS.filter((k) => (image[k] ?? null) !== (loaded[k] ?? null));
-  if (bakedKey(image) !== bakedKey(loaded)) differs.push("baked_loras");
+  // A load with LoRA slots puts the image's LoRAs back in place of the ones another request left there.
+  const baked = image.baked_loras?.length ?? 0;
+  const returns = baked > 0 && baked <= (loaded.lora_slots ?? 0);
+  if (!returns && bakedKey(image) !== bakedKey(loaded)) differs.push("baked_loras");
   return differs.length
     ? `This image came from a different build (${differs.map((k) => k.replace(/_/g, " ")).join(", ")}) than the current load, so the same seed would not give a nearby image. Load that build to vary it.`
     : null;

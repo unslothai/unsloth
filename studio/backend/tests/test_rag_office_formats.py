@@ -812,13 +812,16 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         tmp_path / "values.ods",
         '<office:spreadsheet><table:table table:name="S"><table:table-row>'
         '<table:table-cell office:value-type="float" office:value="1200"/>'
+        '<table:table-cell office:value-type="float" office:value="1234567890123456789"/>'
         '<table:table-cell office:value-type="date" office:date-value="2026-03-31"/>'
         '<table:table-cell office:value-type="boolean" office:boolean-value="true"/>'
         '<table:table-cell office:value-type="string" office:string-value="zebramarker"/>'
         '<table:table-cell office:value-type="float" office:value="7"><text:p>7.00</text:p></table:table-cell>'
         "</table:table-row></table:table></office:spreadsheet>",
     )
-    assert _text(path) == "Sheet: S\n1200 | 2026-03-31 | TRUE | zebramarker | 7.00"
+    assert _text(path) == (
+        "Sheet: S\n1200 | 1234567890123456800 | 2026-03-31 | TRUE | zebramarker | 7.00"
+    )
 
 
 # Dates, times and durations match what openpyxl reads back from the same cells.
@@ -884,7 +887,14 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         ("0.66666666666666663", "0.0000000000000000", "0.6666666666666670"),
         (1234567890123.125, "0.00", "1234567890123.13"),
         (-1234567890123.125, "General", "-1234567890123.13"),
-        (1234567890123456, "General", "1234567890123456.0"),
+        ("999999999999999.875", "General", "1000000000000000"),
+        ("1e15", "General", "1000000000000000"),
+        (1234567890123456, "General", "1234567890123456"),
+        (-123456789012345678, "General", "-123456789012345680"),
+        (9007199254740992, "General", "9007199254740992"),
+        ("999999999999999868928", "General", "999999999999999900000"),
+        pytest.param("1e21", "General", "1e+21", id = "upper-long-number-bound"),
+        ("1e15", "yyyy-mm-dd", "1000000000000000"),
         (-1234567890123456, "#,##0", "-1,234,567,890,123,456"),
         (1.7976931348623157e308, "General", "1.7976931348623157e+308"),
         (5, "[>100]0;0.0", "5"),
@@ -1474,6 +1484,15 @@ def test_xls_reads_continued_strings_numbers_formulas_and_dates(tmp_path):
         "Sheet: Revenue\nRegion | 1200.5\nZebramarker€ | -7\n3 | 4\nformula text | TRUE"
         "\n2026-03-31 | 2026-04-01"
     )
+
+
+def test_xls_shows_long_whole_numbers_as_digits(tmp_path):
+    path = build_xls(tmp_path / "book.xls")
+    data = path.read_bytes()
+    path.write_bytes(
+        data.replace(struct.pack("<d", 1200.5), struct.pack("<d", 1234567890123456789.0))
+    )
+    assert "Region | 1234567890123456800\n" in _text(path)
 
 
 def _xls_continued_cell(

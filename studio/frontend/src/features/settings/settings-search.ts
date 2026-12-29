@@ -38,6 +38,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
     "settings.general.notifications.showLoadedModels",
+    "settings.general.notifications.showMiniPlayer",
     "settings.general.notifications.updateReminders",
     "settings.general.previewSharing.sectionTitle",
     "settings.general.previewSharing.enableLabel",
@@ -75,6 +76,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.profile.description",
     "settings.profile.displayName",
     "settings.profile.nickname",
+    "tokenLimit.title",
     // Only always-rendered labels: the avatarShape popover and conditional cards have no anchor.
     "settings.profile.stats.title",
     "settings.profile.stats.lifetimeTokens",

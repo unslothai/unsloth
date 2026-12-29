@@ -18,6 +18,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
+from ..deepseek_v41.packed_experts import stack_put_on_disk
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
@@ -531,19 +532,24 @@ class NemoChonkExperts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
             raw = [self._parameters.get(f"{name}_{kind}") for kind in ("blocks", "scales")]
             if any(p is None or p.is_meta for p in raw):
                 continue
-            blocks, scales = raw
+            stacks.append((name, raw[0], *stack_put_on_disk(*raw)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
             for kind in ("blocks", "scales"):
                 del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
             if getattr(blocks, "_unsloth_pp_placeholder", False):
@@ -825,8 +831,9 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for module in target.modules():
             if callable(getattr(module, "finalize_packed", None)):
                 module.finalize_packed()
-        # Popped: a merged save must not name the untrained release as the base of its adapters.
         source = target.config.__dict__.pop("unsloth_source", None)
+        commit = target.config.__dict__.pop("unsloth_source_commit", None)
+        target.__dict__["_unsloth_converted_base"] = (str(path), commit)
         if source:
             target.name_or_path = target.config._name_or_path = source
         return model

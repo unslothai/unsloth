@@ -17,6 +17,7 @@ import struct
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
@@ -315,6 +316,33 @@ def _account_allows():
         )
 
     return allows
+
+
+HIDDEN_LORA = "another account's LoRA"
+
+
+def may_use(lora_id: str) -> bool:
+    from hub.services.models import account_access
+
+    if not account_access.managed_account():
+        return True
+    pick = SimpleNamespace(loras = [SimpleNamespace(id = lora_id)])
+    try:
+        for reference in account_access.media_adapter_references(pick):
+            account_access.require_model_access(reference, offline = True)
+    except Exception:  # noqa: BLE001 - a refusal or an unreadable folder must not fail a status or a recipe
+        return False
+    return True
+
+
+def hidden_loras(brought: Any) -> set[str]:
+    from hub.services.models import account_access
+    from utils.account_context import current_account_id
+
+    if not account_access.managed_account():
+        return set()
+    me = current_account_id()
+    return {i for i, account in set(brought) if account != me and not may_use(i)}
 
 
 def _open_pinned(path: Path):
@@ -1387,15 +1415,15 @@ def _check_native_lora(
     family: Optional[str],
     name: str,
     flux2_inner_dim: Optional[int] = None,
+    engine: str = "native sd.cpp",
 ) -> None:
-    """Refuse a LoRA that sd.cpp would skip with only a log line, leaving the plain or half-applied model."""
     from .diffusion_lora_files import _strip
 
     layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]
     dora = (".dora_scale", ".lora_magnitude_vector", ".magnitude")
     if any(mark in key for key in header for mark in dora):
         raise LoraSelectionError(
-            f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
+            f"{name} is a DoRA adapter, which the {engine} engine cannot apply to {family}."
         )
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
     flux1 = _native_lora_family(family) == "flux.1"
@@ -1426,7 +1454,7 @@ def _check_native_lora(
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
         raise LoraSelectionError(
-            f"{name} also replaces a whole layer ({full}), which the native sd.cpp engine cannot apply to {family}."
+            f"{name} also replaces a whole layer ({full}), which the {engine} engine cannot apply to {family}."
         )
 
 
@@ -1435,6 +1463,7 @@ def native_lora_refusal(
     family: Optional[str],
     hf_token: Optional[str] = None,
     flux2_inner_dim: Optional[int] = None,
+    engine: str = "native sd.cpp",
 ) -> Optional[str]:
     if _native_lora_family(family) not in _NATIVE_LORA_LAYER_RE:
         return None
@@ -1451,7 +1480,7 @@ def native_lora_refusal(
     try:
         for name, shapes in files:
             header = {key: {"shape": shape} for key, shape in shapes.items()}
-            _check_native_lora(header, family, name, flux2_inner_dim)
+            _check_native_lora(header, family, name, flux2_inner_dim, engine)
     except LoraSelectionError as exc:
         return str(exc)
     except _BAD_HEADER_ERRORS:

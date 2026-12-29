@@ -133,6 +133,25 @@ def test_gemma_on_rocm_raises_the_target_once(have):
     assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
 
 
+@pytest.mark.parametrize(
+    "free, want",
+    [
+        ((11891,), "880"),
+        ((13312,), "880"),
+        ((10240,), "768"),
+        ((13313,), "768"),
+        ((15900,), "768"),
+        (None, "768"),
+    ],
+)
+def test_gemma_on_a_12gb_radeon_card_leaves_room_for_pictures(monkeypatch, free, want):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4", 0, free) is None
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd("768")
+
+
 def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
     assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2620")
     steps = {**LEND, "LLAMA_KV_LEND_STEP": "16384"}
@@ -334,6 +353,14 @@ def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
     assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
 
 
+def test_gemma_on_a_tesla_t4_gets_the_same_floor(linux):
+    q8 = [*_g16(ctx = "178176"), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", (15360,))
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve(q8, {}, "gemma4", (14336,)) is None
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", (15360,)) is None
+
+
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
@@ -370,7 +397,7 @@ def _q11(kv = KV8, **kw):
     return [*_g16(**{**dict(model = Q11, ctx = "131072", ubatch = "1024", spec = ()), **kw}), *kv]
 
 
-@pytest.mark.parametrize("card", [11019, 11264, 12288])
+@pytest.mark.parametrize("card", [8188, 10240, 11019, 11264, 12288])
 def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
     row = L._measured_reserve(_q11(), LEND, "qwen4exp", (card,))
     assert (row.fit_target, row.grow_floor) == (768, 344)
@@ -383,18 +410,18 @@ def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
 @pytest.mark.parametrize(
     "cmd, env, arch, card",
     [
-        (_q11(), LEND, "qwen4exp", (10240,)),
+        (_q11(), LEND, "qwen4exp", (6144,)),
         (_q11(), LEND, "qwen4exp", (16311,)),
         (_q11(), LEND, "nemochonk", (11264,)),
-        (_q11(), {}, "qwen4exp", (11264,)),
-        (_q11(ctx = "65536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ctx = "32767"), {}, "qwen4exp", (11264,)),
+        (_q11(ctx = "32768"), LEND, "qwen4exp", (8188,)),
+        (_q11(ctx = "65535"), LEND, "qwen4exp", (8188,)),
         (_q11(ubatch = "1536"), LEND, "qwen4exp", (11264,)),
         (_q11(ft = "1024"), LEND, "qwen4exp", (12288,)),
         (_q11(spec = MTP), LEND, "qwen4exp", (12288,)),
         (_q11(spec = ("--spec-type", "draft-dflash")), LEND, "qwen4exp", (12288,)),
         (_q11(load = "mmap"), LEND, "qwen4exp", (11264,)),
-        (_q11(kv = ()), LEND, "qwen4exp", (11264,)),
-        (_q11(model = Q11.replace("Q4_K_XL", "IQ3_XXS")), LEND, "qwen4exp", (11264,)),
+        (_q11(model = Q11.replace("Q4_K_XL", "Q3_K_XL")), LEND, "qwen4exp", (11264,)),
     ],
 )
 def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
@@ -571,6 +598,51 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     assert on["env_added"] == {**today, **prompts, pool: "288", graphs: "224"}
     assert H.flag(user["argv"], "--fit-target") != "608"
     assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
+    room = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "416", "GGML_CUDA_GRAPH_RESERVE_MIB": "416"}
+    thin = {"cuda_card": ("NVIDIA GeForce RTX 4060", "8.9"), "total_mib": 8188, "width": 8}
+    profiles = {
+        **H.PROFILES,
+        "x8": thin,
+        "x8_off": {**thin, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "x8_512": {**thin, "extra_args": ["--fit-target", "512"]},
+        "x8_864": {**thin, "extra_args": ["--fit-target", "864"]},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r64|"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell + p for p in ("x8", "x8_off", "x8_512", "x8_864")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    auto, off, old, new = (
+        (
+            H.normalize(plans[i][0]["argv"], None),
+            {k: v for k, v in plans[i][0]["env_added"].items() if not k.startswith("UNSLOTH_")},
+        )
+        for i in ids
+    )
+    assert H.flag(off[0], "--fit-target") == "512" and not room.keys() & off[1].keys()
+    want = ["864" if f == "--fit-target" else x for f, x in zip(["", *off[0]], off[0])]
+    assert auto == (want, {**off[1], **room})
+    assert new == auto and old == off
+    assert "--moe-cache-cpu-share" in old[0]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_reserve_on_rocm_never_drafts_without_the_room(tmp_path):
+    profiles = {**H.PROFILES, "t512": {**H.PROFILES["auto"], "extra_args": ["--fit-target", "512"]}}
+    cells = [
+        f"rocm-linux|qwen4_35b_a3b_{c}|g4|r32|" for c in ("iq3xxs|v08", "q4kxl|v10", "q4kxl|v12")
+    ]
+    ids = [c + p for c in cells for p in ("auto", "t512")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    for cell in cells:
+        auto, typed = (plans[cell + p][0] for p in ("auto", "t512"))
+        assert H.flag(auto["argv"], "--spec-type") == "draft-mtp"
+        assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" in auto["env_added"]
+        assert H.flag(typed["argv"], "--fit-target") == "512"
+        assert H.flag(typed["argv"], "--spec-type") == "none", cell
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
@@ -782,7 +854,7 @@ SMALL_RADEONS = {
     ("iq3xxs", "v08", 32): ("864", "416", "416", "2"),
     ("iq3xxs", "v08", 64): ("864", "416", "416", "2"),
     ("iq3xxs", "v10", 32): ("832", "416", "416", "1"),
-    ("iq3xxs", "v12", 32): ("864", "544", "416", "2"),
+    ("iq3xxs", "v12", 32): ("864", "512", "416", "2"),
     ("q4kxl", "v08", 32): ("864", "416", "416", None),
     ("q4kxl", "v10", 32): ("928", "416", "416", "2"),
     ("q4kxl", "v12", 32): ("864", "544", "416", "2"),

@@ -1032,23 +1032,21 @@ def test_a_silent_hub_does_not_hold_up_the_load(monkeypatch):
 
     release = threading.Event()
 
-    async def ask():
+    async def ask(refuse):
         try:
-            await inference._refuse_sd_cpp_loras_in_time(None, None)
+            await inference._refuse_loras_in_time(refuse, None, None)
         finally:
             release.set()
 
     monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 0.05)
-    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", lambda *_a: release.wait(30))
-    asyncio.run(ask())
+    asyncio.run(ask(lambda *_a: release.wait(30)))
 
     def refuse(*_a):
         raise HTTPException(status_code = 400, detail = "no")
 
     monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 30)
-    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", refuse)
     with pytest.raises(HTTPException, match = "no"):
-        asyncio.run(ask())
+        asyncio.run(ask(refuse))
 
 
 def test_the_size_of_the_loaded_model_reaches_the_check(tmp_path):

@@ -1225,6 +1225,7 @@ def _download_gguf_variant(
     from hub.utils.download_registry import prepare_cache_for_transport
     from hub.utils.hf_cache_state import has_active_incomplete_blobs
     from hub.utils import download_manifest
+    from hub.utils.snapshot_reuse import repo_cache_dir
 
     metadata_unavailable = False
     try:
@@ -1260,6 +1261,9 @@ def _download_gguf_variant(
             variant,
             expected_files,
             mode,
+            older_copies = download_manifest.older_copies_for_update(
+                repo_id, variant, commit, repo_cache_dir("model", repo_id)
+            ),
             **_model_manifest_attestation(commit),
         )
     else:
@@ -1295,6 +1299,7 @@ def _download_gguf_variant(
             variant,
             expected_files,
             mode,
+            older_copies = manifest.older_copies,
             **_model_manifest_attestation(commit),
         )
         main_blob_hashes = plan.main_hashes

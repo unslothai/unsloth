@@ -215,9 +215,9 @@ def test_the_switches_keep_the_file_as_published(build, monkeypatch, name):
 def test_a_streamed_load_rotates_only_with_enough_free_ram(build, monkeypatch):
     import core.inference.diffusion_memory as dm
 
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 4000)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 4000)
     assert not any(is_rotated_linear(m) for m in build(placement_device = "cpu").modules())
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64000)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 64000)
     assert any(is_rotated_linear(m) for m in build(placement_device = "cpu").modules())
 
 

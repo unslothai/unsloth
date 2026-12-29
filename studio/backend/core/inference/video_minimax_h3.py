@@ -327,6 +327,28 @@ def h3_small_host() -> bool:
     )
 
 
+# RX 9060 XT 16 GB, RX 9070 (XT). A 32 GB card uploads straight from the mapped file, which on ROCm costs private memory.
+_H3_RADEON_ARCHS = frozenset({"gfx1200", "gfx1201"})
+_H3_RADEON_GIB = (15.5, 17)
+
+
+def h3_radeon_16gb(device: Any = None) -> bool:
+    """On ROCm only. Without an index in ``device``: the card this thread uses."""
+    import torch
+
+    from utils.paths.path_utils import _is_wsl
+
+    from .rocm_bf16 import _device_gfx_arch
+
+    ordinal = None if device is None else torch.device(device).index
+    if _is_wsl() or _device_gfx_arch(torch, ordinal) not in _H3_RADEON_ARCHS:
+        return False
+    if ordinal is None:
+        ordinal = torch.cuda.current_device()
+    total = torch.cuda.get_device_properties(ordinal).total_memory
+    return _H3_RADEON_GIB[0] <= total / 1024**3 <= _H3_RADEON_GIB[1]
+
+
 def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
     from .video_families import detect_video_family
 
@@ -735,6 +757,22 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
+def h3_small_pc_ram_gib() -> Optional[float]:
+    """Free RAM (GiB) with which a PC too small for the whole floor loads the streamed int8 model; None: not at all, or
+    the whole floor counts."""
+    from .video_minimax_h3_te import h3_te_stream_enabled
+
+    if not h3_te_stream_enabled():
+        return None
+    if (
+        not _h3_budgeted_pins_apply()
+        or h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
+    ):
+        return None
+    # 0.5 GB: the load's own tolerance
+    return float(math.ceil((H3_BUDGETED_PINS_GB - 0.5) * 1e9 / 2**30))
+
+
 def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
     """Must stay torch-free: /api/system polls it."""
     import os
@@ -869,6 +907,17 @@ def h3_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[int
     from .video_families import snap_canvas_within_cap
 
     return snap_canvas_within_cap(width, height, H3_CANVAS_MULTIPLE, H3_CANVAS_MAX_PIXELS)
+
+
+def h3_start_shape_enabled() -> bool:
+    raw = (os.environ.get("UNSLOTH_H3_START_SHAPE") or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def h3_keyframe_canvas(image: Any) -> tuple[int, int]:
+    """The makers' canvas for a request without a size; past 1:4 or 4:1 the nearest trained shape."""
+    ratio = image.size[0] / image.size[1]
+    return h3_canvas_for_aspect(min(max(ratio, H3_MIN_ASPECT_RATIO), H3_MAX_ASPECT_RATIO), 1.0)
 
 
 def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
@@ -2999,6 +3048,7 @@ class H3NativeServerSlot:
         offload_flags: "tuple[str, ...] | list[str]" = (),
         *,
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
+        extra_args: "tuple[str, ...]" = (),
     ) -> None:
         import threading
 
@@ -3006,6 +3056,7 @@ class H3NativeServerSlot:
         self.files = files
         self.offload_flags = tuple(offload_flags)
         self.pressure_probe = pressure_probe
+        self.extra_args = tuple(extra_args)
         self.disabled_reason: Optional[str] = None
         self.last_release_reason: Optional[str] = None
         self._server: Any = None
@@ -3013,6 +3064,7 @@ class H3NativeServerSlot:
         self._signature: Optional[tuple] = None
         self.launched_flags: Optional[tuple[str, ...]] = None
         self.attempted_flags: Optional[tuple[str, ...]] = None
+        self.render_flags: Optional[tuple[str, ...]] = None
         self._lock = threading.RLock()
         self._busy = 0
         self._release_pending: Optional[str] = None
@@ -3105,7 +3157,7 @@ class H3NativeServerSlot:
                     threads = _explicit_threads(),
                     env = dict(env_pairs) or None,
                     # sd-cli uses this RNG too, so seeds match.
-                    extra_args = ["--rng", "cpu"],
+                    extra_args = ["--rng", "cpu", *self.extra_args],
                 )
             except BaseException:
                 started.set()
@@ -3208,7 +3260,7 @@ class H3NativeServerSlot:
         self.last_release_reason = reason
         try:
             import logging
-            logging.getLogger(__name__).info("h3 native sd-server stopped: %s", reason)
+            logging.getLogger(__name__).info("native video sd-server stopped: %s", reason)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -3254,6 +3306,7 @@ def transcode_video_to_mp4(
     *,
     fps: int,
     h3: bool = False,
+    bt709: bool = False,
 ) -> bytes:
     import av
 
@@ -3268,7 +3321,7 @@ def transcode_video_to_mp4(
             source_video = src.streams.video[0]
             from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
 
-            reference = (
+            reference = bt709 or (
                 h3
                 and source_video.codec_context.name == "rawvideo"
                 and source_video.codec_context.pix_fmt == "bgr24"

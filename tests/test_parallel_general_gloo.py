@@ -803,6 +803,7 @@ def test_every_whole_model_export_is_guarded():
         "unsloth_model_save_pretrained",
         "unsloth_push_to_hub",
         "unsloth_tokenizer_save_pretrained",
+        "unsloth_processor_save_pretrained",
     }
     writers = {
         "unsloth_save_model",

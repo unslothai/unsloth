@@ -22,6 +22,7 @@ from starlette.requests import Request
 from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
 from core.inference.sse_control_frames import delta_reasoning_text
+from core.inference.usage_cap import TokenLimitReached
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -1687,6 +1688,8 @@ async def generate_answer(
                     raise RunFailed(budget()[1])
             try:
                 response = producer.result()
+            except TokenLimitReached as exc:
+                raise RunFailed(None, str(exc)) from None
             except HTTPException as exc:
                 if refused:
                     raise RunFailed("model_busy") from None

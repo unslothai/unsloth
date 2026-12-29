@@ -8,6 +8,7 @@ import ctypes
 import os
 import sys
 import weakref
+from types import SimpleNamespace
 
 import pytest
 
@@ -575,6 +576,214 @@ def test_the_resident_ltx25_encoder_goes_up_through_the_ring_on_an_rtx_spark(
     monkeypatch.setattr(worker, "_widen_shared_table", lambda *_a: None)
     worker._load({"repo": "tiny", "device": "cuda", "resident": True, "min_transformers": "4.0"})
     assert seen == [("cuda", int(integrated))]
+
+
+@pytest.fixture
+def shared_radeon(spark, monkeypatch):
+    """A Windows Radeon that shares the PC's memory; the number is the commit that is free."""
+    from core.inference import windows_free_pages
+
+    free = {"commit_mib": 200_000}
+    monkeypatch.setattr("core.inference.host_pinning.cuda_is_integrated", lambda *_a: False)
+    monkeypatch.setattr("core.inference.host_pinning.rocm_is_integrated", lambda *_a: True)
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes, *_device: (True, ""))
+    monkeypatch.setattr(
+        windows_free_pages, "_memory_status_mib", lambda: (100_000, free["commit_mib"])
+    )
+    return free
+
+
+_SERVER = {"windows_free_mib": 124_000, "server_takes_mib": 74_000}
+
+
+@pytest.mark.parametrize(
+    "commit_mib, server, through_the_ring",
+    [
+        (200_000, _SERVER, True),
+        (4_000, _SERVER, False),
+        # Free now, but the server has not taken its share yet.
+        (200_000, {**_SERVER, "windows_free_mib": 83_000}, False),
+        (200_000, {}, False),  # a server that hands nothing over
+        (200_000, {**_SERVER, "server_takes_mib": None}, False),
+        (200_000, {**_SERVER, "windows_free_mib": "?"}, False),
+    ],
+)
+def test_the_ltx25_encoder_process_takes_the_ring_on_a_radeon_that_shares_the_ram(
+    tmp_path, spark, shared_radeon, monkeypatch, commit_mib, server, through_the_ring
+):
+    """The process from its start to its first answer, with a small hosted INT8 encoder."""
+    import queue
+
+    from core.inference import video_ltx25_te_worker as worker
+
+    from . import test_video_ltx25_te_hosted as hosted
+
+    pack, file = tmp_path / "pack", tmp_path / "hosted.safetensors"
+    hosted._write_tiny_encoder(pack)
+    hosted._fake_transformers(monkeypatch, pack)
+    encoder = sys.modules["transformers"].Gemma4UnifiedForConditionalGeneration
+    encoder.config = SimpleNamespace(model_type = "tiny", hidden_size = 256)
+    hosted._build(pack, file)
+    shared_radeon["commit_mib"] = commit_mib
+    # Every weight of the small encoder is large enough: nothing is left for a card that is not there.
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TENSOR_BYTES", 0)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
+    # On a Windows Radeon the process wraps attention for good.
+    functional = torch.nn.functional
+    monkeypatch.setattr(
+        functional, "scaled_dot_product_attention", functional.scaled_dot_product_attention
+    )
+    one_by_one: list = []
+    plain_to = torch.nn.Module.to
+
+    def to(self, *args, **kwargs):
+        if args == ("cuda",) and not spark:
+            one_by_one.append(type(self).__name__)
+            return self
+        return plain_to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.Module, "to", to)
+    asked, answers = queue.Queue(), queue.Queue()
+    asked.put({"type": "shutdown"})
+    worker.run_text_encoder_worker(
+        cmd_queue = asked,
+        resp_queue = answers,
+        config = {
+            "venv_dir": str(tmp_path),
+            "repo": str(pack),
+            "device": "cuda",
+            "dtype": "bfloat16",
+            "te_quant": "int8",
+            "te_prequant": {
+                "repo": "unsloth/LTX-2.5-FP8",
+                "filename": "x",
+                "mirror_path": str(file),
+                "base": hosted.BASE,
+            },
+            "resident": True,
+            **server,
+        },
+    )
+    ready = answers.get_nowait()
+    assert ready["type"] == "ready", ready
+    assert ready["te_source"] == "hosted"
+    assert (len(spark), bool(one_by_one)) == ((1, False) if through_the_ring else (0, True))
+    assert ready.get("staged_tensors", 0) == (len(spark[0]) if through_the_ring else 0)
+
+
+class _Holder(torch.nn.Module):
+    def __init__(self, tensors):
+        super().__init__()
+        self.a = torch.nn.Parameter(tensors[0], requires_grad = False)
+        self.register_buffer("b", tensors[1])
+
+
+def _promised_mib():
+    from core.inference.windows_free_pages import _memory_status_mib
+    return -_memory_status_mib()[1]
+
+
+def test_read_only_views_hold_the_same_bytes_and_free_the_private_view(tmp_path, mapped):
+    path, tensors, _written = mapped
+    want = [t.clone() for t in tensors]
+    private = weakref.ref(tensors[1].untyped_storage())
+    first = tensors[0].data_ptr()
+    holder = _Holder(tensors)
+    del tensors[:]
+    with mf.read_only_file_views([holder, None]) as swapped:
+        assert swapped == 2 and _same([holder.a, holder.b], want)
+        assert holder.a.data_ptr() != first and private() is None
+        copied = holder.b.data = holder.b.clone()
+    assert holder.b.data_ptr() == copied.data_ptr()
+    holder.a.zero_()
+    assert _same(
+        [torch.frombuffer(bytearray(path.read_bytes()[256 : 2 * MIB + 256]), dtype = torch.bfloat16)],
+        want[:1],
+    )
+
+
+def test_weights_that_start_at_the_same_byte_keep_their_own_shapes(mapped):
+    _path, tensors, _written = mapped
+    whole = tensors[0].reshape(-1)
+    part = whole[: whole.numel() // 2]
+    want = [whole.clone(), part.clone()]
+    holder = _Holder([whole, part])
+    holder.register_buffer("sparse", torch.eye(2).to_sparse())
+    with mf.read_only_file_views([holder]) as swapped:
+        assert swapped == 1 and _same([holder.a, holder.b], want)
+    assert holder.b.shape == part.shape and _same([holder.a, holder.b], want)
+
+
+def test_a_weight_changed_since_it_was_read_keeps_its_private_view(mapped):
+    _path, tensors, written = mapped
+    tensors[0][:8] = 1.0
+    if not WINDOWS:
+        written.append((tensors[0].data_ptr(), tensors[0].data_ptr() + mf._PAGE))
+    want = [t.clone() for t in tensors]
+    holder = _Holder(tensors)
+    with mf.read_only_file_views([holder]) as swapped:
+        assert swapped == 1 and _same([holder.a, holder.b], want)
+
+
+@pytest.mark.skipif(not WINDOWS, reason = "reads what Windows has promised")
+def test_windows_promises_nothing_for_a_read_only_view(tmp_path):
+    size = 2048 * MIB
+    path = tmp_path / "big.bin"
+    with open(path, "wb") as handle:
+        extend_sparse(handle, size)
+    before = _promised_mib()
+    tensors = _open(path, size)
+    holder = _Holder(tensors)
+    del tensors
+    private = _promised_mib() - before
+    with mf.read_only_file_views([holder]):
+        shared = _promised_mib() - before
+    assert private > 1500 and shared < 500, (private, shared)
+
+
+@pytest.mark.parametrize("own_mib, swaps", [(100_000, True), (1, False), (None, False)])
+def test_the_upload_swaps_the_views_where_the_gpu_has_its_own_memory(
+    mapped, spark, shared_radeon, monkeypatch, own_mib, swaps
+):
+    own = None if own_mib is None else own_mib * MIB
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: own)
+    holder = _Holder(mapped[1])
+    first = holder.a.data_ptr()
+    seen = []
+    real = fl._upload_candidates
+
+    def candidates(modules, device):
+        seen.append(holder.a.data_ptr())
+        return real(modules, device)
+
+    monkeypatch.setattr(fl, "_upload_candidates", candidates)
+    with fl.fast_upload([holder], "cuda") as staged:
+        assert staged
+    assert (seen[-1] != first) == swaps
+
+
+def test_the_encoder_process_waits_until_the_server_has_its_weights(monkeypatch):
+    import queue
+    import threading
+
+    from core.inference import video_ltx25_te_worker as worker
+    from core.inference import windows_free_pages
+
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (1, 30_000))
+    commands, done = queue.Queue(), []
+    config = {"_wait_on": commands, "windows_free_mib": 9, "server_takes_mib": 9}
+    thread = threading.Thread(target = lambda: done.append(worker._wait_for_server(config)))
+    thread.start()
+    thread.join(0.2)
+    assert thread.is_alive() and not done
+    commands.put({"type": "load"})
+    thread.join(10)
+    assert done == [None] and config == {"windows_free_mib": 30_000, "server_takes_mib": 0}
+    worker._wait_for_server(config)
+    commands.put({"type": "shutdown"})
+    with pytest.raises(RuntimeError, match = "stopped before"):
+        worker._wait_for_server({"_wait_on": commands})
 
 
 @pytest.mark.parametrize("commit_mib, staged_tensors", [(200_000, 2), (4_000, 0)])

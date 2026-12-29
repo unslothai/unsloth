@@ -70,6 +70,7 @@ from core.inference.context_window import (
     with_content,
 )
 from core.inference.cut_replies import CutReplies
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.turn_record import request_text
@@ -1032,6 +1033,11 @@ def run_safetensors_tool_loop(
                 cumulative = next(_gen_iter)
             except StopIteration:
                 break
+            except TokenLimitReached as reached:
+                if iteration == 0:
+                    raise
+                yield reached.event()
+                return
             except Exception:
                 # Close a provisional render_html card as errored so it never spins.
                 if provisional_render_html_started and not provisional_resolved:

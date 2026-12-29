@@ -3675,7 +3675,18 @@ class UnslothTrainer:
             f"samples={len(dataset)}\n"
         )
 
+        # Up to half a second over is rounding; the feature extractor truncates it.
+        window = getattr(self.tokenizer.feature_extractor, "n_samples", None)
+        too_long = 0
+
         def encode_row(example, text, audio_array):
+            nonlocal too_long
+            if window and len(audio_array) > window + WHISPER_SAMPLE_RATE // 2:
+                too_long += 1
+                raise ValueError(
+                    f"the recording is longer than the {window / WHISPER_SAMPLE_RATE:g} seconds Whisper can "
+                    "hear. Split it and its transcript into shorter pieces"
+                )
             features = self.tokenizer.feature_extractor(
                 audio_array, sampling_rate = WHISPER_SAMPLE_RATE
             )
@@ -3685,6 +3696,8 @@ class UnslothTrainer:
             }
 
         def process_split(ds, split_name):
+            nonlocal too_long
+            too_long = 0
             rows = self._encode_audio_rows(
                 ds,
                 f"Whisper {split_name}",
@@ -3694,6 +3707,12 @@ class UnslothTrainer:
                 encode_row,
                 writer_batch_size = 8,
             )
+            if too_long:
+                self._record_warning(
+                    f"{too_long} of {len(ds)} {split_name} recordings were skipped: they are longer than the "
+                    f"{window / WHISPER_SAMPLE_RATE:g} seconds Whisper can hear, so their transcripts would "
+                    "not match. Split them and their transcripts into shorter pieces to use them."
+                )
             # Python lists would rebuild 240,000 floats on every read.
             return rows.with_format("numpy", columns = ["input_features"], output_all_columns = True)
 
@@ -5185,6 +5204,7 @@ class UnslothTrainer:
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
                 from utils.datasets.data_collators import mask_padding_labels
+                from utils.datasets.training_pictures import training_rgb
 
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
@@ -5246,7 +5266,9 @@ class UnslothTrainer:
                             row = row if isinstance(row, list) else [row]
                             images.append(
                                 [
-                                    i.convert("RGB") if hasattr(i, "convert") else i
+                                    training_rgb(i, getattr(processor, "image_processor", None))
+                                    if hasattr(i, "convert")
+                                    else i
                                     for i in row
                                     if i is not None
                                 ]
@@ -5954,7 +5976,9 @@ class UnslothTrainer:
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
             self._use_training_template("GRPO")
-            reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
+            reward_funcs, reward_weights = build_reward_functions(
+                grpo.get("rewards") or [], self.tokenizer
+            )
             config_args = self._rl_training_args(
                 training_args,
                 "GRPO",

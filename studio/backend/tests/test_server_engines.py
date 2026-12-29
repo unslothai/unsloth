@@ -1203,6 +1203,87 @@ def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
 
 
 @pytest.mark.parametrize("engine", ["strata", "auto"])
+@pytest.mark.parametrize("diffusion_kind", [False, None])
+def test_a_strata_gguf_skips_the_llama_server_reasoning_budget_check(
+    monkeypatch, engine, diffusion_kind
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    def no_llama_server(*_args, **_kwargs):
+        raise ValueError("llama-server not found")
+
+    backend = SimpleNamespace(
+        _find_llama_server_binary = lambda: None,
+        validate_reasoning_budget_capabilities = no_llama_server,
+    )
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: backend)
+    config = SimpleNamespace(is_gguf = True, is_lora = False, gguf_file = "/m/x.gguf")
+    request = LoadRequest(model_path = "/m/x.gguf", engine = engine, reasoning_budget = 512)
+
+    check = api._validate_reasoning_budget_preflight(config, diffusion_kind, None, request)
+    if engine == "auto":
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(check)
+        assert refused.value.status_code == 400
+        return
+    asyncio.run(check)
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
+def test_saved_llama_server_args_never_refuse_a_strata_gguf(monkeypatch, engine):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import ValidateModelRequest
+    from routes import inference as api
+    from test_chat_load_during_training import _model_cfg
+
+    repo = "unsloth/model-GGUF"
+    config = _model_cfg(identifier = repo, display_name = repo, is_gguf = True, is_audio = False)
+    guarded = {}
+
+    async def options(*_args):
+        return {}
+
+    async def placement(*_args):
+        return api._LoadPlacement(None, None, False, False)
+
+    async def supported(request):
+        return request
+
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *_a, **_k: (repo, repo, False)
+    )
+    monkeypatch.setattr(api.ModelConfig, "from_identifier", lambda **_k: config)
+    monkeypatch.setattr(api, "load_inference_config", lambda *_a, **_k: {})
+    monkeypatch.setattr(api, "_managed_engine_options", options)
+    monkeypatch.setattr(api, "_managed_engine_request", supported)
+    monkeypatch.setattr(api, "_prepare_load_placement", placement)
+    monkeypatch.setattr(api, "_effective_parallel_slots", lambda slots, **_k: slots)
+    monkeypatch.setattr(
+        api, "_guard_chat_load_against_training", lambda *_a, **kw: guarded.update(kw)
+    )
+    request = ValidateModelRequest(
+        model_path = repo,
+        gguf_variant = "Q4_K_M",
+        engine = engine,
+        n_parallel = 4,
+        llama_extra_args = ["--batch-size", "2"],
+    )
+    check = api.validate_model(request, current_subject = "test-user")
+    if engine == "auto":
+        with pytest.raises(HTTPException, match = "--batch-size 2"):
+            asyncio.run(check)
+        return
+    assert asyncio.run(check).valid
+    assert guarded["llama_extra_args"] == []
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
 def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
     import asyncio
     from unittest.mock import patch
@@ -2454,6 +2535,175 @@ def test_a_local_model_prefers_the_persistent_library_over_retired_installs(
     )
     argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
     assert argv[argv.index("--data-dir") + 1] == library
+
+
+@pytest.fixture
+def strata_library(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+    from utils import hf_cache_settings
+
+    root = tmp_path / "engines"
+    env = root / "strata/env-current"
+    env.mkdir(parents = True)
+    (env / engine_specs.INSTALLED_MARKER).touch()
+    (env.parent / "active.json").write_text(json.dumps({"directory": env.name}))
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(engine_install, "engine_root", lambda: root)
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = hub)
+    )
+    monkeypatch.setitem(engine_strata._QWEN4_BUILDS, "UD-IQ4_XS", 4)
+    monkeypatch.setitem(engine_strata._QWEN4_BUILDS, "UD-IQ3_XXS", 3)
+    monkeypatch.setattr(engine_strata, "_TABLE_BYTES", 2)
+    return engine_strata.cached_catalog_models, env, hub / ".unsloth-strata"
+
+
+_STRATA_TABLE = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+_STRATA_ROW = {"repo_id": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-IQ4_XS"}
+
+
+def _strata_shards(data, *, table = True):
+    folder = data / "models/qwen4-35b-a3b"
+    folder.mkdir(parents = True)
+    first = folder / "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+    first.write_bytes(b"GGUF")
+    if table:
+        (folder / _STRATA_TABLE).write_bytes(b"gg")
+    return first
+
+
+def test_strata_reports_complete_builds(strata_library):
+    scan, _, library = strata_library
+    first = _strata_shards(library)
+    first.with_name(first.name.replace("IQ4_XS", "IQ3_XXS")).write_bytes(b"ggg")
+    assert scan() == [_STRATA_ROW, {**_STRATA_ROW, "quant": "UD-IQ3_XXS"}]
+
+
+def test_strata_omits_a_partial_build(strata_library):
+    scan, _, library = strata_library
+    first = _strata_shards(library)
+    first.rename(first.with_suffix(".gguf.part"))
+    assert scan() == []
+    first.write_bytes(b"GGUF")
+    assert scan() == []
+
+
+@pytest.mark.parametrize("missing_table", [True, False])
+def test_strata_omits_incomplete_shards(strata_library, missing_table):
+    scan, _, library = strata_library
+    first = _strata_shards(library, table = not missing_table)
+    if not missing_table:
+        first.write_bytes(b"GGU")
+    assert scan() == []
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_reports_a_prepared_profile(strata_library, tmp_path, monkeypatch, system):
+    scan, env, _ = strata_library
+    monkeypatch.setattr("core.inference.engine_strata.platform.system", lambda: system)
+    library = env / ("models" if system == "Windows" else "share/strata")
+    native = _strata_shards(library)
+    table = native.with_name(_STRATA_TABLE)
+    folder = native.parent / "prepared/UD-IQ4_XS" if system == "Windows" else native.parent
+    folder.mkdir(parents = True, exist_ok = True)
+    native = native.rename(folder / "trunk40.gguf")
+    pack = library / "packs/qwen4-35b-a3b-ud-iq4_xs"
+    tokenizer = pack / "tokenizer"
+    tokenizer.mkdir(parents = True)
+    (tokenizer / "vocab.json").touch()
+    experts = native.with_name("expert-profile-40x256.bin")
+    experts.touch()
+    profile_dir = env / ("install" if system == "Windows" else "share/strata/install")
+    profile = profile_dir / "strata-qwen4-35b-a3b-ud-iq4_xs.json"
+    profile.parent.mkdir(parents = True)
+
+    args = [
+        "--native",
+        str(native),
+        "--ple-gguf",
+        str(table),
+        "--pack",
+        str(pack),
+        "--expert-profile",
+        str(experts),
+    ]
+    draft = folder / "mtp-rt"
+    draft.mkdir()
+    profile.write_text(
+        json.dumps({"args": args, "tokenizer": str(tokenizer), "qwen4_mtp": str(draft)})
+    )
+    assert scan() == []
+    (pack / "native_experts.txt").touch()
+    assert scan() == []
+    (draft / "dense.bin").touch()
+    assert scan() == [_STRATA_ROW]
+    build = _STRATA_ROW["quant"]
+    gguf = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    engine = engine_specs.SERVER_ENGINES["strata"]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": gguf, "strata_local_only": True},
+    )
+    argv = engine.command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == table.parent
+    table.unlink()
+    assert scan() == []
+    with pytest.raises(ValueError, match = "no longer available"):
+        engine.command(launch)
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_reports_a_build_in_an_older_install(strata_library, monkeypatch, system):
+    from core.inference import engine_strata
+
+    scan, env, library = strata_library
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    first = _strata_shards(library, table = False)
+    first.rename(first.with_suffix(".gguf.part"))
+    old = env.with_name("env-old")
+    _strata_shards(old / ("models" if system == "Windows" else "share/strata"))
+    (old / engine_specs.INSTALLED_MARKER).touch()
+    assert scan() == [_STRATA_ROW]
+
+
+def test_strata_reload_skips_a_library_missing_the_shared_table(strata_library, tmp_path):
+    scan, env, library = strata_library
+    first = _strata_shards(library)
+    _strata_shards(env / "share/strata", table = False)
+    assert scan() == [_STRATA_ROW]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        hub_cache = library.parent,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": f"UD-IQ4_XS/{first.name}", "strata_local_only": True},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == first.parent
+
+
+def test_strata_cached_models_route_returns_only_repo_and_quant(strata_library):
+    from auth.authentication import get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.engines import router
+
+    _, _, library = strata_library
+    _strata_shards(library)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/engines")
+    app.dependency_overrides[get_current_subject] = lambda: "member"
+    with TestClient(app) as client:
+        response = client.get("/api/engines/strata/cached-models")
+    assert response.status_code == 200
+    assert response.json() == [_STRATA_ROW]
 
 
 def test_strata_counts_tool_call_history_without_changing_the_chat_request():

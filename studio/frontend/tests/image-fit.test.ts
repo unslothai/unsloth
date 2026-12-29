@@ -73,6 +73,7 @@ test("a picture for someone else is drawn again even when it fits, so its file d
     const photo = "data:image/jpeg;base64,GPS";
     assert.equal(await fitImageDataUrl(photo, 1024), photo);
     assert.equal(await fitImageDataUrl(photo, 1024, true), "data:image/jpeg;base64,640x480");
+    assert.equal(await fitImageDataUrl(photo, 1024, { width: 640, height: 472 }), "data:image/jpeg;base64,640x472");
   } finally {
     Object.assign(page, before);
   }

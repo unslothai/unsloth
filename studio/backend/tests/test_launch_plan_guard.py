@@ -460,6 +460,87 @@ def test_the_table_shows_every_drafter(args, want):
     assert f" spec={want} " in H.summary({"argv": ["llama-server", "-m", "m.gguf", *args]})
 
 
+def _draft_kind(argv):
+    kind = str(_flag(argv, "--spec-type") or "")
+    return kind.removeprefix("draft-") if kind.startswith("draft-") else None
+
+
+TYPED = {
+    "context": lambda argv: {"ctx": int(_flag(argv, "-c"))},
+    "K/V type": lambda argv: {"kv": _flag(argv, "--cache-type-k") or "f16"},
+    "micro-batch": lambda argv: {
+        "n_ubatch": int(_flag(argv, "--ubatch-size") or LLAMA_DEFAULT_UBATCH)
+    },
+    "batch": lambda argv: {"n_batch": int(_flag(argv, "--batch-size") or LLAMA_DEFAULT_BATCH)},
+    "slots": lambda argv: {"n_parallel": int(_flag(argv, "--parallel") or 1)},
+    "drafter": lambda argv: (
+        {"spec": _draft_kind(argv), "depth": _int(_flag(argv, "--spec-draft-n-max"))}
+        if _draft_kind(argv)
+        else TYPED["context"](argv)
+    ),
+}
+
+
+def _lost_by_typing(auto, typed):
+    """Lost settings; [] where the typed launch has more context or slots, or a drafter, cache or switch Auto's lacks."""
+    (a, a_env), (t, t_env) = auto, typed
+    has = lambda argv: (
+        _int(_flag(argv, "-c"), 0),
+        _int(_flag(argv, "--parallel"), 1),
+        bool(_draft_kind(argv)),
+        bool(_flag(argv, "--moe-cache-mib")),
+    )
+    if any(y > x for x, y in zip(has(a), has(t))) or set(t_env) - set(a_env):
+        return []
+    default = {
+        "-c": None,
+        "--parallel": "1",
+        "--cache-type-k": "f16",
+        "--ubatch-size": str(LLAMA_DEFAULT_UBATCH),
+        "--batch-size": str(LLAMA_DEFAULT_BATCH),
+        "--spec-type": "none",
+        "--spec-draft-n-max": None,
+        "--moe-cache-mib": None,
+        "--fit-target": None,
+        "--load-mode": None,
+    }
+    lost = [
+        f"{name} {_flag(a, name)} -> {_flag(t, name)}"
+        for name, unset in default.items()
+        if (_flag(a, name) or unset) != (_flag(t, name) or unset)
+    ]
+    return lost + sorted(set(a_env) - set(t_env))
+
+
+def test_autos_own_value_set_by_hand_keeps_autos_launch(plan, tmp_path_factory):
+    every = os.environ.get("LAUNCH_PLAN_FULL") == "1"
+    cells = [c for c in H.cells() if c["profile"] == "auto" and (every or "avail_gb" not in c)]
+    others = [kind for kind in TYPED if kind != "context"]
+    profiles, typed = {}, {}
+    for i, cell in enumerate(cells):
+        row = plan["results"].get(cell["id"]) or {}
+        if not row.get("argv"):
+            continue
+        for kind in TYPED if every else (others[i // 2 % len(others)] if i % 2 else "context",):
+            name = f"typed{len(profiles)}"
+            profiles[name] = {**H.PROFILES["auto"], **TYPED[kind](row["argv"])}
+            typed[cell["id"].rsplit("|", 1)[0] + "|" + name] = (cell["id"], kind)
+    assert len(typed) > 500
+    work = tmp_path_factory.mktemp("typed_values")
+    got = H.plan_variants(work, [(list(typed), {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    bad = []
+    for cid, (cell, kind) in typed.items():
+        rows = (plan["results"][cell], got[cid][0])
+        lost = _lost_by_typing(*((r["argv"], r.get("env_added") or {}) for r in rows))
+        if lost:
+            bad.append(f"{cell}: {kind} {profiles[cid.rsplit('|', 1)[1]]}: {', '.join(lost)}")
+    _report(bad, "lose something when Auto's own value is set by hand")
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason = "33 of the plans depend on the Linux machine that made the table (ARM PCs, CUDA libraries)",
+)
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
@@ -478,6 +559,10 @@ def test_golden_launch_table(plan):
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason = "a plan here depends on the Linux machine that made the table (ARM PCs, CUDA libraries)",
+)
 def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
     H.needs_fork()
     path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")

@@ -8,6 +8,8 @@ import weakref
 
 import torch
 
+from .._windows_commit import spare_gpu_bytes
+
 __all__ = [
     "install_qat_weight_memo",
     "clear_qat_weight_memo",
@@ -71,6 +73,8 @@ def _device_stats(device):
     backend = getattr(torch, device.type, None)
     try:
         free, total = backend.mem_get_info(device)
+        if device.type == "cuda":
+            free = spare_gpu_bytes(free, device)
         return (
             free,
             total,

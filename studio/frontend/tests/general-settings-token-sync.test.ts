@@ -267,6 +267,11 @@ function generalTab(initialToken: string) {
     "../stores/interface-scale-store": {
       INTERFACE_SCALE_STORAGE_KEY: "scale",
     },
+    "../stores/mini-player-store": {
+      MINI_PLAYER_KEY: "unsloth_mini_player",
+      useMiniPlayerStore: (pick: (state: object) => unknown) =>
+        pick({ shown: true, setShown: noop }),
+    },
     "../stores/settings-panel-prefs-store": {
       SETTINGS_PANEL_PREFS_STORAGE_KEY: "panel-prefs",
     },

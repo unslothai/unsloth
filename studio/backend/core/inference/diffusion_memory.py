@@ -10,6 +10,7 @@ import math
 import os
 import sys
 import threading
+import time
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
@@ -1396,6 +1397,32 @@ def trim_host_heap_after_load(logger: Any = None) -> bool:
             except Exception:
                 pass
         return False
+
+
+def trim_host_heap_after_video_load(logger: Any = None) -> int:
+    if not sys.platform.startswith("linux"):
+        return 0
+    before = _rss_anon_mib()
+    if not trim_host_heap_after_load(logger):
+        return 0
+    after = _rss_anon_mib()
+    return 0 if before is None or after is None else max(0, before - after)
+
+
+_PINS_TRIMMED_ATTR = "_unsloth_heap_trimmed_pins"
+
+
+def trim_host_heap_after_pins(pipe: Any, logger: Any = None) -> bool:
+    try:
+        pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+        done = sum(1 for p in pinners if p.pinned and p.join(0))
+        if done <= getattr(pipe, _PINS_TRIMMED_ATTR, 0):
+            return False
+        setattr(pipe, _PINS_TRIMMED_ATTR, done)
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
+    trim_host_heap_after_video_load(logger)
+    return True
 
 
 # "=1" re-enables per-request denoiser promotion (video residency, image whole tier) under Low VRAM.
@@ -10421,6 +10448,37 @@ def wsl2_pin_refused(exc: BaseException, logger: Any = None) -> bool:
     return True
 
 
+_PIN_REFUSED_MARKS = (
+    "cuda error: out of memory",
+    "cuda out of memory",
+    "resource already mapped",  # Windows drivers answer this when no more memory can be promised
+    "hip error: out of memory",
+    "hip out of memory",
+    "cumemhostalloc",
+)
+_PIN_REFUSED_LOG_SECONDS = 60.0
+_PIN_REFUSED_LOGGED = [float("-inf")]
+
+
+def pin_refused(exc: BaseException, logger: Any = None) -> bool:
+    if wsl2_pin_refused(exc, logger):
+        return True
+    if not isinstance(exc, RuntimeError):
+        return False
+    text = str(exc)
+    if not any(mark in text.lower() for mark in _PIN_REFUSED_MARKS):
+        return False
+    now = time.monotonic()
+    if now - _PIN_REFUSED_LOGGED[0] >= _PIN_REFUSED_LOG_SECONDS:
+        import logging
+        _PIN_REFUSED_LOGGED[0] = now
+        (logger or logging.getLogger(__name__)).warning(
+            "diffusion.memory: the system refused to page-lock more RAM (%s); copying from ordinary memory",
+            text.splitlines()[0],
+        )
+    return True
+
+
 # Small staging buffers must still pin after the weights hit WSL2's limit.
 _WSL2_PIN_HEADROOM_BYTES = 512 << 20
 
@@ -12756,12 +12814,13 @@ def _pin_top_level_group(
         already = pinned_mib[0] if pinned_mib else 0
         if budget is None or already + need_mib > budget:
             return False
+        from .diffusion_offload_prefetch import _pin_or_pageable
+
         host = {
-            t: (t.data if t.data.device.type == "cpu" else t.data.cpu()).pin_memory()
+            t: _pin_or_pageable(t.data if t.data.device.type == "cpu" else t.data.cpu())
             for t in tensors
         }
         device = group.onload_device
-        from .diffusion_offload_prefetch import _pin_or_pageable
 
         def onload_() -> None:
             for tensor, pinned in list(host.items()):

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import types
 from contextlib import contextmanager
@@ -664,12 +665,33 @@ def _ordinals_without_torch_kernels() -> set[int]:
         return set()
 
 
+def _kernels_for_unlike_cards() -> bool:
+    # Windows only: a Linux RX 9000 build always has two packs.
+    if sys.platform != "win32":
+        return False
+    try:
+        import torch
+
+        from utils.hardware import hardware as hw
+
+        packs = hw._torch_kernel_pack_arches(torch) if hw.IS_ROCM else None
+        cards = {
+            hw._props_gfx_arch(torch.cuda.get_device_properties(o))
+            for o in range(int(torch.cuda.device_count()))
+        }
+        return len((packs or set()) & cards) > 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rocm_card_with_torch_kernels() -> Optional[int]:
     missing = _ordinals_without_torch_kernels()
-    if not missing:
-        return None
-    if 0 not in missing:
-        return 0
+    # Among unlike cards the first may be the smallest.
+    if not _kernels_for_unlike_cards():
+        if not missing:
+            return None
+        if 0 not in missing:
+            return 0
     try:
         import torch
 

@@ -691,6 +691,25 @@ class ReplicaPool:
             return lane
         return None
 
+    def lost_a_server(self) -> bool:
+        with self._cond:
+            if self.closed:
+                return False
+            lost = [
+                lane
+                for lane in self.lanes
+                if lane.status in ("refused", "dead")
+                or lane.status == "ready"
+                and (lane.server is None or not lane.server.is_alive())
+            ]
+        return any(
+            self._room_is_back(lane) and self._price_lane(lane, host_room_mib()).fits
+            for lane in lost
+        )
+
+    def _room_is_back(self, lane: Any) -> bool:
+        return True
+
     def _release(self, target: Any) -> None:
         with self._cond:
             if target == PRIMARY:

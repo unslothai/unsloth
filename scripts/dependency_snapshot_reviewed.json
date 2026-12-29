@@ -589,6 +589,22 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "f'torch[device-{gfx}]=={_ROCM_MULTIARCH_TORCH_VERSION}+{_ROCM_MULTIARCH_TAG}'",
+      "reason": "AMD's kernel packs for the other AMD cards of a Windows PC, from its multi-arch index.",
+      "packages": [
+        "torch==2.11.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'torchvision[device-{gfx}]=={_ROCM_MULTIARCH_TORCHVISION_VERSION}+{_ROCM_MULTIARCH_TAG}'",
+      "reason": "AMD's kernel packs for the other AMD cards of a Windows PC, from its multi-arch index.",
+      "packages": [
+        "torchvision==0.26.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "os.environ.get('STUDIO_PACKAGE_NAME', 'unsloth')",
       "reason": "unsloth itself."
     },

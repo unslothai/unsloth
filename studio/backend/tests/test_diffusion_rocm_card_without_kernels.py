@@ -103,6 +103,39 @@ def test_a_discrete_card_beats_an_integrated_one_with_more_memory(host):
     assert dd.auto_cuda_ordinal_for_load() == 1
 
 
+def _system(monkeypatch, platform):
+    monkeypatch.setattr(dd, "sys", types.SimpleNamespace(platform = platform))
+
+
+def test_with_kernels_for_both_cards_the_one_with_more_free_memory_is_used(host, monkeypatch):
+    _system(monkeypatch, "win32")
+    host(REPORTED, ["gfx1030", "gfx1102"])
+    assert dd.auto_cuda_ordinal_for_load() == 1
+    free = {0: 8 * GIB, 1: 2 * GIB, 2: 24 * GIB}
+    monkeypatch.setattr(sys.modules["torch"].cuda, "mem_get_info", lambda o: (free[o], 16 * GIB))
+    assert dd.auto_cuda_ordinal_for_load() == 0
+    for picked in (0, 1):
+        dd.refuse_card_without_torch_kernels(picked)
+
+
+@pytest.mark.parametrize(
+    "platform,cards,packs,expected",
+    [
+        ("linux", [RX_7600M_XT, RX_6950_XT], ["gfx1030", "gfx1102"], None),
+        ("win32", [RX_7600M_XT, RX_6950_XT], ["gfx110x"], None),
+        ("win32", [RX_6950_XT, RX_6950_XT], ["gfx1030", "gfx1102"], None),
+        ("win32", [RX_7600M_XT, IGPU], ["gfx1030", "gfx1102"], 0),
+    ],
+    ids = ["linux", "a build without packs per card", "two of one kind", "one usable card"],
+)
+def test_the_first_card_stays_the_choice_for(host, monkeypatch, platform, cards, packs, expected):
+    _system(monkeypatch, platform)
+    host(cards, packs)
+    free = [2 * GIB, 16 * GIB]
+    monkeypatch.setattr(sys.modules["torch"].cuda, "mem_get_info", lambda o: (free[o], 24 * GIB))
+    assert dd.auto_cuda_ordinal_for_load() == expected
+
+
 def test_no_card_with_kernels_is_refused_with_the_fix(host):
     from core.inference.video import assert_video_precision_available
 
@@ -114,6 +147,14 @@ def test_no_card_with_kernels_is_refused_with_the_fix(host):
     assert "AMD Radeon RX 7600M XT (gfx1102)" in message
     assert "kernels for gfx1100 only" in message
     assert "UNSLOTH_ROCM_GFX_ARCH=gfx1102" in message
+
+
+@pytest.mark.parametrize("system,told", [("nt", True), ("posix", False)])
+def test_the_refusal_says_that_windows_ignores_the_override(host, monkeypatch, system, told):
+    host(REPORTED, ["gfx1030"])
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
+    monkeypatch.setattr(hw, "os", types.SimpleNamespace(name = system, environ = hw.os.environ))
+    assert ("no effect on Windows" in hw.torch_kernels_refusal(0)) is told
 
 
 def test_image_and_video_preflights_refuse_the_picked_card(host):

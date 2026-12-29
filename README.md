@@ -253,6 +253,10 @@ Reset your password:
 ```bash
 unsloth studio reset-password
 ```
+Remove a forgotten token limit password (`Settings > Account > Token limit`):
+```bash
+unsloth studio reset-token-limit-password
+```
 
 #### Developer, Nightly, Uninstall
 To see developer, nightly and uninstallation etc. instructions, see [advanced installation](#-advanced-installation).

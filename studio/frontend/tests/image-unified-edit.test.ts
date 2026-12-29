@@ -30,6 +30,9 @@ import {
 } from "../src/features/images/image-size.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 const QWEN21: DiffusionConditioning = {
   max_condition_images: 10,

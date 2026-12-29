@@ -9,6 +9,7 @@ import time
 import types
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 torch = pytest.importorskip("torch")
 
@@ -165,7 +166,7 @@ def _settle(
             card.cuda, card.nvml.free = left.pop(0)
 
     monkeypatch.delenv("UNSLOTH_SETTLE_DELAY_S", raising = False)
-    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", own_thread_sleep(sleep))
     target = types.SimpleNamespace(device = "cuda", backend = "cuda")
     return dm.settled_snapshot_device_memory(target).free_mib, slept
 

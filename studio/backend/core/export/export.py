@@ -601,7 +601,6 @@ tags:
 - unsloth
 - {model_type}
 - {extra}
-license: apache-2.0
 language:
 - en
 ---
@@ -609,7 +608,6 @@ language:
 # Uploaded finetuned {method} model
 
 - **Developed by:** {username}
-- **License:** apache-2.0
 - **Finetuned from model :** {base_model}
 
 This {model_type} model was trained 2x faster with [Unsloth](https://github.com/unslothai/unsloth) and Huggingface's TRL library.
@@ -640,21 +638,28 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 """
 
 
-# Local bookkeeping that can hold private local paths; never upload it.
-_HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
-# REAP's report: uploaded with a pruned export, and deleted from a reused repo by any other merged
-# or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
-# same commit is kept).
+# Bookkeeping that can hold private local paths, and the adapter a merged save moved aside.
+_HUB_UPLOAD_IGNORE = [
+    "export_metadata.json",
+    "unsloth_gguf_lora.json",
+    "._*",
+    "lora_adapter_before_merge*",
+]
+# Uploaded with a pruned export, deleted from a reused repo by any other merged or base upload.
 _REAP_REPORT = "reap_report.json"
-# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+# Root files of an earlier export that change how the new weights load: model.safetensors shadows a
+# shard index, mlx-lm loads every model*.safetensors, hf_quant_config.json marks them FP8 / NVFP4.
+# upload_folder keeps the ones it uploads in the same commit.
 _FULL_WEIGHT_DELETE_PATTERNS = [
     _REAP_REPORT,
     "model.safetensors",
     "model-?????-of-?????.safetensors",
+    "model.safetensors-?????-of-?????.safetensors",
     "model.safetensors.index.json",
     "pytorch_model.bin",
     "pytorch_model-?????-of-?????.bin",
     "pytorch_model.bin.index.json",
+    "hf_quant_config.json",
 ]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
@@ -3516,8 +3521,12 @@ class ExportBackend:
 
         model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
         out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
+        from core._lora_gguf_converter import LORA_CONVERTER_RUNNER
+
         cmd = [
             _sys.executable,
+            "-c",
+            LORA_CONVERTER_RUNNER,
             converter,
             save_directory,
             "--outfile",

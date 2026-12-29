@@ -1092,6 +1092,49 @@ def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
 
 
 H3_BLOCK_PIN_ENV = "UNSLOTH_H3_STREAM_BLOCK_PIN"
+_MADV_COLD = 20
+
+
+def _small_radeon_pc() -> bool:
+    from .video_minimax_h3 import h3_radeon_16gb, h3_small_host
+    return _on_rocm() and h3_small_host() and h3_radeon_16gb()
+
+
+def _unchanged_pages(pagemap: Any, leaf: Any) -> bool:
+    """Whether no page of a mapped tensor was written: a merged LoRA leaves private copies, which would go to swap."""
+    import mmap
+
+    import numpy as np
+
+    first = int(leaf.data_ptr()) // mmap.PAGESIZE
+    last = (int(leaf.data_ptr()) + leaf.numel() * leaf.element_size() - 1) // mmap.PAGESIZE
+    pagemap.seek(first * 8)
+    raw = pagemap.read((last - first + 1) * 8)
+    if len(raw) != (last - first + 1) * 8:
+        return False
+    # bits 63 in RAM, 62 in swap, 61 of the file
+    state = np.frombuffer(raw, dtype = np.uint64) >> np.uint64(61)
+    return bool(((state == 0) | (state == 5)).all())
+
+
+def cool_mapped_blocks(transformer: Any) -> int:
+    """Before the decode, the blocks' file pages may go first: Linux kept them and swapped page-locked RAM out instead."""
+    if transformer is None or not _small_radeon_pc():
+        return 0
+    from .video_minimax_h3_te import _file_mappings, _mapped_page_release
+
+    cool = _mapped_page_release(_file_mappings(), _MADV_COLD)
+    if cool is None:
+        return 0
+    _top, blocks = h3_offload_groups(transformer)
+    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
+        return sum(
+            cool(leaf)
+            for group in blocks
+            for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+            for leaf in _host_leaves(host)
+            if _unchanged_pages(pagemap, leaf)
+        )
 
 
 def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
@@ -1103,10 +1146,14 @@ def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
 
 
 def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
-    if str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
+    asked = str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower()
+    if asked in ("0", "off", "false", "no"):
         return 0, 0
     _top, groups = h3_offload_groups(transformer)
     blocks = [g for g in groups if not getattr(g, _PIN_DEFERRED_ATTR, False)]
+    if not asked and _small_radeon_pc():
+        # ROCm's page-locked RAM can go to swap: with 33 of 50 blocks in it a load took 94 s, not 26 s (RX 9060 XT).
+        return 0, len(blocks)
     lazy = [
         g
         for g in blocks
@@ -1182,7 +1229,7 @@ def _pin_host_tensor(src: Any) -> Any:
     import torch
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
-    from .diffusion_memory import registered_host_copy
+    from .diffusion_memory import pin_refused, registered_host_copy
     from .diffusion_pinned_arena import _packable
 
     if is_traceable_wrapper_subclass(src):
@@ -1194,7 +1241,12 @@ def _pin_host_tensor(src: Any) -> Any:
             return registered_host_copy(src)
         except Exception:  # noqa: BLE001 -- registration refused: the allocator's pin for this tensor
             pass
-    pinned = src.pin_memory()
+    try:
+        pinned = src.pin_memory()
+    except RuntimeError as exc:
+        if not pin_refused(exc):
+            raise
+        return src
     if type(src) is torch.Tensor and (
         pinned is src or pinned.untyped_storage().data_ptr() == src.untyped_storage().data_ptr()
     ):

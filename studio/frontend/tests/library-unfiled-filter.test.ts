@@ -143,6 +143,13 @@ const { LibraryToolbar } = loadWithStubs<
     },
     "@/i18n": { useT: () => (key: string) => key },
     "../filters": filtersModule,
+    "../settings-store": {
+      useLibrarySettingsStore: Object.assign(
+        (pick: (state: { plainAudioArt: boolean }) => unknown) =>
+          pick({ plainAudioArt: false }),
+        { getState: () => ({ set: () => undefined }) },
+      ),
+    },
   },
 );
 

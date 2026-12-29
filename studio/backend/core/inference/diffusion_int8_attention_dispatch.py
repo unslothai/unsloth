@@ -971,7 +971,9 @@ def _auto_skip_reason(
     if name == LTX2_DIT:
         if not ltx2_rocm_enabled():
             return f"{LTX2_ROCM_ENV}=0"
-        if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None:
+        if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None or getattr(
+            pipe, "_unsloth_ltx25_dev", False
+        ):
             return "only the full-size stage of the two-stage recipe takes it, and this load has one stage"
         if not _ltx2_int8(dit, index):
             return "no measurement switched it on for these weights on this card"
