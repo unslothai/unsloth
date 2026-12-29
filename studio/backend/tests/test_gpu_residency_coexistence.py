@@ -66,6 +66,34 @@ def _sparse(path: Path, mib: int) -> Path:
     return path
 
 
+def test_pricing_a_second_radeon_does_not_change_attention():
+    import torch
+    from core.inference import diffusion_attention as att
+
+    target = SimpleNamespace(
+        device = "cuda", ordinal = 1, backend = "rocm", vendor = "amd", dtype = torch.float16
+    )
+    with (
+        patch(
+            "core.inference.diffusion_device.resolve_diffusion_device_target", return_value = target
+        ),
+        patch("core.inference.diffusion_rocm_discrete._card_discrete", return_value = True),
+        patch("core._torchao_stub._module_is_rocm", return_value = True),
+        patch.object(att, "_SDPA_PROBE_CACHE", {}),
+        patch.object(att, "_ROCM_PROBE_INCOMPLETE", {}),
+        patch.object(att, "_ROCM_PROBE_FORCED_MATH", set()),
+        patch.object(att, "_rocm_sdpa_children_stored", return_value = ("math",)) as probe,
+        patch.object(att, "_apply_rocm_guard") as guard,
+        patch.dict(
+            os.environ,
+            {"UNSLOTH_ALLOW_ROCM_FUSED_SDPA": "0", "UNSLOTH_ROCM_DISCRETE_AUTO_INT8": "1"},
+        ),
+    ):
+        assert gr._measured_image_activation(SimpleNamespace(name = "z-image"), 1) is None
+        probe.assert_called_once_with("cuda:1", torch.float16)
+        guard.assert_not_called()
+
+
 class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

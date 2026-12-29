@@ -1037,12 +1037,14 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
 
 def _measured_image_activation(fam: Any, gpu_ordinal: Optional[int]) -> Any:
     from core.inference.diffusion import _calibrated_activation
+    from core.inference.diffusion_attention import read_only_sdpa_probe
     from core.inference.diffusion_device import (
         diffusion_device_scope,
         resolve_diffusion_device_target,
     )
+
     try:
-        with diffusion_device_scope(gpu_ordinal):
+        with diffusion_device_scope(gpu_ordinal), read_only_sdpa_probe():
             target = (
                 resolve_diffusion_device_target(ordinal = gpu_ordinal)
                 if gpu_ordinal is not None
