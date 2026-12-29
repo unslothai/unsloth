@@ -306,7 +306,7 @@ function untouchable(markdown: string) {
 const BETWEEN = String.raw`[ \t,;،、，]*`;
 const LEADING_GAP = new RegExp("^" + BETWEEN);
 const FILE_REF = new RegExp(
-  String.raw`\b([a-zA-Z_]\w*)((?:\[\d+(?:[ \t]*,[ \t]*\d+)*\])+)|` + MARKER.source,
+  String.raw`\b([a-zA-Z_]\w*)((?:\[["']?\d+(?:[ \t]*,[ \t]*\d+)*["']?\])+)|` + MARKER.source,
   "gi",
 );
 const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
@@ -408,7 +408,10 @@ export function withoutSourceMarks(
     const end = node.position?.end.offset ?? start;
     if (node.type === "html" && start < end) {
       if (/^<[a-z]/i.test(node.value)) opening.set(start, end);
-      if (node.value.startsWith("</")) labelEnds.set(end, start);
+      if (node.value.startsWith("</")) {
+        labelEnds.set(end, start);
+        closing.set(start, end);
+      }
     }
     if (node.type === "link" || node.type === "linkReference") {
       const label = node.children.at(-1)?.position?.end.offset;
@@ -419,7 +422,7 @@ export function withoutSourceMarks(
       literal.push(...unbrokenHtml(node.children));
       if (node.type === "strong" || node.type === "emphasis" || node.type === "delete") {
         const inner = node.children.at(-1)?.position?.end.offset;
-        if (inner !== undefined) closing.set(inner, closing.get(end) ?? end);
+        if (inner !== undefined && inner < end) closing.set(inner, end);
       }
       node.children.forEach(visit);
     }
@@ -470,7 +473,8 @@ export function withoutSourceMarks(
     const left = unknownMarks(marks, known);
     if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
       const end = found[index][1];
-      const boundary = closing.get(end) ?? end;
+      let boundary = end;
+      while (closing.has(boundary)) boundary = closing.get(boundary)!;
       const close = after.slice(0, boundary - end);
       let right = boundary;
       while (opening.has(right)) right = opening.get(right)!;

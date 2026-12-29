@@ -179,6 +179,7 @@ test("a copied reply loses its source marks", () => {
     ["**Rent [1]**[details](/lease)", "**Rent** [details](/lease)"],
     ["**Rent [1]**_is due_.", "**Rent** _is due_."],
     ["A fee [1]<b>must</b> be paid.", "A fee <b>must</b> be paid."],
+    ["A <b>fee [1]</b>must be paid.", "A <b>fee</b> must be paid."],
     ["The Café【1】is open. Miete【2】überweisen.", "The Café is open. Miete überweisen."],
     ["A fee [1]**must** be paid. See [2]`fees`.", "A fee **must** be paid. See `fees`."],
     ["Pay the rent[1].The fee is £25[2].", "Pay the rent.The fee is £25."],
@@ -232,7 +233,8 @@ test("a copied reply keeps numbers that are no source marks", () => {
   assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
   assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
   assert.equal(withoutSourceMarks("Try [1]. Use `values[2]", LEASE), "Try. Use `values[2]");
-  const code = [{ number: 1, text: "Read argv[1], grid[1] and grid[1][2]." }, LEASE[1]];
+  const code = [{ number: 1, text: 'Read argv[1], grid[1], grid[1][2] and row["1"].' }, LEASE[1]];
+  assert.equal(withoutSourceMarks('return row["1"]; [1]', code), 'return row["1"];');
   assert.equal(withoutSourceMarks("資料【1】です。 Run [1] now.", code), "資料です。 Run now.");
   assert.equal(
     withoutSourceMarks("Read argv[1][2]. Use grid[1][2][1].", code),
