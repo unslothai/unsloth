@@ -114,39 +114,47 @@ def _make_label(run: dict[str, Any]) -> str:
     return f"{task}\n{short_model}\n{date_str}"
 
 
-def _get_metric_score(metrics: list[dict], metric_name: str) -> Optional[float]:
-    """Find the score for a given metric name, or None when the run has no such metric.
-
-    Returns the score as a value suitable for display on a percentage axis.
-    If the raw score is in ratio form (0 to 1), it is scaled to 0 to 100.
-    If it is already in percentage form (>1), it is returned as-is.
-    """
-    raw = None
-    lower = metric_name.lower()
-    for m in metrics:
-        if m.get("name") == metric_name:
-            raw = m.get("score", 0.0)
-            break
-    if raw is None:
-        for m in metrics:
-            if lower in m.get("name", "").lower():
-                raw = m.get("score", 0.0)
-                break
-    if raw is None:
+def _raw_score(run: dict[str, Any], metric_name: str) -> Optional[float]:
+    """The run's score as recorded, None without one; ``__accuracy__`` is its headline metric."""
+    metrics = run.get("metrics", [])
+    headline = metric_name == "__accuracy__"
+    wanted = run.get("default_metric", "") if headline else metric_name
+    if not wanted:
         return None
-    if 0.0 <= raw <= 1.0:
-        return raw * 100.0
-    return raw
-
-
-def _resolve_accuracy(run: dict[str, Any]) -> Optional[float]:
-    default = run.get("default_metric", "")
-    if default:
-        for m in run.get("metrics", []):
-            if m.get("name") == default:
-                raw = m.get("score", 0.0)
-                return raw * 100.0 if 0.0 <= raw <= 1.0 else raw
+    for m in metrics:
+        if m.get("name") == wanted:
+            return m.get("score", 0.0)
+    if headline:
+        return None
+    for m in metrics:
+        if wanted.lower() in m.get("name", "").lower():
+            return m.get("score", 0.0)
     return None
+
+
+def _axis_scores(
+    runs: list[dict[str, Any]], metric_name: str
+) -> tuple[list[Optional[float]], bool]:
+    """Scores to draw, and whether they are percentages: only when every one is a 0 to 1 ratio,
+    as the on-screen chart decides it. Others, such as perplexity, keep their own units."""
+    raw = [_raw_score(r, metric_name) for r in runs]
+    percent = all(0.0 <= s <= 1.0 for s in raw if s is not None)
+    return [s * 100.0 if percent and s is not None else s for s in raw], percent
+
+
+def _score_text(score: float, percent: bool) -> str:
+    return f"{score:.1f}%" if percent else f"{score:.4g}"
+
+
+def _style_score_axis(ax: Any, percent: bool) -> None:
+    ax.set_ylabel("Score (%)" if percent else "Score", fontsize = 10)
+    if percent:
+        ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+
+
+def _score_limits(scores: list[float], percent: bool) -> tuple[float, float]:
+    top = max([*scores, 0.0]) * 1.15
+    return min([*scores, 0.0]) * 1.15, max(top, 10) if percent else top or 1
 
 
 def _metric_title(runs: list[dict[str, Any]], metric_name: str) -> str:
@@ -157,15 +165,8 @@ def _metric_title(runs: list[dict[str, Any]], metric_name: str) -> str:
     return names.pop() if len(names) == 1 and "" not in names else "Score"
 
 
-def _get_score_for_metric(run: dict[str, Any], metric_name: str) -> Optional[float]:
-    """Score for a run, None without one; ``__accuracy__`` is its headline metric."""
-    if metric_name == "__accuracy__":
-        return _resolve_accuracy(run)
-    return _get_metric_score(run.get("metrics", []), metric_name)
-
-
 def has_score(run: dict[str, Any], metric_name: str) -> bool:
-    return _get_score_for_metric(run, metric_name) is not None
+    return _raw_score(run, metric_name) is not None
 
 
 def _resolve_theme_context(theme: str):
@@ -196,17 +197,18 @@ def _bar_chart_inner(
     fig, ax = plt.subplots(figsize = (width, height))
 
     labels = [_make_label(r) for r in runs]
-    scores = [_get_score_for_metric(r, metric_name) for r in runs]
+    scores, percent = _axis_scores(runs, metric_name)
     colors = _resolve_palette(theme, len(runs))
 
     x = np.arange(len(labels))
     bars = ax.bar(x, scores, color = colors, width = 0.6, edgecolor = "none", zorder = 3)
 
     for bar, score in zip(bars, scores):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            bar.get_height() + 0.5,
-            f"{score:.1f}%",
+        ax.annotate(
+            _score_text(score, percent),
+            (bar.get_x() + bar.get_width() / 2, max(score, 0)),
+            textcoords = "offset points",
+            xytext = (0, 3),
             ha = "center",
             va = "bottom",
             fontsize = 9,
@@ -215,11 +217,10 @@ def _bar_chart_inner(
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize = 8, ha = "center")
-    ax.set_ylabel("Score (%)", fontsize = 10)
+    _style_score_axis(ax, percent)
     title = _metric_title(runs, metric_name)
     ax.set_title(f"Benchmark Comparison: {title}", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.set_ylim(0, max(max(scores) * 1.15, 10) if scores else 10)
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    ax.set_ylim(*_score_limits(scores, percent))
     fig.tight_layout()
     return fig, ax
 
@@ -236,7 +237,7 @@ def _line_chart_inner(
     fig, ax = plt.subplots(figsize = (width, height))
 
     labels = [_make_label(r) for r in runs]
-    scores = [_get_score_for_metric(r, metric_name) for r in runs]
+    scores, percent = _axis_scores(runs, metric_name)
     colors = _resolve_palette(theme, len(runs))
 
     x = np.arange(len(labels))
@@ -244,7 +245,7 @@ def _line_chart_inner(
 
     for i, score in enumerate(scores):
         ax.annotate(
-            f"{score:.1f}%",
+            _score_text(score, percent),
             (x[i], score),
             textcoords = "offset points",
             xytext = (0, 10),
@@ -255,13 +256,10 @@ def _line_chart_inner(
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize = 8, ha = "center")
-    ax.set_ylabel("Score (%)", fontsize = 10)
+    _style_score_axis(ax, percent)
     title = _metric_title(runs, metric_name)
     ax.set_title(f"Benchmark Trend: {title}", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.set_ylim(
-        min(min(scores) * 0.9, 0) if scores else 0, max(max(scores) * 1.15, 10) if scores else 10
-    )
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    ax.set_ylim(*_score_limits(scores, percent))
     fig.tight_layout()
     return fig, ax
 
@@ -301,10 +299,10 @@ def _grouped_bar_chart_inner(
     fig, ax = plt.subplots(figsize = (width, height))
 
     task_model: dict[str, dict[str, float]] = {}
-    for r in runs:
+    drawn, percent = _axis_scores(runs, metric_name)
+    for r, score in zip(runs, drawn):
         task = r.get("task", "???")
         model = str(r.get("model", "???"))
-        score = _get_score_for_metric(r, metric_name)
         task_model.setdefault(task, {})[model] = score
 
     tasks = list(task_model.keys())
@@ -332,9 +330,8 @@ def _grouped_bar_chart_inner(
 
     ax.set_xticks(x)
     ax.set_xticklabels(tasks, fontsize = 8, ha = "center")
-    ax.set_ylabel("Score (%)", fontsize = 10)
+    _style_score_axis(ax, percent)
     ax.set_title("Benchmark Comparison: All Metrics", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
     ax.legend(fontsize = 7, loc = "upper right", framealpha = 0.8)
     fig.tight_layout()
     return fig, ax
@@ -351,10 +348,10 @@ def _radar_chart_inner(
 ) -> tuple[Any, Any]:
     """Radar: tasks as axes, each model as its own ring."""
     task_model: dict[str, dict[str, float]] = {}
-    for r in runs:
+    drawn, percent = _axis_scores(runs, metric_name)
+    for r, score in zip(runs, drawn):
         task = r.get("task", "???")
         model = str(r.get("model", "???"))
-        score = _get_score_for_metric(r, metric_name)
         task_model.setdefault(task, {})[model] = score
 
     tasks = list(task_model.keys())
@@ -384,7 +381,8 @@ def _radar_chart_inner(
     ax.set_xticks(angles[:-1])
     ax.set_xticklabels(tasks, fontsize = 7)
     ax.set_title("Benchmark Radar Comparison", fontsize = 12, fontweight = "bold", pad = 20)
-    ax.yaxis.set_major_formatter(mticker.PercentFormatter())
+    if percent:
+        ax.yaxis.set_major_formatter(mticker.PercentFormatter())
     ax.legend(fontsize = 7, loc = "upper right", bbox_to_anchor = (1.3, 1.1), framealpha = 0.8)
     fig.tight_layout()
     return fig, ax

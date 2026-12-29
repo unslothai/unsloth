@@ -1061,6 +1061,29 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
     assert "at least 3" in refused.value.detail
 
 
+def test_a_chart_shows_percent_only_for_ratios():
+    from core.benchmark import graph
+
+    def run(score, task = "t"):
+        return {"task": task, "model": "m", "metrics": [{"name": "word_perplexity,none", "score": score}]}
+
+    def drawn(chart, runs):
+        _, ax = chart(runs, "word_perplexity,none", 4, 3, "dark")
+        text = [t.get_text() for t in ax.texts]
+        return text, ax.yaxis.get_major_formatter()(50, 0)
+
+    for chart in (graph._bar_chart_inner, graph._line_chart_inner):
+        text, tick = drawn(chart, [run(0.5), run(0.25)])
+        assert text == ["50.0%", "25.0%"] and tick.endswith("%")
+        # One value outside 0 to 1 puts the whole metric in its own units.
+        text, tick = drawn(chart, [run(12.34), run(0.5)])
+        assert text == ["12.34", "0.5"] and "%" not in tick
+        assert drawn(chart, [run(-2.5)])[0] == ["-2.5"]
+    for chart in (graph._grouped_bar_chart_inner, graph._radar_chart_inner):
+        runs = [run(12.0, "a"), run(3.0, "b"), run(4.0, "c")]
+        assert "%" not in drawn(chart, runs)[1]
+
+
 def test_a_chart_leaves_out_runs_that_have_no_score_for_the_metric(monkeypatch):
     import asyncio
 
