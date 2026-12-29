@@ -916,7 +916,7 @@ def git_user(env, tmp_path, monkeypatch):
     home = tmp_path / "users-home"
     home.mkdir()
     (home / ".gitconfig").write_text(
-        '[user]\n\tname = "Ada \\"A\\" Lovelace"\n\temail = ada@example.com\n[credential]\n\thelper = secret\n'
+        '[user]\n\tname = "Ada \\"A\\" Love\\nlace"\n\temail = ada@example.com\n[credential]\n\thelper = secret\n'
     )
     (tmp_path / "system").write_text("[core]\n\tabbrev = 11\n")
     for name in ("HOME", "USERPROFILE"):

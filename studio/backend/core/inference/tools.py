@@ -10685,7 +10685,8 @@ def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
             return {}
 
         def quoted(value: str) -> str:
-            return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            value = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            return f'"{value}"'
 
         # As the system file, so the repository's own name and `git config --global` still win.
         lines = [f"[include]\n\tpath = {quoted(path)}\n" for path in included]
