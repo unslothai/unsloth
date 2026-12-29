@@ -30,12 +30,15 @@ const BOX = {
   closest: () => null,
 };
 
-async function wall() {
+const HIDDEN: never[] = [];
+
+async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]) {
   const world = {
-    made: [picture("a", 1), picture("b", 2)],
+    made,
     items: [] as LibraryItem[],
     run: 0,
     scrolled: 0,
+    active: true,
   };
   const library = {
     get items() {
@@ -72,15 +75,20 @@ async function wall() {
     "./example-marks": {
       useLoadedExampleMarks: () => ({ marks: {}, loaded: true }),
     },
-    "./example-viewer": { exampleOf: () => undefined },
-    "./use-wall-stacks": {
-      useWallStacks: () =>
-        wallStacks(wallItems(world.items, { kind: "image" }), true),
+    "./example-viewer": {
+      exampleOf: () => undefined,
+      exampleKey: ({ id }: { id: string }) => `example:${id}`,
+      useExampleStar: () => ({ favorite: false, toggle: () => undefined }),
     },
     "./wall-actions": { finishDeletes: () => undefined },
     "./picture-thumbs": { thumbClass: () => "", useNearThumbnail: () => ({}) },
     "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
   });
+  stubs["./use-wall-stacks"] = {
+    ...load<object>("use-wall-stacks.ts"),
+    useWallStacks: (active: boolean) =>
+      active ? wallStacks(wallItems(world.items, { kind: "image" }), true) : HIDDEN,
+  };
   stubs["./single-stage"] = load("single-stage.tsx");
   const { MediaWall } = load<{ MediaWall: (props: Props) => unknown }>(
     "media-wall.tsx",
@@ -88,10 +96,11 @@ async function wall() {
   let pending: { id: string; ratio: number; label: string; progress: null }[] =
     [];
   const page = open(MediaWall, () => ({
-    active: true,
+    active: world.active,
     kind: "image",
     pending,
     empty: null,
+    ...extra,
   }));
   const settle = async (run = world.run) => {
     if (run !== world.run)
@@ -117,8 +126,59 @@ async function wall() {
     page.find("div").find(({ props }) => props["data-wall-id"])?.props[
       "data-wall-id"
     ];
-  return { world, view, settle, shown };
+  const ids = () =>
+    page.find("li").map(({ props }) => props["data-wall-id"] ?? props.key);
+  const stage = () =>
+    JSON.stringify(
+      page.find("div", { "data-testid": "media-wall" }).map(({ props }) => props.children),
+      (key, value) => (key === "ref" || key === "_owner" ? undefined : value),
+    );
+  return { world, view, settle, shown, ids, stage };
 }
+
+const SAMPLE = { id: "poppy", name: "Poppy", src: "poppy.webp", size: [1, 1], bytes: 1 };
+
+test("a wall with pictures of its own draws nothing while it is out of sight, also not the examples", async () => {
+  const { world, view, settle, ids, stage } = await wall({
+    examples: [SAMPLE],
+    onExample: () => undefined,
+    empty: "starter cards",
+  });
+  // The wall measures its box when it comes into sight.
+  world.active = false;
+  await settle();
+  world.active = true;
+  await settle();
+  assert.deepEqual(ids(), ["image:b", "image:a"]);
+  world.active = false;
+  await settle();
+  assert.deepEqual([ids(), stage().includes("starter cards")], [[], false]);
+  view.getState().setSingle("image", true);
+  await settle();
+  assert.deepEqual([ids(), stage().includes("starter cards")], [[], false]);
+  view.getState().setSingle("image", false);
+  world.made = [picture("a", 1), picture("c", 3)];
+  world.items = [...world.made];
+  world.active = true;
+  await settle();
+  assert.deepEqual(ids(), ["image:c", "image:a"]);
+});
+
+test("a wall that shows the examples keeps them while it is out of sight", async () => {
+  const { world, settle, ids, stage } = await wall(
+    { examples: [SAMPLE], onExample: () => undefined, empty: "starter cards" },
+    [],
+  );
+  world.active = false;
+  await settle();
+  world.active = true;
+  await settle();
+  const seen = [ids(), stage().includes("starter cards")];
+  assert.deepEqual(seen, [["example:poppy"], true]);
+  world.active = false;
+  await settle();
+  assert.deepEqual([ids(), stage().includes("starter cards")], seen);
+});
 
 test("the glow of a running picture stands still once a preview covers it", async () => {
   const { load } = createShell({

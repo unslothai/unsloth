@@ -86,6 +86,7 @@ async function page(
       useLibraryFavoritesStore: store({ ids: new Set() }),
     },
     "@/features/create/create-store": { useCreateView: view },
+    "@/features/create/use-wall-stacks": { useRests: () => false },
     "@/features/create/wall-sort": { inOrder: (made: object) => made },
     "@/features/settings": { prefersReducedMotion: () => true },
     "@/lib/utils": { cn: () => "" },

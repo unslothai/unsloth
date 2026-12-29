@@ -93,7 +93,7 @@ import {
   removeExamples,
   useLoadedExampleMarks,
 } from "./example-marks";
-import { useWallStacks } from "./use-wall-stacks";
+import { useRests, useWallStacks } from "./use-wall-stacks";
 import {
   archiveFromWall,
   deleteFromWall,
@@ -973,7 +973,8 @@ export function MediaWall({
   const removed = (examples ?? [])
     .map(({ id }) => id)
     .filter((id) => marks[id] === "removed");
-  const none = items.length === 0;
+  const rests = useRests(active, items.length > 0);
+  const none = items.length === 0 && !rests;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {
     if (!examples || !marked || status !== "ready") return;
@@ -1256,7 +1257,7 @@ export function MediaWall({
       places.indexOf(used ?? "") + shown.length,
     ),
   );
-  const nothing = items.length === 0 && shown.length === 0 && !offered;
+  const nothing = none && shown.length === 0 && !offered;
   const waiting =
     nothing &&
     status !== "error" &&

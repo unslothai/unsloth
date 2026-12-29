@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useMemo } from "react";
 import type { LibraryItem } from "@/features/library/api";
 import { runSiblings } from "@/features/library/audio-items";
 import { useCreateView } from "@/features/create/create-store";
+import { useRests } from "@/features/create/use-wall-stacks";
 import { inOrder, sizeOf } from "@/features/create/wall-sort";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
@@ -95,6 +96,7 @@ const GUTTER = "[scrollbar-gutter:stable_both-edges]";
 const GUTTER_ROOMY = "@min-[56rem]/simple:[scrollbar-gutter:stable]";
 
 export function SimplePage({
+  active,
   tool,
   favorite = false,
   tools,
@@ -111,6 +113,7 @@ export function SimplePage({
   changing = false,
   link,
 }: {
+  active: boolean;
   tool: PageTool;
   favorite?: boolean;
   tools: ReactNode;
@@ -156,12 +159,15 @@ export function SimplePage({
   }, [made, starred, sort, favorites, all]);
   const query = useCreateView((state) => state.query);
   const found = useMemo(() => clipsFound(mine, query), [mine, query]);
+  const rests = useRests(active, made.length > 0);
   const lent = useExamples(
     tool,
-    listed && status === "ready" && made.length === 0 && waiting.length === 0,
+    listed && status === "ready" && made.length === 0 && waiting.length === 0 && !rests,
   );
   const anyClips = mine.length > 0 || lent.examples.length > 0;
-  useEffect(() => useSimpleFilter.setState({ anyClips }), [anyClips]);
+  useEffect(() => {
+    if (!rests) useSimpleFilter.setState({ anyClips });
+  }, [anyClips, rests]);
   const open =
     viewing && !picking
       ? (all.find(({ id, archived }) => id === viewing && !archived) ?? null)
