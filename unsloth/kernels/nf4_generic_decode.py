@@ -229,8 +229,10 @@ def _in_fp16(layer, x, quant_state):
     if (
         x.dtype is not torch.float16
         or layer.compute_dtype is not torch.bfloat16
+        or layer.training  # reentrant checkpointing runs its first pass without gradients
         or torch.is_grad_enabled()
         or x.device.index not in K._SHIM_T4
+        or torch.is_autocast_enabled(x.device.type)
         or (bias is not None and bias.dtype is not torch.float16)
     ):
         return None
