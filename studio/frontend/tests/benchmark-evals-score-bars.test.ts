@@ -143,4 +143,6 @@ test("a run without the picked metric has no bar, not a similar metric's score",
   };
   assert.equal(metricValue(only, "acc"), null);
   assert.equal(metricValue(only, "acc_norm")?.value, 40);
+  // Another filter of one metric is another score.
+  assert.equal(metricValue(only, "acc_norm,custom"), null);
 });

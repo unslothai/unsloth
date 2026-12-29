@@ -127,7 +127,8 @@ def _raw_score(run: dict[str, Any], metric_name: str) -> Optional[float]:
     if headline:
         return None
     for m in metrics:
-        # "acc" is "acc,none" under any filter, never another metric such as "acc_norm,none".
+        # A bare "acc" finds "acc,none". A named filter matches only itself: gsm8k's strict-match
+        # and flexible-extract are different scores.
         if wanted.lower() == m.get("name", "").split(",")[0].lower():
             return m.get("score", 0.0)
     return None

@@ -147,7 +147,8 @@ export function metricValue(
     run.metrics.find((x) => x.name === name) ??
     (metric === ACCURACY
       ? undefined
-      : // "acc" is "acc,none" under any filter, never another metric such as "acc_norm,none".
+      : // A bare "acc" finds "acc,none". A named filter matches only itself: gsm8k's
+        // strict-match and flexible-extract are different scores.
         run.metrics.find(
           (x) => x.name.split(",")[0].toLowerCase() === metric.toLowerCase(),
         ));

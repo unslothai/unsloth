@@ -1085,6 +1085,8 @@ def test_a_chart_never_takes_another_metrics_score():
     run = {"metrics": [{"name": "acc_norm,none", "score": 0.4}, {"name": "f1,none", "score": 0.5}]}
     assert _raw_score(run, "acc") is None and _raw_score(run, "acc,none") is None
     assert _raw_score(run, "ACC_norm") == 0.4 and _raw_score(run, "f1,none") == 0.5
+    strict = {"metrics": [{"name": "exact_match,strict-match", "score": 0.6}]}
+    assert _raw_score(strict, "exact_match,flexible-extract") is None
 
 
 def test_a_chart_shows_percent_only_for_ratios():
