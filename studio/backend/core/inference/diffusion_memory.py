@@ -1658,14 +1658,55 @@ def free_apu_dedicated_mib(ordinal: Optional[int] = None) -> int:
 
 
 def small_windows_radeon_pc() -> bool:
-    if sys.platform != "win32" or "torch" not in sys.modules:
+    if sys.platform != "win32":
         return False
     from core.inference.host_pinning import rocm_is_integrated
 
     total, _free = _system_memory_mib()
-    if total is None or total > _SMALL_WINDOWS_PC_MIB or not rocm_is_integrated():
+    if total is None or total > _SMALL_WINDOWS_PC_MIB:
         return False
-    return total + apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
+    if "torch" in sys.modules and rocm_is_integrated():
+        own = apu_dedicated_mib()
+    else:
+        own = vulkan_radeon_chip_dedicated_mib()
+    return own is not None and total + own <= _SMALL_WINDOWS_PC_MIB
+
+
+def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
+    """Windows without a PyTorch for the GPU: the memory set aside for a Radeon in the processor that is the PC's
+    only GPU, which the picture engine then drives through Vulkan. Else None."""
+    from core.inference.torch_free import torch_absent
+    try:
+        # A PyTorch that is still to be imported may drive the GPU itself.
+        if "torch" not in sys.modules and not torch_absent():
+            return None
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_engine_router import image_install_accelerator
+
+        if resolve_diffusion_device_target().backend != "cpu":
+            return None
+        if image_install_accelerator("cpu") != "vulkan":
+            return None
+        from core.inference.llama_cpp import _hip_listed_row_is_integrated
+        from utils.hardware.hardware import (
+            _AMD_PCI_VENDOR_ID,
+            _INTEL_PCI_VENDOR_ID,
+            _windows_amd_adapter_records_by_luid,
+        )
+
+        radeons, intel = (
+            _windows_amd_adapter_records_by_luid(vendor, distinguish_failure = True)
+            for vendor in (_AMD_PCI_VENDOR_ID, _INTEL_PCI_VENDOR_ID)
+        )
+        if radeons is None or intel is None or len(radeons) != 1 or intel:
+            return None
+        (chip,) = radeons.values()
+        if _hip_listed_row_is_integrated(chip["name"], chip.get("gfx")) is not True:
+            return None
+        return int(chip.get("dedicated_memory_bytes") or 0) >> 20
+    except Exception as exc:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one
+        logger.debug("diffusion.memory: Vulkan Radeon unreadable: %s", exc)
+        return None
 
 
 def shared_gpu_room_mib(

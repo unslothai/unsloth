@@ -3826,6 +3826,55 @@ def _shared_gpu_vae_tile(
     return ("--vae-tiling", "--vae-tile-size", str(tile or sd_cpp_args_mod.VAE_SMALL_TILE))
 
 
+def _small_pc_vulkan_flags(
+    offload: tuple[str, ...],
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+    family: Optional[str],
+) -> tuple[str, ...]:
+    """What ``_shared_gpu_flags`` gives a 16 GB Radeon PC, for one whose GPU only the Vulkan engine drives. The
+    offload keeps a copy of the weights in RAM beside the GPU's, which is the same memory here. Empty keeps it."""
+    from core.inference.diffusion_memory import (
+        SHARED_GPU_KEEP_FREE_MIB,
+        _user_budget_reserve_mib,
+        small_windows_radeon_pc,
+    )
+    from core.inference.sd_cpp_multigpu import file_mib
+
+    if (
+        device != "vulkan"
+        or offload[:2] != ("--offload-to-cpu", "--clip-on-cpu")
+        or not small_windows_radeon_pc()
+        or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
+        or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary)
+    ):
+        return ()
+    row = _vulkan_card_row(binary)
+    if row is None or not row.get("is_igpu") or _user_budget_reserve_mib(int(row["free_mib"])) > 0:
+        return ()
+    spare = _settled_host_spare_mib(files, cancel_event)
+    if spare is None or spare < 0:
+        return ()  # Mapped from disk, as before.
+    dit, vae = (file_mib(getattr(files, f, None)) for f in ("diffusion_model", "vae"))
+    room = min(int(row["free_mib"]) - dit - vae, spare) - SHARED_GPU_KEEP_FREE_MIB
+    tile = sd_cpp_args_mod.gpu_vae_tile_size(
+        room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "vulkan", binary)
+    )
+    logger.info(
+        "sd_cpp.placement: the GPU shares 16 GB of RAM, %s MiB stay free; no second copy of the weights",
+        spare,
+    )
+    return (
+        *_SHARED_GPU_FLAGS,
+        sd_cpp_args_mod.LEGACY_DIFFUSION_FA,
+        "--vae-tiling",
+        "--vae-tile-size",
+        str(tile or sd_cpp_args_mod.VAE_SMALL_TILE),
+    )
+
+
 def _with_mmap_when_ram_short(
     offload: Any,
     files: Any,
@@ -3834,6 +3883,7 @@ def _with_mmap_when_ram_short(
     cancel_event: threading.Event,
     family: Optional[str] = None,
     ordinal: Optional[int] = None,
+    automatic: bool = False,
 ) -> tuple[str, ...]:
     """Call once the old model is gone, so the RAM reading sees the memory it freed."""
     flags = tuple(offload or ())
@@ -3841,6 +3891,10 @@ def _with_mmap_when_ram_short(
         return _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
+    if automatic:
+        shared = _small_pc_vulkan_flags(flags, files, binary, device, cancel_event, family)
+        if shared:
+            return shared
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
         return flags
     spare = _settled_host_spare_mib(files, cancel_event)
@@ -5055,6 +5109,10 @@ class SdCppDiffusionBackend:
             if sd_cpp_args_mod.forces_cpu_backend(device):
                 device = "cpu"
             torch_device = device
+            automatic_memory = not cpu_offload and (memory_mode or "").strip().lower() in (
+                "",
+                "auto",
+            )
 
             def _running() -> tuple[Optional[str], Optional[str]]:
                 if mode == "server":
@@ -5080,12 +5138,7 @@ class SdCppDiffusionBackend:
                     return placed, ()
                 read = functools.lru_cache(maxsize = None)(_vulkan_card_row)
                 # Through CUDA the copies cost too little time to hold the card's memory for them.
-                automatic = (
-                    unmeasured
-                    and klass == "vulkan"
-                    and not cpu_offload
-                    and (memory_mode or "").strip().lower() in ("", "auto")
-                )
+                automatic = unmeasured and klass == "vulkan" and automatic_memory
                 if automatic and _igpu_reserved_holds_model(files, binary, read):
                     return placed, _IGPU_RESIDENT_FLAGS
                 if unmeasured and _offload_would_exhaust_host_ram(
@@ -5300,6 +5353,7 @@ class SdCppDiffusionBackend:
                         cancel_event,
                         fam.name,
                         _ordinal(),
+                        automatic_memory,
                     )
                     try:
                         server_offload = _offload_with_device_pin_impl(
@@ -5390,6 +5444,7 @@ class SdCppDiffusionBackend:
                         cancel_event,
                         fam.name,
                         _ordinal(),
+                        automatic_memory,
                     )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
