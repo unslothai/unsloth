@@ -516,6 +516,21 @@ def test_running_out_of_memory_renders_the_pair_one_after_the_other(monkeypatch,
     assert tp2.status(model)["pair_calls"] == pairs
 
 
+def test_whole_blocks_that_did_not_fit_are_tried_again_by_a_new_load(monkeypatch):
+    from core.inference import diffusion_tp2_rows as rows
+
+    engine, _model = _tiny_engine(monkeypatch, parallel = True)
+
+    def no_room(*_args):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(rows, "_whole_block", no_room)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
+    assert len(_images(engine, seed = 7, batch_size = 2)) == 2
+    assert "not built" in rows.pair_refusal(engine._state.pipe) and forgotten == ["diffusion"]
+
+
 @pytest.mark.parametrize("where", ["single", "decode"])
 def test_a_single_image_beside_the_whole_blocks_is_rendered_again_without_them(monkeypatch, where):
     engine, model = _tiny_engine(monkeypatch, parallel = True)

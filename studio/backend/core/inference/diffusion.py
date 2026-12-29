@@ -23413,8 +23413,15 @@ class DiffusionBackend:
                                 )
                                 if callable(empty_cache):
                                     empty_cache()
-                                pending[:0] = [chunk]
+                                # The system memory was priced for one picture per call.
+                                again = (
+                                    [[job] for job in chunk]
+                                    if less_kept and not oom_split_blocked()
+                                    else [chunk]
+                                )
+                                pending[:0] = again
                                 peak_probe = None
+                                gen.total_steps += steps * (len(again) - 1)
                                 gen.total_steps += max(0, gen.step - steps_done[0])
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
