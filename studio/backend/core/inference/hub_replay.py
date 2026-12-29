@@ -520,10 +520,31 @@ def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_Cha
             return None
         if force_hf_offline_state()[1]:
             known = None  # HF_HUB_OFFLINE=0 is the user's word to stay online.
-        return _ChatSession(repo, opened, getattr(request, "hf_token", None), known)
+        session = _ChatSession(repo, opened, getattr(request, "hf_token", None), known)
+        if session.replaying and not variant and not _default_quant_on_disk(session):
+            session.replaying, session.answers = False, {}
+        return session
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: skipped (%r)", exc)
         return None
+
+
+def _default_quant_on_disk(session: _ChatSession) -> bool:
+    """A bare repo name loads the best quant listed, not the best one downloaded."""
+    from hub.services.models.gguf_variants import _default_variant_key
+    from utils.models.model_config import list_gguf_variants
+
+    from .llama_cpp import cached_gguf_for_load
+
+    patience, session.patience = session.patience, 0
+    token = _mine.set(session)
+    try:
+        variants, _vision = list_gguf_variants(session.repo, session.hf_token)
+    finally:
+        _mine.reset(token)
+        session.patience = patience
+    default = _default_variant_key(variants, session.repo)
+    return cached_gguf_for_load(session.repo, default, strict = True) is not None
 
 
 def _open(

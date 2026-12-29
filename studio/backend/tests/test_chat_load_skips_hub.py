@@ -311,6 +311,37 @@ def test_a_split_model_without_all_its_parts_asks_the_hub(hub):
     assert _pick(hub)[1] > 0
 
 
+@pytest.mark.parametrize("down", [httpx.ConnectError, httpx.ReadTimeout])
+@pytest.mark.parametrize(
+    "downloaded, listed, loads",
+    [
+        (["Tiny-Q8_0.gguf"], [MAIN], "Q8_0"),
+        ([f"Tiny-Q8_0-0000{n}-of-00002.gguf" for n in (1, 2)], [MAIN], "Q8_0"),
+        ([MAIN, "Tiny-Q8_0.gguf"], ["Tiny-UD-Q4_K_XL.gguf"], QUANT),
+        ([MAIN, "Tiny-Q8_0.gguf"], [], QUANT),
+    ],
+)
+def test_a_bare_name_loads_a_downloaded_quant_offline(hub, down, downloaded, listed, loads):
+    (hub.snapshot / MAIN).unlink()
+    hub.files = {name: _gguf() for name in (*downloaded, *listed)} | {VISION: _gguf("clip")}
+    for name in downloaded:
+        (hub.snapshot / name).write_bytes(_gguf())
+
+    def resolve(variant):
+        asked = GgufLoadIntent(model_identifier = REPO, hf_repo = REPO, hf_variant = variant)
+        hub.asked.clear()
+        with hub_replay.chat_load(asked) as session:
+            found = model_config.ModelConfig.from_identifier(REPO, gguf_variant = variant)
+            session.complete = True
+        return found.gguf_variant
+
+    assert resolve("Q8_0") == "Q8_0"
+    resolve(None)
+    hub.down = down
+    assert resolve(None) == loads
+    assert len(hub.asked) == (1 if listed else 0)
+
+
 def test_the_users_offline_setting_and_stay_online_setting_win(hub, monkeypatch):
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")
     hub.down = httpx.ReadTimeout
