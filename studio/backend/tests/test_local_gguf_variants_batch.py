@@ -184,7 +184,7 @@ def test_opening_the_picker_reads_no_tokenizer(client, tmp_path, monkeypatch, by
         _cached(hub, "org/Chat-GGUF", "Chat-Q4_K_M.gguf", _chat_gguf)
     else:
         _chat_gguf(tmp_path / "models" / "Chat-GGUF" / "Chat-Q4_K_M.gguf")
-    # A downloaded voice makes the cached list look for voices in every repo.
+    # Gives the cached list an audio.cpp model in another repo to find.
     voice = "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf"
     _cached(hub, "audio-cpp/audio.cpp-gguf", voice, lambda path: _gguf(path, "audiocpp"))
     audio_cpp_models.forget()
