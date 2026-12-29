@@ -2755,7 +2755,7 @@ def _fp8_act_quant_per_row_kernel(
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
     RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (sm_89 only; fixed per device)
-    LIKE_TORCHAO: tl.constexpr = False,
+    LIKE_TORCHAO: tl.constexpr = False,  # scale rounded to the dtype of x, then IEEE division
     smallest = 0.0,
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
