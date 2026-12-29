@@ -415,6 +415,7 @@ import {
   withChatOwnedSettings,
   withDeepResearchSpent,
   withLoadedModelOverrides,
+  withModelMemory,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
@@ -5733,6 +5734,9 @@ export function createOpenAIStreamAdapter(
           throw error;
         }
         queuedEmptyModelRuntime = resolution.modelRuntime;
+        if (queuedRunSettings?.inheritedParamKeys && queuedEmptyModelRuntime) {
+          queuedRunSettings.params = withModelMemory(queuedRunSettings, queuedEmptyModelRuntime.checkpoint);
+        }
         if (!resolution.loaded) {
           if (!resolution.loadFailureReported) {
             toast.error(
