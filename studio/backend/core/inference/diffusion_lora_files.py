@@ -1319,10 +1319,7 @@ _DIFFUSERS_PARTS = (".lora_A.weight", ".lora_B.weight", ".lora.down.weight", ".l
 
 
 def _alpha_misread(keys: list, family: Optional[str]) -> bool:
-    """Whether diffusers refuses a file in its own layer names only because it holds ``.alpha`` keys.
-
-    It converts such names once more (``transformer.transformer.``) or takes the alpha for a broken weight.
-    """
+    """diffusers converts its own layer names twice, or refuses the file, when ``.alpha`` keys sit beside them."""
     if family in _ALPHA_READ_FAMILIES or not any(k.endswith(".alpha") for k in keys):
         return False
     own = {k for k in keys if not k.startswith(("text_encoder.", "text_encoder_2."))}

@@ -571,7 +571,6 @@ _OWN_NAMES = {
 
 
 def _own_names_file(pipe, spelling, alpha, family):
-    """An adapter on every block layer in diffusers' own names, and the change each layer must get."""
     root = "unet" if family == "sdxl" else "transformer"
     down, up = spelling
     state, want = {}, {}
@@ -713,7 +712,6 @@ _OWN = ["transformer.a.lora_A.weight", "transformer.a.lora_B.weight"]
         ("flux.1", [*_OWN, "transformer.a.alpha"], False),
         ("chroma", [*_OWN, "transformer.a.alpha"], False),
         ("qwen-image", _OWN, False),
-        # an alpha of no layer must not vanish without a word
         ("qwen-image", [*_OWN, "transformer.b.alpha"], False),
         ("qwen-image", [*_OWN, "transformer.b.lora_A.weight", "transformer.b.alpha"], True),
         ("qwen-image", ["diffusion_model.a.lora_A.weight", "diffusion_model.a.alpha"], False),
