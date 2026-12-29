@@ -153,6 +153,7 @@ def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
 
 
 def _streamed_encoder_mib(state: Any, need: dict) -> int:
+    """MiB of the priced text encoders that the diffusers loader keeps in RAM."""
     priced = getattr(need, "text_encoder_mib", None)
     if not priced:
         return 0
@@ -1032,7 +1033,6 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         if _references_unpriced(fam)
         else "calibrated_activation": activation,
     }
-    # A LoRA's own memory is in no measured table.
     if activation is None or has_active_loras(getattr(request, "loras", None)):
         return weights, flat, extra
     # 1 GiB more: a browser or a game takes graphics memory after the load.
@@ -1350,7 +1350,6 @@ def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_
     )
 
     ordinal = _ordinal_for_physical(gpu)
-    # Unknown companion sizes count as denoiser, the part that must stay resident.
     companion, encoder = need.companion_mib or 0, need.text_encoder_mib or 0
     plan = plan_diffusion_memory(
         target = SimpleNamespace(supports_model_cpu_offload = True),
