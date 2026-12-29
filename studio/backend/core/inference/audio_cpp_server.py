@@ -666,7 +666,7 @@ class AudioCppServer:
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
-        options = dict(force_cpu = force_cpu, cancel_event = cancel_event, on_process = on_process)
+        options = dict(force_cpu = force_cpu, gpu_index = gpu_index, cancel_event = cancel_event, on_process = on_process)
         if audio_cpp_full_runtime.needs_full(binary, model):
             binary = audio_cpp_full_runtime.full_binary(binary, cancel_event)
         try:
@@ -691,6 +691,7 @@ class AudioCppServer:
         model_path: str,
         *,
         force_cpu: bool,
+        gpu_index: Optional[int] = None,
         cancel_event: Optional[threading.Event],
         on_process: Optional[Any],
         model_id: Optional[str] = None,
