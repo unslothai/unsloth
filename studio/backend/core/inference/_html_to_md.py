@@ -2705,7 +2705,8 @@ class _MarkdownRenderer(HTMLParser):
             if self._math_tex_at >= 0:
                 self._math[self._math_tex_at].clear()
             self._close_math(0)
-        starts = [self._link_depth] if self._in_link else []
+        # The depth is negative once a closed paragraph took its open link along.
+        starts = [self._link_depth] if self._in_link and self._link_depth >= 0 else []
         starts += self._open_at.get("table", [])[:1] + [at for at, _ in self._aria_table_at[:1]]
         if starts and min(starts) < len(self._open_tags):
             self._truncate_open_tags(min(starts))

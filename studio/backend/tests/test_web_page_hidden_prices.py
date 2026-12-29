@@ -176,6 +176,12 @@ def test_other_hidden_text_stays_out(html):
         assert hidden not in out
 
 
+@pytest.mark.parametrize("main_content", [False, True])
+def test_a_price_after_a_link_left_open_by_its_paragraph_is_read(main_content):
+    html = '<p><a href="/p">Pan<div aria-label="Now £5">£5</div>'
+    assert "£5" in html_to_markdown(html, main_content = main_content)
+
+
 @pytest.mark.parametrize(
     "start,card",
     [
