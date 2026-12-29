@@ -96,6 +96,17 @@ def test_the_last_footer_wins_the_room():
     assert len(out) <= len(_read("")) + 1500
 
 
+def test_a_long_footer_without_contact_details_hides_no_other():
+    teasers = "".join(f"<p>Our story, part {i}: beans from the hills</p>" for i in range(50))
+    out = _read(f"<footer><p>Saturday 9am to 4pm</p></footer><footer>{teasers}</footer>")
+    assert "Saturday 9am to 4pm" in out and "part 1:" not in out
+
+
+@pytest.mark.parametrize("target", ["TEL:+441134960000", "Mailto:hello@coffee.example"])
+def test_a_contact_link_in_capitals_keeps_its_target(target):
+    assert target in _read(f"<footer><p><a href='{target}'>Contact us</a></p></footer>")
+
+
 @pytest.mark.parametrize(
     "line",
     [

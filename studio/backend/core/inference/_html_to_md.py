@@ -3363,7 +3363,7 @@ def _has_contact(text: str) -> bool:
 
 def _footer_link_words(link: re.Match[str]) -> str:
     # "Call us" needs its number, a printed number doesn't.
-    only_in_target = link[2].startswith(("tel:", "mailto:")) and not _has_contact(link[1][:200])
+    only_in_target = link[2].lower().startswith(("tel:", "mailto:")) and not _has_contact(link[1][:200])
     return link[0] if only_in_target else link[1]
 
 
@@ -3403,7 +3403,9 @@ def footer_contact(source_html: str, page_url: str) -> str:
         sizes = itertools.accumulate((len(line) + 1 for line in lines), initial = 2)
         kept = [line for line, size in zip(lines, itertools.islice(sizes, 1, None)) if size <= room]
         part = "\n\n" + "\n".join(kept)
-        if part not in parts and any(map(_has_contact, kept)):
+        if not any(map(_has_contact, kept)):
+            continue
+        if part not in parts:
             parts.insert(0, part)
             room -= len(part)
         if len(kept) < len(lines):
