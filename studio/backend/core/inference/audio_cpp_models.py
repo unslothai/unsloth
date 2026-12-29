@@ -1545,6 +1545,10 @@ def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
                 found[key] = read_gguf_string(stream, 1 << 26).decode("utf-8", "replace")
             elif key in _EMBEDDED_KEYS and vtype == 9:
                 _read_embedded(stream, key.rpartition(".")[2], embedded)
+            elif key.startswith("tokenizer."):
+                architecture = found.get("general.architecture", "").strip().lower()
+                if architecture and architecture not in (AUDIO_CPP_ARCHITECTURE, *FAMILIES):
+                    break
             if len(found) == len(_WANTED_KEYS) and len(embedded) == len(_EMBEDDED_KEYS):
                 break
         if "data" in embedded:

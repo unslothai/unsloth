@@ -81,12 +81,14 @@ def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
     return result
 
 
-def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
+def read_gguf_general_metadata(
+    path: str, *, before_tokenizer: bool = False
+) -> Optional[Dict[str, str]]:
     """None if missing, unreadable or not GGUF; {} if valid but without the wanted keys."""
-    return _cached(_parse_gguf_header, path)
+    return _cached(_parse_gguf_header, path, before_tokenizer)
 
 
-def _parse_gguf_header(path: str) -> Optional[Dict[str, str]]:
+def _parse_gguf_header(path: str, before_tokenizer: bool = False) -> Optional[Dict[str, str]]:
     out: Dict[str, str] = {}
     try:
         with open(path, "rb") as f:
@@ -95,6 +97,12 @@ def _parse_gguf_header(path: str) -> Optional[Dict[str, str]]:
                 for key, vtype in iter_gguf_kv(f, kv_count):
                     if vtype == 8 and key in _WANTED_GENERAL_KEYS:
                         out[key] = read_gguf_string(f).decode("utf-8", "replace")
+                    elif (
+                        before_tokenizer
+                        and key.startswith("tokenizer.")
+                        and "general.architecture" in out
+                    ):
+                        break
             except ValueError:
                 pass  # a cut-off header still answers with what was read
     except (OSError, ValueError) as e:
@@ -583,6 +591,20 @@ def _parse_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
 
 def _read_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
     return _cached(_parse_gguf_bool, path, wanted_key)
+
+
+def _parse_gguf_has_tokenizer(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            _, kv_count = read_gguf_counts(f)
+            return any(key.startswith("tokenizer.") for key, _ in iter_gguf_kv(f, kv_count))
+    except (OSError, ValueError) as e:
+        logger.debug(f"_parse_gguf_has_tokenizer: cannot read {path}: {e}")
+        return False
+
+
+def gguf_has_tokenizer(path: str) -> bool:
+    return bool(_cached(_parse_gguf_has_tokenizer, path))
 
 
 def _parse_gguf_has_mrope_sections(path: str) -> Optional[bool]:

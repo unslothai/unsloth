@@ -67,10 +67,13 @@ def cached_family(repo_id: Optional[str], filename: Optional[str] = None) -> Opt
     known, family = _verdict(_key(repo_id, str(filename)))
     if known:
         return family
+    from utils.models.gguf_metadata import gguf_has_tokenizer
+
     from .diffusion_compat import _local_gguf_path
 
     local = _local_gguf_path(repo_id, str(filename))
-    if not local:
+    # Only a language model has a tokenizer, and reading past it is slow.
+    if not local or gguf_has_tokenizer(local):
         return None
     from .diffusion_content import inspect_checkpoint
 
