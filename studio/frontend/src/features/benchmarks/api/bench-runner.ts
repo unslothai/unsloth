@@ -450,7 +450,7 @@ export async function runBenchmark(
   await adoptLoadedModel(status);
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
-  const originalLoad = restorePayload(original, chatBaseLoad(original));
+  const originalLoad = restorePayload(original, await chatBaseLoad(original));
   const picksOther =
     Boolean(config.tuneModel) &&
     (config.tuneModel !== status.active_model ||
@@ -508,14 +508,14 @@ export async function runBenchmark(
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
       const picked = {
-        ...chatBaseLoad(
+        ...(await chatBaseLoad(
           {
             ...status,
             active_model: config.tuneModel,
             gguf_variant: config.tuneVariant ?? null,
           },
           false,
-        ),
+        )),
         // chatBaseLoad falls back to chat's quant, which belongs to another model here.
         gguf_variant: config.tuneVariant ?? null,
       };
@@ -539,7 +539,7 @@ export async function runBenchmark(
       Boolean(original.active_model) &&
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
-    const base = chatBaseLoad(status, sameModel);
+    const base = await chatBaseLoad(status, sameModel);
     const benched = loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
@@ -554,7 +554,7 @@ export async function runBenchmark(
       context: status.context_length ?? null,
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
-      base: chatSettings(useChatRuntimeStore.getState()),
+      base: chatSettings(useChatRuntimeStore.getState(), sameModel),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };

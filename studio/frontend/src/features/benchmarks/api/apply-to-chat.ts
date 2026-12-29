@@ -26,9 +26,9 @@ export async function applyVariantToChat(
     target === status.active_model &&
     (ggufVariant === undefined || ggufVariant === status.gguf_variant);
   const base = same
-    ? chatBaseLoad(status)
+    ? await chatBaseLoad(status)
     : {
-        ...chatBaseLoad({ ...status, active_model: target }, false),
+        ...(await chatBaseLoad({ ...status, active_model: target }, false)),
         gguf_variant: ggufVariant ?? null,
       };
   const payload = variantLoad(base, variant);

@@ -59,6 +59,14 @@ const chatState = {
   gpuMemoryMode: "auto",
   gpuLayers: -1,
   reasoningBudget: -1,
+  loadedReasoningBudget: -1,
+  loadedReasoningBudgetRequested: -1,
+  reasoningBudgetMessage: "",
+  loadedReasoningBudgetMessage: "",
+  loadedReasoningBudgetMessageRequested: "",
+  nParallel: null as number | null,
+  loadedParallelSlots: null as number | null,
+  loadedEffectiveKvCacheDtype: null as string | null,
   params: {
     checkpoint: MODEL,
     temperature: 0.7,
@@ -115,9 +123,25 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
 };
 
 const api = (name: string) => new URL(`../src/features/benchmarks/api/${name}.ts`, import.meta.url);
+const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
+  new URL("../src/features/model-picker/model-config/apply-per-model-config.ts", import.meta.url),
+  {
+    "@/features/chat/stores/chat-runtime-store": {
+      ...chat,
+      normalizeSpeculativeType: (v: string | null) => v,
+    },
+    "@/hooks/gpu-tensor-split": {},
+    "@/features/chat/presets/preset-policy": {},
+    "./config-signature": {},
+    "./per-model-config": {},
+  },
+);
+let flags: Body | null = null;
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
+  "@/features/model-picker": runSettings,
+  "@/features/model-picker/api/llama-flags": { loadManagedLlamaFlags: async () => flags },
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
@@ -192,7 +216,14 @@ beforeEach(() => {
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
   chatState.loadedLlamaExtraArgs = null;
+  chatState.nParallel = null;
   chatState.customContextLength = chatState.loadedCustomContextLength = null;
+  chatState.kvCacheDtype = null;
+  chatState.loadedParallelSlots = null;
+  chatState.loadedEffectiveKvCacheDtype = null;
+  chatState.reasoningBudget = chatState.loadedReasoningBudget = -1;
+  chatState.reasoningBudgetMessage = chatState.loadedReasoningBudgetMessage = "";
+  flags = { defaultParallelSlots: 2, parallelSlotsClamped: false };
   status = {
     active_model: MODEL,
     gguf_variant: "Q4_K_M",
@@ -498,4 +529,60 @@ test("a context row whose KV fell back at start-up is skipped, with chat's KV se
   const { outcomes } = await run({ sweep: "context", variants: rows });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
+});
+
+const recorded = (r: math.BenchRun) => Object.fromEntries(r.base!.map((b) => [b.field, b.value]));
+
+test("a reasoning budget the environment set stays unset on every row and the restore", async () => {
+  // The Run settings page shows what was asked for: unlimited.
+  chatState.reasoningBudget = chatState.loadedReasoningBudget = 2048;
+  chatState.reasoningBudgetMessage = chatState.loadedReasoningBudgetMessage = "Wrap up.";
+  const finished = await run();
+  assert.equal(loads().length, 2);
+  for (const { body } of loads()) {
+    assert.equal(body.reasoning_budget, -1);
+    assert.equal(body.reasoning_budget_message, "");
+  }
+  assert.equal(recorded(finished).reasoning_budget, "unlimited");
+  assert.equal("reasoning_budget_message" in recorded(finished), false);
+});
+
+test("a slot count this tab forgot is kept on every row and the restore", async () => {
+  status = { ...status, requested_parallel_slots: 4, parallel_slots: 4 };
+  await run();
+  assert.deepEqual(loads().map((c) => c.body.n_parallel), [4, 4]);
+});
+
+test("default slots are restored as Auto, and so is a count nothing can tell from the default", async () => {
+  // The row holds the served count, so only the restore says what the model goes back to.
+  const restored = () => loads().at(-1)?.body.n_parallel;
+  status = { ...status, requested_parallel_slots: 2, parallel_slots: 2 };
+  await run();
+  assert.equal(restored(), null);
+  status = { ...status, requested_parallel_slots: 4 };
+  for (flags of [null, { defaultParallelSlots: 1, parallelSlotsClamped: true }]) {
+    await run();
+    assert.equal(restored(), null);
+  }
+});
+
+test("a run records blank settings as the Run settings page shows them", async () => {
+  chatState.loadedEffectiveKvCacheDtype = "q8_0";
+  chatState.loadedParallelSlots = 2;
+  const own = recorded(await run());
+  assert.equal(own.cache_type_kv, "Auto (q8_0)");
+  assert.equal(own.n_parallel, "Auto (2)");
+  assert.equal(own.load_mode, "Auto");
+  assert.equal(own.chat_template_override, "Custom");
+  assert.equal(own.engram_precision, "Q8_0");
+  // Another model loads without them, and chat's server says nothing about it.
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path };
+    return loaded();
+  };
+  const other = recorded(await run({ tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" }));
+  assert.equal(other.cache_type_kv, "Auto");
+  assert.equal(other.n_parallel, "Auto");
+  assert.equal("chat_template_override" in other, false);
+  assert.equal("engram_precision" in other, false);
 });
