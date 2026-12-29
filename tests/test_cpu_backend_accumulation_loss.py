@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -282,6 +283,13 @@ def test_any_other_loss_is_left_alone(cls):
     model = cls()
     _declare()(model)
     assert vars(model) == {}
+
+
+def test_a_forward_set_on_the_instance_is_the_one_read():
+    model = _PlainMean()
+    model.forward = types.MethodType(_DividesItself.forward, model)
+    _declare()(model)
+    assert "accepts_loss_kwargs" not in vars(model)
 
 
 def test_a_forward_without_source_is_left_alone():

@@ -732,9 +732,13 @@ def _cpu_declare_own_mean_loss(model):
     head = model.get_base_model() if hasattr(model, "get_base_model") else model
     if hasattr(head, "accepts_loss_kwargs"):
         return
+    used = getattr(head, "__dict__", {}).get("forward")
+    if used is None or (getattr(used, "__module__", None) or "").startswith("unsloth"):
+        used = type(head).forward  # our chunked loss wraps the class forward and runs only in SFT
     try:
-        forward = ast.parse(textwrap.dedent(inspect.getsource(type(head).forward))).body[0]
-        namespace = inspect.unwrap(type(head).forward).__globals__
+        used = inspect.unwrap(used)
+        forward = ast.parse(textwrap.dedent(inspect.getsource(used))).body[0]
+        namespace = used.__globals__
     except Exception:
         return
 
