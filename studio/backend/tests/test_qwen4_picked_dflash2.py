@@ -62,6 +62,7 @@ def plans(tmp_path_factory):
     }
     card24 = {**seen, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "free_mib": 23900}
     card24_3090 = {**card24, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6")}
+    l4 = {"cuda_card": ("NVIDIA L4", "8.9"), "total_mib": 23034, "free_mib": 22564}
     cards24 = {
         "4090_auto2": {**card24, "n_parallel": 2},
         "4090_auto4": {**card24, "n_parallel": 4},
@@ -69,6 +70,9 @@ def plans(tmp_path_factory):
         # Empty, as nvidia-smi shows it: the projector stays on the card.
         "4090_auto2_empty": {**card24, "n_parallel": 2, "free_mib": 24163},
         "4090_auto2_q8": {**card24, "n_parallel": 2, "kv": "q8_0"},
+        "l4_auto2": {**card24, **l4, "n_parallel": 2},
+        "l4_auto4": {**card24, **l4, "n_parallel": 4},
+        "l4_q8_4": {**card24, **l4, "spec": "dflash", "kv": "q8_0", "n_parallel": 4},
         "3090_auto2": {**card24_3090, "n_parallel": 2},
         "3090_auto4": {**card24_3090, "n_parallel": 4},
     }
@@ -181,7 +185,15 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
         *("q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
         *("auto4_np3", "auto4_np8", "auto3_np4"),
         *("auto4_fit", "auto4_fa"),
-        *("4090_auto2_q8", "3090_auto2", "3090_auto4", "4090_win"),
+        *(
+            "4090_auto2_q8",
+            "l4_auto2",
+            "l4_auto4",
+            "l4_q8_4",
+            "3090_auto2",
+            "3090_auto4",
+            "4090_win",
+        ),
     ],
 )
 def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):

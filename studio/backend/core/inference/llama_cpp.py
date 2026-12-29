@@ -13804,10 +13804,11 @@ _QWEN4_SEVERAL_CHATS_CARDS = {
         34 * 1024,
         _QWEN4_SEVERAL_CHATS_MEASURED_LINUX,
     ),
-    # RTX 4090: 1024 took 128 to 186 MiB more than 512; 594 MiB or more stayed free.
+    # RTX 4090 (24,564 MiB): 1024 took 128 to 198 MiB more than 512; 386 MiB or more stayed free. An L4 has the same
+    # compute capability, 23,034 MiB and no run.
     ("linux", 89): (
         "35b-a3b-ud-iq3_xxs",
-        22 * 1024,
+        24000,
         25 * 1024,
         frozenset(
             {
