@@ -252,6 +252,99 @@ def test_the_head_is_only_fetched_where_the_plan_can_keep_it(
         assert asked() is True
 
 
+@pytest.mark.parametrize("family", ["cuda", "rocm", "vulkan", "sycl", "unified", "metal"])
+@pytest.mark.parametrize("mode", ["auto", "mtp", "mtp+ngram"])
+@pytest.mark.parametrize("switch", [None, "0", "1"])
+def test_no_choice_of_the_user_fetches_the_head_off_a_mac(world, monkeypatch, family, mode, switch):
+    """Through load_model: without the switch only a Mac downloads, also when MTP is chosen by hand."""
+    import test_llama_cpp_remote_non_chat_gguf_preflight as remote
+
+    monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
+    if switch:
+        monkeypatch.setenv(L._QWEN35_MTP_HEAD_ENV, switch)
+    monkeypatch.setitem(H.build_mtp_head.__kwdefaults__, "fetch", world.fetch)
+    monkeypatch.setattr(L, "hf_env_offline", lambda: False)
+    monkeypatch.setattr(L, "_metal_capable_host", lambda: family == "metal")
+    b = L.LlamaCppBackend()
+    remote._repo_load(monkeypatch, b, [])
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _b = None: family)
+    monkeypatch.setattr(b, "_shared_mtp_head_wanted", lambda *_a: True)
+    monkeypatch.setattr(L.LlamaCppBackend, "_built_mtp_head_fits", lambda *_a, **_k: True)
+    monkeypatch.setattr(b, "_get_gpu_memory", lambda *_a, **_k: [(0, 24000, 24564)])
+    monkeypatch.setitem(L._SHARED_MTP_HEAD_METAL_MIB, 8, 1)
+    monkeypatch.setattr(b, "_apple_metal_memory_budget_bytes", lambda **_k: 24 << 30)
+    monkeypatch.setattr(b, "_download_gguf", lambda **_k: str(world.plain))
+    for name in ("_download_mmproj", "_download_dspark", "_download_dflash"):
+        monkeypatch.setattr(b, name, lambda **_k: None)
+
+    def answered(**_k):
+        b._companion_absence_unproven = False
+
+    monkeypatch.setattr(b, "_download_companion_gguf", answered)
+    monkeypatch.setattr(remote.diffusion_compat, "_read_gguf_header", lambda *_a, **_k: None)
+    fetched = []
+
+    def launch(*_a, **_k):
+        raise RuntimeError("stop here")
+
+    real = b._download_mtp
+
+    def download(**kw):
+        got = real(**kw)
+        fetched.append(got)
+        monkeypatch.setattr(b, "_read_gguf_metadata", launch)
+        return got
+
+    monkeypatch.setattr(b, "_download_mtp", download)
+    with pytest.raises(RuntimeError, match = "stop here"):
+        b.load_model(
+            L.GgufLoadIntent(
+                hf_repo = REPO,
+                hf_variant = "Q4_K_XL",
+                model_identifier = REPO,
+                speculative_type = mode,
+                n_parallel = 4,
+            )
+        )
+    wants = switch != "0" and (family == "metal" or switch == "1")
+    assert len(fetched) == 1 and bool(fetched[0]) is wants
+    assert world.fetch.calls == (2 if wants else 0)
+
+
+def test_a_repo_that_does_not_answer_costs_no_request_and_no_day(world, monkeypatch):
+    monkeypatch.setitem(H.build_mtp_head.__kwdefaults__, "fetch", world.fetch)
+    monkeypatch.setattr(L, "hf_env_offline", lambda: False)
+    b = L.LlamaCppBackend()
+    answers = [False, True, False]
+
+    def listing(**_k):
+        b._companion_absence_unproven = not answers.pop(0)
+
+    monkeypatch.setattr(b, "_download_companion_gguf", listing)
+    load = lambda: b._download_mtp(
+        hf_repo = REPO, near_path = str(world.plain), allow_nested = False, head_pays = lambda: True
+    )
+    assert load() is None and world.fetch.calls == 0 and world.files() == []
+    path = load()  # the network is back
+    assert H.is_built_mtp_head(path) and world.fetch.calls == 2
+    assert load() == path and world.fetch.calls == 2
+
+
+@pytest.mark.parametrize("fault", ["ConnectError", "ConnectTimeout"])
+def test_a_host_that_cannot_be_reached_is_asked_once(world, monkeypatch, fault):
+    import httpx
+
+    asked = []
+
+    def stream(*_a, **_k):
+        asked.append(1)
+        raise getattr(httpx, fault)("no route")
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    assert H.build_mtp_head(REPO, str(world.plain)) is None
+    assert len(asked) == 1
+
+
 @pytest.mark.parametrize(
     "gib, ctx, slots, reads, switch, wanted, pays",
     [

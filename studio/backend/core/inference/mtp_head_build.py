@@ -319,7 +319,7 @@ def _fetch(
                         raise OSError("the server sent more than the range")
             if len(data) == size:
                 break
-        except httpx.ConnectError:
+        except (httpx.ConnectError, httpx.ConnectTimeout):
             raise
         except httpx.TransportError:
             if attempt == 2:

@@ -40982,14 +40982,19 @@ class LlamaCppBackend:
         cache_type_kv: Optional[str] = None,
         n_parallel: int = 1,
         binary: Optional[str] = None,
+        mtp_asked: bool = False,
     ) -> bool:
         """Whether _built_mtp_head_fits will keep the head, asked before it is downloaded: on the memory that is free now
-        plus what the running model gives back, with the most the head can take."""
+        plus what the running model gives back, with the most the head can take. mtp_asked: the user chose MTP, so only the
+        GPU family counts."""
         try:
+            forced = _env_switch(os.environ, _QWEN35_MTP_HEAD_ENV, False)
+            if not forced and self._mtp_draft_gpu_backend(binary) not in _QWEN35_MTP_HEAD_BACKENDS:
+                return False
+            if mtp_asked:
+                return True
             shared = self._shared_mtp_head_wanted(binary, n_parallel)
-            if not _env_switch(os.environ, _QWEN35_MTP_HEAD_ENV, False) and not (
-                shared and self._mtp_draft_gpu_backend(binary) in _QWEN35_MTP_HEAD_BACKENDS
-            ):
+            if not forced and not shared:
                 return False
             probe = object.__new__(type(self))
             probe._model_identifier = "mtp-head-probe"
@@ -42895,7 +42900,8 @@ class LlamaCppBackend:
                 hf_repo,
                 near_path,
                 cancel = cancel_event,
-                offline = hf_env_offline(),
+                # An unanswered listing: a request now would only wait and block the head for a day.
+                offline = hf_env_offline() or self._mtp_absence_unproven,
                 shared = shared_head,
                 wanted = head_pays,
             )
@@ -47938,19 +47944,17 @@ class LlamaCppBackend:
                                 cancel_event = download_cancel_event,
                                 near_path = model_path,
                                 allow_nested = self._gguf_path_wants_nested_mtp(model_path),
-                                head_pays = lambda: (
-                                    _spec_canon != "auto"
-                                    or self._qwen35_head_can_pay(
-                                        hf_repo,
-                                        model_path,
-                                        mmproj_path,
-                                        0
-                                        if intent.max_seq_length_auto_derived
-                                        else resolve_requested_ctx(extra_args, n_ctx),
-                                        cache_type_kv,
-                                        n_parallel,
-                                        binary,
-                                    )
+                                head_pays = lambda: self._qwen35_head_can_pay(
+                                    hf_repo,
+                                    model_path,
+                                    mmproj_path,
+                                    0
+                                    if intent.max_seq_length_auto_derived
+                                    else resolve_requested_ctx(extra_args, n_ctx),
+                                    cache_type_kv,
+                                    n_parallel,
+                                    binary,
+                                    mtp_asked = _spec_canon != "auto",
                                 ),
                                 shared_head = _spec_canon == "auto"
                                 and self._shared_mtp_head_wanted(binary, n_parallel),
