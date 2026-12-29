@@ -181,6 +181,7 @@ def test_numeric_match_compares_assignments_by_name(answer, reply, score):
     [
         ("q = 2, p = 7", "q = 2\np = 7", 1),
         ("q = 2, p = 7", "So p = 7.\n\nThus q = 2.\nDone!", 1),
+        ("q = 2, p = 7", "p = 7\n\tq = 2", 1),
         ("q = 2, p = 7", "- $p = 7$\n- $q = 2$", 1),
         ("q = 2, p = 7", "q = 5\np = 7", 0),
         ("q = 2, p = 7", "-q = 2\np = 7", 1),
@@ -215,6 +216,10 @@ def test_named_answers_in_several_boxes_or_lines_keep_their_credit(mode):
     spec = {"type": "numeric_match", "extract": mode}
     several = _chat("So $\\boxed{q = 2}$\nand $\\boxed{p = 7}$")
     assert _score(spec, [several], ["q = 2, p = 7"]) == [1]
+    hashes = _chat("#### q = 2\n#### p = 7")
+    assert _score({**spec, "extract": "auto"}, [hashes], ["q = 2, p = 7"]) == [1]
+    braced = _chat(r"\boxed{x_{1} = 2}" "\n" r"\boxed{x_{2} = 7}")
+    assert _score(spec, [braced], ["x_1 = 2, x_2 = 7"]) == [1]
     assert _score(spec, [_chat("So $\\boxed{p = 7}$")], ["q = 2, p = 7"]) == [
         1 if mode == "last_line" else 0
     ]

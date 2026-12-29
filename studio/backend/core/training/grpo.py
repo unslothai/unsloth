@@ -773,7 +773,7 @@ _NAMED = _re.compile(rf"\s*({_NAME})\s*=\s*({_COORDINATE})\s*")
 _NAMES = rf"\(\s*{_NAME}(?:\s*,\s*{_NAME}){{1,7}}\s*\)"
 _NAMED_TUPLE = _re.compile(rf"({_NAMES})\s*=\s*\(({_COORDINATES.pattern})\)")
 _NAMED_START = _re.compile(rf"(?:(?<![\\\w]){_NAME}|{_NAMES})\s*=")
-_BOX_START = _re.compile(r"\\boxed\{[^{}]*")
+_FINAL_PARTS = _re.compile(r"\\boxed\{(?:[^{}]|\{[^{}]*\})*|####[^\n]*")
 _ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
 
 
@@ -789,7 +789,7 @@ def _named_line(line: str, is_reference: bool) -> Optional[dict[str, float]]:
     if not first:
         return None
     before, line = line[: first.start()], line[first.start() :]
-    if before:
+    if before.strip():
         bullet = before.startswith("- ") and not before[1:].strip()
         # "p + q = 9" and "\sin x = 1" give no value to q or x; "So q = 9" does.
         prose = _re.fullmatch(r"[A-Za-z]{2,}[,.]?", before.split()[-1])
@@ -847,7 +847,7 @@ def _named_match(
         if missing:
             # The value may be there in a form not read here, in another box or on another line.
             whole = _completion_text(completion)
-            text += whole if mode == "last_line" else " ".join(_BOX_START.findall(whole))
+            text += whole if mode == "last_line" else " ".join(_FINAL_PARTS.findall(whole))
             seen = {_name(name).casefold() for name in _ANY_NAME.findall(text)}
             return None if missing & seen else False
     return all(abs(got[name] - value) <= tolerance for name, value in want.items())
