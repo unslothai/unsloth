@@ -374,7 +374,6 @@ function LoadedModelList({
     >
       {models.map((entry, index) => (
         <li
-          // Two copies of one model can share a name.
           key={`${entry.model}#${index}`}
           className="flex min-w-0 items-center justify-between gap-4"
         >

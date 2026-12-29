@@ -54,7 +54,7 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
             ? { isOpen: true }
             : state,
         ),
-      // Holds until it is opened by hand; a timed re-arm popped it up again mid-batch.
+      // No timed re-arm: it popped up again mid-batch.
       close: () => set({ isOpen: false, suppressed: true }),
       setAutoOpen: (autoOpen) =>
         set(autoOpen ? { autoOpen, suppressed: false } : { autoOpen }),

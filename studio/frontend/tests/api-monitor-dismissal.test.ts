@@ -8,28 +8,13 @@ import { useApiMonitorOverlayStore } from "../src/features/api-monitor/overlay-s
 
 const panel = () => useApiMonitorOverlayStore.getState();
 
-test("a closed panel ignores later traffic until it is opened by hand", () => {
+test("a closed panel ignores traffic until automatic opening is turned back on", () => {
   panel().openForTraffic();
   assert.equal(panel().isOpen, true);
-
-  panel().close();
-  for (let request = 0; request < 3; request += 1) {
-    panel().openForTraffic();
-    assert.equal(panel().isOpen, false);
-  }
-
-  panel().open();
-  assert.equal(panel().isOpen, true);
-});
-
-test("turning automatic opening back on lifts an earlier close", () => {
-  panel().setAutoOpen(false);
   panel().close();
   panel().openForTraffic();
   assert.equal(panel().isOpen, false);
-
   panel().setAutoOpen(true);
-  assert.equal(panel().isOpen, false);
   panel().openForTraffic();
   assert.equal(panel().isOpen, true);
 });

@@ -9847,7 +9847,7 @@ def _close_load_event(
 
 # Direct calls skip admission but still occupy a llama-server slot.
 _direct_llama_inflight = 0
-# The same calls per id(backend), so each loaded model reports only its own.
+# Keyed by id(backend).
 _direct_llama_by_backend: "collections.Counter[int]" = collections.Counter()
 _direct_llama_inflight_lock = threading.Lock()
 
@@ -26463,8 +26463,6 @@ async def _forward_remote_approval_call(
 
 
 def _monitor_additional_models() -> list[dict]:
-    """Models kept loaded beside the primary, limited to those this caller may see."""
-
     def describe() -> Optional[dict]:
         model = _monitor_active_model()
         if not model:

@@ -579,7 +579,7 @@ export interface ApiMonitorResponse {
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
-  /** Loaded beside `active_model`, which can be null while these serve. Older backends omit it. */
+  /** Can serve while `active_model` is null; older backends omit it. */
   additional_models?: ApiMonitorModel[];
   /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;

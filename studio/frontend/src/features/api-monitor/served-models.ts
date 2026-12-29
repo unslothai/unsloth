@@ -12,7 +12,6 @@ interface StatusModel {
   checkpoint?: string;
 }
 
-/** The monitor's models, then any only /status lists (NPU models, older backends). */
 export function servedModelNames(
   response: ApiMonitorResponse | null,
   statusModels: readonly StatusModel[],
@@ -23,7 +22,7 @@ export function servedModelNames(
   const known = new Set(served.map((name) => name.toLowerCase()));
   const listsEvery = response?.additional_models !== undefined;
 
-  // /status can list a local model by path or file name; the monitor already names it.
+  // /status can list a local model by its path.
   const isServedPath = ({ id, checkpoint }: StatusModel): boolean =>
     publicModelId(id) !== id.trim() &&
     servedIds.some((name) =>

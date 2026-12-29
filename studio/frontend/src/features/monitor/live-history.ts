@@ -213,7 +213,6 @@ export function throughputAt(
   return { decode, prefill };
 }
 
-/** Every loaded model, primary first. */
 export function monitorModels(
   response: ApiMonitorResponse | null,
 ): ApiMonitorModel[] {
