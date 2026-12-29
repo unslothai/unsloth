@@ -18459,7 +18459,6 @@ _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_u
 _STANDARD_LORA_TARGETS = frozenset(
     ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 )
-# What our notebooks and Studio configs add to that list for one family; it is copied to others.
 _FAMILY_LORA_TARGETS = frozenset(
     (
         "gate_up_proj",
@@ -18478,7 +18477,6 @@ _FAMILY_LORA_TARGETS = frozenset(
 
 
 def _renamed_expert_leaves(model) -> set:
-    """Names of expert layers from before they were stacked (Mixtral's w1, w2, w3), which still train the stack."""
     from .remote_moe_shims import _is_packed_experts
 
     names = set()
@@ -18497,14 +18495,12 @@ def warn_unmatched_lora_targets(model, target_modules) -> list:
     """A misspelt name beside right ones trains nothing, and PEFT says so only when no name matches at all."""
     if type(target_modules) not in (list, tuple, set, frozenset):
         return []
-    # Embedding names go to modules_to_save.
     left = {x for x in target_modules if isinstance(x, str) and _embedding_leaf(x) is None}
     # The list of our notebooks also goes to models without some of its names.
     if left >= _STANDARD_LORA_TARGETS:
         left -= _STANDARD_LORA_TARGETS | _FAMILY_LORA_TARGETS
     if is_moe_model(model):
         left -= _MOE_BROAD_MLP_TARGETS
-    # Such a model maps the usual names to its own.
     if not left or callable(getattr(model, "unsloth_lora_target_modules", None)):
         return []
 
@@ -18519,7 +18515,6 @@ def warn_unmatched_lora_targets(model, target_modules) -> list:
                 return True
         return False
 
-    # Modules first: a right list ends inside the first layer or two.
     if found(name for name, _ in model.named_modules()):
         return []
     # An expert stack is a Parameter, with no module of its name.
