@@ -54,6 +54,7 @@ def test_pyav_reads_the_same_samples():
         _wav(width = 1),
         _wav(rate = 48000),
         _wav(frames = b""),
+        _wav().replace(b"fmt \x10\x00", b"fmt \x10\xc8"),
         _wav().replace(b"WAVEfmt \x10\x00\x00\x00\x01\x00", b"WAVEfmt \x10\x00\x00\x00\x03\x00"),
     ],
 )

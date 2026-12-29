@@ -1319,7 +1319,7 @@ def plain_wav(audio: bytes) -> Optional[memoryview]:
             ):
                 return None
             pcm = clip.readframes(clip.getnframes())
-    except (EOFError, ValueError, wave.Error):
+    except (EOFError, RuntimeError, ValueError, wave.Error):
         return None
     return memoryview(pcm).cast("h") if pcm and len(pcm) % 2 == 0 else None
 
