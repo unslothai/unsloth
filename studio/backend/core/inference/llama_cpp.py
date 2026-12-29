@@ -17999,8 +17999,7 @@ def _dflash_beside_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
-# Below sm_61 ggml-cuda has no dense quantized kernel for more than 8 tokens: cuBLAS unpacks the whole weight to fp16.
-# For the output matrix that is GiBs (2.5 for Muse Glimmer 30B), and llama-server ends with out of memory (#27884).
+# Below sm_61 ggml-cuda unpacks dense quantized weights above 8 tokens and can run out of memory (#27884).
 _DENSE_MMQ_MIN_SM = 61
 _OLD_CUDA_STEP_ROWS = 8
 _OLD_CUDA_NGRAM_N_MIN = 4
@@ -18014,12 +18013,9 @@ def _old_cuda_draft_launch(
     *,
     shares_rows: bool = False,
 ) -> Optional[tuple[list[str], dict[str, str]]]:
-    """(cmd, env) with Studio's drafts cut so that all chats together check at most 8 tokens a step
-    below sm_61; None keeps the launch. shares_rows: this llama.cpp reads LLAMA_SPEC_LONG_ROWS."""
     if (
         _moe_switch(_OLD_CUDA_DRAFTS_ENV) == "off"
         or (caps or {}).get("ngram_mod_flavor") != "new"
-        # _flag_name is None for a flag's value.
         or any(
             (_flag_name(str(a)) or "").startswith(("--spec-", "--model-draft", "-md"))
             for a in user_args or ()
@@ -18046,7 +18042,6 @@ def _old_cuda_draft_launch(
             out.extend([flag, str(value)])
 
     slots = max(1, int(str(_last_flag_value(out, frozenset(_PARALLEL_FLAGS)) or 4)))
-    # A step checks one token a chat and the drafts.
     n_max = _OLD_CUDA_STEP_ROWS // slots - 1
     env: dict[str, str] = {}
     if drafters:
@@ -18054,7 +18049,7 @@ def _old_cuda_draft_launch(
             put("--spec-draft-n-max", n_max)
         env = {_SPEC_LONG_ROWS_ENV: "0", _SPEC_EXTEND_ENV: "0"}
     elif 1 < slots <= _OLD_CUDA_STEP_ROWS // 2 and shares_rows:
-        # The chats that draft share what is left (llama.cpp shares at least one a chat).
+        # Drafting chats share the rows left over, at least one each (llama.cpp), hence slots <= 4.
         n_max = _OLD_CUDA_STEP_ROWS - slots
         env = {_SPEC_LONG_ROWS_ENV: str(n_max)}
     if n_max < 3:
@@ -47577,12 +47572,10 @@ class LlamaCppBackend:
         env: Mapping[str, str],
         child_gpu_physical_ids: Optional[tuple[int, ...]],
     ) -> tuple[Optional[int], Optional[int]]:
-        """(oldest, newest) SM code that this launch's cards run; None, None without a CUDA card."""
         if "cuda" not in self._installed_ggml_backends(cmd[0]):
             return None, None
         sms = self._installed_llama_cuda_sms(cmd[0])
         cards, certain = self._launch_cuda_cards(cmd, env, child_gpu_physical_ids)
-        # A card older than all of the package's code runs nothing, so it does not count.
         ran = [
             max(s for s in sms if s <= sm) if sms else sm
             for sm in cards.values()
@@ -47765,7 +47758,7 @@ class LlamaCppBackend:
                     _llama_lib_dir(cmd[0]), _LLAMA_COMMON_LIB_GLOBS, _SPEC_LONG_ROWS_ENV
                 ),
             )
-        except Exception as e:  # noqa: BLE001 -- an unreadable card keeps the launch
+        except Exception as e:  # noqa: BLE001
             logger.debug("Old-card draft check failed: %s", e)
             return cmd, env
         if found is None:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Below sm_61 a step that checks more than 8 tokens makes ggml-cuda unpack the output matrix (GiBs): llama-server ends (#27884)."""
-
 from __future__ import annotations
 
 import sys
@@ -45,7 +43,6 @@ def _run(
 def test_all_chats_together_check_eight_tokens(slots, n_max):
     argv, env = _run(f"--parallel {slots} --spec-default --jinja")
     assert argv == f"--parallel {slots} {_ngram(4, n_max)} --jinja"
-    # llama.cpp: rows a step = one a chat + the shared ones, at least one shared row a chat.
     shared = int(env.get(ROWS, 0))
     assert shared >= slots or slots == 1
     assert slots + (shared or n_max) == 8
