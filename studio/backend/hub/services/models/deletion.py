@@ -1481,6 +1481,8 @@ async def delete_cached_model_response(
         # Prune every remembered root: the owning cache may not be active.
         def _prune_all() -> None:
             from core.inference.engine_strata import prune_cached_build_links
+            from core.inference.mtp_head_build import prune_mtp_heads
+
             for root in hf_cache_roots():
                 prune_link_farm(root)
                 prune_cached_build_links(Path(root))
@@ -1488,6 +1490,7 @@ async def delete_cached_model_response(
                 _remove_mlx_copies(list(dict.fromkeys([repo_id, stored_id, *group])))
             except Exception as exc:  # noqa: BLE001 -- the model itself is gone already
                 logger.warning("Could not remove the converted copies of %s: %s", repo_id, exc)
+            prune_mtp_heads()
 
         await asyncio.to_thread(_prune_all)
         from core.inference.audio_cpp_models import forget

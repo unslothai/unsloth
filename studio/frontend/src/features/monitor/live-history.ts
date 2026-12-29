@@ -5,7 +5,12 @@
 
 import { RETAIN_MS } from "./monitor-windows.ts";
 import { clippedWh, gpuInterval, integral, packagePoints, tail, type ClockSync, type Point } from "./sensor-energy.ts";
-import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
+import type {
+  ApiMonitorEntry,
+  ApiMonitorModel,
+  ApiMonitorQueue,
+  ApiMonitorResponse,
+} from "../chat/types/api.ts";
 
 export interface LiveCounters {
   sampled_at: number;
@@ -453,6 +458,34 @@ export function throughputAt(
   return { decode, prefill };
 }
 
+export function monitorModels(
+  response: ApiMonitorResponse | null,
+): ApiMonitorModel[] {
+  if (!response) {
+    return [];
+  }
+  const { active_model: model, context_length, queue } = response;
+  return [
+    ...(model ? [{ model, context_length, queue }] : []),
+    ...(response.additional_models ?? []),
+  ];
+}
+
+export function totalQueue(
+  models: readonly ApiMonitorModel[],
+): ApiMonitorQueue | null {
+  const queues = models.flatMap(({ queue }) => (queue ? [queue] : []));
+  if (queues.length === 0) {
+    return null;
+  }
+  return queues.reduce((sum, queue) => ({
+    capacity: sum.capacity + queue.capacity,
+    active: sum.active + queue.active,
+    queued: sum.queued + queue.queued,
+    free: sum.free + queue.free,
+  }));
+}
+
 export type ModelPhase =
   | { kind: "offline" }
   | { kind: "ready" }
@@ -545,18 +578,25 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   ) {
     return { kind: "busy" };
   }
-  return response.active_model ? { kind: "ready" } : { kind: "offline" };
+  return monitorModels(response).length > 0
+    ? { kind: "ready" }
+    : { kind: "offline" };
 }
 
 export interface ModelNow {
   name: string;
   phase: ModelPhase;
   lastRate: number | null;
+  others: string[];
 }
 
 // The loaded model may add its quant (":Q4_K_M"); requests do not.
 function withoutQuant(model: string): string {
   return model.replace(/:[^/\\:]*$/, "");
+}
+
+function shortName(model: string): string {
+  return withoutQuant(model).split(/[/\\]/).pop() || model;
 }
 
 export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
@@ -566,13 +606,16 @@ export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
     requests.filter((entry) => entry.status === "running").map((entry) => entry.model),
   );
   const [only] = running.size === 1 ? running : [];
-  const name = phase.kind === "loading" ? phase.label : only || response?.active_model;
+  const loaded = monitorModels(response).map((entry) => entry.model);
+  const name = phase.kind === "loading" ? phase.label : only || loaded[0];
   if (!name) {
     return null;
   }
   const model = withoutQuant(name);
+  const short = shortName(name);
+  const self = loaded.findIndex((entry) => shortName(entry) === short);
   return {
-    name: model.split(/[/\\]/).pop() || name,
+    name: short,
     phase,
     lastRate:
       requests.find(
@@ -581,6 +624,7 @@ export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
           withoutQuant(entry.model) === model &&
           entry.tok_per_sec != null,
       )?.tok_per_sec ?? null,
+    others: loaded.filter((_, index) => index !== self),
   };
 }
 

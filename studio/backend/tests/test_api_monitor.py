@@ -834,18 +834,15 @@ def test_queue_state_counts_direct_overflow_as_queued(monkeypatch):
 
     import routes.inference as inf
 
-    monkeypatch.setattr(
-        inf,
-        "get_llama_cpp_backend",
-        lambda: SimpleNamespace(
-            is_loaded = True,
-            is_diffusion = False,
-            base_url = "http://llama.test",
-            effective_parallel_slots = 1,
-        ),
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_diffusion = False,
+        base_url = "http://llama.test",
+        effective_parallel_slots = 1,
     )
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inf, "peek_llama_admission_snapshot", lambda _base: None)
-    monkeypatch.setattr(inf, "_direct_llama_inflight", 2)
+    monkeypatch.setattr(inf, "_direct_llama_by_backend", {id(backend): 2})
 
     state = inf._monitor_queue_state()
     assert state == {"capacity": 1, "active": 1, "queued": 1, "free": 0}
@@ -1292,6 +1289,63 @@ def test_monitor_status_counts_slots_no_row_can_see(monkeypatch, queue, expected
 
     assert body["active_requests"] == 0
     assert body["status"] == expected
+
+
+def test_monitor_lists_kept_models_with_their_own_slots(monkeypatch):
+    from types import SimpleNamespace
+
+    import routes.inference as inf
+
+    def llama(name, slots):
+        return SimpleNamespace(
+            is_loaded = bool(name),
+            model_identifier = name,
+            hf_variant = "Q8_0",
+            effective_parallel_slots = slots,
+            context_length = 4096,
+            base_url = name,
+        )
+
+    def kept(name, account):
+        orchestrator = SimpleNamespace(active_model_name = None)
+        return inf.model_slots.ExtraSlot(llama(name, 2), orchestrator, account)
+
+    slots = [kept("org/B", "alice"), kept("org/Private", "bob")]
+    monkeypatch.setattr(inf, "api_monitor", ApiMonitor(max_entries = 3))
+    monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
+    monkeypatch.setattr(inf, "peek_llama_admission_snapshot", lambda _base: None)
+    monkeypatch.setattr(inf, "_llama_cpp_backend", llama("org/A", 4))
+    monkeypatch.setattr(inf.model_slots, "slots", slots)
+    monkeypatch.setattr(inf.model_slots, "current_account_id", lambda: "alice")
+    monkeypatch.setattr(inf.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: False)
+    app = FastAPI()
+    app.include_router(inf.studio_router)
+    app.dependency_overrides = {get_current_subject: lambda: "alice"}
+
+    def read():
+        return TestClient(app).get("/monitor").json()
+
+    call = inf._direct_llama_request()
+    inf.model_slots.in_slot(slots[0], call.__enter__)
+    try:
+        body = read()
+    finally:
+        call.__exit__(None, None, None)
+    assert body["active_model"] == "org/A:Q8_0"
+    assert body["queue"]["active"] == 0
+    assert body["additional_models"] == [
+        {
+            "model": "org/B:Q8_0",
+            "context_length": 4096,
+            "queue": {"capacity": 2, "active": 1, "queued": 0, "free": 1},
+        }
+    ]
+
+    monkeypatch.setattr(inf, "_llama_cpp_backend", llama(None, 1))
+    body = read()
+    assert (body["active_model"], body["status"]) == (None, "ready")
+    assert body["additional_models"][0]["queue"]["active"] == 0
 
 
 def test_monitor_status_is_idle_without_a_model(monkeypatch):
