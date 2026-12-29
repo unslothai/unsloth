@@ -1671,7 +1671,9 @@ def _h3_free_ram_decides() -> bool:
     )
 
 
+# A card without a desktop gives back more than predicted.
 _H3_UNFORESEEN_RELEASE_GB = 2.5
+# A guess: Windows takes RAM back from idle programs during a load.
 _H3_WINDOWS_RECLAIM_GB = 4.0
 
 

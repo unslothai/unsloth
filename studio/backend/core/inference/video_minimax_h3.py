@@ -298,6 +298,7 @@ def h3_small_plan_wanted(
     released_gb: float,
     adapter_gb: float = 0.0,
 ) -> Optional[bool]:
+    """None: neither plan has the RAM. The 0.5 GB margins: a clip finds up to 1 GB less than its load did."""
     whole = h3_released_host_ram_gb(released_gb, 0.0, adapter_gb = adapter_gb, small = False)
     if capacity_gb >= whole + 0.5 or not h3_small_host(True):
         return False
@@ -664,7 +665,8 @@ def h3_diffusers_preload_host_shortfall(
     outgoing_bytes: int = 0,
     large_pc_small_plan: Optional[bool] = None,
 ) -> Optional[str]:
-    """``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
+    """With released_gb only free RAM counts: so small a host is killed if others hold the rest.
+    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
