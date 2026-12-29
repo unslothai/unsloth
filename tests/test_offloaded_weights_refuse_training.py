@@ -69,6 +69,7 @@ def _tied_model_with_offloaded_head(folder = None):
         weights = OffloadedWeightsLoader(state_dict = {"weight": host})
     model.hf_device_map = {"": "cpu", "lm_head": "cpu" if folder is None else "disk"}
     model.is_parallelizable = model.model_parallel = True
+    model.lm_head.weight = torch.nn.Parameter(host)
     hooks.attach_align_device_hook(
         model.lm_head,
         execution_device = "cpu",
@@ -146,6 +147,15 @@ def test_only_the_weights_of_the_callers_optimizer_count(tmp_path):
     assert not torch.equal(before, loaded[0].detach())
     with pytest.raises(ValueError, match = "device_map keeps"):
         _trainer(model, tmp_path, torch.optim.AdamW(model.parameters())).train()
+
+
+def test_a_weight_only_shaped_like_a_tied_one_is_not_mistaken_for_it(tmp_path):
+    model = _tiny()
+    _offload(model, model.lm_head, tmp_path / "weights")
+    embedding = model.model.embed_tokens.weight
+    model.lm_head._hf_hook.tied_params_map = {embedding.data_ptr(): {"cpu": embedding}}
+    loaded = [p for p in model.parameters() if not p.is_meta]
+    _trainer(model, tmp_path, torch.optim.AdamW(loaded)).train()
 
 
 def test_a_second_offloaded_model_is_not_refused(tmp_path):

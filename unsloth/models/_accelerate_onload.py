@@ -57,14 +57,16 @@ def _has_offloaded(model):
     return any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m))
 
 
-def _live_tied_halves(hook, weight):
-    tied = getattr(hook, "tied_params_map", None) or {}
+def _live_tied_halves(hook, key, weight):
+    if key not in getattr(hook, "tied_params_names", ()):
+        return []
+    tied = hook.tied_params_map or {}
     return [h for halves in tied.values() for h in halves.values() if h.shape == weight.shape]
 
 
 def _runs_on_its_tied_half(hook, key, weight):
     """accelerate runs a weight in RAM on its tied half where that one is on the GPU, so its gradient is kept."""
-    if not _live_tied_halves(hook, weight):
+    if not _live_tied_halves(hook, key, weight):
         return False  # reading weights_map can load from disk
     value = hook.weights_map.get(key)
     if value is None or value is not hook.weights_map.get(key):
@@ -83,9 +85,9 @@ def refuse_training_offloaded_weights(model, optimizer = None):
     # Every forward replaces the meta weights, so those in the optimizer cannot be matched one by one.
     every_weight = not held or any(p.is_meta for p in held)
 
-    def is_optimized(hook, weight):
+    def is_optimized(hook, key, weight):
         return every_weight or any(
-            id(p) in held_ids for p in (weight, *_live_tied_halves(hook, weight))
+            id(p) in held_ids for p in (weight, *_live_tied_halves(hook, key, weight))
         )
 
     names = [
@@ -94,7 +96,7 @@ def refuse_training_offloaded_weights(model, optimizer = None):
         for hook in filter(_is_offloading, _hooks_of(module))
         for key, weight in module.named_parameters(recurse = hook.place_submodules)
         if weight.requires_grad
-        and is_optimized(hook, weight)
+        and is_optimized(hook, key, weight)
         and not _runs_on_its_tied_half(hook, key, weight)
     ]
     if not names:
