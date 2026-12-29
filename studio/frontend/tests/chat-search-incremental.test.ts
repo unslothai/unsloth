@@ -20,6 +20,7 @@ const index = (await import(HOOK)) as Hook;
 // A separate module copy; fullBuild() sends no revisions, so it never keeps a text.
 const full = (await import(`${HOOK}?full`)) as Hook;
 const { searchChatMessages } = await import("../src/features/chat/api/chat-api.ts");
+const { searchUntilAnswered } = await import("../src/features/chat/hooks/use-unloaded-chat-matches.ts");
 const { selectVisibleChats, serverTerms } = await import("../src/features/chat/utils/chat-search-tabs.ts");
 const {
   AUTH_SESSION_CLEARED_EVENT,
@@ -58,6 +59,7 @@ class Server {
   afterRead: (() => void) | null = null;
   readThreads: string[] = [];
   bytes = 0;
+  searchFailures = 0;
 
   saveThread(thread: Thread) {
     this.history++;
@@ -115,6 +117,10 @@ class Server {
     }
     if (url === "/api/chat/messages:search") {
       const { terms } = JSON.parse(String(init?.body)) as { terms: string[] };
+      if (this.searchFailures > 0) {
+        this.searchFailures -= 1;
+        throw new TypeError("Failed to fetch");
+      }
       const holding = (term: string, role: string) =>
         [...this.messages]
           .filter(([, list]) => list.some((m) => m.role === role && JSON.stringify(m.content).toLowerCase().includes(term)))
@@ -235,6 +241,33 @@ test("words in chats past the newest 200 are found without downloading those cha
   const byTerm = matches.map((m) => ({ user: new Set(m.userThreadIds), other: new Set(m.otherThreadIds) }));
   const tiers = selectVisibleChats(items, "chat QUOKKA", { terms, byTerm });
   assert.deepEqual(tiers.map((tier) => tier.map((i) => i.id)), [["t250", "t3"], ["t4"]]);
+});
+
+test("a search that gets no answer is asked again until it does, or is given up", async (t) => {
+  newServer(1);
+  server.setMessages("t0", [message("t0", 1, "quokka")]);
+  server.searchFailures = 2;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pass = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  };
+  let answer: unknown;
+  void searchUntilAnswered(["quokka"], new AbortController().signal).then((a) => (answer = a));
+  await pass(150);
+  await pass(3000);
+  assert.equal(server.searchFailures, 0);
+  assert.equal(answer, undefined);
+  await pass(3000);
+  assert.deepEqual(answer, [{ userThreadIds: ["t0"], otherThreadIds: [] }]);
+
+  server.searchFailures = 1;
+  const left = new AbortController();
+  void searchUntilAnswered(["quokka"], left.signal).then((a) => (answer = a));
+  await pass(150);
+  left.abort();
+  await pass(3000);
+  assert.equal(answer, null);
 });
 
 test("a compare chat split at the newest 200 keeps its loaded side here", async () => {

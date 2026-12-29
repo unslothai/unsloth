@@ -10,6 +10,19 @@ import {
 } from "../utils/chat-search-tabs";
 
 const TYPING_PAUSE_MS = 150;
+const RETRY_MS = 3000;
+
+export async function searchUntilAnswered(terms: string[], signal: AbortSignal) {
+  for (let pause = TYPING_PAUSE_MS; ; pause = RETRY_MS) {
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    if (signal.aborted) return null;
+    try {
+      return await searchChatMessages(terms, signal);
+    } catch {
+      // No answer is not "no results": ask again.
+    }
+  }
+}
 
 export function useUnloadedChatMatches(
   search: string,
@@ -25,22 +38,15 @@ export function useUnloadedChatMatches(
     if (!asked) return;
     const terms = asked.split(" ");
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      searchChatMessages(terms, controller.signal)
-        .catch(() => [])
-        .then((matches) => {
-          if (controller.signal.aborted) return;
-          const byTerm = matches.map(({ userThreadIds, otherThreadIds }) => ({
-            user: new Set(userThreadIds),
-            other: new Set(otherThreadIds),
-          }));
-          setAnswer({ terms, byTerm });
-        });
-    }, TYPING_PAUSE_MS);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
+    void searchUntilAnswered(terms, controller.signal).then((matches) => {
+      if (matches === null || controller.signal.aborted) return;
+      const byTerm = matches.map(({ userThreadIds, otherThreadIds }) => ({
+        user: new Set(userThreadIds),
+        other: new Set(otherThreadIds),
+      }));
+      setAnswer({ terms, byTerm });
+    });
+    return () => controller.abort();
   }, [asked]);
 
   return { answer, loading: asked !== "" && !answersSearch(answer, asked) };
