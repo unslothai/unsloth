@@ -19046,40 +19046,6 @@ _QWEN4_SMALL_CARD_RESERVE_MIB = 192
 _QWEN4_SMALL_CARD_MIB = (8192, 12288)
 # llama.cpp keeps a floor of its own from 15 GiB on; it counts 14.6 on a T4, which has none.
 _QWEN4_T4_TOTAL_MIB = 15360
-# 16 GB cards in a PC with 24 to 28 GB of RAM: two chats get 167,680 tokens, and 223 MiB stayed free. A group of
-# two pieces needs 699 MiB here: with 192 more reserve the floor split it, 0.92x on a long prompt.
-_QWEN4_16GB_LONG_CHATS_RESERVE_MIB = 320
-_QWEN4_16GB_LONG_CHATS_MIB = (16000, 16896)
-_QWEN4_16GB_LONG_CHATS_QUANTS = ("qwen4-35b-a3b-ud-q4_k_m-", "qwen4-35b-a3b-ud-q4_k_xl-")
-
-
-def _qwen4_16gb_long_chats(
-    cmd: Sequence[str],
-    env: Mapping[str, str],
-    arch: Optional[str],
-    total_mib: Optional[Sequence[int]],
-) -> bool:
-    low, high = _QWEN4_16GB_LONG_CHATS_MIB
-    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
-    try:
-        ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
-    except ValueError:
-        return False
-    return (
-        _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
-        and _x86_64_linux()
-        and arch in _QWEN4_ARCHS
-        and len(total_mib or ()) == 1
-        and low <= total_mib[0] <= high
-        and model.startswith(_QWEN4_16GB_LONG_CHATS_QUANTS)
-        and "draft-mtp" in _accumulated_spec_types(cmd, env)
-        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
-        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
-        and (_extra_args_n_parallel(cmd, env) or 1) == 2
-        and ctx > 131072
-        and _moe_cache_on(cmd, env)
-        and fit_is_effectively_on(cmd, env)
-    )
 
 
 def _qwen4_small_card_room(
@@ -19089,8 +19055,6 @@ def _qwen4_small_card_room(
     total_mib: Optional[Sequence[int]],
 ) -> Optional[tuple[int, int]]:
     """(floor for the prompt groups, MiB more reserve), or None to leave the launch as it is."""
-    if _qwen4_16gb_long_chats(cmd, env, arch, total_mib):
-        return _QWEN4_SMALL_CARD_FLOOR_MIB, _QWEN4_16GB_LONG_CHATS_RESERVE_MIB
     low, high = _QWEN4_SMALL_CARD_MIB
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     t4 = bool(total_mib) and total_mib[0] == _QWEN4_T4_TOTAL_MIB

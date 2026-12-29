@@ -20,10 +20,10 @@ def _flag(argv, name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
-def _more_reserve(argv, more = 192):
+def _more_reserve(argv):
     """Several chats with a drafter: 192 MiB more, else the floor cuts their prompt groups in two."""
     at = argv.index("--fit-target") + 1
-    return [str(int(a) + more) if i == at else a for i, a in enumerate(argv)]
+    return [str(int(a) + 192) if i == at else a for i, a in enumerate(argv)]
 
 
 @pytest.mark.parametrize("quant", ["q4kxl", "iq3xxs"])
@@ -181,70 +181,3 @@ def test_a_t4_with_several_chats_gets_the_floor_too(tmp_path, quant):
             assert env == off[cell][0]["env_added"], cell
         else:
             assert env.get(FLOOR) != "344" and WHOLE not in env, cell
-
-
-def test_two_long_chats_on_a_16gb_card_keep_free_memory(tmp_path):
-    """A PC with 24 to 28 GB of RAM; with 32 GB and more, and with one or four chats, nothing changes."""
-    card = {
-        "cuda_card": ("NVIDIA GeForce RTX 5060 Ti", "12.0"),
-        "total_mib": 16311,
-        "free_mib": 15827,
-        "width": 16,
-    }
-    profiles = {
-        "r24_2": {**card, "avail_mib": 19968, "n_parallel": 2},
-        "r32_2": {**card, "avail_mib": 28160, "n_parallel": 2},
-        "r24_1": {**card, "avail_mib": 19968, "n_parallel": 1},
-        "r24_4": {**card, "avail_mib": 19968, "n_parallel": 4},
-        "r64_2": {**card, "avail_mib": 57 * 1024, "n_parallel": 2},
-    }
-    ids = {
-        (q, p): f"cuda-linux|qwen4_35b_a3b_{q}|v16|g5|r{p[1:3]}|{p}"
-        for q in ("q4kxl", "q4kxl_v35", "iq3xxs_v35")
-        for p in profiles
-    }
-    on, off = H.plan_variants(
-        tmp_path,
-        [
-            (list(ids.values()), {}, RELEASE),
-            (list(ids.values()), {"UNSLOTH_MEASURED_RESERVE": "0"}, RELEASE),
-        ],
-        profiles,
-    )
-    for (quant, profile), cell in ids.items():
-        env, argv = dict(on[cell][0]["env_added"]), on[cell][2]
-        old_env, old = off[cell][0]["env_added"], off[cell][2]
-        if profile == "r24_2" and quant != "iq3xxs_v35":
-            assert _flag(old, "-c") == "167680" and (env.pop(FLOOR), env.pop(WHOLE)) == (
-                "344",
-                "0.10",
-            )
-            old = _more_reserve(old, 320)
-        assert (argv, env) == (old, old_env), cell
-
-
-def test_the_16gb_launch_covers_the_measured_quant_only():
-    """UD-Q4_K_M is not in the launch table; UD-Q4_K_XL gets the same launch."""
-    from core.inference import llama_cpp as L
-
-    if not L._x86_64_linux():
-        pytest.skip("Linux x86_64 only")
-    argv = "llama-server -m Qwen4-35B-A3B-{q}-00001-of-00002.gguf --parallel {n} -c {c} --ubatch-size {u} --fit on --moe-cache-mib auto --cache-type-k {k} --cache-type-v {k} --spec-type draft-mtp"
-    base = {"q": "UD-Q4_K_M", "n": 2, "c": 167680, "u": 1024, "k": "q8_0"}
-
-    def applies(total = 16311, **change):
-        return L._qwen4_16gb_long_chats(
-            argv.format(**{**base, **change}).split(), {}, "qwen4exp", [total]
-        )
-
-    assert applies() and applies(16380) and applies(q = "UD-Q4_K_XL")
-    for change in (
-        {"q": "UD-Q4_K_S"},
-        {"n": 1},
-        {"n": 4},
-        {"c": 131072},
-        {"u": 512},
-        {"k": "q5_1"},
-    ):
-        assert not applies(**change), change
-    assert not applies(24564) and not applies(15360)
