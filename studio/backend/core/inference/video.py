@@ -55,6 +55,7 @@ from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
 from hub.utils.hf_errors import modelscope_missing
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
+from utils.native_parts import is_installed
 
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
 from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
@@ -9672,6 +9673,7 @@ class VideoBackend:
         transformer_quant: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
         h3_task: Optional[str] = None,
+        planning: bool = False,
     ) -> VideoFamily:
         """Must stay network-free."""
         kind = resolve_video_model_kind(gguf_filename, model_kind)
@@ -9940,7 +9942,9 @@ class VideoBackend:
         if fam.name == "ltx-2.5":
             from .video_ltx25 import ltx25_te_quant_scheme
             ltx25_te_quant_scheme(text_encoder_quant)
-        _ensure_mp4_encoder_available()
+        # The page plans a download each time it opens; PyAV is 45 native files.
+        if not (planning and is_installed("av")):
+            _ensure_mp4_encoder_available()
         return fam
 
     @pauses_background_embedding
