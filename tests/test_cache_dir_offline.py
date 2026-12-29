@@ -328,7 +328,14 @@ def test_the_mxfp4_base_is_found_in_cache_dir(caches, monkeypatch):
     monkeypatch.setattr(save, "_is_gpt_oss", lambda model: True)
     monkeypatch.setattr(save, "_has_expert_lora", lambda model: False)
     monkeypatch.setattr(save, "PeftModel", SimpleNamespace)
-    assert save._gpt_oss_mxfp4_method(_offline_model(monkeypatch, other), "mxfp4") == "mxfp4"
+    model = _offline_model(monkeypatch, other)
+    base = SimpleNamespace(config = model.config)
+    model.get_base_model = lambda: base
+    assert save._gpt_oss_mxfp4_method(model, "mxfp4") == "mxfp4"
+    assert constants.HF_HUB_CACHE == str(default)
+
+    base._unsloth_peft_merged = True
+    assert save._gpt_oss_mxfp4_method(model, "mxfp4") == "merged_16bit"
     assert constants.HF_HUB_CACHE == str(default)
 
 
