@@ -11,8 +11,11 @@ from pathlib import Path
 
 import pytest
 
-import unsloth
-from unsloth.models import loader_utils
+for name in ("unsloth_zoo", "trl"):
+    pytest.importorskip(name)
+
+import unsloth  # noqa: E402
+from unsloth.models import loader_utils  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 not_mlx = pytest.mark.skipif(
