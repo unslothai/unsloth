@@ -160,9 +160,11 @@ test("a long chat the server would not store is not offered again until it is sh
 test("a chat above the server's limit is not offered at all", () => {
   const routes = readFileSync(new URL("../../backend/routes/chat_generation_runs.py", import.meta.url), "utf8");
   const limit = Number(/^_ENVELOPE_MAX_JSON_CHARS = ([\d_]+)$/m.exec(routes)?.[1].replaceAll("_", ""));
-  const sent = (chars: number) => ({
-    messages: [{ role: "assistant", tool_calls: [{ function: { arguments: "x".repeat(chars) } }] }],
+  const sent = (chars: number, char = "x") => ({
+    messages: [{ role: "assistant", tool_calls: [{ function: { arguments: char.repeat(chars) } }] }],
   });
   assert.equal(requestIsNotStored("new", sent(limit)), false);
   assert.equal(requestIsNotStored("new", sent(limit + 1)), true);
+  assert.equal(requestIsNotStored("new", sent(limit, "\u{1f600}")), false);
+  assert.equal(requestIsNotStored("new", sent(limit + 1, "\u{1f600}")), true);
 });
