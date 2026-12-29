@@ -14438,6 +14438,21 @@ def fix_transformers_torchao_checkpoint_message():
     return True
 
 
+def fix_peft_seq2seq_generation_hook():
+    """Transformers 5 renamed a method that PEFT < 0.22 saves and restores, so LoRA on T5 / BART raised."""
+    try:
+        from transformers.generation.utils import GenerationMixin
+        renamed = GenerationMixin._maybe_prepare_encoder_kwargs_for_generation
+        if TrueVersion(importlib_version("peft")) >= TrueVersion("0.22.0") or hasattr(
+            GenerationMixin, "_prepare_encoder_decoder_kwargs_for_generation"
+        ):
+            return False
+    except Exception:
+        return False
+    GenerationMixin._prepare_encoder_decoder_kwargs_for_generation = renamed
+    return True
+
+
 def fix_transformers_torchao_buffer_init():
     """transformers 5 skips _init_weights for torchao modules, leaving non-persistent buffers uninitialized."""
     try:

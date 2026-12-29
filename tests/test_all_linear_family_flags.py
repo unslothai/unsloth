@@ -73,6 +73,25 @@ def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
     assert wrapped == expected, sorted(expected - wrapped)[:6]
 
 
+@pytest.mark.parametrize("kind", ["t5", "bart"])
+def test_seq2seq_lora_generates_and_reloads(vision, kind, tmp_path):
+    from peft import PeftModel
+
+    model, leaves = _seq2seq(kind)
+    model.max_seq_length = 64
+    ids = torch.randint(4, 128, (1, 6))
+    ask = dict(input_ids = ids, max_new_tokens = 4, do_sample = False, decoder_start_token_id = 2)
+    out = vision.FastBaseModel.get_peft_model(model, r = 4, use_gradient_checkpointing = False)
+    for name, param in out.named_parameters():
+        if "lora_B" in name:
+            torch.nn.init.normal_(param, std = 0.5)
+    out.eval()
+    tokens = out.generate(**ask)
+    out.save_pretrained(tmp_path)
+    again = PeftModel.from_pretrained(_seq2seq(kind)[0], tmp_path).eval()
+    assert torch.equal(again.generate(**ask), tokens)
+
+
 def _speech(kind):
     import transformers
 
