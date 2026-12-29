@@ -129,13 +129,15 @@ def test_server_path_accepts_an_unrelated_sibling_in_a_saved_project_home(
     assert saved.workingFolderStatus == "ok"
 
 
-def _create(project_id, folder = None, **fields):
+def _create(
+    project_id,
+    folder = None,
+    **fields,
+):
     body = {"id": project_id, "name": "New", "createdAt": 1, "updatedAt": 1, **fields}
     if folder is not None:
         body["serverPath"] = str(folder)
-    return chat_history.save_project(
-        chat_history.ChatProjectCreate(**body), current_subject = "u"
-    )
+    return chat_history.save_project(chat_history.ChatProjectCreate(**body), current_subject = "u")
 
 
 def test_create_saves_the_project_with_its_folder_or_not_at_all(saved_project_home, monkeypatch):

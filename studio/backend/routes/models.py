@@ -934,7 +934,11 @@ def _browse_relative_parts(requested_path: str, root: Path) -> Optional[list[str
     return parts
 
 
-def _match_browse_child(current: Path, name: str, exact: bool = False) -> Optional[Path]:
+def _match_browse_child(
+    current: Path,
+    name: str,
+    exact: bool = False,
+) -> Optional[Path]:
     folded = name.casefold()
     loose: list[Path] = []
     try:
@@ -961,7 +965,9 @@ def _match_browse_child(current: Path, name: str, exact: bool = False) -> Option
 
 
 def _resolve_browse_target(
-    path: Optional[str], allowed_roots: list[Path], exact: bool = False
+    path: Optional[str],
+    allowed_roots: list[Path],
+    exact: bool = False,
 ) -> Path:
     from storage.studio_db import (
         contains_sensitive_path_component,
