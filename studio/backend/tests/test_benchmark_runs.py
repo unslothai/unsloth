@@ -785,7 +785,12 @@ def test_a_lease_waits_out_a_chat_turn_still_being_set_up(monkeypatch):
             await ready.wait()
 
         app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
-        scope = {"type": "http", "method": "POST", "path": "/api/inference/chat-runs", "headers": []}
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/inference/chat-runs",
+            "headers": [],
+        }
         turn = asyncio.ensure_future(app(scope, None, None))
         await asyncio.sleep(0)
         with pytest.raises(HTTPException) as refused:
