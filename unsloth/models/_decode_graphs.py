@@ -1995,9 +1995,13 @@ def decode_step(
             else:
                 state.disabled = reason
             state.clear()
-            _reset_rng_capture_flag(device)
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
+                _reset_rng_capture_flag(device)
                 raise
+            step = None
+        if step is None:
+            # It allocates: the error's traceback, gone only now, held the failed graph's memory.
+            _reset_rng_capture_flag(device)
             return None
         state.graphs[key] = step
         state.captures += 1
