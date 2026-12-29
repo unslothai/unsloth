@@ -553,7 +553,7 @@ export async function runBenchmark(
       context: status.context_length ?? null,
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
-      base: chatSettings(useChatRuntimeStore.getState(), sameModel),
+      base: chatSettings(useChatRuntimeStore.getState(), sameModel, base),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
