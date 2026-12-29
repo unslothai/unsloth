@@ -11,7 +11,6 @@ const SIDE_CHARS = 24;
 const SHORT_MESSAGE_CHARS = 300;
 
 type Address = { site: string; start: number; end: number };
-/** What stood around an address in text the user did not write, by site. */
 const outside = new Map<string, Set<string>>();
 /** Typed letter by letter just now, so the same words pasted before no longer count. */
 let byHand = "";
@@ -58,7 +57,6 @@ function cameFromOutside(text: string, address: Address): boolean {
   return false;
 }
 
-/** Null when the text holds no address. */
 export function typedSitesIn(raw: string): string[] | null {
   const text = lines(raw);
   for (const address of addressesIn(byHand)) {
@@ -76,7 +74,6 @@ export function typedSitesIn(raw: string): string[] | null {
 
 let copied: { text: string; typed: string[] } | null = null;
 
-/** `plain` is the clipboard's own text when formatting changed what goes into the box. */
 export function notePastedText(text: string, plain = text): void {
   // People paste an address alone to ask about it, so that counts as naming it.
   const alone = ONE_ADDRESS.exec(plain.trim());
@@ -127,7 +124,6 @@ function typedSitesOf(message: SentMessage): string[] {
   return text.length <= SHORT_MESSAGE_CHARS && !text.includes("\n") ? addressesIn(text).map(({ site }) => site) : [];
 }
 
-/** Before a sent message goes back into the box. */
 export function noteSentMessage(message: SentMessage): void {
   noteOutsideText(textOf(message), typedSitesOf(message));
 }
