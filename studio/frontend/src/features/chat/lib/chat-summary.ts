@@ -144,7 +144,7 @@ export function withNetEdits(
   );
   return files.map((file) => {
     const net =
-      file.edits &&
+      (file.edits || file.messageId !== null) &&
       file.sandbox &&
       nets.get(`${file.sandbox.sessionId}\0${file.sandbox.name}`);
     // An empty diff still marks the file as edited.

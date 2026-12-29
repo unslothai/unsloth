@@ -51,6 +51,7 @@ def _load(*names, **env):
         "is_inkling2_config": lambda config: False,
         "lora_relative_to_original_base": lambda model: contextlib.nullcontext(),
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
+        "_zoo_merges_a_subfolder": lambda resolver: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
         "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
@@ -213,6 +214,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
+    "_subfolder_merge_base",
     "_merge_reads_live_4bit_base",
     "_inkling2_writer_saves",
 )
@@ -235,6 +237,7 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_stitch_mtp_head",
         "_mtp_head_tensor_names",
         "_unmerge_flags_on_error",
+        "_zoo_merges_a_subfolder",
         "_release_layout_for_merged_save",
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
@@ -405,6 +408,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         monkeypatch,
         model,
         is_inkling2_config = lambda config: True,
+        base_changed_since_load = lambda model: False,
         save_inkling2_merged_16bit = writer,
     )
     generic_save(
@@ -430,6 +434,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         _collect_garbage = lambda before = None: None,
         clean_gpu_cache = None,
         is_inkling2_config = lambda config: True,
+        base_changed_since_load = lambda model: False,
         save_inkling2_merged_16bit = writer,
     )["unsloth_save_model"]
     written.clear()

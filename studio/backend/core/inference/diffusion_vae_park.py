@@ -205,7 +205,6 @@ class _Park:
 
         t0 = time.perf_counter()
         cuda = self.device.type == "cuda"
-        before = torch.cuda.memory_allocated(self.device) if cuda else 0
         with torch.no_grad():
             try:
                 hosts = _host_copies(self.vae)
@@ -218,6 +217,11 @@ class _Park:
                         exc,
                     )
                 return
+            # Unparking can reuse the same addresses, so invalidate before swapping storage.
+            from .diffusion_vae_canvas import forget_moved
+
+            forget_moved(self.vae)
+            before = torch.cuda.memory_allocated(self.device) if cuda else 0
             done: dict = {}
             parked = []
             for _module, _kind, _name, tensor in _slots(self.vae):

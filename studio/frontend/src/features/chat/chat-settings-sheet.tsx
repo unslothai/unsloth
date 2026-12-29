@@ -328,6 +328,7 @@ function specFallbackMessage({
       return translate("runSettings.specFallback.drafterNoVram", { drafter });
     case "drafter_moe_spill":
       return translate("runSettings.specFallback.drafterMoeSpill", { drafter });
+    case "mtp_head_no_room":
     case "runtime_error":
       return translate("runSettings.specFallback.runtimeError", { drafter });
     case "drafter_unloadable":

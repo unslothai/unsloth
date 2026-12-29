@@ -31,7 +31,7 @@ from core.inference.audio_cpp_models import (
     forget,
     parse_identifier,
     require_runnable,
-    resolve,
+    resolve_for_stt,
     split_variant_ref,
 )
 from core.inference.audio_cpp_failures import failure_of, offload_options
@@ -56,11 +56,13 @@ from core.inference.stt_sidecar import (
     SttUnavailableError,
     _claim_stt_repository,
     _decode_audio_bounded,
+    plain_wav,
     _prepare_stt_cache_for_http,
     _SttDownloadState,
     _training_active,
     normalize_whisper_language,
 )
+from utils.native_parts import is_installed
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -80,7 +82,6 @@ QWEN3_ALIGNER = CompanionModel(
     "qwen3_asr.forced_aligner_model_path",
 )
 _ALIGNED_FAMILIES = frozenset({"qwen3_asr"})
-_SELF_TIMED_FAMILIES = frozenset({"cohere_asr2"})
 # model_specs/cohere_asr2.json; any other language fails the request.
 _COHERE_ASR2_LANGUAGES = frozenset("en fr de es it pt nl pl el ar ja zh vi ko".split())
 # Without preserve_punctuation the runtime rebuilds text from aligned words, losing punctuation.
@@ -100,6 +101,10 @@ _MOSS_TOKENS_PER_SECOND = 12
 _MOSS_CONTEXT_TOKENS = 131_072
 _MOSS_PROMPT_TOKENS_PER_SECOND = 13.5
 _MOSS_PROMPT_OVERHEAD_TOKENS = 512
+
+
+_ONE_PASS_MAX_TOKENS = {"ming3_audio": 256, "firered_audio": 300}
+_ONE_PASS_TOKENS_PER_SECOND = 8
 
 
 def _moss_max_tokens(duration: Optional[float]) -> Optional[int]:
@@ -134,6 +139,10 @@ def _request_options(
         max_tokens = _moss_max_tokens(duration)
         if max_tokens is not None:
             options["max_tokens"] = max_tokens
+    if entry.family in _ONE_PASS_MAX_TOKENS and duration:
+        budget = math.ceil(duration * _ONE_PASS_TOKENS_PER_SECOND)
+        if budget > _ONE_PASS_MAX_TOKENS[entry.family]:
+            options["max_tokens"] = budget
     options.update((key, value) for key, value in (extra or {}).items() if value is not None)
     return options
 
@@ -250,7 +259,7 @@ def resolve_audio_cpp_stt_model(
         raise SttModelIdError(
             f"STT model '{model}' is not an audio GGUF the audio runtime can transcribe with."
         )
-    found = resolve(base, variant or ref_variant, hf_token, network = network)
+    found = resolve_for_stt(base, variant or ref_variant, hf_token, network = network)
     if found is None and not network:
         raise SttModelNotDownloadedError(f"STT model '{base}' is not downloaded yet.")
     if found is None:
@@ -262,13 +271,13 @@ def resolve_audio_cpp_stt_model(
     except AudioCppModelError as exc:
         # cached rows omit absent quants, so callers treat a selected missing quant as downloadable.
         if not network and (variant or ref_variant):
-            row = resolve(base, None, hf_token, network = False)
-            if row is not None and row.task == "asr" and row.unsupported is None:
+            row = resolve_for_stt(base, hf_token = hf_token)
+            if row is not None and row.transcribes and row.unsupported is None:
                 raise SttModelNotDownloadedError(
                     f"STT model '{base}' ({variant or ref_variant}) is not downloaded yet."
                 ) from exc
         raise SttModelIdError(str(exc)) from exc
-    return found
+    return replace(found, server_task = found.workflows["transcribe"].server_task)
 
 
 def resolve_audio_cpp_stt_model_id(model: Optional[str]) -> str:
@@ -308,12 +317,12 @@ def downloaded_model_ids() -> list[str]:
         if acm_resolve_folder(key) not in {i.lower() for i in ids}:
             continue
         try:
-            model = resolve(key, network = False)
+            model = resolve_for_stt(key)
         except Exception:  # noqa: BLE001 - one unreadable key never hides the rest
             continue
         if (
             model is not None
-            and model.task == "asr"
+            and model.transcribes
             and model.unsupported is None
             and audio_cpp_files.is_downloaded(model)
         ):
@@ -358,9 +367,7 @@ def runtime_inference_failure() -> Optional[str]:
 def is_available() -> bool:
     if not audio_cpp_server.is_available():
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         return False
     return True
 
@@ -897,7 +904,7 @@ class AudioCppSttSidecar:
         # Check before decoding; the cheap probe goes first because materialize prunes the link farm.
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with _temp_wav(_pcm_to_wav_bytes(decoded_audio)) as path:
@@ -949,7 +956,11 @@ class AudioCppSttSidecar:
         if "prompt" not in (entry.request_keys or ()):
             prompt = options.pop("prompt", None) or prompt
         aligned = bool(timestamps) and entry.family in _ALIGNED_FAMILIES
-        timed = bool(timestamps) and entry.family in _SELF_TIMED_FAMILIES
+        timed = (
+            bool(timestamps)
+            and not aligned
+            and stt_details.timestamp_mode(entry.family) == "on_request"
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with self._lock:

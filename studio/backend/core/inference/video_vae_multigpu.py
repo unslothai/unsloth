@@ -475,10 +475,6 @@ CARD_LOST_NEEDLES = (
     "cudaerrorlaunchfailure",
     "hiperrorlaunchfailure",
 )
-CARD_LOST_DETAIL = (
-    "The graphics driver stopped Studio's work on the card, and the card stays unusable until Studio is started "
-    "again. Restart Studio, then try again."
-)
 
 
 def sticky_cuda_error(exc: Optional[BaseException]) -> bool:

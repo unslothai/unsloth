@@ -618,7 +618,17 @@ def _by_token_id(top_logprobs):
                     for top in top_logprobs
                 ]
 
-    return parse(top_logprobs)
+    return _sampler_dicts(parse(top_logprobs))
+
+
+def _sampler_dicts(parsed):
+    if not isinstance(parsed, tuple):
+        return parsed
+    # TRL >= 1.21: arrays of ids and log-probs, padded with -1
+    return [
+        {int(i): float(value) for i, value in zip(ids, values) if i >= 0}
+        for ids, values in zip(*parsed)
+    ]
 
 
 def test_top_logprobs_are_keyed_by_token_id_as_trl_reads_them(served):
@@ -920,10 +930,10 @@ def test_trl_rollout_loop_samples_and_sizes_its_kv_cap_from_this_server(served):
     turn = asyncio.run(run())
     # TRL 1.17+ defaults to score centering, which reads top_logprobs.
     assert turn.output_ids == [6, 7]
-    assert [entry[t] for entry, t in zip(turn.output_sampler_logprobs, turn.output_ids)] == [
-        -0.5,
-        -1.0,
-    ]
+    sampler = turn.output_sampler_logprobs
+    if getattr(turn, "output_sampler_ids", None) is not None:
+        sampler = _sampler_dicts((turn.output_sampler_ids, sampler))
+    assert [entry[t] for entry, t in zip(sampler, turn.output_ids)] == [-0.5, -1.0]
     assert turn.output_log_probs == [-0.5, -1.0]
     # 16384 KV tokens / max_model_len 2048, not the 512 fallback.
     assert loop._kv_cap == 8

@@ -22,6 +22,7 @@ import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { noteHardwarePageOpened, routeNeedsHardware } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
@@ -465,6 +466,7 @@ export const Route = createRootRoute({
       // A deferred chat_only verdict is provisional.
       !(unmeasured && (detectionDeferred || waitsOutUnknownVerdict(location.pathname)))
     ) {
+      if (!preload && usePlatformStore.getState().chatOnlyReason === "no_torch") openFullInstall(location.pathname);
       throw redirect({ to: "/chat" });
     }
   },

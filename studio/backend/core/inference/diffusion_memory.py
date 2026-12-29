@@ -4956,8 +4956,10 @@ def refine_memory_plan_for_components(
     plan: MemoryPlan,
     *,
     headroom_mib: int = 0,
+    sizes_mib: Optional[dict[str, int]] = None,
 ) -> MemoryPlan:
-    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check."""
+    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check.
+    sizes_mib: each named component's size once quantised, replacing its measured size."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
@@ -4992,6 +4994,7 @@ def refine_memory_plan_for_components(
             if not isinstance(component, torch.nn.Module):
                 continue
             sizes[str(name)] = (_module_storage_bytes(component, set()) + mib - 1) // mib
+        sizes.update({n: int(m) for n, m in (sizes_mib or {}).items() if n in sizes})
     except Exception:  # noqa: BLE001 - runtime measurement is an optional refinement
         return plan
 
@@ -5727,6 +5730,8 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
+# Qwen-Image-2.1 edits ran out at the card limit for a 1% text gain; Z-Image and FLUX.2 klein gain 5 to 7% and do not.
+_NO_TE_ROOM_AT_CARD_LIMIT = frozenset({"qwen-image-2.1"})
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
@@ -5756,11 +5761,20 @@ def _free_reading_untrusted() -> bool:
 
 
 def _resident_te_room_mib(
-    memory: Any, encoders_mib: int, dit_mib: int, headroom_mib: int, other_mib: int
+    memory: Any,
+    encoders_mib: int,
+    dit_mib: int,
+    headroom_mib: int,
+    other_mib: int,
+    family: Optional[str] = None,
 ) -> int:
     """No context reserve: free already excludes the CUDA context."""
     free = getattr(memory, "free_mib", None)
     if free is None or _env_off(TE_RESIDENT_ROOM_ENV) or _free_reading_untrusted():
+        return 0
+    from .windows_card_limit import applies
+
+    if str(family or "").lower() in _NO_TE_ROOM_AT_CARD_LIMIT and applies():
         return 0
     return min(
         int(encoders_mib),
@@ -6968,7 +6982,10 @@ def _refine_plan_from_loaded_weights(
                 cover = int(te_room)
                 if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
                     cover = max(
-                        cover, _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+                        cover,
+                        _resident_te_room_mib(
+                            memory, encoders, dit, headroom, priced_other, family
+                        ),
                     )
                 reference_cut = int(te_room) if short > cover else 0
                 te_yields = int(te_room) < short <= cover
@@ -7003,7 +7020,7 @@ def _refine_plan_from_loaded_weights(
             )
             and not reference_cut
         ):
-            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other, family)
             unlend = lend > 0 and wide_te > te_room
             ref_update: dict = {}
             if unlend and reference is not None:
@@ -7364,6 +7381,7 @@ def _keep_groups_resident(
                 logger,
             )
         for closure, need in chosen:
+            raise_if_load_stopped()
             undo: list = []
             arena: list = []
             try:
@@ -7480,6 +7498,7 @@ def _keep_groups_resident(
             )
         return kept >> 20
     except Exception as exc:  # noqa: BLE001 - streaming every group is the safe state
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning("diffusion.memory: partial residency skipped (%s)", exc)
         return 0
@@ -10454,6 +10473,7 @@ _PIN_REFUSED_MARKS = (
     "resource already mapped",  # Windows drivers answer this when no more memory can be promised
     "hip error: out of memory",
     "hip out of memory",
+    "hiperroroutofmemory",
     "cumemhostalloc",
 )
 _PIN_REFUSED_LOG_SECONDS = 60.0
@@ -10513,12 +10533,37 @@ def _pinned_memory_capped() -> bool:
     )
 
 
+_HOST_INT8_ATTR = "_unsloth_host_int8"
+
+
+def mark_host_int8(pipe: Any) -> None:
+    with contextlib.suppress(Exception):
+        setattr(pipe, _HOST_INT8_ATTR, True)
+
+
+def _host_int8_mib(modules: Iterable[Any]) -> int:
+    """Int8 weights in ordinary RAM; pinning each one frees its source, so these bytes are reclaimable."""
+    from .diffusion_native_quant import is_native_linear
+
+    total = 0
+    for module in modules:
+        for layer in module.modules():
+            if is_native_linear(layer):
+                total += sum(
+                    t.numel() * t.element_size()
+                    for t in layer.buffers(recurse = False)
+                    if t.device.type == "cpu" and not t.is_pinned()
+                )
+    return total >> 20
+
+
 def _streamed_pin_plan(
     transformer_mib: int,
     encoder_mib: int,
     logger: Any = None,
     device: Any = None,
     commit_credit_mib: int = 0,
+    reclaimable_mib: int = 0,
 ) -> tuple[bool, bool]:
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
     if forced in ("0", "off", "false", "no") or not host_pinning_allowed(device):
@@ -10526,11 +10571,15 @@ def _streamed_pin_plan(
     if forced in ("1", "on", "true", "yes"):
         return True, True
     credit = {"commit_credit_mib": commit_credit_mib} if commit_credit_mib else {}
+    if reclaimable_mib:
+        credit["reclaimable_mib"] = reclaimable_mib
     budget = None if _pinned_memory_capped() else _pin_budget_mib(**credit)
     if budget is None or budget <= 0:
         pin_transformer = pin_encoders = False
     else:
         pin_transformer = transformer_mib <= budget
+        if not pin_transformer:
+            budget = max(0, budget - reclaimable_mib)  # its source weights stay in RAM
         pinned = transformer_mib if pin_transformer else 0
         pin_encoders = pinned + encoder_mib <= budget
     if logger is not None:
@@ -13179,6 +13228,9 @@ def _apply_group_offload(
                 logger,
                 device = onload,
                 commit_credit_mib = 0 if streamed_encoders else _mapped_commit_mib(streamed.values()),
+                reclaimable_mib = _host_int8_mib(streamed.values())
+                if getattr(pipe, _HOST_INT8_ATTR, False)
+                else 0,
             )
             if partial_dits:
                 # an encoder pinned whole has no cap, so it also needs room for the first picture
@@ -14264,7 +14316,13 @@ def _apply_streaming_offload(
             dit_pin_mib += _first_render_reserve_mib(pipe)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
-                dit_pin_mib, leaf_mib, logger, device = onload
+                dit_pin_mib,
+                leaf_mib,
+                logger,
+                device = onload,
+                reclaimable_mib = _host_int8_mib(dits)
+                if getattr(pipe, _HOST_INT8_ATTR, False)
+                else 0,
             )
         late_prefix = (
             defer

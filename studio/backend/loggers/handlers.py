@@ -92,6 +92,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/settings/cors-origins",
     "/api/inference/load-progress",
     "/api/inference/images/load-progress",
+    "/api/inference/images/computers/load",
     "/api/inference/video/load-progress",
     "/api/inference/images/generate-progress",
     "/api/inference/video/generate-progress",
