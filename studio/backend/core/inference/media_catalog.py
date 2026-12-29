@@ -42,9 +42,9 @@ def _row(
     size_gb: Optional[float],
     low_vram: bool = False,
 ):
-    # Prefer the unsloth mirror: gated vendor repos stay out. One that only stores quantised files is no model to load.
+    # Prefer the unsloth mirror: gated vendor repos stay out. One that only stores FP8 or INT8 files is no model to load.
     repo_id = mirror_repo(repo) or repo
-    if kind == "image" and repo_id.lower() in prequant_only_repo_ids():
+    if repo_id.lower() in prequant_only_repo_ids() and not repo_id.endswith("-GGUF"):
         repo_id = repo
     return MediaCatalogModel(
         id = repo_id,

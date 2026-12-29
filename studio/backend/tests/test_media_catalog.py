@@ -268,3 +268,6 @@ def test_every_listed_model_passes_the_check_of_its_load(selectable, monkeypatch
         except Exception as exc:  # noqa: BLE001 - every wrong row in one run
             refused[row["id"]] = str(exc)
     assert refused == {}
+    ids = {row["family"]: row["id"] for row in _rows() if row["kind"] == "image"}
+    assert ids["moss-image"] == "OpenMOSS-Team/MOSS-Image-SFT"
+    assert ids["qwen-image-layered"] == "unsloth/Qwen-Image-Layered-GGUF"
