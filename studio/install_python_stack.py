@@ -3723,6 +3723,11 @@ def _intel_xpu_auto_route_holds() -> bool:
         or os.environ.get("UNSLOTH_ROCM_GFX_ARCH")
     ):
         return False
+    return _intel_xpu_listed_alone()
+
+
+def _intel_xpu_listed_alone() -> bool:
+    """A listed Intel GPU and no AMD one, whatever the environment asks for."""
     intel = False
     try:
         devices = sorted(Path(_PCI_DEVICES_ROOT).iterdir())
@@ -3747,9 +3752,70 @@ def _intel_xpu_auto_route_holds() -> bool:
     return intel
 
 
+def _record_torch_choice(tag: str, pinned: bool) -> None:
+    """The manifest is written from these at the end of the pass."""
+    global _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED
+    _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = tag, pinned
+
+
+def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
+    """An older installer put CPU torch on an Intel GPU that install.sh now gives XPU torch (#28205)."""
+    if (
+        _explicit_torch_index_family() is not None
+        or _TORCH_BACKEND
+        or _RECORDED_TORCH_TAG not in (None, "cpu")
+        or _deliberate_cpu_torch()
+        or platform.machine().lower() not in ("x86_64", "amd64")
+        or _is_wsl()
+    ):
+        return False
+    opted_out = os.environ.get("UNSLOTH_DISABLE_XPU_AUTO", "0") == "1"
+    if not (_intel_xpu_listed_alone() if opted_out else _intel_xpu_auto_route_holds()):
+        return False
+    if _has_usable_nvidia_gpu() or _has_rocm_gpu():
+        return False
+    _ran, _importable, _version, _hip, _cuda = _probe_torch_runtime()
+    if not (_ran and _importable and _version):
+        return False
+    label = _version.lower()
+    if _is_gpu_torch_label(label) or _hip or _cuda or _TORCH_RUNTIME_XPU:
+        # A pass killed after the switch left the old record.
+        if "+xpu" in label and not opted_out and not probe_only:
+            _record_torch_choice("xpu", False)
+        return False
+    if opted_out:
+        # As install.sh does: remembered, so a later update without the variable keeps CPU too.
+        if not probe_only:
+            _record_torch_choice("cpu", True)
+        return False
+    return True
+
+
 def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
     """Windows is setup.ps1's. False: mirror lacks XPU index, abort. probe_only installs nothing."""
     if NO_TORCH or IS_MACOS or IS_WINDOWS:
+        return
+    if _unchosen_cpu_torch_on_intel_xpu(probe_only):
+        if probe_only:
+            return True
+        # pip has no offline mode, and nobody asked for this download.
+        if _uv_is_offline():
+            _safe_print(
+                "   this Intel GPU can use XPU PyTorch but UV_OFFLINE is set -- left for the "
+                "next online update"
+            )
+            return
+        pin = _pytorch_whl_leaf_url("xpu")
+        if pin is None:
+            return False
+        _safe_print(
+            f"   this Intel GPU can train and run models with XPU PyTorch, but the CPU build is "
+            f"installed -- replacing it from {_strip_index_url_credentials(pin)} (about 2.4 GB; "
+            f"set UNSLOTH_DISABLE_XPU_AUTO=1 to keep the CPU build)"
+        )
+        _install_xpu_torch(pin)
+        if "+xpu" in _installed_torch_version_label().lower():
+            _record_torch_choice("xpu", False)
         return
     pin = _explicit_xpu_torch_index_url()
     _source = "an explicit XPU index is pinned"
@@ -3806,6 +3872,10 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         f"   {_why} but {_source} -- reinstalling XPU torch from "
         f"{_strip_index_url_credentials(pin)}"
     )
+    _install_xpu_torch(pin)
+
+
+def _install_xpu_torch(pin: str) -> None:
     _torch_pkg, _vision_pkg, _audio_pkg = _XPU_TORCH_PKG_SPEC
     pip_install(
         "XPU torch repair",
@@ -5541,6 +5611,14 @@ _KEEPING_RECORDED_ROCM_TORCH = (
     "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
 )
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
+if not IS_WINDOWS and install_manifest.read_manifest() is None:
+    # The copy that finishes an update which replaced this file finds only the parked manifest.
+    _parked = install_manifest.read_previous_manifest() or {}
+    if (
+        _parked.get("expected_torch_tag") == "cpu"
+        and _parked.get("expected_torch_tag_pinned") is True
+    ):
+        _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = "cpu", True
 
 # Set by install.sh; empty (standalone `studio update`) re-detects.
 _TORCH_BACKEND: str = os.environ.get("UNSLOTH_TORCH_BACKEND", "").lower()

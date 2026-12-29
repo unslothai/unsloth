@@ -1979,12 +1979,29 @@ _WHEEL_LABEL_OTHER_VENDOR_RE = re.compile(r"\+[a-z]*(?:cu\d|xpu)")
 
 
 def _intel_xpu_pin_hint(vendors: "set[str]") -> str:
+    """Only where install.sh's _intel_xpu_auto_gpu_id declines; elsewhere Repair installation fixes it."""
     if vendors != {"intel"} or platform.system() != "Linux":
         return ""
+    blocker = _intel_xpu_auto_route_blocker()
+    if not blocker:
+        return ""
     return (
-        "On Linux the Unsloth installer installs the Intel XPU build only when asked: re-run "
-        "it with UNSLOTH_TORCH_INDEX_FAMILY=xpu set."
+        f"The Unsloth installer keeps the CPU build while {blocker} is set: unset it and use "
+        "Repair installation in Settings in the desktop app, or re-run the installer with "
+        "UNSLOTH_TORCH_INDEX_FAMILY=xpu set."
     )
+
+
+def _intel_xpu_auto_route_blocker() -> str:
+    if os.environ.get("UNSLOTH_DISABLE_XPU_AUTO", "0") == "1":
+        return "UNSLOTH_DISABLE_XPU_AUTO"
+    if os.environ.get("UNSLOTH_ROCM_GFX_ARCH"):
+        return "UNSLOTH_ROCM_GFX_ARCH"
+    # Level Zero reads an empty or "default" mask as unset.
+    if os.environ.get("ZE_AFFINITY_MASK", "default") not in ("", "default"):
+        return "ZE_AFFINITY_MASK"
+    names = ("ONEAPI_DEVICE_SELECTOR", "SYCL_DEVICE_FILTER", "SYCL_DEVICE_ALLOWLIST")
+    return next((name for name in names if name in os.environ), "")
 
 
 def _amd_permission_hint_for_mismatch(
