@@ -553,7 +553,8 @@ export function LlamaBenchTab({
               </div>
             )
           )}
-          <SavedRuns />
+          {/* Rows land above it, and picking a run does nothing until this one ends. */}
+          {!busy && <SavedRuns />}
         </div>
       </div>
     </div>

@@ -23,3 +23,7 @@ test("Past runs shows from the first saved run, so a lone run can be deleted", (
   assert.match(tab, /if \(runs\.length === 0\) return null;/);
   assert.doesNotMatch(tab, /runs\.length < 2/);
 });
+
+test("Past runs waits for the run to end, so rows landing above can't push it down", () => {
+  assert.match(tab, /\{!busy && <SavedRuns \/>\}/);
+});
