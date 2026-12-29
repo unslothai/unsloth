@@ -4032,6 +4032,11 @@ const scalarSettingMutationVersions = Object.fromEntries(
   SCALAR_SETTING_KEYS.map((key) => [key, 0]),
 ) as Record<ScalarSettingKey, number>;
 
+export function reasoningDefaultVersion(): string {
+  const { reasoningEnabled, reasoningEffort } = scalarSettingMutationVersions;
+  return `${reasoningEnabled}:${reasoningEffort}`;
+}
+
 let loadedModelReasoningMode: {
   checkpoint: string;
   enabled: boolean;
