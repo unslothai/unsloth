@@ -16,7 +16,7 @@ import pytest
 
 from auth import storage
 from core.backup import BackupBusy, BackupError, archive, contents, restore
-from storage import credential_secrets, providers_db, rag_db, studio_db
+from storage import credential_secrets, providers_db, rag_db, sqlite_gate, studio_db
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account, run_as
 from utils.paths import relocations
 
@@ -541,6 +541,22 @@ def test_an_account_that_only_listed_providers_does_not_stop_a_restore(root):
     _restore(made)
     assert _setting() == "before"
     assert run_as(alice, studio_db.list_chat_projects) == []
+
+
+def test_a_restore_reads_the_open_database_through_the_gate(root, monkeypatch):
+    _setting("before")
+    made = _back_up(root)
+    live, opened = (root / "studio.db").resolve(), []
+    connect = sqlite3.connect
+
+    def note(database, *args, **kwargs):
+        if live.as_uri() in str(database) or str(database) == str(live):
+            opened.append(kwargs.get("factory"))
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", note)
+    restore.stage(made)
+    assert opened and set(opened) == {sqlite_gate.GatedConnection}
 
 
 def test_restoring_again_keeps_the_folder_a_project_has_here(

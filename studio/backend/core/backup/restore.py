@@ -20,6 +20,7 @@ from typing import Callable, Optional
 
 from core.backup import BackupBusy, BackupError, archive, contents
 from loggers import get_logger
+from storage import sqlite_gate
 from utils import backup_settings
 from utils.paths.storage_roots import shared_project_workspaces_root, studio_root
 from utils.project_workspace_settings import PROJECT_FOLDER_NAMES_SETTING_KEY
@@ -185,7 +186,7 @@ def _made_here(manifest: archive.Manifest) -> bool:
 def _project_folders(database: Path) -> dict[str, str]:
     if not database.is_file():
         return {}
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri = True)) as conn:
+    with closing(sqlite_gate.connect(f"{database.resolve().as_uri()}?mode=ro", uri = True)) as conn:
         if "root_path" not in {row[1] for row in conn.execute("PRAGMA table_info(chat_projects)")}:
             return {}
         return dict(conn.execute("SELECT id, root_path FROM chat_projects WHERE root_path != ''"))
