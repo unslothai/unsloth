@@ -9507,7 +9507,7 @@ def _call_forwards_count(node, call):
 
 
 def _head_forward(head):
-    """The model's own forward, below every visible wrapper: `__wrapped__`, or the marks of wrappers accelerate must not peel."""
+    """Innermost forward, following unsloth's wrapper marks, which accelerate does not peel."""
     forward = getattr(head, "forward", None)
     for _ in range(16):
         if forward is None:
