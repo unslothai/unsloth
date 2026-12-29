@@ -3736,6 +3736,16 @@ def _guard_vllm_sync_reload_for_shared_weights(function):
     return function
 
 
+def _unsloth_generate_takes_mm_types(trainer):
+    """Transformers 4 has no mm_token_type_ids, and generate() of a model Unsloth did not load refuses it."""
+    from unsloth.models.vision import _unsloth_generate_accepts_kwarg
+
+    model = trainer.accelerator.unwrap_model(trainer.model)
+    get_base_model = getattr(model, "get_base_model", None)
+    model = get_base_model() if callable(get_base_model) else model
+    return _unsloth_generate_accepts_kwarg(model, "mm_token_type_ids")
+
+
 def grpo_trainer__generate_single_turn(function_name, function):
     if function_name != "_generate_single_turn":
         return function
@@ -3760,7 +3770,9 @@ def grpo_trainer__generate_single_turn(function_name, function):
     replacement_string = (
         string_to_find
         + """
-            if "mm_token_type_ids" in generate_inputs or "image_grid_thw" in generate_inputs:
+            if (
+                "mm_token_type_ids" in generate_inputs or "image_grid_thw" in generate_inputs
+            ) and _unsloth_generate_takes_mm_types(self):
                 mm_token_type_ids = _unsloth_fix_mm_token_type_ids(
                     self.processing_class,
                     generate_inputs["input_ids"],
@@ -3775,6 +3787,7 @@ def grpo_trainer__generate_single_turn(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_generate_takes_mm_types))
 
 
 def _unsloth_prompt_no_padding_kwargs(
