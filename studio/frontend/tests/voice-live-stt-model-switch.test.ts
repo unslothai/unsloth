@@ -10,7 +10,7 @@ test("a live STT session for another model is dropped before the recording fallb
   const src = readSrc("features/chat/adapters/studio-voice-loop-adapter.ts");
   const clip = src.slice(src.indexOf("const analyseClip"), src.indexOf("const early = createClipSpeculation"));
   const drop = clip.indexOf("live.pick !== pick");
-  const fallback = clip.indexOf("transcribeAudioBlob(wav, { model: modelId, ggufVariant })");
+  const fallback = clip.indexOf("transcribeAudioBlob(wav, { model: modelId, ggufVariant, signal: abort.signal })");
   assert.ok(drop > 0 && fallback > drop);
   assert.match(clip.slice(drop, fallback), /live\.session\.drop\(\);\s*live = null;/);
 });
