@@ -287,7 +287,6 @@ def xtx(amd_windows, monkeypatch):
 
 @pytest.mark.parametrize("vulkan", [False, True])
 def test_a_card_that_other_programs_fill_does_not_refuse_the_load(xtx, vulkan):
-    # #28094: --fit-target became 24,839 MiB on a 24,560 MiB card.
     xtx(24253)
     qwen4 = dict(vulkan = vulkan, moe_mib = 20756, expert_mib = 18432)
     assert _net([XTX_ROW], **qwen4) == ([XTX_ROW], 0)
@@ -313,14 +312,12 @@ def test_no_card_is_planned_below_what_llama_cpp_needs(
     counted = 0
     for share in range(0, 105, 5):
         xtx(total * share // 100)
-        # (weights, experts): dense, or an MoE whose other weights stay on the GPU.
         for moe, expert in ((0, 0), (20756, 18432), (12500, 11800), (70000, 60000)):
             for vulkan in (False, True):
                 rows, others = _net([row], vulkan = vulkan, moe_mib = moe, expert_mib = expert)
                 if not others:
                     assert rows == [row]
                     continue
-                # Refused below about 270 MiB; others go into --fit-target.
                 counted += 1
                 assert rows[0][1] == row[1] - others >= 2048, (share, moe, vulkan)
     assert counted or total <= 2048 or commit == 2000
@@ -338,7 +335,6 @@ def test_a_server_of_ours_that_just_stopped_is_not_another_program(xtx):
     xtx(24253, 24253, 13000, 2585)
     assert _net([XTX_ROW], stopped = 999.5) == ([XTX_ROW], 0)
     assert xtx.clock[0] < 1001.5
-    # A program that stays is waited for only while it could still be ours.
     xtx(12000)
     assert _net([XTX_ROW], stopped = xtx.clock[0])[0] == [(0, XTX - 12000, XTX)]
     start = xtx.clock[0]
@@ -428,7 +424,6 @@ def test_only_a_refusal_on_a_card_drops_the_count(tmp_path, monkeypatch, case):
 
 def test_an_integrated_gpu_still_counts_a_model_that_fills_it(amd_windows):
     amd_windows["read"] = {**TWO_IDLE, "Total Committed": 97000}
-    # Its memory is system RAM, where a second model past the limit aborts.
     assert _net([(0, VK_ROW, 0)])[0][0][1] < 2048 and _net.warning is None
 
 

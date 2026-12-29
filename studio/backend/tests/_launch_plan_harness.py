@@ -337,7 +337,6 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
-    # Another model fills the card, which HIP reports as free (#28094).
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,

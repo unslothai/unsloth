@@ -24192,7 +24192,6 @@ _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # With less than this beside its non-expert weights, llama.cpp refuses the launch (#28094).
 _WINDOWS_AMD_LEFT_MIN_MIB = 2048
-# A stopped llama-server can stay in Windows' counter for a moment.
 _WINDOWS_AMD_RELEASE_WAIT_S = 5.0
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
@@ -35895,7 +35894,6 @@ class LlamaCppBackend:
         need_mib: int,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> int:
-        """Others' bytes without a llama-server this backend has just stopped: waits while the counter still falls."""
         mib, stopped = 1024 * 1024, getattr(self, "_last_kill_monotonic", 0.0) or 0.0
         deadline = stopped + _WINDOWS_AMD_RELEASE_WAIT_S if stopped else 0.0
         steady = 0
