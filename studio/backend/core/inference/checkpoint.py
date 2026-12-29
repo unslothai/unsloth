@@ -1003,6 +1003,15 @@ def _notes(
         attachment = _ATTACHMENT.search(text)
         typed = (text[: attachment.start()] if attachment else text).strip()
         item = _neutralise(typed)
+        # With Python on, the composer puts a path note immediately before the paste.
+        if (
+            not typed and attachment and attachment[0].startswith("[")
+            and ": its text is below," in attachment[0]
+        ):
+            note = _ATTACHED.match(text, attachment.start())
+            paste = _ATTACHED.match(text, attachment.end() + 1)
+            if note and paste and paste[1] == "pasted_text" and note[4] == paste[2]:
+                attachment = _ATTACHMENT.match(text, paste.start())
         if not typed and attachment and attachment.group(1) == "pasted_text":
             item = typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
         elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
