@@ -4619,7 +4619,6 @@ def test_auto_mode_stays_silent_inside_allowlisted_roots_python(code):
     assert is_high_risk_tool_call("python", {"code": code}) is False
 
 
-# `{p}` is the file: outside the sandbox it asks, by a relative name it does not.
 _LIBRARY_OPENS = (
     "import fitz\nprint(fitz.open('{p}')[0].get_text())",
     "import fitz as f\nwith f.open('{p}') as d:\n    print(d[0].get_text())",
@@ -4700,7 +4699,6 @@ _LIBRARY_WRITES = (
     "import av\nc = av.open('{p}', 'w')",
 )
 
-# The second argument is not a mode here, so these only read.
 _LIBRARY_READS_WITH_OPTIONS = (
     "import fitz\nprint(fitz.open('{p}', None, 'pdf')[0].get_text())",
     "import pymupdf\nprint(pymupdf.open('{p}', None, 'pdf')[0].get_text())",
@@ -4726,7 +4724,6 @@ _ARCHIVE_SOURCES = (
     "from py7zr import SevenZipFile as Z\nz = Z('out.7z', mode = 'w')\nz.write('{p}')",
 )
 
-# These names mean a file only in the library that has them.
 _LIBRARY_NAMES_WITHOUT_A_FILE = (
     "import fitz\nd = fitz.open()\nd.new_page()\nd.save('out.pdf')",
     "import fitz\nd = fitz.open(stream = open('a.pdf', 'rb').read(), filetype = 'pdf')",

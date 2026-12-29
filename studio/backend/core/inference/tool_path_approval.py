@@ -1831,7 +1831,6 @@ def _lex_keeping_backslashes(text: str) -> "list[str] | None":
 _ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:")
 
 
-# Common words, so they count only in the library named: json.load takes a file object, not a path.
 _PY_QUALIFIED_READ_CALLS = {
     library: frozenset(names.split())
     for library, names in {
