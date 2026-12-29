@@ -4555,12 +4555,15 @@ except (KeyError, ValueError):
 
 # Seconds; bounded because the idle loop holds the lifecycle gate across a slot save. The default is the
 # whole budget of the other callers (SWAP_KV_SAVE_BUDGET_S): a restored slot does not report its size.
+_SLOT_SAVE_DEFAULT_TIMEOUT = 45.0
 try:
-    _SLOT_SAVE_HTTP_TIMEOUT = float(os.environ.get("UNSLOTH_SLOT_SAVE_TIMEOUT") or 45.0)
+    _SLOT_SAVE_HTTP_TIMEOUT = float(
+        os.environ.get("UNSLOTH_SLOT_SAVE_TIMEOUT") or _SLOT_SAVE_DEFAULT_TIMEOUT
+    )
 except ValueError:
-    _SLOT_SAVE_HTTP_TIMEOUT = 45.0
+    _SLOT_SAVE_HTTP_TIMEOUT = _SLOT_SAVE_DEFAULT_TIMEOUT
 if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
-    _SLOT_SAVE_HTTP_TIMEOUT = 45.0
+    _SLOT_SAVE_HTTP_TIMEOUT = _SLOT_SAVE_DEFAULT_TIMEOUT
 
 
 # Bytes per second that a slot file is written and, after the reload, read back.

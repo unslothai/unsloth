@@ -9,6 +9,8 @@ import pytest
 import core.inference.llama_cpp as llama_cpp
 from core.inference.llama_cpp import LlamaCppBackend
 
+from ._sparse_file import extend_sparse
+
 
 def _resume_backend(tmp_path, n_slots = 1):
     backend = LlamaCppBackend()
@@ -1180,6 +1182,8 @@ def test_a_large_save_gets_the_whole_budget_when_its_size_is_unknown(monkeypatch
     # A slot restored by the last reload reports no tokens; roomy = 0 is a cap the user set.
     from core.inference.chat_swap_kv import SWAP_KV_SAVE_BUDGET_S
 
+    assert llama_cpp._SLOT_SAVE_DEFAULT_TIMEOUT == SWAP_KV_SAVE_BUDGET_S
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_HTTP_TIMEOUT", llama_cpp._SLOT_SAVE_DEFAULT_TIMEOUT)
     backend = _long_context_backend(tmp_path, monkeypatch)
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 10 << 30 if roomy else 32 << 30)
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", roomy)
@@ -1240,7 +1244,7 @@ def test_saves_of_other_models_stay_while_all_fit_the_cap(
     for i, size in enumerate(sizes_gib):
         path = tmp_path / f"resume-{i}.bin"
         with open(path, "wb") as f:
-            f.truncate(size << 30)
+            extend_sparse(f, size << 30)
         paths.append(path)
         slots = [{"id": 0, "filename": path.name, "n_saved": 5}]
         kw.stash_unload_kv({"dir": str(tmp_path), "gguf": f"/m/{i}.gguf", "slots": slots})
@@ -1254,7 +1258,7 @@ def test_restore_waits_longer_for_a_larger_file(monkeypatch, tmp_path, size_mib,
     manifest = _manifest_from(backend, n_saved = 5)
     if size_mib is not None:
         with open(tmp_path / manifest["slots"][0]["filename"], "wb") as f:
-            f.truncate(size_mib << 20)
+            extend_sparse(f, size_mib << 20)
     timeouts = []
 
     def fake_post(url, **kwargs):
