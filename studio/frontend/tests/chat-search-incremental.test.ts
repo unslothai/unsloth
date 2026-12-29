@@ -55,10 +55,12 @@ class Server {
   history = 0;
   run = 1;
   sendsRevisions = true;
+  perPage: number | null = null;
   failing = new Set<string>();
   afterRead: (() => void) | null = null;
   readThreads: string[] = [];
   bytes = 0;
+  batches = 0;
   searchFailures = 0;
   searches: number[] = [];
 
@@ -108,7 +110,7 @@ class Server {
     if (url.startsWith("/api/chat/threads?")) {
       return Response.json({ threads: [...this.threads.values()] });
     }
-    const one = /^\/api\/chat\/threads\/([^/]+)(\/messages)?$/.exec(url);
+    const one = /^\/api\/chat\/threads\/([^/]+)(\/messages)?(?:\?pageBytes=\d+)?$/.exec(url);
     if (one) {
       const thread = this.threads.get(decodeURIComponent(one[1]));
       if (!thread) return Response.json({}, { status: 404 });
@@ -136,10 +138,15 @@ class Server {
       });
     }
     assert.equal(url, "/api/chat/messages:batch");
-    const { threadIds, knownRevisions } = JSON.parse(String(init?.body)) as {
+    this.batches++;
+    const { threadIds, knownRevisions, pageBytes, after } = JSON.parse(String(init?.body)) as {
       threadIds: string[];
       knownRevisions?: Record<string, string>;
+      pageBytes?: number;
+      after?: string | null;
     };
+    let room = pageBytes && this.sendsRevisions ? (this.perPage ?? Infinity) : Infinity;
+    let rest: { rest?: string[]; after?: string | null } = room === Infinity ? {} : { rest: [], after: null };
     if (threadIds.some((id) => this.failing.has(id))) {
       return Response.json({ detail: "locked" }, { status: 503 });
     }
@@ -155,12 +162,21 @@ class Server {
       ) {
         continue;
       }
-      messagesByThreadId[id] = this.messages.get(id) ?? [];
-      this.readThreads.push(id);
+      if (rest.rest?.length) {
+        rest.rest.push(id);
+        continue;
+      }
+      const all = this.messages.get(id) ?? [];
+      const from = after && id === threadIds[0] ? all.findIndex((m) => m.id === after) + 1 || all.length : 0;
+      const list = all.slice(from, from + room);
+      room -= list.length;
+      if (from + list.length < all.length) rest = { rest: [id], after: list.at(-1)?.id ?? null };
+      if (list.length > 0 || all.length === from) messagesByThreadId[id] = list;
+      if (from === 0) this.readThreads.push(id);
     }
     const body = JSON.stringify(
       this.sendsRevisions && knownRevisions
-        ? { messagesByThreadId, revisions }
+        ? { messagesByThreadId, revisions, ...rest }
         : { messagesByThreadId },
     );
     this.bytes += body.length;
@@ -438,7 +454,49 @@ test("a server that sends no revisions is read in full each time", async () => {
   assert.equal(server.readThreads.length, 30);
 });
 
-test("random edits: every build equals a full one", async () => {
+test("a chat written to between its pages is read again, not patched together", async () => {
+  newServer(3);
+  server.perPage = 2;
+  const texts = (prefix: string) => [1, 2, 3, 4, 5].map((n) => message("t1", n, `${prefix}${n}`));
+  server.setMessages("t1", texts("old"));
+  server.afterRead = () => {
+    if (server.batches !== 2) return;
+    server.setMessages("t1", texts("new"));
+  };
+  const { items, complete } = await index.buildChatSearchIndex();
+  assert.equal(complete, true);
+  assert.equal(items.find((i) => i.id === "t1")?.searchText, "chat t1 new5 new4 new3 new2 new1");
+  assert.equal(items.length, 3);
+  assert.equal(server.batches, 4);
+  assert.deepEqual(await index.buildChatSearchIndex(), await fullBuild());
+});
+
+test("a chat deleted between its pages leaves the others whole", async () => {
+  newServer(3);
+  server.perPage = 2;
+  server.setMessages("t1", [1, 2, 3, 4, 5].map((n) => message("t1", n, `w${n}`)));
+  server.afterRead = () => {
+    if (server.batches !== 2) return;
+    server.deleteThread("t1");
+  };
+  const { items } = await index.buildChatSearchIndex();
+  assert.deepEqual(items.map((i) => i.id).sort(), ["t0", "t2"]);
+  assert.equal(server.batches, 3);
+  assert.deepEqual(await index.buildChatSearchIndex(), await fullBuild());
+});
+
+test("a search box closed between two pages asks for no more of them", async () => {
+  newServer(3);
+  server.perPage = 1;
+  let closed = false;
+  server.afterRead = () => {
+    closed = true;
+  };
+  assert.deepEqual(await index.buildChatSearchIndex(() => closed), { items: [], complete: false });
+  assert.equal(server.batches, 1);
+});
+
+for (const perPage of [null, 1, 3]) test(`random edits: every build equals a full one (${perPage ?? "all"} messages an answer)`, async () => {
   let seed = 4242;
   const rand = (n: number) => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
@@ -463,13 +521,14 @@ test("random edits: every build equals a full one", async () => {
   });
 
   newServer(0);
+  server.perPage = perPage;
   let clock = 1000;
   const deleted: Thread[] = [];
   let restoreCopy: (() => void) | null = null;
   const pick = () => [...server.threads.keys()][rand(server.threads.size)];
   let kept = 0;
   let loaded = 0;
-  for (let step = 0; step < 1200; step++) {
+  for (let step = 0; step < (perPage ? 300 : 1200); step++) {
     for (let n = rand(4); n >= 0; n--) {
       const op = server.threads.size < 8 ? 0 : rand(18);
       const id = pick();

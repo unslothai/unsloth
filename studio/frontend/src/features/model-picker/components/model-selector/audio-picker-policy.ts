@@ -22,15 +22,8 @@ const TTS_CODECS = new Set(["snac", "csm", "bicodec", "dac"]);
 
 const AUDIO_RUNTIME_EVIDENCE = /audio[-_.]?cpp/;
 
-const AUDIO_CPP_UMBRELLA_NAME = /^audio[-_.]?cpp[-_.]?gguf(?:$|[-_.])/i;
-
 export function isAudioCppUmbrellaRepo(id: string): boolean {
-  const parts = id.trim().split("/");
-  if (parts.length !== 2) return false;
-  return (
-    id.trim().toLowerCase() === AUDIO_CPP_REPO.toLowerCase() ||
-    AUDIO_CPP_UMBRELLA_NAME.test(parts[1])
-  );
+  return id.trim().toLowerCase() === AUDIO_CPP_REPO.toLowerCase();
 }
 
 export type CommunityModelPolicy = "none" | "search-only" | "recommended";
@@ -185,6 +178,7 @@ export function audioPickIsRoutable({
   tags,
   libraryName,
   audioType,
+  audioTools,
 }: {
   id: string;
   task: string | null | undefined;
@@ -196,7 +190,9 @@ export function audioPickIsRoutable({
   tags?: readonly string[] | null;
   libraryName?: string | null;
   audioType?: string | null;
+  audioTools?: readonly string[] | null;
 }): boolean {
+  if (audioTools?.length) return true;
   // Orpheus keeps the llama arch and runs on SNAC; unknown codecs fail closed.
   if (taskFromGgufArch && isGguf && task === "text-to-speech") {
     const codec = (audioType ?? "").toLowerCase();

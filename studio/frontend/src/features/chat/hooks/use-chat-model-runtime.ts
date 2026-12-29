@@ -173,6 +173,7 @@ import {
   useChatRuntimeStore,
   type LoadingModelPick,
 } from "../stores/chat-runtime-store";
+import { endLocalPick, trackLocalPick } from "../utils/local-pick";
 import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
@@ -1259,6 +1260,7 @@ export function useChatModelRuntime() {
 
   const invalidatePendingModelSelection = useCallback((): number => {
     modelSelectionIntentEpoch += 1;
+    endLocalPick();
     return modelSelectionIntentEpoch;
   }, []);
 
@@ -3820,6 +3822,18 @@ export function useChatModelRuntime() {
     ],
   );
 
+  const pickModel = useCallback<typeof selectModel>(
+    (selection) =>
+      trackLocalPick(typeof selection === "string" ? { id: selection } : selection, () =>
+        selectModel(selection),
+      ),
+    [selectModel],
+  );
+  const pickNpuModel = useCallback<typeof loadNpuModel>(
+    (modelPath, reload) => trackLocalPick({ id: modelPath }, () => loadNpuModel(modelPath, reload)),
+    [loadNpuModel],
+  );
+
   const ejectModel = useCallback(async (
     modelId?: string,
     confirmed?: StopRunningChatsDecision,
@@ -3970,8 +3984,8 @@ export function useChatModelRuntime() {
 
   return {
     refresh,
-    selectModel,
-    loadNpuModel,
+    selectModel: pickModel,
+    loadNpuModel: pickNpuModel,
     ejectModel,
     ejectAllModels,
     cancelLoading,

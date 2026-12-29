@@ -8,7 +8,7 @@ import os
 import time
 import wave
 from array import array
-from typing import BinaryIO, Callable
+from typing import BinaryIO, Callable, TypeVar
 
 import numpy as np
 from anyio import CapacityLimiter, to_thread
@@ -16,13 +16,13 @@ from anyio import CapacityLimiter, to_thread
 from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames, load_av
 from utils.media_tracks import UnreadableTrack
 
-# As WAVEFORM_BARS and computePeaks in the frontend's waveform-peaks.ts.
 BARS = 240
+T = TypeVar("T")
 _SILENCE = 0.001
 _READ_FRAMES = 1 << 18
 _HEADER_CHUNKS_MAX = 64
 _CACHE_MAX = 256
-_cache: dict[tuple[int, int, int, int], list[float]] = {}
+_cache: dict[tuple[int, int, int, int], tuple[list[float], float]] = {}
 # A few MB of silent FLAC or empty RIFF chunks can keep a decoder busy for hours.
 _MAX_SECONDS = 120
 _ADMITTED_MAX = 32
@@ -30,7 +30,7 @@ _slots = CapacityLimiter(2)
 _admitted: list[None] = []
 
 
-async def limited(read: Callable[[], list[float]]) -> list[float]:
+async def limited(read: Callable[[], T]) -> T:
     # Counted here: run_sync yields before it queues, so a burst would pass a check of the queue.
     if len(_admitted) >= _ADMITTED_MAX:
         raise AudioInputError(429, "Too many waveforms are being drawn. Try again in a moment.")
@@ -55,19 +55,24 @@ class _Timed:
 
 
 def file_peaks(handle: BinaryIO) -> list[float]:
-    """0..1 per bar. No ownership check here: the caller must have made it."""
+    return file_outline(handle)[0]
+
+
+def file_outline(handle: BinaryIO) -> tuple[list[float], float]:
+    """0..1 per bar, and the seconds. No ownership check here: the caller must have made it."""
     stat = os.fstat(handle.fileno())
     key = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
     cached = _cache.get(key)
     if cached is None:
         handle = _Timed(handle)
-        peaks = None
+        read = None
         if _is_pcm16(handle):
             try:
-                peaks = _wav_peaks(handle)
+                read = _wav_peaks(handle)
             except (wave.Error, EOFError, RuntimeError):
                 pass
-        cached = _scaled(_decoded_peaks(handle) if peaks is None else peaks)
+        peaks, seconds = _decoded_peaks(handle) if read is None else read
+        cached = _scaled(peaks), round(seconds, 3)
         if len(_cache) >= _CACHE_MAX:
             _cache.clear()
         _cache[key] = cached
@@ -102,13 +107,15 @@ def _is_pcm16(handle: BinaryIO) -> bool:
         return False
 
 
-def _wav_peaks(handle: BinaryIO) -> np.ndarray:
+def _wav_peaks(handle: BinaryIO) -> tuple[np.ndarray, float]:
     peaks = np.zeros(BARS)
     handle.seek(0)
     with wave.open(handle, "rb") as reader:
+        channels = reader.getnchannels()
         # A WAV written to a pipe names a length it does not have.
         size = os.fstat(handle.fileno()).st_size
-        total = min(reader.getnframes(), size // reader.getnchannels() // 2)
+        total = min(reader.getnframes(), size // channels // 2)
+        heard = 0
         for bar in range(BARS if total else 0):
             at = bar * total // BARS
             end = max(at + 1, (bar + 1) * total // BARS)
@@ -119,8 +126,9 @@ def _wav_peaks(handle: BinaryIO) -> np.ndarray:
                 if not block.size:
                     break
                 peaks[bar] = max(peaks[bar], int(block.max()), -int(block.min()))
+                heard = at + block.size // channels
                 at += _READ_FRAMES
-    return peaks / 32768
+        return peaks / 32768, heard / max(1, reader.getframerate())
 
 
 def _level(samples: np.ndarray) -> float:
@@ -130,10 +138,11 @@ def _level(samples: np.ndarray) -> float:
     return peak / -float(np.iinfo(samples.dtype).min) if samples.dtype.kind == "i" else peak
 
 
-def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
+def _decoded_peaks(handle: BinaryIO) -> tuple[np.ndarray, float]:
     av = load_av()
     levels, starts = array("d"), array("q")
     total = 0
+    seconds = 0.0
     handle.seek(0)
     try:
         with _av_open(av, handle) as container:
@@ -143,6 +152,7 @@ def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
                         starts.append(total)
                         levels.append(_level(frame.to_ndarray()))
                         total += frame.samples
+                        seconds += frame.samples / frame.sample_rate
     except AudioInputError:
         raise
     except UnreadableTrack as exc:
@@ -155,4 +165,4 @@ def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
         for bar in range(start * BARS // total, (end - 1) * BARS // total + 1):
             if peaks[bar] < level < math.inf:
                 peaks[bar] = level
-    return peaks
+    return peaks, seconds

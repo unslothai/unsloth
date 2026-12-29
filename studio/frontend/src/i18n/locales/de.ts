@@ -177,6 +177,7 @@ export const de = {
     modelReady: "{model} ist bereit zum Bearbeiten",
     failedModel: "{model} konnte nicht vorbereitet werden",
     moreModels: "Mit allen Modellen und Einstellungen bearbeiten",
+    getAnother: "Weiteres Modell herunterladen",
     thisComputer: "Dieser Computer",
     connected: "Verbunden",
     addReference: "Referenzbild hinzufügen",
@@ -1307,6 +1308,7 @@ export const de = {
     cancel: "Abbrechen",
     close: "Schließen",
     delete: "Löschen",
+    discard: "Verwerfen",
     done: "Fertig",
     error: "Fehler",
     export: "Exportieren",
@@ -3409,19 +3411,20 @@ export const de = {
       fullInstall: {
         label: "Installationstyp",
         description:
-          "Nur Chat (GGUF). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
+          "Schlanke Installation (GGUF). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
         descriptionMlx:
-          "Nur Chat (GGUF/MLX). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
+          "Schlanke Installation (GGUF/MLX). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
         descriptionCpu:
-          "Nur Chat (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
+          "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
         confirmTitle: "Auf die vollständige Installation upgraden?",
         confirmDescription:
-          "Diese Nur-Chat-Installation führt GGUF-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Diese schlanke Installation führt GGUF-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmDescriptionMlx:
-          "Diese Nur-Chat-Installation führt GGUF/MLX-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Diese schlanke Installation führt GGUF/MLX-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmDescriptionCpu:
-          "Diese Nur-Chat-Installation führt GGUF-Modelle aus. Auf diesem Rechner wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation PyTorch für die CPU und ermöglicht damit Training auf der CPU. CPU-Training ist deutlich langsamer als GPU-Training. Sie benötigt mindestens 5 GB Speicherplatz und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Diese schlanke Installation führt GGUF-Modelle aus. Auf diesem Rechner wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation PyTorch für die CPU und ermöglicht damit Training auf der CPU. CPU-Training ist deutlich langsamer als GPU-Training. Sie benötigt mindestens 5 GB Speicherplatz und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+        runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
         confirmAction: "Upgraden",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
@@ -3434,8 +3437,6 @@ export const de = {
         confirmTitle: "Diese Installation reparieren?",
         confirmDescription:
           "Stoppt den Server und führt das Installationsprogramm erneut aus, wodurch PyTorch für die GPU dieses Rechners neu installiert wird. Chats und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
-        confirmDescriptionChatOnly:
-          "Stoppt den Server und führt das Installationsprogramm erneut aus. Dies ist eine Nur-Chat-Installation, daher upgradet das Installationsprogramm sie auch auf die vollständige Installation mit PyTorch, insgesamt mehrere Gigabyte. Chats und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmAction: "Jetzt reparieren",
         recommendedTorch:
           "Reparatur empfohlen: Diese Installation hat PyTorch {torch}, älter als das verwaltete {managedTorch}, auf dem GPUs der RTX-50-Serie unterstützt werden.",
@@ -6683,6 +6684,11 @@ export const de = {
       knowledgeBaseHint: "Dokumente, die neue Chats vor dem Antworten durchsuchen.",
       noKnowledgeBase: "Keine",
       missingKnowledgeBase: "Eine Wissensdatenbank, die nicht mehr existiert",
+      folder: "Ordner",
+      folderHint: "Neue Chats teilen sich die Dateien, Quellen und den Arbeitsordner dieses Projekts.",
+      noFolder: "Keiner",
+      newFolder: "Neuer Ordner",
+      missingFolder: "Ein Ordner, der nicht mehr existiert",
       replyLanguage: "Antwortsprache",
       replyLanguageHint: "Leer lassen, um in der Sprache der jeweiligen Nachricht zu antworten.",
       replyLanguagePlaceholder: "Zum Beispiel: Spanisch",
@@ -7971,7 +7977,7 @@ export const de = {
     checking: "Wird geprüft...",
     installPrompt: "Klicken Sie auf „Los geht’s“, um Unsloth zu installieren.",
     getStarted: "Los geht’s",
-    chatOnly: "Nur Chat: kleinere Installation, kein Training",
+    includeTraining: "Training mitinstallieren (etwa 5 GB). Es lässt sich später hinzufügen.",
     installLocation: "Installationsort:",
     changeLocation: "Ändern",
     useDefaultLocation: "Standard verwenden",
@@ -8011,6 +8017,7 @@ export const de = {
         "PyTorch und seine Bibliotheken werden für die GPU dieses Rechners heruntergeladen. Dies kann mehrere Minuten dauern.",
       wontTakeLong: "Das dauert nicht lange.",
       upgradeFailed: "Upgrade auf die vollständige Installation nicht möglich",
+      keepCurrent: "Unsloth ohne das Upgrade weiter nutzen",
       updateFailed: "Update fehlgeschlagen",
     },
     closing: "Unsloth Desktop wird geschlossen...",
@@ -8269,6 +8276,7 @@ export const de = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Training",
+      trainLater: "Training (später hinzufügbar)",
       image: "Bilder",
       video: "Videos",
     },
@@ -8462,6 +8470,9 @@ export const de = {
       retrySend: "Bitte sende die Nachricht erneut.",
       waitingForResponse: "Warten, bis die aktuelle Antwort fertig ist",
       waitingForImages: "Warten auf abgelegte Bilder",
+      waitingForPhoto: "Dein Foto wird vorbereitet…",
+      editedPhotoNotKept:
+        "Dieser Browser kann dein bearbeitetes Foto nicht aufbewahren. Sende die Nachricht, bevor du die Seite neu lädst, oder füge das Foto später erneut an.",
       waitingForAudio: "Warten auf abgelegtes Audio",
       waitingForVideo: "Warten auf abgelegtes Video",
       waitingForSettings: "Einstellungen dieses Chats werden geladen",
@@ -9551,6 +9562,7 @@ export const de = {
       noModels: "Keine Modelle",
       ggufMlxOnly: "Dieses Gerät führt nur GGUF- und MLX-Modelle aus.",
       ggufOnly: "Dieses Gerät führt nur GGUF-Modelle aus.",
+      needsFullInstall: "Diese Installation führt GGUF-Modelle aus. Safetensors-Modelle brauchen die vollständige Installation.",
     },
     connections: {
       fallbackName: "Anbieter",
@@ -9774,6 +9786,7 @@ export const de = {
   chatExtras: {
     edits: {
       note: "Aus den Bearbeitungsaufrufen des Chats, nicht von der Festplatte gelesen",
+      scopeNote: "Dateien, die dieser Chat bearbeitet hat. Nur durch Befehle geänderte Dateien sind nicht aufgeführt.",
       filesOne: "1 Datei",
       files: "{count} Dateien",
       added: "Von diesem Chat erstellt",
@@ -9799,6 +9812,7 @@ export const de = {
       filter: "Dateien filtern",
       noMatch: "Keine passenden Dateien",
       binary: "Binärdatei, kein Text zum Vergleichen",
+      noLines: "Diese Änderung lässt sich nicht zeilenweise anzeigen",
       loadFailed: "Diese Änderung konnte nicht geladen werden",
       firstFiles: "Die ersten {count} Dateien werden angezeigt",
       onlyRenamed: "Umbenannt, sonst nichts geändert",

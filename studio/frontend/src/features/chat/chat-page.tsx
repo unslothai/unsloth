@@ -94,7 +94,7 @@ import {
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
-import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import { modelIdsMatch, servedCheckpoint, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
@@ -110,7 +110,7 @@ import {
   useNativePathLeasesSupported,
 } from "@/features/native-intents";
 import { useMarkChatCompare } from "@/features/chat-background";
-import { isNpuModelId } from "@/features/npu";
+import { isNpuModelId, useNpuCatalogStore, useNpuStatus } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { isTauri } from "@/lib/api-base";
 // These barrels export only pages, so status comes from api to keep pages out of the chat chunk.
@@ -233,8 +233,12 @@ import {
 import { WorkspaceBridges } from "./workspace-surfaces";
 import { ChatModelNotice } from "./components/chat-model-notice";
 import {
+  chatModelLoadedTarget,
+  chatModelSelectableId,
   chatModelSwitchMeta,
   type ChatModelSwitchTarget,
+  resolveChatModelSwitchTarget,
+  stepConnectedModelInLocalChat,
 } from "./components/chat-model-notice-switch";
 import { LiveContextUsageBar } from "./components/live-context-usage-bar";
 import { resolveModelCatalogEntry } from "./model-catalog";
@@ -252,7 +256,7 @@ import {
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
-import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
+import { CastChip, CharacterStage, ChatViewMenu, onlyOwnModelsAnswer, requestCastReveal } from "@/features/characters";
 import { Spinner } from "@/components/ui/spinner";
 import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
@@ -351,6 +355,7 @@ import {
   resolvePreserveThinkingOnLoad,
   takeEffortDisplacedByPin,
   useChatRuntimeStore,
+  withChatOwnedSettings,
 } from "./stores/chat-runtime-store";
 import {
   cancelContextBreakdownRefresh,
@@ -398,6 +403,7 @@ import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
 import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { trackLocalPick } from "./utils/local-pick";
 import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
@@ -4299,6 +4305,7 @@ export function ChatPage({
       }
       if (wantManagerStaging) {
         const intent = readModelLoadEpochs().intent;
+        useChatRuntimeStore.setState(({ localPick }) => (localPick?.id === selection.id ? { localPick: null } : {}));
         setPendingHubAutoLoad((current) =>
           current &&
           current.intent === intent &&
@@ -4345,6 +4352,8 @@ export function ChatPage({
       ) {
         return;
       }
+      // Picked by hand, so it stands even if its chat was saved or opened again meanwhile.
+      userPickCountRef.current += 1;
       void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
     },
     [stageOrLoad, readModelLoadEpochs],
@@ -4582,9 +4591,15 @@ export function ChatPage({
     return () => useChatRuntimeStore.setState({ chatOwnsModel: false });
   }, [chatOwnsModel]);
   const picksAtOpenRef = useRef(0);
+  const leftConnectedModelRef = useRef("");
+  const leaveConnectedModelRef = useRef<(own: ChatModelSwitchTarget) => void>(() => undefined);
   // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
   useLayoutEffect(() => {
+    if (noticeOpenKey && shownDraftRef.current?.threadId === noticeOpenKey) return;
     picksAtOpenRef.current = userPickCountRef.current;
+  }, [noticeOpenKey]);
+  useLayoutEffect(() => {
+    leftConnectedModelRef.current = "";
   }, [noticeOpenKey]);
   const handleCheckpointChange = useCallback(
     (
@@ -4593,20 +4608,15 @@ export function ChatPage({
         adoptOnly?: boolean;
         stillWanted?: () => boolean;
       },
-    ) => {
+    ): Promise<void> | undefined => {
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
       if (!meta?.adoptOnly) userPickCountRef.current += 1;
       if (!value) return;
-      // NPU has no adopt path and always loads; an external switch would cancel a load.
       if (
         meta?.adoptOnly &&
-        (isNpuModelId(value) ||
-          (isExternalModelId(value) &&
-            (modelOperationInProgress ||
-              loadingModel ||
-              meta.stillWanted?.() === false)))
+        (isNpuModelId(value) || (isExternalModelId(value) && meta.stillWanted?.() === false))
       ) {
         return;
       }
@@ -4638,10 +4648,11 @@ export function ChatPage({
         return;
       }
       if (isExternalSelection) {
-        const externalIntentId = invalidatePendingModelSelection();
+        const besideLoad = meta?.adoptOnly === true && (isActiveModelLoad || localPicksInFlightRef.current > 0);
+        const externalIntentId = besideLoad ? null : invalidatePendingModelSelection();
         let externalCapabilityPatch: Partial<ReturnType<typeof useChatRuntimeStore.getState>> | null = null;
         // Stop an in-flight local load or it overwrites these fields; invalidate first so a parked preflight yields.
-        if (isActiveModelLoad) {
+        if (isActiveModelLoad && externalIntentId !== null) {
           void cancelLoadingForReplacement(externalIntentId).then((stopped) => {
             if (!isModelSelectionIntentCurrent(externalIntentId)) return;
             if (!stopped) {
@@ -4732,6 +4743,16 @@ export function ChatPage({
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
       const intentAtStart = readModelLoadEpochs().intent;
+      // From the click on, or a message sent during the reads below goes to the model selected before.
+      let endPick = () => {};
+      const downloadsFirst = wantsDownloadManagerStaging({ ...meta, id: value, isDownloaded: meta?.isDownloaded || isSameLoadedModel });
+      if (userPick && !downloadsFirst) {
+        void trackLocalPick(
+          { id: value, ggufVariant: meta?.ggufVariant },
+          () => new Promise((resolve) => (endPick = resolve)),
+          true,
+        );
+      }
       const pickConfig =
         meta?.config || meta?.adoptOnly
           ? null
@@ -4742,7 +4763,7 @@ export function ChatPage({
               () => rememberedConfigFor({ id: value, ggufVariant: meta?.ggufVariant }),
             );
       // Restore the chat's own effort where the load applies its fields: anything after can abort.
-      void (async () => {
+      return (async () => {
         let showImageCompatibilityWarning = false;
         if (view.mode === "single" && activeThreadId) {
           const thread = await getStoredChatThread(activeThreadId);
@@ -4801,6 +4822,7 @@ export function ChatPage({
         await stageOrLoad(selection);
       })().finally(() => {
         if (userPick) localPicksInFlightRef.current -= 1;
+        endPick();
       });
     },
     [
@@ -4848,6 +4870,8 @@ export function ChatPage({
           withoutNamedQuant(value, variant),
           variant,
         );
+      } else if (value) {
+        persistChatModelSelection.noteUnsent(store.activeThreadEpoch, value);
       }
       handleCheckpointChange(value, meta);
     },
@@ -5292,15 +5316,20 @@ export function ChatPage({
       if (openThreadId && persistChatModelSelection.isPending(openThreadId)) {
         return persistChatModelSelection.whenSettled(openThreadId);
       }
-      handleCheckpointChange(target.modelId, {
+      const wanted = () =>
+        stillWanted() &&
+        userPickCountRef.current === picks &&
+        (isExternalModelId(target.modelId) || localPicksInFlightRef.current === 0) &&
+        !(openThreadId && persistChatModelSelection.isPending(openThreadId));
+      const adopted = handleCheckpointChange(target.modelId, {
         ...chatModelSwitchMeta(target, loraModels),
         isDownloaded: true,
         adoptOnly: true,
-        stillWanted: () =>
-          stillWanted() &&
-          userPickCountRef.current === picks &&
-          localPicksInFlightRef.current === 0 &&
-          !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
+        stillWanted: wanted,
+      });
+      // A copy loaded with other settings is not adopted, so the chat still has to leave a connected model.
+      void Promise.resolve(adopted).then(() => {
+        if (wanted()) leaveConnectedModelRef.current(target);
       });
       return null;
     },
@@ -5348,19 +5377,79 @@ export function ChatPage({
   useEffect(() => {
     restoreNewChatModelRef.current = restoreNewChatModel;
   }, [restoreNewChatModel]);
+  const loraInventorySettled = useChatRuntimeStore((state) => state.loraInventorySettled);
+  const onDeviceListed = localModelInventory.localModels.ready && loraInventorySettled;
+  const npuModels = useNpuCatalogStore((state) => state.models);
+  const [npuStatus] = useNpuStatus(false);
+  const onDeviceModelIds = useMemo(
+    () =>
+      new Set([
+        ...localModelInventory.localModels.rows.flatMap((row) => (row.partial ? [] : [row.id, row.path])),
+        ...lorasFromStore.map((lora) => lora.id),
+      ]),
+    [localModelInventory.localModels.rows, lorasFromStore],
+  );
+  const npuUnavailable =
+    npuStatus?.supported === false ||
+    (npuStatus?.ready === false && (npuStatus.state === "idle" || npuStatus.state === "failed"));
   useEffect(() => {
+    leaveConnectedModelRef.current = (own) => {
+      if (isExternalModelId(own.modelId)) return;
+      const store = useChatRuntimeStore.getState();
+      const { checkpoint } = store.params;
+      const loaded = chatModelLoadedTarget(own, store.loadedModels);
+      const npu = isNpuModelId(own.modelId);
+      const next = stepConnectedModelInLocalChat({
+        checkpoint,
+        left: leftConnectedModelRef.current,
+        onDevice:
+          loaded !== null ||
+          (npu
+            ? !npuUnavailable && npuModels?.some((model) => model.model_path === own.modelId && model.downloaded) === true
+            : chatModelSelectableId(own.modelId, onDeviceModelIds) !== null),
+        listed: npu ? npuUnavailable || npuModels !== null : onDeviceListed,
+      });
+      leftConnectedModelRef.current = next.left;
+      if (next.checkpoint === checkpoint) return;
+      if (next.checkpoint) {
+        handleCheckpointChange(next.checkpoint, { source: "external", adoptOnly: true });
+        return;
+      }
+      const { reasoningEnabled, toolsEnabled, codeToolsEnabled, webFetchToolsEnabled } = withChatOwnedSettings(store);
+      store.clearCheckpoint({ persist: false, preserveChatRuns: true });
+      useChatRuntimeStore.setState({ reasoningEnabled, toolsEnabled, codeToolsEnabled, webFetchToolsEnabled });
+      void refresh({
+        includeLoras: false,
+        preserveIdleUnloaded: true,
+        ...(loaded && { adopting: servedCheckpoint(store.loadedModels, loaded.modelId, loaded.ggufVariant) }),
+      });
+    };
+  }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, npuModels, npuUnavailable, refresh]);
+  useEffect(() => {
+    if (modelOperationInProgress) leftConnectedModelRef.current = "";
     if (!noticeOpenKey || modelOperationInProgress) return;
     let open = true;
-    void getStoredChatThread(noticeOpenKey)
-      .then((thread) => {
-        const picked = userPickCountRef.current !== picksAtOpenRef.current;
-        if (open && thread && !thread.modelId && !picked) restoreNewChatModelRef.current();
-      })
-      .catch(() => undefined);
+    const asOpened = () => open && userPickCountRef.current === picksAtOpenRef.current;
+    void (async () => {
+      await persistChatModelSelection.whenSettled(noticeOpenKey);
+      const { loadedModels } = useChatRuntimeStore.getState();
+      const [thread, answersElsewhere] = await Promise.all([
+        getStoredChatThread(noticeOpenKey),
+        onlyOwnModelsAnswer(noticeOpenKey, loadedModels).catch(() => false),
+      ]);
+      if (!thread || !asOpened()) return;
+      if (!thread.modelId) {
+        restoreNewChatModelRef.current();
+        return;
+      }
+      const own = resolveChatModelSwitchTarget({ modelId: thread.modelId, ggufVariant: thread.modelGgufVariant });
+      if (answersElsewhere || chatModelLoadedTarget(own, useChatRuntimeStore.getState().loadedModels)) return;
+      leaveConnectedModelRef.current(own);
+    })().catch(() => undefined);
     return () => {
       open = false;
     };
-  }, [noticeOpenKey, modelOperationInProgress]);
+  }, [noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds, npuModels, npuUnavailable]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {

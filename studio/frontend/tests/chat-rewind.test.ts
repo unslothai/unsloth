@@ -172,6 +172,13 @@ test("the preview and the rewind both name the turns that are not on screen", ()
   assert.match(dialog, /hidden_turn_ids: hiddenTurnIds,\s*dry_run: false,/);
 });
 
+test("a rewind of files and its undo refresh the side panel", () => {
+  const dialog = readSrc("components/assistant-ui/rewind-dialog.tsx");
+  assert.match(dialog, /rewindChatThread\(\.\.\.args\)\.finally\(rereadProject\)/);
+  assert.equal(dialog.match(/restoreFiles\(remoteId, \{[^}]*dry_run: false/g)?.length, 2);
+  assert.doesNotMatch(dialog, /rewindChatThread\(remoteId, \{[^}]*dry_run: false/);
+});
+
 test("an all-skipped rewind still says which files stay, though it skips the dialog", () => {
   const dialog = readSrc("components/assistant-ui/rewind-dialog.tsx");
   const effect = dialog.slice(dialog.indexOf("const conversationOnly ="));

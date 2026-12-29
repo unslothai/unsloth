@@ -447,7 +447,9 @@ def _delete_gguf_variant_from_repos(
                 target_repo,
                 lambda name: name in package_files or _is_main_gguf_filename(name),
             )
-            if match[2] in package_files or _main_key(match[0], main_keys) in wanted_keys
+            if match[2] in package_files
+            or _main_key(match[0], main_keys) in wanted_keys
+            or gguf_variant_family(match[2]).lower() == variant.strip().lower()
             if match[2] not in protected
         ]
         selected_families.update(

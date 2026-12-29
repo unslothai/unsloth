@@ -1247,6 +1247,41 @@ def _native_lora_family(family: Optional[str]) -> str:
     return next((base for base in ("flux.1", "flux.2", "flux.3") if fam.startswith(base)), fam)
 
 
+_FLUX3_QKV_RE = re.compile(r"^(.+\.)qkv(\..+)$")
+
+
+def _flux3_split_names(key: str) -> list[str]:
+    fused = _FLUX3_QKV_RE.match(key)
+    return [f"{fused[1]}{c}_proj{fused[2]}" for c in "qkv"] if fused else [key]
+
+
+def _flux3_split_qkv_header(header: dict) -> dict:
+    """The engine has no qkv layer. The three names share A's bytes, which sd.cpp reads and strict safetensors refuses."""
+    out: dict = {}
+    for key, info in header.items():
+        names = _flux3_split_names(key)
+        parts = [info] * len(names)
+        if len(names) == 3 and re.search(r"\.(?:lora_B|lora_up)\.", key):
+            rows, *rest = info["shape"]
+            start, end = info["data_offsets"]
+            size = (end - start) // 3
+            if rows % 3 or size * 3 != end - start:
+                raise ValueError("a qkv layer that is not three equal parts")
+            parts = [
+                {
+                    **info,
+                    "shape": [rows // 3, *rest],
+                    "data_offsets": [start + i * size, start + (i + 1) * size],
+                }
+                for i in range(3)
+            ]
+        for name, part in zip(names, parts):
+            if name in out or (len(names) == 3 and name in header):
+                raise ValueError("two tensors name the same layer")
+            out[name] = part
+    return out
+
+
 def _dotted_kohya_name(name: str, fam: str) -> str:
     for prefix in _KOHYA_LORA_PREFIXES:
         if name.startswith(prefix):
@@ -1451,6 +1486,12 @@ def _check_native_lora(
         raise LoraSelectionError(
             f"{name} adapts Krea 2's q, k and v as one layer, which the native sd.cpp engine cannot apply."
         )
+    if _native_lora_family(family) == "flux.3" and any(
+        re.search(r"\.qkv\.(?:lokr|hada)_", key) for key in stems
+    ):
+        raise LoraSelectionError(
+            f"{name} adapts q, k and v as one layer with a LoKr / LoHa, which the {engine} engine cannot apply to {family}."
+        )
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
         raise LoraSelectionError(
@@ -1554,6 +1595,41 @@ _BAD_HEADER_ERRORS = (
 )  # fmt: skip
 
 
+def file_stamp(path: Any) -> Optional[tuple[int, int]]:
+    """Size and mtime, not inode or ctime: network drives renumber inodes, and a new hard link moves ctime."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def replaced_files(read: Optional[dict], paths: Iterable[str]) -> set[str]:
+    changed = set()
+    for path in dict.fromkeys(paths):
+        then, now = (read or {}).get(path), file_stamp(path)
+        if then is None or now is None or tuple(then) == now:
+            continue
+        try:
+            header_len, header = _read_safetensors_header(path)
+            _tensor_data_end(header, os.path.getsize(path) - 8 - header_len)
+        except (OSError, *_BAD_HEADER_ERRORS) as exc:
+            raise LoraSelectionError(
+                f"The file of the LoRA {Path(path).stem} changed and is incomplete. If it is still being written, "
+                "generate again when that is done."
+            ) from exc
+        changed.add(path)
+    return changed
+
+
+def refuse_rewritten(read: Optional[dict]) -> None:
+    for path, then in (read or {}).items():
+        if file_stamp(path) not in (None, tuple(then)):
+            raise LoraSelectionError(
+                f"The file of the LoRA {Path(path).stem} was written while Studio read it. Generate again."
+            )
+
+
 def write_native_lora_copy(
     src: str,
     dst: Path,
@@ -1578,9 +1654,18 @@ def write_native_lora_copy(
             raise ValueError("two tensors name the same layer")
         if known:
             _check_native_lora(original, family, name, flux2_inner_dim)
+        flux3 = _native_lora_family(family) == "flux.3"
+        if flux3:
+            header = _flux3_split_qkv_header(header)
         extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
         scales = {
-            **{native_lora_key(k, family): v for k, v in _metadata_scales(original).items()},
+            **{
+                key: v
+                for k, v in _metadata_scales(original).items()
+                for key in (_flux3_split_names if flux3 else lambda k: [k])(
+                    native_lora_key(k, family)
+                )
+            },
             **_rank_one_scales(src, 8 + header_len, header),
         }
         scale_bytes = struct.pack(f"<{len(scales)}f", *scales.values())
@@ -1823,6 +1908,11 @@ def lora_unavailable_reason(
     if engine == "sd_cpp":
         if fam in NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
+        from .torch_free import torch_absent, torch_required_for
+
+        if torch_absent() and diffusers_lora_family_supported(fam):
+            # The page finds this refusal by the engine sentence, so it stays in front.
+            return f"The native sd.cpp engine cannot apply LoRAs to {name}. {torch_required_for('That')}"
         if fam == "minimax-h3-image":
             return (
                 f"The native sd.cpp engine cannot apply LoRAs to {name}. LoRAs need the diffusers engine: load "

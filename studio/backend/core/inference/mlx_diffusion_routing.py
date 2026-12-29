@@ -607,6 +607,8 @@ class RoutedMlxEngine:
         try:
             kwargs = self._diffusers_load_kwargs()
             repo_id = kwargs.pop("repo_id")
+            if "hf_token" in kwargs:  # Load again on the same model may have brought another one
+                kwargs["hf_token"] = getattr(mlx._state, "hf_token", kwargs["hf_token"])
             if cancel.is_set() or self._epoch != epoch:
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 

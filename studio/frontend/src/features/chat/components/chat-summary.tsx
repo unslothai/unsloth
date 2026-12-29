@@ -76,6 +76,7 @@ import {
   moveSection,
   threadSources,
 } from "../lib/chat-summary";
+import { stillChanged } from "../lib/chat-edits";
 import { setSummaryOrder, useSummaryOrder } from "../stores/summary-order-store";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
@@ -789,7 +790,7 @@ function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: 
 function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
   const t = useT();
   const { projectId, refresh, state } = git;
-  const edits = useChatEdits();
+  const edits = stillChanged(useChatEdits());
   const pulls = usePullRequests(projectId, state, refresh);
   const counts = useUncommittedCounts(projectId, state, refresh);
   const dismissed = usePullStore((store) => store.dismissed);

@@ -1136,6 +1136,9 @@ class ContextParallelManager:
             self.mesh = layout.cp_mesh
             return
         self.layout = None
+        from .nccl_env import share_default_group_timeout
+
+        share_default_group_timeout()
         world_size = dist.get_world_size()
         # FSDP2 shards over dp_shard x cp; CP peers see other tokens, so grads reduce like DP.
         self.device_mesh = DeviceMesh(

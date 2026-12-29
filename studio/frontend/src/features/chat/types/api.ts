@@ -174,6 +174,7 @@ export interface GgufVariantDetail {
   update_available?: boolean;
   partial?: boolean;
   dependency_key?: string | null;
+  audio_tools?: string[] | null;
   engram_precision?: string | null;
   engram_ready?: string[];
 }
@@ -247,6 +248,7 @@ export interface LoadModelResponse {
   is_audio?: boolean;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   audio_device_fallback?: "cpu" | null;
   has_audio_input?: boolean;
   has_video_input?: boolean;
@@ -374,6 +376,7 @@ export interface InferenceStatusResponse {
   is_diffusion?: boolean;
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
+  audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
   is_audio?: boolean;
@@ -381,6 +384,7 @@ export interface InferenceStatusResponse {
   audio_family?: string | null;
   audio_options?: unknown;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   audio_reference_text?: "required" | "optional" | "unused" | null;
   audio_options_by_workflow?: Record<string, unknown> | null;
   audio_workflow_tasks?: Record<string, string> | null;

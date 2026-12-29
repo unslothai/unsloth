@@ -146,13 +146,23 @@ def class_attribute_offenders(selectors: list[str]) -> list[str]:
     return [s for s in dict.fromkeys(selectors) if non_subject_class_attribute(s)]
 
 
-def offenders(selectors: list[str]) -> list[str]:
-    seen, out = set(), []
-    for sel in selectors:
-        if sel not in seen and non_subject_has(sel):
-            seen.add(sel)
+def members(selector_list: str) -> list[str]:
+    """``:is(A, B)`` and ``A, B`` are the same rule, and the build writes either: one entry per member."""
+    out = []
+    for sel in _split_top(selector_list):
+        if sel.startswith(":is(") and _matching(sel, 4) == len(sel) - 1:
+            out += members(sel[4:-1])
+        else:
             out.append(sel)
     return out
+
+
+def offenders(selectors: list[str]) -> list[str]:
+    return [
+        sel
+        for sel in dict.fromkeys(one for whole in selectors for one in members(whole))
+        if non_subject_has(sel)
+    ]
 
 
 def allowlist() -> set[str]:

@@ -5,6 +5,7 @@
 
 import contextlib
 import functools
+import inspect
 import os
 import sys
 import threading
@@ -153,6 +154,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
+
+from .import_fixes import fix_peft_seq2seq_generation_hook
+
+fix_peft_seq2seq_generation_hook()
+del fix_peft_seq2seq_generation_hook
 
 from .import_fixes import fix_transformers_torchao_buffer_init
 
@@ -697,10 +703,12 @@ class FastLanguageModel(FastCPUModel):
         handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         _drop_cpu_offload_kwargs(kwargs, "from_pretrained")
         try:
-            return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            model, tokenizer = _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
             _raise_if_transformers_too_old(error, handling)
             raise
+        _cpu_declare_own_mean_loss(model)
+        return model, tokenizer
 
     @staticmethod
     @seed_default_lora_init
@@ -717,7 +725,67 @@ class FastLanguageModel(FastCPUModel):
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
         keep_rope_out_of_ddp(model)
         _patch_cpu_mamba_lora(model)
+        _cpu_declare_own_mean_loss(model)
         return _attach_cpu_lora_gguf(model)
+
+
+def _cpu_declare_own_mean_loss(model):
+    """Trainer does not divide by the accumulation steps for a forward with **kwargs: tell it when the loss is a plain
+    mean. Marked as a guess, so apply_accepts_loss_kwargs_fix decides again."""
+    import ast
+    import inspect
+    import textwrap
+
+    head = model.get_base_model() if hasattr(model, "get_base_model") else model
+    state, guess = getattr(head, "__dict__", {}), "_unsloth_guessed_accepts_loss_kwargs"
+    if guess in state and state.get("accepts_loss_kwargs") == state[guess]:
+        del state["accepts_loss_kwargs"], state[guess]  # the forward may have changed since
+    if hasattr(head, "accepts_loss_kwargs"):
+        return
+    used = state.get("forward")
+    if used is None or (getattr(used, "__module__", None) or "").startswith("unsloth"):
+        used = type(head).forward  # our chunked loss wraps the class forward and runs only in SFT
+    try:
+        used = inspect.unwrap(used)
+        forward = ast.parse(textwrap.dedent(inspect.getsource(used))).body[0]
+        namespace = used.__globals__
+    except Exception:
+        return
+
+    def is_known_loss(name, func):
+        if name == "loss_function":
+            module = getattr(getattr(head, name, None), "__module__", None) or ""
+            return module.startswith(("transformers.loss", "unsloth"))
+        owner, *path = ast.unparse(func).split(".")
+        found = functools.reduce(lambda o, part: getattr(o, part, None), path, namespace.get(owner))
+        return found is torch.nn.CrossEntropyLoss or found is torch.nn.functional.cross_entropy
+
+    nodes = list(ast.walk(forward))
+    if any(
+        "num_items_in_batch" in [getattr(n, k, None) for k in ("arg", "id", "value")] for n in nodes
+    ):
+        return  # remote code can divide by it outside the loss call
+    own_mean = False
+    for call in (node for node in nodes if isinstance(node, ast.Call)):
+        name = getattr(call.func, "attr", getattr(call.func, "id", ""))
+        if "loss" not in name.lower() and name != "cross_entropy":
+            continue
+        if any(isinstance(arg, ast.Starred) for arg in call.args):
+            return
+        if len(call.args) > {"CrossEntropyLoss": 1, "cross_entropy": 3}.get(name, len(call.args)):
+            return
+        for keyword in call.keywords:
+            reduction = getattr(keyword.value, "value", None)
+            if keyword.arg in (None, "size_average", "reduce") or (
+                keyword.arg == "reduction" and reduction != "mean"
+            ):
+                return
+        if name in ("CrossEntropyLoss", "cross_entropy", "loss_function"):
+            if not is_known_loss(name, call.func):
+                return
+            own_mean = True
+    if own_mean:
+        state["accepts_loss_kwargs"] = state[guess] = False
 
 
 @loads_without_network
@@ -1740,13 +1808,19 @@ def _install_cpu_single_bos_prompts(cls):
     if original is None or getattr(original, "_unsloth_single_bos", False):
         return
     tokenize_prompts = _load_by_file("_cpu_single_bos", "utils", "single_bos.py").tokenize_prompts
+    turn = getattr(cls, "_generate_single_turn", None)
+    rest = (
+        (None, {})
+        if turn is None or "multimodal_fields" in inspect.signature(turn).parameters
+        else (None,)
+    )
 
     @functools.wraps(original)
     def _tokenize_prompts(self, prompts):
         if not prompts or not isinstance(prompts[0], str):
             return original(self, prompts)
         ids = tokenize_prompts(self.processing_class, prompts, return_tensors = None, padding = False)
-        return ids["input_ids"], None, {}
+        return (ids["input_ids"], *rest)
 
     _tokenize_prompts._unsloth_single_bos = True
     cls._tokenize_prompts = _tokenize_prompts

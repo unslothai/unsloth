@@ -95,9 +95,11 @@ def ep_env_mesh():
             )
         if cuda:
             torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        from ..nccl_env import init_default_process_group, share_default_group_timeout
+
         if not dist.is_initialized():
-            from ..nccl_env import init_default_process_group
             init_default_process_group("nccl" if cuda else "gloo")
+        share_default_group_timeout()
         ep, world = ep_env_size(), dist.get_world_size()
         tp, pp = _env_size("UNSLOTH_TP_SIZE"), _env_size("UNSLOTH_PP_SIZE")
         if world % (ep * tp * pp):
@@ -1738,7 +1740,8 @@ def _ep_save_entrypoints(level):
                 # a gathered state dict keeps every expert
                 with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
-            if kwargs.get("push_to_hub"):
+            push = kwargs.pop("push_to_hub", False)
+            if push and not _is_peft(level):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
             _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
@@ -1754,7 +1757,11 @@ def _ep_save_entrypoints(level):
                 finally:
                     _SAVING.pop()
 
-            return _tpn()._agree_write(write)
+            result = _tpn()._agree_write(write)
+            if push and dist.get_rank() == 0:
+                from ..save import say_lora_is_not_uploaded
+                say_lora_is_not_uploaded(kwargs.get("save_directory", args[0] if args else None))
+            return result
 
         save_pretrained._unsloth_ep_save = True
         level.save_pretrained = save_pretrained

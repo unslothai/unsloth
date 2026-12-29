@@ -167,6 +167,27 @@ def test_unhooked_blocks_are_as_they_were(compiled):
     assert torch.equal(_step(twin), want)
 
 
+def test_a_compile_that_fails_under_the_hooks_leaves_no_layer_behind(compiled):
+    import copy
+
+    from core.inference import diffusion_speed as ds
+
+    model, _graphs = compiled
+    ds.guard_compiled_blocks(model)
+    want = _step(model)
+    _hook(model)
+    model._unsloth_compile_guard.fail(RuntimeError("compile"), model)
+    assert torch.equal(_step(model), want)
+    dm._unhook_and_return(model, CPU, None)
+    assert not any("forward" in vars(b) for b in model.transformer_blocks)
+    assert all(b._compiled_call_impl is None for b in model.transformer_blocks)
+    twin = copy.deepcopy(model)
+    with torch.no_grad():
+        for p in model.transformer_blocks.parameters():
+            p.zero_()
+    assert torch.equal(_step(twin), want)
+
+
 def test_hooks_applied_again_by_diffusers_stay_in_use(compiled):
     """A LoKR change re-applies the hooks through diffusers."""
     from diffusers.hooks.group_offloading import _maybe_remove_and_reapply_group_offloading

@@ -72,7 +72,8 @@ test("hub inventory drops folder rows unless a caller opts in", () => {
     withUmbrellaFolderRows(rows, false).map((row) => row.repoId),
     [UMBRELLA],
   );
-  assert.equal(withUmbrellaFolderRows(rows, true).length, 2);
+  assert.deepEqual(withUmbrellaFolderRows([{ ...umbrella, bytes: 20_000 }, rows[1]], true), [rows[1]]);
+  assert.equal(withUmbrellaFolderRows([{ ...umbrella, bytes: 700_000_000 }, rows[1]], true).length, 2);
   assert.match(
     HUB_INVENTORY,
     /const includeUmbrellaFolders = options\.includeUmbrellaFolders \?\? false;/,

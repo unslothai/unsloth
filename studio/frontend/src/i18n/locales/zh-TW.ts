@@ -176,6 +176,7 @@ export const zhTW = {
     modelReady: "{model} 已可用於編輯",
     failedModel: "無法準備 {model}",
     moreModels: "使用所有模型和設定編輯",
+    getAnother: "下載其他模型",
     thisComputer: "這部電腦",
     connected: "已連線",
     addReference: "新增參考圖片",
@@ -1346,6 +1347,7 @@ export const zhTW = {
     cancel: "取消",
     close: "關閉",
     delete: "刪除",
+    discard: "捨棄",
     done: "完成",
     error: "錯誤",
     export: "匯出",
@@ -3442,19 +3444,20 @@ export const zhTW = {
       fullInstall: {
         label: "安裝類型",
         description:
-          "僅聊天（GGUF）。完整安裝會加入訓練、匯出、影片、safetensors 模型及更多圖片生成功能。",
+          "輕量安裝（GGUF）。完整安裝會加入訓練、匯出、影片、safetensors 模型及更多圖片生成功能。",
         descriptionMlx:
-          "僅聊天（GGUF/MLX）。完整安裝會加入訓練、匯出、影片、safetensors 模型及更多圖片生成功能。",
+          "輕量安裝（GGUF/MLX）。完整安裝會加入訓練、匯出、影片、safetensors 模型及更多圖片生成功能。",
         descriptionCpu:
-          "僅聊天（GGUF）。找不到支援的 GPU，因此完整安裝會加入 CPU 訓練。",
+          "輕量安裝（GGUF）。找不到支援的 GPU，因此完整安裝會加入 CPU 訓練。",
         action: "升級為完整安裝",
         confirmTitle: "要升級為完整安裝嗎？",
         confirmDescription:
-          "此「僅聊天」安裝可執行 GGUF 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
+          "此輕量安裝可執行 GGUF 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
         confirmDescriptionMlx:
-          "此「僅聊天」安裝可執行 GGUF/MLX 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
+          "此輕量安裝可執行 GGUF/MLX 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
         confirmDescriptionCpu:
-          "此「僅聊天」安裝可執行 GGUF 模型。這台電腦找不到支援的 GPU，因此完整安裝會加入 CPU 版的 PyTorch，以啟用 CPU 訓練。CPU 訓練比 GPU 訓練慢得多。這需要至少 5 GB 磁碟空間，並會重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
+          "此輕量安裝可執行 GGUF 模型。這台電腦找不到支援的 GPU，因此完整安裝會加入 CPU 版的 PyTorch，以啟用 CPU 訓練。CPU 訓練比 GPU 訓練慢得多。這需要至少 5 GB 磁碟空間，並會重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
+        runCommand: "結束 Unsloth，然後在安裝它的電腦上執行：",
         confirmAction: "升級",
         keywords:
           "完整安裝 升級 安裝類型 僅聊天 gguf 加入訓練 訓練 微調 pytorch torch 匯出 影片 圖片生成 safetensors full install upgrade chat only training fine-tune export video image generation",
@@ -3467,8 +3470,6 @@ export const zhTW = {
         confirmTitle: "要修復此安裝嗎？",
         confirmDescription:
           "停止伺服器並重新執行安裝程式，這會為這台電腦的 GPU 重新安裝最新支援版本的 PyTorch。聊天和設定都會保留。此程序可能需要幾分鐘。",
-        confirmDescriptionChatOnly:
-          "停止伺服器並重新執行安裝程式。由於這是「僅聊天」安裝，安裝程式也會將其升級為含 PyTorch 的完整安裝，總共需要下載數 GB 的資料。聊天和設定都會保留。此程序可能需要幾分鐘。",
         confirmAction: "立即修復",
         recommendedTorch:
           "建議修復：此安裝的 PyTorch {torch} 早於受管理的 {managedTorch}，而 RTX 50 系列 GPU 需要該版本才受支援。",
@@ -6638,6 +6639,11 @@ export const zhTW = {
       knowledgeBaseHint: "新聊天在回答前會搜尋的文件。",
       noKnowledgeBase: "無",
       missingKnowledgeBase: "已不存在的知識庫",
+      folder: "資料夾",
+      folderHint: "新聊天共用此專案的檔案、來源和工作資料夾。",
+      noFolder: "無",
+      newFolder: "新增資料夾",
+      missingFolder: "已不存在的資料夾",
       replyLanguage: "回覆語言",
       replyLanguageHint: "留空則以每則訊息的語言回覆。",
       replyLanguagePlaceholder: "例如：西班牙文",
@@ -7934,7 +7940,7 @@ export const zhTW = {
     checking: "正在檢查…",
     installPrompt: "若要安裝 Unsloth，請按一下「開始使用」。",
     getStarted: "開始使用",
-    chatOnly: "僅聊天：安裝較小，不含訓練功能",
+    includeTraining: "同時安裝訓練功能（約 5 GB），也可以稍後再加入。",
     installLocation: "安裝位置：",
     changeLocation: "變更",
     useDefaultLocation: "使用預設值",
@@ -7973,6 +7979,7 @@ export const zhTW = {
         "正在為這台電腦的 GPU 下載 PyTorch 及其程式庫。這可能需要數分鐘。",
       wontTakeLong: "很快就好。",
       upgradeFailed: "無法升級為完整安裝",
+      keepCurrent: "暫不加入，繼續使用 Unsloth",
       updateFailed: "更新失敗",
     },
     closing: "正在關閉 Unsloth Desktop…",
@@ -8228,6 +8235,7 @@ export const zhTW = {
       ram: "{size} GB 記憶體",
       chat: "聊天",
       train: "訓練",
+      trainLater: "訓練（可稍後加入）",
       image: "圖像生成",
       video: "影片生成",
     },
@@ -8409,6 +8417,9 @@ export const zhTW = {
       retrySend: "請重新傳送。",
       waitingForResponse: "正在等待目前的回應完成",
       waitingForImages: "正在等待拖入的圖片",
+      waitingForPhoto: "正在準備您的相片…",
+      editedPhotoNotKept:
+        "此瀏覽器無法保留您編輯過的相片。請在重新載入頁面前傳送訊息，或稍後重新附加相片。",
       waitingForAudio: "正在等待拖入的音訊",
       waitingForVideo: "正在等待拖入的影片",
       waitingForSettings: "正在載入此聊天的設定",
@@ -9449,6 +9460,7 @@ export const zhTW = {
       noModels: "沒有模型",
       ggufMlxOnly: "此裝置只能執行 GGUF 和 MLX 模型。",
       ggufOnly: "此裝置只能執行 GGUF 模型。",
+      needsFullInstall: "此安裝可執行 GGUF 模型。Safetensors 模型需要完整安裝。",
     },
     connections: {
       fallbackName: "供應商",
@@ -9672,6 +9684,7 @@ export const zhTW = {
   chatExtras: {
     edits: {
       note: "來自對話的編輯呼叫，而非從磁碟讀取",
+      scopeNote: "此對話編輯過的檔案。僅由指令變更的檔案不會列出。",
       filesOne: "1 個檔案",
       files: "{count} 個檔案",
       added: "由此對話建立",
@@ -9697,6 +9710,7 @@ export const zhTW = {
       filter: "篩選檔案",
       noMatch: "沒有相符的檔案",
       binary: "二進位檔案，沒有可比較的文字",
+      noLines: "無法逐行顯示此變更",
       loadFailed: "無法載入此變更",
       firstFiles: "顯示前 {count} 個檔案",
       onlyRenamed: "僅重新命名，沒有其他變更",

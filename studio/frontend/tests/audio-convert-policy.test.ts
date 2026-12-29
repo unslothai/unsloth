@@ -337,7 +337,7 @@ test("Use again re-uploads a conversion's kept source instead of its expiring up
   const api = readSrc("features/audio/api.ts");
   assert.match(
     api,
-    /export async function audioInputAlive\(inputId: string\)[\s\S]{0,300}?headers: \{ Range: "bytes=0-0" \} \}[\s\S]{0,160}?return response\.status !== 404;/,
+    /export async function audioFileAlive\([\s\S]{0,200}?headers: \{ Range: "bytes=0-0" \},[\s\S]{0,200}?return response\.status !== 404;/,
   );
   assert.doesNotMatch(api, /method: "HEAD"/);
 });

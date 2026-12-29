@@ -63,6 +63,10 @@ def _lokr(stem):
     return {f"{stem}.lokr_w1": torch.randn(4, 4), f"{stem}.lokr_w2": torch.randn(24, 8)}
 
 
+def _dotted(stem, rows):
+    return {**_low_rank(stem, rows, "lora_down", "lora_up"), f"{stem}.alpha": torch.tensor(4.0)}
+
+
 REFUSED = {
     "loha": (_loha("diffusion_model.double_blocks.0.img_attn.proj"), "is a LoHa file"),
     "loha kohya": (_loha("lora_unet_double_blocks_0_img_attn_proj"), "is a LoHa file"),
@@ -71,11 +75,8 @@ REFUSED = {
         {**_lokr(TO_Q), f"{TO_Q}.alpha": torch.tensor(1.0)},
         "is a LoKr file",
     ),
-    "dotted lora_down": (
-        {
-            **_low_rank(f"diffusion_model.{QKV}", 3 * DIM, "lora_down", "lora_up"),
-            f"diffusion_model.{QKV}.alpha": torch.tensor(4.0),
-        },
+    "dotted lora_down of another model": (
+        _dotted("diffusion_model.layers.0.attention.out", DIM),
         "lora_down after dotted layer names",
     ),
 }
@@ -91,9 +92,12 @@ def test_a_file_that_cannot_be_applied_says_so_in_plain_words(pipe, tmp_path, ki
     assert not pipe.get_list_adapters()
 
 
-@pytest.mark.parametrize("kind", ["lokr kohya", "dotted lora_down"])
-def test_a_bad_alpha_keeps_its_own_error(pipe, tmp_path, kind):
-    state = dict(REFUSED[kind][0])
+@pytest.mark.parametrize(
+    "state",
+    [REFUSED["lokr kohya"][0], _dotted(f"diffusion_model.{QKV}", 3 * DIM)],
+    ids = ["lokr kohya", "dotted lora_down"],
+)
+def test_a_bad_alpha_keeps_its_own_error(pipe, tmp_path, state):
     stem = next(iter(state)).split(".lo")[0]
     path = str(tmp_path / "file.safetensors")
     save_file({**state, f"{stem}.alpha": torch.tensor(-1.0)}, path)
@@ -124,6 +128,13 @@ def test_only_a_fault_of_the_file_is_reworded(monkeypatch, pipe, tmp_path, error
     expected = LoraSelectionError if words == "quantized model" else type(error)
     with pytest.raises(expected, match = words):
         lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+
+
+def test_a_dotted_lora_down_file_of_this_model_loads(pipe, tmp_path):
+    path = str(tmp_path / "file.safetensors")
+    save_file(_dotted(f"diffusion_model.{QKV}", 3 * DIM), path)
+    lora_files.load_adapter(pipe, path, "my_style", "flux.2-klein")
+    assert pipe.get_list_adapters() == {"transformer": ["my_style"]}
 
 
 @pytest.mark.parametrize("magnitude", [False, True])

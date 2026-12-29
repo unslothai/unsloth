@@ -13,6 +13,12 @@ export const previewBlur = (progress: number | null, most: number) => ({
   filter: `blur(${Math.round((1 - (progress ?? 0)) * most)}px)`,
 });
 
+export function runText({ label, steps, left, progress }: Omit<WallPending, "id" | "ratio">): string {
+  if (steps) return [`Step ${steps[0]} of ${steps[1]}`, left].filter(Boolean).join(" · ");
+  const part = progress !== null && progress < 1 && !label.includes("%") ? `${Math.round(progress * 100)}%` : null;
+  return [label.replace(" \u2022 ", " · "), part].filter(Boolean).join(" · ");
+}
+
 export function RunViewer({
   tile,
   noun,
@@ -38,11 +44,14 @@ export function RunViewer({
       footer={
         <output className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5 text-ui-13 font-medium">
           <StopRing progress={tile.progress} square={false} />
-          <span className="min-w-0 truncate tabular-nums">{tile.label}</span>
+          <span className="min-w-0 truncate tabular-nums">{runText(tile)}</span>
         </output>
       }
     >
-      <span className="create-develop block size-full overflow-hidden">
+      <span
+        data-covered={tile.preview ? "" : undefined}
+        className="create-develop block size-full overflow-hidden"
+      >
         <img
           src={tile.preview ?? blank(tile.ratio)}
           alt=""

@@ -330,6 +330,24 @@ PROFILES = {
         "free_mib": 108777,
         "ram_mib": 32406,
         "avail_mib": 24576,
+        "wddm": {
+            "own": 98304,
+            "shared_total": 16203,
+            "Dedicated Usage": 1500,
+            "Shared Usage": 300,
+        },
+    },
+    "xtx_filled": {
+        "total_mib": 24560,
+        "free_mib": 24410,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "wddm": {
+            "own": 24560,
+            "Dedicated Usage": 24253,
+            "Shared Usage": 0,
+            "Total Committed": 24253,
+        },
     },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
@@ -1080,6 +1098,7 @@ def cells(full = None):
         add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
+    add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2330,7 +2349,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     from core.inference import offload_layout as OL
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
-    L._linux_math_core_count = lambda *x, **k: phys
+    halves = PROFILES[cell["profile"]].get("halves")
+
+    def cores(
+        *_x,
+        halved = True,
+        **_k,
+    ):
+        return halves if halves and halved else phys
+
+    L._linux_math_core_count = cores
+    if hasattr(L, "_halved_p_cores"):
+        L._halved_p_cores.__defaults__ = (cores,)
     # The cells are x86 PCs without AMX, whatever machine plans them.
     L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
