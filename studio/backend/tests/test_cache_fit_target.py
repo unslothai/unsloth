@@ -986,7 +986,6 @@ def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
             assert target >= 880 and grow in env, (cid, target)
         else:
             assert target >= 832 and (pool in env or target >= 1093), (cid, target)
-            # Below 416 one long prompt may take 386 MiB more, unless it has no staging copies.
             bare = env.get("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX") == "0"
             groups = 320 if H.flag(argv, "--ubatch-size") in (None, "512") else 384
             least = (240 if env.get(grow) == "32" else groups) if bare else 416
@@ -1012,7 +1011,6 @@ def test_gemma_with_a_desktop_on_a_16gb_radeon_card_takes_the_settings_of_the_fr
     off = {"env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}}
     arms = {f"free{n}": {**card, "free_mib": n} for n in (13300, 14300, 15000, 15900)}
     arms |= {f"{arm}off": {**arms[arm], **off} for arm in ("free14300", "free15000")}
-    # One MiB apart: 16-bit K/V instead of 8-bit, and a mapped model file instead of one in the RAM.
     arms |= {f"free{n}": {**card, "free_mib": n} for n in (15394, 15395)}
     arms |= {f"ram{n}": {**arms["free15900"], "avail_mib": n} for n in (27752, 27753)}
     cell = "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r32|{}".format

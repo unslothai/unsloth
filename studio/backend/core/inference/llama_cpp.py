@@ -17242,7 +17242,6 @@ def _rocm_lend_fit_target_argv(
 _GEMMA_ROCM_FIT_TARGET_MIB = 768
 _GEMMA_ROCM_12GB_FIT_TARGET_MIB = 880
 _GEMMA_ROCM_12GB_FREE_MIB = (11 * 1024, 13 * 1024)
-# Every other size: with a desktop on a 12 GB card 880 left 231 MiB.
 _GEMMA_ROCM_ANY_FIT_TARGET_MIB = 944
 
 
@@ -17727,7 +17726,6 @@ def _prompt_free_floor_launch(
         ):
             return False
     if row.hip_archs and row.launch is None and str(env.get("LLAMA_KV_LEND") or "0") != "0":
-        # A launch that lends K/V keeps its own fit target (_QWEN4_ROCM_LEND_FIT_TARGET).
         return False
     if row.fit_target:
         if not _fit_target_in_row(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})), row):
@@ -19707,9 +19705,7 @@ _PROMPT_FREE_FLOORS = (
             ((11 * 1024, _KV_LEND_FREE_MIB[1]), 1536, 928, None),
         )
     ),
-    # Last: any other launch with the expert cache, so that no size of free memory is left without room.
-    # Before, 9 to 81 MiB of a 10 or 12 GB card stayed free with a desktop on it. No staging copies: with
-    # them a first 30K prompt took 386 MiB more.
+    # Last (rows match in order). No staging copies: with them a first 30K prompt took 386 MiB more.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -19724,13 +19720,9 @@ _PROMPT_FREE_FLOORS = (
             sets = ((_LM_WHOLE_MAX_ENV, "0"), *grow),
         )
         for kv, small, target, floor, grow in (
-            # 32K context: the groups need 150 to 290 MiB more buffer, the limit below would turn them off.
-            # The first group takes 140 MiB more once, with a micro-batch of 1024 a later one 102 MiB again:
-            # there 960 with a floor of 320 left 213 MiB.
             ("f16", True, 960, 320, ()),
             ("f16", False, 1024, 384, ()),
-            # Long context: a higher floor halves the prompt speed after a picture or a full context.
-            # With room for under 2 tokens of experts per layer llama.cpp looks them up on the CPU (0.68x).
+            # Long context: a higher floor halves prompt speed; under 2 tokens of experts per layer, CPU lookups run at 0.68x.
             (None, False, 912, 240, ((_LM_GROW_ENV, "32"), (_MOE_CACHE_DEVICE_ENV, "1"))),
         )
     ),
