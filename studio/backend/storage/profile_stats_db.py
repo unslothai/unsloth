@@ -251,7 +251,6 @@ def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
 
 
 def _fork_clones(conn, deleting: Optional[set[str]] = None) -> set[str]:
-    """Count inherited messages once, even after their source or a sibling disappears."""
     clones = {row[0] for row in conn.execute("SELECT message_id FROM chat_usage_clones")}
     keepers = {}
     inherited = []
@@ -268,7 +267,6 @@ def _fork_clones(conn, deleting: Optional[set[str]] = None) -> set[str]:
         if mid in clones:
             continue
         key = (source, stamp, role)
-        # A pruned original has no live row: the first sibling with this message owns it.
         owner = source if original else keepers.setdefault(key, thread)
         if owner != thread:
             clones.add(mid)
@@ -316,7 +314,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     if not thread_ids:
         return
     clones = _fork_clones(conn, thread_ids)
-    # A restored thread supersedes its archive. Retrying a delete of an absent id must not.
+    # Only a live thread supersedes its archive; retrying a delete of an absent id must not.
     conn.executemany(
         "DELETE FROM chat_usage_archive WHERE thread_id = ? AND EXISTS "
         "(SELECT 1 FROM chat_threads WHERE id = ?)",
@@ -350,7 +348,6 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     attachments,
                 )
             if inherited and not counted:
-                # After its source is gone, this fork counts as a chat but owns no messages.
                 yield tid, pair, None, 0, None, 0
 
     conn.executemany(
