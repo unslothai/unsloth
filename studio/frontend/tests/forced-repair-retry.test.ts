@@ -98,7 +98,6 @@ test("a failed upgrade can be left without running the installer again", () => {
     src,
     /const keepCurrentInstall = useCallback\(\(\) => \{\s*forcedRepairRef\.current = false;\s*retry\(\);/,
   );
-  // What that leaves retry with: no forced repair, so the preflight starts the server.
   const run = runRetry("repair-error", false, true);
   assert.deepEqual(run.repairs, []);
   assert.equal(run.preflights, 1);

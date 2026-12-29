@@ -25,7 +25,6 @@ export type DeviceSummary =
       appleSilicon: boolean;
       ramGb: number | null;
       train: boolean;
-      /** The full install adds it. */
       trainLater: boolean;
       image: boolean;
       video: boolean;
@@ -97,7 +96,6 @@ export function useDeviceSummary(): DeviceSummary {
     ramGb,
     train: !trainUnavailable,
     trainLater: trainUnavailable && trainLater,
-    // Without PyTorch the native engine makes the pictures.
     image: !chatOnly || trainLater,
     video: videoAvailable(chatOnly, hardware.videoSupported),
   };

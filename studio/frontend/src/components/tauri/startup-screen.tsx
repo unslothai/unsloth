@@ -40,7 +40,6 @@ interface StartupScreenProps {
   upgradingToFull?: boolean;
   onInstall: (options?: InstallOptions) => void;
   onRetry: () => void;
-  /** Leaves a failed upgrade and starts the install as it is. */
   onKeepCurrent: () => void;
   onRetryInstall: () => void;
   onApproveElevation: () => void;

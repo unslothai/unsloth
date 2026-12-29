@@ -1625,7 +1625,6 @@ mod tests {
         assert_eq!(vars(false, false, true), light);
         assert_eq!(vars(true, false, true), light);
         assert_eq!(vars(true, true, true), full);
-        // A full install repairs as before.
         assert_eq!(vars(true, false, false), full);
         assert_eq!(vars(true, true, false), full);
         assert_eq!(vars(false, false, false), vec![("UNSLOTH_NO_TORCH", "0")]);

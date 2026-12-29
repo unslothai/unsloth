@@ -273,7 +273,6 @@ def test_a_separate_linux_radeon_is_judged_by_its_own_memory(pc, monkeypatch, fr
         "amdgpu_vram_reading",
         lambda *_a, **_k: (int(free_mib) << 20, 16_384 << 20),
     )
-    # The Vulkan library's own figure is not asked for: it would say the opposite.
     flags, _ = pc([_row(0, 1_700 if on_card else 15_000)])
     assert ("--vae-on-cpu" not in flags) is on_card
 

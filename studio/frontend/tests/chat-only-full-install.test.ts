@@ -151,7 +151,6 @@ test("the desktop app leaves PyTorch out unless it is ticked, and a Mac keeps it
   );
   assert.match(source, /id="install-training"\s+checked=\{training\}/);
   assert.match(en.desktopStartup.includeTraining, /5 GB.*later/);
-  // The choice travels with every way out of the first screen.
   assert.equal(source.match(/onInstall\(\{[^}]*chatOnly \}\)/g)?.length, 3);
 });
 

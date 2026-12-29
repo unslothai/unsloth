@@ -183,8 +183,6 @@ class SttUnavailableError(RuntimeError):
 
 
 class SttTorchRequiredError(SttUnavailableError):
-    """An install without PyTorch: a refusal the page answers with the upgrade, not a broken server."""
-
     http_status = 400
 
     def __init__(self) -> None:

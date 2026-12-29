@@ -4,10 +4,8 @@
 import { create } from "zustand";
 
 interface FullInstallPrompt {
-  /** This window can add PyTorch: the app that manages the install, or its owner in the web app. */
   offerable: boolean;
   open: boolean;
-  /** The page to open once the upgrade has restarted the server. */
   openAfter: string | undefined;
 }
 
@@ -32,7 +30,6 @@ export function saysPyTorchIsMissing(text: unknown): boolean {
   return typeof text === "string" && MISSING_PYTORCH.test(text);
 }
 
-/** The button for a message about something the light install leaves out. */
 export function upgradeAction(
   openAfter?: string,
 ): { label: string; onClick: () => void } | undefined {

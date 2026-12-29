@@ -22794,7 +22794,6 @@ def _require_resolved_base_access(config) -> None:
 
 
 def _needs_absent_torch(config, engine: Optional[str]) -> bool:
-    """True when the Default engine would load this through Unsloth, which this install cannot import."""
     from core.inference.torch_free import torch_absent
 
     if (
@@ -30465,8 +30464,6 @@ def _resolve_serving_stt_engine(engine: Optional[str]) -> str:
     if resolved == "gguf":
         from core.inference import stt_ggml_sidecar
         from core.inference.torch_free import torch_absent
-
-        # Without PyTorch there is nothing to fall back to: whisper.cpp then says what is wrong with it.
         if not stt_ggml_sidecar.is_available() and not torch_absent():
             return "transformers"
     # mtmd models exist in no other engine, so there is no fallback.

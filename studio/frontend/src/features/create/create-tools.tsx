@@ -22,7 +22,6 @@ export interface CreateTool {
   hint?: string;
   busy?: boolean;
   gap?: boolean;
-  /** `blocked` only because the light install leaves PyTorch out. */
   needsPyTorch?: boolean;
 }
 

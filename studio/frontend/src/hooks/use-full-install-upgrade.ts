@@ -25,7 +25,6 @@ function useUpgradeController(): TauriRepairController | null {
   return isOwner ? BY_COMMAND : null;
 }
 
-/** Whether this window could add PyTorch at all, before anything is known about the hardware. */
 export function useFullInstallOffered(): boolean {
   const controller = useUpgradeController();
   return controller !== null && !controller.isExternalServer;

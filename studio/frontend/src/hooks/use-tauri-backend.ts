@@ -125,9 +125,7 @@ function externalConflictMessage(preflight: DesktopPreflightResult) {
 }
 
 interface RepairOptions {
-  /** Manual repair only: the installer instead of `studio update`. */
   forceInstaller?: boolean;
-  /** Adds PyTorch to a Chat only install; without it a repair keeps the kind of install. */
   fullInstall?: boolean;
   preflightReason?: string | null;
 }

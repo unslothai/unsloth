@@ -72,7 +72,6 @@ test("a measured chat-only host reaches /video and its own explanation", () => {
 test("a measured chat-only host is still redirected off /studio", () => {
   assert.equal(measuredChatOnly("/studio"), true);
   assert.equal(measuredChatOnly("/studio/runs"), true);
-  // Not without a word where the full install would bring it.
   assert.match(src, /if \(!preload && usePlatformStore\.getState\(\)\.chatOnlyReason === "no_torch"\) openFullInstall\(location\.pathname\);/);
 });
 

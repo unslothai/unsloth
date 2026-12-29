@@ -4821,7 +4821,6 @@ export function HubModelPicker({
     [catalog, downloadedSet, hostClass],
   );
 
-  // Named under the list, or nobody learns that they exist.
   const withFullInstall =
     hostClass === "torch-free" && catalog
       ? catalog.filter(

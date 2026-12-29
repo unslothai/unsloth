@@ -4,7 +4,6 @@
 import { createContext, useContext } from "react";
 
 export type TauriRepairController = {
-  /** Keeps a Chat only install Chat only. */
   repairInstall: () => Promise<void>;
   /** Adds PyTorch. `openAfter`: the page to open once the server is back. */
   upgradeToFull: (openAfter?: string) => Promise<void>;

@@ -141,7 +141,6 @@ def test_training_without_torch_is_refused_before_anything_is_prepared(monkeypat
     from models.training import DiffusionTrainingStartRequest
 
     monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
-    # The full install is the way there on a PC without a GPU too: the CPU backend runs on PyTorch.
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: False)
     monkeypatch.setattr(hw, "ensure_hardware_detected", lambda: pytest.fail("detected first"))
     route = _route()

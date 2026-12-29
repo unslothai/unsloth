@@ -269,7 +269,6 @@ def test_a_failed_import_of_a_missing_torch_names_the_full_install(monkeypatch, 
     for error in (missing, wrapped):
         said = failed_import_message(error, "Training", "own")
         assert said == (torch_free.torch_required_for("Training") if absent else "own")
-    # An audio.cpp worker runs without PyTorch, so its own missing package keeps its name.
     other = ModuleNotFoundError("No module named 'numpy'", name = "numpy")
     assert failed_import_message(other, "This model") == f"Failed to import ML libraries: {other}"
 
