@@ -957,7 +957,6 @@ def begin(
     state.recheck = True
     state.forwards = 0
     state.moved = None
-    state.key_captures.clear()
     state.step = 0
     state.check = _new_check()
     state.active = True
@@ -969,9 +968,10 @@ def begin(
         wait[1] -= 1
         if wait[1] > 0:
             state.call_stop = "waiting after out of memory"
-        elif wait[1] < 0:
-            # The last call tried and did not run out again.
+        elif wait[1] < 0 and state.key_captures:
+            # The last call recorded and did not run out again.
             state.no_memory.clear()
+    state.key_captures.clear()
     _unrotate_layers(state)
     state.ring_mask_ok = not attentions and (
         caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)

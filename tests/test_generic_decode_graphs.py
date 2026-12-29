@@ -692,6 +692,32 @@ def test_a_card_that_stays_full_is_asked_in_few_calls(host, llama, monkeypatch, 
         assert GG.stats(llama)["captures"] == captures + n, GG.stats(llama)
 
 
+def test_a_call_that_records_nothing_does_not_end_the_wait(host, llama, monkeypatch):
+    tries, call = [], [0]
+    record = host.record
+
+    def full(*args):
+        tries.append(call[0])
+        raise _driver_oom()
+
+    monkeypatch.setattr(host, "record", full)
+    ids, mask = _ids(llama)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    for call[0] in range(20):
+        # Every second call writes one token: it has no step to record.
+        out = _generate(llama, ids, mask, True, 1 if call[0] % 2 else 10)
+        assert torch.equal(eager[:, : out.shape[1]], out)
+    assert tries == [0, 2, 4, 8, 16], tries
+    monkeypatch.setattr(host, "record", record)
+    for _ in range(13):
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8, s
+    assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert GG.stats(llama)["replays"] == 16 and not GG._state(llama).no_memory
+
+
 def test_other_capture_setup_failures_still_refuse_the_key(host, llama, monkeypatch):
     def buffer_like(leaf):
         raise RuntimeError("unsupported leaf")
