@@ -3,7 +3,7 @@
 
 import { ImageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import {
   Tooltip,
@@ -174,10 +174,13 @@ export function PictureStrip({
   onFile,
   onPick,
   onExample,
+  lead,
 }: {
   active: boolean;
   current: string | null;
   examples: readonly WallExample[];
+  /** A tile shown first, after the upload tile, such as the run in progress. */
+  lead?: ReactNode;
   onFile: (file: File) => void;
   onPick: (item: LibraryItem) => void;
   onExample: (example: WallExample) => void;
@@ -203,7 +206,7 @@ export function PictureStrip({
         ?.querySelector("[data-current]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
-  if (stacks.length === 0 && offered.length === 0) return null;
+  if (!lead && stacks.length === 0 && offered.length === 0) return null;
   return (
     <div className="create-rail-clear pointer-events-none absolute top-(--create-top) right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] z-20 hidden items-center py-2 beside:flex">
       <div
@@ -219,6 +222,7 @@ export function PictureStrip({
         className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto create-pane rounded-xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]!"
       >
         <UploadTile onFile={onFile} />
+        {lead}
         {offered.map((example) => (
           <ExampleStripTile key={example.id} example={example} active={active}>
             <button

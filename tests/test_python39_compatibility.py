@@ -15,7 +15,6 @@ CLI_ROOT = REPO_ROOT / "unsloth_cli"
 STUDIO_UNION_DEBT_FILES = frozenset(
     {
         "studio/backend/core/inference/external_provider.py",
-        "studio/backend/core/inference/key_exchange.py",
         "studio/backend/core/inference/providers.py",
         "studio/backend/core/inference/tools.py",
         "studio/backend/core/training/trainer.py",

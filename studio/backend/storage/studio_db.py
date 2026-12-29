@@ -6502,6 +6502,122 @@ def list_chat_messages(thread_id: str) -> list[dict]:
         conn.close()
 
 
+_MESSAGE_COLUMNS = (
+    "parent_id",
+    "role",
+    "created_at",
+    "content_json",
+    "attachments_json",
+    "metadata_json",
+)
+
+
+def _message_digest(row: sqlite3.Row) -> str:
+    """Changes with anything _chat_message_from_row returns."""
+    digest = hashlib.blake2b(digest_size = 12)
+    for column in _MESSAGE_COLUMNS:
+        value = row[column]
+        text = b"" if value is None else str(value).encode("utf-8", "surrogatepass")
+        digest.update(b"%d:" % (-1 if value is None else len(text)))
+        digest.update(text)
+    return digest.hexdigest()
+
+
+def _message_bytes(row: sqlite3.Row) -> int:
+    return sum(len(row[column] or "") for column in row.keys() if column.endswith("_json"))
+
+
+def _message_rows_after(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    after: Optional[str],
+    columns: str = "*",
+) -> Iterator[sqlite3.Row]:
+    where, values = "thread_id = ?", [thread_id]
+    if after is not None:
+        last = conn.execute(
+            "SELECT created_at FROM chat_messages WHERE thread_id = ? AND id = ?",
+            (thread_id, after),
+        ).fetchone()
+        if last is None:
+            return
+        where += " AND (created_at, id) > (?, ?)"
+        values += [last[0], after]
+    yield from conn.execute(
+        f"SELECT {columns} FROM chat_messages WHERE {where} ORDER BY created_at ASC, id ASC", values
+    )
+
+
+class ChatMessagesPage(NamedTuple):
+    messages: list[dict]
+    digests: list[str]
+    more: bool
+    revision: int
+    ids: list[str] = []
+
+
+def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
+    row = conn.execute(
+        "SELECT revision FROM chat_history_revisions WHERE scope = ?", (thread_id,)
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def list_chat_messages_page(
+    thread_id: str, after: Optional[str], max_bytes: int
+) -> ChatMessagesPage:
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        revision = _chat_revision(conn, thread_id)
+        messages: list[dict] = []
+        digests: list[str] = []
+        size = 0
+        # A deleted `after` ends the pages early; the delete also moved the revision.
+        for row in _message_rows_after(conn, thread_id, after):
+            size += _message_bytes(row)
+            if messages and size > max_bytes:
+                return ChatMessagesPage(messages, digests, True, revision)
+            messages.append(_chat_message_from_row(row))
+            digests.append(_message_digest(row))
+        return ChatMessagesPage(messages, digests, False, revision)
+    finally:
+        conn.close()
+
+
+def list_chat_messages_changed(
+    thread_id: str, known: Mapping[str, str], max_bytes: int
+) -> ChatMessagesPage:
+    conn = get_connection()
+    try:
+        ids: list[str] = []
+        messages: list[dict] = []
+        digests: list[str] = []
+        size = 0
+        more = False
+        conn.execute("BEGIN")
+        revision = _chat_revision(conn, thread_id)
+        for row in conn.execute(
+            "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+            (thread_id,),
+        ):
+            ids.append(row["id"])
+            if more:
+                continue
+            digest = _message_digest(row)
+            if known.get(row["id"]) == digest:
+                continue
+            size += _message_bytes(row)
+            if messages and size > max_bytes:
+                more = True
+                continue
+            messages.append(_chat_message_from_row(row))
+            digests.append(digest)
+        return ChatMessagesPage(messages, digests, more, revision, ids)
+    finally:
+        conn.close()
+
+
 def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
     conn = get_connection()
     try:
@@ -7147,14 +7263,15 @@ def list_chat_messages_for_threads(
         conn.close()
 
 
+_COLUMNS_WITHOUT_METADATA = (
+    "id, thread_id, parent_id, role, content_json, attachments_json, created_at"
+)
+
+
 def _read_messages_for_threads(
     conn: sqlite3.Connection, thread_ids: list[str], include_metadata: bool
 ) -> list[dict]:
-    columns = (
-        "*"
-        if include_metadata
-        else "id, thread_id, parent_id, role, content_json, attachments_json, created_at"
-    )
+    columns = "*" if include_metadata else _COLUMNS_WITHOUT_METADATA
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     messages: list[dict] = []
     for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
@@ -7262,12 +7379,22 @@ def chat_revision_source() -> str:
     )
 
 
+class ChangedMessages(NamedTuple):
+    revisions: dict[str, str]
+    changed: list[str]
+    messages: list[dict]
+    rest: list[str] = []
+    after: Optional[str] = None
+
+
 def list_changed_chat_messages_for_threads(
     thread_ids: list[str],
     known: Mapping[str, str],
     *,
     include_metadata: bool = True,
-) -> tuple[dict[str, str], list[str], list[dict]]:
+    max_bytes: Optional[int] = None,
+    after: Optional[str] = None,
+) -> ChangedMessages:
     """One read transaction keeps revisions consistent with messages."""
     unique_thread_ids = list(dict.fromkeys(thread_ids))
     revisions: dict[str, str] = {}
@@ -7289,7 +7416,22 @@ def list_changed_chat_messages_for_threads(
             for thread_id in unique_thread_ids
             if thread_id not in revisions or known.get(thread_id) != revisions[thread_id]
         ]
-        return revisions, changed, _read_messages_for_threads(conn, changed, include_metadata)
+        if max_bytes is None:
+            messages = _read_messages_for_threads(conn, changed, include_metadata)
+            return ChangedMessages(revisions, changed, messages)
+        messages = []
+        size = 0
+        columns = "*" if include_metadata else _COLUMNS_WITHOUT_METADATA
+        for i, thread_id in enumerate(changed):
+            last = after if thread_id == unique_thread_ids[0] else None
+            for row in _message_rows_after(conn, thread_id, last, columns):
+                size += _message_bytes(row)
+                if messages and size > max_bytes:
+                    begun = changed[: i + (last is not None)]
+                    return ChangedMessages(revisions, begun, messages, changed[i:], last)
+                messages.append(_chat_message_from_row(row))
+                last = row["id"]
+        return ChangedMessages(revisions, changed, messages)
     finally:
         conn.close()
 
