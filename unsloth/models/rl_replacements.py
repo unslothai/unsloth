@@ -4692,14 +4692,21 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
 
     if trl_version >= Version("0.24.0"):
         string_to_find = "        rewards_per_func = self._calculate_rewards(inputs, prompts, completions, completion_ids_list)"
-        # TRL's VLM tool branch has no prompts_text; TRL 1.15 dropped completions_text.
+        # TRL's VLM tool branch has no prompts_text; TRL 1.15 dropped completions_text, 1.21 prompts_text.
         replacement_string = (
             "        _unsloth_reward_locals = locals()\n"
-            "        if images is not None and 'prompts_text' in _unsloth_reward_locals:\n"
+            "        prompts_text = _unsloth_reward_locals.get('prompts_text')\n"
+            "        if images is not None and prompts_text is None and not getattr(self, 'tools', None):\n"
+            "            prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
+            "        if images is not None and prompts_text is not None:\n"
             "            completions_text = _unsloth_reward_locals.get('completions_text')\n"
             "            if completions_text is None:\n"
             "                completions_text = self.processing_class.batch_decode(completion_ids, skip_special_tokens=True)\n"
-            "            rewards_per_func = self._calculate_rewards(inputs, prompts_text, completions_text, completion_ids_list)\n"
+            "            self._unsloth_reward_messages = completions\n"
+            "            try:\n"
+            "                rewards_per_func = self._calculate_rewards(inputs, prompts_text, completions_text, completion_ids_list)\n"
+            "            finally:\n"
+            "                self._unsloth_reward_messages = None\n"
             "        else:\n"
             "            rewards_per_func = self._calculate_rewards(inputs, prompts, completions, completion_ids_list)\n"
             # On CPython <= 3.12 a later locals() call would make a cycle that keeps rollout tensors alive.
@@ -4999,6 +5006,27 @@ def _unsloth_rank_consistent_image_log(function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
+
+
+def _unsloth_reward_completions(trainer, reward_func, completions):
+    """With pictures the rewards get text, as user functions expect, but TRL's own ones index the messages."""
+    messages = getattr(trainer, "_unsloth_reward_messages", None)
+    module = f"{getattr(reward_func, '__module__', '')}."
+    return completions if messages is None or not module.startswith("trl.rewards.") else messages
+
+
+def grpo_trainer_trl_rewards_read_messages(function_name, function):
+    if function_name != "_calculate_rewards" or trl_version < Version("0.24.0"):
+        return function
+    return re.sub(
+        r"(\w+)(\(\s*prompts\s*=\s*prompts,\s*completions\s*=\s*)completions,",
+        r"\1\2_unsloth_reward_completions(self, \1, completions),",
+        function,
+    )
+
+
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_reward_completions))
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_trl_rewards_read_messages)
 RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_text_rows_in_image_batch)
 
 
