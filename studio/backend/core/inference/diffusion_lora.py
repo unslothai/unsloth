@@ -808,10 +808,8 @@ def lora_file_shapes(
                 )
             except Exception:  # noqa: BLE001 - not cached either
                 raise hub_error
-    from safetensors import safe_open
-
-    with safe_open(str(source), framework = "pt", device = "cpu") as f:
-        return {key: f.get_slice(key).get_shape() for key in f.keys()}
+    _, header = _read_safetensors_header(str(source))
+    return {key: list(info["shape"]) for key, info in header.items() if key != "__metadata__"}
 
 
 def lora_refusal(exc: BaseException) -> Optional[LoraSelectionError]:
@@ -1041,7 +1039,8 @@ _FLUX1_SPLIT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 _FLUX1_SPLIT_KEY_RE = re.compile(
     r"^(?P<block>(?:transformer\.|diffusion_model\.)?(?P<kind>single_transformer_blocks|transformer_blocks|layers)\.\d+\.)"
-    r"(?P<mod>attn\.to_[qkv]|attn\.add_[qkv]_proj|proj_mlp|proj\.[qkv])\.lora_(?P<ab>[AB])\.weight$"
+    r"(?P<mod>attn\.to_[qkv]|attn\.add_[qkv]_proj|proj_mlp|proj\.[qkv])"
+    r"\.(?:lora_(?P<ab>[AB])(?:\.default)?|lora[._](?P<side>down|up))\.weight$"
 )
 _SAFETENSORS_DTYPE_BYTES = {
     "F64": 8, "F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
@@ -1073,7 +1072,8 @@ def flux1_missing_split_pieces(header: dict) -> dict[str, tuple[str, list[int]]]
         m = _FLUX1_SPLIT_KEY_RE.match(name)
         if m is None or not isinstance(info, dict):
             continue
-        present.setdefault((m.group("block"), m.group("mod")), {})[m.group("ab")] = info
+        part = m.group("ab") or {"down": "A", "up": "B"}[m.group("side")]
+        present.setdefault((m.group("block"), m.group("mod")), {})[part] = info
         kinds[m.group("block")] = m.group("kind")
     out: dict[str, tuple[str, list[int]]] = {}
     for block in sorted(kinds):
@@ -1155,6 +1155,25 @@ _KOHYA_LAYER_NAMES = {
     "z-image": re.compile(
         r"(noise_refiner|context_refiner|feed_forward|adaLN_modulation|(?:all_)?x_embedder|(?:cap|t)_embedder"
         r"|(?:all_)?final_layer|to_[qkv]|to_out|norm_[qk]|[qk]_norm)"
+    ),
+}
+# Kohya files: the engine turns the underscores of these layers into dots and then finds no such layer.
+_KOHYA_SPLIT_BY_ENGINE = {
+    "qwen-image": re.compile(
+        r"(?:^|_)(?:(?:img|txt)_in|txt_norm|norm_out|time_text_embed|norm_added_k|norm_[qk])(?:_|$)"
+    ),
+    "krea-2": re.compile(
+        r"(?:^|_)(?:to_gate|img_in|txt_in|norm_[qk]|final_layer|time_embed|time_mod_proj)(?:_|$)"
+    ),
+}
+_KOHYA_SPLIT_LAYER_NAMES = {
+    "qwen-image": re.compile(
+        r"(transformer_blocks|to_[qkv]|to_out|add_[qkv]_proj|to_add_out|norm_added_[qk]|norm_[qk]"
+        r"|(?:img|txt)_(?:mlp|mod|in|norm)|time_text_embed|timestep_embedder|linear_[12]|norm_out|proj_out)"
+    ),
+    "krea-2": re.compile(
+        r"(transformer_blocks|text_fusion|(?:layerwise|refiner)_blocks|to_[qkv]|to_out|to_gate|norm_[qk]"
+        r"|(?:img|txt)_in|final_layer|time_embed|time_mod_proj|linear_[12])"
     ),
 }
 # Krea 2 names these scale / lin, not weight; published files leave that name out.
@@ -1282,11 +1301,15 @@ def _flux3_split_qkv_header(header: dict) -> dict:
     return out
 
 
-def _dotted_kohya_name(name: str, fam: str) -> str:
+def _dotted_kohya_name(
+    name: str,
+    fam: str,
+    layer_names: dict = _KOHYA_LAYER_NAMES,
+) -> str:
     for prefix in _KOHYA_LORA_PREFIXES:
         if name.startswith(prefix):
             stem, dot, part = name[len(prefix) :].lstrip("_").partition(".")
-            pieces = _KOHYA_LAYER_NAMES[fam].split(stem)
+            pieces = layer_names[fam].split(stem)
             pieces[::2] = [piece.replace("_", ".") for piece in pieces[::2]]
             return "".join(pieces) + dot + part
     return name
@@ -1308,6 +1331,8 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    # The engine knows lora_A / lora_B only.
+    key = re.sub(r"\.lora_([ab])(?=\.)", lambda m: f".lora_{m[1].upper()}", key)
     if fam in ("moss-image", "flux.3"):
         key = key.replace(".lora.down.", ".lora_A.").replace(".lora.up.", ".lora_B.")
     if fam == "moss-image":
@@ -1344,6 +1369,9 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
             stem, dot, part = key.removeprefix("lora_unet_").partition(".")
             if fam == "flux.1" and stem in _FLUX1_KOHYA_LAYERS:
                 return f"transformer.{_FLUX1_KOHYA_LAYERS[stem]}{dot}{part}"
+            split = _KOHYA_SPLIT_BY_ENGINE.get(fam)
+            if split and split.search(key.partition(".")[0].removeprefix("lora_unet_")):
+                return f"transformer.{_dotted_kohya_name(key, fam, _KOHYA_SPLIT_LAYER_NAMES)}"
             return key  # sd.cpp reads the other underscores itself
         if fam == "krea-2":
             key = re.sub(r"(txtfusion\.(?:layerwise|refiner))\.blocks\.", r"\1_blocks.", key)

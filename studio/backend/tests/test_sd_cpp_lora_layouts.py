@@ -11,6 +11,7 @@ import json
 import math
 import os
 import struct
+import sys
 
 import numpy as np
 import pytest
@@ -226,6 +227,60 @@ def test_underscore_names_go_to_sdcpp_as_published(tmp_path, family, key):
     original = {**_pair(key, "lora_down.weight", "lora_up.weight"), f"{key}.alpha": np.ones(1)}
     linked, tensors = _staged(tmp_path, original, family)
     assert linked and set(tensors) == set(original)
+
+
+@pytest.mark.parametrize(
+    "family, stem, staged",
+    [
+        ("qwen-image", "img_in", "img_in"),
+        ("qwen-image-edit", "time_text_embed_timestep_embedder_linear_1", None),
+        ("qwen-image", "norm_out_linear", "norm_out.linear"),
+        ("krea-2", "transformer_blocks_0_attn_to_gate", "transformer_blocks.0.attn.to_gate"),
+        ("krea-2", "text_fusion_refiner_blocks_1_attn_to_gate", None),
+        ("krea-2", "time_embed_linear_1", "time_embed.linear_1"),
+    ],
+)
+def test_underscores_the_engine_would_split_become_layer_names(tmp_path, family, stem, staged):
+    staged = (
+        staged
+        or {
+            "time_text_embed_timestep_embedder_linear_1": "time_text_embed.timestep_embedder.linear_1",
+            "text_fusion_refiner_blocks_1_attn_to_gate": "text_fusion.refiner_blocks.1.attn.to_gate",
+        }[stem]
+    )
+    names = {"down": "lora_down.weight", "up": "lora_up.weight"}
+    same, out = _staged(tmp_path, _pair(f"lora_unet_{stem}", **names), family)
+    assert not same and set(out) == {f"transformer.{staged}.{part}" for part in names.values()}
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "qwen-image", "krea-2", "flux.1"])
+def test_lowercase_a_and_b_reach_the_engine(tmp_path, family):
+    layer = "transformer.transformer_blocks.0.attn.to_q"
+    tensors = _pair(layer, "lora_a.weight", "lora_b.weight")
+    if family.startswith("flux"):
+        for other in "kv":
+            tensors |= _pair(f"{layer[:-1]}{other}", "lora_a.weight", "lora_b.weight")
+    same, out = _staged(tmp_path, tensors, family)
+    assert not same and len(out) == len(tensors)
+    assert {name.rsplit(".", 2)[1] for name in out} == {"lora_A", "lora_B"}
+
+
+@pytest.mark.parametrize("names", [("lora_down.weight", "lora_up.weight")])
+def test_a_kohya_flux2_file_with_only_q_and_v_is_completed(tmp_path, names):
+    tensors = {}
+    for layer in "qv":
+        tensors |= _pair(f"lora_unet_transformer_blocks_0_attn_to_{layer}", *names)
+    _, out = _staged(tmp_path, tensors, "flux.2-klein")
+    assert len(out) == 6
+    assert not out["transformer.transformer_blocks.0.attn.to_k.lora_B.weight"].any()
+
+
+def test_a_local_file_is_checked_without_pytorch(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"), {"format": "pt"})
+    shapes = dl.lora_file_shapes(str(src))
+    assert sorted(map(tuple, shapes.values())) == [(RANK, H), (H, RANK)]
 
 
 def test_the_older_diffusers_names_are_a_lora_not_a_replaced_layer(tmp_path):
