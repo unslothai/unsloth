@@ -2073,6 +2073,8 @@ def test_reimported_fork_counts_one_copy(stats_db, restored):
         "stale_archive",
         "twice",
         "pruned",
+        "pruned_stale",
+        "detached",
         "prefix",
     ],
 )
@@ -2103,20 +2105,42 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
             )
         before = _usage_view()
         csv_before = profile_stats_db.export_usage_csv()
-    if mode not in ("original_live", "stale_live", "pruned"):
+    if mode not in ("original_live", "stale_live", "pruned", "pruned_stale", "detached"):
         studio_db.clear_chat_history()
-    if mode in ("original_live", "pruned"):
+    if mode == "pruned_stale":
+        studio_db.upsert_chat_message({**messages[-1], "metadata": {}})
+    if mode in ("original_live", "pruned", "pruned_stale", "detached"):
         studio_db.fork_chat_thread(
             "original", None, "fork", _ms(start) + 20000, iter("ab").__next__
         )
-    if mode == "pruned":
+    if mode == "detached":
+        studio_db.upsert_chat_message(
+            {
+                **messages[-1],
+                "threadId": "fork",
+                "id": "own",
+                "parentId": "b",
+                "createdAt": _ms(start) + 60000,
+            }
+        )
+        with closing(studio_db.get_connection()) as conn:
+            conn.execute("UPDATE chat_threads SET archived = 1 WHERE id = 'fork'")
+            conn.commit()
+        _, threads, messages = studio_db.build_chat_history_export(archived_only = True)
+        threads[0].pop("forkedFromThreadId")
+        before = _usage_view()
+        csv_before = profile_stats_db.export_usage_csv()
+    if mode.startswith("pruned"):
         studio_db.sync_chat_messages(
             "original", [], prune_missing = True, deleted_message_ids = [m["id"] for m in messages]
         )
     if mode.startswith("stale"):
         messages[-1]["metadata"] = {"generationStatus": "running"}
     for tid in ("first", "second"):
-        studio_db.upsert_chat_thread({**threads[0], "id": tid})
+        thread = {**threads[0], "id": tid}
+        if mode == "detached":
+            thread["forkBoundaryMessageId"] = tid + "b"
+        studio_db.upsert_chat_thread(thread)
         copies = [
             {
                 **m,
@@ -2134,6 +2158,8 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         assert current["totals"]["totalTokens"] == before["totals"]["totalTokens"]
         assert current["totals"]["messages"] == before["totals"]["messages"]
         assert profile_stats_db.export_usage_csv() == csv_before
+        if mode == "detached":
+            assert current == before
         if mode == "prefix":
             assert current == before
             assert compute_profile_stats(days = 7)["longestChat"]["threadId"] == tid

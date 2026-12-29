@@ -429,7 +429,6 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
         timelines = None
         for tid in sorted(thread_ids):
             counted = inherited = False
-            timeline = None
             for mid, pair, role, stamp, raw, attachments in conn.execute(
                 """
                 SELECT m.id, t.pair_id, m.role, m.created_at, m.metadata_json,
@@ -443,9 +442,9 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     inherited |= clones[mid][1]
                     continue
                 source = _usage_source(raw)
+                timeline = timelines.get(tid) if timelines else None
+                usage = _usage_json(raw) if role == "assistant" else None
                 if source and source != mid:
-                    if source in kept and kept[source] != mid:
-                        continue
                     if timelines is None:
                         timelines = _restored_usage(conn, clones, kept)[0]
                         conn.executemany(
@@ -453,10 +452,16 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                             ((owner, group, key) for key, (owner, group) in timelines.items()),
                         )
                     timeline = timelines.get(tid)
-                    if owner := _usage_owner(conn, source):
+                    keeper = kept.get(source)
+                    if keeper and keeper != mid and usage:
+                        current = conn.execute(
+                            "SELECT metadata_json FROM chat_messages WHERE id = ?", (keeper,)
+                        ).fetchone()[0]
+                        usage = _better_usage(_usage_json(current), usage)
+                    if owner := _usage_owner(conn, keeper or source):
+                        timeline = timelines.get(owner[0], owner[:2])
                         stamp = owner[2]
                 counted = True
-                usage = _usage_json(raw) if role == "assistant" else None
                 yield (
                     source or sources.get(mid, mid),
                     *(timeline or (tid, pair)),
@@ -490,8 +495,9 @@ def _restored_usage(conn, clones, kept):
             thread, group = timelines[thread]
         return thread, group
 
-    for mid, tid, pair, role, raw in conn.execute(
-        """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json
+    for mid, tid, pair, role, raw, inherited in conn.execute(
+        """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json,
+                  t.fork_boundary_message_id IS NOT NULL AND m.created_at < t.created_at
            FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
            WHERE instr(m.metadata_json, '"usageSourceId"') > 0
            ORDER BY COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
@@ -505,11 +511,13 @@ def _restored_usage(conn, clones, kept):
             continue
         owner = seen.get(source) or _usage_owner(conn, source)
         if owner:
+            duplicates.add(mid)
+            if inherited:
+                continue
             current = root(tid, pair)[0]
             target = root(*owner[:2])
             if current != target[0]:
                 timelines[current] = target
-            duplicates.add(mid)
         seen[source] = (tid, pair)
     for tid in timelines:
         timelines[tid] = root(tid, None)
@@ -615,7 +623,7 @@ def _fold_messages(
             fold.assistant_messages += 1
             raw_metadata = row["metadata_json"]
             if row["prior"] or snapshots:
-                source = _usage_source(raw_metadata) or row["usage_id"]
+                source = _usage_source(raw_metadata) or sources.get(row["id"], row["usage_id"])
                 alternative = _better_usage(row["prior"], snapshots.get(source))
                 if alternative:
                     raw_metadata = _better_usage(_usage_json(raw_metadata), alternative)
