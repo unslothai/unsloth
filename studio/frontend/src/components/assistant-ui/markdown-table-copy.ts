@@ -3,19 +3,19 @@
 
 import { formulaText } from "./formula-text.ts";
 
+const CITATION = '[data-slot="citation-ref"]';
 const MARK = "\uFFFF";
 const MARKS = String.raw`${MARK}\[\d+\](?:[ \t,;،、，&+/–-]*${MARK}\[\d+\])*`;
-const LABEL = String.raw`${MARKS}(?:[ \t]*\p{L}{1,3}[ \t]*${MARKS})*`;
+const LABEL = String.raw`${MARKS}(?:[ \t]*[\p{L}\p{M}]+[ \t]*${MARKS})*`;
+const WORD = String.raw`[\p{LC}\p{M}\p{N}_]`;
 const MARKS_IN_CELL = new RegExp(
-  String.raw`(^[ \t]*\(?${LABEL})|[ \t]*(?:\(${MARKS}\)|${MARKS})`,
+  String.raw`(^[ \t]*\(?${LABEL})|(?<=${WORD})(${MARKS})(?=${WORD})|[ \t]*(?:\(${MARKS}\)|${MARKS})`,
   "gmu",
 );
-const MARKS_IN_WORD = new RegExp(String.raw`(?<=\w)${MARKS}(?=\w)`, "g");
 
 const leaves = (node: Node): Node[] =>
   node.hasChildNodes() ? [...node.childNodes].flatMap(leaves) : [node];
 
-// A number with no text before it labels a row or a source. Any other would stick to the text.
 function removeMarks(cell: Element, marks: Iterable<Element>): void {
   for (const mark of marks) mark.replaceWith(`${MARK}[${mark.textContent}]`);
   const texts = leaves(cell).map((leaf) => ({
@@ -26,8 +26,9 @@ function removeMarks(cell: Element, marks: Iterable<Element>): void {
   const cleaned = texts
     .map(({ text }) => text)
     .join("")
-    .replace(MARKS_IN_WORD, (found) => " ".padEnd(found.length, MARK))
-    .replace(MARKS_IN_CELL, (found, first) => first ?? MARK.repeat(found.length));
+    .replace(MARKS_IN_CELL, (found, label, betweenWords) =>
+      label ?? (betweenWords ? " " : "").padEnd(found.length, MARK),
+    );
   let at = 0;
   for (const { leaf, text } of texts) {
     const now = cleaned.slice(at, (at += text.length)).replaceAll(MARK, "");
@@ -35,7 +36,6 @@ function removeMarks(cell: Element, marks: Iterable<Element>): void {
   }
 }
 
-// <br> has no text.
 export function copyableTable(
   table: HTMLTableElement,
   lineBreak: string,
@@ -44,9 +44,11 @@ export function copyableTable(
   for (const formula of copy.querySelectorAll(".katex")) {
     formula.replaceWith(formulaText(formula));
   }
-  for (const cell of copy.querySelectorAll("th, td")) {
-    const marks = cell.querySelectorAll('[data-slot="citation-ref"]');
-    if (marks.length > 0) removeMarks(cell, marks);
+  if (copy.querySelector(CITATION)) {
+    for (const cell of copy.querySelectorAll("th, td")) {
+      const marks = cell.querySelectorAll(CITATION);
+      if (marks.length > 0) removeMarks(cell, marks);
+    }
   }
   for (const br of copy.querySelectorAll("br")) {
     br.append(lineBreak);
