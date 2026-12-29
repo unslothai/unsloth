@@ -3348,6 +3348,9 @@ _FOOTER_CONTACT = re.compile(
     # | 9:00 | 18:00 |
     rf"|{_NOT_IN_A_NUMBER}{_CELL_CLOCK}[^\d\n,;|]{{0,9}}\|(?:[^\d\n,;|]{{0,9}}\|)?"
     rf"[^\d\n,;|]{{0,4}}{_CELL_CLOCK}"
+    # Saturday 9-5, Mo-Fr 9-18
+    rf"|\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?|mo\s?[{_DASHES}]\s?(?:fr|sa|so))\b"
+    rf"[^\d\n]{{1,9}}{_HOUR}\s?(?:{_UNTIL})\s?{_HOUR}(?![\d.,:/{_DASHES}])"
     r"|\bopen(?:ed)?\s24\s?(?:h\b|hrs?\b|hours\b)|\b24 hours a day\b|(?<![\d/])24\s?/\s?7(?![\d/])"
     # phone numbers
     rf"|tel:\+?\d|(?<![\w/=.-])(?!{_DATE}|{_YEAR}[{_DASHES}\s/]*{_YEAR})"
