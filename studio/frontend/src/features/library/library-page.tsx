@@ -47,7 +47,8 @@ import {
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
-import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage } from "./api";
+import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, LibraryFileTooLarge, errorMessage } from "./api";
+import { readLimitedBlob } from "@/lib/read-limited-blob";
 import {
   type LibraryTypeFilter,
   fileKind,
@@ -1056,8 +1057,17 @@ function LibraryView({
   const bulkDownload = () => {
     const files = selectedFiles();
     setSelection(new Set());
-    if (files.length > 0) void downloadLibraryItems(files);
-    selectedExamples.forEach(downloadExample);
+    void downloadLibraryItems(files, selectedExamples.map((example) => ({
+      sizeBytes: example.bytes,
+      download: () => downloadExample(example),
+      read: async (budget) => {
+        const response = await fetch(example.src);
+        if (!response.ok) throw new Error(t("library.toast.downloadFailed", { name: example.name }));
+        const blob = await readLimitedBlob(response, budget);
+        if (!blob) throw new LibraryFileTooLarge(example.name);
+        return new File([blob], `${example.id}.webp`, { type: blob.type });
+      },
+    })));
   };
   const bulkMove = (destination: string | null) => {
     void moveAll(selectedTargets(), destination);

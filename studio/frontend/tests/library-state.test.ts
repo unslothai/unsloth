@@ -528,7 +528,10 @@ function loadDownloads(
 ) {
   const toast = Object.assign(() => {}, { loading: () => 0, dismiss: () => {}, error: (...args: unknown[]) => options.errors?.push(args) });
   return loadWithStubs<{
-    downloadLibraryItems: (items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[]) => Promise<void>;
+    downloadLibraryItems: (
+      items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
+      extras?: { sizeBytes: number; read: (budget: number) => Promise<File>; download: () => void }[],
+    ) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
     "@/config/env": { usePlatformStore: { getState: () => ({ deviceType: "linux" }) } },
@@ -637,6 +640,42 @@ test("a zip whose last file is read as another account signs in is not saved", a
     File.prototype.arrayBuffer = read;
   }
   assert.deepEqual(saved, []);
+});
+
+test("a browser bundles examples and uploads together with a shared budget and unique names", async () => {
+  const saved: Blob[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  const budgets: number[] = [];
+  const example = {
+    sizeBytes: 2,
+    download: () => assert.fail("unexpected direct download"),
+    read: async (budget: number) => {
+      budgets.push(budget);
+      return new File(["ab"], "cat.webp");
+    },
+  };
+  await download([{ name: "cat.webp", sizeBytes: 1 }], [example, example]);
+  assert.equal(saved.length, 1);
+  const archive = fflate.unzipSync(new Uint8Array(await saved[0].arrayBuffer()));
+  assert.deepEqual(Object.keys(archive), ["cat.webp", "cat (2).webp", "cat (3).webp"]);
+  assert.deepEqual(Object.values(archive).map((value) => new TextDecoder().decode(value)), ["x", "ab", "ab"]);
+  const limit = 256 * 1024 * 1024;
+  assert.deepEqual(budgets, [limit - 1, limit - 3]);
+});
+
+test("single, native and over-budget examples keep direct downloads", async () => {
+  for (const [native, sizeBytes] of [[false, 0], [true, 1], [false, null], [false, 256 * 1024 * 1024]] as const) {
+    const saved: Blob[] = [];
+    let direct = 0;
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native });
+    await download(sizeBytes === 0 ? [] : [{ name: "cat.webp", sizeBytes }], [{
+      sizeBytes: 1,
+      read: async () => assert.fail("unexpected ZIP"),
+      download: () => { direct++; },
+    }]);
+    assert.equal(direct, 1);
+    assert.equal(saved.length, sizeBytes === 0 ? 0 : 1);
+  }
 });
 
 test("a file named __proto__ is kept in a zipped download", async () => {

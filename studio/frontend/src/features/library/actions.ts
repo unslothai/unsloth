@@ -86,8 +86,27 @@ export async function downloadLibraryItem(
 
 const MAX_ZIP_BYTES = 256 * 1024 * 1024;
 
-export async function downloadLibraryItems(items: LibraryItem[]): Promise<void> {
+interface ExtraDownload {
+  sizeBytes: number;
+  read: (budget: number) => Promise<File>;
+  download: () => void;
+}
+
+export async function downloadLibraryItems(
+  items: LibraryItem[],
+  extras: readonly ExtraDownload[] = [],
+): Promise<void> {
   const epoch = getAuthSessionEpoch();
+  const count = items.length + extras.length;
+  // Unknown size counts as Infinity so it never goes into an in-memory zip.
+  const bytes = items.reduce((sum, item) => sum + (item.sizeBytes ?? Infinity), 0);
+  const extraBytes = extras.reduce((sum, extra) => sum + extra.sizeBytes, 0);
+  // Only fold the examples into a browser ZIP that fits the combined budget.
+  if (extras.length && (isTauri || count === 1 || bytes + extraBytes > MAX_ZIP_BYTES)) {
+    await downloadLibraryItems(items);
+    if (getAuthSessionEpoch() === epoch) extras.forEach((extra) => extra.download());
+    return;
+  }
   if (isTauri && items.length > 1 && items.every((item) => !item.textOnly && hasOwnFile(item.id))) {
     try {
       const token = await pickNativeDownloadDirectory();
@@ -106,14 +125,12 @@ export async function downloadLibraryItems(items: LibraryItem[]): Promise<void> 
     }
     return;
   }
-  if (items.length <= 1 || isTauri) {
+  if (count <= 1 || isTauri) {
     for (const item of items) {
       if (!(await downloadLibraryItem(item, epoch))) break;
     }
     return;
   }
-  // Unknown size counts as Infinity so it never goes into an in-memory zip.
-  const bytes = items.reduce((sum, item) => sum + (item.sizeBytes ?? Infinity), 0);
   if (bytes > MAX_ZIP_BYTES) {
     toast(translate("library.toast.downloadingMany", { count: items.length }), {
       description: translate("library.toast.downloadingManyDescription"),
@@ -123,20 +140,21 @@ export async function downloadLibraryItems(items: LibraryItem[]): Promise<void> 
     }
     return;
   }
-  const progress = toast.loading(translate("library.toast.preparingMany", { count: items.length }));
+  const progress = toast.loading(translate("library.toast.preparingMany", { count }));
   try {
     const files: File[] = [];
     let budget = MAX_ZIP_BYTES;
-    for (const item of items) {
+    for (const item of [...items, ...extras]) {
       let file: File;
       try {
-        file = await libraryItemFile(item, budget);
+        file = "read" in item ? await item.read(budget) : await libraryItemFile(item, budget);
       } catch (error) {
         if (!(error instanceof LibraryFileTooLarge)) throw error;
         toast.dismiss(progress);
         for (const each of items) {
-          if (!(await downloadLibraryItem(each, epoch))) break;
+          if (!(await downloadLibraryItem(each, epoch))) return;
         }
+        if (getAuthSessionEpoch() === epoch) extras.forEach((extra) => extra.download());
         return;
       }
       budget -= file.size;
