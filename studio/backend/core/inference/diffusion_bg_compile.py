@@ -1461,6 +1461,8 @@ class BackgroundCompile:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._closed = threading.Event()
+        # Ended early for a LoRA: the caller arms a new compile once no LoRA is on.
+        self.stopped = False
         # recording -> compiling -> done | failed
         self.state = "recording"
         self.error: Optional[str] = None
@@ -1950,6 +1952,14 @@ class BackgroundCompile:
                 break
             thread.join(poll_s)
         return time.perf_counter() - t0
+
+    def stop(self, cancel: Any = None) -> float:
+        """Ends the compile at its next block, as close() does, but leaves the module and can be cancelled."""
+        self.stopped = True
+        self._closed.set()
+        with self._cv:
+            self._cv.notify_all()
+        return self.wait(cancel)
 
     def kick(self) -> bool:
         with self._lock:

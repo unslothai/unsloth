@@ -420,6 +420,52 @@ def test_model_offloaded_render_waits_for_an_idle_compile():
     assert fake.calls == [("wait",)]
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("lora_beside", [False, True])
+@pytest.mark.parametrize("policy", ["none", "group", "model"])
+@pytest.mark.parametrize("yields", [False, True])
+def test_only_a_lora_that_runs_uncompiled_ends_the_compile(yields, policy, lora_beside, stopped):
+    from core.inference import diffusion as d
+
+    assert (d.OFFLOAD_NONE, d.OFFLOAD_GROUP, d.OFFLOAD_MODEL) == ("none", "group", "model")
+    fake = _FakeBg()
+    fake.stopped = stopped
+    fake.yields = lambda: yields
+    fake.stop = lambda cancel = None: fake.calls.append(("stop",)) or 0.1
+    pipe = SimpleNamespace(_unsloth_loras = (), _unsloth_eager_render_s = 9.9)
+    state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = policy)
+    loras = [("a/lora", 1.0)]
+    assert d._wait_or_pause_bg_compile(fake, state, loras, threading.Event(), lora_beside) is None
+    ends = stopped or (lora_beside and yields and policy != "group")
+    assert fake.calls == [("stop",) if ends else ("wait",)]
+
+
+@pytest.mark.parametrize("idle", [True, False])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_stop_takes_one_block_and_the_next_compile_ends_the_rest(monkeypatch, held, idle):
+    net, job, _state = _fake_job(monkeypatch, None, n = 6, compile_s = 0.4)
+    job.idle = idle
+    if held:
+        job.pause()
+    else:
+        job.finish(cancel = SimpleNamespace(is_set = lambda: bool(net.compiled_blocks)))
+    waited = job.stop()
+    assert waited < 1.2 and not job.compiling() and job.state == "failed" and job.stopped
+    done = set(net.compiled_blocks)
+    assert len(done) < 4
+    if held:
+        job.resume()
+    job.close()
+    again = bg.arm(net, logger = LOG)
+    again.idle = False
+    with torch.no_grad(), bg.force_eager():
+        net(torch.randn(2, 4))
+    assert net.compiled_blocks == done
+    again.kick()
+    again.wait()
+    assert again.state == "done" and len(net.compiled_blocks) == 6
+
+
 def test_lora_render_still_waits_for_an_idle_compile():
     from core.inference import diffusion as d
 

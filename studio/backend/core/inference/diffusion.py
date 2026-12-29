@@ -5964,9 +5964,28 @@ def _progress_latch_enabled() -> bool:
     )
 
 
-def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> Any:
+def _wait_or_pause_bg_compile(
+    bg: Any,
+    state: Any,
+    loras: Any,
+    cancel: Any,
+    lora_beside: bool = False,
+) -> Any:
     """Waits for or pauses a bg compile; returns a paused one for the caller to resume, else None."""
     if bg is None or not bg.compiling():
+        return None
+    # Group offload keeps the wait: an aborted forward would leave a block group on the card.
+    if getattr(bg, "stopped", False) or (
+        lora_beside
+        and bg.yields()
+        and getattr(state, "offload_policy", OFFLOAD_NONE) in (OFFLOAD_NONE, OFFLOAD_MODEL)
+    ):
+        waited = bg.stop(cancel)
+        logger.info(
+            "diffusion.bg_compile: a picture with a LoRA ended the background compile after %.1f s; it runs "
+            "again once no LoRA is on",
+            waited,
+        )
         return None
     pipe = getattr(state, "pipe", None)
     model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
@@ -21312,6 +21331,14 @@ class DiffusionBackend:
                 ),
             )
 
+    def _lora_pauses_the_compile(self, state: Optional[_LoadState], loras: Any) -> bool:
+        return (
+            state is not None
+            and _has_active_lora(loras)
+            and lora_uncompiled.compiled(state)
+            and self._loras_run_beside_the_model(state)
+        )
+
     def _loras_run_beside_the_model(self, state: _LoadState) -> bool:
         from core.inference import diffusion_lora
         family = getattr(state.family, "name", None)
@@ -21573,7 +21600,13 @@ class DiffusionBackend:
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())
-            paused_bg = _wait_or_pause_bg_compile(pending_bg, self._state, loras, cancel)
+            paused_bg = _wait_or_pause_bg_compile(
+                pending_bg,
+                self._state,
+                loras,
+                cancel,
+                bg_was_compiling and self._lora_pauses_the_compile(self._state, loras),
+            )
             waited_for_bg = bg_was_compiling and paused_bg is None
             try:
                 with self._lock:
@@ -21674,7 +21707,7 @@ class DiffusionBackend:
                         )
 
                 if lora_requested:
-                    if lora_uncompiled.compiled(state) and self._loras_run_beside_the_model(state):
+                    if self._lora_pauses_the_compile(state, loras):
                         lora_uncompiled.pause(state, logger)
                 elif lora_uncompiled.paused(state) and not aux_pass:
                     self._apply_loras_with_tp_view(state, None, cancel)
@@ -21684,6 +21717,10 @@ class DiffusionBackend:
                         self._serve_dense_short_sums_on_idle(state, target)
                     if again["background"]:
                         self._arm_background_compile(state, target)
+                elif getattr(state.bg_compile, "stopped", False) and not aux_pass:
+                    # The picture that stopped it was cancelled before its LoRA came on.
+                    state.bg_compile.close()
+                    self._arm_background_compile(state, self._state_device_target(state))
                 uncompiled = lora_uncompiled.paused(state)
 
                 bg = state.bg_compile
