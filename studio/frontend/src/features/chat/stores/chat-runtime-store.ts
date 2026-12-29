@@ -43,7 +43,6 @@ import {
   localReasoningEffort,
   persistLocalReasoningEffort,
   persistReasoningEnabled,
-  pinnedReasoningEnabled,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
@@ -1076,10 +1075,6 @@ const temporaryChatSettings = new Map<string, ThreadScopedSettings>();
 // A later snapshot holds inherited values too, so keep the source seen on entry.
 let inheritsSystemPrompt = false;
 let inheritsReasoningEffort = false;
-const CHAT_THINKING_KEYS = ["reasoningEnabled", "reasoningEffort"] as const;
-type ChatThinkingKey = (typeof CHAT_THINKING_KEYS)[number];
-/** Never saved in a chat opened on another model, whose values must not be saved as the chat's. */
-const unsavedThinking = new Set<string>();
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on thread entry: edits in an open chat must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -1317,7 +1312,6 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   if (isClampedPillKey(key)) {
     return pillOverride(key) as ThreadScopedSettings[K] | undefined;
   }
-  if (unsavedThinking.has(key)) return undefined;
   // Effort is captured before a model pin can overwrite the live value.
   if (key === "reasoningEffort" && activeThreadScopedSettings?.reasoningEffort !== undefined) {
     return activeThreadScopedSettings.reasoningEffort as ThreadScopedSettings[K];
@@ -1398,12 +1392,9 @@ export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
   return RECOMMENDED_SAMPLING_KEYS.filter((key) => !isUnownedSampling(key));
 }
 
-function withoutUnownedValues(settings: ThreadScopedSettings): ThreadScopedSettings {
+function withoutUnownedSampling(settings: ThreadScopedSettings): ThreadScopedSettings {
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
     if (isUnownedSampling(key)) delete (settings as Record<string, unknown>)[key];
-  }
-  for (const key of CHAT_THINKING_KEYS) {
-    if (unsavedThinking.has(key)) delete settings[key];
   }
   return settings;
 }
@@ -1453,16 +1444,6 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
 }
 
 let globalReasoningEffortSaved = false;
-
-/** Undefined when the open chat never saved the setting. An edit counts before it is written. */
-export function openChatThinking<K extends ChatThinkingKey>(
-  key: K,
-): ThreadScopedSettings[K] | undefined {
-  if (isHeldThreadScopedField(key) || explicitlyEditedThreadFields.has(key)) {
-    return useChatRuntimeStore.getState()[key] as ThreadScopedSettings[K];
-  }
-  return activeThreadScopedSettings?.[key] ?? threadScopedOverride(key);
-}
 
 export function reasoningEffortSaved(): boolean {
   return (
@@ -2062,7 +2043,7 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
   restoreChatOwnedValues(threadId, settings);
   // Off while the chat was temporary, so saving it must not turn the default on.
   if (temporaryChatSettings.has(threadId)) settings.deepResearchEnabled = false;
-  if (threadId === threadScopedSettingsThreadId) withoutUnownedValues(settings);
+  if (threadId === threadScopedSettingsThreadId) withoutUnownedSampling(settings);
   Object.assign(settings, withSavedChatFullAccess(threadId, {}));
   if (threadId === threadScopedSettingsThreadId) {
     for (const marker of Object.values(THREAD_SAMPLING_EDIT_MARKERS)) {
@@ -2848,7 +2829,6 @@ function captureThreadScopedEdit(
       };
     }
     explicitlyEditedThreadFields.add(field);
-    unsavedThinking.delete(field);
     constraintSuppressedThreadFields.delete(field);
     scheduleThreadScopedSettingsWrite(threadId);
     return true;
@@ -3889,12 +3869,7 @@ type ChatRuntimeStore = {
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
-    options?: {
-      fromRemote?: boolean;
-      temporary?: boolean;
-      /** Whether the selected model is not the chat's. Undefined when the chat has no model. */
-      onOtherModel?: boolean;
-    },
+    options?: { fromRemote?: boolean; temporary?: boolean },
   ) => void;
   giveUpDraft: () => void;
   setActiveProjectId: (projectId: string | null) => void;
@@ -5338,21 +5313,6 @@ function loadEstablishedReasoningMode(
     return { enabled: loaded.enabled };
   }
   return null;
-}
-
-/** What a chat that saved no thinking shows on its own model. The defaults may hold another model's. */
-function thinkingOfLocalModel(state: ChatRuntimeStore): ThreadScopedSettings {
-  const { checkpoint } = state.params;
-  const { reasoningEffortLevels: levels, reasoningEffortDefault: effort } = state;
-  if (!state.supportsReasoning || isExternalModelId(checkpoint)) return {};
-  return {
-    reasoningEnabled:
-      state.reasoningAlwaysOn ||
-      (pinnedReasoningEnabled(checkpoint) ?? loadEstablishedReasoningMode(state)?.enabled),
-    reasoningEffort:
-      localReasoningEffort([checkpoint], levels, effort) ??
-      levels.find((level) => level === effort),
-  };
 }
 
 function qwenMigrationThinkingOn(
@@ -7035,16 +6995,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         !heldFields.has("systemPrompt");
       inheritsReasoningEffort = threadId !== null && stored?.reasoningEffort === undefined &&
         !heldFields.has("reasoningEffort");
-      unsavedThinking.clear();
-      if (options?.onOtherModel && sentFromDraft?.threadId !== threadId) {
-        for (const key of CHAT_THINKING_KEYS) {
-          if (stored?.[key] === undefined && !heldFields.has(key)) unsavedThinking.add(key);
-        }
-      }
-      const ofModel =
-        options?.onOtherModel === false && sentFromDraft?.threadId !== threadId
-          ? thinkingOfLocalModel(state)
-          : {};
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
@@ -7110,7 +7060,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
             ? effortOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
-                ofModel[key],
                 npuPillDefault(checkpoint, key),
                 globalThreadScopedDefaults?.[key],
               );
@@ -7180,7 +7129,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         scheduleThreadScopedSettingsWrite(
           threadId,
           stored === null
-            ? withoutUnownedValues(sanitizeThreadScopedSettings(applied))
+            ? withoutUnownedSampling(sanitizeThreadScopedSettings(applied))
             : null,
         );
       }

@@ -1744,7 +1744,6 @@ export function useChatModelRuntime() {
             applyActiveModelStatusToStore(confirmedStatus, {
               previousCheckpoint: selectedCheckpoint,
               previousGgufVariant,
-              openingChat: adoptOnly,
             });
             syncModelCapabilities(modelId, confirmedStatus);
             // Keep the pick's GPU selection; hydration would widen it back.

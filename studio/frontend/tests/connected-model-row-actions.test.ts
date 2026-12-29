@@ -342,7 +342,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     statusApply,
-    /localReasoningEffort\([\s\S]*?\) \?\?\s*reasoningEffortOnLoad\(\s*chatEffort \?\? effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*chatEffort === undefined &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /localReasoningEffort\([\s\S]*?\) \?\?\s*reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
   assert.match(

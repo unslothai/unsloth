@@ -599,7 +599,7 @@ test("the in-memory defaults follow the model defaults that were just written", 
   // Not ??: a cleared seed stored as null must not fall through to the installation pin.
   assert.match(
     store,
-    /firstSetThreadScopedValue\(\s*stored\?\.\[key\],\s*ofModel\[key\],\s*(?:npuPillDefault\([^)]*\),\s*)?globalThreadScopedDefaults\?\.\[key\],/,
+    /firstSetThreadScopedValue\(\s*stored\?\.\[key\],\s*(?:npuPillDefault\([^)]*\),\s*)?globalThreadScopedDefaults\?\.\[key\],/,
   );
 });
 

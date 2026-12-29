@@ -146,7 +146,6 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { type PhotoEdit, isEditedPhoto, isSentPhoto, photoEditOf } from "./photo-edit";
-import { chatModelIsResident } from "./components/chat-model-notice-switch";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import type { SideChatMessage } from "./lib/side-chat";
 import {
@@ -4063,11 +4062,6 @@ const THREAD_READ_RETRY_MS = 1_500;
 const THREAD_READ_RETRIES = 2;
 const THREAD_READ_TIMEOUT_MS = 8_000;
 
-function isOnOtherModel(modelId: string | undefined): boolean | undefined {
-  const { checkpoint } = useChatRuntimeStore.getState().params;
-  return modelId ? !chatModelIsResident({ modelId }, checkpoint, null) : undefined;
-}
-
 // Await hydration, or the first settings response overwrites thread values.
 function ThreadScopedSettingsSync({
   enabled,
@@ -4192,7 +4186,6 @@ function ThreadScopedSettingsSync({
             thread.settings
               ? sanitizeThreadScopedSettings(thread.settings)
               : null,
-            { onOtherModel: isOnOtherModel(thread.modelId) },
           );
         })
         .catch(() => {
@@ -4253,7 +4246,7 @@ function ThreadScopedSettingsSync({
           applyThreadScopedSettings(
             activeThreadId,
             thread.settings ? sanitizeThreadScopedSettings(thread.settings) : null,
-            { fromRemote: true, onOtherModel: isOnOtherModel(thread.modelId) },
+            { fromRemote: true },
           );
           return;
         }
