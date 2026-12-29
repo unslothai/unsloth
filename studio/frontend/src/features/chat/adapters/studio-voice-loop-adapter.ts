@@ -926,6 +926,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       const wav = wavBlob(merged, sampleRate);
       const { modelId, ggufVariant, pick } = pickedStt();
       let dropped = false;
+      const abort = new AbortController();
       const vad = detectClip(wav, bargedIn);
       let heard: Promise<string> | null = null;
       let released: Promise<void> | null = null;
@@ -951,7 +952,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           }
         }
         await released;
-        return (await transcribeAudioBlob(wav, { model: modelId, ggufVariant })).trim();
+        return (await transcribeAudioBlob(wav, { model: modelId, ggufVariant, signal: abort.signal })).trim();
       });
       text.catch(() => {});
       return {
@@ -962,6 +963,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         text,
         cancel: () => {
           dropped = true;
+          abort.abort();
         },
       };
     };

@@ -36,6 +36,7 @@ function loadClient(respond: () => Response) {
         publishInterjectDecision: () => {},
         publishTurnDecision: () => {},
       },
+      "./voice-decide-model": { voiceSessionHeaders: () => ({}) },
       "./voice-trace": { voiceTrace: () => {} },
     },
   );
