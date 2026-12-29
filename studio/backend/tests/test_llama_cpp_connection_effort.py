@@ -305,7 +305,6 @@ def test_discovery_does_not_reload_an_evicted_model_or_cache_a_miss_for_chat():
     assert queries == [{"model": ["a"], "autoload": ["false"]}, {"model": ["a"]}]
 
 
-# Basalt has no Jinja template for Qwen 4: /props names its encoder and /models lists the levels.
 BASALT_TEMPLATE = "qwen4 encoder (serve/models/qwen4_encoding.py)"
 BASALT_ROW = {
     "id": "qwen4-35b-a3b.basalt",
@@ -419,7 +418,6 @@ def test_the_reported_default_is_one_the_model_offers(listed, template, default)
 
 @pytest.mark.parametrize("statuses,sent", [((503, 200), "high"), ((200, 503), "max")])
 def test_the_dated_prompt_and_the_request_use_one_reading_of_the_list(statuses, sent):
-    """The proxy route renders the date turn first, then sends the request with the same client."""
     template, answers = EFFORT_ONLY_TEMPLATE, list(statuses)
 
     class Handler(_Handler):
@@ -447,7 +445,6 @@ def test_the_dated_prompt_and_the_request_use_one_reading_of_the_list(statuses, 
                     True, "xhigh", None, served_template = template, model = model, published = published
                 )
             )
-            # The shared one-minute copy can also run out between the two.
             ep_mod._published_efforts.clear()
             async for _ in client.stream_chat_completion(
                 messages = [{"role": "user", "content": "hi"}],

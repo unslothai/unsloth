@@ -256,7 +256,6 @@ def test_a_llama_cpp_connection_dates_a_served_template_with_no_default(monkeypa
     [("xhigh", ["low", "high", "max"], "max"), ("xhigh", [], "high"), ("low", None, "low")],
 )
 def test_the_dated_system_turn_states_the_effort_that_is_sent(monkeypatch, picked, listed, shown):
-    """The template's own default turn is copied beside the date, so it must be rendered with that effort."""
     inf = _install(monkeypatch, "llama_cpp")
     monkeypatch.setattr(
         FakeExternalClient,

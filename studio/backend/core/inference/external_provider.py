@@ -1074,7 +1074,6 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
 def _with_listed_efforts(
     reasoning: Optional[dict[str, Any]], listed: dict[str, Any]
 ) -> dict[str, Any]:
-    """The served template's controls with the levels /models lists; a template that cannot turn off stays on."""
     reasoning = reasoning or {}
     mandatory = listed["mandatory"] or bool(reasoning.get("mandatory"))
     offered = [*([] if mandatory else ["none"]), *listed["supported_efforts"]]
@@ -1104,7 +1103,6 @@ def llama_server_effort(
     model: str = "",
     published: Sequence[str] = (),
 ) -> str:
-    """Clamped to the served template's levels, else a wider level to the ``published`` ones, else low | medium | high."""
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
     from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
@@ -1163,7 +1161,6 @@ def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> di
 async def efforts_beyond_template(
     client, reasoning_effort: Optional[str], served_template: Optional[str], model: str
 ) -> list[str]:
-    """The levels /models lists, read only for a wider level on a template that names none."""
     effort = (reasoning_effort or "").strip().lower()
     if effort not in _LOCAL_SERVER_EFFORT_ALIASES or _template_effort_levels(
         served_template, model
