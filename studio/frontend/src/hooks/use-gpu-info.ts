@@ -222,10 +222,7 @@ function mediaCardsOf(
   });
 }
 
-/**
- * `gpu` lists what PyTorch sees: nothing without it, though the native engines run on the card.
- * A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget.
- */
+/** A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget. */
 function mediaInventory(data: SystemInfoResponse | null) {
   if (!data?.native_media_gpu || data.gpu?.available) return data?.gpu;
   const inventory = data.inference_gpu;
@@ -527,6 +524,13 @@ export function useInferenceGpuInfo(enabled = true): GpuInfo {
 export function isEngineGpuDevice(device: SystemGpuDevice): boolean {
   return device.diffusionPinnable && !device.nativeOnly;
 }
+
+export function takesVramBudget(device: SystemGpuDevice): boolean {
+  return !device.nativeOnly || device.diffusionPinnable;
+}
+
+export const NATIVE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card. Picking a card keeps the model on that card.";
 
 export function defaultEngineGpuIds(): number[] {
   const first = toGpuDevices(getCachedSystemInfo(), true).find(

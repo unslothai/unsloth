@@ -2746,6 +2746,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     device_type = platform_map.get(sys.platform, sys.platform)
     # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
+    from utils.code_integrity import smart_app_control_is_on
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2758,6 +2759,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
+        # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
+        "wav_dictation": smart_app_control_is_on(),
     }
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
@@ -3279,12 +3282,11 @@ def _probe_native_media_gpu() -> bool:
     try:
         from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
         return native_engine_on_gpu_beside_cpu_torch()
-    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _refresh_native_media_gpu() -> bool:
-    """Without PyTorch: do pictures and video run on the card in ``inference_gpu``? Probed like the Vulkan answer above."""
     global _native_media_gpu, _native_media_gpu_probed_at
     from core.inference.torch_free import torch_absent
 

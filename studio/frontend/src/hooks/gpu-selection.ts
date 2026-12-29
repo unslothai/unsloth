@@ -18,7 +18,6 @@ export interface SystemGpuDevice {
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
-  /** No PyTorch: only the native picture and video engines take this card. */
   nativeOnly?: boolean;
   noLlamaKernels?: boolean;
 }

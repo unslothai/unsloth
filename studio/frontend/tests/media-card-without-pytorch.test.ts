@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Without PyTorch `gpu` is empty, yet pictures and video run on the cards that `inference_gpu` lists.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
@@ -101,4 +99,16 @@ test("with PyTorch its own list stays", () => {
   pc("vulkan", [card(0, "Radeon (Vulkan)", 8, "vulkan")], { deviceBackend: "rocm" });
   (snapshot as { gpu: object }).gpu = { available: true, backend: "rocm", devices: [card(0, "Radeon", 32)] };
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 32);
+});
+
+test("the VRAM Budget is offered where the engine follows it", () => {
+  const offered = () => hooks.useGpuDevices(true).some(hooks.takesVramBudget);
+  pc("cuda", [RTX[1]]);
+  assert.equal(offered(), true);
+  pc("vulkan", [card(0, "AMD Radeon RX 7800 XT", 16, "vulkan")]);
+  assert.equal(offered(), false);
+  pc("cpu", [], { native: false });
+  assert.equal(offered(), false);
+  (snapshot as { gpu: object }).gpu = { available: true, backend: "rocm", devices: [card(0, "Radeon", 32)] };
+  assert.equal(offered(), true);
 });

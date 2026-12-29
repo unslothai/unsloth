@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pictures and video on an install without PyTorch: the pages see the card, and a picked card is the one that renders."""
-
 import asyncio
 from types import SimpleNamespace
 
@@ -70,3 +68,19 @@ def test_the_status_says_whether_these_engines_use_the_card(pc, monkeypatch, ans
     assert len(asked) == 1, "one probe a minute, not one per poll"
     monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
     assert main._refresh_native_media_gpu() is False
+
+
+@pytest.mark.parametrize("order", ["PCI_BUS_ID", "FASTEST_FIRST"])
+@pytest.mark.parametrize("cards, cap", [([0], 12.0), ([1], 24.0), ([], 12.0)])
+def test_a_lowered_vram_budget_caps_the_card_that_renders(pc, monkeypatch, cards, cap, order):
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", order)
+    monkeypatch.setattr(bk, "sd_cpp_graph_cut_options", lambda _binary: ("--max-vram",))
+    room = lambda fraction: float(bk._image_vram_cap("/x", "cuda", cards, (), fraction) or 0)
+    assert cap * 0.25 <= room(0.5) < cap * 0.5
+    assert room(0.5) < room(0.8)
+
+
+def test_the_free_memory_of_a_picked_card_is_read(pc):
+    small, large = (bk._unmeasured_card_free_mib("cuda", None, gpu) for gpu in (0, 1))
+    assert small[1] == 12 * 1024 and large[1] == 24 * 1024
+    assert 0 < small[0] <= small[1] < large[0] <= large[1]
