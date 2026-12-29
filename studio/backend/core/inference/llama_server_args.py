@@ -388,6 +388,10 @@ _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
         "--poll-draft",
         "--spec-draft-poll-batch",
         "--poll-batch-draft",
+        "--prio",
+        "--prio-batch",
+        "--poll",
+        "--poll-batch",
         # The planner prices its value, as it does for the setting.
         *_CACHE_RAM_FLAGS,
     }
@@ -509,6 +513,9 @@ _SERVER_DEFAULTS: dict[Any, tuple[str, str]] = {
     for flag, env_name, value in (
         ("-ngl", "LLAMA_ARG_N_GPU_LAYERS", "auto"),
         ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", "auto"),
+        ("-fa", "LLAMA_ARG_FLASH_ATTN", "auto"),
+        ("-b", "LLAMA_ARG_BATCH", "2048"),
+        ("-ub", "LLAMA_ARG_UBATCH", "512"),
         ("-ctkd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f16"),
         ("-ctvd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16"),
         # 0 means the main micro-batch.
@@ -520,6 +527,15 @@ _THREAD_COUNTS, _DRAFT_THREAD_COUNTS = (
     for flags in (("-t", "-tb"), ("-td", "-tbd"))
 )
 _LOAD_MODES = next(g for g in _SAME_VALUE_FLAGS if "-lm" in g)
+_FLASH_ATTN = next(g for g in _SAME_VALUE_FLAGS if "-fa" in g)
+# The older switches for a load mode.
+_LOAD_MODE_SWITCHES: dict[str, str] = {
+    "--no-mmap": "none",
+    "-no-mmap": "none",
+    "--mmap": "mmap",
+    "--direct-io": "dio",
+    "-dio": "dio",
+}
 _ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
 
 
@@ -543,6 +559,8 @@ def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
         for on, off in _SAME_SWITCHES:
             if flag in on or flag in off:
                 key, value = on, [*value, str(flag in on)]
+        if flag in _LOAD_MODE_SWITCHES and not value:
+            key, value = _LOAD_MODES, [_LOAD_MODE_SWITCHES[flag]]
         if value == ["-1"] and _SERVER_DEFAULTS.get(key, ("", ""))[1] == "auto":
             value = ["auto"]
         values.setdefault(key, []).append(" ".join(v.strip() for v in value))
@@ -584,6 +602,7 @@ def args_repeat(
     args: Optional[Iterable[str]],
     command: Iterable[str],
     threads: Optional[int] = None,
+    flash_attn_auto_is_on: bool = False,
 ) -> bool:
     has = _argument_values(command)
     for key, (name, value) in _SERVER_DEFAULTS.items():
@@ -606,6 +625,10 @@ def args_repeat(
         there = has.get(key)
         if not there:
             return False
+        if key is _FLASH_ATTN and flash_attn_auto_is_on:
+            typed, there = (
+                ["on" if v == "auto" else v for v in values] for values in (typed, there)
+            )
         if key in _ADDING_FLAGS:
             if not all(any(_same_value(t, h) for h in there) for t in typed):
                 return False
