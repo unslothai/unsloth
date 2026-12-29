@@ -70,6 +70,29 @@ def test_ordinary_failure_reads_error(monkeypatch, tmp_path):
     assert _outcome(monkeypatch, tmp_path, _completed(1)) == ([], "error")
 
 
+def test_an_arm64_module_an_x64_python_cannot_load_is_listed_by_llama_server(monkeypatch, tmp_path):
+    listing = "Available devices:\n  Vulkan0: Adreno (16000 MiB, 17000 MiB free)\n  CPU: CPU (1 MiB, 1 MiB free)\n"
+
+    def run(cmd, **_kw):
+        if "--list-devices" in cmd:
+            return SimpleNamespace(returncode = 0, stdout = listing, stderr = "")
+        return SimpleNamespace(
+            returncode = 1, stdout = "", stderr = "ggml-vulkan load failed: [WinError 193] no image"
+        )
+
+    rows, outcome = _outcome(monkeypatch, tmp_path, run)
+    assert outcome == "devices"
+    assert [(r["index"], r["free_mib"], r["total_mib"], r["name"]) for r in rows] == [
+        (0, 16000, 16000, "Adreno")
+    ]
+    # Shared RAM: some stays with the system, and the total is no card's own memory.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _binary = None: rows)
+    )
+    reserve = llama_cpp._IGPU_HOST_RESERVE_MIB
+    assert LlamaCppBackend._get_gpu_free_memory_vulkan("x") == [(0, 16000 - reserve, 0)]
+
+
 def test_unparseable_output_is_not_zero_devices(monkeypatch, tmp_path):
     assert _outcome(monkeypatch, tmp_path, _completed(0, "garbage")) == ([], "error")
 

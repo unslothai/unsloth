@@ -3993,6 +3993,21 @@ def _unsloth_grpo_completion_limit(trainer):
 def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad):
     """Stop-string endings lack EOS but are not truncated; vLLM also caps prompt + completion at max_model_len."""
     _, limit = _unsloth_grpo_completion_limit(trainer)
+    # Without stop strings, a short native result that lacks EOS can only have run out of max_time.
+    generation = getattr(trainer, "generation_config", None)
+    timed = (
+        getattr(generation, "max_time", None) is not None
+        and not getattr(generation, "stop_strings", None)
+        and not getattr(trainer, "use_vllm", False)
+        and not getattr(trainer, "use_transformers_continuous_batching", False)
+        and not getattr(trainer, "use_transformers_paged", False)
+        and getattr(trainer, "rollout_func", None) is None
+        and not getattr(trainer, "tools", None)
+    )
+    if timed:
+        # eos_token_id in generation_kwargs also stops generate, but TRL 1.20 leaves it out of eos_and_pad.
+        stops = getattr(generation, "eos_token_id", None)
+        eos_and_pad = [*eos_and_pad, *(stops if isinstance(stops, (list, tuple)) else [stops])]
     max_model_len = None
     if getattr(trainer, "use_vllm", False):
         llm = getattr(trainer, "llm", None)
@@ -4055,7 +4070,7 @@ def _unsloth_grpo_is_truncated(trainer, completion_ids, prompt_ids, eos_and_pad)
             is_truncated.append(False)
         elif ids[-1] in eos_and_pad:
             is_truncated.append(False)
-        elif limit is None or len(ids) >= limit:
+        elif timed or limit is None or len(ids) >= limit:
             is_truncated.append(True)
         else:
             is_truncated.append(
@@ -9541,6 +9556,11 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     step = int(getattr(trainer.state, "global_step", 0))
     limit_name, max_length = _unsloth_grpo_completion_limit(trainer)
+    max_time = getattr(getattr(trainer, "generation_config", None), "max_time", None)
+    raise_name = limit_name
+    if max_time is not None:
+        raise_name = f"{limit_name} or generation_kwargs['max_time']"
+        max_length = f"{max_length} or generation_kwargs['max_time'] = {max_time}"
     masked = getattr(trainer, "mask_truncated_completions", None)
     if masked is None:
         masked = getattr(trainer.args, "mask_truncated_completions", False)
@@ -9552,7 +9572,7 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
             _unsloth_logger.warning(
                 f"Unsloth: every completion hit {limit_name} = {max_length} at step {step} and "
                 "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
-                f"gradients are 0). Raise {limit_name} or set mask_truncated_completions = False. "
+                f"gradients are 0). Raise {raise_name} or set mask_truncated_completions = False. "
                 "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
             )
         return
@@ -9561,9 +9581,9 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     trainer._unsloth_truncation_warned_step = step
     advice = (
-        f"raise {limit_name} (mask_truncated_completions = True already drops these rows from the loss)"
+        f"raise {raise_name} (mask_truncated_completions = True already drops these rows from the loss)"
         if masked
-        else f"raise {limit_name} or set mask_truncated_completions = True"
+        else f"raise {raise_name} or set mask_truncated_completions = True"
     )
     _unsloth_logger.warning(
         f"Unsloth: {rate:.0%} of completions hit {limit_name} = "
