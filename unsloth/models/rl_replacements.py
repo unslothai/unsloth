@@ -3469,6 +3469,42 @@ def _unsloth_grpo_video_inputs(
     return out
 
 
+def _unsloth_grpo_video_batch(
+    trainer,
+    prompts,
+    images = None,
+):
+    made = trainer.__dict__.pop("_unsloth_video_rollout", (None, None))[1]
+    if made is not None and not any(images or ()):
+        return made
+    return _unsloth_grpo_video_inputs(trainer, prompts, images)
+
+
+def _unsloth_grpo_generate_videos(trainer, input_ids):
+    rollout = getattr(trainer, "_unsloth_video_rollout", None)
+    if rollout is None:
+        return {}
+    prompts = rollout[0]
+    videos = _unsloth_grpo_video_inputs(trainer, prompts)
+    if videos is None:
+        return {}
+    if len(prompts) != input_ids.shape[0]:
+        raise NotImplementedError("Unsloth: GRPO does not support videos together with tools yet.")
+    rollout[1] = videos
+    made = {k: v for k, v in videos.items() if k not in ("num_videos", "video_bank_rows")}
+    rows = videos.get("video_bank_rows", None)
+    if rows is not None:
+        bank = videos["pixel_values_videos"]
+        made["pixel_values_videos"] = torch.cat([bank[a:b] for a, b in rows.tolist()], dim = 0)
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) >= 5:  # Transformers 4 has no such model input.
+        types = _unsloth_fix_mm_token_type_ids(trainer.processing_class, input_ids, None)
+        if types is not None:
+            made["mm_token_type_ids"] = types
+    return made
+
+
 def _unsloth_grpo_unsplit_vision(batch):
     """TRL's own unsplit merges only pixel_values before 1.1.0."""
     merged = None
@@ -3570,6 +3606,14 @@ def _unsloth_reject_grpo_image_list(inputs, trainer = None):
             )
 
 
+def _warn_grpo_video_patch(where):
+    _warn_once(
+        "grpo_video_" + where,
+        f"Unsloth: {where} of this TRL version changed shape, so GRPO with videos would train on wrong inputs. "
+        "Use the TRL version that Unsloth installs.",
+    )
+
+
 def grpo_trainer__prepare_inputs(function_name, function):
     if function_name != "_prepare_inputs":
         return function
@@ -3610,6 +3654,27 @@ def grpo_trainer__prepare_inputs(function_name, function):
             "Unsloth: the GRPO batch splitting changed shape, so a multi tile vision "
             "batch is being shuffled by sample index without its tiles.",
         )
+    elif trl_version >= Version("1.21.0"):
+        # 1.21 videos are whole-batch tensors: split them at the shuffle line, which later patches match.
+        _shuffle = re.compile(
+            r"^([ \t]+)(?=generation_batch = shuffle_sequence_dict\(generation_batch\)\n)",
+            re.MULTILINE,
+        )
+        _chunks = "self._buffered_inputs = split_tensor_dict(generation_batch, self.args.steps_per_generation)"
+        if len(_shuffle.findall(function)) == 1 and function.count(_chunks) == 1:
+            function = _shuffle.sub(
+                r"\1generation_batch = _unsloth_grpo_split_vision_by_sample(generation_batch)\n\1",
+                function,
+            )
+            function = function.replace(
+                _chunks,
+                "self._buffered_inputs = [\n"
+                "                    _unsloth_grpo_unsplit_vision(batch)\n"
+                "                    for batch in split_tensor_dict(generation_batch, self.args.steps_per_generation)\n"
+                "                ]",
+            )
+        else:
+            _warn_grpo_video_patch("the batch splitting")
     return function
 
 
@@ -3770,7 +3835,16 @@ def grpo_trainer__generate_single_turn(function_name, function):
                     generate_inputs["mm_token_type_ids"] = mm_token_type_ids"""
     )
     function = function.replace(string_to_find, replacement_string)
-
+    if trl_version < Version("1.21.0"):
+        return function
+    function, _added = re.subn(
+        r"(\n[ \t]+)(if images is not None:\s+generate_inputs\.update\("
+        r"self\._get_image_inputs\(images, generate_inputs\[\"input_ids\"\]\)\)\n)",
+        r"\1\2\1generate_inputs.update(_unsloth_grpo_generate_videos(self, generate_inputs['input_ids']))\n",
+        function,
+    )
+    if _added != 1:
+        _warn_grpo_video_patch("the generation call")
     return function
 
 
@@ -4542,12 +4616,38 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             + "            forward_kwargs = {**forward_kwargs, **_unsloth_video_kwargs}\n",
             1,
         )
+    elif "images=images," in function and 'output["images"] = images' in function:
+        _cleaned = "        prompts = _unsloth_grpo_clean_video_prompts(prompts, self)\n"
+        function = function.replace(
+            _cleaned,
+            _cleaned + "        self._unsloth_video_rollout = [prompts, None]\n",
+        )
+        function = function.replace(
+            "_unsloth_video_kwargs = _unsloth_grpo_video_inputs(",
+            "_unsloth_video_kwargs = _unsloth_grpo_video_batch(",
+        )
+        function = function.replace(
+            "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
+            "        forward_kwargs = dict(_unsloth_video_kwargs or {})\n"
+            "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
+        )
+        function, _scored = re.subn(
+            r"\n([ \t]+)images=images,\n([ \t]+sampling_mask=)",
+            r"\n\1images=images,\n\1**forward_kwargs,\n\2",
+            function,
+        )
+        if (
+            _scored != function.count("self._get_per_token_logps_and_entropies(")
+            or "self._unsloth_video_rollout = [prompts, None]\n" not in function
+            or "forward_kwargs = dict(_unsloth_video_kwargs or {})" not in function
+        ):
+            _warn_grpo_video_patch("the scoring call")
     elif "_unsloth_grpo_video_inputs(" in function:
         function = function.replace(
             "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
             "        if _unsloth_video_kwargs is not None:\n"
             "            raise NotImplementedError(\n"
-            "                'Unsloth: video GRPO needs TRL 0.24.0 to 1.20.0: pip install trl==1.20.0'\n"
+            "                'Unsloth: video GRPO needs TRL 1.0 or newer: pip install trl==1.20.0'\n"
             "            )\n",
         )
 
@@ -9963,6 +10063,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_truncation_w
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_vision_inputs))
 if trl_version >= Version("1.21.0"):
     RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_process_images))
+    RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_video_batch))
+    RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_generate_videos))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_vision_by_sample))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_unsplit_vision))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_videos_by_sample))
