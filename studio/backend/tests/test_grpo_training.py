@@ -154,6 +154,37 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+@pytest.mark.parametrize("answer", [r"\(q = 2, p = 7\)", "(q, p) = (2, 7)", "q=2 and p=7"])
+@pytest.mark.parametrize(
+    "reply, score",
+    [
+        ("q=2, p=7", 1),
+        (r"p = 7 \text{ and } q = 2", 1),
+        ("(p,q) = (7,2)", 1),
+        ("So the primes are $p = 7$ and $q = 2$.", 1),
+        ("So the primes are $p = 2$ and $q = 7$.", 0),
+        ("The answer is $p = 7$ and $q = 2$.", 1),
+        ("p = 2 and q = 7", 0),
+        ("(p,q) = (2,7)", 0),
+        ("q=3, p=7", 0),
+        ("q=2, r=7", 0),
+        ("p=7", 0),
+    ],
+)
+def test_numeric_match_compares_assignments_by_name(answer, reply, score):
+    completions = [_chat(f"<answer>{reply}</answer>")]
+    assert _score({"type": "numeric_match"}, completions, [answer]) == [score]
+
+
+def test_named_answers_keep_the_tolerance_last_number_and_single_values():
+    spec = {"type": "numeric_match", "tolerance": 0.01}
+    answer = [r"\(x = \frac{1}{2}\), \(y = -1\)"]
+    assert _score(spec, ["(y,x)=(-1,.501)"], answer) == [1]
+    assert _score(spec, ["(y,x)=(-1,.52)"], answer) == [0]
+    assert _score({**spec, "extract": "last_number"}, ["x=3,y=-1"], answer) == [1]
+    assert _score(spec, ["y = 5"], ["x = 5"]) == [1]
+
+
 @pytest.mark.parametrize(
     "answer, reply, score",
     [

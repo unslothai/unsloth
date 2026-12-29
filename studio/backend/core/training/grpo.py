@@ -767,6 +767,38 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
     return None if None in values else values
 
 
+_NAMED = _re.compile(rf"\s*([A-Za-z])\s*=\s*({_COORDINATE})\s*")
+_NAMED_TUPLE = _re.compile(
+    rf"\(\s*([A-Za-z](?:\s*,\s*[A-Za-z]){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)"
+)
+
+
+def _named_values(text: str) -> Optional[dict[str, float]]:
+    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else None."""
+    if "=" not in text:
+        return None
+    text = _MATH_LAYOUT.sub(" ", _plain_math(text))
+    line = next((line for line in reversed(text.splitlines()) if "=" in line), "")
+    line = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1].strip(" .*")
+    found = _NAMED_TUPLE.fullmatch(line)
+    if found:
+        names, numbers = found[1].split(","), found[2].split(",")
+        if len(names) != len(numbers):
+            return None
+        pairs = list(zip(names, numbers))
+    else:
+        if line.startswith("(") and line.endswith(")"):
+            line = line[1:-1]
+        first = _ASSIGNED.search(line)
+        line = line[first.start() :] if first else line
+        named = [_NAMED.fullmatch(part) for part in _AND.sub(",", line).split(",")]
+        if not all(named):
+            return None
+        pairs = [match.groups() for match in named]
+    values = {name.strip(): parse_number("".join(number.split())) for name, number in pairs}
+    return None if len(values) != len(pairs) or None in values.values() else values
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -782,6 +814,15 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            named = _named_values(reference) if mode != "last_number" else None
+            if named and len(named) > 1:
+                given = _named_values(text)
+                if given:
+                    same = given.keys() == named.keys() and all(
+                        abs(given[name] - want) <= tolerance for name, want in named.items()
+                    )
+                    scores.append(1.0 if same else 0.0)
+                    continue
             pair = _coordinates(reference, True) if mode != "last_number" else None
             if pair is not None:
                 found = _coordinates(text, False) or []
