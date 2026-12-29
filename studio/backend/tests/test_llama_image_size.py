@@ -27,15 +27,11 @@ load_hparams: preproc_tiles:      2 - {}
 QWEN_PIXELS = 2_166_784
 
 
-def _backend(
-    log = QWEN.format(QWEN_PIXELS),
-    projector = "qwen3vl_merger",
-    args = None,
-):
+def _backend(log = QWEN.format(QWEN_PIXELS), projector = "qwen3vl_merger"):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._process, backend._healthy = SimpleNamespace(poll = lambda: None), True
     backend._stdout_lines = log.splitlines()
-    backend._mmproj_projector_type, backend._extra_args = projector, args
+    backend._mmproj_projector_type, backend._extra_args = projector, None
     return backend
 
 
@@ -188,9 +184,15 @@ def test_the_same_photo_gives_the_same_bytes_after_a_restart():
     assert _sent(raw) == first
 
 
-def test_an_unknown_limit_leaves_at_least_4_5_megapixels():
-    sent = _open(_sent(_encode(_picture((4032, 3024))), _backend("server is listening", "gemma3")))
-    assert sent.width * sent.height == pytest.approx(4_500_000, rel = 0.001)
+def test_quiet_server_keeps_the_full_photo():
+    raw = _encode(Image.new("RGB", (4096, 4096), "red"))
+    assert _sent(raw, _backend("server is listening", "internvl")) == raw
+
+
+@pytest.mark.parametrize("size", [(100000, 80), (80, 100000)])
+def test_png_that_would_still_exceed_jpeg_dimensions_passes_through(size):
+    raw = _encode(Image.new("L", size, 75), "PNG")
+    assert _sent(raw) == raw
 
 
 def test_a_model_that_keeps_more_gets_its_own_copy():
@@ -205,18 +207,17 @@ def test_a_model_that_keeps_more_gets_its_own_copy():
     [
         (_backend(), 2 * QWEN_PIXELS),
         (_backend(QWEN.format("4194304 (custom value)")), 2 * 4_194_304),
-        (_backend("server is listening"), 4_500_000),
-        (_backend("server is listening", args = ["--image-max-tokens", "16384"]), None),
+        (_backend("server is listening"), None),
+        (_backend("load_hparams: preproc_tiles: 2 - 36", "internvl"), None),
         (_backend(TILED.format("lfm2", 256, 10), "lfm2"), 4_500_000),
         (_backend(TILED.format("internvl", 448, 36), "internvl"), 36 * 448**2),
-        (_backend("server is listening", "gemma3"), 4_500_000),
+        (_backend("server is listening", "gemma3"), None),
         (_backend("server is listening", "step3vl"), None),
         (_backend("server is listening", "inkling"), None),
         (_backend(QWEN.format(3_211_264), "kimik31"), None),
     ],
 )
-def test_the_limit_is_read_from_the_running_server(backend, needed, monkeypatch):
-    monkeypatch.delenv("LLAMA_ARG_IMAGE_MAX_TOKENS", raising = False)
+def test_the_limit_is_read_from_the_running_server(backend, needed):
     assert backend.image_pixels_needed == needed
 
 

@@ -4145,31 +4145,24 @@ _FIXED_IMAGE_TOKENS = {"gemma3": 256}
 
 
 _FULL_SIZE_IMAGE_PROJECTORS = frozenset({"inkling", "kimik31", "minicpm_ocr_1_0", "step3vl"})
-_UNREPORTED_IMAGE_PIXELS = 4_500_000
+_MIN_TILED_IMAGE_PIXELS = 4_500_000
 _IMAGE_LIMIT_RE = re.compile(
     r"load_hparams: (image_size|image_max_pixels|preproc_tiles):\s+(?:\d+ - )?(\d+)"
 )
 
 
-def _image_pixels_needed(
-    lines: Iterable[str],
-    projector: Optional[str],
-    extra_args: Optional[Iterable[str]] = None,
-    env: Optional[Mapping[str, str]] = None,
-) -> Optional[int]:
+def _image_pixels_needed(lines: Iterable[str], projector: Optional[str]) -> Optional[int]:
     if (projector or "").strip().lower() in _FULL_SIZE_IMAGE_PROJECTORS:
         return None
     limits = {m[1]: int(m[2]) for m in map(_IMAGE_LIMIT_RE.search, lines) if m}
     if "preproc_tiles" in limits:
         # Tiles go beyond image_max_pixels, which then bounds only the overview.
         tiled = limits["preproc_tiles"] * limits.get("image_size", 0) ** 2
-        return max(_UNREPORTED_IMAGE_PIXELS, tiled)
+        return max(_MIN_TILED_IMAGE_PIXELS, tiled) if tiled else None
     if limits.get("image_max_pixels"):
         # Twice what it keeps: it resizes once more, and small text blurs when the sizes are close.
         return 2 * limits["image_max_pixels"]
-    if extra_args_image_max_tokens(extra_args, env):
-        return None
-    return _UNREPORTED_IMAGE_PIXELS
+    return None
 
 
 def _image_token_price(backend, part: dict) -> int:
@@ -24987,9 +24980,7 @@ class LlamaCppBackend:
         if cached is None or cached[0] is not process:
             cached = (
                 process,
-                _image_pixels_needed(
-                    list(self._stdout_lines), self._mmproj_projector_type, self._extra_args
-                ),
+                _image_pixels_needed(list(self._stdout_lines), self._mmproj_projector_type),
             )
             if self._healthy:
                 self._image_pixels_needed = cached

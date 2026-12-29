@@ -50889,6 +50889,7 @@ def _stb_reads_png(raw: bytes) -> bool:
 
 _LLAMA_IMAGE_SIDE = 2048
 _LLAMA_IMAGE_MIN_SAVING = 0.25
+_JPEG_MAX_DIMENSION = 65_500
 
 
 def _image_pixels_needed(llama_backend) -> Optional[int]:
@@ -50918,7 +50919,7 @@ def _llama_image_data_url(raw: bytes, image_pixels: Optional[int] = None) -> str
         size = _llama_image_size(upright.size, image_pixels)
         # A 16-bit tRNS key cannot survive the conversion to 8-bit RGB.
         keyed_16 = img.has_transparency_data and img.mode.startswith("I;16")
-        if size != upright.size and not keyed_16:
+        if size != upright.size and not keyed_16 and max(size) <= _JPEG_MAX_DIMENSION:
             if upright.mode not in ("RGB", "L") or upright.has_transparency_data:
                 upright = _mcp_flattened_rgb(upright)
             buf = io.BytesIO()
