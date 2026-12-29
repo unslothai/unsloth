@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import ast, contextlib, os, types
+import ast, contextlib, os, sys, types
+
+import pytest
 import torch
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
-NAMES = ("block_swap_shaped", "_block_swap_shaped_fallback", "_block_swap_targets")
+NAMES = (
+    "block_swap_shaped",
+    "_block_swap_shaped_fallback",
+    "_block_swap_targets",
+    "_dora_reads_offloaded_weights",
+)
 
 
 def _load():
@@ -112,6 +119,52 @@ def test_dora_rejects_evicted_weights_before_initializing_magnitudes():
     with pytest.raises(ValueError, match = "DoRA"):
         with shaped(model, **options):
             get_peft_model(model, config)
+    assert weight.numel() == 0
+
+
+def test_dora_reads_an_offloaded_layer_where_the_zoo_brings_it_back(monkeypatch):
+    import functools
+    from peft import LoraConfig, get_peft_model
+    from peft.tuners.lora.dora import DoraLinearLayer
+
+    model = torch.nn.Sequential(
+        torch.nn.Linear(8, 4, bias = False), torch.nn.Linear(4, 4, bias = False)
+    ).requires_grad_(False)
+    swapper, weight = _evicted_swapper((4, 8))
+    real = torch.randn(4, 8)
+    model[0].weight = weight
+    model._unsloth_block_swap = swapper
+    update_layer = DoraLinearLayer.update_layer
+
+    @functools.wraps(update_layer)
+    def there(*args, **kwargs):
+        """What unsloth_zoo.block_swap puts around this method."""
+        data, weight.data = weight.data, real
+        try:
+            return update_layer(*args, **kwargs)
+        finally:
+            weight.data = data
+
+    there._unsloth_block_swap = True
+    monkeypatch.setattr(DoraLinearLayer, "update_layer", there)
+    zoo = types.ModuleType("unsloth_zoo.block_swap")
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.block_swap", zoo)
+    shaped = _load()["block_swap_shaped"]
+
+    def config(**options):
+        return LoraConfig(r = 2, target_modules = ["0"], use_dora = True, **options)
+
+    zoo._LIVE_SWAPS = [object()]
+    with pytest.raises(ValueError, match = "DoRA"):  # not one of the zoo's
+        shaped(model, lora_config = config())
+    zoo._LIVE_SWAPS = [swapper]
+    with pytest.raises(ValueError, match = "modules_to_save"):  # a copy would be of the placeholder
+        shaped(model, lora_config = config(modules_to_save = ["0"]))
+    with shaped(model, lora_config = config()):
+        layer = get_peft_model(model, config()).base_model.model[0]
+    magnitude = layer.lora_magnitude_vector["default"].weight
+    torch.testing.assert_close(magnitude, real.norm(dim = 1))
     assert weight.numel() == 0
 
 

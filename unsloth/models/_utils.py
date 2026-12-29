@@ -13681,6 +13681,18 @@ def _block_swap_targets(model, lora_config, swapped):
     )
 
 
+def _dora_reads_offloaded_weights(swapper):
+    """unsloth_zoo puts an offloaded layer on the card while PEFT reads it for a DoRA magnitude."""
+    try:
+        from peft.tuners.lora.dora import DoraLinearLayer
+        from unsloth_zoo.block_swap import _LIVE_SWAPS
+    except ImportError:
+        return False
+    return getattr(DoraLinearLayer.update_layer, "_unsloth_block_swap", False) and any(
+        live is swapper for live in list(_LIVE_SWAPS)
+    )
+
+
 def block_swap_shaped(
     model,
     init_lora_weights = True,
@@ -13713,6 +13725,8 @@ def block_swap_shaped(
                 "moved them to host memory. Load without offload_layers and pass "
                 "get_peft_model(offload_layers = ...) instead, which swaps the layers after the init."
             )
+    if use_dora and _dora_reads_offloaded_weights(swapper):
+        use_dora = False
     if use_dora or use_kasa or modules_to_save:
         evicted = {
             id(param)
