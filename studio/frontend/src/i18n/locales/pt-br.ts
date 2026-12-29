@@ -4855,7 +4855,7 @@ export const ptBR = {
         automatic: "Automático",
         restore: "Restaurar",
         restoreTitle: "Restaurar este backup?",
-        restoreDescription: "Ele substitui suas conversas, arquivos e configurações na próxima vez que o Unsloth iniciar. Os arquivos serão restaurados nas pastas padrão. Os arquivos em pastas personalizadas permanecerão onde estão.",
+        restoreDescription: "Ele substitui suas conversas, arquivos e configurações na próxima vez que o Unsloth iniciar. Os arquivos serão restaurados nas pastas padrão. Os arquivos em pastas personalizadas permanecerão onde estão. Os limites mais rígidos deste computador, como aprovações e acesso a sites, serão mantidos.",
         pending: "Reinicie o Unsloth para restaurar {name}.",
         cancelRestore: "Cancelar restauração",
         restored: "{name} restaurado. Seus dados anteriores estão em {folder}. Os arquivos das pastas personalizadas continuam nelas.",
