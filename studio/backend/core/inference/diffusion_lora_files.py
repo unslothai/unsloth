@@ -1509,32 +1509,26 @@ def _flux3_split_qkv(raw: dict) -> dict:
     return out
 
 
-def _flux3_pattern_alphas(raw: dict, metadata: Optional[dict]) -> dict:
+def _flux3_renamed_patterns(raw: dict, metadata: Optional[dict]) -> Optional[dict]:
     """``alpha_pattern`` may use the file's own layer names, which are gone once the layers are renamed."""
-    import torch
-
     patterns = (metadata or {}).get("alpha_pattern")
-    alphas: dict = {}
-    for key, value in raw.items() if patterns else ():
-        layout, module, suffix = _flux3_split(key) or (None, None, None)
-        alpha = f"{key.removesuffix(f'.{suffix}')}.alpha"
-        if (
-            layout in ("bfl", "bfl-model")
-            and suffix in ("lora_A.weight", "lora_down.weight")
-            and alpha not in raw
-            and _pattern_value(patterns, module, None) is not None
-        ):
-            rank = int(value.shape[0])
-            alphas[alpha] = torch.tensor(_metadata_scale(metadata, module, rank) * rank)
-    return {**raw, **alphas} if alphas else raw
+    renamed: dict = {}
+    for layout, module, _ in filter(None, map(_flux3_split, raw)) if patterns else ():
+        alpha = _pattern_value(patterns, module, None) if layout in ("bfl", "bfl-model") else None
+        if alpha is not None:
+            stem = module.removesuffix("qkv")
+            for name in [module] if stem == module else [f"{stem}{c}_proj" for c in "qkv"]:
+                renamed[re.escape(flux3_module_name(name)[0])] = alpha
+    return {**metadata, "alpha_pattern": {**renamed, **patterns}} if renamed else metadata
 
 
 def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
     """None when diffusers' own loader already reads the whole file."""
     import torch
 
-    metadata = _rewrite_metadata(path)
-    whole, raw = raw, _flux3_split_qkv(_flux3_pattern_alphas(raw, metadata))
+    saved = _rewrite_metadata(path)
+    metadata = _flux3_renamed_patterns(raw, saved)
+    whole, raw = raw, _flux3_split_qkv(raw)
     split = {key: _flux3_split(key) for key in raw}
     if any(v is None for v in split.values()):
         return None  # DoRA scales, full deltas and unknown prefixes are left to diffusers' loader.
@@ -1555,11 +1549,15 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
         )
         return converted == f"transformer.{target}.lora_A.weight"
 
-    if raw is whole and all(
-        suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
-        # diffusers converts only ``diffusion_model.`` keys, not ``model.diffusion_model.`` ones.
-        and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
-        for layout, module, suffix in split.values()
+    if (
+        raw is whole
+        and metadata is saved
+        and all(
+            suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
+            # diffusers converts only ``diffusion_model.`` keys, not ``model.diffusion_model.`` ones.
+            and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
+            for layout, module, suffix in split.values()
+        )
     ):
         return None
     renamed: dict = {}
