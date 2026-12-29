@@ -4144,7 +4144,6 @@ _MERGED_PATCH_PX = {"qwen2vl_merger": 28, "qwen2.5vl_merger": 28, "qwen3vl_merge
 _FIXED_IMAGE_TOKENS = {"gemma3": 256}
 
 
-# These log no limit but keep more than the fallback, or tell the model the picture's size (kimik31).
 _FULL_SIZE_IMAGE_PROJECTORS = frozenset({"inkling", "kimik31", "minicpm_ocr_1_0", "step3vl"})
 _UNREPORTED_IMAGE_PIXELS = 4_500_000
 _IMAGE_LIMIT_RE = re.compile(
