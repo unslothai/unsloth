@@ -700,6 +700,64 @@ def test_a_picture_with_diffusers_names_and_alpha_is_the_picture_of_the_referenc
         backend.unload()
 
 
+def _flux2_file(lead, spelling, alpha, native):
+    """An adapter on every layer of a FLUX.2 model, in the original names or in diffusers' own."""
+    down, up = spelling
+    pipe = flux2()
+    file, want = {}, {}
+
+    def put(stem, modules, i):
+        layers = [pipe.transformer.get_submodule(m) for m in modules]
+        a, b = _pair(layers[0].in_features, sum(x.out_features for x in layers), 500 + i)
+        file[f"{lead}{stem}.{down}.weight"], file[f"{lead}{stem}.{up}.weight"] = a, b
+        if alpha is not None:
+            file[f"{lead}{stem}.alpha"] = torch.tensor(alpha)
+        for module, rows in zip(modules, b.split([x.out_features for x in layers])):
+            want[module] = (alpha or RANK) / RANK * (rows @ a)
+
+    block, single = "transformer_blocks.0", "single_transformer_blocks.0"
+    names = {
+        "double_blocks.0.img_attn.qkv": [f"{block}.attn.to_{c}" for c in "qkv"],
+        "double_blocks.0.txt_attn.qkv": [f"{block}.attn.add_{c}_proj" for c in "qkv"],
+        "double_blocks.0.img_mlp.2": [f"{block}.ff.linear_out"],
+        "single_blocks.0.linear1": [f"{single}.attn.to_qkv_mlp_proj"],
+        "single_blocks.0.linear2": [f"{single}.attn.to_out"],
+        "double_stream_modulation_img.lin": ["double_stream_modulation_img.linear"],
+        "img_in": ["x_embedder"],
+        "final_layer.linear": ["proj_out"],
+    }
+    if not native:
+        names = {module: [module] for modules in names.values() for module in modules}
+    for i, (stem, modules) in enumerate(names.items()):
+        put(stem, modules, i)
+    return pipe, file, want
+
+
+@pytest.mark.parametrize("alpha", [None, 0.0, 2.0, 8.0])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora_down", "lora_up")])
+@pytest.mark.parametrize(
+    "lead, native",
+    [("diffusion_model.", True), ("base_model.model.", True), ("", True), ("", False)],
+)
+@pytest.mark.parametrize("family", ["flux.2-klein", "flux.2-dev"])
+def test_every_flux2_spelling_reaches_every_layer(tmp_path, family, lead, native, spelling, alpha):
+    pipe, file, want = _flux2_file(lead, spelling, alpha, native)
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", family)
+    _assert_changes(pipe, want)
+
+
+def test_a_flux2_file_diffusers_reads_loads_by_path(tmp_path, monkeypatch):
+    seen = []
+    real = lf._load_lora_weights
+    monkeypatch.setattr(lf, "_load_lora_weights", lambda p, s, n: (seen.append(s), real(p, s, n)))
+    for lead, native in (("diffusion_model.", True), ("transformer.", False)):
+        pipe, file, want = _flux2_file(lead, ("lora_A", "lora_B"), None, native)
+        path = _save(tmp_path, file)
+        lf.load_adapter(pipe, path, "x", "flux.2-klein")
+        _assert_changes(pipe, want)
+        assert seen.pop() == path
+
+
 _OWN = ["transformer.a.lora_A.weight", "transformer.a.lora_B.weight"]
 
 

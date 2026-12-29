@@ -1116,27 +1116,61 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
         raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
 
 
-def _one_prefix(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
-    """A FLUX.2 file with ``diffusion_model.`` and ``transformer.`` layers: diffusers converts all or none."""
+_FLUX2_OWN = re.compile(
+    r"(?:single_)?transformer_blocks\.|x_embedder\.|context_embedder\.|time_guidance_embed\.|proj_out\.|norm_out\."
+    r"|(?:double_stream_modulation_(?:img|txt)|single_stream_modulation)\.linear\."
+)
+_FLUX2_NATIVE = re.compile(
+    r"(?:double|single)_blocks\.|(?:img|txt|time|guidance)_in\.|final_layer\."
+    r"|(?:double_stream_modulation_(?:img|txt)|single_stream_modulation)\.lin\."
+)
+
+
+def _flux2_prefixed(key: str) -> str:
+    """A bare name, or one with PEFT's prefix, gets the prefix diffusers expects for its spelling."""
+    name = key.removeprefix("base_model.model.")
+    if _FLUX2_OWN.match(name):
+        return "transformer." + name
+    return "diffusion_model." + name if _FLUX2_NATIVE.match(name) else key
+
+
+def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
+    """The weights in diffusers' names with their strength folded in; None when diffusers reads the file.
+
+    Its converter takes a file with one prefix only, and neither bare names nor alphas.
+    """
     from .diffusion_lora_changes import FLUX2_FAMILIES
 
     if family not in FLUX2_FAMILIES:
         return None
     keys = _source_keys(path if layers is None else layers)
-    if not all(any(k.startswith(p) for k in keys) for p in ("transformer.", "diffusion_model.")):
+    if any("lokr_" in k or "hada_" in k for k in keys):
+        return None  # those carry their alphas to their own converter
+    named = [_flux2_prefixed(k) for k in keys]
+    native = [k for k in named if k.startswith("diffusion_model.")]
+    if not (
+        named != list(keys)
+        or (native and any(k.startswith("transformer.") for k in named))
+        # a lora_down file without alphas gets them from _fill_missing_alphas
+        or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
+    ):
         return None
     from diffusers.loaders.lora_conversion_utils import (
         _convert_non_diffusers_flux2_lora_to_diffusers,
     )
 
     state = _down_up_names(read_lora_file(path)) if layers is None else layers
-    state = normalize_lora(state, family, _rewrite_metadata(path))
-    done = {k: state.pop(k) for k in list(state) if k.startswith("transformer.")}
-    converted = _convert_non_diffusers_flux2_lora_to_diffusers(state)
-    twice = sorted(done.keys() & converted.keys())
+    prefixed = {_flux2_prefixed(k): v for k, v in state.items()}
+    if len(prefixed) != len(state):
+        raise LoraFileError("two of its LoRA keys name the same layer")
+    state = normalize_lora(prefixed, family, _rewrite_metadata(path))
+    converted = {k: state.pop(k) for k in list(state) if k.startswith("diffusion_model.")}
+    if converted:
+        converted = _convert_non_diffusers_flux2_lora_to_diffusers(converted)
+    twice = sorted(state.keys() & converted.keys())
     if twice:
         raise LoraFileError(f"LoRA key {twice[0]} names a layer another key already adapts")
-    return {**converted, **done}
+    return {**converted, **state}
 
 
 def _zimage_native_blocks(keys: list) -> Optional[set]:
@@ -1618,7 +1652,7 @@ def _load_layers(
     if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
         return
     if family not in NORMALIZED_FAMILIES:
-        state = _one_prefix(path, family, layers)
+        state = _flux2_names(path, family, layers)
         if state is None and layers is not None:
             state = normalize_lora(layers, family, _rewrite_metadata(path))
         if state is None:
