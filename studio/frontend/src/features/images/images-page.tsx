@@ -639,7 +639,7 @@ import {
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { recipeTimeLabel } from "./lib/recipe-time";
-import { toolTakesStage } from "./lib/tool-source";
+import { stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
@@ -7103,11 +7103,13 @@ export function ImagesPage({
     const before = lastWatched.current;
     lastWatched.current = { watched, shelved };
     if (!shelved || before.shelved || before.watched !== watched) return;
-    setOlderVersion(null);
-    if (initSourceId === null) return;
-    pictureAwaited.current = true;
+    const archived = (id: string) =>
+      useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
+    if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
+    if (initSourceId === null || !archived(initSourceId)) return;
+    pictureAwaited.current = !stripPickShowsOnly(workflow);
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, handleInitChange]);
+  }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     setWorkflow(next);
@@ -7188,6 +7190,23 @@ export function ImagesPage({
     const claimed = ++editRequest.current;
     void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
   };
+  const previewRequest = useRef(0);
+  const showItem = (item: LibraryItem) => {
+    const galleryId = galleryIdOf(item);
+    if (!galleryId) return readItem(item, workOn);
+    const edit = editRequest.current;
+    const claimed = ++previewRequest.current;
+    pictureAwaited.current = false;
+    void imageRecord(galleryId).then(
+      (image) =>
+        edit === editRequest.current &&
+        claimed === previewRequest.current &&
+        stripPickShowsOnly(useImageWorkflowStore.getState().workflow) &&
+        pickVersion(image),
+      () => toast.error("Could not open the image"),
+    );
+  };
+  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : readItem(item, workOn));
   const addPicture = (file: File) => readFile(file, addSource);
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
@@ -7638,7 +7657,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample && !stagePreviewShown
+                  onExample && !stagePreviewShown && (stageUpload || !stripPickShowsOnly(workflow))
                     ? stageExample?.id
                     : stagePreviewShown || stageUpload || !selected
                       ? null
@@ -7650,7 +7669,8 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
-                        editRequest.current += 1;
+                        if (stripPickShowsOnly(workflow)) previewRequest.current += 1;
+                        else editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");
                       }}
@@ -7660,7 +7680,7 @@ export function ImagesPage({
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readFile(file, workOn)}
-                onPick={(item) => readItem(item, workOn)}
+                onPick={pickStripItem}
               />
             )}
             <WallViewer
@@ -7839,14 +7859,18 @@ export function ImagesPage({
                             Before
                           </Button>
                         )}
-                        {initImage && !sourceOnStage && stagePicture && busy !== "generating" && (
+                        {(initImage || workflow === "reference") && !sourceOnStage && stagePicture && busy !== "generating" && (
                           <Button
                             size="sm"
                             variant="ghost"
-                            title="Make this result the picture the next run starts from"
+                            title={
+                              workflow === "reference"
+                                ? "Make this picture the reference for the next run"
+                                : "Make this result the picture the next run starts from"
+                            }
                             onClick={() => takePicture(stagePicture)}
                           >
-                            Continue from this
+                            {workflow === "reference" ? "Use as reference" : "Continue from this"}
                           </Button>
                         )}
                       </div>

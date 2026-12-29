@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -266,6 +267,14 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-(?:\\?\$|[\u20ac\u00a3\u00a5])\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+_BASE_DIGITS = r"(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
+_BASE_INNER = rf"\s*[+−-]?{_BASE_DIGITS}\s*"
+_BASE_ATOM = (
+    rf"(?:{_BASE_DIGITS}|(?:\\left\s*)?\({_BASE_INNER}(?:\\right\s*)?\)|\{{{_BASE_INNER}\}})"
+)
+_BASE_SUFFIX = r"\s*_\s*(?:\{\s*(\d{1,2})\s*\}|(\d{1,2})(?!\w))"
+_BASE_SUBSCRIPT = _re.compile(rf"(?<![\w.])({_BASE_ATOM}){_BASE_SUFFIX}")
+_BOXED_BASE = _re.compile(rf"(\\boxed\{{\s*[+−-]?{_BASE_ATOM})\s*\}}({_BASE_SUFFIX})")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
 _UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
@@ -459,6 +468,8 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
 def _plain_math(text: str) -> str:
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
     text = _LATEX_GROUP_COMMA.sub(",", text)
+    if "_" in text:
+        text = _BASE_SUBSCRIPT.sub(r"\1", text)
     return _FRAC_SHORTHAND.sub(
         lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
     )
@@ -569,7 +580,27 @@ def _root_or_pi_number(text: str):
         return None
 
 
+def _numeric_answer(value: Any, mode: str) -> str:
+    text = _completion_text(value)
+    if "_" in text and r"\boxed{" in text:
+        text = _BOXED_BASE.sub(r"\1\2}", text)
+    return extract_answer(text, mode)
+
+
+def _answer_base(text: str) -> Optional[int]:
+    last = None
+    for last in _BASE_SUBSCRIPT.finditer(_without_unit_exponents(text)):
+        pass
+    if last and not _NUMBER.search(last.string, last.end()):
+        return int(last[2] or last[3])
+    return None
+
+
 def _numeric_values(reference: str, text: str):
+    if "_" in reference and "_" in text:
+        expected, actual = _answer_base(reference), _answer_base(text)
+        if expected is not None and actual is not None and expected != actual:
+            return None, None
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
     want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
     if want is False or got is False:
@@ -667,9 +698,9 @@ def _numeric_match(spec: dict) -> Callable:
         completions = completions or []
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
-            reference = extract_answer(answer, "auto") if answer is not None else ""
+            reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
-            text = extract_answer(completion, "full" if mode == "last_number" else mode)
+            text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
             want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)
@@ -852,6 +883,10 @@ def needs_answer_column(rewards: Iterable[dict]) -> bool:
     return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
 
 
+def _default_prompt_column(columns: list[str]) -> Optional[str]:
+    return next((c for c in (*PROMPT_COLUMN_CANDIDATES, "messages") if c in columns), None)
+
+
 def resolve_columns(
     column_names: Iterable[str],
     prompt_column: Optional[str],
@@ -868,9 +903,7 @@ def resolve_columns(
             )
         prompt = prompt_column
     else:
-        prompt = next((c for c in PROMPT_COLUMN_CANDIDATES if c in columns), None)
-        if prompt is None and "messages" in columns:
-            prompt = "messages"
+        prompt = _default_prompt_column(columns)
         if prompt is None:
             raise GRPOConfigError(
                 "Could not find a prompt column; set grpo.prompt_column to one of: "
@@ -1170,6 +1203,7 @@ def _final_assistant(value: Any) -> Optional[str]:
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
 _READING_PAIRS = (("passage", "question"), ("article", "question"))
+_PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
 
 
@@ -1206,16 +1240,24 @@ def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Option
     return [str(i + int(kind)) for i in range(len(texts))]
 
 
-def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
+def _choice_labels(
+    dataset, column: str, answer_col: str, prompt_columns: tuple[str, ...]
+) -> Optional[str]:
     """How answers name an option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
 
     def key(value):
         return _normalize_text(extract_answer(_answer_text(value)), False)
 
+    def rows():
+        fields = [column, answer_col, *prompt_columns]
+        for batch in dataset.select_columns(fields).iter(1000):
+            for options, answer, *prompts in zip(*(batch[c] for c in fields)):
+                if any(_content_text(p).strip() for p in prompts):
+                    yield options, answer
+
     class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
     kinds, found = ["text", "own", "letter", "0", "1"], False
-    batches = dataset.select_columns([column, answer_col]).iter(1000)
-    for options, answer in ((o, a) for b in batches for o, a in zip(b[column], b[answer_col])):
+    for options, answer in rows():
         (labels, texts), name = _choices(options), key(answer)
         if not name or not texts:
             continue
@@ -1238,21 +1280,70 @@ def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
     return kinds[0]
 
 
+@lru_cache(maxsize = 64)
+def _choice_prefix(name: str):
+    dot = r"\.(?!\d)" if name.isdecimal() else r"\."
+    sep = rf"(?:[ \t]*(?:[)\]][.:]?|:)|{dot}|[ \t]+(?:\.(?!\d)|-(?=[ \t]))|[ \t])"
+    return _re.compile(
+        r"(?im)^[ \t]*(?:[-*][ \t]+)?(?P<mark>\*{1,3}|_{1,3}|`{1,3}|)"
+        rf"(?:option[ \t]+)?[(\[]?{_re.escape(name)}(?:(?P=mark){sep}|{sep}(?P=mark))[ \t]*"
+    )
+
+
+_CHOICE_END = _re.compile(r"(?m)[ \t]*\r?$")
+
+
+def _lists_choice(prompt: str, name: str, text: str) -> bool:
+    return text in prompt and any(
+        prompt.startswith(text, m.end()) and _CHOICE_END.match(prompt, m.end() + len(text))
+        for m in _choice_prefix(name).finditer(prompt)
+    )
+
+
 def _with_choices(prompt: str, value: Any, kind: str) -> str:
     labels, texts = _choices(value)
-    if not texts or all(f"{text}\n" in f"{prompt}\n" for text in texts):
+    if not texts:
         return prompt
     names = _option_names(kind, labels, texts)
-    if kind == "text" or names is None:
-        lines = [f"- {text}" for text in texts]
-    elif all(
+    bullets = kind == "text" or names is None
+    if bullets or all(
         _re.match(rf"\(?{_re.escape(name)}(?: *\)|[.:](?!\d))", text)
         for name, text in zip(names, texts)
     ):
-        lines = texts  # already "A) x"; "0.5" is not option 0
+        body = prompt + "\n"
+        if all(f"{text}\n" in body for text in texts):
+            return prompt
+        lines = [f"- {text}" for text in texts] if bullets else texts
     else:
+        if all(_lists_choice(prompt, name, text) for name, text in zip(names, texts)):
+            return prompt
         lines = [f"{name}. {text}" for name, text in zip(names, texts)]
     return "\n".join([f"{prompt.strip()}\n", *lines])
+
+
+def _first_prompt_row(dataset, column: str) -> Optional[dict]:
+    def usable(value):
+        if value is None or isinstance(value, str):
+            return bool(value and value.strip())
+        try:
+            prompt_messages(value, None)
+        except EmptyPromptError:
+            return False
+        return True
+
+    if not len(dataset):
+        return None
+    fields = {column, "answers", "ground_truth", "reward_model"}
+    fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
+    sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
+    first = sample[0]
+    if usable(first[column]):
+        return first
+    batches = dataset.select_columns([column]).iter(1000)
+    for index, value in enumerate(v for batch in batches for v in batch[column]):
+        if usable(value):
+            return sample[index]
+    return None
 
 
 def build_prompt_dataset(
@@ -1264,18 +1355,17 @@ def build_prompt_dataset(
 ):
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
-    first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
     choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
     if choice:
         prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
         if choice[-1] not in columns:
             raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
-    pairs = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
-    pair = prompt_column if prompt_column in pairs else None
-    prompt_col, answer_col = resolve_columns(
-        columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
-    )
+    pair = prompt_column if prompt_column in _PROMPT_PAIRS else None
+    source = pair[1] if pair else prompt_column
+    column = source or _default_prompt_column(columns)
+    first_row = _first_prompt_row(dataset, column) if column in columns else None
+    prompt_col, answer_col = resolve_columns(columns, source, answer_column, rewards, first_row)
     if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
         answer_col = None
     if not prompt_column:
@@ -1294,10 +1384,15 @@ def build_prompt_dataset(
                 f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
         pair = None
-    if not prompt_column and answer_col and isinstance((first_row or {}).get(prompt_col), str):
+    if (
+        not prompt_column
+        and answer_col
+        and (pair == _ALPACA_PROMPT or isinstance((first_row or {}).get(prompt_col), str))
+    ):
+        prompt_columns = pair if pair == _ALPACA_PROMPT else (prompt_col,)
         for name in _CHOICE_COLUMNS:
             if name in columns and name not in (prompt_col, answer_col):
-                kind = _choice_labels(dataset, name, answer_col)
+                kind = _choice_labels(dataset, name, answer_col, prompt_columns)
                 if kind:
                     choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
                     choice.labels = kind
@@ -1326,8 +1421,7 @@ def build_prompt_dataset(
         elif pair == _CONTEXT_QA:
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
-            # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
-            prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
+            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
