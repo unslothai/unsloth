@@ -37,6 +37,7 @@ _IGNORED_METADATA_FILENAMES = {
     "state.json",
 }
 _REWRITABLE_MANIFEST_EXTENSIONS = (".json", ".jsonl", ".csv", ".parquet")
+_HELD_OUT_SPLIT_DIRS = {"test", "validation", "valid", "val", "eval", "dev"}
 # Must stay below botocore's default pool of 10 connections per client.
 _AUDIO_DOWNLOAD_WORKERS = 8
 
@@ -202,6 +203,37 @@ def _key_relative_to_prefix(key: str, prefix: Optional[str]) -> str:
     return key.lstrip("/")
 
 
+def _keep_train_split(
+    keys: list[str], audio_keys: list[str], prefix: Optional[str], where: str
+) -> tuple[list[str], list[str]]:
+    root = prefix or ""
+    if root and not root.endswith("/"):
+        root += "/"
+
+    def folder(key):
+        if not key.startswith(root):
+            return None
+        return key[len(root) :].partition("/")[0].lower()
+
+    # A single manifest can reference clips in both train/ and test/.
+    splits = (_HELD_OUT_SPLIT_DIRS | {"train"}).intersection(map(folder, keys))
+    held_out = sorted(splits - {"train"})
+    if not held_out or ("train" not in splits and len(held_out) == 1):
+        return keys, []
+    if "train" not in splits:
+        raise ValueError(
+            f"{where} holds the splits {', '.join(held_out)} and no train/ folder. "
+            "Point the prefix at the one split to train on."
+        )
+    logger.info(
+        "S3 prefix %s has split folders; training on train/ only, skipping %s", where, held_out
+    )
+    return (
+        [key for key in keys if folder(key) in (None, "train")],
+        [key for key in audio_keys if folder(key) in held_out],
+    )
+
+
 def _structured_local_paths(
     prefix: Optional[str], keys: list[str], target_dir: str
 ) -> dict[str, str]:
@@ -280,6 +312,7 @@ def _rewrite_audio_references(
     audio_local_by_key: dict[str, str],
     bucket: str,
     prefix: Optional[str],
+    unused_paths: Optional[dict[str, str]] = None,
 ) -> None:
     """Rewrite audio values naming a key to local paths; refuse one whose prefix and manifest readings differ."""
     lookup: dict[str, str] = {}
@@ -304,7 +337,10 @@ def _rewrite_audio_references(
                     "it matches different prefix-relative and manifest-relative files. "
                     "Use './' for a manifest-relative path or a full 's3://' URI."
                 )
-            return direct if direct is not None else relative
+            path = direct if direct is not None else relative
+            if path is not None and unused_paths:
+                unused_paths.pop(path, None)
+            return path
 
         if manifest_path.lower().endswith(".csv"):
             _rewrite_csv_manifest(manifest_path, resolve)
@@ -480,11 +516,12 @@ def prepare_s3_dataset_download(
         ensure_boto3()
     client = _build_s3_client(s3_config)
 
-    listed = _list_dataset_keys(client, bucket, prefix)
-    keys = [key for key in listed if not _is_audio_key(key)]
-    audio_keys = [key for key in listed if _is_audio_key(key)]
+    keys, audio_keys = [], []
+    for key in _list_dataset_keys(client, bucket, prefix):
+        (audio_keys if _is_audio_key(key) else keys).append(key)
     _raise_if_cancelled(cancel_callback)
     where = f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
+    keys, held_out_audio = _keep_train_split(keys, audio_keys, prefix, where)
     if not keys:
         if audio_keys:
             raise ValueError(
@@ -519,7 +556,12 @@ def prepare_s3_dataset_download(
             audio_local_by_key = {key: local_by_key[key] for key in audio_keys}
             _download_structured(client, bucket, manifest_local_by_key, cancel_callback)
             # Rewrite before the audio download so a bad manifest fails without fetching it.
-            _rewrite_audio_references(manifest_local_by_key, audio_local_by_key, bucket, prefix)
+            unused_paths = {local_by_key[key]: key for key in held_out_audio}
+            _rewrite_audio_references(
+                manifest_local_by_key, audio_local_by_key, bucket, prefix, unused_paths
+            )
+            for key in unused_paths.values():
+                del audio_local_by_key[key]
             _download_structured(
                 client, bucket, audio_local_by_key, cancel_callback, _AUDIO_DOWNLOAD_WORKERS
             )

@@ -17,8 +17,13 @@ import time
 import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple, Optional
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, NamedTuple, Optional
+
+if TYPE_CHECKING:
+    from core.inference.audio_cpp_models import AudioCppModel
 
 from fastapi import HTTPException
 from loggers import get_logger
@@ -332,7 +337,7 @@ def gguf_variant_requirements(
     cached = _variant_requirement_cache_get(key)
     if cached is not None:
         return cached
-    requirements = _fetch_gguf_variant_requirements(repo_id, hf_token)
+    requirements = _fetch_gguf_variant_requirements(repo_id, hf_token, variant = variant.lower())
     return requirements.get(variant.lower())
 
 
@@ -341,6 +346,7 @@ def _fetch_gguf_variant_requirements(
     hf_token: Optional[str] = None,
     *,
     siblings: Optional[list] = None,
+    variant: str = "",
 ) -> dict[str, _GgufVariantRequirement]:
     repo_key = _variant_repo_cache_key(repo_id, hf_token)
     if siblings is None:
@@ -366,6 +372,8 @@ def _fetch_gguf_variant_requirements(
             return {}
         siblings = list(info.siblings)
     requirements = _build_gguf_variant_requirements(siblings, repo_id)
+    if variant and variant not in requirements:
+        requirements |= build_gguf_variant_plans(siblings, repo_id, only = variant)
     if requirements:
         _variant_requirement_cache_set_many(repo_id, hf_token, requirements)
     _variant_requirement_neg_cache_clear(repo_key)
@@ -1175,6 +1183,8 @@ class VariantsAnswer(NamedTuple):
     cache_authorized: bool = True
     # Per-quant source for row metadata when one shared directory cannot answer.
     variant_context_sources: Optional[dict[str, str]] = None
+    says_audio_cpp: bool = False
+    mixed_model: Optional[AudioCppModel] = None
 
 
 def _default_variant_candidates(variants, repo_id: Optional[str] = None) -> list[str]:
@@ -1193,6 +1203,24 @@ def _default_variant_key(variants, repo_id: Optional[str] = None) -> Optional[st
     return listed or gguf_variant_key(best)
 
 
+def _says_audio_cpp(info) -> bool:
+    from core.inference.audio_cpp_models import (
+        AUDIO_CPP_ARCHITECTURE,
+        REPO_TAGS,
+        copied_package_files,
+    )
+
+    gguf = getattr(info, "gguf", None)
+    architecture = gguf.get("architecture") if isinstance(gguf, dict) else None
+    tags = {str(tag).lower() for tag in getattr(info, "tags", None) or ()}
+    files = [s.rfilename for s in getattr(info, "siblings", None) or ()]
+    return (
+        architecture == AUDIO_CPP_ARCHITECTURE
+        or bool(REPO_TAGS & tags)
+        or bool(copied_package_files(files))
+    )
+
+
 async def _audio_cpp_variants_answer(
     repo_id: str, hf_token: Optional[str], offline: bool
 ) -> Optional[VariantsAnswer]:
@@ -1201,14 +1229,6 @@ async def _audio_cpp_variants_answer(
 
     text = (repo_id or "").strip()
     umbrella = audio_cpp_models.is_umbrella_id(text)
-    if not umbrella and not (
-        _is_valid_repo_id(text)
-        and (
-            text.lower().startswith("audio-cpp/")
-            or await listing_thread(True, audio_cpp_models.spec_vouched_family, text)
-        )
-    ):
-        return None
     real_repo = audio_cpp_models.repo_of(text) or text
     network = not (offline or hf_env_offline())
     if account_access.managed_account():
@@ -1217,7 +1237,7 @@ async def _audio_cpp_variants_answer(
             not network,
             account_access.require_model_access,
             real_repo,
-            **({} if network else {"offline": True}),
+            **({"hf_token": hf_token} if network else {"offline": True}),
         )
     try:
         model = await listing_thread(
@@ -1230,28 +1250,20 @@ async def _audio_cpp_variants_answer(
         if umbrella:
             raise HTTPException(status_code = 404, detail = f"No GGUF variants found in {text}.")
         return None
-    packaged = model.is_package or model.spec_packaged
-    if not umbrella and not packaged:
-        return None
     from core.inference import audio_cpp_files
 
-    def _details():
+    @functools.cache
+    def _companion_sizes(required):
         companions = [
-            audio_cpp_models.resolve(c.id, c.variant, hf_token, network = network)
-            for c in model.companions
+            audio_cpp_models.resolve(c.id, c.variant, hf_token, network = network) for c in required
         ]
-        companions_cached = all(
-            c is not None and audio_cpp_files.cached_files(c) is not None for c in companions
-        )
         companion_bytes = sum(c.variant.size_bytes for c in companions if c is not None)
-        # An unresolved companion has an unknown size, so report no remainder.
-        missing_companion_bytes = (
-            None
-            if any(c is None for c in companions)
-            else sum(
-                c.variant.size_bytes for c in companions if audio_cpp_files.cached_files(c) is None
-            )
-        )
+        if None in companions:
+            return False, companion_bytes, None
+        missing = [c for c in companions if audio_cpp_files.cached_files(c) is None]
+        return not missing, companion_bytes, sum(c.variant.size_bytes for c in missing)
+
+    def _details():
         try:
             incomplete = download_registry.incomplete_blob_hashes(
                 "model", model.repo_id, active_only = True
@@ -1264,14 +1276,18 @@ async def _audio_cpp_variants_answer(
         for variant in model.variants:
             for path in {f.path for f in variant.files}:
                 counts[path] = counts.get(path, 0) + 1
-        gpu_placed = gpu_estimate_applies(model.audio_type)
+        gpu_placed = functools.cache(gpu_estimate_applies)
         rows = []
         for variant in model.variants:
             row_model = model.with_variant(variant)
-            downloaded = companions_cached and audio_cpp_files.cached_files(row_model) is not None
+            companions_cached, companion_bytes, missing_companion_bytes = _companion_sizes(
+                row_model.companions
+            )
+            downloaded = companions_cached and audio_cpp_files.is_downloaded(row_model)
             partial = False
             remaining = None
-            key = variant.key if packaged else gguf_variant_key(variant.primary)
+            packaged = row_model.is_package or row_model.spec_packaged
+            key = gguf_variant_key(variant.primary) if umbrella and not packaged else variant.key
             if not downloaded:
                 missing_files = audio_cpp_files.missing_files(row_model)
                 missing = {path for path, _size in missing_files}
@@ -1312,10 +1328,11 @@ async def _audio_cpp_variants_answer(
                     size_bytes = variant.size_bytes,
                     download_size_bytes = variant.size_bytes + companion_bytes,
                     estimated_resident_gb = (
-                        estimate_resident_gb(variant.size_bytes, model.family)
-                        if gpu_placed and not row_model.cpu_only
+                        estimate_resident_gb(variant.size_bytes, row_model.family)
+                        if not row_model.cpu_only and gpu_placed(row_model.audio_type)
                         else None
                     ),
+                    audio_tools = list(row_model.tools),
                     download_remaining_bytes = remaining,
                     downloaded = downloaded,
                     partial = partial,
@@ -1336,13 +1353,67 @@ async def _audio_cpp_variants_answer(
             variants = details,
             has_vision = False,
             default_variant = model.default_variant,
+            audio_tool_variants = model.tool_variants,
             dependencies_resolved = True,
             loadable_variants = loadable,
             loadable = bool(loadable),
         ),
         None,
         cache_authorized = False,
+        mixed_model = model if model.others else None,
     )
+
+
+def _beside_audio_rows(listed: VariantsAnswer, audio: VariantsAnswer) -> VariantsAnswer:
+    from core.inference import audio_cpp_files
+
+    model = audio.mixed_model
+    others = {f.path for f in model.others}
+    rest = [row for row in listed.response.variants if row.filename in others]
+    hidden_by = {
+        row.quant.lower() for row in listed.response.variants if row.filename not in others
+    }
+    shown = {gguf_variant_family(row.filename) for row in rest}
+    hidden = {
+        gguf_variant_family(path)
+        for path in others
+        if gguf_variant_key(path).lower() in hidden_by
+        and is_main_gguf_variant_path(path, gguf_variant_family(path))
+    } - shown
+    kept = {row.quant for row in rest}
+    loadable = list(audio.response.loadable_variants or ())
+    loadable.extend(key for key in listed.response.loadable_variants or () if key in kept)
+    if hidden:
+        siblings = [SimpleNamespace(rfilename = f.path, size = f.size) for f in model.others]
+        for name in sorted(hidden):
+            key = name.lower()
+            plan = build_gguf_variant_plans(siblings, model.repo_id, only = key).get(key)
+            if not plan or not plan.main_filenames:
+                continue
+            primary = min(plan.main_filenames)
+            variant = replace(model.variant, key = name, primary = primary, files = plan.expected_files)
+            ready = audio_cpp_files.is_downloaded(replace(model, variant = variant))
+            rest.append(
+                GgufVariantDetail(
+                    filename = primary,
+                    quant = name,
+                    size_bytes = plan.main_size_bytes,
+                    download_size_bytes = plan.download_size_bytes,
+                    downloaded = ready,
+                )
+            )
+            if ready:
+                loadable.append(name)
+    response = listed.response.model_copy(
+        update = {
+            "variants": [*audio.response.variants, *rest],
+            "default_variant": audio.response.default_variant,
+            "audio_tool_variants": audio.response.audio_tool_variants,
+            "loadable_variants": loadable,
+            "loadable": bool(loadable),
+        }
+    )
+    return listed._replace(response = response)
 
 
 _VISION_PIPELINE_TAGS = frozenset(
@@ -2134,6 +2205,25 @@ async def _extras_or_list(key: tuple, answer: "VariantsAnswer", extras) -> "Vari
     )
 
 
+def _in_active_cache(repo_id: str, local_path: str) -> bool:
+    """Compares names only: a caller's path is not opened before its access check."""
+    from utils.hf_cache_settings import get_hf_cache_paths
+
+    name = repo_cache_dir_name("model", repo_id).lower()
+    try:
+        local = Path(os.path.abspath(os.path.expanduser(local_path)))
+        cache = get_hf_cache_paths().hub_cache
+        roots = {os.path.normcase(p) for p in (os.path.abspath(cache), os.path.realpath(cache))}
+    except (OSError, RuntimeError, ValueError):
+        return False
+    folder = next((p for p in (local, *local.parents) if p.name.lower() == name), None)
+    return (
+        folder is not None
+        and os.path.normcase(folder.parent) in roots
+        and local.parent.name != "snapshots"
+    )
+
+
 async def get_gguf_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
@@ -2149,14 +2239,41 @@ async def get_gguf_variants_answer(
                 offline, account_access.require_model_access, local_path, **access_options
             )
     hf_token = account_access.account_hf_token(hf_token)
-    from core.inference.audio_cpp_models import is_umbrella_id
+    from core.inference import audio_cpp_models as acm
 
+    request = (repo_id, prefer_local_cache, offline, local_path, hf_token, include_cache_locations)
     # Umbrella and package-repo On Device rows send their row id as local_path.
     row_id = bool(local_path) and local_path.strip().lower() == (repo_id or "").strip().lower()
-    if not local_path or is_umbrella_id(repo_id) or row_id:
-        audio_cpp_answer = await _audio_cpp_variants_answer(repo_id, hf_token, offline)
-        if audio_cpp_answer is not None:
-            return audio_cpp_answer
+    umbrella = acm.is_umbrella_id(repo_id)
+    if not umbrella and not _is_valid_repo_id(repo_id or ""):
+        return await _listed_variants_answer(*request)
+    if not (umbrella or row_id or not local_path) and not await listing_thread(
+        True, _in_active_cache, repo_id, local_path
+    ):
+        return await _listed_variants_answer(*request)
+    generic = None
+    if not umbrella and not await listing_thread(True, acm.is_audio_cpp_repo, repo_id):
+        generic = await _listed_variants_answer(*request)
+        if not generic.says_audio_cpp:
+            return generic
+    audio = await _audio_cpp_variants_answer(repo_id, hf_token, offline)
+    if audio is not None and audio.mixed_model is None:
+        return audio
+    generic = generic or await _listed_variants_answer(*request)
+    return (
+        generic if audio is None else await listing_thread(True, _beside_audio_rows, generic, audio)
+    )
+
+
+async def _listed_variants_answer(
+    repo_id: str,
+    prefer_local_cache: bool = False,
+    offline: bool = False,
+    local_path: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    include_cache_locations: bool = False,
+) -> VariantsAnswer:
+    access_options = {"offline": True} if offline else {}
     if account_access.managed_account():
         try:
             await listing_thread(
@@ -3311,7 +3428,11 @@ async def get_gguf_variants_answer(
                 repo_id, response, pinned_snapshot_for_request(repo_id, local_path)
             )
         answer = VariantsAnswer(
-            response, answered_from[0], cache_authorized[0], variant_context_sources
+            response,
+            answered_from[0],
+            cache_authorized[0],
+            variant_context_sources,
+            _says_audio_cpp(hub_model_info[-1]) if hub_model_info else False,
         )
         for variant in response.variants:
             if Path(variant.filename).name.lower() not in _STRATA_PLE_FILENAMES:

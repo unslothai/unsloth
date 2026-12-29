@@ -197,6 +197,7 @@ import {
   RunArrow,
   TRAIN_TOOL,
   useTrainBlocked,
+  useTrainNeedsPyTorch,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -209,6 +210,7 @@ import {
   type WallPending,
   readPicture,
   showComposer,
+  panelShown,
   useCreateView,
   usePromptHistory,
   useOverPictures,
@@ -286,6 +288,7 @@ import {
   connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
+  type ImageConnections,
   lostComputer,
   pickUnconfirmed,
   recipeForPick,
@@ -314,6 +317,8 @@ import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
+import { useComputerLoad, useComputerModels } from "./computer-models-api";
+import { type ComputerLoad, isLoadPick } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -354,7 +359,6 @@ import {
   engagedAttentionBackend,
   formatResolvedValue,
   isDenseQuantKind,
-  loadedTransformerPrecisionLabel,
   isPrecisionRefusal,
   denoiserPlacement,
   memoryRecipeValue,
@@ -363,6 +367,8 @@ import {
   resolvedRequestSelectValue,
   resolvedSelectValue,
 } from "@/lib/resolved-precision";
+import { loadedMediaName } from "@/lib/loaded-media-name";
+import { loadedMediaVariant } from "@/lib/loaded-media-variant";
 import {
   ATTENTION_SELECT_HINT,
   INT8_ATTENTION_HINT,
@@ -639,7 +645,7 @@ import {
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { recipeTimeLabel } from "./lib/recipe-time";
-import { toolTakesStage } from "./lib/tool-source";
+import { stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
@@ -653,6 +659,7 @@ import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-plac
 import {
   ENGINE_HINT,
   ENGINE_HINT_CPU_ONLY,
+  ENGINE_HINT_NO_PYTORCH,
   engineOptionsFor,
   hostEngineChoice,
   type EngineChoice,
@@ -944,11 +951,7 @@ function genStepLabel(p: DiffusionGenerateProgress): string {
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
-function wallStepLabel(p: DiffusionGenerateProgress): string {
-  if ((p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return genStepLabel(p);
-  const left = p.eta_seconds ? ` · ${formatEta(p.eta_seconds)}` : "";
-  return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
-}
+const timeLeft = (p: DiffusionGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
 
 function wallSteps(p: DiffusionGenerateProgress | null): WallPending["steps"] {
   if (!p || (p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return undefined;
@@ -1030,14 +1033,20 @@ function RunWall({
       Array.from({ length: left }, (_, index) => ({
         id: `pending-${index}`,
         ratio,
-        label: step ? wallStepLabel(step) : "Starting…",
+        label: step ? genStepLabel(step) : "Starting…",
         progress: step && step.fraction > 0 ? step.fraction : null,
         steps: wallSteps(step),
+        left: timeLeft(step) ?? undefined,
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
     [left, ratio, step, preview],
   );
   return <MediaWall {...wall} pending={pending} />;
+}
+
+function RunTimeLeft({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
+  const left = useRunProgress(progress, timeLeft);
+  return left && <span data-testid="images-time-left" className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
@@ -1835,6 +1844,7 @@ export function ImagesPage({
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const trainBlocked = useTrainBlocked();
+  const needsPyTorch = useTrainNeedsPyTorch();
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
@@ -2020,7 +2030,7 @@ export function ImagesPage({
   const [controlType, setControlType] = useState<string>("passthrough");
   const [controlStrength, setControlStrength] = useState(0.7);
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
-  const advancedOpen = useCreateView((s) => s.panelOpen && s.advancedOpen);
+  const advancedOpen = useCreateView((s) => panelShown(s) && s.advancedOpen);
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
   );
@@ -2407,8 +2417,8 @@ export function ImagesPage({
   }, []);
   const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
   const pickExternal = useCallback(
-    (id: string | null) => {
-      const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
+    (id: string | null, models = connectedImageModels) => {
+      const defaults = findConnectedModel(models, id)?.remote?.defaults;
       const { apply, kept } = recipeForPick({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
@@ -2425,16 +2435,31 @@ export function ImagesPage({
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
+  const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
+    const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (!ready) return;
+    if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
+    else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
+  });
+  const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  const loadKnown = computerLoads.known;
+  const lostId = lost?.provider_id;
   useEffect(() => {
-    const next = busy === null ? replacedOnComputer(connectedImageModels, externalModelId) : null;
+    if (active && lostId) lookForDownloaded();
+  }, [active, lostId, lookForDownloaded]);
+  useEffect(() => {
+    const next = busy === null && loadKnown && !loadsPick ? replacedOnComputer(connectedImageModels, externalModelId) : null;
     if (!next) return;
     pickExternal(connectedModelId(next));
     toast.info(`${next.provider_name} now has ${next.label} loaded`, {
       description: "Steps, guidance and size were set to that model's defaults.",
     });
-  }, [busy, connectedImageModels, externalModelId, pickExternal]);
+  }, [busy, connectedImageModels, externalModelId, loadKnown, loadsPick, pickExternal]);
   const pickGone =
     externalModelId !== null &&
+    loadKnown &&
+    !loadsPick &&
     !external &&
     !lost &&
     !checkingPick &&
@@ -5853,9 +5878,11 @@ export function ImagesPage({
     setHeight(next.height);
   };
 
-  const computerProblem = lost
+  const computerProblem = loadsPick
+    ? `${computerLoads.load?.label} is still loading on the other computer.`
+    : lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : checkingPick
+    : checkingPick || (externalModelId !== null && !external && !loadKnown)
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;
@@ -6840,7 +6867,9 @@ export function ImagesPage({
           label="Engine"
           hint={
             status?.gguf_diffusers_allowed === false
-              ? ENGINE_HINT_CPU_ONLY
+              ? needsPyTorch
+                ? ENGINE_HINT_NO_PYTORCH
+                : ENGINE_HINT_CPU_ONLY
               : status?.engine_forced
                 ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
                 : ENGINE_HINT
@@ -7000,6 +7029,8 @@ export function ImagesPage({
         ? sourceDims.width / sourceDims.height
         : 1;
   const choosing = noModel && !pickInFlight;
+  const loadedName = useMemo(() => loadedMediaName(status), [status]);
+  const loadedVariant = loadedMediaVariant(status);
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
@@ -7015,9 +7046,8 @@ export function ImagesPage({
         externalModels={externalModels}
         value={(external && externalModelId) || selectorModelId}
         loadedModelIdOverride={selectorModelId}
-        loadedPrecisionOverride={
-          !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
-        }
+        loadedName={!external && busy !== "unloading" ? loadedName : null}
+        loadedGgufVariantOverride={loadedVariant}
         activeGgufVariant={quant}
         onValueChange={handleModelSelect}
         resolveDownloadFootprint={resolveDownloadFootprint}
@@ -7103,11 +7133,13 @@ export function ImagesPage({
     const before = lastWatched.current;
     lastWatched.current = { watched, shelved };
     if (!shelved || before.shelved || before.watched !== watched) return;
-    setOlderVersion(null);
-    if (initSourceId === null) return;
-    pictureAwaited.current = true;
+    const archived = (id: string) =>
+      useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
+    if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
+    if (initSourceId === null || !archived(initSourceId)) return;
+    pictureAwaited.current = !stripPickShowsOnly(workflow);
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, handleInitChange]);
+  }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     setWorkflow(next);
@@ -7121,7 +7153,7 @@ export function ImagesPage({
     value: workflow,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
-    apart: { ...TRAIN_TOOL, blocked: trainBlocked, onOpen: () => setPageMode("train") },
+    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, onOpen: () => setPageMode("train") },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
@@ -7188,6 +7220,23 @@ export function ImagesPage({
     const claimed = ++editRequest.current;
     void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
   };
+  const previewRequest = useRef(0);
+  const showItem = (item: LibraryItem) => {
+    const galleryId = galleryIdOf(item);
+    if (!galleryId) return readItem(item, workOn);
+    const edit = editRequest.current;
+    const claimed = ++previewRequest.current;
+    pictureAwaited.current = false;
+    void imageRecord(galleryId).then(
+      (image) =>
+        edit === editRequest.current &&
+        claimed === previewRequest.current &&
+        stripPickShowsOnly(useImageWorkflowStore.getState().workflow) &&
+        pickVersion(image),
+      () => toast.error("Could not open the image"),
+    );
+  };
+  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : readItem(item, workOn));
   const addPicture = (file: File) => readFile(file, addSource);
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
@@ -7475,7 +7524,18 @@ export function ImagesPage({
       checking={checkingPick}
       hosted={hosted}
       disabled={busy !== null}
+      downloaded={downloadedThere}
+      loads={computerLoads}
+      loadPicked={loadsPick}
+      onOpen={() => {
+        computerLoads.dismiss();
+        lookForDownloaded();
+      }}
       onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
+      onLoad={(providerId, model) => {
+        handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+        computerLoads.start(providerId, model);
+      }}
       onLocal={() => pickExternal(null)}
     />
   );
@@ -7638,7 +7698,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample && !stagePreviewShown
+                  onExample && !stagePreviewShown && (stageUpload || !stripPickShowsOnly(workflow))
                     ? stageExample?.id
                     : stagePreviewShown || stageUpload || !selected
                       ? null
@@ -7650,7 +7710,8 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
-                        editRequest.current += 1;
+                        if (stripPickShowsOnly(workflow)) previewRequest.current += 1;
+                        else editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");
                       }}
@@ -7660,7 +7721,14 @@ export function ImagesPage({
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readFile(file, workOn)}
-                onPick={(item) => readItem(item, workOn)}
+                onPick={pickStripItem}
+                onReorder={() => {
+                  // The stage shows the first picture until one is picked: keep it there, not the moved one.
+                  if (selected && selected.id !== selectedId) {
+                    galleryCache.selectedId = selected.id;
+                    setSelectedId(selected.id);
+                  }
+                }}
               />
             )}
             <WallViewer
@@ -7839,14 +7907,18 @@ export function ImagesPage({
                             Before
                           </Button>
                         )}
-                        {initImage && !sourceOnStage && stagePicture && busy !== "generating" && (
+                        {(initImage || workflow === "reference") && !sourceOnStage && stagePicture && busy !== "generating" && (
                           <Button
                             size="sm"
                             variant="ghost"
-                            title="Make this result the picture the next run starts from"
+                            title={
+                              workflow === "reference"
+                                ? "Make this picture the reference for the next run"
+                                : "Make this result the picture the next run starts from"
+                            }
                             onClick={() => takePicture(stagePicture)}
                           >
-                            Continue from this
+                            {workflow === "reference" ? "Use as reference" : "Continue from this"}
                           </Button>
                         )}
                       </div>
@@ -8054,6 +8126,7 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
+                  {busy === "generating" && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
                     <DictateButton active={active} className={PHONE_HIDDEN} />

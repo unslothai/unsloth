@@ -9,10 +9,15 @@ import {
   type MouseEvent,
   type ReactNode,
   type RefObject,
+  useEffect,
+  useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import "@/i18n/en/surfaces";
+import { WritingSizeIcon } from "@/components/assistant-ui/writing-size-icon";
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
@@ -24,6 +29,7 @@ import {
 } from "@/components/ui/popover";
 import type { PromptKind } from "@/features/chat/api/prompts-api";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
@@ -33,7 +39,7 @@ import "./create.css";
 export const COMPOSER_CARD =
   "create-composer unsloth-composer-surface @container/composer";
 export const COMPOSER_INPUT =
-  "peer block max-h-[min(16rem,34dvh)] min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
+  "create-prompt peer block min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 font-[450] leading-[1.6] shadow-none md:text-ui-15 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 export const COMPOSER_ROW =
   "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:grid @max-[44rem]/composer:grid-cols-[minmax(0,max-content)_minmax(auto,1fr)_auto] @max-[25rem]/composer:gap-x-1";
 export const COMPOSER_RUN =
@@ -138,6 +144,8 @@ export function ComposerModel({
   );
 }
 
+const SECOND_CLICK = 300;
+
 export function ComposerPrompt({
   pictures,
   hint,
@@ -149,23 +157,125 @@ export function ComposerPrompt({
   save?: { text: string; kind: PromptKind };
   children: ReactNode;
 }) {
-  const typed = Boolean(save?.text.trim());
+  const t = useT();
+  const text = save?.text ?? "";
+  const typed = Boolean(text.trim());
+  const frame = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<"rest" | "writing" | "tall">("rest");
+  const [long, setLong] = useState(false);
+  const tall = size === "tall";
+  const field = () => frame.current?.querySelector("textarea") ?? null;
+  // A press keeps the box still, also between two clicks, or what it points at moves away under it.
+  const pressed = useRef(false);
+  const next = useRef<"rest" | "writing" | null>(null);
+  const rest = () => {
+    next.current = null;
+    setSize("rest");
+    const box = field();
+    if (box) box.scrollTop = 0;
+  };
+  const settle = () => {
+    if (pressed.current || !next.current) return;
+    if (next.current === "rest") return rest();
+    next.current = null;
+    setSize((now) => (now === "rest" ? "writing" : now));
+  };
+  const write = (event: { target: EventTarget }) => {
+    if (event.target !== field()) return;
+    next.current = "writing";
+    settle();
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: settle reads refs only
+  useEffect(() => {
+    let timer: number | undefined;
+    const press = () => {
+      window.clearTimeout(timer);
+      pressed.current = true;
+    };
+    const release = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        pressed.current = false;
+        settle();
+      }, SECOND_CLICK);
+    };
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+    };
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as the text changes
+  useLayoutEffect(() => {
+    const box = field();
+    if (!box) return;
+    const style = getComputedStyle(box);
+    const pad = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+    setLong(box.scrollHeight - pad > Number.parseFloat(style.lineHeight) * 2.5);
+  }, [text]);
+  const runs = useCreateView((s) => s.runs.image + s.runs.video);
+  const seenRuns = useRef(runs);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a run gives the picture its room back
+  useEffect(() => {
+    if (seenRuns.current === runs) return;
+    seenRuns.current = runs;
+    rest();
+  }, [runs]);
   return (
     <>
       {pictures}
-      <div className="flex min-w-0 items-start gap-2 pl-1.5">
+      <div
+        ref={frame}
+        data-prompt-size={size}
+        className="flex min-w-0 items-start gap-2 pl-1.5"
+        onFocus={write}
+        onPointerDown={write}
+        onInput={write}
+        onBlur={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget) || !document.hasFocus()) return;
+          next.current = "rest";
+          settle();
+        }}
+        onKeyDown={(event) => {
+          if (event.key.startsWith("Arrow")) write(event);
+          if (event.key !== "Escape" || !tall || event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setSize("writing");
+        }}
+      >
         <div className="relative min-w-0 flex-1">{children}</div>
-        {(hint || typed) && (
+        {(hint || typed || tall) && (
           <span
+            // Keeps the prompt's focus, or the box shrinks away under the press.
+            onMouseDown={(event) => event.preventDefault()}
             className={cn(
               "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center",
-              !hint && "@max-[30rem]/composer:hidden",
+              !(hint || long || tall) && "@max-[30rem]/composer:hidden",
             )}
           >
             {hint && (
               <span className="grid w-8 place-items-center">
                 <InfoHint>{hint}</InfoHint>
               </span>
+            )}
+            {(long || tall) && (
+              <TooltipIconButton
+                type="button"
+                tooltip={t(tall ? "chatComposer.collapse" : "chatComposer.expand")}
+                aria-expanded={tall}
+                className="-mt-1 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent aria-expanded:bg-transparent"
+                onClick={() => {
+                  setSize(tall ? "writing" : "tall");
+                  field()?.focus();
+                }}
+              >
+                <WritingSizeIcon expanded={tall} />
+              </TooltipIconButton>
             )}
             {save && typed && (
               <SavePromptButton
@@ -186,7 +296,7 @@ export function ComposerSlot({
   onClick,
 }: { before: string; after?: string; onClick: () => void }) {
   return (
-    <div className="create-rise pointer-events-none invisible absolute inset-x-0 top-0 flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-ui-16 text-muted-foreground/80 peer-placeholder-shown:visible">
+    <div className="create-rise pointer-events-none invisible absolute inset-x-0 top-0 flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-ui-16 text-muted-foreground/80 md:text-ui-15 peer-placeholder-shown:visible">
       <span className="min-w-0 truncate">{before}</span>
       <button
         type="button"

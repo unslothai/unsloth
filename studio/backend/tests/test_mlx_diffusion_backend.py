@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -1878,6 +1879,57 @@ def test_generate_attaches_resolved_loras_and_reattaches_only_on_change(env, mon
     assert len(runtime.generates) == 4
     backend.generate(prompt = "x", steps = 1)
     assert len(runtime.lora_calls) == 3
+
+
+def _write_adapter(path, value, seconds):
+    import struct
+
+    head = json.dumps({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    path.write_bytes(struct.pack("<Q", len(head)) + head + struct.pack("<f", value))
+    os.utime(path, (seconds, seconds))
+
+
+def test_generate_reads_a_replaced_lora_file_again(env, monkeypatch, tmp_path):
+    from core.inference import diffusion_lora
+
+    backend, runtime, _calls = env
+    monkeypatch.setattr(diffusion_lora, "loras_dir", lambda: tmp_path)
+    path = tmp_path / "poster.safetensors"
+    _write_adapter(path, 1.0, 1000)
+    _load(backend)
+
+    def generate():
+        backend.generate(prompt = "x", steps = 1, loras = [("poster", 1.0)])
+
+    generate()
+    generate()
+    assert len(runtime.lora_calls) == 1
+    _write_adapter(path, 2.0, 1001)
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-1])
+    with pytest.raises(ValueError, match = "poster changed and is incomplete"):
+        generate()
+    assert len(runtime.lora_calls) == 1
+    path.write_bytes(whole)
+    generate()
+    generate()
+    assert runtime.lora_calls == [[(str(path), 1.0)]] * 2
+
+    _write_adapter(path, 3.0, 1002)
+    attach = runtime.apply_loras
+
+    def written_meanwhile(model, loras):
+        attach(model, loras)
+        if loras:
+            _write_adapter(path, 4.0, 1003)
+
+    monkeypatch.setattr(runtime, "apply_loras", written_meanwhile)
+    with pytest.raises(ValueError, match = "Generate again"):
+        generate()
+    assert runtime.lora_calls[-1] == []
+    monkeypatch.setattr(runtime, "apply_loras", attach)
+    generate()
+    assert runtime.lora_calls[-1] == [(str(path), 1.0)]
 
 
 def test_generate_refuses_a_gguf_adapter_and_reports_a_failed_attach(env, monkeypatch):
