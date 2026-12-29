@@ -18581,7 +18581,7 @@ _INKLING2_GROUPS_SETS = (
     ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "320"),
     ("LLAMA_BATCH_CUTS_BALANCE", "0"),
 )
-# First in the build whose prompt loan skips layers that moved to the compute buffer; older ones crashed at 24K tokens.
+# First build whose prompt loan skips layers moved to the compute buffer; older ones crashed at 24K tokens.
 _PROMPT_LEND_REPAIRED_MARKER = b"LLAMA_MOE_PROMPT_CHAIN_MOVED"
 
 
@@ -20423,7 +20423,7 @@ _PIN_OPT_INS = (
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
-    # Timed for prompts from 12000 tokens on, on an RTX 5060 Ti at PCIe 4.0 x8; shorter ones stay as they were.
+    # Timed for prompts of 12000+ tokens on an RTX 5060 Ti at PCIe 4.0 x8.
     _PinOptIn(
         "LLAMA_PROMPT_ONE_PASS_MIN",
         "UNSLOTH_MOE_PROMPT_ONE_PASS",
