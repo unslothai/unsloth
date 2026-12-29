@@ -2237,7 +2237,7 @@ def _after_graphs_off(layer):
     ):
         # "kept" skips _pool_release_verdict's pending check: a pending backward still reads these addresses.
         session["kept"] = False
-        session["keep"](False)
+        _keep_gathered(session, False)
     if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:
         _drop_param_grad_hooks(layer)
 
@@ -3473,7 +3473,7 @@ def _auto_ddp_agree(auto, session, ddp, live):
             session["switching"] = True  # this forward's blocks check the probed shape once more
             if session.get("keep") is not None:
                 session["kept"] = True
-                session["keep"](True)
+                _keep_gathered(session, True)
             auto["pending"] = (
                 auto.get("note", "Unsloth: block CUDA graphs on.")
                 + f" (every {session.get('kind', 'DDP')} rank agreed)"
@@ -3517,6 +3517,14 @@ def _auto_fsdp2_local_reason(root):
     if _compiled_module(root):
         return "torch.compile of the FSDP2 model"
     return None
+
+
+def _keep_gathered(session, on):
+    keep = session["keep"]
+    if isinstance(keep, weakref.WeakMethod):
+        keep = keep()
+    if keep is not None:
+        keep(on)
 
 
 def _auto_fsdp2_enroll(
@@ -3568,6 +3576,9 @@ def _auto_fsdp2_enroll(
     except Exception:
         why = why or "FSDP2 layout unavailable"
         rank, vote = None, None
+    if isinstance(keep, types.MethodType):
+        keep = weakref.WeakMethod(keep)
+    # `groups` and `keep` are weak: they lead to the model this session is filed under, which would never be freed.
     session = {
         "kind": "FSDP2",
         "owner": weakref.ref(root),
@@ -3578,7 +3589,7 @@ def _auto_fsdp2_enroll(
         "why": why,
         "device": device,
         "group": group,
-        "groups": groups,
+        "groups": [weakref.ref(g) for g in groups],
         "rank": rank,
         "vote": vote,
         "count": 0,
@@ -3620,7 +3631,7 @@ def _auto_fsdp2_post_forward(root, args, output):
 
 
 def _fsdp2_grad_sync(session):
-    return all(getattr(g, "reduce_grads", True) is not False for g in session["groups"])
+    return all(getattr(g(), "reduce_grads", True) is not False for g in session["groups"])
 
 
 @_DISABLE_DYNAMO
