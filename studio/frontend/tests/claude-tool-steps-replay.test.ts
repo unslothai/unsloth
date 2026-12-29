@@ -25,7 +25,7 @@ Object.assign(globalThis, {
   setTimeout: (...args: Parameters<typeof later>) => later(...args).unref(),
 });
 
-type Sent = { role: string; tool_calls?: { id: string }[]; extra_content?: unknown };
+type Sent = { role: string; content?: string; tool_calls?: { id: string }[]; extra_content?: unknown };
 let sent: Sent[] = [];
 let lines: string[] = [];
 const DONE = "data: [DONE]\n\n";
@@ -93,12 +93,12 @@ const answer = [chunk({ content: "The number is 42." }), chunk({}, "stop"), DONE
 type Reply = { content: { type: string }[]; metadata: { custom: Record<string, unknown> } };
 let ids = 0;
 const user = (text: string) => ({ id: `m${ids++}`, role: "user", createdAt: new Date(1), content: [{ type: "text", text }] });
-async function ask(messages: object[], stream: string[], carried?: object): Promise<Reply & { id: string; role: string }> {
+async function ask(messages: object[], stream: string[], carried?: object, partial = ""): Promise<Reply & { id: string; role: string }> {
   lines = stream;
   const stop = new AbortController();
   const run = createOpenAIStreamAdapter({ modelType: "base" }).run({
     messages,
-    runConfig: carried ? { custom: { unslothContinuation: { partial: "", carried } } } : {},
+    runConfig: carried || partial ? { custom: { unslothContinuation: { partial, carried } } } : {},
     abortSignal: stop.signal,
     unstable_threadId: "chat",
   });
@@ -147,6 +147,20 @@ test("a resumed reply keeps the thinking from before the stop and after it", asy
     signed().map((extra) => extra?.anthropic?.content[0]),
     [thought(1), thought(3)],
   );
+});
+
+test("Continue preserves the partial and the user instruction before the resumed tool step", async () => {
+  const question = user("Look it up.");
+  const partial = "First I checked the index.";
+  const reply = await ask([question], [...step(1), ...step(2), ...answer], undefined, partial);
+  const prefix = sent.slice(-2);
+  assert.equal(prefix[0].content, partial);
+  assert.equal(prefix[1].role, "user");
+  await ask([question, reply, user("Thanks.")], answer);
+  const first = sent.findIndex((message) => message.tool_calls);
+  assert.deepEqual(sent.slice(first - 2, first), prefix);
+  assert.equal(sent.filter((m) => m.content?.includes(partial)).length, 1);
+  assert.deepEqual(signed().map((extra) => extra?.anthropic?.content[0]), [thought(1), thought(2)]);
 });
 
 test("an edited reply is sent as edited, without the thinking of the old one", async () => {

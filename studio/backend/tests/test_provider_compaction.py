@@ -756,6 +756,8 @@ def test_thinking_claude_refuses_is_left_out_from_then_on(monkeypatch, reason, k
     assert ask(before + broken + after) == [*old, third] and len(recorded) == 3
     original = [{"role": "user", "content": "original"}, *before[1:], *broken]
     assert ask(original, "original") == [first, second] and len(recorded) == 4
+    assert ask(before + broken, None) == old and len(recorded) == 6
+    assert ask(original, None) == [first, second] and len(recorded) == 7
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai_codex"])

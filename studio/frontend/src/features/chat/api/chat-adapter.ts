@@ -1692,7 +1692,7 @@ function serializeGeminiContinuationTurns(
   return messages;
 }
 
-function stripGeminiContinuationVisiblePrefix(
+function stripContinuationVisiblePrefix(
   messages: SerializedMessage[],
   visiblePrefix: string,
 ): void {
@@ -1733,7 +1733,7 @@ function expandGeminiContinuationReplay(
   );
   if (!replay) return serialized;
   if (replay.stripVisiblePrefix) {
-    stripGeminiContinuationVisiblePrefix(serialized, replay.visiblePrefix);
+    stripContinuationVisiblePrefix(serialized, replay.visiblePrefix);
   }
   return [
     ...serializeGeminiContinuationTurns(replay.turns, true),
@@ -1744,6 +1744,7 @@ function expandGeminiContinuationReplay(
 function serializeAssistantReplayMessages(
   message: RunMessage,
   includeReasoningContent = false,
+  replayClaude = false,
 ): SerializedMessage[] {
   if (isAnthropicRefusalMessage(message)) {
     return [];
@@ -1839,14 +1840,21 @@ function serializeAssistantReplayMessages(
         assistantMessage,
         codexReasoningForToolCalls(openAIResponsesReasoning, callIds),
       );
-      const claudeStep = claudeStepFor(
+      const claudeStep = replayClaude && claudeStepFor(
         (message as { metadata?: unknown }).metadata,
         callIds,
       );
       if (claudeStep) {
+        if (!Array.isArray(claudeStep)) {
+          messages.push(
+            { role: "assistant", content: claudeStep.partial },
+            { role: "user", content: CONTINUE_INSTRUCTION },
+          );
+          stripContinuationVisiblePrefix([assistantMessage], claudeStep.partial);
+        }
         assistantMessage.extra_content = {
           ...(assistantMessage.extra_content as object | undefined),
-          anthropic: { content: claudeStep },
+          anthropic: { content: Array.isArray(claudeStep) ? claudeStep : claudeStep.blocks },
         };
       }
     }
@@ -1957,6 +1965,7 @@ function toOpenAIMessages(
   message: RunMessage,
   includeReasoningContent = false,
   expandGeminiContinuations = false,
+  replayClaude = false,
 ): SerializedMessage[] {
   message = modelVisibleMessage(message);
   if (
@@ -1970,7 +1979,7 @@ function toOpenAIMessages(
   if (message.role === "assistant") {
     const serialized = fillStoppedAssistantReplay(
       message,
-      serializeAssistantReplayMessages(message, includeReasoningContent),
+      serializeAssistantReplayMessages(message, includeReasoningContent, replayClaude),
     );
     return expandGeminiContinuations
       ? expandGeminiContinuationReplay(message, serialized)
@@ -6131,6 +6140,7 @@ export function createOpenAIStreamAdapter(
             message,
             replayReasoning,
             isGeminiApiProviderType(externalProvider?.providerType),
+            externalProvider?.providerType === "anthropic",
           );
           const [turn] = serialized;
           if (lonePicture && message.id === lonePicture.id && Array.isArray(turn?.content)) {
@@ -6245,11 +6255,12 @@ export function createOpenAIStreamAdapter(
             providerCompactionTargetConnectionKey,
           )
         : null;
-      // The run's messages stop at the user turn, so the partial is appended here for the backend to resume.
+      let claudePartial: string | undefined;
       if (continuation && resumesText) {
         const resumedPartial = characterRun
           ? characterRun.prefill(continuation.partial)
           : continuation.partial;
+        if (externalProvider?.providerType === "anthropic") claudePartial = resumedPartial;
         const geminiReplayTurns =
           isGeminiApiProviderType(externalProvider?.providerType)
             ? continuation.geminiReplayTurns
@@ -9271,9 +9282,12 @@ export function createOpenAIStreamAdapter(
                   );
                   replayStateChanged = true;
                 }
-                const steps = withClaudeStep(claudeSteps, extraRecord);
-                replayStateChanged ||= steps !== claudeSteps;
-                claudeSteps = steps;
+                const steps = withClaudeStep(claudeSteps, extraRecord, claudePartial);
+                if (steps !== claudeSteps) {
+                  claudePartial = undefined;
+                  replayStateChanged = true;
+                  claudeSteps = steps;
+                }
               }
 
               if (chunk.choices?.[0]?.finish_reason) {
