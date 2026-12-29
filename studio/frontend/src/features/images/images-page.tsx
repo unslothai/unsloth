@@ -4406,7 +4406,7 @@ export function ImagesPage({
     [pickVersion],
   );
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => {
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction?: string) => {
       if (tool) {
         if (!isWorkflowEnabled(tool, supported)) {
           toast.info("The loaded model cannot do this. Pick another model.");
@@ -4427,6 +4427,19 @@ export function ImagesPage({
             ? "reference"
             : null;
       if (target) setWorkflow(target);
+      if (instruction?.trim()) {
+        const next = target ?? "edit";
+        const before = latestPrompts.current[next];
+        setPromptFor(next, instruction);
+        if (before.trim() && before !== instruction) {
+          toast("Your text was replaced", {
+            action: {
+              label: "Undo",
+              onClick: () => setPromptFor(next, (now) => now === instruction ? before : now),
+            },
+          });
+        }
+      }
       handleInitChange(dataUrl, galleryId);
       if (target === "transform") {
         toast.success("Image added to Transform", {
@@ -4451,7 +4464,7 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    if (applyEditSource(source.dataUrl, source.galleryId, source.tool)) setViewing(null);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt)) setViewing(null);
   }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
