@@ -445,7 +445,7 @@ import {
   withTransparencyPrompt,
 } from "./edit-conditioning";
 import type { AppliedMask } from "./lib/mask-from-text";
-import { PaintStage, type PaintMemory } from "./paint-stage";
+import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
 import { MaskFromTextPanel } from "./mask-from-text-panel";
 import { DetailerField, useDetailerSegmenter } from "./detailer-field";
@@ -1930,7 +1930,7 @@ export function ImagesPage({
   const [initImage, setInitImage] = useState<string | null>(null);
   const [strength, setStrength] = useState(0.6);
   const [inpaintStrength, setInpaintStrength] = useState(INPAINT_STRENGTH);
-  const [maskImage, setMaskImage] = useState<string | null>(null);
+  const [maskImage, setMaskImage] = useState<PaintedLayer | null>(null);
   const [initSourceId, setInitSourceId] = useState<string | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
@@ -1965,7 +1965,7 @@ export function ImagesPage({
   const [matchResolution, setMatchResolution] = useState(1024);
   const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
-  const [localizedLayer, setLocalizedLayer] = useState<string | null>(null);
+  const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
@@ -5655,7 +5655,7 @@ export function ImagesPage({
     );
   };
   const unifiedEditActive = workflow === "edit" && unifiedEdit;
-  const onLocalizedLayer = useCallback((dataUrl: string | null) => setLocalizedLayer(dataUrl), []);
+  const onLocalizedLayer = useCallback((layer: PaintedLayer | null) => setLocalizedLayer(layer), []);
   const onLocalizedColors = useCallback((names: string[]) => setLocalizedColors(names), []);
 
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
@@ -5956,7 +5956,7 @@ export function ImagesPage({
         condStrength = strength;
       } else if (isInpaint) {
         condInit = initImage ?? undefined;
-        condMask = maskImage ?? undefined;
+        condMask = maskImage?.png();
         condStrength = inpaintStrength;
         condInpaint = inpaintMaskRequestFields(
           { maskBlur, onlyMasked: inpaintOnlyMasked, padding: inpaintPadding },
@@ -5981,7 +5981,7 @@ export function ImagesPage({
           conditioning,
           localized:
             unifiedEditRun && localizedMode && localizedLayer
-              ? { mode: localizedMode, image: localizedLayer }
+              ? { mode: localizedMode, image: localizedLayer.png() }
               : null,
         });
       } else if (isEdit) {
@@ -8223,7 +8223,7 @@ export function ImagesPage({
                       >
                         <PaintPreview
                           image={initImage}
-                          layer={maskImage}
+                          layer={maskImage?.preview ?? null}
                           mode="mask"
                           painting={paintShown}
                           onOpen={openPainter}
@@ -8378,7 +8378,7 @@ export function ImagesPage({
                       <div className="space-y-1.5">
                         <PaintPreview
                           image={initImage}
-                          layer={localizedLayer}
+                          layer={localizedLayer?.preview ?? null}
                           mode={localizedMode}
                           painting={paintShown}
                           onOpen={openPainter}
