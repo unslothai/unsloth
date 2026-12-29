@@ -2876,9 +2876,13 @@ async def get_gguf_variants_answer(
                 for expected in requirement.expected_files:
                     if expected.path == missing[0].path:
                         continue
-                    if not _filenames_cached_in_snapshot(
-                        by_filename, frozenset({expected.path}), expected.size
-                    ):
+                    wanted = frozenset({expected.path})
+                    # A projector counts from any snapshot, as in _is_fully_downloaded.
+                    beside = _filenames_cached_in_snapshot(by_filename, wanted, expected.size)
+                    elsewhere = _is_mmproj_filename(expected.path) and _filenames_cached(
+                        wanted, expected.size
+                    )
+                    if not (beside or elsewhere):
                         break
                     # Only subtract files the worker can reuse at the planned revision.
                     identities = local_blobs.get(expected.path.replace("\\", "/"), set())
