@@ -188,7 +188,6 @@ def test_active_trainable_token_rows_default_to_false(ddp_env, tied):
     model = _lora(_llama(tie_word_embeddings = tied), trainable_token_indices = rows)
     assert _helper()(_args(), model) is False
     assert _helper()(_args(ddp_find_unused_parameters = True), model) is True
-    # A trainable tensor outside those wrappers is not covered by the exception.
     model.get_base_model().model.norm.weight.requires_grad_(True)
     assert _helper()(_args(), model) is None
 

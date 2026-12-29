@@ -133,8 +133,7 @@ def _trainable_lora_config(model):
 
 
 def _token_row_ids(base):
-    """The rows of `trainable_token_indices` of the active adapter: PEFT adds them to the table on every forward, also
-    for a batch without these tokens."""
+    """Active adapter's token rows: PEFT adds them on every forward, even without those tokens."""
     try:
         from peft.utils.other import TrainableTokensWrapper
     except ImportError:

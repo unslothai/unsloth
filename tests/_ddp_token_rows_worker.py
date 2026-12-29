@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One rank of test_ddp_token_rows.py: a LoRA with two trainable rows of the token table, trained with SFTTrainer."""
 
 import json
 import os
@@ -44,7 +43,7 @@ model = FastLanguageModel.get_peft_model(
     use_gradient_checkpointing = "unsloth",
     random_state = 3407,
 )
-# The first batch of both ranks has no tag at all, the later ones have one on one rank only.
+# The first batch has no tag on either rank; a later one has it on one rank only.
 rows = [{"text": f"{'<|fim_prefix|>' if i == 5 else ''}The sky is blue {i}."} for i in range(8)]
 trainer = trl.SFTTrainer(
     model = model,
