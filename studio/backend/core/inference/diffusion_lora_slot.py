@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import math
 import os
@@ -195,6 +194,25 @@ def plan(
     return out
 
 
+def _sync() -> None:
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+
+def _put_layers(put: Any, rows: list) -> dict:
+    out = {}
+    for slot, layer, a, b, base, used in rows:
+        put(layer.lora_A[slot].weight, a)
+        put(layer.lora_B[slot].weight, b)
+        rslora = (getattr(layer, "use_rslora", None) or {}).get(slot)
+        rank = layer.r[slot]
+        alpha, div = base
+        layer.lora_alpha[slot] = float(alpha / div) * (math.sqrt(rank) if rslora else rank)
+        out[id(layer), slot] = base, used
+    return out
+
+
 def write(pipe: Any, planned: list, weights: dict) -> dict:
     import torch
 
@@ -203,24 +221,48 @@ def write(pipe: Any, planned: list, weights: dict) -> dict:
     from .video_lora_diffs import every_copy
 
     bases: dict = {}
-    sync = torch.cuda.synchronize if torch.cuda.is_available() else contextlib.nullcontext
     # inference mode: host copies rebuilt during a render are inference tensors, read-only outside it
     with torch.inference_mode():
-        sync()
+        _sync()
         for attr, root in denoiser_modules(pipe):
-            put, swapped = every_copy(root), {}
-            for slot, fitted in planned:
-                for layer, a, b, base, rows in fitted[attr]:
-                    put(layer.lora_A[slot].weight, a)
-                    put(layer.lora_B[slot].weight, b)
-                    rslora = (getattr(layer, "use_rslora", None) or {}).get(slot)
-                    rank = layer.r[slot]
-                    alpha, div = base
-                    layer.lora_alpha[slot] = float(alpha / div) * (
-                        math.sqrt(rank) if rslora else rank
-                    )
-                    bases[id(layer), slot] = base
-                    swapped[id(layer), slot] = rows
-            columns.refit(root, swapped, weights)
-        sync()
+            swapped = _put_layers(
+                every_copy(root), [(slot, *row) for slot, fitted in planned for row in fitted[attr]]
+            )
+            bases.update({key: base for key, (base, _rows) in swapped.items()})
+            columns.refit(root, {key: rows for key, (_base, rows) in swapped.items()}, weights)
+        _sync()
     return bases
+
+
+def write_copy(source: Any, twin: Any, planned: list, weights: dict) -> bool:
+    import torch
+
+    from . import diffusion_int8_lora_columns as columns
+    from .video_lora_diffs import every_copy
+
+    names, theirs = {id(m): n for n, m in _layers(source).items()}, _layers(twin)
+    rows = []
+    for slot, fitted in planned:
+        for layer, *new in (row for part in fitted.values() for row in part):
+            mine = theirs.get(names.get(id(layer)))
+            if mine is None or slot not in mine.lora_A:
+                return False
+            if any(
+                getattr(mine, side)[slot].weight.shape != getattr(layer, side)[slot].weight.shape
+                for side in ("lora_A", "lora_B")
+            ):
+                return False
+            rows.append((slot, mine, *new))
+    if [g.width for g in columns._groups(source)] != [g.width for g in columns._groups(twin)]:
+        new = {
+            (id(mine), slot): (a, b, float(alpha / div), rank)
+            for slot, mine, a, b, (alpha, div), rank in rows
+        }
+        if not columns.can_take(twin, new, weights):
+            return False
+    with torch.inference_mode():
+        _sync()
+        swapped = _put_layers(every_copy(twin), rows)
+        columns.refit(twin, {key: rank for key, (_base, rank) in swapped.items()}, weights)
+        _sync()
+    return True

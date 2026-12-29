@@ -111,15 +111,18 @@ def Qwen3Attention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
+    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
     # Extend RoPE dynamically to fit in VRAM; useful for LongRoPE.
-    if position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
         rotary_emb.extend_rope_embedding(V, seq_len = rope_seq_len)
         cos, sin = rotary_emb.get_cached(rope_seq_len, Q.device.index)
 
-    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
     if _qk_norm_rope.QK_NORM_ROPE_ENABLED:
         Q, K = fast_qk_norm_rope(self.q_norm, self.k_norm, Q, K, cos, sin, rope_position_ids)
     else:
