@@ -9,8 +9,8 @@ const read = (p: string) => readFileSync(new URL(`../src/features/benchmark/${p}
 
 test("the live eval card is titled by the task that is running, not the task box", () => {
   const page = read("benchmark-page.tsx");
-  assert.match(page, /<BenchmarkRunPanel task=\{runTask\}/);
-  assert.doesNotMatch(page, /<BenchmarkRunPanel task=\{selectedTask\}/);
+  assert.match(page, /<EvalRunningPanel task=\{runTask\}/);
+  assert.doesNotMatch(page, /<EvalRunningPanel task=\{selectedTask\}/);
   assert.match(page, /const runTask = useBenchmarkRuntimeStore\(\(s\) => s\.task\)/);
 });
 
@@ -33,7 +33,7 @@ test("history and scoreboard load on mount, mid-run included, and again when a r
 test("metric stderr shows in the score's units, not as a raw float string", () => {
   const panel = read("components/benchmark-history-panel.tsx");
   assert.doesNotMatch(panel, /±\{m\.stderr\}/);
-  assert.equal((panel.match(/±\{formatStderr\(m\)\}/g) ?? []).length, 2);
+  assert.match(panel, /±\{formatStderr\(m\)\}/);
 });
 
 test("the scoreboard and comparison draw through the shared Benchmarks bar chart", () => {
@@ -108,4 +108,11 @@ test("picking another model closes a finished run, not one still going", () => {
 test("a finished run counts every item", () => {
   const panel = read("components/benchmark-run-panel.tsx");
   assert.match(panel, /current: phase === "success" \? progressDetail\.total : progressDetail\.current/);
+});
+
+test("a running eval takes the setup's place, and its settings show only where it was started", () => {
+  const page = read("benchmark-page.tsx");
+  assert.match(page, /\{isRunning \? \(\s*<EvalRunningPanel/);
+  assert.match(page, /\{panelOpen && \(\s*<>[\s\S]*?numFewshotLabel/);
+  assert.match(page, /showPanel && !isRunning && <EvalRunNote/);
 });

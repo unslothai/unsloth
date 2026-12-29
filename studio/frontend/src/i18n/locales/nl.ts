@@ -1410,7 +1410,6 @@ export const nl = {
     },
   },
   benchmark: {
-    setupTitle: "Instellen",
     pickModelPlaceholder: "Kies een GGUF om te benchmarken",
     loadingModel: "Model laden…",
     taskLabel: "Benchmark",

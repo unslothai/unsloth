@@ -1393,7 +1393,6 @@ export const tr = {
     },
   },
   benchmark: {
-    setupTitle: "Kurulum",
     pickModelPlaceholder: "Kıyaslama için bir GGUF seçin",
     loadingModel: "Model yükleniyor…",
     taskLabel: "Kıyaslama",

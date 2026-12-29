@@ -1398,7 +1398,6 @@ export const vi = {
     },
   },
   benchmark: {
-    setupTitle: "Thiết lập",
     pickModelPlaceholder: "Chọn một GGUF để chạy benchmark",
     loadingModel: "Đang tải mô hình…",
     taskLabel: "Benchmark",

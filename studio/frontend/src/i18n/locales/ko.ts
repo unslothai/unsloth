@@ -6,7 +6,6 @@ import type { en } from "./en.ts";
 
 export const ko = {
   benchmark: {
-    setupTitle: "설정",
     pickModelPlaceholder: "벤치마크할 GGUF 선택",
     loadingModel: "모델을 불러오는 중…",
     taskLabel: "벤치마크",

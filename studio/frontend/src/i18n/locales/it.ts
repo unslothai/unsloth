@@ -3,7 +3,6 @@
 
 export const it = {
   benchmark: {
-    setupTitle: "Configurazione",
     pickModelPlaceholder: "Scegli un GGUF per il benchmark",
     loadingModel: "Caricamento del modello…",
     taskLabel: "Benchmark",

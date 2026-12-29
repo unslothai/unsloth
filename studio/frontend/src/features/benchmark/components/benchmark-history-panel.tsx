@@ -11,11 +11,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -24,26 +22,33 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { BENCH_CARD } from "@/features/benchmarks/components/bench-ui";
-import { StatTile } from "@/features/benchmarks/components/stat-tile";
+import {
+  EmptyPanel,
+  ErrorNote,
+} from "@/features/benchmarks/components/bench-parts";
+import { BENCH_CARD, HAIRLINE } from "@/features/benchmarks/components/bench-ui";
 import { useDebouncedValue } from "@/hooks";
 import { useT } from "@/i18n";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
-  AlertCircleIcon,
   ArrowLeftIcon,
-  ArrowUpDownIcon,
   CancelCircleIcon,
   CheckmarkCircle01Icon,
-  Delete01Icon,
+  Delete02Icon,
   RefreshIcon,
   Search01Icon,
   WorkHistoryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   type BenchmarkRunDetail,
   type BenchmarkRunMetric,
@@ -169,7 +174,7 @@ function filterRuns(
   });
 }
 
-function RunCard({
+function RunRow({
   run,
   onSelect,
   onDelete,
@@ -184,82 +189,65 @@ function RunCard({
 }) {
   const t = useT();
   const score = getDefaultScore(run);
-  const accuracy = score != null ? (score * 100).toFixed(1) : null;
 
   return (
-    <div className="elevated-card group flex w-full items-center gap-4 bg-card px-4 py-3 transition-colors hover:bg-accent/30">
-      <div className="flex shrink-0 items-center">
-        <Checkbox
-          checked={selected}
-          onCheckedChange={() => onToggleSelect()}
-          aria-label={t("benchmark.history.selectRun")}
-        />
-      </div>
+    <li
+      className={cn(
+        "group flex items-center gap-3 border-t px-5 transition-colors hover:bg-muted/40",
+        HAIRLINE,
+      )}
+    >
+      <Checkbox
+        checked={selected}
+        onCheckedChange={() => onToggleSelect()}
+        aria-label={t("benchmark.history.selectRun")}
+      />
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-4 text-left"
+        className="flex min-w-0 flex-1 items-center gap-4 py-3 text-left"
       >
-        <div className="flex w-20 shrink-0 items-baseline justify-center">
-          {accuracy != null ? (
-            <span
-              className="text-lg font-bold tabular-nums text-foreground"
-            >
-              {accuracy}
-              <span className="text-xs font-medium">%</span>
-            </span>
-          ) : (
-            <span className="text-xs text-muted-foreground">--</span>
-          )}
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-medium">{run.task}</span>
-            <Badge variant="outline" className="shrink-0 text-ui-10">
-              {t("benchmark.history.samples", { count: run.n_samples })}
-            </Badge>
-            {run.num_fewshot != null && run.num_fewshot > 0 && (
-              <Badge variant="outline" className="shrink-0 text-ui-10">
-                {t("benchmark.history.shotCount", { count: run.num_fewshot })}
-              </Badge>
-            )}
-          </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground/70">
-            <span className="truncate">{run.model}</span>
-            <span className="shrink-0">·</span>
-            <span className="shrink-0 tabular-nums">
-              {formatDate(run.created_at)}
-            </span>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {run.metrics
-            .filter(isDisplayMetric)
-            .slice(0, 3)
-            .map((m) => (
-              <Badge
-                key={m.name}
-                variant="secondary"
-                className="text-ui-10 font-mono"
-              >
-                {m.name}: {formatMetricValue(m)}
-                {m.score >= 0 && m.score <= 1 ? "%" : ""}
-              </Badge>
-            ))}
-        </div>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-ui-13 font-medium text-foreground">
+            {run.task}
+          </span>
+          <span
+            className="truncate text-ui-12 text-muted-foreground"
+            title={run.model}
+          >
+            {[
+              modelName(run.model),
+              t("benchmark.history.samples", { count: run.n_samples }),
+              run.num_fewshot
+                ? t("benchmark.history.shotCount", { count: run.num_fewshot })
+                : null,
+              formatDate(run.created_at),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        </span>
+        <span
+          className="shrink-0 font-heading text-ui-16 font-semibold tabular-nums tracking-[-0.02em] text-foreground"
+          title={run.default_metric ?? undefined}
+        >
+          {score != null ? `${(score * 100).toFixed(1)}%` : "–"}
+        </span>
       </button>
       <button
         type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onDelete();
-        }}
-        className="shrink-0 rounded p-1 text-muted-foreground/40 opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+        onClick={onDelete}
+        className="-mr-1.5 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
         title={t("common.delete")}
+        aria-label={t("common.delete")}
       >
-        <HugeiconsIcon icon={Delete01Icon} className="size-4" />
+        <HugeiconsIcon
+          icon={Delete02Icon}
+          strokeWidth={1.75}
+          className="size-3.5"
+        />
       </button>
-    </div>
+    </li>
   );
 }
 
@@ -268,11 +256,11 @@ function SampleRow({ sample }: { sample: BenchmarkSampleResult }) {
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="border-b border-border/30 last:border-0">
+    <div className="border-t border-border/60 first:border-t-0 dark:border-background">
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs transition-colors hover:bg-accent/30"
+        className="flex w-full items-center gap-3 px-5 py-2.5 text-left text-ui-12 transition-colors hover:bg-muted/40"
       >
         <span className="shrink-0">
           {sample.score == null ? null : sample.correct ? (
@@ -290,42 +278,42 @@ function SampleRow({ sample }: { sample: BenchmarkSampleResult }) {
         <span className="line-clamp-1 flex-1 font-medium">
           Q{sample.doc_id + 1}: {sample.question}
         </span>
-        <span className="shrink-0 text-muted-foreground/60">
+        <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">
           {sample.response ?? t("benchmark.history.noResponse")}
         </span>
       </button>
       {expanded && (
-        <div className="space-y-2 border-t border-border/20 bg-accent/10 px-4 py-3 font-mono text-xs leading-relaxed">
+        <div className="flex flex-col gap-3 bg-muted/30 px-5 py-3 text-ui-12 leading-relaxed">
           <div>
-            <span className="font-semibold text-foreground/70">
+            <span className="text-ui-11p5 text-muted-foreground">
               {t("benchmark.history.question")}
             </span>
-            <p className="mt-0.5 whitespace-pre-wrap text-foreground/80">
+            <p className="mt-0.5 whitespace-pre-wrap text-foreground">
               {sample.question}
             </p>
           </div>
           <div>
-            <span className="font-semibold text-emerald-600">
+            <span className="text-ui-11p5 text-muted-foreground">
               {t("benchmark.history.expected")}
             </span>
-            <p className="mt-0.5 whitespace-pre-wrap text-emerald-700">
+            <p className="mt-0.5 whitespace-pre-wrap text-emerald-700 dark:text-emerald-400">
               {sample.target}
             </p>
           </div>
           <div>
-            <span className="font-semibold text-amber-600">
+            <span className="text-ui-11p5 text-muted-foreground">
               {t("benchmark.history.got")}
             </span>
-            <p className="mt-0.5 whitespace-pre-wrap text-amber-700">
+            <p className="mt-0.5 whitespace-pre-wrap text-amber-700 dark:text-amber-400">
               {sample.response ?? t("benchmark.history.noValidResponse")}
             </p>
           </div>
           {sample.raw_response && (
             <div>
-              <span className="font-semibold text-muted-foreground">
+              <span className="text-ui-11p5 text-muted-foreground">
                 {t("benchmark.history.rawOutput")}
               </span>
-              <p className="mt-0.5 whitespace-pre-wrap text-muted-foreground/70">
+              <p className="mt-0.5 whitespace-pre-wrap text-muted-foreground">
                 {sample.raw_response}
               </p>
             </div>
@@ -336,171 +324,142 @@ function SampleRow({ sample }: { sample: BenchmarkSampleResult }) {
   );
 }
 
-function RunDetailView({
-  detail,
+function Action({
+  className,
+  ...props
+}: Pick<
+  ComponentProps<typeof Button>,
+  "className" | "children" | "onClick" | "disabled"
+>) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className={cn(
+        "gap-1.5 text-muted-foreground hover:text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** One run in full: its score, every metric, then each sample. */
+function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
+  const t = useT();
+  const headline = runHeadline(detail, t("benchmark.history.accuracy"));
+  const metrics = detail.metrics.filter(isDisplayMetric);
+  return (
+    <section className={cn(BENCH_CARD, "overflow-hidden")}>
+      <div className="flex items-start justify-between gap-6 p-5">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h3 className="truncate font-heading text-ui-18 font-semibold leading-tight tracking-[-0.02em] text-foreground">
+            {detail.task}
+          </h3>
+          <p
+            className="truncate text-ui-12p5 text-muted-foreground"
+            title={detail.model}
+          >
+            {modelName(detail.model)} · {formatDate(detail.created_at)}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-0.5">
+          <span className="font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground">
+            {headline.pct != null ? `${headline.pct.toFixed(1)}%` : "–"}
+          </span>
+          <span className="text-ui-11p5 tabular-nums text-muted-foreground">
+            {[headline.label, headline.detail].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+      </div>
+      {metrics.length > 0 && (
+        <dl
+          className={cn(
+            "flex flex-wrap gap-x-5 gap-y-1 border-t px-5 py-3 text-ui-12 tabular-nums",
+            HAIRLINE,
+          )}
+        >
+          {metrics.map((m) => (
+            <div key={m.name} className="flex items-baseline gap-1.5">
+              <dt className="text-muted-foreground">{m.name}</dt>
+              <dd className="font-medium text-foreground">
+                {formatMetricValue(m)}
+                {m.score >= 0 && m.score <= 1 ? "%" : ""}
+                {formatStderr(m) && (
+                  <span className="ml-1 font-normal text-muted-foreground">
+                    ±{formatStderr(m)}
+                  </span>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <h4
+        className={cn(
+          "border-t px-5 pb-2 pt-4 text-ui-12 font-medium text-muted-foreground",
+          HAIRLINE,
+        )}
+      >
+        {t("benchmark.history.perSampleResults", {
+          count: detail.samples.length,
+        })}
+      </h4>
+      <div className="max-h-[calc(500px*var(--ui-space-scale,1))] overflow-y-auto [scrollbar-width:thin]">
+        {detail.samples.length === 0 ? (
+          <p className="pb-8 pt-4 text-center text-ui-12 text-muted-foreground">
+            {t("benchmark.history.noSampleData")}
+          </p>
+        ) : (
+          detail.samples.map((s) => <SampleRow key={s.doc_id} sample={s} />)
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Back to the list, over one run or several side by side. */
+function OpenedRuns({
+  details,
   loading,
   onBack,
 }: {
-  detail: BenchmarkRunDetail | null;
+  details: BenchmarkRunDetail[];
   loading: boolean;
   onBack: () => void;
 }) {
   const t = useT();
-  const headline = detail ? runHeadline(detail, t("benchmark.history.accuracy")) : null;
-
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={onBack}>
-          <HugeiconsIcon icon={ArrowLeftIcon} className="mr-1 size-4" />
-          {t("benchmark.history.back")}
-        </Button>
-      </div>
-
-      {loading && (
+    <div className="flex flex-col gap-3">
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onBack}
+        className="-ml-2 self-start gap-1 text-muted-foreground hover:text-foreground"
+      >
+        <HugeiconsIcon icon={ArrowLeftIcon} className="size-4" />
+        {t("benchmark.history.back")}
+      </Button>
+      {loading ? (
         <div className="flex items-center justify-center py-12">
           <Spinner className="size-5" />
         </div>
-      )}
-
-      {detail && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <StatTile
-              label={headline?.label ?? ""}
-              value={headline?.pct != null ? `${headline.pct.toFixed(1)}%` : "—"}
-              detail={headline?.detail}
-            />
-            <StatTile
-              label={t("benchmark.history.task")}
-              value={detail.task}
-              detail={formatDate(detail.created_at)}
-            />
-            <StatTile
-              label={t("benchmark.history.model")}
-              value={modelName(detail.model)}
-              detail={<span title={detail.model}>{detail.model}</span>}
-            />
-          </div>
-
-          {detail.metrics.filter(isDisplayMetric).length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {detail.metrics.filter(isDisplayMetric).map((m) => (
-                <Badge
-                  key={m.name}
-                  variant="secondary"
-                  className="gap-1 px-3 py-1.5 text-xs"
-                >
-                  <span className="text-muted-foreground/70">{m.name}:</span>
-                  <span className="font-medium text-foreground">
-                    {formatMetricValue(m)}
-                    {m.score >= 0 && m.score <= 1 ? "%" : ""}
-                  </span>
-                  {formatStderr(m) && (
-                    <span className="text-muted-foreground/50">
-                      ±{formatStderr(m)}
-                    </span>
-                  )}
-                </Badge>
-              ))}
-            </div>
-          )}
-
-          <Progress
-            value={headline?.pct ?? 0}
-            className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
-          />
-
-          <div>
-            <h3 className="mb-2 text-sm font-medium text-foreground/80">
-              {t("benchmark.history.perSampleResults", {
-                count: detail.samples.length,
-              })}
-            </h3>
-            <div className="max-h-[calc(500px*var(--ui-space-scale,1))] overflow-y-auto rounded-xl border border-border/60">
-              {detail.samples.length === 0 ? (
-                <div className="flex items-center justify-center py-8 text-xs text-muted-foreground/60">
-                  {t("benchmark.history.noSampleData")}
-                </div>
-              ) : (
-                detail.samples.map((s) => (
-                  <SampleRow key={s.doc_id} sample={s} />
-                ))
+      ) : (
+        <div className="flex gap-4 overflow-x-auto pb-1">
+          {details.map((detail) => (
+            <div
+              key={detail.id}
+              className={cn(
+                "min-w-0 flex-1",
+                details.length > 1 &&
+                  "min-w-[calc(340px*var(--ui-space-scale,1))]",
               )}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CompareColumn({ detail }: { detail: BenchmarkRunDetail }) {
-  const t = useT();
-  const headline = runHeadline(detail, t("benchmark.history.accuracy"));
-
-  return (
-    <div className={cn(BENCH_CARD, "flex min-w-[calc(640px*var(--ui-space-scale,1))] flex-1 flex-col gap-4 p-4")}>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <StatTile
-          label={headline.label}
-          value={headline.pct != null ? `${headline.pct.toFixed(1)}%` : "—"}
-          detail={headline.detail}
-        />
-        <StatTile
-          label={t("benchmark.history.task")}
-          value={detail.task}
-          detail={formatDate(detail.created_at)}
-        />
-        <StatTile
-          label={t("benchmark.history.model")}
-          value={modelName(detail.model)}
-          detail={<span title={detail.model}>{detail.model}</span>}
-        />
-      </div>
-
-      {detail.metrics.filter(isDisplayMetric).length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {detail.metrics.filter(isDisplayMetric).map((m) => (
-            <Badge
-              key={m.name}
-              variant="secondary"
-              className="gap-1 px-3 py-1.5 text-xs"
             >
-              <span className="text-muted-foreground/70">{m.name}:</span>
-              <span className="font-medium text-foreground">
-                {formatMetricValue(m)}
-                {m.score >= 0 && m.score <= 1 ? "%" : ""}
-              </span>
-              {formatStderr(m) && (
-                <span className="text-muted-foreground/50">±{formatStderr(m)}</span>
-              )}
-            </Badge>
+              <RunFacts detail={detail} />
+            </div>
           ))}
         </div>
       )}
-
-      <Progress
-        value={headline.pct ?? 0}
-        className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
-      />
-
-      <div>
-        <h3 className="mb-2 text-sm font-medium text-foreground/80">
-          {t("benchmark.history.perSampleResults", {
-            count: detail.samples.length,
-          })}
-        </h3>
-        <div className="max-h-[calc(500px*var(--ui-space-scale,1))] overflow-y-auto rounded-xl border border-border/60">
-          {detail.samples.length === 0 ? (
-            <div className="flex items-center justify-center py-8 text-xs text-muted-foreground/60">
-              {t("benchmark.history.noSampleData")}
-            </div>
-          ) : (
-            detail.samples.map((s) => <SampleRow key={s.doc_id} sample={s} />)
-          )}
-        </div>
-      </div>
     </div>
   );
 }
@@ -610,8 +569,6 @@ export function BenchmarkHistoryPanel() {
     [deleteRuns, selectedIds],
   );
 
-  const detail = selectedRun;
-
   const [compareMode, setCompareMode] = useState(false);
   const [compareDetails, setCompareDetails] = useState<BenchmarkRunDetail[]>(
     [],
@@ -638,44 +595,21 @@ export function BenchmarkHistoryPanel() {
 
   if (compareMode || loadingCompare) {
     return (
-      <div className="space-y-4">
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setCompareMode(false);
-              setCompareDetails([]);
-            }}
-          >
-            <HugeiconsIcon icon={ArrowLeftIcon} className="mr-1 size-4" />
-            {t("benchmark.history.back")}
-          </Button>
-        </div>
-
-        {loadingCompare && (
-          <div className="flex items-center justify-center py-12">
-            <Spinner className="size-5" />
-          </div>
-        )}
-
-        {!loadingCompare && compareDetails.length > 0 && (
-          <div className="overflow-x-auto">
-            <div className="flex gap-4" style={{ minWidth: "min-content" }}>
-              {compareDetails.map((detail) => (
-                <CompareColumn key={detail.id} detail={detail} />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      <OpenedRuns
+        details={compareDetails}
+        loading={loadingCompare}
+        onBack={() => {
+          setCompareMode(false);
+          setCompareDetails([]);
+        }}
+      />
     );
   }
 
   if (selectedRun || loadingDetail) {
     return (
-      <RunDetailView
-        detail={detail}
+      <OpenedRuns
+        details={selectedRun ? [selectedRun] : []}
         loading={loadingDetail}
         onBack={() => {
           setSelectedRun(null);
@@ -685,205 +619,159 @@ export function BenchmarkHistoryPanel() {
     );
   }
 
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <HugeiconsIcon
-            icon={WorkHistoryIcon}
-            className="size-4 text-muted-foreground"
-          />
-          {selectedIds.size > 0 ? (
-            <span className="text-sm font-medium">
-              {t("benchmark.history.selected", { count: selectedIds.size })}
-            </span>
-          ) : (
-            <>
-              <span className="text-sm font-medium">
-                {t("benchmark.history.title")}
-              </span>
-              {!loading && (
-                <span className="text-xs text-muted-foreground/60">
-                  ({displayRuns.length}{" "}
-                  {displayRuns.length !== 1
-                    ? t("benchmark.history.runs")
-                    : t("benchmark.history.run")}
-                  )
-                </span>
-              )}
-            </>
-          )}
-        </div>
-        {selectedIds.size > 0 ? (
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs"
-              onClick={() => setGraphOpen(true)}
-            >
-              {t("benchmark.history.graph")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs"
-              disabled={exporting}
-              onClick={async () => {
-                setExporting(true);
-                try {
-                  await exportBenchmarkRuns(Array.from(selectedIds));
-                } catch (err) {
-                  if (isDownloadCancelled(err)) return;
-                  toast.error(
-                    err instanceof Error ? err.message : t("benchmark.history.exportError"),
-                  );
-                } finally {
-                  setExporting(false);
-                }
-              }}
-            >
-              {exporting ? (
-                <Spinner className="mr-1 size-3" />
-              ) : null}
-              {t("benchmark.history.export")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs"
-              disabled={selectedIds.size < 2}
-              onClick={startCompare}
-            >
-              {t("benchmark.history.compare")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs text-destructive hover:text-destructive"
-              onClick={() => setDeleteTarget("bulk")}
-            >
-              {t("common.delete")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 text-xs"
-              onClick={clearSelection}
-            >
-              {t("benchmark.history.done")}
-            </Button>
-          </div>
-        ) : (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={fetchRuns}
-            disabled={loading}
-          >
-            <HugeiconsIcon
-              icon={RefreshIcon}
-              className={`mr-1 size-3.5 ${loading ? "animate-spin" : ""}`}
-            />
-            {t("benchmark.history.refresh")}
-          </Button>
-        )}
-      </div>
+  const exportSelected = async () => {
+    setExporting(true);
+    try {
+      await exportBenchmarkRuns(Array.from(selectedIds));
+    } catch (err) {
+      if (isDownloadCancelled(err)) return;
+      toast.error(
+        err instanceof Error ? err.message : t("benchmark.history.exportError"),
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
 
-      {runs.length > 0 && (
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <HugeiconsIcon
-              icon={Search01Icon}
-              className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60"
-            />
-            <Input
-              placeholder={t("benchmark.history.searchPlaceholder")}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-8 pl-8 text-xs"
-            />
+  if (!loading && runs.length === 0 && !error)
+    return (
+      <EmptyPanel
+        icon={WorkHistoryIcon}
+        title={t("benchmark.history.noResults")}
+      />
+    );
+
+  return (
+    <section className={cn(BENCH_CARD, "overflow-hidden")}>
+      <div className="flex flex-col gap-3 p-5 pb-4">
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <h2 className="flex items-baseline gap-2 text-ui-14 font-semibold tracking-tight text-foreground">
+            {selectedIds.size > 0
+              ? t("benchmark.history.selected", { count: selectedIds.size })
+              : t("benchmark.history.title")}
+            {selectedIds.size === 0 && !loading && (
+              <span className="text-ui-12 font-normal tracking-normal tabular-nums text-muted-foreground">
+                {displayRuns.length}{" "}
+                {displayRuns.length !== 1
+                  ? t("benchmark.history.runs")
+                  : t("benchmark.history.run")}
+              </span>
+            )}
+          </h2>
+          <div className="-mr-2.5 flex flex-wrap items-center">
+            {selectedIds.size > 0 ? (
+              <>
+                <Action onClick={() => setGraphOpen(true)}>
+                  {t("benchmark.history.graph")}
+                </Action>
+                <Action onClick={startCompare} disabled={selectedIds.size < 2}>
+                  {t("benchmark.history.compare")}
+                </Action>
+                <Action
+                  onClick={() => void exportSelected()}
+                  disabled={exporting}
+                >
+                  {exporting && <Spinner className="size-3" />}
+                  {t("benchmark.history.export")}
+                </Action>
+                <Action
+                  onClick={() => setDeleteTarget("bulk")}
+                  className="hover:text-destructive"
+                >
+                  {t("common.delete")}
+                </Action>
+                <Action onClick={clearSelection}>
+                  {t("benchmark.history.done")}
+                </Action>
+              </>
+            ) : (
+              <Action onClick={() => void fetchRuns()} disabled={loading}>
+                <HugeiconsIcon
+                  icon={RefreshIcon}
+                  strokeWidth={1.75}
+                  className={cn("size-3.5", loading && "animate-spin")}
+                />
+                {t("benchmark.history.refresh")}
+              </Action>
+            )}
           </div>
-          <Select
-            value={sortBy}
-            onValueChange={(v) => setSortBy(v as SortOption)}
-          >
-            <SelectTrigger size="sm" className="w-auto gap-1.5 text-xs">
-              <HugeiconsIcon icon={ArrowUpDownIcon} className="size-3.5" />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="date_desc">
-                {t("benchmark.history.sortDateDesc")}
-              </SelectItem>
-              <SelectItem value="date_asc">
-                {t("benchmark.history.sortDateAsc")}
-              </SelectItem>
-              <SelectItem value="score_desc">
-                {t("benchmark.history.sortScoreDesc")}
-              </SelectItem>
-              <SelectItem value="score_asc">
-                {t("benchmark.history.sortScoreAsc")}
-              </SelectItem>
-              <SelectItem value="task_asc">
-                {t("benchmark.history.sortTaskAsc")}
-              </SelectItem>
-              <SelectItem value="model_asc">
-                {t("benchmark.history.sortModelAsc")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
         </div>
-      )}
+
+        {runs.length > 0 && (
+          <div className="flex items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <HugeiconsIcon
+                icon={Search01Icon}
+                className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                placeholder={t("benchmark.history.searchPlaceholder")}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-8 pl-8 text-ui-12p5"
+              />
+            </div>
+            <Select
+              value={sortBy}
+              onValueChange={(v) => setSortBy(v as SortOption)}
+            >
+              <SelectTrigger size="sm" className="w-auto gap-1.5 text-ui-12p5">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="date_desc">
+                  {t("benchmark.history.sortDateDesc")}
+                </SelectItem>
+                <SelectItem value="date_asc">
+                  {t("benchmark.history.sortDateAsc")}
+                </SelectItem>
+                <SelectItem value="score_desc">
+                  {t("benchmark.history.sortScoreDesc")}
+                </SelectItem>
+                <SelectItem value="score_asc">
+                  {t("benchmark.history.sortScoreAsc")}
+                </SelectItem>
+                <SelectItem value="task_asc">
+                  {t("benchmark.history.sortTaskAsc")}
+                </SelectItem>
+                <SelectItem value="model_asc">
+                  {t("benchmark.history.sortModelAsc")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {error && <ErrorNote>{error}</ErrorNote>}
+      </div>
 
       {loading && runs.length === 0 && (
         <div className="flex items-center justify-center py-8">
           <Spinner className="size-5" />
         </div>
       )}
-
-      {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-          <HugeiconsIcon icon={AlertCircleIcon} className="size-4 shrink-0" />
-          {error}
-        </div>
-      )}
-
-      {!loading && runs.length === 0 && !error && (
-        <div className="flex flex-col items-center justify-center py-8 text-xs text-muted-foreground/60">
-          <HugeiconsIcon
-            icon={WorkHistoryIcon}
-            className="mb-2 size-8 text-muted-foreground/20"
-          />
-          {t("benchmark.history.noResults")}
-        </div>
-      )}
-
-      {!loading && runs.length > 0 && displayRuns.length === 0 && (
-        <div className="flex flex-col items-center justify-center py-8 text-xs text-muted-foreground/60">
-          <HugeiconsIcon
-            icon={Search01Icon}
-            className="mb-2 size-8 text-muted-foreground/20"
-          />
+      {runs.length > 0 && displayRuns.length === 0 && (
+        <p
+          className={cn(
+            "border-t py-8 text-center text-ui-12 text-muted-foreground",
+            HAIRLINE,
+          )}
+        >
           {t("benchmark.history.noMatches")}
-        </div>
+        </p>
       )}
-
       {displayRuns.length > 0 && (
-        <div className="space-y-2">
+        <ul>
           {displayRuns.map((run) => (
-            <RunCard
+            <RunRow
               key={run.id}
               run={run}
-              onSelect={() => {
-                handleSelect(run.id);
-              }}
+              onSelect={() => void handleSelect(run.id)}
               onDelete={() => setDeleteTarget(run.id)}
               selected={selectedIds.has(run.id)}
               onToggleSelect={() => toggleSelect(run.id)}
             />
           ))}
-        </div>
+        </ul>
       )}
 
       <AlertDialog
@@ -932,6 +820,6 @@ export function BenchmarkHistoryPanel() {
         onOpenChange={setGraphOpen}
         selectedRuns={selectedRunObjects}
       />
-    </div>
+    </section>
   );
 }

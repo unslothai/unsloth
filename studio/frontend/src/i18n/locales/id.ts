@@ -1399,7 +1399,6 @@ export const id = {
     },
   },
   benchmark: {
-    setupTitle: "Penyiapan",
     pickModelPlaceholder: "Pilih GGUF untuk di-benchmark",
     loadingModel: "Memuat model…",
     taskLabel: "Benchmark",

@@ -32,7 +32,7 @@ export function LogPopover({
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 rounded-full px-2.5 text-ui-11 text-muted-foreground"
+          className="gap-1 text-muted-foreground hover:text-foreground"
         >
           {open ? hideLabel : showLabel}
           <HugeiconsIcon

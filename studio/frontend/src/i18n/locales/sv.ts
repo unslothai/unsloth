@@ -3,7 +3,6 @@
 
 export const sv = {
   benchmark: {
-    setupTitle: "Inställning",
     pickModelPlaceholder: "Välj en GGUF att benchmarka",
     loadingModel: "Läser in modell…",
     taskLabel: "Benchmark",

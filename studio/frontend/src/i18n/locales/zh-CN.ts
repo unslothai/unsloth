@@ -6,7 +6,6 @@ import type { en } from "./en.ts";
 
 export const zhCN = {
   benchmark: {
-    setupTitle: "设置",
     pickModelPlaceholder: "选择要进行基准测试的 GGUF",
     loadingModel: "正在加载模型…",
     taskLabel: "基准测试",

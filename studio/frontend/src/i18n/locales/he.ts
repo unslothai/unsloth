@@ -6,7 +6,6 @@ import type { en } from "./en";
 
 export const he = {
   benchmark: {
-    setupTitle: "הגדרה",
     pickModelPlaceholder: "בחר GGUF להרצת בנצ'מרק",
     loadingModel: "טוען מודל…",
     taskLabel: "בנצ'מרק",

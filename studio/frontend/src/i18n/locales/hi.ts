@@ -6,7 +6,6 @@ import type { en } from "./en.ts";
 
 export const hi = {
   benchmark: {
-    setupTitle: "सेटअप",
     pickModelPlaceholder: "बेंचमार्क के लिए GGUF चुनें",
     loadingModel: "मॉडल लोड हो रहा है…",
     taskLabel: "बेंचमार्क",

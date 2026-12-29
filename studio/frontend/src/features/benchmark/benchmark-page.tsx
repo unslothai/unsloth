@@ -14,9 +14,14 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { Rocket01Icon } from "@hugeicons/core-free-icons";
-import { cn } from "@/lib/utils";
-import { BENCH_CARD, RUN_BUTTON } from "@/features/benchmarks/components/bench-ui";
-import { CountInput, Field } from "@/features/benchmarks/components/setup-panel";
+import {
+  CountInput,
+  Field,
+  MetaRow,
+  SettingLine,
+  SetupCard,
+} from "@/features/benchmarks/components/bench-parts";
+import { BENCH_GRID, RUN_BUTTON } from "@/features/benchmarks/components/bench-ui";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedValue } from "@/hooks";
@@ -24,7 +29,10 @@ import type { BenchmarkTaskConfig, BenchmarkTaskInfo } from "./api/benchmark-api
 import { fetchBenchmarkTaskConfig, fetchBenchmarkTasks } from "./api/benchmark-api";
 import { fewshotParam, seedFewshot } from "./lib/fewshot";
 import type { EvalsModel } from "./use-evals-model";
-import { BenchmarkRunPanel } from "./components/benchmark-run-panel";
+import {
+  EvalRunNote,
+  EvalRunningPanel,
+} from "./components/benchmark-run-panel";
 import { BenchmarkHistoryPanel } from "./components/benchmark-history-panel";
 import { EvalScoreboard } from "./components/eval-scoreboard";
 import {
@@ -191,177 +199,176 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
 
   const showPanel = panelOpen || panelActive;
 
-  const panelEndRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showPanel) return;
-    const id = window.setTimeout(() => {
-      panelEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    }, 60);
-    return () => window.clearTimeout(id);
-  }, [showPanel]);
-
   return (
-    <div className="@container/evals">
-      <div className="grid grid-cols-1 items-start gap-6 @3xl/evals:grid-cols-[calc(264px*var(--ui-space-scale,1))_minmax(0,1fr)]">
-        <div
-          className={cn(
-            BENCH_CARD,
-            "flex min-w-0 flex-col gap-6 px-5 pb-5 pt-4 @3xl/evals:sticky @3xl/evals:top-6",
-          )}
-        >
-          <span className="text-ui-11 font-medium tracking-nav text-muted-foreground">
-            {t("benchmark.setupTitle")}
-          </span>
-
-          <Field label={t("benchmark.taskLabel")}>
-            {loadingTasks ? (
-              <span className="flex h-9 items-center gap-2 text-ui-12 text-muted-foreground">
-                <Spinner className="size-3.5" />
-                {t("benchmark.loadingTasks")}
-              </span>
-            ) : (
-              <div ref={taskAnchorRef}>
-                <Combobox
-                  items={taskItems}
-                  filteredItems={taskItems}
-                  filter={null}
-                  value={selectedTask}
-                  onValueChange={(next) => {
-                    if (next) setSelectedTask(next);
-                  }}
-                  onInputValueChange={(next) => {
-                    if (selectingTaskRef.current) {
-                      selectingTaskRef.current = false;
-                      return;
-                    }
-                    setTaskSearch(next);
-                  }}
-                  itemToStringValue={(item) => {
-                    const info = tasks.find((x) => x.id === item);
-                    return info ? info.name : item;
-                  }}
-                  autoHighlight={true}
-                >
-                  <ComboboxInput
-                    placeholder={t("benchmark.searchTaskPlaceholder")}
-                    className="w-full"
-                    showClear={true}
+    <div className="@container/bench">
+      <div className={BENCH_GRID}>
+        {isRunning ? (
+          <EvalRunningPanel task={runTask} model={evals.selectedModel}>
+            {panelOpen && (
+              <>
+                {fewshotSupported && (
+                  <MetaRow
+                    label={t("benchmark.numFewshotLabel")}
+                    value={numFewshot ?? 0}
                   />
-                  <ComboboxContent anchor={taskAnchorRef}>
-                    <ComboboxEmpty>{t("benchmark.noTasksFound")}</ComboboxEmpty>
-                    <ComboboxList>
-                      {taskItems.map((id) => {
-                        const info = tasks.find((x) => x.id === id);
-                        const tl = info?.task_type;
-                        const typeLabel = !tl
-                          ? null
-                          : tl === "log_likelihood"
-                            ? t("benchmark.taskTypeLogLikelihood")
-                            : tl === "generation"
-                              ? t("benchmark.taskTypeGeneration")
-                              : tl;
-                        return (
-                          <ComboboxItem
-                            key={id}
-                            value={id}
-                            onPointerDown={() => {
-                              selectingTaskRef.current = true;
-                            }}
-                          >
-                            <span className="truncate font-medium">
-                              {info?.name ?? id}
-                            </span>
-                            {typeLabel && (
-                              <span className="ml-2 shrink-0 text-xs text-muted-foreground">
-                                {typeLabel}
-                              </span>
-                            )}
-                          </ComboboxItem>
-                        );
-                      })}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
-              </div>
-            )}
-          </Field>
-
-          <div className="grid grid-cols-2 gap-2">
-            <Field label={t("benchmark.numFewshotLabel")}>
-              {fewshotSupported ? (
-                <CountInput
-                  value={numFewshot ?? 0}
-                  min={0}
-                  max={20}
-                  step={1}
-                  onCommit={setNumFewshot}
+                )}
+                <MetaRow
+                  label={t("benchmark.batchSizeLabel")}
+                  value={batchSize || t("benchmark.batchSizeAuto")}
                 />
-              ) : (
-                <span className="flex h-9 items-center text-ui-11 text-muted-foreground/60">
-                  {t("benchmark.fewshotNotSupported")}
+                <MetaRow
+                  label={t("benchmark.maxTokensLabel")}
+                  value={maxTokens.toLocaleString()}
+                />
+              </>
+            )}
+          </EvalRunningPanel>
+        ) : (
+          <SetupCard
+            footer={
+              <Button
+                size="lg"
+                className={RUN_BUTTON}
+                disabled={
+                  !evals.selectedModel || modelLoading || !!evals.loadingModel
+                }
+                onClick={handleStartAndOpenPanel}
+              >
+                <HugeiconsIcon
+                  icon={Rocket01Icon}
+                  strokeWidth={1.75}
+                  className="size-4"
+                />
+                {evals.loadingModel
+                  ? t("benchmark.loadingModel")
+                  : t("benchmark.runButton")}
+              </Button>
+            }
+          >
+            <Field label={t("benchmark.taskLabel")}>
+              {loadingTasks ? (
+                <span className="flex h-9 items-center gap-2 text-ui-12 text-muted-foreground">
+                  <Spinner className="size-3.5" />
+                  {t("benchmark.loadingTasks")}
                 </span>
+              ) : (
+                <div ref={taskAnchorRef}>
+                  <Combobox
+                    items={taskItems}
+                    filteredItems={taskItems}
+                    filter={null}
+                    value={selectedTask}
+                    onValueChange={(next) => {
+                      if (next) setSelectedTask(next);
+                    }}
+                    onInputValueChange={(next) => {
+                      if (selectingTaskRef.current) {
+                        selectingTaskRef.current = false;
+                        return;
+                      }
+                      setTaskSearch(next);
+                    }}
+                    itemToStringValue={(item) => {
+                      const info = tasks.find((x) => x.id === item);
+                      return info ? info.name : item;
+                    }}
+                    autoHighlight={true}
+                  >
+                    <ComboboxInput
+                      placeholder={t("benchmark.searchTaskPlaceholder")}
+                      className="w-full"
+                      showClear={true}
+                    />
+                    <ComboboxContent anchor={taskAnchorRef}>
+                      <ComboboxEmpty>{t("benchmark.noTasksFound")}</ComboboxEmpty>
+                      <ComboboxList>
+                        {taskItems.map((id) => {
+                          const info = tasks.find((x) => x.id === id);
+                          const tl = info?.task_type;
+                          const typeLabel = !tl
+                            ? null
+                            : tl === "log_likelihood"
+                              ? t("benchmark.taskTypeLogLikelihood")
+                              : tl === "generation"
+                                ? t("benchmark.taskTypeGeneration")
+                                : tl;
+                          return (
+                            <ComboboxItem
+                              key={id}
+                              value={id}
+                              onPointerDown={() => {
+                                selectingTaskRef.current = true;
+                              }}
+                            >
+                              <span className="truncate font-medium">
+                                {info?.name ?? id}
+                              </span>
+                              {typeLabel && (
+                                <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                                  {typeLabel}
+                                </span>
+                              )}
+                            </ComboboxItem>
+                          );
+                        })}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+                </div>
               )}
             </Field>
-            <Field label={t("benchmark.batchSizeLabel")}>
-              <Input
-                type="number"
-                value={batchSize > 0 ? String(batchSize) : ""}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setBatchSize(v === "" ? 0 : Math.max(0, Number(v) || 0));
-                }}
-                placeholder={t("benchmark.batchSizeAuto")}
-                min={0}
-                max={512}
-                step={1}
-                className="text-center font-mono tabular-nums"
-              />
-            </Field>
-          </div>
 
-          <Field label={t("benchmark.maxTokensLabel")}>
-            <CountInput
-              value={maxTokens}
-              min={1024}
-              max={262144}
-              step={1024}
-              onCommit={setMaxTokens}
-            />
-          </Field>
-
-          {!showPanel && (
-            <Button
-              size="lg"
-              className={RUN_BUTTON}
-              disabled={
-                !evals.selectedModel || modelLoading || !!evals.loadingModel
-              }
-              onClick={handleStartAndOpenPanel}
-            >
-              <HugeiconsIcon
-                icon={Rocket01Icon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-              {evals.loadingModel
-                ? t("benchmark.loadingModel")
-                : t("benchmark.runButton")}
-            </Button>
-          )}
-        </div>
+            <div className="flex flex-col gap-2">
+              <SettingLine label={t("benchmark.numFewshotLabel")}>
+                {fewshotSupported ? (
+                  <CountInput
+                    label={t("benchmark.numFewshotLabel")}
+                    value={numFewshot ?? 0}
+                    min={0}
+                    max={20}
+                    step={1}
+                    onCommit={setNumFewshot}
+                  />
+                ) : (
+                  <span className="text-ui-11p5 text-muted-foreground">
+                    {t("benchmark.fewshotNotSupported")}
+                  </span>
+                )}
+              </SettingLine>
+              <SettingLine label={t("benchmark.batchSizeLabel")}>
+                <Input
+                  type="number"
+                  aria-label={t("benchmark.batchSizeLabel")}
+                  value={batchSize > 0 ? String(batchSize) : ""}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setBatchSize(v === "" ? 0 : Math.max(0, Number(v) || 0));
+                  }}
+                  placeholder={t("benchmark.batchSizeAuto")}
+                  min={0}
+                  max={512}
+                  step={1}
+                  className="h-8 w-24 tabular-nums"
+                />
+              </SettingLine>
+              <SettingLine label={t("benchmark.maxTokensLabel")}>
+                <CountInput
+                  label={t("benchmark.maxTokensLabel")}
+                  value={maxTokens}
+                  min={1024}
+                  max={262144}
+                  step={1024}
+                  onCommit={setMaxTokens}
+                />
+              </SettingLine>
+            </div>
+          </SetupCard>
+        )}
 
         <div className="flex min-w-0 flex-col gap-4">
-          {showPanel && (
-            <div>
-              <BenchmarkRunPanel task={runTask} onClose={handleClosePanel} />
-              <div ref={panelEndRef} aria-hidden="true" className="h-px w-full" />
-            </div>
-          )}
+          {showPanel && !isRunning && <EvalRunNote onClose={handleClosePanel} />}
           <EvalScoreboard />
-          <section className={cn(BENCH_CARD, "p-4 sm:p-5")}>
-            <BenchmarkHistoryPanel />
-          </section>
+          <BenchmarkHistoryPanel />
         </div>
       </div>
     </div>

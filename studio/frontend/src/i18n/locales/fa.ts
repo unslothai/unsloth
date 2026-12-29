@@ -1391,7 +1391,6 @@ export const fa = {
     },
   },
   benchmark: {
-    setupTitle: "راه‌اندازی",
     pickModelPlaceholder: "یک GGUF برای بنچمارک انتخاب کنید",
     loadingModel: "در حال بارگذاری مدل…",
     taskLabel: "بنچمارک",

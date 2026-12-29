@@ -5,8 +5,12 @@
 // so two models on the same benchmark read side by side. The full list stays in history.
 
 import { BarChart } from "@/features/benchmarks/components/bar-chart";
+import { ResultsHeading } from "@/features/benchmarks/components/bench-parts";
 import { BENCH_CARD } from "@/features/benchmarks/components/bench-ui";
-import { StatTile } from "@/features/benchmarks/components/stat-tile";
+import {
+  StatStrip,
+  StatTile,
+} from "@/features/benchmarks/components/stat-tile";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
@@ -58,7 +62,6 @@ export function EvalScoreboard(): ReactElement | null {
   );
 
   if (groups.length === 0) return null;
-  const color = (model: string) => palette[models.indexOf(model)] ?? palette[0];
   const chart = {
     groups: bars,
     max: 100,
@@ -69,52 +72,35 @@ export function EvalScoreboard(): ReactElement | null {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <ResultsHeading
+        title={t("benchmark.scoreboard.scores")}
+        meta={t("benchmark.scoreboard.latestRunEach")}
+      >
+        <ChartSaveMenu svgRef={exportRef} fileBase="evals-scores" />
+      </ResultsHeading>
+      <StatStrip>
         <StatTile
           label={t("benchmark.scoreboard.bestScore")}
-          value={best ? pct(best.score) : "—"}
+          value={best ? pct(best.score) : "–"}
           detail={best ? `${best.run.task} · ${best.label}` : undefined}
+          detailTitle={best ? `${best.run.task} · ${best.label}` : undefined}
         />
         <StatTile
           label={t("benchmark.scoreboard.benchmarks")}
           value={groups.length}
           detail={groups.map((g) => g.task).join(", ")}
+          detailTitle={groups.map((g) => g.task).join(", ")}
         />
         <StatTile
           label={t("benchmark.scoreboard.models")}
           value={models.length}
-          detail={t("benchmark.scoreboard.latestRunEach")}
+          detail={models.map((m) => labels.get(m) ?? m).join(", ")}
+          detailTitle={models.map((m) => labels.get(m) ?? m).join(", ")}
         />
-      </div>
+      </StatStrip>
 
-      <section className={cn(BENCH_CARD, "flex flex-col gap-3 p-3 sm:p-4")}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-1">
-          <span className="text-ui-13 font-medium text-foreground">
-            {t("benchmark.scoreboard.scores")}
-          </span>
-          {models.length > 1 && (
-            <ul className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-ui-11 text-muted-foreground">
-              {models.map((m) => (
-                <li key={m} className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="size-2.5 shrink-0 rounded-[3px]"
-                    style={{ background: color(m) }}
-                    aria-hidden={true}
-                  />
-                  <span className="truncate" title={m}>
-                    {labels.get(m) ?? m}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="ml-auto">
-            <ChartSaveMenu svgRef={exportRef} fileBase="evals-scores" />
-          </div>
-        </div>
-        <div className="overflow-hidden rounded-xl">
-          <BarChart {...chart} bare={true} />
-        </div>
+      <section className={cn(BENCH_CARD, "min-w-0 p-5")}>
+        <BarChart {...chart} bare={true} />
         {/* Exports carry the title the screen leaves off. */}
         <div className="hidden" aria-hidden={true}>
           <BarChart {...chart} bare={false} svgRef={exportRef} />

@@ -6,7 +6,6 @@ import type { en } from "./en.ts";
 
 export const ar = {
   benchmark: {
-    setupTitle: "الإعداد",
     pickModelPlaceholder: "اختر ملف GGUF لاختباره",
     loadingModel: "جارٍ تحميل النموذج…",
     taskLabel: "الاختبار",

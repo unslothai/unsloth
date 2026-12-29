@@ -1346,7 +1346,6 @@ export const th = {
     },
   },
   benchmark: {
-    setupTitle: "ตั้งค่า",
     pickModelPlaceholder: "เลือก GGUF เพื่อทำเบนช์มาร์ก",
     loadingModel: "กำลังโหลดโมเดล…",
     taskLabel: "เบนช์มาร์ก",

@@ -1399,7 +1399,6 @@ export const cs = {
     },
   },
   benchmark: {
-    setupTitle: "Nastavení",
     pickModelPlaceholder: "Vyberte GGUF pro benchmark",
     loadingModel: "Načítání modelu…",
     taskLabel: "Benchmark",

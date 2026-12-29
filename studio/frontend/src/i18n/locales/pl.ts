@@ -1406,7 +1406,6 @@ export const pl = {
     },
   },
   benchmark: {
-    setupTitle: "Konfiguracja",
     pickModelPlaceholder: "Wybierz GGUF do benchmarku",
     loadingModel: "Ładowanie modelu…",
     taskLabel: "Benchmark",

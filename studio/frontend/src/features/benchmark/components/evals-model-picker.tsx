@@ -25,8 +25,8 @@ export function EvalsModelPicker({ evals }: { evals: EvalsModel }) {
         !evals.selectedModel || evals.selectedModel === evals.residentModel
       }
       locked={isRunning}
-      variant="ghost"
-      className="!h-[calc(34px*var(--ui-space-scale,1))] max-w-full"
+      variant="muted"
+      className="max-w-full"
       placeholder={t("benchmark.pickModelPlaceholder")}
       onPick={evals.pick}
     />

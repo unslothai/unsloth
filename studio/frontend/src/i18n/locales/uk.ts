@@ -1405,7 +1405,6 @@ export const uk = {
     },
   },
   benchmark: {
-    setupTitle: "Налаштування",
     pickModelPlaceholder: "Виберіть GGUF для бенчмарку",
     loadingModel: "Завантаження моделі…",
     taskLabel: "Бенчмарк",

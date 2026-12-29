@@ -6,7 +6,6 @@ import type { en } from "./en.ts";
 
 export const ru = {
   benchmark: {
-    setupTitle: "Настройка",
     pickModelPlaceholder: "Выберите GGUF для бенчмарка",
     loadingModel: "Загрузка модели…",
     taskLabel: "Бенчмарк",

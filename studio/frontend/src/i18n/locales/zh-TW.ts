@@ -1342,7 +1342,6 @@ export const zhTW = {
     },
   },
   benchmark: {
-    setupTitle: "設定",
     pickModelPlaceholder: "選擇要進行基準測試的 GGUF",
     loadingModel: "正在載入模型…",
     taskLabel: "基準測試",

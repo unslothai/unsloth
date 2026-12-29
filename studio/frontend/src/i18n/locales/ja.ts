@@ -7,7 +7,6 @@ import type { en } from "./en.ts";
 
 export const ja = {
   benchmark: {
-    setupTitle: "セットアップ",
     pickModelPlaceholder: "ベンチマークする GGUF を選択",
     loadingModel: "モデルを読み込み中…",
     taskLabel: "ベンチマーク",
