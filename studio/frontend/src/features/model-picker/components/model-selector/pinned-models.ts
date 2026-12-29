@@ -107,11 +107,6 @@ function readPinned(): string[] {
 
 function writePinned(pinned: string[]): void {
   mirrorPins("pinned", pinned);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(pinned));
-  } catch {
-    // Ignore unavailable storage: the server has them.
-  }
 }
 
 let dragSnapshot: string[] | null = null;

@@ -50,14 +50,10 @@ let storageWritable = true;
 let unpersisted = new Set<string>();
 
 function writePinned(pinned: string[], added: string | null = null): void {
-  mirrorPins("connected", pinned);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(pinned));
-    storageWritable = true;
+  storageWritable = mirrorPins("connected", pinned);
+  if (storageWritable) {
     unpersisted.clear();
     return;
-  } catch {
-    storageWritable = false;
   }
   const carried = new Set([...unpersisted].filter((id) => pinned.includes(id)));
   if (added !== null) carried.add(added);

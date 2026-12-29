@@ -105,6 +105,20 @@ test("an account switch's empty browser gets its pins back from the server", asy
   assert.deepEqual(patches, []);
 });
 
+test("refreshing unchanged lists does not rewrite storage", async (t) => {
+  reset();
+  serve({ pinned: ["a"], connected: ["b"], embedding: ["c"] });
+  await syncPins();
+  const writes = t.mock.method(localStorage, "setItem");
+  await syncPins();
+  assert.equal(writes.mock.callCount(), 0);
+  toggle("d");
+  await syncPins();
+  assert.deepEqual(writes.mock.calls.map(({ arguments: [key] }) => key), [
+    PINNED, "unsloth_pins_synced:pinned",
+  ]);
+});
+
 test("an account the server has no pins for is seeded from this browser", async () => {
   reset();
   store.set(PINNED, JSON.stringify(["org/local"]));
@@ -215,12 +229,17 @@ test("a reply older than another tab's sync is dropped", async () => {
   reset();
   const { server } = serve({ pinned: ["a"] });
   await syncPins();
-  let reply: (response: Response) => void = () => undefined;
-  setAuthFetchHandler(() => new Promise((resolve) => (reply = resolve)));
+  let reply!: (response: Response) => void;
+  const requested = new Promise<void>((ready) => {
+    setAuthFetchHandler(() => new Promise((resolve) => {
+      reply = resolve;
+      ready();
+    }));
+  });
   const loading = syncPins();
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await requested;
   // Another tab adds a pin and syncs it.
-  for (const key of [PINNED, `unsloth_pins_synced:pinned`])
+  for (const key of [PINNED, "unsloth_pins_synced:pinned"])
     store.set(key, JSON.stringify(["x", "a"]));
   const later = serve({ ...server, pinned: ["x", "a"] });
   reply(new Response(JSON.stringify({ pinned: ["a"] })));

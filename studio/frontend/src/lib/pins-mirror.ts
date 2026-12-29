@@ -29,7 +29,8 @@ let running: Promise<void> | null = null;
 const unsaved = new Map<string, readonly string[]>();
 
 const samePins = (a: Pins, b: Pins): boolean =>
-  JSON.stringify(a) === JSON.stringify(b);
+  a === b || (a !== null && b !== null && a.length === b.length &&
+    a.every((id, i) => id === b[i]));
 
 function read(key: string): Pins {
   const held = unsaved.get(key);
@@ -44,7 +45,8 @@ function read(key: string): Pins {
   }
 }
 
-function save(key: string, pins: readonly string[]): boolean {
+function save(key: string, pins: readonly string[], previous?: Pins): boolean {
+  if (previous && !unsaved.has(key) && samePins(previous, pins)) return true;
   try {
     localStorage.setItem(key, JSON.stringify(pins));
     unsaved.delete(key);
@@ -56,9 +58,15 @@ function save(key: string, pins: readonly string[]): boolean {
 }
 
 /** Saves the list first: a stored base newer than its list would read as removals. */
-function saveSynced(list: PinList, pins: readonly string[], base: readonly string[]): boolean {
-  if (save(STORAGE_KEYS[list], pins)) {
-    save(baseKey(list), base);
+function saveSynced(
+  list: PinList,
+  pins: readonly string[],
+  base: readonly string[],
+  previousPins: Pins,
+  previousBase: Pins,
+): boolean {
+  if (save(STORAGE_KEYS[list], pins, previousPins)) {
+    save(baseKey(list), base, previousBase);
     return true;
   }
   unsaved.set(baseKey(list), base);
@@ -75,9 +83,10 @@ export function onPinsRestored(list: PinList, restore: () => void): void {
   restorers[list] = restore;
 }
 
-export function mirrorPins(list: PinList, pins: readonly string[]): void {
-  save(STORAGE_KEYS[list], pins);
+export function mirrorPins(list: PinList, pins: readonly string[]): boolean {
+  const saved = save(STORAGE_KEYS[list], pins);
   if (started) void syncPins();
+  return saved;
 }
 
 async function runSync(): Promise<void> {
@@ -123,18 +132,20 @@ async function runSync(): Promise<void> {
       const edited = !samePins(now, pins);
       if (!remote) {
         // A server that lost the list gets it back once there is no base.
-        unsaved.delete(baseKey(list));
-        localStorage.removeItem(baseKey(list));
+        if (base !== null) {
+          unsaved.delete(baseKey(list));
+          localStorage.removeItem(baseKey(list));
+        }
         again ||= edited || base !== null;
       } else if (edited) {
         // The reply covers only what was sent.
-        if (now && pins) saveSynced(list, now, pins);
+        if (now && pins) saveSynced(list, now, pins, now, base);
         again = true;
-      } else if (saveSynced(list, remote, remote)) {
+      } else if (saveSynced(list, remote, remote, now, base)) {
         if (!samePins(pins, remote)) restorers[list]?.();
       } else {
         // The page still shows its own list, so that is what later edits start from.
-        saveSynced(list, pins ?? [], pins ?? []);
+        saveSynced(list, pins ?? [], pins ?? [], now, base);
       }
     }
   }
