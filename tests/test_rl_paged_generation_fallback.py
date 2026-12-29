@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO / RLOO paged (continuous batching) generation falls back to model.generate on Unsloth's forward."""
+"""RL trainers' paged (continuous batching) generation falls back to model.generate on Unsloth's forward."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ import importlib.util
 import logging
 import os
 import re
+import sys
 import textwrap
+import types
 from collections import defaultdict
 from pathlib import Path
 
@@ -113,3 +115,39 @@ def test_installed_trl_init_rewritten():
         if os.path.exists(path):
             hits += _check_trl_file(path)
     assert hits >= 1
+
+
+# trl 0.28.0 / 1.0.0 experimental online_dpo and gold __init__, paged generation flag.
+@pytest.mark.parametrize(
+    "trainer_file, name, value, unset",
+    [
+        ("online_dpo_trainer", "OnlineDPOTrainer", "args.use_transformers_paged", None),
+        ("gold_trainer", "GOLDTrainer", "args.use_transformers_paged or False", False),
+    ],
+)
+def test_experimental_trainer_paged_falls_back(tmp_path, trainer_file, name, value, unset):
+    from unsloth.models.rl import patch_functions
+
+    path = tmp_path / f"{trainer_file}_paged_source.py"
+    path.write_text(
+        f"class {name}:\n"
+        f"    def __init__(self, model, args):\n"
+        f"        self.use_vllm = args.use_vllm\n"
+        f"        self.use_transformers_paged = {value}\n"
+        f"        self.vllm_mode = args.vllm_mode if args.use_vllm else None\n"
+    )
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[path.stem] = module
+    spec.loader.exec_module(module)
+    source = patch_functions(getattr(module, name), trainer_file, name, [], [])
+    namespace = {}
+    exec(source, namespace)
+    trainer_class = namespace[f"_Unsloth{name}"]
+    args = types.SimpleNamespace(use_vllm = False, vllm_mode = None, use_transformers_paged = True)
+    model = _module_with_forward("unsloth.models.llama")()
+    assert trainer_class(model, args).use_transformers_paged is False
+    model = _module_with_forward("transformers.models.qwen2.modeling_qwen2")()
+    assert trainer_class(model, args).use_transformers_paged is True
+    args.use_transformers_paged = None
+    assert trainer_class(model, args).use_transformers_paged is unset
