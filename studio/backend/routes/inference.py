@@ -40366,6 +40366,7 @@ async def produce_openai_chat_completions(
             payload,
             llama_backend.is_vision,
             _gguf_replayed_image_parts,
+            _image_pixels_needed(llama_backend),
         )
         gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
         gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
@@ -51010,15 +51011,46 @@ def _stb_reads_png(raw: bytes) -> bool:
     return False
 
 
-def _llama_image_data_url(raw: bytes) -> str:
+_LLAMA_IMAGE_SIDE = 2048
+_LLAMA_IMAGE_MIN_SAVING = 0.25
+_JPEG_MAX_DIMENSION = 65_500
+
+
+def _image_pixels_needed(llama_backend) -> Optional[int]:
+    if not getattr(llama_backend, "is_vision", False):
+        return None
+    return _positive_int_or_none(getattr(llama_backend, "image_pixels_needed", None))
+
+
+def _llama_image_size(size: tuple[int, int], pixels: Optional[int]) -> tuple[int, int]:
+    if pixels is None:
+        return size
+    width, height = size
+    share = max((_LLAMA_IMAGE_SIDE / max(size)) ** 2, pixels / (width * height))
+    if share > 1 - _LLAMA_IMAGE_MIN_SAVING:
+        return size
+    scale = share**0.5
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def _llama_image_data_url(raw: bytes, image_pixels: Optional[int] = None) -> str:
     """Re-encodes what stb_image can't read or EXIF rotates; Pillow rejects truncated JPEGs stb accepts."""
     from PIL import Image, JpegImagePlugin
 
     with Image.open(io.BytesIO(raw)) as img:
         img.load()
         upright = exif_upright(img)
-        # 16-bit tRNS keys cannot survive 8-bit scaling, so I;16 passes through.
-        if img.has_transparency_data and not img.mode.startswith("I;16"):
+        size = _llama_image_size(upright.size, image_pixels)
+        # A 16-bit tRNS key cannot survive the conversion to 8-bit RGB.
+        keyed_16 = img.has_transparency_data and img.mode.startswith("I;16")
+        if size != upright.size and not keyed_16 and max(size) <= _JPEG_MAX_DIMENSION:
+            if upright.mode not in ("RGB", "L") or upright.has_transparency_data:
+                upright = _mcp_flattened_rgb(upright)
+            buf = io.BytesIO()
+            smaller = upright.resize(size, Image.Resampling.LANCZOS)
+            smaller.save(buf, format = "JPEG", quality = 95, subsampling = 0)
+            return f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+        if img.has_transparency_data and not keyed_16:
             bands = img.getbands()
             alpha = img.getchannel("A") if "A" in bands else img.convert("RGBA").getchannel("A")
             if alpha.getextrema()[0] < 255:
@@ -51047,7 +51079,9 @@ def _llama_image_data_url(raw: bytes) -> str:
     return f"data:image/png;base64,{_image_bytes_to_png_b64(raw)}"
 
 
-_LLAMA_IMAGE_MEMO: "collections.OrderedDict[bytes, str]" = collections.OrderedDict()
+_LLAMA_IMAGE_MEMO: "collections.OrderedDict[tuple[bytes, Optional[int]], str]" = (
+    collections.OrderedDict()
+)
 _LLAMA_IMAGE_MEMO_MAX_CHARS = 64 * 1024 * 1024
 # Also bound the entry count: a pass-through entry stores only its short prefix.
 _LLAMA_IMAGE_MEMO_MAX_ENTRIES = 256
@@ -51055,9 +51089,9 @@ _llama_image_memo_chars = 0
 _llama_image_memo_lock = threading.Lock()
 
 
-def _llama_image_data_url_from_b64(b64data: str) -> str:
+def _llama_image_data_url_from_b64(b64data: str, image_pixels: Optional[int] = None) -> str:
     global _llama_image_memo_chars
-    key = _hashlib.sha256(b64data.encode("utf-8", "surrogatepass")).digest()
+    key = _hashlib.sha256(b64data.encode("utf-8", "surrogatepass")).digest(), image_pixels
     with _llama_image_memo_lock:
         kept = _LLAMA_IMAGE_MEMO.get(key)
         if kept is not None:
@@ -51065,9 +51099,13 @@ def _llama_image_data_url_from_b64(b64data: str) -> str:
     if kept is not None:
         # A bare prefix means the payload passed through unchanged.
         return kept + b64data if kept.endswith(",") else kept
-    data_url = _llama_image_data_url(base64.b64decode(b64data))
-    prefix = data_url[: len(data_url) - len(b64data)]
-    kept = prefix if data_url.endswith(b64data) and prefix.endswith(";base64,") else data_url
+    data_url = _llama_image_data_url(base64.b64decode(b64data), image_pixels)
+    prefix_len = data_url.index(",") + 1
+    kept = (
+        data_url[:prefix_len]
+        if len(data_url) == prefix_len + len(b64data) and data_url.endswith(b64data)
+        else data_url
+    )
     with _llama_image_memo_lock:
         if key not in _LLAMA_IMAGE_MEMO and len(kept) <= _LLAMA_IMAGE_MEMO_MAX_CHARS:
             _LLAMA_IMAGE_MEMO[key] = kept
@@ -51343,7 +51381,11 @@ def _inline_served_remote_images(payload, several: bool) -> None:
         part.image_url.url = fetches.inline(part.image_url.url)
 
 
-def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_image = None) -> bool:
+def _normalize_openai_image_parts_for_llama(
+    openai_messages: list[dict],
+    on_image = None,
+    image_pixels: Optional[int] = None,
+) -> bool:
     has_image = False
     fetches = _RemoteImageFetches()
     for msg in openai_messages:
@@ -51368,7 +51410,7 @@ def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_imag
             try:
                 # llama-server accepts bare base64; decode it here too, or FFmpeg reads it unchecked.
                 b64data = url.split(",", 1)[1] if url.startswith("data:") else url
-                data_url = _llama_image_data_url_from_b64(b64data)
+                data_url = _llama_image_data_url_from_b64(b64data, image_pixels)
             except Exception:
                 raise HTTPException(
                     status_code = 400,
@@ -51379,7 +51421,11 @@ def _normalize_openai_image_parts_for_llama(openai_messages: list[dict], on_imag
     return has_image
 
 
-def _normalize_anthropic_openai_images(openai_messages: list[dict], is_vision: bool) -> bool:
+def _normalize_anthropic_openai_images(
+    openai_messages: list[dict],
+    is_vision: bool,
+    image_pixels: Optional[int] = None,
+) -> bool:
     def _guard():
         if not is_vision:
             raise HTTPException(
@@ -51387,7 +51433,7 @@ def _normalize_anthropic_openai_images(openai_messages: list[dict], is_vision: b
                 detail = "Image provided but current GGUF model does not support vision.",
             )
 
-    return _normalize_openai_image_parts_for_llama(openai_messages, on_image = _guard)
+    return _normalize_openai_image_parts_for_llama(openai_messages, _guard, image_pixels)
 
 
 def _validate_anthropic_client_tools(tools) -> None:
@@ -54078,6 +54124,7 @@ async def anthropic_messages(
                 _normalize_anthropic_openai_images,
                 openai_messages,
                 llama_backend.is_vision,
+                _image_pixels_needed(llama_backend),
             )
         else:
             _normalize_anthropic_openai_images(openai_messages, llama_backend.is_vision)
@@ -56588,6 +56635,7 @@ def _openai_messages_for_passthrough(
     vision: bool = False,
     normalize_images: bool = True,
     promote_mcp_images: bool = True,
+    image_pixels: Optional[int] = None,
 ) -> list[dict]:
     messages = _strip_provider_synthetic_tool_history(
         _drop_empty_assistant_sentinels([m.model_dump(exclude_none = True) for m in payload.messages])
@@ -56597,14 +56645,14 @@ def _openai_messages_for_passthrough(
         messages = promote_mcp_history_images(messages, vision = vision)
 
     if normalize_images:
-        _normalize_openai_image_parts_for_llama(messages)
+        _normalize_openai_image_parts_for_llama(messages, image_pixels = image_pixels)
 
     if not _legacy_image_is_distinct(payload):
         return messages
 
     if normalize_images:
         try:
-            data_url = _llama_image_data_url_from_b64(payload.image_base64)
+            data_url = _llama_image_data_url_from_b64(payload.image_base64, image_pixels)
         except Exception:
             raise HTTPException(
                 status_code = 400,
@@ -56664,6 +56712,7 @@ def _openai_messages_for_gguf_chat(
     payload,
     is_vision: bool,
     promoted_out: "Optional[list]" = None,
+    image_pixels: Optional[int] = None,
 ) -> tuple[list[dict], bool]:
     from core.inference.tool_loop_controller import restore_replayed_tool_results
 
@@ -56698,7 +56747,7 @@ def _openai_messages_for_gguf_chat(
             },
         }
         _splice_image_into_last_user(messages, image_part)
-    has_image = _normalize_anthropic_openai_images(messages, is_vision)
+    has_image = _normalize_anthropic_openai_images(messages, is_vision, image_pixels)
     return (
         promote_mcp_history_images(
             messages,
@@ -56714,6 +56763,7 @@ async def _openai_messages_for_gguf_chat_async(
     payload,
     is_vision: bool,
     promoted_out: "Optional[list]" = None,
+    image_pixels: Optional[int] = None,
 ) -> tuple[list[dict], bool]:
     # Restoring a tool result may parse its envelope or source map.
     if (
@@ -56722,9 +56772,9 @@ async def _openai_messages_for_gguf_chat_async(
         or any(getattr(message, "role", None) == "tool" for message in payload.messages)
     ):
         return await asyncio.to_thread(
-            _openai_messages_for_gguf_chat, payload, is_vision, promoted_out
+            _openai_messages_for_gguf_chat, payload, is_vision, promoted_out, image_pixels
         )
-    return _openai_messages_for_gguf_chat(payload, is_vision, promoted_out)
+    return _openai_messages_for_gguf_chat(payload, is_vision, promoted_out, image_pixels)
 
 
 def _extract_response_format(payload):
@@ -56876,7 +56926,9 @@ def _build_openai_passthrough_body(
 ) -> dict:
     """Forwards only known OpenAI and llama-server fields, so Unsloth extensions never leak."""
     messages = _openai_messages_for_passthrough(
-        payload, vision = bool(getattr(llama_backend, "is_vision", False))
+        payload,
+        vision = bool(getattr(llama_backend, "is_vision", False)),
+        image_pixels = _image_pixels_needed(llama_backend),
     )
     _translate_video_parts(messages)
     system_prompt, _, _ = _extract_content_parts(payload.messages)

@@ -4144,6 +4144,27 @@ _MERGED_PATCH_PX = {"qwen2vl_merger": 28, "qwen2.5vl_merger": 28, "qwen3vl_merge
 _FIXED_IMAGE_TOKENS = {"gemma3": 256}
 
 
+_FULL_SIZE_IMAGE_PROJECTORS = frozenset({"inkling", "kimik31", "minicpm_ocr_1_0", "step3vl"})
+_MIN_TILED_IMAGE_PIXELS = 4_500_000
+_IMAGE_LIMIT_RE = re.compile(
+    r"load_hparams: (image_size|image_max_pixels|preproc_tiles):\s+(?:\d+ - )?(\d+)"
+)
+
+
+def _image_pixels_needed(lines: Iterable[str], projector: Optional[str]) -> Optional[int]:
+    if (projector or "").strip().lower() in _FULL_SIZE_IMAGE_PROJECTORS:
+        return None
+    limits = {m[1]: int(m[2]) for m in map(_IMAGE_LIMIT_RE.search, lines) if m}
+    if "preproc_tiles" in limits:
+        # Tiles go beyond image_max_pixels, which then bounds only the overview.
+        tiled = limits["preproc_tiles"] * limits.get("image_size", 0) ** 2
+        return max(_MIN_TILED_IMAGE_PIXELS, tiled) if tiled else None
+    if limits.get("image_max_pixels"):
+        # Twice the limit: the server resizes once more, and small text blurs when sizes are close.
+        return 2 * limits["image_max_pixels"]
+    return None
+
+
 def _image_token_price(backend, part: dict) -> int:
     """One image's prompt tokens: llama-server's count if known, else a tight upper bound to spare history."""
     ceiling = _mcp_image_tokens(backend)
@@ -10471,9 +10492,8 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 # llama.cpp keep-alive against Windows down-clocking; one GPU, full offload only (unslothai/llama.cpp#610).
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
-_WIN_CUDA_KEEPALIVE_DEFAULT = True
-# Default only for GeForce: an RTX PRO 6000 Blackwell cut Qwen4 MTP decode (#24671).
-_WIN_CUDA_KEEPALIVE_GPU_RE = re.compile(r"\bgeforce\b")
+# Off by default: +2-4% decode on one RTX 5090, but 3-4x slower on some Windows PCs (#24671, #23585).
+_WIN_CUDA_KEEPALIVE_DEFAULT = False
 # Off on Qwen4: the prompt pause slows b13559's 8K-32K prompts and decode.
 _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE"
 _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV = "GGML_CUDA_KEEPALIVE_PROMPT_PAUSE"
@@ -10495,26 +10515,14 @@ def _env_switch(env: Mapping[str, str], name: str, default: bool) -> bool:
 
 
 def _win_cuda_keepalive_value(
-    env: Mapping[str, str],
-    *,
-    platform: str,
-    backend: str,
-    full_offload: bool,
-    n_gpus: int,
-    geforce: bool,
+    env: Mapping[str, str], *, platform: str, backend: str, full_offload: bool, n_gpus: int
 ) -> Optional[str]:
     if platform != "win32" or backend != "cuda" or not full_offload or n_gpus != 1:
         return None
     if _GGML_CUDA_KEEPALIVE_ENV in env:
         return None
-    raw = str(env.get(_WIN_CUDA_KEEPALIVE_ENV) or "").strip().lower()
-    if raw in _SWITCH_OFF:
-        return None
-    if raw in _SWITCH_ON:
-        return "1"
-    if not _WIN_CUDA_KEEPALIVE_DEFAULT or not geforce:
-        return None
-    return "1"
+    on = _env_switch(env, _WIN_CUDA_KEEPALIVE_ENV, _WIN_CUDA_KEEPALIVE_DEFAULT)
+    return "1" if on else None
 
 
 def _win_cuda_keepalive_prompt_pause_value(
@@ -25012,6 +25020,19 @@ class LlamaCppBackend:
     @property
     def model_identifier(self) -> Optional[str]:
         return self._model_identifier
+
+    @property
+    def image_pixels_needed(self) -> Optional[int]:
+        process = self._process
+        cached = getattr(self, "_image_pixels_needed", None)
+        if cached is None or cached[0] is not process:
+            cached = (
+                process,
+                _image_pixels_needed(list(self._stdout_lines), self._mmproj_projector_type),
+            )
+            if self._healthy:
+                self._image_pixels_needed = cached
+        return cached[1]
 
     def _price_image(self, part: dict) -> int:
         return _image_token_price(self, part)
@@ -63995,7 +64016,8 @@ class LlamaCppBackend:
                     if not threads_overridden:
                         env.setdefault("OMP_NUM_THREADS", "2")
                     # Keep the GPU out of its idle clock between decode submissions.
-                    _win_ka_args = dict(
+                    _win_keepalive = _win_cuda_keepalive_value(
+                        env,
                         platform = sys.platform,
                         backend = self._mtp_draft_gpu_backend(binary),
                         full_offload = full_offload_tuning_active,
@@ -64003,21 +64025,6 @@ class LlamaCppBackend:
                             gpu_indices if gpu_indices is not None else (_detected_gpus or ())
                         ),
                     )
-                    _win_keepalive = _win_cuda_keepalive_value(
-                        env,
-                        geforce = LlamaCppBackend._all_selected_gpus_match(
-                            _WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices, need_torch = False
-                        ),
-                        **_win_ka_args,
-                    )
-                    if (
-                        _win_keepalive is None
-                        and _win_cuda_keepalive_value(env, geforce = True, **_win_ka_args) is not None
-                    ):
-                        logger.info(
-                            "GGML_CUDA_KEEPALIVE left unset: it is on by default only for GeForce cards (%s=1 turns it on)",
-                            _WIN_CUDA_KEEPALIVE_ENV,
-                        )
                     if _win_keepalive is not None:
                         _win_keepalive_ours = True
                         env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive
