@@ -2737,7 +2737,6 @@ def merge_pinned_models(
     ):
         while change is not None:
             stored = get_app_setting(key)
-            # False when another browser saved in between, so merge again.
             if compare_and_set_app_setting(key, stored, _merge_pins(stored, change)):
                 break
     return _pinned_models_response()

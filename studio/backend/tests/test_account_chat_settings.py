@@ -598,24 +598,18 @@ def _sync_pins(
 @pytest.mark.parametrize(
     ("stored", "base", "pins", "expected"),
     [
-        # Another browser added "r", and this one adds, removes and moves.
         ("rab", "ab", "xab", "xrab"),
         ("rab", "ab", "abx", "rabx"),
         ("rab", "ab", "axb", "raxb"),
         ("rab", "ab", "b", "rb"),
         ("rab", "ab", "ba", "rba"),
-        # Another browser removed "a".
         ("b", "ab", "xab", "xb"),
         ("b", "ab", "ba", "b"),
-        # Another browser moved "c" to the front.
         ("cab", "abc", "xabc", "xcab"),
         ("acbd", "abcd", "bacd", "bacd"),
-        # Both made the same edit.
         ("xab", "ab", "xab", "xab"),
         ("b", "ab", "b", "b"),
-        # A browser that never synced only adds.
         ("rab", "", "bz", "rabz"),
-        # An emptied list stays empty, and one the server lacks comes from the browser.
         ("", "ab", "ab", ""),
         (None, "ab", "xb", "xb"),
     ],
