@@ -9,6 +9,7 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import type { Plugin } from "unified";
+import { attachmentFileKind } from "../../features/chat/lib/attachment-file-kind.ts";
 import { normalizeEscapedInlineMath } from "../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../lib/latex.ts";
 import { type TextEdit, spansBeforeEdits } from "../../lib/text-edits.ts";
@@ -305,7 +306,7 @@ function untouchable(markdown: string) {
 const BETWEEN = String.raw`[ \t,;،、，]*`;
 const LEADING_GAP = new RegExp("^" + BETWEEN);
 const FILE_REF = new RegExp(
-  String.raw`\b([a-zA-Z_]\w*)((?:\[\d+\])+)|` + MARKER.source,
+  String.raw`\b([a-zA-Z_]\w*)((?:\[\d+(?:[ \t]*,[ \t]*\d+)*\])+)|` + MARKER.source,
   "gi",
 );
 const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
@@ -332,13 +333,13 @@ function belongsToText(
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
-  const subscript = /^\[\d+\]/.test(marks);
-  if (
-    subscript &&
-    /[\p{L}\p{N}_-]$/u.test(before) &&
-    /^(?:\.(?:[a-z]|[A-Z]{2})|[ \t]*[+\-*/%&|^<>?:]{0,3}=)/.test(after)
-  )
-    return true;
+  const subscript = /^\[\d+(?:[ \t]*,|\])/.test(marks);
+  if (subscript && /[\p{L}\p{N}_-]$/u.test(before)) {
+    if (/^[ \t]*[+\-*/%&|^<>?:]{0,3}=/.test(after)) return true;
+    const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
+    if (ext && (/^\.(?:[a-z0-9]|[A-Z]{2})/.test(ext) ||
+      attachmentFileKind("file" + ext, undefined) !== "file")) return true;
+  }
   const attached = subscript && /[\p{Script=Latin}\p{M}_]$/u.test(before);
   if (mixed && attached) return true;
   if (
@@ -431,13 +432,12 @@ export function withoutSourceMarks(
     const after = markdown.slice(to);
     const left = unknownMarks(marks, known);
     if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
-      const gap = left || /^(?:[*_~`]+|!?\[)?[\p{L}\p{N}]/u.test(after);
-      kept += markdown.slice(at, gap ? from : line + before.trimEnd().length) + left;
+      const next = /^(?:[*_~`]+|!?\[)?([\p{L}\p{N}])/u.exec(after)?.[1];
+      kept += markdown.slice(at, left || next ? from : line + before.trimEnd().length) + left;
       if (
-        !left &&
+        !left && next &&
         /[\p{L}\p{M}]$/u.test(before) &&
-        /^\p{L}/u.test(after) &&
-        !UNSPACED.test(before.slice(-1) + after[0])
+        !UNSPACED.test(before.slice(-1) + next)
       )
         kept += " ";
       at = to;
