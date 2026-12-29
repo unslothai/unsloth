@@ -23,6 +23,7 @@ _ONLINE = []  # threads whose load needs the Hub
 _lock = threading.RLock()
 _force_offline_depth = 0
 _before = None  # what to restore, while offline
+_default_cache = None  # the same, while lookups search another folder
 
 # connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
@@ -228,6 +229,59 @@ def force_hf_offline():
 
 
 @contextlib.contextmanager
+def default_cache_is(folder):
+    """Lookups that name no cache_dir search `folder`. Process-global, so a second load at the same time leaves it."""
+    global _default_cache
+    import huggingface_hub.constants as constants
+    import transformers.utils.hub as hub
+
+    with _lock:
+        mine = _default_cache is None
+        if mine:
+            # transformers < 5 keeps the path under a name of its own.
+            _default_cache = [
+                (owner, name, vars(owner)[name])
+                for owner in (constants, hub)
+                for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE")
+                if name in vars(owner)
+            ]
+            for owner, name, _ in _default_cache:
+                setattr(owner, name, os.fspath(folder))
+    try:
+        yield
+    finally:
+        if mine:
+            with _lock:
+                for owner, name, value in _default_cache:
+                    setattr(owner, name, value)
+                _default_cache = None
+
+
+def is_another_cache(folder):
+    """True for a Hub cache folder that is not the default one."""
+    from huggingface_hub import constants
+
+    if _default_cache is not None or not folder or not os.path.isdir(folder):
+        return False
+    if os.path.realpath(folder) == os.path.realpath(constants.HF_HUB_CACHE):
+        return False
+    return any(name.startswith("models--") for name in os.listdir(folder))
+
+
+def cache_with_the_base_of(model):
+    """An offline merge reads the base model from the default cache; if only the load's cache_dir has it, from there."""
+    from huggingface_hub import constants
+
+    folder = getattr(model, "_unsloth_hub_cache_dir", None)
+    name = getattr(getattr(model, "config", None), "_name_or_path", None)
+    if name and constants.HF_HUB_OFFLINE and is_another_cache(folder):
+        names = {name, _PREQUANTIZED.sub("", name)}
+        if not any(map(_on_disk, names)) and any(_on_disk(repo, folder) for repo in names):
+            return default_cache_is(folder)
+    return contextlib.nullcontext()
+
+
+@contextlib.contextmanager
 def _this_thread(threads):
     me = threading.get_ident()
     with _lock:
@@ -241,7 +295,7 @@ def _this_thread(threads):
             _set_offline()
 
 
-def _lacks_a_file(error):
+def lacks_a_file(error):
     """Transformers reports a file that is not on disk as an OSError, or by using the None it got for the path."""
     seen = set()
     while error is not None and id(error) not in seen:
@@ -274,7 +328,7 @@ def loads_without_network(load = None, *, also = None):
                 with _this_thread(_FOUND):
                     return load(*args, **kwargs)
             except Exception as error:
-                if not _lacks_a_file(error):
+                if not lacks_a_file(error):
                     raise
             # Outside the except, which keeps the failed load's frames and their tensors alive.
             print(

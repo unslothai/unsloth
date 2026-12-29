@@ -1718,6 +1718,12 @@ class FastSentenceTransformer(FastModel):
                             load_kwargs = {k: v for k, v in load_kwargs.items() if k in load_params}
                         transformer_module = Transformer.load(model_name, **load_kwargs)
                 if transformer_module is None:
+                    if cache_dir is not None:
+                        # sentence-transformers >= 5.4 has no cache_dir of its own and looks up the config only.
+                        target = transformer_kwargs
+                        if "cache_dir" not in transformer_init_params:
+                            target = target.get("config_kwargs") or target["config_args"]
+                        target["cache_dir"] = cache_dir
                     transformer_module = Transformer(model_name, **transformer_kwargs)
             finally:
                 AutoModel.from_pretrained = original_model_from_pretrained
@@ -3259,8 +3265,10 @@ class FastSentenceTransformer(FastModel):
             load_in_16bit = True
 
         # FastModel reads HF cache_dir, not ST's cache_folder or SENTENCE_TRANSFORMERS_HOME.
-        _st_cache_dir = kwargs.get("cache_folder") or os.environ.get("SENTENCE_TRANSFORMERS_HOME")
-        if _st_cache_dir is not None and "cache_dir" not in kwargs:
+        _st_cache_dir = kwargs.pop("cache_folder", None) or os.environ.get(
+            "SENTENCE_TRANSFORMERS_HOME"
+        )
+        if _st_cache_dir is not None and kwargs.get("cache_dir") is None:
             kwargs["cache_dir"] = _st_cache_dir
 
         # Strip the marker, or FastModel re-upgrades the device map under UNSLOTH_AUTO_DEVICE_MAP.

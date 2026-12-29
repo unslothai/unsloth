@@ -9649,8 +9649,11 @@ def unsloth_generic_save(
         # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
         if not in_place:
+            from unsloth._no_network import cache_with_the_base_of
             from unsloth.models.qat_expert_stacks import release_export_caches
+
             _merge_stack.callback(release_export_caches)
+            _merge_stack.enter_context(cache_with_the_base_of(model))
         try:
             if not in_place and _merge_reads_live_4bit_base(model, save_method):
                 from unsloth.models.float8_training import int8_nf4_masters_resident
