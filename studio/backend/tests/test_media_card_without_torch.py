@@ -72,12 +72,13 @@ def test_the_status_says_whether_these_engines_use_the_card(pc, monkeypatch, ans
     assert main._refresh_native_media_gpu() is False
 
 
+@pytest.mark.parametrize("order", ["PCI_BUS_ID", "FASTEST_FIRST"])
 @pytest.mark.parametrize("cards, cap", [([0], 12.0), ([1], 24.0), ([], 12.0)])
-def test_a_lowered_vram_budget_caps_the_card_that_renders(pc, monkeypatch, cards, cap):
-    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+def test_a_lowered_vram_budget_caps_the_card_that_renders(pc, monkeypatch, cards, cap, order):
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", order)
     monkeypatch.setattr(bk, "sd_cpp_graph_cut_options", lambda _binary: ("--max-vram",))
     room = lambda fraction: float(bk._image_vram_cap("/x", "cuda", cards, (), fraction) or 0)
-    assert 0 < room(0.5) < cap * 0.5
+    assert cap * 0.25 <= room(0.5) < cap * 0.5
     assert room(0.5) < room(0.8)
 
 

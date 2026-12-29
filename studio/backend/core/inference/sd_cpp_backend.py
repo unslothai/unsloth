@@ -3604,12 +3604,12 @@ def _image_vram_cap(
         from core.inference.diffusion_device import torchless_cuda_cards
         from utils.hardware import get_visible_gpu_utilization, gpu_query, hardware
 
-        if not hardware._cuda_order_matches_smi():
-            cards = ()  # a reading cannot be matched to its CUDA ordinal
         with gpu_query.fresh_reads():
-            readings = torchless_cuda_cards() or get_visible_gpu_utilization(no_context = True).get(
-                "devices", []
-            )
+            readings = torchless_cuda_cards()
+            if not readings:
+                if not hardware._cuda_order_matches_smi():
+                    cards = ()  # a reading cannot be matched to its CUDA ordinal
+                readings = get_visible_gpu_utilization(no_context = True).get("devices", [])
         for entry in readings:
             total = entry.get("vram_total_gb", entry.get("memory_total_gb"))
             used = entry.get("vram_used_gb")
