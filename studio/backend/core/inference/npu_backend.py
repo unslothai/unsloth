@@ -71,7 +71,7 @@ _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
 
-# Unservable: embeddings/transcription/reranking (no chat), single-turn, decision models (refuse plain `flm serve`).
+# Not servable: no chat endpoint, or plain `flm serve` refuses them.
 _EXCLUDED_LABELS = frozenset(
     {"embeddings", "transcription", "reranking", "single-turn", "decision"}
 )
