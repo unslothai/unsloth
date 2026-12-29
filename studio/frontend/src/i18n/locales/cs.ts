@@ -8793,6 +8793,9 @@ export const cs = {
       retrySend: "Zkuste odeslání znovu.",
       waitingForResponse: "Čeká se na dokončení aktuální odpovědi",
       waitingForImages: "Čeká se na přetažené obrázky",
+      waitingForPhoto: "Připravuje se vaše fotka…",
+      editedPhotoNotKept:
+        "Tento prohlížeč nemůže upravenou fotku uchovat. Odešlete zprávu, než stránku znovu načtete, nebo fotku později přiložte znovu.",
       waitingForAudio: "Čeká se na přetažený zvuk",
       waitingForVideo: "Čeká se na přetažené video",
       waitingForSettings: "Načítá se nastavení tohoto chatu",

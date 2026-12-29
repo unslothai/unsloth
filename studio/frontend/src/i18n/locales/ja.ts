@@ -8293,6 +8293,9 @@ export const ja = {
       retrySend: "もう一度送信してください。",
       waitingForResponse: "現在の応答が終わるのを待っています",
       waitingForImages: "ドロップした画像を待っています",
+      waitingForPhoto: "写真を準備しています…",
+      editedPhotoNotKept:
+        "このブラウザーは編集した写真を保持できません。ページを再読み込みする前にメッセージを送信するか、後で写真をもう一度添付してください。",
       waitingForAudio: "ドロップした音声を待っています",
       waitingForVideo: "ドロップした動画を待っています",
       waitingForSettings: "このチャットの設定を読み込んでいます",

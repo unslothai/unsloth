@@ -8239,6 +8239,9 @@ export const zhCN = {
       retrySend: "请重新发送。",
       waitingForResponse: "正在等待当前回复完成",
       waitingForImages: "正在等待拖入的图片",
+      waitingForPhoto: "正在准备你的照片…",
+      editedPhotoNotKept:
+        "此浏览器无法保留你编辑过的照片。请在重新加载页面前发送消息，或稍后重新附上照片。",
       waitingForAudio: "正在等待拖入的音频",
       waitingForVideo: "正在等待拖入的视频",
       waitingForSettings: "正在加载此聊天的设置",

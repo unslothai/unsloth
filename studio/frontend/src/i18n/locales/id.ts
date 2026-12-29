@@ -8775,6 +8775,9 @@ export const id = {
       retrySend: "Silakan coba kirim lagi.",
       waitingForResponse: "Menunggu respons saat ini selesai",
       waitingForImages: "Menunggu gambar yang diletakkan",
+      waitingForPhoto: "Menyiapkan foto Anda…",
+      editedPhotoNotKept:
+        "Browser ini tidak dapat menyimpan foto Anda yang sudah diedit. Kirim pesan sebelum memuat ulang halaman, atau lampirkan lagi fotonya nanti.",
       waitingForAudio: "Menunggu audio yang diletakkan",
       waitingForVideo: "Menunggu video yang diletakkan",
       waitingForSettings: "Memuat pengaturan chat ini",

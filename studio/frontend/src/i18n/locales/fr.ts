@@ -8475,6 +8475,9 @@ export const fr = {
       retrySend: "Veuillez renvoyer le message.",
       waitingForResponse: "En attente de la fin de la réponse en cours",
       waitingForImages: "En attente des images déposées",
+      waitingForPhoto: "Préparation de votre photo…",
+      editedPhotoNotKept:
+        "Ce navigateur ne peut pas conserver votre photo modifiée. Envoyez le message avant de recharger la page, ou joignez à nouveau la photo plus tard.",
       waitingForAudio: "En attente de l'audio déposé",
       waitingForVideo: "En attente de la vidéo déposée",
       waitingForSettings: "Chargement des paramètres de ce chat",

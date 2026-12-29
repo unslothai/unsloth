@@ -8742,6 +8742,9 @@ export const fa = {
       retrySend: "لطفاً دوباره ارسال کنید.",
       waitingForResponse: "در انتظار پایان پاسخ فعلی",
       waitingForImages: "در انتظار تصاویر رهاشده",
+      waitingForPhoto: "عکس شما آماده می‌شود…",
+      editedPhotoNotKept:
+        "این مرورگر نمی‌تواند عکس ویرایش‌شدهٔ شما را نگه دارد. پیش از بارگذاری دوبارهٔ صفحه پیام را بفرستید، یا بعداً عکس را دوباره پیوست کنید.",
       waitingForAudio: "در انتظار صدای رهاشده",
       waitingForVideo: "در انتظار ویدیوی رهاشده",
       waitingForSettings: "در حال بارگذاری تنظیمات این گفتگو",

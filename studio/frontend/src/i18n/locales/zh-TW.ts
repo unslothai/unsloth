@@ -8410,6 +8410,9 @@ export const zhTW = {
       retrySend: "請重新傳送。",
       waitingForResponse: "正在等待目前的回應完成",
       waitingForImages: "正在等待拖入的圖片",
+      waitingForPhoto: "正在準備您的相片…",
+      editedPhotoNotKept:
+        "此瀏覽器無法保留您編輯過的相片。請在重新載入頁面前傳送訊息，或稍後重新附加相片。",
       waitingForAudio: "正在等待拖入的音訊",
       waitingForVideo: "正在等待拖入的影片",
       waitingForSettings: "正在載入此聊天的設定",

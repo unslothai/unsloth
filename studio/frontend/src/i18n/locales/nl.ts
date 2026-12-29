@@ -8836,6 +8836,9 @@ export const nl = {
       retrySend: "Probeer opnieuw te versturen.",
       waitingForResponse: "Wachten tot het huidige antwoord klaar is",
       waitingForImages: "Wachten op neergezette afbeeldingen",
+      waitingForPhoto: "Je foto wordt klaargemaakt…",
+      editedPhotoNotKept:
+        "Deze browser kan je bewerkte foto niet bewaren. Verstuur het bericht voordat je de pagina opnieuw laadt, of voeg de foto later opnieuw toe.",
       waitingForAudio: "Wachten op neergezette audio",
       waitingForVideo: "Wachten op neergezette video",
       waitingForSettings: "Instellingen van deze chat laden",

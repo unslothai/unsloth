@@ -8615,6 +8615,9 @@ export const sv = {
       retrySend: "Försök skicka igen.",
       waitingForResponse: "Väntar på att det aktuella svaret ska bli klart",
       waitingForImages: "Väntar på släppta bilder",
+      waitingForPhoto: "Bilden förbereds…",
+      editedPhotoNotKept:
+        "Den här webbläsaren kan inte behålla din redigerade bild. Skicka meddelandet innan du laddar om sidan, eller bifoga bilden igen senare.",
       waitingForAudio: "Väntar på släppt ljud",
       waitingForVideo: "Väntar på släppt video",
       waitingForSettings: "Läser in chattens inställningar",

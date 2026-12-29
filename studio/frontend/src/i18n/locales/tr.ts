@@ -8769,6 +8769,9 @@ export const tr = {
       retrySend: "Lütfen yeniden göndermeyi deneyin.",
       waitingForResponse: "Mevcut yanıtın bitmesi bekleniyor",
       waitingForImages: "Bırakılan görseller bekleniyor",
+      waitingForPhoto: "Fotoğrafınız hazırlanıyor…",
+      editedPhotoNotKept:
+        "Bu tarayıcı düzenlenen fotoğrafınızı saklayamıyor. Sayfayı yeniden yüklemeden önce mesajı gönderin veya fotoğrafı daha sonra yeniden ekleyin.",
       waitingForAudio: "Bırakılan ses bekleniyor",
       waitingForVideo: "Bırakılan video bekleniyor",
       waitingForSettings: "Bu sohbetin ayarları yükleniyor",

@@ -8769,6 +8769,9 @@ export const vi = {
       retrySend: "Vui lòng thử gửi lại.",
       waitingForResponse: "Đang chờ phản hồi hiện tại hoàn tất",
       waitingForImages: "Đang chờ hình ảnh đã thả",
+      waitingForPhoto: "Đang chuẩn bị ảnh của bạn…",
+      editedPhotoNotKept:
+        "Trình duyệt này không thể giữ lại ảnh bạn đã chỉnh sửa. Hãy gửi tin nhắn trước khi tải lại trang, hoặc đính kèm lại ảnh sau.",
       waitingForAudio: "Đang chờ âm thanh đã thả",
       waitingForVideo: "Đang chờ video đã thả",
       waitingForSettings: "Đang tải cài đặt của cuộc trò chuyện này",

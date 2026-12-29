@@ -8330,6 +8330,9 @@ export const ko = {
       retrySend: "다시 보내 주세요.",
       waitingForResponse: "현재 응답이 끝나기를 기다리는 중",
       waitingForImages: "끌어다 놓은 이미지를 기다리는 중",
+      waitingForPhoto: "사진을 준비하는 중…",
+      editedPhotoNotKept:
+        "이 브라우저는 편집한 사진을 보관할 수 없습니다. 페이지를 다시 로드하기 전에 메시지를 보내거나, 나중에 사진을 다시 첨부하세요.",
       waitingForAudio: "끌어다 놓은 오디오를 기다리는 중",
       waitingForVideo: "끌어다 놓은 동영상을 기다리는 중",
       waitingForSettings: "이 채팅의 설정을 불러오는 중",

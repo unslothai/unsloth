@@ -8451,6 +8451,9 @@ export const he = {
       retrySend: "נסה לשלוח שוב.",
       waitingForResponse: "ממתין לסיום התשובה הנוכחית",
       waitingForImages: "ממתין לתמונות שנגררו",
+      waitingForPhoto: "התמונה שלך בהכנה…",
+      editedPhotoNotKept:
+        "הדפדפן הזה לא יכול לשמור את התמונה הערוכה. יש לשלוח את ההודעה לפני רענון הדף, או לצרף את התמונה שוב מאוחר יותר.",
       waitingForAudio: "ממתין לאודיו שנגרר",
       waitingForVideo: "ממתין לסרטון שנגרר",
       waitingForSettings: "טוען את הגדרות הצ'אט הזה",

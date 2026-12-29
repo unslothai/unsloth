@@ -8370,6 +8370,9 @@ export const ar = {
       retrySend: "يُرجى إعادة الإرسال.",
       waitingForResponse: "بانتظار انتهاء الرد الحالي",
       waitingForImages: "بانتظار الصور المُفلَتة",
+      waitingForPhoto: "جارٍ تجهيز صورتك…",
+      editedPhotoNotKept:
+        "لا يستطيع هذا المتصفح الاحتفاظ بصورتك المعدّلة. أرسل الرسالة قبل إعادة تحميل الصفحة، أو أرفق الصورة مرة أخرى لاحقًا.",
       waitingForAudio: "بانتظار الملف الصوتي المُفلَت",
       waitingForVideo: "بانتظار الفيديو المُفلَت",
       waitingForSettings: "جارٍ تحميل إعدادات هذه المحادثة",

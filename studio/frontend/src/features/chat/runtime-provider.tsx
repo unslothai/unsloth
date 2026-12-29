@@ -143,6 +143,7 @@ import {
   normalizeChatImage,
   readChatImageDataURL,
 } from "./image-normalize";
+import { type PhotoEdit, isEditedPhoto, isSentPhoto, photoEditOf } from "./photo-edit";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import type { SideChatMessage } from "./lib/side-chat";
 import {
@@ -362,7 +363,7 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
-import { keepDraftFiles } from "./utils/draft-files";
+import { draftFileNow, keepDraftFiles, replaceDraftFile } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -516,12 +517,34 @@ class VisionImageAdapter implements AttachmentAdapter {
     Promise<{ file: File; image: string } | null>
   >();
   private readonly toolOnlyIds = new Set<string>();
+  private readonly converting = new WeakMap<File, Promise<File>>();
+
+  private async prepare(picked: File, toolOnly: boolean) {
+    let file = picked;
+    if (convertedImageType(picked)) {
+      let conversion = this.converting.get(picked);
+      if (!conversion) {
+        conversion = normalizeChatImage(picked).finally(() => this.converting.delete(picked));
+        this.converting.set(picked, conversion);
+      }
+      file = await conversion;
+    }
+    if (toolOnly && file.size > 10 * 1024 * 1024) {
+      throw new Error("The converted image is over the 10 MB limit for MCP tools.");
+    }
+    return { file, image: await readChatImageDataURL(file) };
+  }
 
   async *add({
     file: picked,
   }: {
     file: File;
   }): AsyncGenerator<PendingAttachment, void> {
+    const edit = photoEditOf(picked);
+    if (edit) {
+      yield* this.replace(picked, edit);
+      return;
+    }
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
     const activeModel = state.models.find((m) => m.id === checkpoint);
@@ -570,6 +593,8 @@ class VisionImageAdapter implements AttachmentAdapter {
       toast.error(unavailableReason, { id: unavailableReason });
       throw new ImageInputUnavailableError(unavailableReason);
     }
+    // A background edit can start or finish while a draft waits for the MCP lookup.
+    picked = draftFileNow(picked) ?? picked;
     if (
       mcpToolOnly &&
       (picked.size > 10 * 1024 * 1024 ||
@@ -593,6 +618,12 @@ class VisionImageAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
+    const pending = photoEditOf(picked);
+    if (pending) {
+      pending.toolOnly = mcpToolOnly;
+      yield* this.replace(picked, pending);
+      return;
+    }
     const attachment = {
       id: crypto.randomUUID(),
       type: "image",
@@ -604,29 +635,71 @@ class VisionImageAdapter implements AttachmentAdapter {
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
     // Composer clears the draft before awaiting send(): read the photo now.
-    const prepared = normalizeChatImage(picked).then(async (file) => {
-      if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
-        throw new Error("The converted image is over the 10 MB limit for MCP tools.");
-      }
-      return { file, image: await readChatImageDataURL(file) };
-    });
+    const prepared = this.prepare(picked, mcpToolOnly);
     // A draft switch can close the generator at the first yield, before await.
-    this.prepared.set(attachment.id, prepared.catch(() => null));
+    const held = prepared.catch(() => null);
+    this.prepared.set(attachment.id, held);
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
     try {
       const { file } = await prepared;
-      // Removed or sent while reading: yielding would restore the chip.
-      if (!this.prepared.has(attachment.id)) return;
+      // An edit can replace the read under the same attachment ID.
+      if (this.prepared.get(attachment.id) !== held) return;
       yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (!this.prepared.delete(attachment.id)) return;
+      if (this.prepared.get(attachment.id) !== held) return;
+      this.prepared.delete(attachment.id);
       this.toolOnlyIds.delete(attachment.id);
       toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
+  }
+
+  /** Claims the photo before anything is awaited, so an older edit can't put its picture back. */
+  private async *replace(picked: File, edit: PhotoEdit): AsyncGenerator<PendingAttachment, void> {
+    // A reopened chat's edit gets a new id: its first try is cleaned up under the old one.
+    const id = edit.ready ? crypto.randomUUID() : edit.id;
+    const flagged = edit.toolOnly ?? mcpToolOnlyEnabled().then(Boolean);
+    const prepared = Promise.all([flagged, edit.file]).then(([toolOnly, file]) => this.prepare(file, toolOnly));
+    edit.ready = prepared;
+    const held = prepared.catch(() => null);
+    this.prepared.set(id, held);
+    const owns = () => this.prepared.get(id) === held;
+    const chip = (file: File, toolOnly: boolean | undefined, status: PendingAttachment["status"]) => ({
+      id,
+      type: "image" as const,
+      name: file.name,
+      contentType: file.type,
+      file,
+      ...(toolOnly ? { mcpToolOnly: true } : {}),
+      status,
+    });
+    const running = { type: "running", reason: "uploading", progress: 0 } as const;
+    yield chip(picked, edit.toolOnly, running);
+    const toolOnly = await flagged;
+    if (!owns()) return;
+    if (toolOnly) this.toolOnlyIds.add(id);
+    yield chip(picked, toolOnly, running);
+    const made = await held;
+    if (!owns()) return;
+    let file: File;
+    if (made) file = made.file;
+    else {
+      yield { ...chip(picked, toolOnly, running), ...{ editFailed: true } };
+      const previous = await edit.otherwise;
+      if (!owns()) return;
+      const fallback = await this.prepare(previous, toolOnly).catch(() => null);
+      if (!owns()) return;
+      this.prepared.set(id, Promise.resolve(fallback));
+      file = fallback?.file ?? previous;
+    }
+    void replaceDraftFile(picked, file).then((stored) => {
+      if (!stored) toast.error(translate("chatComposer.toast.editedPhotoNotKept"));
+    });
+    const status = { type: "requires-action", reason: "composer-send" } as const;
+    yield { ...chip(file, toolOnly, status), ...(made ? {} : { editFailed: true }) };
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -647,7 +720,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       };
     }
     const { file, image } = result;
-    const current = await mcpToolOnlyEnabled();
+    const current = isSentPhoto(attachment.file) ? isMcpToolOnly(attachment) : await mcpToolOnlyEnabled();
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
         current === null
@@ -658,7 +731,8 @@ class VisionImageAdapter implements AttachmentAdapter {
     // Also flagged on the part so modelVisibleMessage drops it.
     const toolOnly = isMcpToolOnly(attachment) ? { mcpToolOnly: true } : {};
     return {
-      id: attachment.id,
+      // To the Library, one id in two versions of a question is one file.
+      id: isEditedPhoto(attachment.file) ? crypto.randomUUID() : attachment.id,
       type: "image",
       ...toolOnly,
       name: file.name,

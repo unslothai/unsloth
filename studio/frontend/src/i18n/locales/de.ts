@@ -8463,6 +8463,9 @@ export const de = {
       retrySend: "Bitte sende die Nachricht erneut.",
       waitingForResponse: "Warten, bis die aktuelle Antwort fertig ist",
       waitingForImages: "Warten auf abgelegte Bilder",
+      waitingForPhoto: "Dein Foto wird vorbereitet…",
+      editedPhotoNotKept:
+        "Dieser Browser kann dein bearbeitetes Foto nicht aufbewahren. Sende die Nachricht, bevor du die Seite neu lädst, oder füge das Foto später erneut an.",
       waitingForAudio: "Warten auf abgelegtes Audio",
       waitingForVideo: "Warten auf abgelegtes Video",
       waitingForSettings: "Einstellungen dieses Chats werden geladen",

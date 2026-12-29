@@ -56,7 +56,7 @@ test("Send is disabled once the edit leaves nothing to send", () => {
     editComposer,
     /const editEmpty = useAuiState\(\(\{ composer \}\) => composer\.isEmpty\);/,
   );
-  assert.match(editComposer, /disabled=\{researchActive \|\| editEmpty\}/);
+  assert.match(editComposer, /disabled=\{researchActive \|\| editEmpty \|\| \(savingPhoto && photoEditFailed\)\}/);
 });
 
 test("a paste opens like any attachment, and can go back in the box even once sent", () => {

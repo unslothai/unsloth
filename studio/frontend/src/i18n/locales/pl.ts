@@ -8827,6 +8827,9 @@ export const pl = {
       retrySend: "Spróbuj wysłać ponownie.",
       waitingForResponse: "Oczekiwanie na zakończenie bieżącej odpowiedzi",
       waitingForImages: "Oczekiwanie na upuszczone obrazy",
+      waitingForPhoto: "Przygotowywanie zdjęcia…",
+      editedPhotoNotKept:
+        "Ta przeglądarka nie może zachować edytowanego zdjęcia. Wyślij wiadomość przed ponownym wczytaniem strony albo dołącz zdjęcie ponownie później.",
       waitingForAudio: "Oczekiwanie na upuszczone audio",
       waitingForVideo: "Oczekiwanie na upuszczone wideo",
       waitingForSettings: "Wczytywanie ustawień tego czatu",

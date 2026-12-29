@@ -8453,6 +8453,9 @@ export const it = {
       retrySend: "Riprova a inviare.",
       waitingForResponse: "In attesa del completamento della risposta in corso",
       waitingForImages: "In attesa delle immagini rilasciate",
+      waitingForPhoto: "Preparazione della foto…",
+      editedPhotoNotKept:
+        "Questo browser non può conservare la foto modificata. Invia il messaggio prima di ricaricare la pagina, oppure allega di nuovo la foto più tardi.",
       waitingForAudio: "In attesa dell'audio rilasciato",
       waitingForVideo: "In attesa del video rilasciato",
       waitingForSettings: "Caricamento delle impostazioni di questa chat",

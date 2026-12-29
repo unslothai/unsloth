@@ -8410,6 +8410,9 @@ export const ptBR = {
       retrySend: "Tente enviar novamente.",
       waitingForResponse: "Aguardando a resposta atual terminar",
       waitingForImages: "Aguardando as imagens soltas",
+      waitingForPhoto: "Preparando sua foto…",
+      editedPhotoNotKept:
+        "Este navegador não consegue guardar sua foto editada. Envie a mensagem antes de recarregar a página ou anexe a foto novamente mais tarde.",
       waitingForAudio: "Aguardando o áudio solto",
       waitingForVideo: "Aguardando o vídeo solto",
       waitingForSettings: "Carregando as configurações deste chat",
