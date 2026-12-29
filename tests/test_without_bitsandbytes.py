@@ -106,7 +106,7 @@ from accelerate.utils import is_4bit_bnb_available, is_8bit_bnb_available
 print("OUT " + json.dumps([kind, losses, [bool(f()) for f in (is_bitsandbytes_available, is_bnb_available,
     is_bnb_4bit_available, is_4bit_bnb_available, is_8bit_bnb_available)]]))
 """
-    kind, losses, checks = run(tmp_path, body, UNSLOTH_BNB_SHIM_INT8 = "1")
+    kind, losses, checks = run(tmp_path, body)
     assert kind == ("Linear8bitLt" if name == "8bit" else "Linear4bit") and all(checks)
     assert losses[-1] < losses[0]
 

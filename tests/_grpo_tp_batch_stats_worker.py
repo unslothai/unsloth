@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import inspect
 import json
 import os
 import sys
@@ -19,6 +20,7 @@ from datasets import Dataset  # noqa: E402
 from tokenizers import Tokenizer, models, pre_tokenizers  # noqa: E402
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM  # noqa: E402
 from trl import GRPOConfig, GRPOTrainer, RLOOConfig, RLOOTrainer  # noqa: E402
+from unsloth.models._rollout_tail_cut import _innermost  # noqa: E402
 
 assert os.path.realpath(unsloth.__file__).startswith(
     os.path.realpath(sys.argv[2])
@@ -34,7 +36,7 @@ if rank == 0:
     cfg = Qwen3Config(
         vocab_size = V,
         hidden_size = 64,
-        num_hidden_layers = 1,
+        num_hidden_layers = int(os.environ.get("UNSLOTH_PP_SIZE", "1")),
         num_attention_heads = 4,
         num_key_value_heads = 2,
         head_dim = 16,
@@ -110,6 +112,7 @@ for algo in ("grpo", "rloo"):
         scores = [sum(c) / 1000 for c in completion_ids]
         if peer_rewards_differ and rank % 2:
             scores = [s + 0.25 * j for j, s in enumerate(scores)]
+            torch.rand(3)  # the peers now shuffle from different random states
         draws.append(
             dict(pid = list(pid), scores = scores, tokens = [prompt_len + len(c) for c in completion_ids])
         )
@@ -152,6 +155,13 @@ for algo in ("grpo", "rloo"):
         train_dataset = data,
         **({"rollout_func": rollout} if custom and algo == "grpo" else {}),
     )
+    # A reworded TRL line would skip the rewrite without an error.
+    for method, call in (
+        ("_generate_and_score_completions", "_unsloth_keep_shared_rng(self)"),
+        ("_prepare_inputs", "_unsloth_own_rng = _unsloth_shuffle_like_peers(self)"),
+    ):
+        source = inspect.getsource(_innermost(getattr(type(trainer), method), method))
+        assert call in source, (algo, method)
     steps = []
     generate = trainer._generate_and_score_completions
 
@@ -162,9 +172,17 @@ for algo in ("grpo", "rloo"):
         )
         return output
 
+    trained = []
+    compute_loss = trainer.compute_loss
+
+    def recorded_loss(model, inputs, *args, **kwargs):
+        trained.append([inputs["completion_ids"].tolist(), inputs["advantages"].tolist()])
+        return compute_loss(model, inputs, *args, **kwargs)
+
     trainer._generate_and_score_completions = recorded
+    trainer.compute_loss = recorded_loss
     trainer.train()
-    result[algo] = dict(draws = draws, steps = steps)
+    result[algo] = dict(draws = draws, steps = steps, trained = trained)
     dist.barrier()
 with open(os.path.join(out, f"result_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)

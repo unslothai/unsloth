@@ -879,7 +879,7 @@ def _lora_first_decode(device, rows):
     )
 
 
-_NF4_LORA_ROWS = 32
+_NF4_LORA_ROWS = 64
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -2452,6 +2452,19 @@ def _shim_one_launch(
     return rows
 
 
+def base_in_one_launch(
+    X,
+    W,
+    quant_state,
+    bias = None,
+    out = None,
+):
+    rows = _nf4_lora_linear(X, W, quant_state, None, None, 0.0, bias, out, True)
+    if rows is not None and torch.version.cuda is not None and not torch.is_grad_enabled():
+        _shim_remember(X, W, quant_state, bias)
+    return rows
+
+
 _AGAIN = "_unsloth_one_launch"
 _PLAIN_METHODS = torch._C.DisableTorchFunctionSubclass
 _NOTHING = {}
@@ -2491,6 +2504,9 @@ def small_layers_unpacked():
         yield
     finally:
         _UNPACK_SMALL = None
+
+
+_LARGE_LAYER = 5 << 20  # packed bytes: from here one row of the base alone beats fast_gemv (RTX 30)
 
 
 def shim_one_launch_again(
@@ -2841,6 +2857,10 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
+    if q_len != 1 or rounding is not None or _forward_ad_active():
+        # FP8 trains a configured lora_dropout base first; generation must sample from the same model.
+        fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
+        fused = not (fp8 and _has_lora_dropout_module(proj))
     if rounding is not None:
         flat = X.reshape(-1, in_dim)
         XA = None if lora_A is None else torch_matmul(flat, lora_A.to(X.dtype).t())
@@ -2852,7 +2872,7 @@ def fast_linear_forward(
             lora_B,
             lora_S,
             XA = XA,
-            fused = not _has_lora_dropout_module(proj),
+            fused = fused,
         )
         if bias is not None:
             result += bias
@@ -2860,9 +2880,6 @@ def fast_linear_forward(
         return result if out is None else out.copy_(result)
     # Forward AD: the decode kernels below drop or reject tangents.
     if q_len != 1 or _forward_ad_active():
-        # FP8 trains a configured lora_dropout base first; prefill must sample from the same model.
-        fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
-        fused = not (fp8 and _has_lora_dropout_module(proj))
         result = matmul_lora(X, W, W_quant, lora_A, lora_B, lora_S, fused = fused)
         # matmul_lora is bias-free.
         if bias is not None:
@@ -2870,13 +2887,21 @@ def fast_linear_forward(
         return result
 
     unpack = False
-    if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
+    if (
+        lora_A is None
+        and W_quant is not None
+        and (bsz > 1 if _SHIM_ROWS else _AGAIN in getattr(W_quant, "__dict__", _NOTHING))
+        and not _is_compiling()
+    ):
         # Only where the one launch is ready: a recording must not build its kernel.
-        unpack = (
-            _UNPACK_SMALL is not None
-            and _UNPACK_SMALL == threading.get_ident()
-            and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
-            and in_dim * W_quant.shape[0] <= 1 << 22
+        unpack = bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING) and (
+            (
+                _UNPACK_SMALL is not None
+                and _UNPACK_SMALL == threading.get_ident()
+                and in_dim * W_quant.shape[0] <= 1 << 22
+            )
+            # One row beside bitsandbytes: a plain step waits for Python, and fast_gemv needs less of it.
+            or (bsz == 1 and not _SHIM_ROWS and not torch.cuda.is_current_stream_capturing())
         )
         rows = None if unpack else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
@@ -2920,11 +2945,16 @@ def fast_linear_forward(
         if (
             _nf4_lora_linear is not None
             and temp_lora is None
+            and not (_SHIM_ROWS and lora_A is None)
+            and not unpack
+            and (bsz > 1 or lora_A is not None or W.numel() >= _LARGE_LAYER)
             and _nf4_lora_takes(bsz, X.device.index, lora_A is not None)
         ):
-            if lora_A is not None:
+            if lora_A is None:
+                fused = base_in_one_launch(X, W, W_quant, bias, out)
+            else:
                 A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
-            fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+                fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
         if (
             fused is None
             and lora_A is not None
