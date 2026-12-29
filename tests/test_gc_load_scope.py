@@ -14,8 +14,9 @@ _SCOPE_PATH = os.path.join(_ROOT, "unsloth", "models", "_gc_load_scope.py")
 _LOADER_PATH = os.path.join(_ROOT, "unsloth", "models", "loader.py")
 
 
-def _load_scope():
-    spec = importlib.util.spec_from_file_location("unsloth_gc_load_scope_under_test", _SCOPE_PATH)
+def _load_scope(path = _SCOPE_PATH):
+    name = f"unsloth{os.path.basename(path)[:-3]}_under_test"
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -375,8 +376,28 @@ def test_from_pretrained_runs_inside_scope(class_name):
     with open(_LOADER_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     decorators = _decorators(tree, class_name)
-    # Outermost after staticmethod, so every other load wrapper runs on the frozen heap.
-    assert decorators[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
+    # Outermost of the wrappers that load; the network check around it only decides how to start a load.
+    around = [d for d in decorators if not d.startswith("loads_without_network(")]
+    assert around[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
+
+
+def test_both_attempts_of_a_load_without_network_run_frozen(scope, monkeypatch):
+    network = _load_scope(os.path.join(_ROOT, "unsloth", "_no_network.py"))
+    monkeypatch.delenv("UNSLOTH_NO_NETWORK_CHECK", raising = False)
+    monkeypatch.setattr(network, "_user_asked", lambda _kwargs: False)
+    monkeypatch.setattr(network, "_no_network_but_on_disk", lambda *_args: True)
+    frozen = []
+
+    @network.loads_without_network
+    @scope.gc_freeze_during_load
+    def load():
+        frozen.append(scope._heap_frozen())
+        if len(frozen) == 1:
+            raise OSError("a file is missing")
+        return "loaded"
+
+    assert load() == "loaded"
+    assert frozen == [True, True] and not scope._heap_frozen()
 
 
 @pytest.mark.parametrize(
