@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two 16 GB cards, Wan 2.2 5B in INT8 (the default there): the denoiser sits under whole-module offload, which moves
-it in once per clip. The second card runs the other guidance branch, over diffusers' re-hooking after every clip.
-Real planner, real WanPipeline and real accelerate hooks; both "cards" are the CPU."""
-
 import types
 
 import pytest
@@ -12,7 +8,6 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("accelerate")
 diffusers = pytest.importorskip("diffusers")
-# imported here: the first import probes the cards the fixture replaces
 WanPipeline, WanTransformer3DModel = diffusers.WanPipeline, diffusers.WanTransformer3DModel
 UniPC = diffusers.UniPCMultistepScheduler
 
@@ -33,14 +28,12 @@ def _host(
     free = 40000,
     commit = None,
 ):
-    """Host RAM as Studio reads it; ``commit``: what Windows can still promise."""
     monkeypatch.setattr(sh, "host_ram_mib", lambda keep_mib = 0: (total, free))
     monkeypatch.setattr(sh, "host_commit_mib", lambda: commit)
 
 
 @pytest.fixture
 def two_cards(monkeypatch):
-    """Two idle RTX 4060 Ti 16 GB."""
     monkeypatch.setattr(mg, "_free_total_mib", lambda o: (16080, 16380))
     monkeypatch.setattr(mg, "_capability", lambda o: (8, 9))
     monkeypatch.setattr(mg, "_smi_util_pct", lambda o: 0.0)
@@ -98,7 +91,6 @@ def _wan():
 
 
 def _plan(pipe, monkeypatch):
-    """The plan of the real 5B INT8 sizes on this card, through the load's own steps."""
     dit, te, vae = 4773, 6390, 2671
     monkeypatch.setattr(
         dm,
@@ -135,16 +127,12 @@ def _plan(pipe, monkeypatch):
         vae_mib = vae,
         runtime_mib = runtime,
     )
-    assert (
-        plan.offload_policy == "model"
-    )  # as in the log of an RTX 4070 Ti Super: "offload=model, quant=int8"
+    assert plan.offload_policy == "model"
     V._note_video_default_request(WAN5B, pipe)
     return V._video_refine_for_multigpu(WAN5B, pipe, plan)
 
 
 def _on_cpu(monkeypatch):
-    """The router's two cards are the CPU."""
-
     class Router(mg.CfgParallelRouter):
         def __init__(self, module, *, primary, secondary, **kw):
             assert (str(primary), str(secondary)) == ("cuda:0", "cuda:1")
@@ -196,7 +184,7 @@ def test_a_default_wan_5b_load_on_two_16_gb_cards_uses_the_second_one(two_cards,
     plan = _plan(pipe, monkeypatch)
     decision = mg.placement_decision(pipe)
     assert decision.chosen == "cfg_replica", decision
-    assert plan.offload_policy == "model"  # the first card keeps its one-card plan
+    assert plan.offload_policy == "model"
 
 
 def test_kill_switch_keeps_one_card(two_cards, monkeypatch):
@@ -209,8 +197,8 @@ def test_kill_switch_keeps_one_card(two_cards, monkeypatch):
     assert "offloaded (model)" in mg.install_cfg_parallel(pipe, offload_policy = "model")
 
 
-DIT = 4773  # MiB, as in _plan
-KEEP = 3276  # Studio's usual reserve on a 32 GB PC
+DIT = 4773
+KEEP = 3276
 
 
 @pytest.mark.parametrize(
@@ -243,9 +231,7 @@ def test_a_pc_without_the_ram_keeps_the_plan_it_had(two_cards, monkeypatch, free
 
 
 def test_weights_still_in_the_checkpoint_file_count(two_cards, monkeypatch):
-    """Their pages read as free, but the first render pins a copy of them."""
     from core.inference import video_load_host_ram
-
     _host(monkeypatch, 32768, DIT + KEEP + 7000)
     for mapped, used in ((7000, True), (7001, False)):
         monkeypatch.setattr(video_load_host_ram, "mapped_host_mib", lambda parts, n = mapped: n)
@@ -271,7 +257,7 @@ def test_clips_equal_one_card_and_the_replica_survives_the_rehooking(two_cards, 
     for seed in (0, 1, 2):
         assert torch.equal(_clip(pipe, seed), want[seed])
         mg.end_cfg_render(pipe)
-        assert pipe.transformer._hf_hook is not None  # still under whole-module offload
+        assert pipe.transformer._hf_hook is not None
     assert router.describe()["disabled_reason"] is None
     # five steps a clip: the first shows that the render is guided, the other four run on both cards
     assert router.stats["steps_parallel"] == 3 * 4
@@ -285,7 +271,6 @@ def test_clips_equal_one_card_and_the_replica_survives_the_rehooking(two_cards, 
 
 
 def test_an_image_load_under_whole_module_offload_is_unchanged(two_cards, monkeypatch):
-    """No video plan chose a replica for it, so nothing is armed."""
     pipe = _wan()
     _place(pipe, monkeypatch)
     _on_cpu(monkeypatch)
@@ -303,8 +288,6 @@ def test_new_buffer_objects_after_an_offload_round_trip_do_not_rebuild_the_repli
     from accelerate import hooks
 
     class Layer(_BufferLinear):
-        """Moves its buffers only: a meta tensor cannot come back, and only a kept buffer does not have to."""
-
         def to(self, device):
             for name, buffer in list(self._buffers.items()):
                 self._buffers[name] = buffer.to(device)
@@ -328,7 +311,7 @@ def test_new_buffer_objects_after_an_offload_round_trip_do_not_rebuild_the_repli
         assert objects[0] is not objects[1]
         assert len(set(seen)) == 1
         hook.pre_forward(layer)
-        layer.weight_q.add_(1)  # an edit on the card is seen
+        layer.weight_q.add_(1)
         assert mg.weights_fingerprint(layer) != seen[0]
 
 

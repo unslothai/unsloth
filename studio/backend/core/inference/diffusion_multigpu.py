@@ -1646,13 +1646,11 @@ STREAMED_REPLICA_REFUSED = {
 }
 
 
-# "0": a denoiser under whole-module offload keeps both guidance branches on one card.
 PAGED_REPLICA_ENV = "UNSLOTH_DIFFUSION_CFG_REPLICA_PAGED"
 
 
 def pages_whole_denoiser(plan: Any) -> bool:
-    """A whole-module plan chosen because every component fits the card alone (video's 16 GB tier): the denoiser is
-    moved in once per render and stays for all its steps, so a copy on a second card can run the other branch."""
+    """Whole-module offload moves the denoiser in once per render, so a second card's copy can run the other branch."""
     if (os.environ.get(PAGED_REPLICA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     return (
@@ -1662,8 +1660,6 @@ def pages_whole_denoiser(plan: Any) -> bool:
 
 
 def paged_replica_ram_refusal(pipe: Any, denoiser_mib: int) -> Optional[str]:
-    """Whole-module offload keeps the denoiser in host RAM, which a layer split gives back. None: that much is free
-    beside every part's pinned copy and Studio's usual reserve."""
     from . import diffusion_memory as dm
     from .diffusion_small_host import (
         host_commit_mib,
@@ -1705,7 +1701,6 @@ def paged_replica_ram_refusal(pipe: Any, denoiser_mib: int) -> Optional[str]:
 
 
 def paged_replica_planned(pipe: Any) -> bool:
-    """The placement gave ``pipe`` a CFG replica and its denoiser sits under a whole-module offload hook."""
     denoiser = getattr(pipe, "transformer", None)
     decision = placement_decision(pipe)
     return (
@@ -1716,21 +1711,18 @@ def paged_replica_planned(pipe: Any) -> bool:
 
 
 def _whole_module_hook(module: Any) -> Any:
-    """accelerate's whole-module ``CpuOffload`` hook on ``module`` itself, else None."""
     hook = getattr(module, "_hf_hook", None)
     if hook is None or "_old_forward" not in getattr(module, "__dict__", {}):
         return None
     try:
         from accelerate.hooks import CpuOffload
-    except Exception:  # noqa: BLE001 - no accelerate, no such hook
+    except Exception:  # noqa: BLE001
         return None
     return hook if isinstance(hook, CpuOffload) else None
 
 
 class _PagedCall:
-    """A router below accelerate's hook, in ``_old_forward``: the hook moves the denoiser in first, and diffusers'
-    re-hooking after every render keeps it (removal hands ``_old_forward`` to ``forward``, the new hook takes it back).
-    Slots: accelerate copies a wrapped callable's ``__dict__`` into its wrapper, which would hold a dropped replica."""
+    """Slots: accelerate copies a wrapped callable's ``__dict__``, which would pin a dropped replica."""
 
     __slots__ = ("router", "__signature__")
 
@@ -3993,8 +3985,7 @@ def _nothing_to_report(state: dict) -> bool:
 
 
 def _hooks_present(module: Any, *, paged: bool = False) -> Optional[str]:
-    """Name of the first submodule carrying state a replica cannot inherit faithfully, else None. ``paged`` (or a
-    router already below it): the root's whole-module offload hook is offload machinery too."""
+    """``paged``: the root's whole-module offload hook is not a blocker, since the replica does not carry it."""
     paged = paged or _paged_call(module) is not None
     plain: dict = {}
     for name, sub in _named_modules(module):
@@ -4366,8 +4357,6 @@ def _adapter_parts(name: str, sub: Any, parts: list) -> None:
 
 
 def _kept_buffers(module: Any) -> dict:
-    """``{buffer name: id of its kept host tensor}`` for buffers on the card that are unedited uploads of it
-    (diffusion_memory._wrap_cpu_offload_hook). An inference tensor has no version: :func:`weights_probe` reads it."""
     state = module.__dict__.get("_unsloth_offload_keep_cpu")
     if not state or _paged_call(module) is None:
         return {}
@@ -5996,7 +5985,6 @@ class CfgParallelRouter:
                 )
             self.stats["replica_rebuilds"] += 1
             if _paged_call(module) is not None and self.stats["replica_rebuilds"] > 2:
-                # every rebuild copies and compiles the denoiser again: one card is faster than one per render
                 self.disable("whole-module offload changes the denoiser's weights between renders")
                 return
             self.drop_replica()
