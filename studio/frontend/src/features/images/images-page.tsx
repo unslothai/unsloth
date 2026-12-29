@@ -227,6 +227,7 @@ import {
   CREATE_PANEL_BODY,
   ComposerPrompt,
   ComposerSlot,
+  thumbClass,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
@@ -965,6 +966,33 @@ function LivePreviewImage({
   ...props
 }: { progress: RunProgress<DiffusionGenerateProgress> } & Omit<ComponentProps<"img">, "src">) {
   return <img src={useRunProgress(progress, stepPreview) ?? undefined} {...props} />;
+}
+
+/** The run in progress as the first strip picture, so the live preview can be opened again. */
+function RunStripTile({
+  progress,
+  current,
+  onPick,
+}: {
+  progress: RunProgress<DiffusionGenerateProgress>;
+  current: boolean;
+  onPick: () => void;
+}) {
+  const src = useRunProgress(progress, stepPreview);
+  return (
+    <button
+      type="button"
+      aria-label="Live preview"
+      aria-pressed={current}
+      data-current={current || undefined}
+      data-testid="images-strip-live-preview"
+      title="Live preview"
+      onClick={onPick}
+      className={thumbClass(current)}
+    >
+      {src && <img src={src} alt="" draggable={false} className="size-full object-cover" />}
+    </button>
+  );
 }
 
 function GenerateProgressStatus({
@@ -7577,9 +7605,21 @@ export function ImagesPage({
                 current={
                   onExample
                     ? stageExample?.id
-                    : stageUpload || !selected
+                    : stagePreviewShown || stageUpload || !selected
                       ? null
                       : `image:${selected.id}`
+                }
+                lead={
+                  livePreviewShown && (
+                    <RunStripTile
+                      progress={genProgress}
+                      current={stagePreviewShown}
+                      onPick={() => {
+                        setPickedDuringRun(false);
+                        setStageView("result");
+                      }}
+                    />
+                  )
                 }
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
