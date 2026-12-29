@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
+from itertools import pairwise
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Callable, Optional
 
@@ -495,15 +496,15 @@ def _fold_messages(
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
-               t.title, t.pair_id, 0 AS attachments, h.usage_json AS prior, m.id AS usage_id, 1 AS live
+               t.title, t.pair_id, 0 AS attachments, h.usage_json AS prior, m.id AS usage_id
         FROM chat_messages m LEFT JOIN chat_threads t ON t.id = m.thread_id
         LEFT JOIN chat_usage_history h ON h.usage_id = m.id
         UNION ALL
-        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, NULL, usage_id, 0
+        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, NULL, usage_id
         FROM chat_usage_history
         WHERE (usage_id IS NOT NULL AND usage_id NOT IN (SELECT id FROM chat_messages))
            OR (usage_id IS NULL AND thread_id NOT IN (SELECT id FROM chat_threads))
-        ORDER BY thread_id, created_at, live
+        ORDER BY thread_id, created_at
         """
     )
 
@@ -513,6 +514,7 @@ def _fold_messages(
     thread_messages = 0
     previous_created: Optional[int] = None
     previous_live: Optional[int] = None
+    merged = {owner: [] for owner, _ in timelines.values()}
 
     def close_thread() -> None:
         if current_thread is None:
@@ -556,13 +558,15 @@ def _fold_messages(
                 if 0 < gap <= SESSION_GAP_SECONDS:
                     thread_seconds += gap
             previous_live = created_at
-        if not duplicate and previous_created is not None:
+        if duplicate:
+            continue
+        if owner in merged:
+            merged[owner].append(created_at)
+        elif previous_created is not None:
             gap = (created_at - previous_created) / 1000
             if 0 < gap <= SESSION_GAP_SECONDS:
                 fold.session_seconds += gap
         previous_created = created_at
-        if duplicate:
-            continue
         fold.messages += 1
 
         stamp = _local_stamp(created_at, zone)
@@ -659,6 +663,12 @@ def _fold_messages(
             fold.note_day(stamp.date(), message_tokens, conversation_id)
 
     close_thread()
+    for stamps in merged.values():
+        stamps.sort()
+        for start, end in pairwise(stamps):
+            gap = (end - start) / 1000
+            if 0 < gap <= SESSION_GAP_SECONDS:
+                fold.session_seconds += gap
     return fold
 
 

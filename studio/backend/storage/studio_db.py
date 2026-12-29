@@ -3716,8 +3716,13 @@ def build_chat_history_export(
         ).fetchall()
         clones = sources = {}
         if any(row["forked_from_thread_id"] for row in thread_rows):
-            from storage.profile_stats_db import _fork_clones
+            from storage.profile_stats_db import _fork_clones, _usage_source
             clones, sources = _fork_clones(conn)
+            for mid, raw in conn.execute(
+                """SELECT id, metadata_json FROM chat_messages WHERE instr(metadata_json, '"usageSourceId"') > 0"""
+            ):
+                if mid not in clones and (original := _usage_source(raw)):
+                    sources.setdefault(mid, original)
         conn.commit()
         messages = [_chat_message_from_row(row) for row in message_rows]
         if clones or sources:
@@ -3730,7 +3735,7 @@ def build_chat_history_export(
                     seen.add(source)
                     source = clones[source][0]
                 metadata = message.get("metadata") or {}
-                metadata.setdefault("usageSourceId", sources.get(source, source))
+                metadata["usageSourceId"] = sources.get(source, source)
                 message["metadata"] = metadata
         return (
             [_chat_project_from_row(row) for row in project_rows],

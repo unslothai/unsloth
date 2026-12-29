@@ -2137,6 +2137,21 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         if mode == "prefix":
             assert current == before
             assert compute_profile_stats(days = 7)["longestChat"]["threadId"] == tid
+            if tid == "second":
+                for m in copies:
+                    studio_db.upsert_chat_message(
+                        {
+                            **m,
+                            "id": "later-" + m["id"],
+                            "parentId": None,
+                            "createdAt": m["createdAt"] + 40000,
+                            "metadata": None,
+                        }
+                    )
+                assert _usage_view()["totals"]["chatSeconds"] == 50
+                studio_db.clear_chat_history()
+                assert _usage_view()["totals"]["chatSeconds"] == 50
+                return
         if mode == "twice":
             assert current == before
             if tid == "first":
@@ -2214,6 +2229,9 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
         assert totals["totalTokens"] == 150 * expected
         assert totals["chatSeconds"] == (30 if expected == 2 else 10)
         assert len(profile_stats_db.export_usage_csv().splitlines()) == expected + 1
+    if mode == "legacy":
+        _, _, messages = studio_db.build_chat_history_export()
+        assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
 
 
 def test_reparented_fork_passes_on_archived_ownership(stats_db):
