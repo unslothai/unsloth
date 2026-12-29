@@ -551,6 +551,20 @@ test("a model's default saved in Chat since shows instead of an older change on 
   assert.deepEqual([shown.maxTokens, shown.variables, shown.prompt], [300, '{"env":"newer"}', "typed"]);
 });
 
+test("saving a Hub prompt does not overwrite newer Chat sliders that were not saved to the API", async () => {
+  world.sampling.a = SAVED_SAMPLING;
+  let view = await defaultsPage();
+  slider(view, "temperature").onChange(0.3);
+  slider(view, "minP").onChange(0.2);
+  await view.settle();
+  await view.type("keep this prompt");
+  pickInChat("a", { temperature: 1.1, minPMode: "server-default" });
+  view = await defaultsPage();
+  await view.save();
+  assert.deepEqual(writes, [{ id: "a", systemPrompt: "keep this prompt" }]);
+  assert.deepEqual(world.sampling.a, SAVED_SAMPLING);
+});
+
 test("a default config page combines what is stored under a model's two ids, the first one winning", async () => {
   const [repo, snapshot] = MODEL_IDS.org;
   world.chat.setState({ paramsByModel: { [repo]: { systemPrompt: "repo" }, [snapshot]: { systemPrompt: "snapshot", seed: 7, maxTokens: 300 } } });

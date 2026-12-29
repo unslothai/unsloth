@@ -111,7 +111,19 @@ export function ModelGenerationDefaults({
     loaded ? `model-sampling:${modelId}` : null,
     () => ({}),
     [],
-    () => ({ ...saved, minPMode: saved?.minP }),
+    () => {
+      const baseline = (key: keyof Sampling) => [saved?.[key], pick(key)?.serial];
+      const minP = [...baseline("minP"), pick("minPMode")?.serial];
+      return {
+        temperature: baseline("temperature"),
+        topP: baseline("topP"),
+        topK: baseline("topK"),
+        minP,
+        minPMode: minP,
+        repetitionPenalty: baseline("repetitionPenalty"),
+        presencePenalty: baseline("presencePenalty"),
+      };
+    },
   );
   const { minPMode = null, ...sampling } = samplingEdits.values;
   const setMinPMode = samplingEdits.field("minPMode")[1];

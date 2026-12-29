@@ -232,7 +232,9 @@ test("what Chat files for a model it leaves does not count as picked for that mo
   assert.equal(latestModelPick([left], "systemPrompt"), undefined);
 
   chat().setCheckpoint(left, null);
-  chat().setParams({ ...chat().params, systemPrompt: "for this model" });
+  chat().setParams({ ...chat().params, systemPrompt: "for this model", temperature: 1.1 });
+  assert.equal(chat().paramsByModel[left].temperature, 1.1);
+  assert.ok(latestModelPick([left], "temperature"));
   assert.equal(chat().paramsByModel[left].systemPrompt, "for this model");
   const prompt = latestModelPick([left], "systemPrompt");
   assert.ok(prompt);
