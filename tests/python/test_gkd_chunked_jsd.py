@@ -599,6 +599,15 @@ def test_changed_generalized_jsd_is_left_to_trl(old, new, tmp_path):
     assert not rl._unsloth_gkd_jsd_supported(_jsd_class(mutated, tmp_path, name))
 
 
+@pytest.mark.parametrize("cast, known", [("float", True), ("half", False)])
+def test_only_a_float32_cast_of_the_logits_is_known(cast, known, tmp_path):
+    first = "student_logits = student_logits / temperature"
+    casts = "".join(f"{x}_logits = {x}_logits.{cast}()\n    " for x in ("student", "teacher"))
+    source = _jsd_source().replace(first, casts + first, 1)
+    assert casts in source
+    assert rl._unsloth_gkd_jsd_supported(_jsd_class(source, tmp_path, f"gkd_jsd_{cast}")) is known
+
+
 def test_fsdp_deepspeed_and_missing_inputs_fall_back():
     vocab = 97
     student, teacher = _TinyLM(vocab, 16, 0.0, 1), _TinyLM(vocab, 24, 0.0, 2)
