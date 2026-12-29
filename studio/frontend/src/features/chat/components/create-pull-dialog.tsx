@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { type TranslationKey, useT } from "@/i18n";
 import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
+import { readWindowDraft, setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
 import { useAuiState } from "@assistant-ui/react";
 import { type ReactNode, useEffect, useState } from "react";
 import { type ProjectChanges, getProjectChanges } from "../api/chat-api";
@@ -32,7 +33,7 @@ import {
 } from "../api/project-git-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { branchNameFor, commitChoice, githubRepository, newPullUrl, untickedPlace } from "../lib/git-actions";
-import { type PullKind, usePullStore } from "../stores/pull-request-store";
+import { type PullKind, lastGit, usePullStore } from "../stores/pull-request-store";
 import { useFilesProjectTurns } from "./chat-files-menu";
 import { LoadFailed, useGitAction, useGitState, useUnticked } from "./git-common";
 import { IdentityForm } from "./git-dock";
@@ -43,38 +44,56 @@ export const PULL_KIND_LABEL: Record<PullKind, TranslationKey> = {
   manual: "chatExtras.git.manualPr",
 };
 
+type Written = {
+  title: string | null;
+  branch: string | null;
+  body: string;
+  sent?: string;
+};
+const UNWRITTEN: Written = { title: null, branch: null, body: "" };
+const stamp = ({ head, changed }: GitState) => `${head} ${changed}`;
+
 type Choice = { count: number; paths: string[] | null };
 type Draft = { title: string; body: string; branch: string; choiceIn: (state: GitState) => Choice | null };
 
-async function latest(projectId: string): Promise<GitState> {
-  const { state, refused } = await getGitState(projectId);
-  if (!state) throw refused ?? new Error();
-  return state;
-}
-
-async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ url: string; made: boolean }> {
-  let state = await latest(projectId);
-  const { defaultBranch } = await getPullTarget(projectId);
+async function send(
+  projectId: string,
+  kind: PullKind,
+  draft: Draft,
+  onBranch: (name: string) => void,
+): Promise<{ url: string; branch: string; sent?: string }> {
+  const latest = async () => {
+    const { state, refused } = await getGitState(projectId);
+    if (!state) throw refused ?? new Error();
+    lastGit.set(projectId, state);
+    if (state.branch) onBranch(state.branch);
+    return state;
+  };
+  let state = await latest();
+  const { defaultBranch, repository } = await getPullTarget(projectId);
   const choice = draft.choiceIn(state);
   if (state.mainBranch || state.branch === defaultBranch) {
     if (choice?.count === 0) throw Object.assign(new Error(), { code: "changed" });
     await gitSwitch(projectId, { name: draft.branch, create: true });
+    lastGit.set(projectId, { ...state, branch: draft.branch, mainBranch: false });
+    onBranch(draft.branch);
   }
   if (choice?.count) await gitCommit(projectId, { message: draft.title, paths: choice.paths, head: state.head });
-  state = await latest(projectId);
+  state = await latest();
   const { branch, head } = state;
   if (!branch || !head) throw new Error();
   if (!state.published || state.ahead)
     await gitPush(projectId, { branch, head, url: state.remoteUrl ?? "" });
-  const page = newPullUrl(state) ?? "";
-  if (kind === "manual") return { url: page, made: false };
+  const sent = stamp(state);
+  if (kind === "manual") return { url: newPullUrl(state) ?? "", branch, sent };
+  const { title, body } = draft;
   try {
-    const { title, body } = draft;
     const { url } = await createPullRequest(projectId, { title, body, draft: kind === "draft", branch, head });
-    return { url, made: true };
+    return { url, branch };
   } catch (error) {
-    if ((error as { code?: string }).code === "gh") return { url: page, made: false };
-    throw error;
+    if ((error as { code?: string }).code !== "gh") throw error;
+    const fork = repository && repository.toLowerCase() !== githubRepository(state)?.toLowerCase();
+    return { url: newPullUrl(state, fork ? undefined : { title, body }) ?? "", branch, sent };
   }
 }
 
@@ -108,9 +127,17 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const list = read?.of === turns ? read.list : undefined;
   const chat = useAuiState(({ threadListItem }) => threadListItem.title);
   const { busy, act } = useGitAction();
-  const [typedTitle, setTitle] = useState<string | null>(null);
-  const [typedBranch, setBranch] = useState<string | null>(null);
-  const [body, setBody] = useState("");
+  const at = state ?? lastGit.get(projectId);
+  const [on, setOn] = useState<string | null>(null);
+  const draftKey = (branch?: string | null) => `pull:${JSON.stringify([projectId, folder, branch])}`;
+  const key = draftKey(on ?? at?.branch);
+  const kept = useWindowDraft<Written>(key);
+  const written = kept && (!kept.sent || (at && kept.sent === stamp(at))) ? kept : UNWRITTEN;
+  const write = (change: Partial<Written>) => {
+    setOn(on ?? at?.branch ?? null);
+    setWindowDraft(key, { ...written, ...change, sent: undefined });
+  };
+  const { title: typedTitle, branch: typedBranch, body } = written;
   const [commit, setCommit] = useState(true);
   const [target, setTarget] = useState<Awaited<ReturnType<typeof getPullTarget>> | null>(null);
   useEffect(() => {
@@ -147,15 +174,30 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
     (!committing || state.identity);
   const submit = () =>
     act(async () => {
-      const { url, made } = await send(projectId, kind, {
+      let last = key;
+      const keepOn = (name: string, sent?: string) => {
+        const next = draftKey(name);
+        if (next === last && !sent) return;
+        const current = readWindowDraft<Written>(last);
+        if (!current) return;
+        setWindowDraft(next, { ...current, sent });
+        setOn(name);
+        if (next !== last) setWindowDraft(last, null);
+        last = next;
+      };
+      write({});
+      const draft: Draft = {
         title: title.trim(),
         body,
         branch: branch.trim(),
         choiceIn: (at) => (committing ? choiceIn(at) : null),
-      });
+      };
+      const { url, branch: pushed, sent } = await send(projectId, kind, draft, keepOn);
+      if (sent) keepOn(pushed, sent);
+      else setWindowDraft(last, null);
       onClose();
-      if (!made) openExternalLink(url);
-      toast.success(t(made ? "chatExtras.git.pullCreated" : "chatExtras.git.pullPushed"), {
+      if (sent) openExternalLink(url);
+      toast.success(t(sent ? "chatExtras.git.pullPushed" : "chatExtras.git.pullCreated"), {
         action: { label: t("chatExtras.git.openOnGitHub"), onClick: () => openExternalLink(url) },
       });
     });
@@ -173,17 +215,17 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
       </DialogHeader>
       {asksTitle ? (
         <Field label={t("chatExtras.git.pullTitle")}>
-          <Input autoFocus={true} dir="auto" maxLength={256} value={title} onChange={(event) => setTitle(event.target.value)} />
+          <Input autoFocus={true} dir="auto" maxLength={256} value={title} onChange={(event) => write({ title: event.target.value })} />
         </Field>
       ) : null}
       {kind === "manual" ? null : (
         <Field label={t("chatExtras.git.pullBody")}>
-          <Textarea dir="auto" maxLength={65536} value={body} onChange={(event) => setBody(event.target.value)} className="scroll-rounded max-h-60 min-h-24" />
+          <Textarea dir="auto" maxLength={65536} value={body} onChange={(event) => write({ body: event.target.value })} className="scroll-rounded max-h-60 min-h-24" />
         </Field>
       )}
       {newBranch ? (
         <Field label={t("chatExtras.git.pullBranch")}>
-          <Input dir="ltr" maxLength={200} value={branch} onChange={(event) => setBranch(event.target.value.replace(/\s+/g, "-"))} />
+          <Input dir="ltr" maxLength={200} value={branch} onChange={(event) => write({ branch: event.target.value.replace(/\s+/g, "-") })} />
         </Field>
       ) : null}
       {list === null ? <LoadFailed /> : null}
@@ -196,7 +238,14 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
       ) : null}
       {committing && state && !state.identity ? <IdentityForm projectId={projectId} /> : null}
       <DialogFooter className="gap-2 sm:justify-end">
-        <Button type="button" variant="ghost" onClick={onClose}>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            setWindowDraft(key, null);
+            onClose();
+          }}
+        >
           {t("common.cancel")}
         </Button>
         <Button type="button" variant="dark" disabled={!ready} onClick={() => void submit()}>

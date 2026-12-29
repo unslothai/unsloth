@@ -5088,7 +5088,7 @@ export const vi = {
         sectionTitle: "Sao lưu và khôi phục",
         make: "Sao lưu ngay",
         makeDescription: "Lưu các cuộc trò chuyện, tệp đã tải lên, tìm kiếm tài liệu, Thư viện và cài đặt vào một tệp.",
-        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, mật khẩu và phiên đăng nhập.",
+        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, kỹ năng là liên kết, gói đã cài đặt, mật khẩu và phiên đăng nhập.",
         makeAction: "Sao lưu",
         running: "Đang sao lưu… {percent}%",
         checking: "Đang kiểm tra… {percent}%",
@@ -5158,6 +5158,11 @@ export const vi = {
         label: "Không bao giờ chạy công cụ trên máy tính này",
         description:
           "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
+      },
+      holdMcpTools: {
+        label: "Giữ nguyên danh sách công cụ MCP",
+        description:
+          "Thêm các công cụ MCP mới khớp vào sau tin nhắn của bạn, để máy chủ không phải đọc lại toàn bộ cuộc trò chuyện. Hãy tắt nếu mô hình bỏ sót công cụ hoặc gọi sai công cụ.",
       },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",

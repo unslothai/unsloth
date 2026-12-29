@@ -4869,7 +4869,7 @@ export const de = {
         sectionTitle: "Sichern & Wiederherstellen",
         make: "Jetzt sichern",
         makeDescription: "Speichert Chats, hochgeladene Dateien, die Dokumentensuche, deine Bibliothek und die Einstellungen in einer Datei.",
-        makeHint: "Modelle, Trainingsergebnisse, Projektordner, Passwörter und Anmeldungen sind nicht enthalten.",
+        makeHint: "Modelle, Trainingsergebnisse, Projektordner, verknüpfte Fähigkeiten, installierte Pakete, Passwörter und Anmeldungen sind nicht enthalten.",
         makeAction: "Sichern",
         running: "Wird gesichert… {percent} %",
         checking: "Wird geprüft… {percent} %",
@@ -5027,6 +5027,11 @@ export const de = {
         label: "Tools nie auf diesem Computer ausführen",
         description:
           "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
+      },
+      holdMcpTools: {
+        label: "MCP-Toolliste unverändert lassen",
+        description:
+          "Fügt neu gefundene MCP-Tools nach deiner Nachricht hinzu, damit der Server nicht den ganzen Chat neu liest. Schalte dies aus, wenn das Modell Tools übersieht oder das falsche aufruft.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",

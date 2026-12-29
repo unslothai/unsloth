@@ -4870,7 +4870,7 @@ export const fr = {
         sectionTitle: "Sauvegarde et restauration",
         make: "Sauvegarder maintenant",
         makeDescription: "Enregistre les discussions, les fichiers importés, la recherche dans les documents, votre bibliothèque et les réglages dans un seul fichier.",
-        makeHint: "Les modèles, les résultats d'entraînement, les dossiers de projets, les mots de passe et les connexions ne sont pas inclus.",
+        makeHint: "Les modèles, les résultats d'entraînement, les dossiers de projets, les compétences qui sont des liens, les paquets installés, les mots de passe et les connexions ne sont pas inclus.",
         makeAction: "Sauvegarder",
         running: "Sauvegarde… {percent} %",
         checking: "Vérification… {percent} %",
@@ -5029,6 +5029,11 @@ export const fr = {
         label: "Ne jamais exécuter d’outils sur cet ordinateur",
         description:
           "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
+      },
+      holdMcpTools: {
+        label: "Garder la liste d’outils MCP inchangée",
+        description:
+          "Ajoute les nouveaux outils MCP trouvés après votre message, pour que le serveur ne relise pas toute la discussion. Désactivez cette option si le modèle oublie des outils ou appelle le mauvais.",
       },
       firstTokenWait: {
         useSettings: "Limite des paramètres",

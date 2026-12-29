@@ -5087,7 +5087,7 @@ export const tr = {
         sectionTitle: "Yedekle ve geri yükle",
         make: "Şimdi yedekle",
         makeDescription: "Sohbetleri, yüklenen dosyaları, belge aramasını, Kitaplığınızı ve ayarları tek bir dosyada saklar.",
-        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, parolalar ve oturum açma bilgileri dahil değildir.",
+        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, bağlantı olan beceriler, kurulu paketler, parolalar ve oturum açma bilgileri dahil değildir.",
         makeAction: "Yedekle",
         running: "Yedekleniyor… %{percent}",
         checking: "Denetleniyor… %{percent}",
@@ -5157,6 +5157,11 @@ export const tr = {
         label: "Araçları bu bilgisayarda asla çalıştırma",
         description:
           "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
+      },
+      holdMcpTools: {
+        label: "MCP araç listesini sabit tut",
+        description:
+          "Yeni eşleşen MCP araçlarını mesajınızdan sonra ekler, böylece sunucu tüm sohbeti yeniden okumaz. Model araçları atlıyor veya yanlış aracı çağırıyorsa bunu kapatın.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",

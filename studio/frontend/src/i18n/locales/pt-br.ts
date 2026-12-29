@@ -4833,7 +4833,7 @@ export const ptBR = {
         sectionTitle: "Backup e restauração",
         make: "Fazer backup agora",
         makeDescription: "Salva conversas, arquivos enviados, pesquisa em documentos, sua Biblioteca e configurações em um único arquivo.",
-        makeHint: "Modelos, resultados de treinamento, pastas de projetos, senhas e logins não estão incluídos.",
+        makeHint: "Modelos, resultados de treinamento, pastas de projetos, habilidades vinculadas, pacotes instalados, senhas e logins não estão incluídos.",
         makeAction: "Fazer backup",
         running: "Fazendo backup… {percent}%",
         checking: "Verificando… {percent}%",
@@ -4990,6 +4990,11 @@ export const ptBR = {
         label: "Nunca executar ferramentas neste computador",
         description:
           "Se o Unsloth remoto não puder executar uma ferramenta, sua mensagem não será enviada.",
+      },
+      holdMcpTools: {
+        label: "Manter fixa a lista de ferramentas MCP",
+        description:
+          "Adiciona as novas ferramentas MCP encontradas depois da sua mensagem, para que o servidor não releia todo o chat. Desative se o modelo deixar de usar ferramentas ou chamar a errada.",
       },
       firstTokenWait: {
         useSettings: "Limite das configurações",

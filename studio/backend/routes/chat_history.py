@@ -62,6 +62,7 @@ from storage.studio_db import (
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
     ProjectWorkspaceError,
+    ProjectWorkspaceNotCreatedError,
     ProjectWorkspaceUnavailableError,
     build_chat_history_export,
     chat_attachment_files,
@@ -1678,22 +1679,23 @@ def _project_out(project: dict) -> ChatProject:
     )
 
 
+def _with_workspace(project: dict) -> dict:
+    if project.get("rootPath"):
+        return project
+    try:
+        return ensure_chat_project_workspace(project["id"]) or project
+    except ProjectWorkspaceUnavailableError as exc:
+        logger.warning("chat_history.project_workspace_not_created: %s", exc)
+        return project
+
+
 @router.get("/projects", response_model = ChatProjectListResponse)
 def list_projects(
     include_archived: bool = Query(False), current_subject: str = Depends(get_current_subject)
 ):
     return ChatProjectListResponse(
         projects = [
-            _project_out(
-                {
-                    **(
-                        project
-                        if project.get("rootPath")
-                        else (ensure_chat_project_workspace(project["id"]) or project)
-                    ),
-                    "lastActivityAt": project["lastActivityAt"],
-                }
-            )
+            _project_out({**_with_workspace(project), "lastActivityAt": project["lastActivityAt"]})
             for project in list_chat_projects(include_archived = include_archived)
         ]
     )
@@ -1764,9 +1766,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
         raise log_and_http_error(
             exc,
             500,
-            f"Could not create the project folder {exc.path}. Check that the "
-            "folder is available and writable. Change 'Default location for new projects' in "
-            "Settings > System > Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME.",
+            str(ProjectWorkspaceNotCreatedError(exc.path, exc)),
             event = "chat_history.create_project_workspace_failed",
             log = logger,
         ) from exc
