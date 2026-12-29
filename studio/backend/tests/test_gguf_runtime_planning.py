@@ -1375,3 +1375,51 @@ def test_production_resolver_uses_catalog_helper_and_retains_final_registry_guar
     monkeypatch.setattr(cls,"_NAMED_RUNTIME_LAUNCH_READY",True)
     with pytest.raises(RuntimeError,match="unavailable|changed"):cls.resolve_selected_runtime(pid)
     assert seen==[original.key.approved_key]
+
+
+@pytest.mark.parametrize("prepared_retry", [False, True])
+@pytest.mark.parametrize("tamper", [False, True])
+def test_qualified_named_preparation_rechecks_once_before_slot(
+    tmp_path, registry_db, signed_owner, monkeypatch, prepared_retry, tamper,
+):
+    import asyncio
+    from contextlib import ExitStack
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as ri
+
+    pid, binary = _register(tmp_path)
+    request = LoadRequest(model_path = "org/model-GGUF", llama_runtime_id = pid)
+    asyncio.run(ri._capture_request_runtime(request))
+    if tamper:
+        (binary.parent / "new-library.dll").write_bytes(b"changed")
+    monkeypatch.setattr(ri, "_deny_unintegrated_runtime", lambda _: None)
+    monkeypatch.setattr(ri.LlamaCppBackend, "_NAMED_RUNTIME_LAUNCH_READY", True)
+    capture = ri._capture_request_runtime
+    checks, events = [], []
+
+    async def counted(req, *, verify_named_bytes = False):
+        checks.append(verify_named_bytes)
+        return await capture(req, verify_named_bytes = verify_named_bytes)
+
+    async def prepare(req, _fastapi, prepared, *, background = False):
+        events.append("prepare")
+        assert bool(prepared.config) == prepared_retry
+        await ri._capture_request_runtime(req, verify_named_bytes = True)
+
+    async def slot(_req):
+        events.append("slot")
+        raise HTTPException(status_code = 418, detail = "slot reached")
+
+    monkeypatch.setattr(ri, "_capture_request_runtime", counted)
+    monkeypatch.setattr(ri, "_prepare_named_load", prepare)
+    monkeypatch.setattr(ri, "_select_load_slot", slot)
+    with ExitStack() as stack:
+        prepared = ri._NamedLoadPreparation(stack) if prepared_retry else None
+        if prepared is not None:
+            prepared.config = object()
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(ri.load_model_gated(request, None, "owner", _named_preparation = prepared))
+    assert exc.value.status_code == (409 if tamper else 418)
+    assert checks == [True]
+    assert events == (["prepare"] if tamper else ["prepare", "slot"])

@@ -203,3 +203,67 @@ def test_bounded_supervisor_captures_both_streams(tmp_path):
         dict(os.environ), tmp_path, timeout=5, limit=128)
     assert result.returncode == 0
     assert result.stdout.split() == ["ERR", "OUT"] or result.stdout.split() == ["OUT", "ERR"]
+
+
+@pytest.mark.parametrize("method, flag, output", [
+    ("probe_build_number", "--version", "version: 12345\n"),
+    ("probe_server_capabilities", "--help", "--threads N  set threads\n"),
+])
+@pytest.mark.parametrize("mutation", ["none", "before", "during", "failed"])
+def test_qualified_hip_probe_deduplicates_only_verified_miss(
+    tmp_path, registry_db, signed_owner, monkeypatch, method, flag, output, mutation,
+):
+    from core.inference.llama_cpp import LlamaCppBackend as backend
+    from utils import llama_runtime_probe as probe
+    from utils.prebuilt import runtime_qualification as qualification
+
+    pid, binary = _register(tmp_path)
+    runtime = backend.resolve_selected_runtime(pid)
+    monkeypatch.setattr(backend, "_NAMED_RUNTIME_LAUNCH_READY", True)
+    # Exercise the real before/after checks with a synthetic, locally approved
+    # bundle and a simulated catalog lookup; never execute a native model.
+    monkeypatch.setattr(qualification, "managed_release_for_runtime", lambda _: SimpleNamespace(accelerator = "hip"))
+    monkeypatch.setattr(qualification, "restrict_loader_environment", lambda _runtime, _release, env: env)
+    monkeypatch.setattr(backend, "_llama_server_env_for_binary", staticmethod(lambda *_a, **_k: {}))
+    full = backend._assert_selected_runtime_current
+    checks, executions = [], []
+
+    def counted(snapshot):
+        checks.append(snapshot.public_revision)
+        return full(snapshot)
+
+    def child(snapshot, args, env):
+        executions.append(tuple(args))
+        if mutation == "during":
+            binary.write_bytes(binary.read_bytes() + b"changed")
+        if mutation == "failed":
+            raise OSError("synthetic probe failure")
+        return SimpleNamespace(returncode = 0, stdout = output, stderr = "")
+
+    monkeypatch.setattr(backend, "_assert_selected_runtime_current", staticmethod(counted))
+    monkeypatch.setattr(probe, "run_selected_probe", child)
+    invoke = getattr(backend, method)
+    if mutation == "before":
+        binary.write_bytes(binary.read_bytes() + b"changed")
+    if mutation in {"before", "during"}:
+        with pytest.raises(RuntimeError, match = "changed|unavailable"):
+            invoke(runtime = runtime)
+        assert len(executions) == (0 if mutation == "before" else 1)
+        return
+    if mutation == "failed":
+        result = invoke(runtime = runtime)
+        assert len(checks) == 2  # pre-check and fail-closed caller recheck
+        assert len(executions) == 1
+        if method == "probe_build_number":
+            assert result is None
+        else:
+            assert not result["help_probe_ok"]
+        return
+    result = invoke(runtime = runtime)
+    assert len(checks) == 2 and executions == [(flag,)]  # one fresh pre/post pair
+    assert invoke(runtime = runtime) == result
+    assert len(checks) == 3 and executions == [(flag,)]  # independent full cache-hit check
+    binary.write_bytes(binary.read_bytes() + b"changed")
+    with pytest.raises(RuntimeError, match = "changed|unavailable"):
+        invoke(runtime = runtime)
+    assert len(executions) == 1

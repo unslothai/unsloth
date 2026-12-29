@@ -27227,18 +27227,55 @@ class LlamaCppBackend:
         return (*base, runtime.public_revision, cls._device_visibility_key(None))
 
     @classmethod
+    def _managed_hip_probe_owns_byte_checks(cls, runtime):
+        # Qualified HIP probes themselves independently verify bytes both
+        # immediately before native execution and on return. A cache miss can
+        # use those checks instead of hashing the same package around parsing.
+        # Metadata here is never execution proof and paths remain opaque.
+        if runtime is None or runtime.allows_stock_recovery or not cls._NAMED_RUNTIME_LAUNCH_READY:
+            return False
+        from utils.prebuilt import runtime_qualification as qualification
+        release = qualification.managed_release_for_runtime(runtime)
+        return release is not None and release.accelerator == "hip"
+
+    @classmethod
+    def _begin_runtime_flag_probe(cls, runtime):
+        owns_checks = cls._managed_hip_probe_owns_byte_checks(runtime)
+        if runtime is not None:
+            if owns_checks:
+                from utils.llama_runtime_resolution import assert_current_authority
+                assert_current_authority(runtime)
+            else:
+                cls._assert_selected_runtime_current(runtime)
+        return owns_checks
+
+    @classmethod
+    def _finish_runtime_flag_probe(cls, runtime, owns_checks, conclusive):
+        if owns_checks and conclusive:
+            from utils.llama_runtime_resolution import assert_current_authority
+            assert_current_authority(runtime)
+        else:
+            # Failure or partial evidence cannot skip the last full check.
+            cls._assert_selected_runtime_current(runtime)
+
+    @classmethod
     def probe_build_number(cls, binary: Optional[str] = None, *, runtime = None) -> Optional[int]:
         """None for a missing binary, a failed probe, or build 1, which is a source build without tags."""
         selected = runtime is not None and not runtime.allows_stock_recovery
-        if runtime is not None:
-            cls._assert_selected_runtime_current(runtime)
+        owns_checks = cls._begin_runtime_flag_probe(runtime)
         bin_path = runtime.executable if runtime is not None else cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
+            if owns_checks:
+                cls._assert_selected_runtime_current(runtime)
             return None
         cache_key = cls._selected_probe_cache_key(bin_path, runtime)
         with cls._capability_cache_lock:
-            if cache_key is not None and cache_key in cls._build_number_cache:
-                return cls._build_number_cache[cache_key]
+            hit = cache_key is not None and cache_key in cls._build_number_cache
+            cached = cls._build_number_cache.get(cache_key) if hit else None
+        if hit:
+            if owns_checks:
+                cls._assert_selected_runtime_current(runtime)
+            return cached
         build: Optional[int] = None
         # Only a clean exit is kept: a spawn error, timeout or loader failure probes again.
         conclusive = False
@@ -27264,7 +27301,7 @@ class LlamaCppBackend:
         except Exception as exc:
             logger.debug("llama-server --version probe failed: %s", exc)
         if selected:
-            cls._assert_selected_runtime_current(runtime)
+            cls._finish_runtime_flag_probe(runtime, owns_checks, conclusive)
         if conclusive and cache_key is not None:
             with cls._capability_cache_lock:
                 cls._build_number_cache[cache_key] = build
@@ -27581,10 +27618,11 @@ class LlamaCppBackend:
     def probe_server_capabilities(cls, binary: Optional[str] = None, *, runtime = None) -> dict[str, object]:
         """Parse llama-server --help for flags; ngram_mod_flavor needs descriptions (legacy names are removal stubs); use the real exec path (SIP strips DYLD)."""
         selected = runtime is not None and not runtime.allows_stock_recovery
-        if runtime is not None:
-            cls._assert_selected_runtime_current(runtime)
+        owns_checks = cls._begin_runtime_flag_probe(runtime)
         bin_path = runtime.executable if runtime is not None else cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
+            if owns_checks:
+                cls._assert_selected_runtime_current(runtime)
             return {
                 "found": False,
                 "mtp_token": None,
@@ -27662,6 +27700,8 @@ class LlamaCppBackend:
                     cls._capability_cache.pop(cache_key, None)
                     cls._capability_retry_after.pop(cache_key, None)
         if hit is not None:
+            if owns_checks:
+                cls._assert_selected_runtime_current(runtime)
             # A copy: the cached dict is shared across threads.
             if hit.get("supports_fit_target") and not selected:
                 hit = {
@@ -28086,7 +28126,7 @@ class LlamaCppBackend:
             "help_probe_ok": bool(probe_ok),
         }
         if selected:
-            cls._assert_selected_runtime_current(runtime)
+            cls._finish_runtime_flag_probe(runtime, owns_checks, probe_ok and help_nonempty and not mtp_probe_inconclusive)
         with cls._capability_cache_lock:
             published = cls._capability_cache.get(cache_key)
             if published is not None and (

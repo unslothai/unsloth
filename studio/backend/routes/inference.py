@@ -22504,8 +22504,13 @@ async def load_model_gated(
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
-            # Recheck the entire named bundle after waiting, before slot selection can unload a resident.
-            await _capture_request_runtime(request, verify_named_bytes = True)
+            # Named preparation already performs a fresh complete bundle
+            # check after the gate and before any slot can unload a resident,
+            # for both a fresh preparation and a reused retry. Keep the legacy
+            # check for all other paths. No launch can rely on this snapshot
+            # alone: later lifetime and actual spawn checks remain independent.
+            if _named_preparation is None or not _requests_named_runtime(request) or not LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY:
+                await _capture_request_runtime(request, verify_named_bytes = True)
             if _named_preparation is not None:
                 _raise_if_load_cancelled(attempt, impl_kwargs)
                 await _prepare_named_load(request, fastapi_request, _named_preparation, background = background)
