@@ -31,6 +31,7 @@ IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/inference/images/queue": (5.0, "declared"),
     "/api/chat/revision": (4.0, "declared"),
     "/api/chat/sidebar-sections": (30.0, "declared"),
+    "/api/settings/pinned-models": (30.0, "declared"),
 }
 
 BUSY_POLLS: dict[str, tuple[float, str]] = {
