@@ -1264,6 +1264,7 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   for (const [id, entry] of Object.entries(nextByModel)) {
     if (entry?.systemPrompt === prompt) {
       nextByModel[id] = { ...entry, systemPrompt: "" };
+      notePickedForModel(id, { systemPrompt: "" });
       changed = true;
     }
   }
