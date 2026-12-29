@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deleting a trained or exported model must not stop the chats, and nothing may start to use it meanwhile."""
-
 from __future__ import annotations
 
 import asyncio
@@ -85,7 +83,6 @@ def test_a_folder_is_removed_in_a_thread(roots, monkeypatch):
 def test_the_folder_is_gone_for_everyone_while_its_files_are_still_being_removed(
     roots, monkeypatch
 ):
-    """A load or a training that starts in between must miss the folder, not open half of it."""
     outputs, _ = roots
     run = _run_folder(outputs)
     entered, go_on = threading.Event(), threading.Event()
@@ -106,7 +103,7 @@ def test_the_folder_is_gone_for_everyone_while_its_files_are_still_being_removed
         go_on.set()
         return seen, await task
 
-    timer = threading.Timer(10, go_on.set)  # On the loop the delete would wait for itself.
+    timer = threading.Timer(10, go_on.set)
     timer.start()
     try:
         (exists, listed), answer = asyncio.run(during())
@@ -117,7 +114,6 @@ def test_the_folder_is_gone_for_everyone_while_its_files_are_still_being_removed
 
 
 def test_no_await_between_the_checks_and_the_rename(roots, monkeypatch):
-    """The last check and the rename happen in one turn of the loop."""
     outputs, _ = roots
     run = _run_folder(outputs)
     turns = 0
@@ -169,7 +165,6 @@ def test_files_that_cannot_be_removed_come_back_and_the_error_stays(roots, monke
 
 
 def test_a_folder_that_cannot_be_renamed_is_deleted_in_place(roots, monkeypatch):
-    """Windows refuses the rename while a file inside is open; another drive refuses it too."""
     outputs, _ = roots
     run = _run_folder(outputs)
 
@@ -182,7 +177,6 @@ def test_a_folder_that_cannot_be_renamed_is_deleted_in_place(roots, monkeypatch)
 
 
 def test_a_file_that_is_really_open(roots):
-    """Windows refuses both the rename and the delete: the open file stays where it was."""
     outputs, _ = roots
     run = _run_folder(outputs)
     with open(run / "adapter_model.safetensors", "rb"):
@@ -282,7 +276,6 @@ def test_a_load_that_starts_while_the_folder_is_read_keeps_it(roots, monkeypatch
 
 
 def _crash_during(monkeypatch, *deletes):
-    """The files of ``deletes`` stay where a Studio killed after the rename leaves them."""
     with monkeypatch.context() as killed:
         killed.setattr(deferred_delete.DeferredDelete, "purge", lambda self: None)
         for delete in deletes:
@@ -330,7 +323,6 @@ def test_the_start_of_studio_frees_every_account(monkeypatch):
 
 
 def test_two_quants_deleted_at_once_leave_nothing_behind(roots):
-    """The second one must not count the file the first took after both had listed the folder."""
     _, exports = roots
     export = exports / "my-export"
     export.mkdir()

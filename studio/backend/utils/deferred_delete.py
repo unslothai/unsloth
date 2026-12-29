@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Take a model away with a rename, which is instant, and free the disk later in a worker thread."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Two levels below the root, where neither the outputs nor the exports scan looks for models.
+# Hidden under the root, so the model scans do not list what is held here.
 _HOLDING_NAME = ".deleting"
 _BATCH_RE = re.compile(r"[0-9a-f]{16}")
 _purge_lock = threading.Lock()
@@ -31,13 +30,12 @@ def _remove(path: Path) -> None:
 
 class DeferredDelete:
     def __init__(self, root: Path) -> None:
-        """``root`` must be resolved and hold every path given to ``take``."""
         self._holding = root / _HOLDING_NAME
         self._batch = self._holding / uuid.uuid4().hex[:16]
         self._taken: list[tuple[Path, Path]] = []
 
     def take(self, path: Path) -> None:
-        """``path`` is gone on return: deleted in place, as slow as that is, when it cannot be moved."""
+        """``path`` is gone on return, deleted in place when it cannot be moved."""
         # Short names: Windows limits the length of the paths inside too.
         held = self._batch / str(len(self._taken))
         try:
@@ -46,7 +44,6 @@ class DeferredDelete:
             self._batch.mkdir(parents = True, exist_ok = True)
             path.rename(held)
         except OSError as e:
-            # Another drive, or a file that is open on Windows.
             logger.debug("Deleting %s in place: %s", path, e)
             for folder in (self._batch, self._holding):
                 with contextlib.suppress(OSError):
@@ -56,7 +53,6 @@ class DeferredDelete:
         self._taken.append((path, held))
 
     def purge(self) -> None:
-        """Blocking. On an error, what is left goes back to its old place and the error is raised."""
         with _purge_lock:
             try:
                 for _path, held in self._taken:
@@ -94,7 +90,6 @@ class DeferredDelete:
 
 
 def sweep_leftovers() -> None:
-    """For the start of Studio: frees what one killed during a delete left in this account's folders."""
     from utils.paths.storage_roots import exports_root, outputs_root
     for root in (outputs_root(), exports_root()):
         DeferredDelete(root.resolve()).purge()

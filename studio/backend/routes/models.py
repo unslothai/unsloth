@@ -2786,7 +2786,6 @@ def _delete_gguf_variant_files(
     weights: Optional[list[tuple[Path, str]]] = None,
     remove: Callable[[Path], None] = Path.unlink,
 ) -> tuple[int, int]:
-    """``weights``: a listing of ``root`` taken before; ``remove``: takes each file away."""
     deleted_count = 0
     deleted_bytes = 0
     from hub.utils.gguf import remove_appledouble_sidecar
@@ -2874,7 +2873,6 @@ def _check_delete_target(target_path: Path, allowed_root: Path, check_resolved: 
 
 
 def _read_before_delete(target: Path, source: str, gguf: bool):
-    """What the delete needs from the folder: its GGUF weights, or whether it holds another export."""
     if target.is_symlink() and not gguf or not target.is_dir():
         return None
     if gguf:
@@ -2955,15 +2953,13 @@ async def delete_finetuned_model(
     )
     _check_delete_target(target_path, allowed_root, should_check_resolved_path)
 
-    # Read in a thread before the checks below: from them to the rename nothing may await, or a
-    # load or a training could start in between. An error is raised where the answer is used.
     [found] = await asyncio.gather(
         asyncio.to_thread(
             _read_before_delete, target_path, source, export_type == "gguf" and bool(gguf_variant)
         ),
         return_exceptions = True,
     )
-    # The folder may be gone or replaced by now.
+    # The read ran off the loop: check again, and await nothing before the rename.
     _check_delete_target(target_path, allowed_root, should_check_resolved_path)
     from utils.deferred_delete import DeferredDelete
 

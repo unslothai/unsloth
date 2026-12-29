@@ -4806,14 +4806,12 @@ def _preflight_diffusion_resume(
 
 
 def _diffusion_start_refusal(cfg) -> Optional[str]:
-    """Why this machine cannot run the job, or None."""
     from core.training.diffusion_block_swap import block_swap_start_error
     from core.training.diffusion_train_common import (
         h3_train_unsupported_reason,
         training_pipeline_import_error,
         training_precision_preflight_error,
     )
-
     return (
         h3_train_unsupported_reason(cfg)
         or training_precision_preflight_error(cfg.resolved_family, cfg.base_precision, cfg = cfg)
@@ -4948,7 +4946,6 @@ async def start_diffusion_training(
         default_cache = default_cond_cache_dir()
         config["cond_cache_dir"] = str(default_cache) if default_cache is not None else "off"
 
-    # In a thread: these may import torch and diffusers and ask the GPU driver.
     _refusal = await asyncio.to_thread(_diffusion_start_refusal, normalized_cfg)
     if _refusal:
         raise HTTPException(status_code = 400, detail = _refusal)
@@ -4991,7 +4988,6 @@ async def start_diffusion_training(
 
     try:
         # A local MiniMax-H3 pipeline is modular (modular_model_index.json, no model_index.json).
-        # In a thread: the first call imports the Images engine.
         await asyncio.to_thread(
             _assert_trusted_base_model,
             config.get("base_model", ""),
