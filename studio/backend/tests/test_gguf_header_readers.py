@@ -10,7 +10,7 @@ import pytest
 
 from core.inference import audio_cpp_models, diffusion_content, engram_tables
 from core.rag import embed_llama_server
-from utils.models import gguf_lora
+from utils.models import gguf_lora, gguf_training
 from utils.models import gguf_metadata as gm
 
 STRING, ARRAY, U32, BOOL = 8, 9, 4, 7
@@ -50,6 +50,7 @@ def _file(
 
 
 ARCH = (b"general.architecture", STRING, _s(b"nomic-bert"))
+LLAMA = (b"general.architecture", STRING, _s(b"llama"))
 
 
 @pytest.fixture
@@ -60,12 +61,11 @@ def walked(monkeypatch):
     return sizes
 
 
-def test_audio_cpp_and_embedder_headers_skip_a_tokenizer_in_one_walk(tmp_path, walked):
+def test_audio_cpp_stops_at_a_tokenizer_and_the_embedder_skips_it_in_one_walk(tmp_path, walked):
     data = _gguf(ARCH, (b"tokenizer.ggml.tokens", ARRAY, _tokens(5000)))
     header = audio_cpp_models.parse_header(io.BytesIO(data))
     assert (header.architecture, header.complete) == ("nomic-bert", True)
-    assert walked == [5000]
-    walked.clear()
+    assert walked == []
     assert embed_llama_server._gguf_pooling(_file(tmp_path, data)) == "mean"
     assert walked == [5000]
 
@@ -164,3 +164,59 @@ def test_the_shared_memo_keeps_readers_and_keys_apart_until_the_file_changes(tmp
         assert gm.read_gguf_architecture(path) == "nomic-bert"
     _file(tmp_path, data(1024) + b"\0")
     assert gm.read_gguf_embedding_length(path) == 1024
+
+
+KIND = (b"general.type", STRING, _s(b"adapter"))
+MODEL = (b"general.type", STRING, _s(b"model"))
+VOCABULARY = (b"tokenizer.ggml.tokens", ARRAY, _tokens(5000))
+
+
+@pytest.mark.parametrize(
+    "kvs, reason",
+    [
+        ((LLAMA, VOCABULARY), None),
+        ((ARCH, VOCABULARY), "Training on 'nomic-bert' GGUFs is not supported yet."),
+        ((LLAMA, KIND, VOCABULARY), "This GGUF is a LoRA adapter, not a model."),
+        ((LLAMA, MODEL, VOCABULARY, (b"split.no", U32, _u32(0))), None),
+    ],
+    ids = ["no type", "unsupported", "adapter", "model"],
+)
+def test_the_training_check_does_not_read_the_tokenizer(tmp_path, walked, monkeypatch, kvs, reason):
+    monkeypatch.setattr(gguf_training.sys, "platform", "linux")
+    assert gguf_training.gguf_training_block_reason(_file(tmp_path, _gguf(*kvs))) == reason
+    assert walked == []
+
+
+@pytest.mark.parametrize("kvs", [(VOCABULARY, KIND, LLAMA), (LLAMA, VOCABULARY, KIND)])
+def test_training_reads_late_type_or_architecture(tmp_path, monkeypatch, kvs):
+    monkeypatch.setattr(gguf_training.sys, "platform", "linux")
+    path = _file(tmp_path, _gguf(*kvs))
+    assert (
+        gguf_training.gguf_training_block_reason(path)
+        == "This GGUF is a LoRA adapter, not a model."
+    )
+
+
+def test_names_after_the_tokenizer_still_reach_the_projector_pairing(tmp_path, monkeypatch):
+    monkeypatch.setattr(gguf_training.sys, "platform", "linux")
+    path = _file(tmp_path, _gguf(LLAMA, VOCABULARY, (b"general.basename", STRING, _s(b"Muse"))))
+    assert gguf_training.gguf_training_block_reason(path) is None
+    assert gm.read_gguf_general_metadata(path) == {
+        "general.architecture": "llama",
+        "general.basename": "Muse",
+    }
+
+
+@pytest.mark.parametrize("architecture", [b"audiocpp", b"kokoro_tts", b"runtime_tts"])
+def test_a_voice_keeps_a_family_written_after_a_tokenizer(architecture):
+    arch = (b"general.architecture", STRING, _s(architecture))
+    name = b"runtime_tts" if architecture == b"runtime_tts" else b"kokoro_tts"
+    family = (b"audiocpp.model_spec.family", STRING, _s(name))
+    header = audio_cpp_models.parse_header(io.BytesIO(_gguf(arch, VOCABULARY, family)))
+    assert header.is_audio_cpp and header.family == name.decode()
+
+
+def test_tokenizer_does_not_override_an_image_architecture(tmp_path):
+    from core.inference.diffusion_families import detect_family_for_pick
+    path = _file(tmp_path, _gguf((b"general.architecture", STRING, _s(b"krea2")), VOCABULARY))
+    assert detect_family_for_pick(path).name == "krea-2"

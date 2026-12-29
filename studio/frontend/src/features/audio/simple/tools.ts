@@ -8,6 +8,7 @@ import {
   ArrowReloadHorizontalIcon,
   CleanIcon,
   ClosedCaptionIcon,
+  Copy02Icon,
   Edit03Icon,
   MusicThreeIcon,
   SplitIcon,
@@ -68,6 +69,10 @@ interface Side {
 }
 
 export const PAIRS: Partial<Record<PageTool, readonly [Side, Side]>> = {
+  speak: [
+    { id: "speak", label: "Speak", icon: AiSpeechIcon },
+    { id: "clone", label: "Clone a voice", icon: Copy02Icon },
+  ],
   separate: [
     { id: "clean", label: "Remove noise", icon: CleanIcon },
     { id: "separate", label: "Split into parts", icon: SplitIcon },
@@ -83,6 +88,9 @@ const TABS: Partial<Record<PageTool, PageTool>> = {
 export const tabOf = (tool: PageTool): PageTool => TABS[tool] ?? tool;
 
 export const pairOf = (tool: PageTool) => PAIRS[tabOf(tool)] ?? null;
+
+/** Create's button row is full, so its switch sits above the text at every width. */
+export const pairOnTop = (tool: PageTool) => tabOf(tool) === "speak";
 
 export const iconOf = (tool: PageTool): IconSvgElement | undefined =>
   (pairOf(tool)?.find(({ id }) => id === tool) ??
