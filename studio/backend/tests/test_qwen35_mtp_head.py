@@ -250,7 +250,7 @@ def test_no_choice_of_the_user_fetches_the_head_off_a_mac(world, monkeypatch, fa
     b = L.LlamaCppBackend()
     remote._repo_load(monkeypatch, b, [])
     monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _b = None: family)
-    monkeypatch.setattr(b, "_shared_mtp_head_wanted", lambda *_a: True)
+    monkeypatch.setattr(b, "_shared_mtp_head_wanted", lambda *_a, **_k: True)
     monkeypatch.setattr(L.LlamaCppBackend, "_built_mtp_head_fits", lambda *_a, **_k: True)
     monkeypatch.setattr(b, "_get_gpu_memory", lambda *_a, **_k: [(0, 24000, 24564)])
     monkeypatch.setitem(L._SHARED_MTP_HEAD_METAL_MIB, 8, 1)
@@ -291,6 +291,8 @@ def test_no_choice_of_the_user_fetches_the_head_off_a_mac(world, monkeypatch, fa
     wants = switch != "0" and (family == "metal" or switch == "1")
     assert len(fetched) == 1 and bool(fetched[0]) is wants
     assert world.fetch.calls == (2 if wants else 0)
+    if wants and family == "metal":
+        assert H.is_shared_mtp_head(fetched[0]), "picked by hand or not, a Mac gets the shared head"
 
 
 def test_a_repo_that_does_not_answer_costs_no_request_and_no_day(world, monkeypatch):
@@ -499,7 +501,7 @@ def test_on_a_mac_the_head_is_only_fetched_where_it_can_join(tmp_path, monkeypat
     monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
     monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _b: "metal")
     monkeypatch.setattr(
-        L.LlamaCppBackend, "_shared_mtp_head_wanted", staticmethod(lambda *_a: True)
+        L.LlamaCppBackend, "_shared_mtp_head_wanted", staticmethod(lambda *_a, **_k: True)
     )
     monkeypatch.setattr(L, "_metal_capable_host", lambda: True)
     monkeypatch.setattr(
@@ -513,7 +515,124 @@ def test_on_a_mac_the_head_is_only_fetched_where_it_can_join(tmp_path, monkeypat
     monkeypatch.setattr(
         L.LlamaCppBackend, "_estimate_kv_cache_bytes", lambda _s, ctx, *_a, **_k: 17408 * ctx
     )
-    assert b._qwen35_head_can_pay(REPO, str(main), None, 0, None, 4, "x") is pays
+    asked = lambda **kw: b._qwen35_head_can_pay(REPO, str(main), None, 0, None, 4, "x", **kw)
+    assert asked() is pays
+    assert asked(mtp_asked = True, shares = True) is pays, "picked by hand: the same check"
+    assert asked(mtp_asked = True), "a head with its own matrices stays unchecked"
+
+
+PICKED = {"n_ctx": 0, "speculative_type": "mtp"}
+MANUAL = {"gpu_memory_mode": "manual", "gpu_layers": 32}
+NO_ROOM = "mtp_head_no_room"
+
+
+@pytest.mark.parametrize(
+    "ram_gb, load, switch, joins, reason",
+    [
+        (16, {}, None, True, None),
+        (24, {}, None, True, None),
+        (24, {"n_parallel": 1, "n_parallel_from_default": False}, None, True, None),
+        (24, {"speculative_type": "mtp+ngram"}, None, True, None),
+        (16, {"n_ctx": 65536}, None, True, None),
+        (16, {"n_ctx": 90112}, None, False, NO_ROOM),
+        (16, {"n_ctx": 90112, "speculative_type": "mtp+ngram"}, None, False, NO_ROOM),
+        (8, {}, None, False, NO_ROOM),
+        (16, {}, "0", False, "mtp_not_in_model"),
+        (24, MANUAL, None, False, "mtp_not_in_model"),
+        (24, {"extra_args": ["-ngl", "20"]}, None, False, "mtp_not_in_model"),
+    ],
+)
+def test_on_a_mac_mtp_picked_by_hand_gets_autos_head_and_check(
+    mac_models, tmp_path, monkeypatch, ram_gb, load, switch, joins, reason
+):
+    monkeypatch.setitem(mac.WORKING_SET, 16, 10922)
+    monkeypatch.setitem(mac.WORKING_SET, 8, 5461)
+    monkeypatch.setattr(H, "_heads_dir", lambda: tmp_path / "heads")
+    monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
+    monkeypatch.delenv(L._MAC_PICKED_MTP_HEAD_ENV, raising = False)
+    if switch:
+        monkeypatch.setenv(L._MAC_PICKED_MTP_HEAD_ENV, switch)
+    monkeypatch.setattr(L, "_metal_capable_host", lambda: True)
+    monkeypatch.setattr(L, "_llama_backend_is_metal", lambda _b: True)
+    launched = []
+    for with_head in (False, True):
+        backend, path = mac._backend(
+            mac_models,
+            mac._matrix._subdir(tmp_path, f"picked{with_head}"),
+            monkeypatch,
+            ram_gb,
+            model = "Qwen3.5-9B-UD-Q4_K_XL",
+        )
+        caps = {
+            **backend.probe_server_capabilities(None),
+            "supports_ngram_mod": True,
+            "ngram_mod_flavor": "new",
+        }
+        monkeypatch.setattr(backend, "probe_server_capabilities", lambda _binary = None, c = caps: c)
+        monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda _b = None: "metal")
+        monkeypatch.setattr(
+            L.LlamaCppBackend, "_shared_mtp_head_wanted", staticmethod(lambda *_a, **_k: True)
+        )
+        head = H._head_path(str(path), True)
+        _write(head, "qwen35", [("output_norm.weight", (16,))], nextn = 1)
+        kw = {"n_parallel": 4, "n_parallel_from_default": True, **PICKED, **load}
+        if with_head:
+            kw["mtp_draft_path"] = str(head)
+        launch = mac._matrix._launch(backend, path, **kw)
+        launched.append((*_without_drafter(launch["cmd"]), launch["env"], backend))
+    (plain, _, _, _), (argv, spec, env, backend) = launched
+    assert argv == plain, "the head joins the plan and costs no context"
+    assert backend.spec_fallback_reason == reason
+    if not joins:
+        assert "--model-draft" not in spec and L._MTP_KV_WINDOW_ENV not in env
+        return
+    assert spec["--model-draft"].endswith("-shared.gguf")
+    assert spec["--spec-type"].endswith("draft-mtp")
+    assert L._shared_mtp_head_env(LARGE).items() <= env.items()
+
+
+@pytest.mark.parametrize("room, own", [(True, None), (False, None), (False, "own.gguf")])
+def test_a_picked_head_that_cannot_be_built_falls_back_to_the_older_one(
+    world, monkeypatch, room, own
+):
+    import test_llama_cpp_remote_non_chat_gguf_preflight as remote
+
+    monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
+    monkeypatch.setattr(L, "_metal_capable_host", lambda: True)
+    b = L.LlamaCppBackend()
+    remote._repo_load(monkeypatch, b, [])
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _b = None: "metal")
+    monkeypatch.setattr(b, "_shared_mtp_head_wanted", lambda *_a, **_k: True)
+    monkeypatch.setattr(b, "_download_gguf", lambda **_k: str(world.plain))
+    for name in ("_download_mmproj", "_download_dspark", "_download_dflash"):
+        monkeypatch.setattr(b, name, lambda **_k: None)
+    monkeypatch.setattr(b, "_qwen35_head_can_pay", lambda *_a, **_k: room)
+    monkeypatch.setattr(remote.diffusion_compat, "_read_gguf_header", lambda *_a, **_k: None)
+    asked = []
+    monkeypatch.setattr(L, "built_mtp_head", lambda path: asked.append(path))
+
+    def offline(**kw):
+        assert kw["shared_head"] is (own is None), "an own draft model keeps the launch it had"
+        kw["head_pays"]()
+        monkeypatch.setattr(b, "_read_gguf_metadata", stop)
+
+    def stop(*_a, **_k):
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(b, "_download_mtp", offline)
+    with pytest.raises(RuntimeError, match = "stop here"):
+        b.load_model(
+            L.GgufLoadIntent(
+                hf_repo = REPO,
+                hf_variant = "Q4_K_XL",
+                model_identifier = REPO,
+                speculative_type = "mtp",
+                n_parallel = 1,
+                extra_args = ["--model-draft", own] if own else None,
+            )
+        )
+    assert asked == ([str(world.plain)] if room else [])
+    assert b._mtp_head_no_room is (own is None and not room)
 
 
 @pytest.mark.parametrize("width", [2560, 4096])

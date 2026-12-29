@@ -208,7 +208,7 @@ export function publicModelId(identifier: string): string {
   return name.replace(GGUF_SUFFIX_RE, "") || trimmed;
 }
 
-function isHubRepoId(identifier: string): boolean {
+export function isHubRepoId(identifier: string): boolean {
   if (identifier.split("/").length - 1 !== 1) {
     return false;
   }

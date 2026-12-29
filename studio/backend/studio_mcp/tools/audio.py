@@ -566,7 +566,9 @@ async def transcribe(
             "without translate."
         )
     caller = current_caller()
-    data, name = audio_bytes(caller, audio) if audio.is_upload else (None, None)
+    data, name = (
+        await asyncio.to_thread(audio_bytes, caller, audio) if audio.is_upload else (None, None)
+    )
     if speakers or data is None or len(data) > MULTIPART_LIMIT:
         if translate:
             raise ToolError("Translation needs a file under 25 MB sent as data or a path.")

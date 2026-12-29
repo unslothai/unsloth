@@ -138,9 +138,9 @@ def test_gemma_on_rocm_raises_the_target_once(have):
     [
         ((11891,), "880"),
         ((13312,), "880"),
-        ((10240,), "768"),
-        ((13313,), "768"),
-        ((15900,), "768"),
+        ((10240,), "944"),
+        ((13313,), "944"),
+        ((15900,), "944"),
         (None, "768"),
     ],
 )
@@ -707,7 +707,7 @@ def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
         "v12|g4|r64|small": (small, "512", "864", "416", "416"),
         "v16|g4|r64|r9700": (r9700, "1120", "1184", "544", "384"),
         "v16|g4|r32|rx9060": ({"card": "AMD Radeon RX 9060 XT"}, "1120", "1184", "544", "384"),
-        "v16|g4|r64|rx7800": ({"card": "AMD Radeon RX 7800 XT"}, "1120", "1120", None, None),
+        "v16|g4|r64|rx7800": ({"card": "AMD Radeon RX 7800 XT"}, "1120", "1120", "240", "416"),
     }
     profiles, ids = {**H.PROFILES}, {}
     for key, (card, *_) in want.items():
@@ -855,7 +855,7 @@ SMALL_RADEONS = {
     ("iq3xxs", "v08", 64): ("864", "416", "416", "2"),
     ("iq3xxs", "v10", 32): ("832", "416", "416", "1"),
     ("iq3xxs", "v12", 32): ("864", "512", "416", "2"),
-    ("q4kxl", "v08", 32): ("864", "416", "416", None),
+    ("q4kxl", "v08", 32): ("912", "240", "416", None),
     ("q4kxl", "v10", 32): ("928", "416", "416", "2"),
     ("q4kxl", "v12", 32): ("864", "544", "416", "2"),
     ("q4kxl", "v08", 64): ("864", "416", "416", "2"),
@@ -945,6 +945,99 @@ def test_qwen4_on_small_radeons_drafts_only_with_the_room(tmp_path):
         assert drafts == (arm in ("own", "ownnone")), arm
         if drafts:
             assert H.flag(argv, "--fit-target") == "864", arm
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
+    base = {
+        "card": "AMD Radeon AI PRO R9700",
+        "rocm_torch": "gfx1201",
+        "rocm_answered": True,
+        "lib_names": ("GGML_HIP_FREE_WAIT_MS",),
+        "ram_mib": 32268,
+        "avail_mib": 28600,
+    }
+    cards = {8: 8176, 10: 10224, 12: 12272, 16: 16304, 20: 20464, 24: 24560}
+    off = {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0", "UNSLOTH_GEMMA_HIP_GROUP_GROWTH": "0"}
+    models = ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl")
+    arms, ids, plain = {}, [], []
+    for free in range(6000, 24001, 100):
+        vram = next(gb for gb, total in cards.items() if total - 150 >= free)
+        arms[f"f{free}"] = {**base, "total_mib": cards[vram], "free_mib": free}
+        arms[f"p{free}"] = {**arms[f"f{free}"], "env": off}
+        for model in models:
+            cell = f"rocm-linux|{model}|v{vram}|g4|r32|"
+            ids.append(f"{cell}f{free}")
+            if free % 500 == 200:
+                plain.append((f"{cell}f{free}", f"{cell}p{free}"))
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    todo = [*ids, *(p for _, p in plain)]
+    plans = H.plan_variants(tmp_path, [(todo, {}, release)], {**H.PROFILES, **arms})[0]
+    pool, grow = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
+    cached = 0
+    for cid in ids:
+        row = plans[cid][0]
+        argv, env = row["argv"], row["env_added"]
+        if H.flag(argv, "--moe-cache-mib") != "auto":
+            continue
+        cached += 1
+        target = int(H.flag(argv, "--fit-target"))
+        if "gemma4" in cid:
+            assert target >= 880 and grow in env, (cid, target)
+        else:
+            assert target >= 832 and (pool in env or target >= 1093), (cid, target)
+            bare = env.get("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX") == "0"
+            groups = 320 if H.flag(argv, "--ubatch-size") in (None, "512") else 384
+            least = (240 if env.get(grow) == "32" else groups) if bare else 416
+            assert int(env.get(pool, 416)) >= least, cid
+    assert cached > 300
+    for new, old in plain:
+        for flag in ("-c", "--parallel", "--cache-type-k", "--ubatch-size", "--cache-ram"):
+            have, want = (H.flag(plans[x][0]["argv"], flag) for x in (new, old))
+            assert have == want, (new, flag)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_gemma_with_a_desktop_on_a_16gb_radeon_card_takes_the_settings_of_the_free_card(tmp_path):
+    card = {
+        "card": "AMD Radeon RX 9060 XT",
+        "rocm_torch": "gfx1200",
+        "rocm_answered": True,
+        "lib_names": ("GGML_HIP_FREE_WAIT_MS",),
+        "ram_mib": 32268,
+        "avail_mib": 28600,
+        "total_mib": 16304,
+    }
+    off = {"env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}}
+    arms = {f"free{n}": {**card, "free_mib": n} for n in (13300, 14300, 15000, 15900)}
+    arms |= {f"{arm}off": {**arms[arm], **off} for arm in ("free14300", "free15000")}
+    arms |= {f"free{n}": {**card, "free_mib": n} for n in (15394, 15395)}
+    arms |= {f"ram{n}": {**arms["free15900"], "avail_mib": n} for n in (27752, 27753)}
+    cell = "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r32|{}".format
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell(arm) for arm in arms]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    row = {arm: plans[cell(arm)][0] for arm in arms}
+    grow = {arm: r["env_added"].get("LLAMA_MOE_LAYER_MAJOR_GROW_MIB") for arm, r in row.items()}
+    assert grow["free13300"] == "32" and grow["free15900"] == "352"
+    for arm in ("free14300", "free15000"):
+        new, old = row[arm]["argv"], row[arm + "off"]["argv"]
+        assert H.flag(new, "--fit-target") == "1200" and grow[arm] == "352", arm
+        assert H.flag(old, "--fit-target") == "944" and grow[arm + "off"] == "32", arm
+        for flag in ("-c", "--parallel", "--cache-type-k", "--ubatch-size", "--cache-ram"):
+            assert H.flag(new, flag) == H.flag(old, flag), (arm, flag)
+        assert H.flag(new, "--cache-type-k") == "q8_0", arm
+    edges = {
+        "free15394": ("1200", "352", "q8_0", "none"),
+        "free15395": ("1200", "352", None, "none"),
+        "ram27752": ("944", "32", None, None),
+        "ram27753": ("1200", "352", None, "none"),
+    }
+    for arm, want in edges.items():
+        argv = row[arm]["argv"]
+        mode = H.flag(argv, "--load-mode")
+        have = (H.flag(argv, "--fit-target"), grow[arm], H.flag(argv, "--cache-type-k"), mode)
+        assert have == want, arm
 
 
 def test_radeon_link_counts_the_slowest_bridge(tmp_path):
