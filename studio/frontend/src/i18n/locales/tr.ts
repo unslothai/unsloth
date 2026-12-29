@@ -177,6 +177,7 @@ export const tr = {
     modelReady: "{model} düzenlemeye hazır",
     failedModel: "{model} hazırlanamadı",
     moreModels: "Tüm modeller ve ayarlarla düzenle",
+    getAnother: "Başka bir model indir",
     thisComputer: "Bu bilgisayar",
     connected: "Bağlı",
     addReference: "Referans görsel ekle",

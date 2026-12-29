@@ -177,6 +177,7 @@ export const nl = {
     modelReady: "{model} is klaar om te bewerken",
     failedModel: "Kan {model} niet gereedmaken",
     moreModels: "Bewerken met alle modellen en instellingen",
+    getAnother: "Nog een model downloaden",
     thisComputer: "Deze computer",
     connected: "Verbonden",
     addReference: "Referentieafbeelding toevoegen",

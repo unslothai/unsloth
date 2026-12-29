@@ -177,6 +177,7 @@ export const hi = {
     modelReady: "{model} संपादन के लिए तैयार है",
     failedModel: "{model} तैयार नहीं हो सका",
     moreModels: "सभी मॉडल और सेटिंग्स के साथ संपादित करें",
+    getAnother: "दूसरा मॉडल डाउनलोड करें",
     thisComputer: "यह कंप्यूटर",
     connected: "कनेक्टेड",
     addReference: "संदर्भ इमेज जोड़ें",
