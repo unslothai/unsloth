@@ -338,6 +338,49 @@ def test_a_reference_picture_kept_at_its_full_size_keeps_the_full_price(monkeypa
     assert not _render(monkeypatch, 7.9, 864, 480, 124, **fits)[0]
 
 
+def test_only_the_measured_reference_case_gets_the_lower_price(monkeypatch):
+    from core.inference import diffusion_memory
+    from utils import hardware
+
+    card = {"mib": 8192, "rocm": False}
+    monkeypatch.setattr(vid, "_h3_vae_device_gb", lambda pipe: VAES_GB)
+    monkeypatch.setattr(vid, "h3_decode_streams_to_host", lambda pipe, fps: True)
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *a, **k: (0, card["mib"] << 20))
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: card["rocm"])
+    picture = types.SimpleNamespace(size = (864, 480))
+    loaded = dict(transformer_quant = "int8", denoiser_streamed = True, te_streamed = True)
+
+    def price(
+        refs = None,
+        below_gib = None,
+        **state,
+    ):
+        return vid._h3_sink_decode_vae_gb(
+            types.SimpleNamespace(
+                pipe = object(),
+                device = "cuda",
+                family = vid.detect_video_family("minimax-h3"),
+                **{**loaded, **state},
+            ),
+            24,
+            references = h3.MiniMaxH3References(**{"images": (picture,), **(refs or {})}),
+            clip = (864, 480, 124),
+            below_gib = below_gib,
+        )
+
+    assert price() == VAES_GB
+    assert price(refs = {"videos": (object(),)}) is None
+    assert price(refs = {"audios": (object(),)}) is None
+    assert price(below_gib = h3.H3_SMALL_HOST_CLIP_GPU_GIB) is None
+    assert price(transformer_quant = None) is None
+    assert price(denoiser_streamed = False) is None
+    assert price(te_streamed = False) is None
+    for card["mib"], expected in ((6144, None), (10240, VAES_GB), (12288, None)):
+        assert price() == expected
+    card.update(mib = 8192, rocm = True)
+    assert price() is None
+
+
 def test_references_and_batches_keep_the_full_price():
     state = types.SimpleNamespace(pipe = object())
     refs = h3.MiniMaxH3References(images = (object(),))

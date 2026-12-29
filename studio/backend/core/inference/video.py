@@ -5012,8 +5012,7 @@ def _h3_sink_decode_vae_gb(
         from .video_minimax_h3 import H3_8GB_TIER_GPU_GIB, H3_12GB_TIER_GPU_GIB
 
         if references:
-            # One picture is encoded like a start frame, which was measured on 8 GB. Its rows are in the
-            # denoise price; the decoder never sees it. Everything else keeps the full-clip price.
+            # Only one picture was measured on 8 GB; its rows are in the denoise price, not the decode.
             if (
                 clip is None
                 or below_gib is not None
