@@ -28,6 +28,7 @@ export const VIDEO_DEFAULT_GEN: StepsAndGuidance = { steps: 8, guidance: 1 };
 export const SIZES_BEFORE_ANSWER: ReadonlyArray<Size & { match: string }> = [
   { match: "minimax-h3-image", width: 2048, height: 2048 },
   { match: "sdxl-turbo", width: 512, height: 512 },
+  { match: "sd_xl_turbo", width: 512, height: 512 },
 ];
 
 const fold = (text: string) => text.toLowerCase().replace(/[-_.\s]+/g, "-");
