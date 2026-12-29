@@ -201,7 +201,7 @@ def test_downloads_base_into_hub_cache(monkeypatch, tmp_path):
 @pytest.mark.parametrize("loaded", ["unsloth/gemma-4-31b-it", "unsloth/gemma-4-31b-it-bnb-4bit"])
 @pytest.mark.parametrize("cached", [False, True])
 def test_caches_the_revision_the_model_was_loaded_from(monkeypatch, tmp_path, loaded, cached):
-    # The merge reads that commit; a 4-bit repo and its 16-bit base do not share commits.
+    # A 4-bit repo and its 16-bit base do not share commits.
     fn, stubs = _build_env(monkeypatch, tmp_path, cached = cached)
     model = _FakePeftModel(loaded)
     model.config._commit_hash = "f" * 40
