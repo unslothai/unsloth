@@ -76,7 +76,7 @@ function isPlain(selector: Selector): boolean {
   return plain;
 }
 
-/** One list member, padded to the whole list's specificity with `:not(.x-)`-style terms that match every element. */
+// Padded to the specificity of the whole list: no element is named `x-`, so `:not(.x-)` is always true.
 function member(selector: Selector, want: Specificity): string | null {
   const have = specificity(selector.nodes);
   const text = String(selector).trim();
@@ -117,7 +117,6 @@ function indexed(selector: Selector): string {
   if (alone && last.length === 1 && isSelectorList(first) && first.value.toLowerCase() === ":is" && first.nodes.length === 1) {
     return isPlain(first.nodes[0]) ? String(first.nodes[0]).trim() : text;
   }
-  // Naming the parent once more lets the browser pass over every element that is not below it.
   const parent = alone && first?.type === "pseudo" && first.value.toLowerCase() === ":where" ? childOf(first) : null;
   if (parent) return `:where(${parent}) > ${text}`;
 
@@ -145,7 +144,7 @@ export function indexSelector(selector: string): string {
   return next.every((one, i) => one === String(list[i]).trim()) ? selector : next.join(",");
 }
 
-/** Splits a list so each `:has()` selector gets a rule of its own; a minifier would otherwise merge them back. */
+// In a shared rule, the minifier puts a list with `:has()` back into one `:is()`.
 export function splitAtHas(selector: string): string[] {
   if (!/:has\(/i.test(selector)) return [selector];
   const list = selectorParser().astSync(selector, { lossless: true }).nodes.map((one) => String(one).trim());
