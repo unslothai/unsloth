@@ -495,6 +495,7 @@ from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
 from . import rocm_card_room
+from . import windows_card_limit
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
@@ -10136,6 +10137,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Caller holds ``_load_cancel_lock``."""
         self._state = state
+        windows_card_limit.hold(state, logger)
         _audit_digest_gates()
         if self._loading is not None:
             self._loading.committed = True
@@ -21507,6 +21509,7 @@ class DiffusionBackend:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
                 numpy_huge_pages.refresh()
+                windows_card_limit.hold(state, logger)
                 prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
                 if prebuild is not None:
                     prebuild.yield_to_render("image", logger)
@@ -23394,6 +23397,29 @@ class DiffusionBackend:
                                     "retrying once"
                                 )
                                 continue
+                            if (
+                                oom
+                                and len(chunk) < 2
+                                and not cancel.is_set()
+                                and windows_card_limit.give_up(state)
+                            ):
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.card_limit: out of memory; once more with system memory beside the card (slower)"
+                                )
+                                continue
                             if len(chunk) < 2 or not oom:
                                 raise
 
@@ -24704,6 +24730,7 @@ class DiffusionBackend:
         # Restores process-wide backend flags so the next `off` load is bit-identical.
         restore_backend_flags(state.backend_flags_before)
         _release_streamed_expandable()
+        windows_card_limit.lift()
         _release_rocm_tunableop(state.pipe)
         prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
         if prebuild is not None:

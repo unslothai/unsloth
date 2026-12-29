@@ -125,6 +125,9 @@ def _count_mapped(device_index: int, delta: int) -> None:
         now = _MAPPED.get(device_index, 0) + int(delta)
         _MAPPED[device_index] = now
         _PEAK_MAPPED[device_index] = max(_PEAK_MAPPED.get(device_index, 0), now)
+    limit = sys.modules.get(f"{__package__}.windows_card_limit")
+    if limit is not None:
+        limit.mapped_changed(device_index)
 
 
 def _check(rc: int, what: str) -> None:
