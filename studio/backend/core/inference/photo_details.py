@@ -11,7 +11,7 @@ import threading
 import zlib
 from typing import Any, Optional
 
-from core.inference.mcp_images import SENTINEL
+from core.inference.mcp_images import SENTINEL, split_images, text_before_envelope
 
 _PICTURE_FIELDS = {
     "image_url",
@@ -242,15 +242,15 @@ def without_details(url: str) -> str:
 
 # Another Unsloth gets a tool's pictures inside the text of its answer.
 def _tool_text(text: str) -> str:
-    head, mark, rest = text.rpartition("\n" + SENTINEL)
-    if not mark:
+    shown, images = split_images(text)
+    if not images:
         return text
-    try:
-        images, end = json.JSONDecoder().raw_decode(rest)
-        clean = [{**image, "data": without_details(image["data"])} for image in images]
-    except Exception:  # noqa: BLE001 - only mentions the mark
+    clean = [{**image, "data": without_details(image["data"])} for image in images]
+    if clean == images:
         return text
-    return text if clean == images else head + mark + json.dumps(clean) + rest[end:]
+    head = text_before_envelope(text)
+    notes = shown[len(head.rstrip()) :]
+    return head + "\n" + SENTINEL + json.dumps(clean) + notes
 
 
 # Changes a request in place, wherever its pictures are.

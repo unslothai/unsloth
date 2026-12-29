@@ -136,6 +136,14 @@ def test_quoted_tool_answer_is_not_an_attachment(role):
     assert message["content"] == text
 
 
+def test_tool_examples_are_not_attachments():
+    answer = _tool_answer(_file())
+    for text in (answer + "\n```", answer + "\nMore text", answer.replace("mimeType", "type")):
+        message = {"role": "tool", "content": text}
+        routes.drop_photo_details(message)
+        assert message["content"] == text
+
+
 def test_a_model_on_this_computer_gets_the_photo_as_it_is():
     url = _url(_file())
     assert _sent(url, provider_type = "custom", stays_here = True) == url
