@@ -40,7 +40,9 @@ def test_the_first_import_is_put_back():
     import unsloth.kernels
 
     def modules():
-        return {n: m for n, m in sys.modules.items() if n.split(".")[0] in ("unsloth", "unsloth_zoo")}
+        return {
+            n: m for n, m in sys.modules.items() if n.split(".")[0] in ("unsloth", "unsloth_zoo")
+        }
 
     before, kernels = modules(), unsloth.kernels
     with guard.kept_unsloth_modules():

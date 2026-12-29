@@ -314,7 +314,6 @@ def _a_test_leaves_no_unsloth_env(request):
 def own_unsloth_import():
     """For a test that imports unsloth again."""
     from module_identity_guard import kept_unsloth_modules
-
     with kept_unsloth_modules():
         yield
 
