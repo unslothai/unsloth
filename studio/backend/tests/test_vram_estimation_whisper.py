@@ -91,7 +91,7 @@ def test_the_app_estimate_prices_whisper_in_16bit(whisper, training_type):
     assert estimate(load_in_4bit = False, max_seq_length = 131072)[0] == gb
 
 
-# Peak of one step in GB, minus weights and gradients: bf16, SDPA, batch 2, 60 label tokens.
+# Peak of one step in GB, minus weights and gradients: bf16, SDPA, 60 label tokens.
 @pytest.mark.parametrize(
     "d_model, layers, checkpointing, measured",
     [
