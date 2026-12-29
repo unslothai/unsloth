@@ -1248,6 +1248,21 @@ def _resolve_from_index(
         return None
 
 
+def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
+    """The complete GGUFs a load of the repo can pick: variant, path in the repo, path on disk."""
+    from pathlib import Path
+
+    entry = _index().get(repo_id.lower())
+    if entry is None:
+        return []
+    root = Path(entry.load_path)
+    return [
+        (variant, Path(path).relative_to(root).as_posix(), path)
+        for variant, path in entry.variant_files
+        if Path(path).is_relative_to(root)
+    ]
+
+
 def local_gguf_pinned_variant(requested: str, allow_scan: bool = True) -> Optional[str]:
     """The on-disk quant repo:VARIANT pins, else None, no preferred-quant fallback; allow_scan=False never rebuilds."""
     base, sep, wanted = requested.rpartition(":")

@@ -13757,23 +13757,23 @@ def _audio_cpp_switch_target(
     return (model.id, model.variant.key, model.id, False, model.exact_file)
 
 
-def _chat_files(model) -> list[str]:
-    """Downloaded files of an audio.cpp repo that llama.cpp can chat with, not another engine's voice or codec."""
-    from core.inference.audio_cpp_models import snapshot_dirs
+def _chat_variant(model) -> Optional[str]:
+    """The file of an audio.cpp repo that llama.cpp can chat with, never a voice or codec."""
+    from core.inference.local_model_resolver import local_gguf_files
     from hub.utils.gguf_plan import is_companion_gguf_path
     from utils.gguf_archs import is_foreign_asr_gguf_architecture, is_speech_gguf_architecture
     from utils.models.gguf_metadata import read_gguf_architecture
+    from utils.models.model_config import _pick_best_gguf
 
-    folders = snapshot_dirs(model.repo_id) if model.others and model.repo_id else []
-    chats = []
-    for path in (f.path for f in model.others if not is_companion_gguf_path(f.path)):
-        here = next((d / path for d in folders if (d / path).is_file()), None)
-        if here is None:
+    others = {f.path for f in model.others if not is_companion_gguf_path(f.path)}
+    chats = {}
+    for variant, name, path in local_gguf_files(model.repo_id) if others else ():
+        arch = read_gguf_architecture(path) if name in others else None
+        if arch is None or is_speech_gguf_architecture(arch):
             continue
-        arch = read_gguf_architecture(str(here))
-        if not is_speech_gguf_architecture(arch) and not is_foreign_asr_gguf_architecture(arch):
-            chats.append(path)
-    return chats
+        if not is_foreign_asr_gguf_architecture(arch):
+            chats[name] = variant
+    return chats[_pick_best_gguf(list(chats)) or next(iter(chats))] if chats else None
 
 
 def _chat_file_ref(requested: str) -> str:
@@ -13784,8 +13784,6 @@ def _chat_file_ref(requested: str) -> str:
         resolve,
         split_variant_ref,
     )
-    from hub.utils.gguf import gguf_variant_key
-    from utils.models.model_config import _pick_best_gguf
 
     if not looks_like_audio_cpp(requested):
         return requested
@@ -13795,11 +13793,10 @@ def _chat_file_ref(requested: str) -> str:
         return requested
     try:
         model = resolve(requested, network = False)
-        chats = _chat_files(model) if model is not None else []
+        variant = _chat_variant(model) if model is not None else None
     except Exception:  # noqa: BLE001 - not readable from the cache: the name stands as it is
         return requested
-    best = _pick_best_gguf(chats) if chats else None
-    return f"{requested}:{gguf_variant_key(best)}" if best else requested
+    return f"{requested}:{variant}" if variant else requested
 
 
 def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
@@ -13845,12 +13842,12 @@ def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> boo
         return False
     try:
         model = resolve(requested, network = False)
+        if model is not None and workflow == _CHAT_WORK:
+            return _chat_variant(model) is not None
     except Exception:  # noqa: BLE001 - not readable from the cache: keep what is loaded
         return False
     if model is None:
         return False
-    if workflow == _CHAT_WORK:
-        return bool(_chat_files(model))
     return workflow in audio_cpp_files.file_for(model, workflow).workflows
 
 

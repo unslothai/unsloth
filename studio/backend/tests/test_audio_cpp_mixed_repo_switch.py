@@ -139,12 +139,31 @@ def test_speech_leaves_the_chat_file_of_the_same_repo(loads, hub, monkeypatch): 
     assert not inf._loaded_file_does_other_work(REPO, None)
 
 
+@pytest.fixture
+def index(hub, monkeypatch):  # noqa: F811
+    """What the loader finds of the repo in the test cache."""
+    path = hub / f"models--{REPO.replace('/', '--')}"
+    info = SimpleNamespace(path = str(path), source = "hf_cache", id = REPO, model_id = REPO)
+
+    def read():
+        entry = local_model_resolver._local_gguf_entry(REPO, info)
+        return {REPO: entry} if entry else {}
+
+    monkeypatch.setattr(local_model_resolver, "_index", read)
+    return read
+
+
 def _with_chat_file(hub):  # noqa: F811
     _put(_snapshot(hub, REPO), "Chat/chat-Q4_K_M.gguf", _gguf_bytes(arch = "llama"))
     acm.forget()
 
 
-def test_a_chat_after_speech_is_not_answered_by_the_speech_file(loads, hub, monkeypatch):  # noqa: F811
+def test_a_chat_after_speech_is_not_answered_by_the_speech_file(
+    loads,
+    hub,  # noqa: F811
+    index,
+    monkeypatch,
+):
     _with_chat_file(hub)
     _ask(REPO, "speak")
     assert inf._loaded_file_does_other_work(REPO, inf._CHAT_WORK)
@@ -155,6 +174,7 @@ def test_a_chat_after_speech_is_not_answered_by_the_speech_file(loads, hub, monk
         "resolve_trusted_cached_local_gguf",
         lambda name, **_kw: looked_up.append(name),
     )
+    monkeypatch.setattr(local_model_resolver, "resolve_local_gguf_for_switch", lambda *_a, **_kw: None)
     _ask(REPO, None)
     # The voice file's quant is the preferred one, and is still not the chat model.
     assert looked_up == [f"{REPO}:Chat/chat-Q4_K_M"]
@@ -172,20 +192,33 @@ def test_a_chat_after_speech_is_not_answered_by_the_speech_file(loads, hub, monk
         ("chat.gguf", "kokoro-Q8_0.gguf"),
     ],
 )
-def test_the_chat_file_is_found_wherever_it_sits(hub, chat, voice):  # noqa: F811
+def test_the_chat_file_is_found_wherever_it_sits(hub, index, chat, voice):  # noqa: F811
     snap = _snapshot(hub, REPO)
     _put(snap, chat, _gguf_bytes(arch = "llama"))
     _put(snap, voice, _gguf_bytes(family = "kokoro_tts", spec = {"tasks": ["tts"]}))
+    assert _file_of_a_chat(index) == str(snap / chat)
+
+
+def _file_of_a_chat(index):
     acm.forget()
-    info = SimpleNamespace(
-        path = str(snap.parent.parent), source = "hf_cache", id = REPO, model_id = REPO
-    )
-    index = {REPO: local_model_resolver._local_gguf_entry(REPO, info)}
-    found = local_model_resolver._resolve_from_index(inf._chat_file_ref(REPO), index)
-    assert dict(index[REPO].variant_files)[found[1]] == str(snap / chat)
+    found = local_model_resolver._resolve_from_index(inf._chat_file_ref(REPO), index())
+    return dict(index()[REPO].variant_files)[found[1]]
 
 
-def test_the_codec_of_another_engine_is_no_chat_model(loads, hub):  # noqa: F811
+def test_a_chat_opens_a_file_the_loader_has(hub, index):  # noqa: F811
+    old, new = _snapshot(hub, REPO, "b" * 40, main = False), _snapshot(hub, REPO)
+    chat = _gguf_bytes(arch = "llama")
+    # A better quant of an older revision, half of a split one and a damaged one.
+    _put(old, "chat-Q4_K_M.gguf", chat)
+    _put(new, "chat-Q5_K_M-00001-of-00002.gguf", chat)
+    _put(new, "chat-Q6_K.gguf", b"GGUF" + b"\xff" * 64)
+    _put(new, "kokoro-F16.gguf", _gguf_bytes(family = "kokoro_tts", spec = {"tasks": ["tts"]}))
+    assert inf._chat_file_ref(REPO) == REPO
+    _put(new, "chat-Q8_0.gguf", chat)
+    assert _file_of_a_chat(index) == str(new / "chat-Q8_0.gguf")
+
+
+def test_the_codec_of_another_engine_is_no_chat_model(loads, hub, index):  # noqa: F811
     _put(_snapshot(hub, REPO), "codec-F16.gguf", _gguf_bytes(arch = "mimi"))
     acm.forget()
     _ask(REPO, "speak")
@@ -193,7 +226,7 @@ def test_the_codec_of_another_engine_is_no_chat_model(loads, hub):  # noqa: F811
     assert inf._chat_file_ref(REPO) == REPO
 
 
-def test_a_chat_goes_to_the_kept_chat_file(loads, hub, monkeypatch):  # noqa: F811
+def test_a_chat_goes_to_the_kept_chat_file(loads, hub, index, monkeypatch):  # noqa: F811
     _with_chat_file(hub)
     acm.resolve(REPO, network = False)
     speech = FakeOrchestrator(REPO)
