@@ -7786,10 +7786,14 @@ export function ImagesPage({
                           <Button
                             size="sm"
                             variant="ghost"
-                            title="Make this result the picture the next run starts from"
+                            title={
+                              workflow === "reference" && !unifiedEdit
+                                ? "Make this picture the reference for the next run"
+                                : "Make this result the picture the next run starts from"
+                            }
                             onClick={() => takePicture(stagePicture)}
                           >
-                            Continue from this
+                            {workflow === "reference" && !unifiedEdit ? "Use as reference" : "Continue from this"}
                           </Button>
                         )}
                       </div>
