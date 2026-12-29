@@ -19,6 +19,7 @@ _ASKS = [
     "bash -c 'grep -r x /'",
     "tar czf a.tgz /",
     "tar -C / -czf a.tgz .",
+    "tar --directory=/ -czf ./backup.tgz .",
     "tar -C / -czf a.tgz home",
     "zip -r a.zip /",
     "7z a a.7z /",
@@ -141,6 +142,8 @@ _QUIET = [
     "sed 's/\\//_/g' a.txt",
     "tar czf a.tgz .",
     "tar -C / -czf a.tgz usr/share/doc",
+    "tar -C / -czf ./backup.tgz etc/os-release",
+    "tar -czf ./backup.tgz . -C / usr/share/doc",
     "cp -r src backup",
     "ls /; grep -r x .",
     "(cd / && ls); grep -r x .",
@@ -201,6 +204,7 @@ _PYTHON_QUIET = [
     "import os\nprint(os.popen('locate nvcc').read(), open('a.txt').read())",
     "import subprocess\nsubprocess.run(['ls', '-la'], cwd = '/')",
     "import subprocess\nsubprocess.run(['rg', 'x', '/usr/include'], cwd = '/')",
+    "import subprocess\nsubprocess.run(args=['rg', 'x', '/usr/include'], **{'cwd': '/'})",
     "import os\nos.chdir('/')\nprint(os.listdir('.'), open('etc/os-release').read())",
     "import os\nos.chdir('src')\nfor r, d, f in os.walk('.'):\n    print(f)",
 ]
@@ -237,6 +241,52 @@ def test_python_that_starts_at_the_root_asks(code):
 @pytest.mark.parametrize("code", _PYTHON_QUIET)
 def test_python_that_looks_at_the_root_stays_quiet(code):
     assert _reaches_host_paths("python", code) is False
+
+
+@pytest.mark.parametrize("command", ["sort", "wc"])
+def test_filter_reads_names_or_file_contents(command):
+    code = (
+        "import subprocess\n"
+        "names = subprocess.check_output(['find', '/', '-name', 'note.txt', '-print0'])\n"
+    )
+    for flags in ([], ["--files0-from=-"]):
+        call = f"subprocess.run({[command, *flags]!r}, input=names)"
+        assert _reaches_host_paths("python", code + call) is bool(flags)
+
+
+def test_unattended_search_cannot_wait_for_approval():
+    from core.inference.llama_keepwarm import unattended_activity
+    from state import tool_approvals
+    from state.tool_policy import needs_tool_confirmation
+
+    with unattended_activity():
+        assert needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = "terminal",
+            arguments = {"command": "find / -name note.txt | xargs cat"},
+        )
+        approval = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision("search", approval)
+        assert tool_approvals.wait_tool_decision(slot, approval, timeout = 1) == "deny"
+        assert slot["reason"] == tool_approvals.DECISION_UNATTENDED
+
+
+def test_backtick_lexing_does_not_repeat_substitutions(monkeypatch):
+    from core.inference import tools
+
+    scanned = []
+    original = tools._command_substitutions
+
+    def record(text):
+        scanned.append(text)
+        return original(text)
+
+    monkeypatch.setattr(tools, "_command_substitutions", record)
+    text, tokens = next(tools._host_path_lexings('echo "$(echo `ls /`)"'))
+    tools._path_gate._terminal_path_operands(tokens, text)
+    assert scanned.count(text) == 1
 
 
 @pytest.mark.parametrize("line", ["{}", "for n in 1; do {}; done", "(ls; {})"])

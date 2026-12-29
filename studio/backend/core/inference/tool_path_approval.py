@@ -4,7 +4,6 @@
 import ast
 import fnmatch
 import functools
-import itertools
 import os
 import re
 import shlex
@@ -773,11 +772,23 @@ _TREE_SWITCHES = {
     "diff": re.compile(r"-\w*r\w*|--recursive"),
     "zip": re.compile(r"-\w*r\w*|--recurse-paths"),
 }
-_TAR_AT_ROOT_RE = re.compile(r"(?:^|\0)(?:-C\0?|--directory[=\0])/+\.?(?:\0|$)")
 # These pass on or count the names they get; anything else may open the files.
 _NAME_FILTERS = frozenset("head tail wc sort uniq grep egrep fgrep cut tr cat nl".split())
 _OPENS_LISTED_RE = re.compile(r"--f(?!ie)|--comp")
 _SHELLS = frozenset("bash sh zsh dash ksh".split())
+
+
+def _opens_listed_files(tokens, index = 0) -> bool:
+    if index >= len(tokens):
+        return True
+    command = _token_command_base(tokens[index])
+    if command in ("sort", "wc"):
+        for pos in range(index + 1, len(tokens)):
+            if not tokens[pos].strip(";&|()"):
+                break
+            if _OPENS_LISTED_RE.match(tokens[pos]):
+                return True
+    return command not in _NAME_FILTERS
 
 
 def _saves_output(tokens, index: int) -> bool:
@@ -825,12 +836,7 @@ def _names_go_on(tokens, index: int, ends) -> bool:
             elif depth == 0 and sign in (";", "&&", "||"):
                 follows = False
             elif depth == 0 and follows and sign == "|":
-                command = _token_command_base("".join(tokens[index + 1 : index + 2]))
-                args = itertools.takewhile(
-                    lambda arg: arg.strip(";&|()"), itertools.islice(tokens, index + 2, None)
-                )
-                opens = command in ("sort", "wc") and any(map(_OPENS_LISTED_RE.match, args))
-                if opens or command not in _NAME_FILTERS:
+                if _opens_listed_files(tokens, index + 1):
                     return True
         index = index + 1 if follows or depth else ends[index]
     return False
@@ -839,11 +845,11 @@ def _names_go_on(tokens, index: int, ends) -> bool:
 def _reads_whole_tree(command: str, args, names_go_on) -> bool:
     if command not in _TREE_SWITCHES:
         return False
-    acts = _NAME_LISTERS.get("fd" if command == "rg" and "--files" in args else command)
-    if acts and not any(map(acts.fullmatch, args)) and not names_go_on():
-        return False
     switches = _TREE_SWITCHES[command]
-    return switches is None or any(map(switches.fullmatch, args))
+    if switches and not any(map(switches.fullmatch, args)):
+        return False
+    acts = _NAME_LISTERS.get("fd" if command == "rg" and "--files" in args else command)
+    return acts is None or any(map(acts.fullmatch, args)) or names_go_on()
 
 
 def _is_filesystem_root(path: str) -> bool:
@@ -1273,6 +1279,8 @@ def _terminal_path_operands(
     tokens,
     text = None,
     passed_on = False,
+    *,
+    scan_substitutions = True,
 ) -> "list[tuple[str, bool]]":
     """Only absolute operands are returned: relative ones land in the session workdir."""
     if not any(_PATH_HINT_RE.search(t) for t in tokens):
@@ -1287,21 +1295,23 @@ def _terminal_path_operands(
     if text and ("<" in text or ">" in text):
         operands.extend(_raw_redirection_targets(text))
 
-    group_ends = functools.cache(lambda: _group_ends(tokens))
+    ends = None
+
+    def names_go_on() -> bool:
+        nonlocal ends
+        if passed_on:
+            return True
+        if ends is None:
+            ends = _group_ends(tokens)
+        return _names_go_on(tokens, start, ends)
 
     def flush() -> None:
         nonlocal at_root
         if not segment:
             return
-        names_go_on = lambda: passed_on or _names_go_on(tokens, start, group_ends())
         operands.extend(_segment_path_operands(segment, at_root, names_go_on))
-        bases = list(map(_token_command_base, segment))
-        if bases[0] in _DIRECTORY_CHANGE_COMMANDS:
+        if _token_command_base(segment[0]) in _DIRECTORY_CHANGE_COMMANDS:
             at_root = any(map(_is_filesystem_root, segment[1:]))
-        if not _SHELLS.isdisjoint(bases) and bases[0] not in ("echo", "printf"):
-            for before, script in zip(segment, segment[1:]):
-                if re.fullmatch(r"-\w*c", before) and (at_root or names_go_on()):
-                    operands.extend(_everything_read_by(script, at_root, names_go_on()))
         segment.clear()
 
     pending_redirect = None
@@ -1354,8 +1364,9 @@ def _terminal_path_operands(
             start = index
         segment.append(token)
     flush()
-    for script in _tools._command_substitutions(text) if text else ():
-        operands.extend(_everything_read_by(script, at_root, True))
+    if scan_substitutions and text and ("$(" in text or "`" in text):
+        for script in _tools._command_substitutions(text):
+            operands.extend(_everything_read_by(script, at_root, True))
     if any("xargs" in t or "parallel" in t for t in tokens) and any(
         _token_command_base(t) in _PATH_FORWARDING_COMMANDS for t in tokens
     ):
@@ -1364,8 +1375,8 @@ def _terminal_path_operands(
     operands.extend(_directory_change_write_targets(tokens))
     nested = _split_backticks(tokens, text)
     if nested != list(tokens):
-        operands.extend(_terminal_path_operands(nested, text))
-    if text and "(" in text:
+        operands.extend(_terminal_path_operands(nested, text, passed_on, scan_substitutions = False))
+    if scan_substitutions and text and "(" in text:
         for body in _process_substitution_bodies(text):
             try:
                 inner = shlex.split(body)
@@ -1576,14 +1587,20 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
     if command.endswith(".exe"):
         command = command[: -len(".exe")]
     args = segment[index + 1 :]
-    if at_root or (command == "tar" and _TAR_AT_ROOT_RE.search("\0".join(args))):
-        args = [_below_root(arg) for arg in args]
     # A binary run by path is read; a trailing separator marks a directory, which keeps sed's /x/ out.
     launched = (
         [(segment[index], False)]
         if _looks_absolute(segment[index]) and not segment[index].endswith(("/", "\\"))
         else []
     )
+    if command in _SHELLS:
+        for before, script in zip(args, args[1:]):
+            if re.fullmatch(r"-\w*c", before):
+                forwarded = names_go_on()
+                if at_root or forwarded:
+                    launched.extend(_everything_read_by(script, at_root, forwarded))
+    if at_root:
+        args = [_below_root(arg) for arg in args]
     if command in _TEST_COMMANDS:
         operands = list(launched)
         for arg in _test_command_operands(args):
@@ -1657,13 +1674,23 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
     operands: "list[tuple[str, bool]]" = list(launched)
     positionals: "list[str]" = []
     pattern_flags = _PATTERN_SUPPLYING_FLAGS.get(command, frozenset())
-    if any(arg.split("=", 1)[0] in pattern_flags or arg[:2] in pattern_flags for arg in args):
+    if pattern_flags and any(
+        arg.split("=", 1)[0] in pattern_flags or arg[:2] in pattern_flags for arg in args
+    ):
         skip = 0
+    tar_root = False
+
+    def add_flag(kind, value):
+        nonlocal tar_root
+        if command == "tar" and kind == "extract_dir":
+            tar_root = _is_filesystem_root(value)
+        _add_flag_operand(operands, kind, value, write_cmd, creating)
+
     pending_flag = None
     for index, arg in enumerate(args):
         if pending_flag is not None:
             flag, pending_flag = pending_flag, None
-            _add_flag_operand(operands, spec.get(flag), arg, write_cmd, creating)
+            add_flag(spec.get(flag), arg)
             continue
         if arg.startswith("-") and arg != "-":
             # A flag value is always consumed, even data that looks like a path (cut -d /).
@@ -1674,7 +1701,7 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
                 name = _resolved_long_flag(spec, name) or name
             kind = spec.get(name)
             if sep and kind:
-                _add_flag_operand(operands, kind, attached, write_cmd, creating)
+                add_flag(kind, attached)
                 continue
             if not sep and kind:
                 pending_flag = name
@@ -1683,7 +1710,7 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
             if flag in pattern_flags:
                 skip = 0
             if flag and value:
-                _add_flag_operand(operands, spec.get(flag), value, write_cmd, creating)
+                add_flag(spec.get(flag), value)
             elif flag:
                 pending_flag = flag
             continue
@@ -1692,7 +1719,7 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
                 skip -= 1
                 continue
             skip = 0
-        positionals.append(arg)
+        positionals.append(_below_root(arg) if tar_root else arg)
     for position, arg in enumerate(positionals):
         if "=" in arg and not _looks_absolute(arg):
             arg = arg.split("=", 1)[1]
@@ -2807,8 +2834,10 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     def add_subprocess_operands(call) -> None:
         """Shell operand scanning judges `cp a /etc/b` a write, not a read."""
         words: "list[str]" = []
-        starts = [k for k in _call_keywords(call) if k.arg == "cwd" and is_root(k.value)]
-        for argument in (*call.args, *(k.value for k in call.keywords if k not in starts)):
+        keywords = _call_keywords(call)
+        starts_at_root = at_root or any(k.arg == "cwd" and is_root(k.value) for k in keywords)
+        argv = [*call.args, *(k.value for k in keywords if k.arg in ("args", "cmd", "command"))]
+        for argument in argv:
             for piece in ast.walk(argument):
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
@@ -2820,18 +2849,17 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                     for path in rebound.get(piece.id, ()):
                         words.extend(_shell_words(path))
         # `executable =` launches that binary; argv[0] is only the child's name for itself.
-        for keyword in _call_keywords(call):
-            if keyword.arg == "executable":
+        for keyword in keywords:
+            if keyword.arg in ("executable", "cwd"):
                 add(keyword.value, False)
-        starts_at_root = at_root or bool(starts)
-        head = call.args[0] if call.args else None
+        head = argv[0] if argv else None
         if isinstance(head, (ast.List, ast.Tuple)) or (
             isinstance(head, ast.Name) and head.id in containers
         ):
             argv0 = next(iter(_sequence_elements(head, containers)), None)
             if argv0 is not None:
                 add(argv0, False)
-        elements = _sequence_elements(call.args[0], containers) if call.args else []
+        elements = _sequence_elements(head, containers) if head else []
         literals = [
             e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)
         ]
@@ -2848,12 +2876,10 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             if not _NAME_LISTERS.keys().isdisjoint(bases):
                 if ("/**", False) in _terminal_path_operands(command, passed_on = True):
                     prints.append(call)
-            opened.extend(call.args)
-            if bases[0] not in _NAME_FILTERS:
-                opened.extend(k.value for k in call.keywords if k.arg in ("stdin", "input"))
-            if not any(
-                _token_command_base(word) in _classified_terminal_commands() for word in words
-            ):
+            opened.extend(argv)
+            if _opens_listed_files(words):
+                opened.extend(k.value for k in keywords if k.arg in ("stdin", "input"))
+            if _classified_terminal_commands().isdisjoint(bases):
                 operands.extend((word, False) for word in words if _looks_absolute(word))
 
     def add(node, writing: bool) -> None:
