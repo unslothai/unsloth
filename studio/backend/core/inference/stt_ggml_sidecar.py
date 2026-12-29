@@ -523,7 +523,6 @@ def _supports_request_path(binary: str) -> bool:
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
     from core.inference.speech_wav import wav_bytes
-
     return wav_bytes(decoded_audio, _TARGET_SAMPLE_RATE)
 
 
