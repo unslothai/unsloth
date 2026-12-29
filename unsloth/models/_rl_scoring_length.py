@@ -19,7 +19,8 @@ _RL_SCORING_METHODS = {
     "rloo_trainer": _GRPO_SCORING_METHODS + _REWARDS,
     # Not compute_loss: AsyncGRPO's loss options recompile its source with its globals.
     "async_grpo_trainer": ("training_step",),
-    "online_dpo_trainer": ("_forward", "_calculate_rewards_from_functions"),
+    # TRL 0.22 scores with the reward model inside training_step itself.
+    "online_dpo_trainer": ("_forward", "_calculate_rewards_from_functions", "training_step"),
     # The reference model may generate without a cache, so its rows grow past the limit too.
     "xpo_trainer": ("_generate_completions", "_compute_logprobs", "_compute_rewards"),
     "nash_md_trainer": ("_generate_completions", "_compute_logprobs", "_compute_rewards"),
