@@ -1901,6 +1901,13 @@ class _InferenceRuntimeFields(BaseModel):
             "not given."
         ),
     )
+    audio_tools: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Audio page tools (speak, clone, design, edit, convert, music, sounds, separate, clean) "
+            "the loaded audio.cpp model runs; None for other engines, whose workflows name them."
+        ),
+    )
     audio_reference_text: Optional[Literal["required", "optional", "unused"]] = Field(
         None,
         description = (
@@ -2262,6 +2269,8 @@ class _InferenceRuntimeFields(BaseModel):
             "MTP in Settings to force it. "
             "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
             "an MTP drafter. "
+            "'mtp_head_no_room' -> MTP was chosen for Qwen3.5 on a Mac whose memory has no "
+            "room for the draft head beside the model and this context. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -7046,7 +7055,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
-        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
+        "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
+        "PyTorch and this install has none; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -8403,6 +8413,7 @@ class AudioCatalogModel(BaseModel):
     workflows: List[
         Literal["speak", "clone", "edit", "convert", "music", "separate", "transcribe"]
     ] = Field(default_factory = list)
+    tools: Dict[str, str] = Field(default_factory = dict)
     description: Optional[str] = None
     languages: Optional[List[str]] = None
     status: Optional[Literal["supported", "community", "experimental", "testing", "wip"]] = None
@@ -8412,8 +8423,14 @@ class AudioCatalogModel(BaseModel):
     # The smallest variant a GPU runs: a row fits a card when that variant does.
     smallest_size_bytes: Optional[int] = None
     smallest_estimated_resident_gb: Optional[float] = None
+    sings: Optional[bool] = None
     downloaded: bool = False
+    downloaded_tools: List[str] = Field(default_factory = list)
     unsupported_reason: Optional[str] = None
+    downloads: Optional[int] = None
+    likes: Optional[int] = None
+    last_modified: Optional[str] = None
+    gated: bool = False
 
 
 class AudioCatalogResponse(BaseModel):
@@ -8423,6 +8440,13 @@ class AudioCatalogResponse(BaseModel):
     fetched_at: float
     runtime_specs: bool = False
     models: List[AudioCatalogModel] = Field(default_factory = list)
+
+
+class AudioSearchResponse(BaseModel):
+    """Community audio.cpp models found on the Hub, beyond the catalog's."""
+
+    models: List[AudioCatalogModel] = Field(default_factory = list)
+    pending: int = 0
 
 
 class AudioGalleryListResponse(BaseModel):

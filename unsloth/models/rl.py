@@ -4059,7 +4059,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             # Vision rows skip TRL's preparation (it cuts text rows), so the collator cuts them.
             data_collator_check += (
                 "    from unsloth.trainer import _collator_within\n"
-                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length)\n"
+                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length, "
+                "getattr(args, 'completion_only_loss', None))\n"
             )
         extra_args += data_collator_check
 
@@ -5305,10 +5306,15 @@ def _allow_list_train_dataset(function, source, trainer_file):
 
 # TRL >= 1.0 DPOTrainer / >= 1.10 KTOTrainer copy the default adapter into a "ref" adapter.
 _DPO_REF_ADAPTER_BLOCK = re.compile(
-    r"^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
-    r"(?:default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
-    r"(?P<body>.*?ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
-    flags = re.DOTALL | re.MULTILINE,
+    r"^(?P<indent>[ \t]*)"
+    r"(?:ref_config[ \t]*=[ \t]*default_config[ \t]*\n"
+    r"(?:(?P=indent)(?!model\.add_adapter\b)[^\n]*\n)*"
+    r"(?P=indent))?"
+    r"model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
+    r"(?:ref_config|default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
+    r"(?P<body>(?:(?:(?P=indent)[^\n]*|[ \t]*)\n)*?"
+    r"(?P=indent)[ \t]*ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
+    flags = re.MULTILINE,
 )
 
 
@@ -5405,7 +5411,23 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
             f"{indent}if not self._unsloth_base_reference:\n{body}"
         )
 
-    return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+    # TRL 1.21 counts an unchanged modules_to_save as trained; Unsloth's check does not.
+    init = init.replace(
+        "not is_adapter_zero_initialized(model)",
+        'not self.__dict__.setdefault("_unsloth_base_reference", '
+        f"_unsloth_tp_skip_ref_adapter(model, {trainer!r}))",
+    )
+    guarded, found = _DPO_REF_ADAPTER_BLOCK.subn(_guard, init, count = 1)
+    if (
+        not found
+        and re.search(r"\.add_adapter\(\s*[\"']ref[\"']", init)
+        or "is_adapter_zero_initialized(" in guarded
+    ):
+        logger.warning(
+            f"Unsloth: this TRL version builds the reference of {trainer} in a new way. A run resumed from a "
+            "checkpoint may score against another reference model. Use the TRL version that Unsloth installs."
+        )
+    return guarded
 
 
 def _patch_base_reference_resume(cls):
@@ -8424,8 +8446,8 @@ def _patch_async_distill_head_matmul(module):
 
 
 # TRL >= 1.19 multi-teacher: a rank with no teacher-scored token has bf16 stats, so all_reduce mixes dtypes.
-_ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
-    "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
+_ASYNC_DISTILL_EMPTY_TEACHER_STATS = re.compile(
+    r"local_per_teacher_stats = (hidden_valid|hidden_states)\.new_zeros\(3 \* num_teachers\)"
 )
 # `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
 _ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
@@ -8442,14 +8464,13 @@ def _patch_async_distill_teacher_stats(trainer_class):
     if not callable(compute_loss) or getattr(compute_loss, "_unsloth_teacher_stats_fp32", False):
         return
     source = textwrap.dedent(inspect.getsource(compute_loss))
-    if source.count(_ASYNC_DISTILL_EMPTY_TEACHER_STATS) != 1 or "super()" in source:
+    if len(_ASYNC_DISTILL_EMPTY_TEACHER_STATS.findall(source)) != 1 or "super()" in source:
         logger.info(
             "Unsloth: TRL's AsyncDistillation _compute_loss changed; kept its per-teacher stats."
         )
         return
-    source = source.replace(
-        _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
-        "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
+    source = _ASYNC_DISTILL_EMPTY_TEACHER_STATS.sub(
+        r"local_per_teacher_stats = \1.new_zeros(3 * num_teachers, dtype = torch.float32)", source
     )
     for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
         if source.count(old) == 1:

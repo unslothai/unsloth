@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional, Sequence
 
 _REF_MAPS = ("files", "optional_files", "tensors", "optional_tensors")
@@ -80,6 +80,47 @@ def available(
     return _ordered(
         tuple(p for p in _packages(packages) if all(_listed(f, prefix) in names for f in p.files))
     )
+
+
+def with_new_folders(
+    packages: Optional[Sequence[SpecPackage]], present: Iterable[str]
+) -> tuple[SpecPackage, ...]:
+    known = _packages(packages)
+    names = _names(present)
+    taken = {p.strip_prefix for p in known}
+    found = []
+    for package in known:
+        parent, _sep, leaf = package.strip_prefix.rpartition("/")
+        if not parent or leaf not in _local(package.strip_prefix, package.primary):
+            continue
+        for folder in sorted(
+            {n[len(parent) + 1 :].split("/", 1)[0] for n in names if n.startswith(parent + "/")}
+        ):
+            root = f"{parent}/{folder}"
+            files = tuple(
+                f"{root}/{_local(package.strip_prefix, f).replace(leaf, folder)}"
+                for f in package.files
+            )
+            if root in taken or not all(f in names for f in files):
+                continue
+            taken.add(root)
+            found.append(
+                replace(
+                    package,
+                    id = package.id.replace(_id_words(leaf), _id_words(folder)),
+                    display_name = f"{folder} {package.precision.upper()}".strip(),
+                    files = files,
+                    strip_prefix = root,
+                    default = False,
+                    recommended = False,
+                    primary = files[package.files.index(package.primary)],
+                )
+            )
+    return (*known, *found)
+
+
+def _id_words(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower())
 
 
 def variant_keys(packages: Optional[Sequence[SpecPackage]]) -> dict[str, str]:
@@ -173,7 +214,12 @@ def _in_folder(package: SpecPackage, folder: str) -> bool:
 
 
 def _ordered(packages: tuple[SpecPackage, ...]) -> tuple[SpecPackage, ...]:
-    return tuple(sorted(packages, key = lambda p: (not p.recommended, not p.default)))
+    return tuple(
+        sorted(
+            packages,
+            key = lambda p: (not p.recommended, not p.default, "multilingual" not in p.id.lower()),
+        )
+    )
 
 
 def _packages(packages: Any) -> tuple[SpecPackage, ...]:
