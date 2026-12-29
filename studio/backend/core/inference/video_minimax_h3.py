@@ -667,10 +667,10 @@ def h3_diffusers_preload_host_shortfall(
     released_gb: Optional[float] = None,
     adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
-    large_pc_too: bool = False,
+    large_pc_small_plan: Optional[bool] = None,
 ) -> Optional[str]:
     """released_gb lowers the floor, but then only free RAM counts: so small a host is killed if others hold the rest.
-    ``large_pc_too``: a PC of 40 GB or more is judged by its free RAM as well."""
+    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -687,7 +687,7 @@ def h3_diffusers_preload_host_shortfall(
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
     large = max(total_gb, capacity_gb) + 0.5 >= floor_gb
-    if large and not large_pc_too:
+    if large and large_pc_small_plan is None:
         return None
     need_gb = floor_gb
     if released_gb is not None:
@@ -695,11 +695,9 @@ def h3_diffusers_preload_host_shortfall(
             released_gb,
             adapter_gb = adapter_gb,
             budgeted_pins = True,
-            small = True if large else None,
+            small = large_pc_small_plan if large else None,
         )
-    if large and need_gb >= floor_gb:
-        return None
-    if need_gb < floor_gb and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
+    if (large or need_gb < floor_gb) and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
         if capacity_gb + 0.5 >= need_gb:
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."

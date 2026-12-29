@@ -186,9 +186,6 @@ def test_where_it_was_not_measured_nothing_changes(host, card, monkeypatch, case
     elif case == "floor switch":
         monkeypatch.setenv(small_pc.ENV, "0")
     assert _settled(monkeypatch, USABLE[12], quantised = case != "bf16") is False
-    if case != "bf16":
-        host(total_gb = TOTAL, available_gb = 15.0)
-        small_pc._gate()
 
 
 @pytest.mark.parametrize("total_mib", [8188, 12282, 16376])
@@ -217,4 +214,37 @@ def test_a_card_that_keeps_more_than_foreseen_may_load(host, card, free_gb):
     """The prediction leaves out what a card without a desktop gives back: such a PC rendered, so it still loads."""
     host(total_gb = TOTAL, available_gb = free_gb)
     card(24564)
+    small_pc._gate()
+
+
+@pytest.mark.parametrize(
+    "case, needs, loads_from",
+    [
+        ("Windows", 40, 36.0),
+        ("WSL2", 36, 36.0),
+        ("AMD", 32, 31.8),
+        ("AMD without a small plan", 40, 39.5),
+        ("switch", 36, 36.0),
+    ],
+)
+def test_where_only_the_usual_plan_exists_the_refusal_comes_before_the_load(
+    host, card, monkeypatch, case, needs, loads_from
+):
+    """On main these loads took minutes, then every clip was refused."""
+    card(16304 if case == "AMD" else 12282)
+    if case == "Windows":
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
+    elif case == "WSL2":
+        monkeypatch.setattr(small_pc.path_utils, "_is_wsl", lambda: True)
+    elif case == "switch":
+        monkeypatch.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
+    else:
+        small_pc._radeon(monkeypatch, "gfx1201" if case == "AMD" else "gfx1100")
+    host(total_gb = TOTAL, available_gb = 30.0)
+    with pytest.raises(RuntimeError, match = f"needs about {needs} GB of free system RAM.*GGUF"):
+        small_pc._gate()
+    host(total_gb = TOTAL, available_gb = loads_from - 0.5 - 0.6)  # 0.5: what the process holds
+    with pytest.raises(RuntimeError, match = "was not downloaded or loaded"):
+        small_pc._gate()
+    host(total_gb = TOTAL, available_gb = loads_from)
     small_pc._gate()

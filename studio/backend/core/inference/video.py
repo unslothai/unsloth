@@ -1674,31 +1674,47 @@ def _h3_free_ram_decides() -> bool:
 
 # The card gives back more at a clip than a load foresees (the prediction allows for a desktop's own memory).
 _H3_UNFORESEEN_RELEASE_GB = 2.5
+# Windows takes RAM back from idle programs while a model loads. Not measured: a PC in this band still loads.
+_H3_WINDOWS_RECLAIM_GB = 4.0
 
 
 def _h3_large_pc_shortfall(fam: Any, target: Any, **request: Any) -> Optional[str]:
     """The refusal of a load whose every clip would be refused, on a PC of 40 GB or more."""
     try:
         from .gpu_residency import outgoing_server_host_bytes
-        from .video_minimax_h3 import h3_host_capacity_bytes, h3_small_plan_wanted
+        from .video_minimax_h3 import (
+            H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB,
+            h3_host_capacity_bytes,
+            h3_host_total_bytes,
+            h3_predicted_released_gb,
+            h3_released_host_ram_gb,
+            h3_small_plan_wanted,
+        )
 
-        if not _h3_free_ram_decides():
+        if h3_host_total_bytes() / 1e9 < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
             return None
         outgoing = outgoing_server_host_bytes()
         capacity_gb = h3_host_capacity_bytes(outgoing) / 1e9
-        if h3_small_plan_wanted(capacity_gb, 0.0) is not None:
+        if capacity_gb >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
             return None
-        released_gb = _h3_load_released_gb(fam, target, **request)
-        if (
-            released_gb is None
-            or h3_small_plan_wanted(capacity_gb, released_gb + _H3_UNFORESEEN_RELEASE_GB)
-            is not None
-        ):
+        card_gb = _h3_streamed_load_card_gb(fam, target, **request)
+        if card_gb is None:
             return None
+        released_gb = h3_predicted_released_gb(card_gb) or 0.0
+        small = _h3_free_ram_decides()
+        most_gb = released_gb + _H3_UNFORESEEN_RELEASE_GB
+        if small:
+            if h3_small_plan_wanted(capacity_gb, most_gb) is not None:
+                return None
+        else:
+            released_gb = most_gb if _h3_released_floor_applies(target.torch_device) else 0.0
+            slack_gb = _H3_WINDOWS_RECLAIM_GB if platform.system() == "Windows" else 0.5
+            if capacity_gb + slack_gb >= h3_released_host_ram_gb(released_gb, small = False):
+                return None
     except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
         return None
     return _h3_preload_host_shortfall(
-        target, released_gb = released_gb, outgoing_bytes = outgoing, large_pc_too = True
+        target, released_gb = released_gb, outgoing_bytes = outgoing, large_pc_small_plan = small
     )
 
 
@@ -1774,30 +1790,36 @@ def _h3_default_clip_release_gb(
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
     """Released GB sized on the card's total (the model loaded now is evicted first); None keeps the whole floor."""
     try:
-        from .diffusion_memory import snapshot_device_memory
-        from .video_minimax_h3_te import h3_te_stream_enabled
-
-        speed = resolve_speed_mode(
-            request.get("speed_mode"), is_gguf = False, dense_default = SPEED_DEFAULT
-        )
-        if speed == SPEED_OFF or not h3_te_stream_enabled():
-            return None
         if not _h3_released_floor_applies(target.torch_device):
             return None
-        memory = snapshot_device_memory(target)
-        te_scheme, scheme = _h3_load_schemes(fam, target, **request)
-        if memory.memory_kind != "discrete_vram" or te_scheme is None or scheme is None:
-            return None
-        total = int(memory.total_mib) << 20
-        usable = total - _user_reserve_bytes(target.device, total)
-        others = _h3_others_bytes(
-            fam, fam.bf16_components_gb, te_scheme = te_scheme, dtype = target.dtype, rotating = True
-        )
-        if _h3_dense_denoiser_fits((int(h3_transformer_resident_gb(scheme) * 1e9), others), usable):
-            return None
-        return _h3_kept_at_load_gb(usable / 1e9)
+        card_gb = _h3_streamed_load_card_gb(fam, target, **request)
+        return None if card_gb is None else _h3_kept_at_load_gb(card_gb)
     except Exception:  # noqa: BLE001 -- unanswerable keeps the whole floor
         return None
+
+
+def _h3_streamed_load_card_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
+    """Usable GB of a discrete card for a quantised load that streams from RAM; None for any other load."""
+    from .diffusion_memory import snapshot_device_memory
+    from .video_minimax_h3_te import h3_te_stream_enabled
+
+    speed = resolve_speed_mode(
+        request.get("speed_mode"), is_gguf = False, dense_default = SPEED_DEFAULT
+    )
+    if speed == SPEED_OFF or not h3_te_stream_enabled():
+        return None
+    memory = snapshot_device_memory(target)
+    te_scheme, scheme = _h3_load_schemes(fam, target, **request)
+    if memory.memory_kind != "discrete_vram" or te_scheme is None or scheme is None:
+        return None
+    total = int(memory.total_mib) << 20
+    usable = total - _user_reserve_bytes(target.device, total)
+    others = _h3_others_bytes(
+        fam, fam.bf16_components_gb, te_scheme = te_scheme, dtype = target.dtype, rotating = True
+    )
+    if _h3_dense_denoiser_fits((int(h3_transformer_resident_gb(scheme) * 1e9), others), usable):
+        return None
+    return usable / 1e9
 
 
 def _h3_unified_pool_holds_whole_set(
