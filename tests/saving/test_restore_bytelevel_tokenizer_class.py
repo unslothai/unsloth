@@ -71,6 +71,35 @@ def test_bytelevel_llama_uses_portable_class_and_preserves_ids(tmp_path, source_
     assert reloaded.decode(expected) == tokenizer.decode(expected)
 
 
+@pytest.mark.parametrize("source_class", ["GPT2Tokenizer", "GPT2TokenizerFast"])
+def test_gpt2_class_keeps_the_pre_tokenizer_of_the_model(tmp_path, source_class):
+    # Granite 4 and Phi-4-mini declare GPT2Tokenizer, but their tokenizer.json splits text differently.
+    backend = _backend()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, unk_token = "<unk>")
+    probe = "test test"
+    merged = tokenizer.encode(probe, add_special_tokens = False)
+    backend.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split("s", "isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
+        ]
+    )
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, unk_token = "<unk>")
+    expected = tokenizer.encode(probe, add_special_tokens = False)
+    assert expected != merged
+    tokenizer.save_pretrained(tmp_path)
+    config_path = tmp_path / "tokenizer_config.json"
+    config = json.loads(config_path.read_text(encoding = "utf-8"))
+    config["tokenizer_class"] = "TokenizersBackend"
+    config_path.write_text(json.dumps(config), encoding = "utf-8")
+
+    _restore()(tokenizer, tmp_path, source_class = source_class)
+
+    reloaded = AutoTokenizer.from_pretrained(tmp_path)
+    assert reloaded.encode(probe, add_special_tokens = False) == expected
+    assert sorted(reloaded(probe)) == ["attention_mask", "input_ids"]
+
+
 @pytest.mark.parametrize(
     "source_class,bytelevel", [("LlamaTokenizer", False), ("Qwen2Tokenizer", True)]
 )

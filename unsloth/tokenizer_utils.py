@@ -299,7 +299,7 @@ _BACKEND_IDS_PROBE = (
     "Hello world! def f(x): return x**2  # code\n你好 éè Αβγ 12345.678 नमस्ते दुनिया open(path):\n"
 )
 # v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (#21115).
-_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer"))
+_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "GPT2Tokenizer", "Qwen2Tokenizer"))
 
 
 def _backend_roundtrip(backend, text):

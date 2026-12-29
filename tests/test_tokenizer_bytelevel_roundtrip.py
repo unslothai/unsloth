@@ -321,7 +321,11 @@ QWEN_CORPUS = ["नमस्ते दुनिया ภาษาไทย caf�
 QWEN_PROBE = "नमस्ते दुनिया ภาษาไทย"
 
 
-def _write_qwen_dir(path, regex):
+def _write_qwen_dir(
+    path,
+    regex,
+    tokenizer_class = "Qwen2Tokenizer",
+):
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Sequence(
         [
@@ -339,7 +343,7 @@ def _write_qwen_dir(path, regex):
     path.mkdir(parents = True, exist_ok = True)
     tok.save(str(path / "tokenizer.json"))
     config = {
-        "tokenizer_class": "Qwen2Tokenizer",
+        "tokenizer_class": tokenizer_class,
         "eos_token": "<|im_end|>",
         "pad_token": "<|endoftext|>",
         "unk_token": None,
@@ -367,6 +371,15 @@ def test_qwen35_mark_regex_survives_qwen2_tokenizer_load(tmp_path):
         tok.save_pretrained(str(tmp_path / "saved"))
         saved = json.loads((tmp_path / "saved" / "tokenizer.json").read_text())
         assert saved["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] == QWEN35_REGEX
+
+
+def test_phi4_split_regex_survives_gpt2_tokenizer_load(tmp_path):
+    # unsloth/phi-4 is a llama model that declares GPT2Tokenizer.
+    path = _write_qwen_dir(tmp_path / "phi4", QWEN35_REGEX, tokenizer_class = "GPT2Tokenizer")
+    reference = _reference_ids(path, QWEN_PROBE)
+    if TRANSFORMERS_V5:
+        assert _ids(AutoTokenizer.from_pretrained(path), QWEN_PROBE) != reference
+    assert _ids(tu.load_correct_tokenizer(path), QWEN_PROBE) == reference
 
 
 def test_qwen2_regex_tokenizer_is_untouched(tmp_path):

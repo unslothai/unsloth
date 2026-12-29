@@ -1309,6 +1309,11 @@ def _restore_source_tokenizer_class(
             source_class = _source_tokenizer_class(tokenizer, token = token)
         if source_class is None:
             source_class = "PreTrainedTokenizerFast"
+        # On transformers v5 GPT2Tokenizer replaces the pre-tokenizer of tokenizer.json with its own.
+        if source_class in ("GPT2Tokenizer", "GPT2TokenizerFast"):
+            source_class = "PreTrainedTokenizerFast"
+            # The v4 portable class would add token_type_ids, which generate() refuses.
+            config.setdefault("model_input_names", ["input_ids", "attention_mask"])
         if source_class in ("LlamaTokenizer", "LlamaTokenizerFast"):
             source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
             backend = getattr(source_tokenizer, "_tokenizer", None)
@@ -1357,6 +1362,7 @@ def _preserve_repaired_tokenizer_class(
         if config.get("tokenizer_class") == "PreTrainedTokenizerFast":
             return
         config["tokenizer_class"] = "PreTrainedTokenizerFast"
+        config.setdefault("model_input_names", ["input_ids", "attention_mask"])
         with open(tokenizer_config, "w", encoding = "utf-8") as file:
             json.dump(config, file, indent = 2, ensure_ascii = False)
             file.write("\n")
