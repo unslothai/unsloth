@@ -272,7 +272,12 @@ def test_the_small_tile_also_serves_macs_and_references(shared_norm, monkeypatch
     engine = SimpleNamespace(binary = "shared")
     monkeypatch.setattr(sys, "platform", "linux")
     assert backend_mod._vae_tile(state, engine, 1536, 640) == (1536, 640, None)
-    assert backend_mod._vae_tile(state, engine, 1536, 1536, True) == (1536, 560, 0.12857)
+    # A reference photo stays whole in the tile of the load, strips would cut it.
+    assert backend_mod._vae_tile(state, engine, 1536, 1536, True) is None
+    assert backend_mod._vae_tile(state, engine, 1536, 640, True) is None
+    # A smaller tile cuts it anyway: strips are the better cut there.
+    room = SimpleNamespace(**{**vars(state), "offload_flags": (*FLAGS, "512")})
+    assert backend_mod._vae_tile(room, engine, 1024, 1024, True) == (1024, 256, 0.25)
     monkeypatch.setattr(sys, "platform", "darwin")
     assert backend_mod._vae_tile(state, engine, 1536, 1536) == (1536, 560, 0.12857)
     # It fits, but its price on Metal is not known.

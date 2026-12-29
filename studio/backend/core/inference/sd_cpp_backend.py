@@ -4319,6 +4319,7 @@ def _vae_tile(
         width,
         height,
         whole = not (has_refs or sys.platform == "darwin"),
+        refs = has_refs,
     )
 
 
