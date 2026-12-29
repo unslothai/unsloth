@@ -190,10 +190,11 @@ def load_picture(path: str, resolution: int):
     import numpy as np
     import torch
     from PIL import Image
+    from core.inference.mcp_images import flattened_rgb
     from utils.upright import open_upright
 
     with open_upright(path) as im:
-        image = im.convert("RGB")
+        image = flattened_rgb(im, background = (255, 255, 255))
     w, h = canvas_for(image.width, image.height, resolution)
     scale = max(w / image.width, h / image.height)
     sw, sh = max(w, math.ceil(image.width * scale)), max(h, math.ceil(image.height * scale))

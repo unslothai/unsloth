@@ -210,7 +210,7 @@ def shared_pc(pc, monkeypatch):
         **load_kwargs,
     ):
         monkeypatch.setattr(bk.sys, "platform", system)
-        share = own * GIB
+        share = int(own * GIB)
         if system == "win32":
             monkeypatch.setattr(
                 LlamaCppBackend,
@@ -255,6 +255,26 @@ def test_a_small_share_keeps_the_plan_by_free_ram(shared_pc, own):
     assert flags[:2] == ("--offload-to-cpu", "--clip-on-cpu") and "--vae-on-cpu" not in flags
     assert flags[flags.index("--vae-tile-size") + 1] == "1024"
     assert len(asked) == 1
+
+
+def test_a_linux_radeon_is_not_judged_by_the_little_it_reserves(shared_pc):
+    # Radeon 8060S (gfx1151) with 318 of 512 MiB free beside 101131 MiB of RAM: read as a card of -1218 MiB.
+    flags, _ = shared_pc(0.5, "linux", used = 194, shared = 65_536, spare_mib = 101_131)
+    assert flags == shared_pc(0.5, used = 194, shared = 65_536, spare_mib = 101_131)[0]
+    assert "--vae-on-cpu" not in flags and flags[flags.index("--vae-tile-size") + 1] == "1024"
+
+
+@pytest.mark.parametrize("free_mib, on_card", [(1_700, False), (15_000, True)])
+def test_a_separate_linux_radeon_is_judged_by_its_own_memory(pc, monkeypatch, free_mib, on_card):
+    from core.inference import video_minimax_h3
+
+    monkeypatch.setattr(
+        video_minimax_h3,
+        "amdgpu_vram_reading",
+        lambda *_a, **_k: (int(free_mib) << 20, 16_384 << 20),
+    )
+    flags, _ = pc([_row(0, 1_700 if on_card else 15_000)])
+    assert ("--vae-on-cpu" not in flags) is on_card
 
 
 def test_a_small_share_with_little_ram_left_decodes_on_the_processor(shared_pc):

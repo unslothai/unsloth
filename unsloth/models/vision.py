@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._no_network import loads_without_network
 import torch
 from transformers import (
     BitsAndBytesConfig,
@@ -3370,6 +3371,7 @@ from .loader_utils import (
     _load_pretrained_tokenizer_fast,
     _mark_loaded_revision,
     _offline_aware_load,
+    repos_loaded_instead,
 )
 
 
@@ -5121,6 +5123,7 @@ def _give_loading_attributes(config_class):
 
 class FastBaseModel:
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @_offline_aware_load
     def from_pretrained(
         model_name = "unsloth/Llama-3.2-1B-Instruct",
@@ -7544,7 +7547,14 @@ class FastBaseModel:
         # Only a regex generated here may be widened to expert submodules below.
         _target_modules_auto_regex = False
         _target_modules_from_explicit_list = False
-        if target_modules is None or target_modules == "all-linear":
+        # Whisper and Speech2Text fc1 / fc2 have no MLP parent, so get_peft_regex misses them.
+        _peft_expands = (
+            target_modules == "all-linear"
+            and getattr(model.config, "model_type", None) in ("whisper", "speech_to_text")
+            and _is_speech_forward(model)
+            and model.get_output_embeddings() is not None
+        )
+        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
             target_modules = get_peft_regex(
                 model,
                 finetune_vision_layers = finetune_vision_layers,

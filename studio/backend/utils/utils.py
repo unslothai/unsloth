@@ -10,7 +10,7 @@ import time
 from loggers import get_logger
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 import shutil
 import tempfile
 from utils.paths.path_utils import is_appledouble_metadata
@@ -110,7 +110,12 @@ def _stdlib_proxy_for_url(url: str) -> Optional[str]:
 
 
 def hf_proxy_for_endpoint(endpoint: Optional[str] = None) -> Optional[str]:
+    from urllib.request import getproxies
+
     url = endpoint or hf_endpoint_url()
+    # Without a proxy requests has the same answer, and loads four native files for it.
+    if not getproxies():
+        return None
     try:
         from requests.utils import get_environ_proxies, select_proxy
         return select_proxy(url, get_environ_proxies(url))
@@ -344,7 +349,9 @@ _OFFLINE_CONSTANTS = (
 )
 
 
-_hub_offline_scope: "ContextVar[Optional[bool]]" = ContextVar("hub_offline_scope", default = None)
+_hub_offline_scope: "ContextVar[Union[bool, Callable[[], bool], None]]" = ContextVar(
+    "hub_offline_scope", default = None
+)
 _offline_switch_users = 0
 
 
@@ -353,7 +360,7 @@ class _OfflineSwitch:
         self.constant = constant
 
     def __bool__(self) -> bool:
-        scoped = _hub_offline_scope.get()
+        scoped = hub_offline_scope()
         if scoped is None:
             scoped = _force_offline_depth > 0
         return scoped or bool(self.constant)
@@ -398,12 +405,13 @@ def _release_offline_switch() -> None:
 
 
 def hub_offline_scope() -> Optional[bool]:
-    return _hub_offline_scope.get()
+    scoped = _hub_offline_scope.get()
+    return scoped() if callable(scoped) else scoped
 
 
 @contextmanager
-def hub_scope(offline: bool):
-    """The user's offline mode still wins over offline=False."""
+def hub_scope(offline: Union[bool, Callable[[], bool]]):
+    """The user's offline mode still wins over offline=False; a callable can go offline midway."""
     with _force_offline_lock:
         _use_offline_switch(import_all = False)
     token = _hub_offline_scope.set(offline)

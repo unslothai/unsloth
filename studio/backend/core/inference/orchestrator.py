@@ -482,8 +482,10 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "audio_family": model_info.get("audio_family"),
         "audio_options": model_info.get("audio_options"),
         "gguf_variant": model_info.get("gguf_variant"),
+        "gguf_file": model_info.get("gguf_file"),
         "precision_folder": model_info.get("precision_folder"),
         "audio_workflows": model_info.get("audio_workflows"),
+        "audio_tools": model_info.get("audio_tools"),
         "audio_reference_text": model_info.get("audio_reference_text"),
         "audio_required_inputs": model_info.get("audio_required_inputs"),
         "audio_clone": model_info.get("audio_clone"),
@@ -2436,6 +2438,9 @@ class InferenceOrchestrator:
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
+                sub_config["gguf_variant"] = (
+                    config.audio_cpp.exact_file or sub_config["gguf_variant"]
+                )
                 if audio_load_runs_on_cpu(
                     getattr(config, "audio_type", None), audio_device, config.audio_cpp
                 ):
@@ -4983,6 +4988,8 @@ class InferenceOrchestrator:
                             entry = self.models.get(expected_model)
                             if entry is not None:
                                 entry.update(resp["audio_runtime"])
+                                if entry.get("audio_cpu"):
+                                    entry.pop("audio_memory_warning", None)
 
                         if rtype == "audio_done":
                             if cancel_event is not None and cancel_event.is_set():

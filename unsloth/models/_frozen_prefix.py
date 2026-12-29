@@ -120,6 +120,12 @@ def _input_leaves(args, kwargs):
     return tree_leaves((args, kwargs))
 
 
+def _several_ranks():
+    """Ranks may swap different layers and so choose different cuts, while a replay can hold collectives."""
+    dist = torch.distributed
+    return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+
+
 def _leaf(hidden):
     """Not a leaf, so inter-layer code may write in place (Qwen3-VL DeepStack); x - zero is exact."""
     hidden = hidden.detach()
@@ -168,22 +174,22 @@ def install_frozen_prefix_skip(model):
         if torch.compiler.is_compiling():
             return None  # inside the caller's torch.compile: hook registration cannot be traced
         _restore()
-        if (
-            state["disabled"]
-            or not _enabled()
-            or not module.training
-            or not torch.is_grad_enabled()
-        ):
+        if not torch.is_grad_enabled():
+            return None  # builds no graph: keep the cut of one still waiting for its backward (DPO reference)
+        outer = model_ref()
+        swapper = getattr(outer, "_unsloth_block_swap", None)
+        # Block swap ends its step at the lowest layer of the backward, so it must know the cut.
+        end_backward_at = getattr(swapper, "end_backward_at", None)
+        if end_backward_at is not None:
+            end_backward_at(0)
+        if state["disabled"] or not _enabled() or not module.training:
             return None
         if any(
             isinstance(x, torch.Tensor) and x.requires_grad for x in _input_leaves(args, kwargs)
         ):
             return None
-        outer = model_ref()
-        if outer is None:
+        if outer is None or (swapper is not None and (end_backward_at is None or _several_ranks())):
             return None
-        if getattr(outer, "_unsloth_block_swap", None) is not None:
-            return None  # block swap streams the frozen blocks around their checkpoint replay
         if state["stacks"] is None:
             state["stacks"] = _decoder_stacks(outer)
             state["heads"] = _head_parameters(outer)
@@ -191,6 +197,10 @@ def install_frozen_prefix_skip(model):
         if plan is None:
             return None
         stack, k = plan
+        if swapper is not None and (
+            getattr(stack, "_unsloth_block_swap", None) is not swapper or not end_backward_at(k)
+        ):
+            return None
         flags, handles = [], []
         for layer in stack[:k]:
             # A kept layer reads False: save the underlying flag so restoring does not disable checkpointing.

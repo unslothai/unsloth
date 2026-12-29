@@ -1585,6 +1585,92 @@ def test_a_copy_is_never_deleted_through_a_link(env, tmp_path):
     assert copy.exists()
 
 
+def _save_messages(
+    chat,
+    *deleted,
+    stored = (),
+):
+    from routes import chat_history
+
+    kept = [m for m in studio_db.list_chat_messages(chat) if m["id"] not in deleted]
+    payload = chat_history.ChatMessageSyncRequest(
+        messages = kept,
+        pruneMissing = bool(deleted),
+        deletedMessageIds = list(deleted),
+        storedMessageIds = list(stored),
+    )
+    chat_history.replace_thread_messages(chat, payload, True, "u")
+
+
+def _reply(chat, question):
+    message = {"id": f"{chat}-reply", "threadId": chat, "parentId": question, "role": "assistant"}
+    content = [{"type": "text", "text": "940 euros"}]
+    studio_db.upsert_chat_message({**message, "content": content, "createdAt": 5})
+    return message["id"]
+
+
+@pytest.mark.parametrize("place", ["chat", "project", "own folder", "account", "account project"])
+def test_a_deleted_question_leaves_no_copy_of_its_file(env, place):
+    from utils.account_context import AccountContext, run_as
+
+    project = "p1" if place in ("project", "own folder", "account project") else None
+
+    def check():
+        if place == "account project":
+            studio_db.upsert_chat_project(
+                {"id": "p1", "name": "Bob's", "createdAt": 1, "updatedAt": 1}
+            )
+        copy = _attach(env, "c1", project)
+        beside = _attach(env, "c1", project, data = b"plan\n", name = "plan.txt")
+        mine = copy.parents[2] / "lease.txt"
+        mine.write_bytes(copy.read_bytes())
+        _save_messages("c1", "c1-lease.txt", _reply("c1", "c1-lease.txt"))
+        assert not copy.exists()
+        assert beside.exists() and mine.exists()
+
+    if place == "own folder":
+        _use_repo(env)
+    if place.startswith("account"):
+        run_as(AccountContext("b" * 32, "bob", "user"), check)
+    else:
+        check()
+
+
+def test_a_copy_stays_until_the_last_question_with_the_file_is_deleted(env):
+    copy = _attach(env, "c1")
+    question = studio_db.list_chat_messages("c1")[0]
+    studio_db.upsert_chat_message({**question, "id": "edited", "createdAt": 2})
+    studio_db.fork_chat_thread("c1", question["id"], "fork", 3, lambda: "forked")
+    _attach(env, "c2")
+    for chat, message in [("c1", question["id"]), ("c1", "edited"), ("fork", "forked")]:
+        _save_messages(chat, message)
+        assert copy.exists()
+    _save_messages("c2", "c2-lease.txt")
+    assert not copy.exists()
+
+
+def test_a_save_that_deletes_no_question_keeps_every_copy(env):
+    copy = _attach(env, "c1")
+    studio_db.upsert_chat_project({"id": "p2", "name": "Old", "createdAt": 1, "updatedAt": 1})
+    left_behind = _attach(env, "c2", "p2")
+    studio_db.update_chat_thread("c2", {"projectId": None})
+    reply = _reply("c1", "c1-lease.txt")
+    _save_messages("c1")
+    with pytest.raises(HTTPException) as refused:
+        _save_messages("c1", "c1-lease.txt", stored = ["gone"])
+    assert refused.value.status_code == 409
+    _save_messages("c1", reply)
+    _save_messages("c1", reply)
+    assert copy.exists() and left_behind.exists()
+
+
+def test_an_edited_copy_outlives_its_question(env):
+    copy = _attach(env, "c1")
+    copy.write_text("940 euros, paid\n")
+    _save_messages("c1", "c1-lease.txt")
+    assert copy.read_text() == "940 euros, paid\n"
+
+
 def test_windows_cmd_isolated_keeps_cmd_in_auto_for_the_users_folder(env, monkeypatch):
     from core.inference import os_sandbox
 

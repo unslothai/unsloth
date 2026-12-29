@@ -1223,6 +1223,7 @@ class _MlxState:
     gguf_path: Optional[str] = None
     hf_token: Optional[str] = None
     loras: tuple = ()
+    lora_files: dict = field(default_factory = dict)
     load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
@@ -2224,14 +2225,22 @@ class MlxDiffusionBackend:
                 f"({', '.join(bad)}); use a .safetensors adapter, or the native engine."
             )
         desired = tuple((r.path, float(r.weight)) for r in resolved)
-        if desired == state.loras:
+        paths = [path for path, _weight in desired]
+        replaced = diffusion_lora.replaced_files(state.lora_files, paths)
+        if desired == state.loras and not replaced:
             return
-        state.loras = ()
+        state.loras, state.lora_files = (), {}
+        files = {p: s for p in paths if (s := diffusion_lora.file_stamp(p)) is not None}
         try:
             runtime.apply_loras(state.model, list(desired))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400; the base layers are restored
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
-        state.loras = desired
+        try:
+            diffusion_lora.refuse_rewritten(files)
+        except diffusion_lora.LoraSelectionError:
+            runtime.apply_loras(state.model, [])
+            raise
+        state.loras, state.lora_files = desired, files
 
     def generate_progress(self) -> dict[str, Any]:
         gen = self._gen

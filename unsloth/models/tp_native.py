@@ -6746,6 +6746,40 @@ def _full_many(entries):
     return gathered
 
 
+_CPU_PART_BYTES = 128 * 2**20
+
+
+def _full_to_cpu(entries, keep = True):
+    entries = list(entries)
+    sharded = [t for t, _, _ in entries if _is_dtensor(t)]
+    coalesced = _coalesce_agreed(sharded)
+    out, part, size = [], [], 0
+
+    def flush():
+        nonlocal part, size
+        if coalesced:
+            from .coalesced_gather import coalesced_full_tensors
+            fulls = coalesced_full_tensors([t for t, _, _ in part], fallback = _full)
+            fulls = [
+                _full_layout(full, t, p, l) if _is_dtensor(t) else full
+                for full, (t, p, l) in zip(fulls, part)
+            ]
+        else:
+            fulls = [_full(*entry) for entry in part]
+        out.extend(full.detach().cpu() if keep else None for full in fulls)
+        part, size = [], 0
+
+    for entry in entries:
+        # Whole-tensor size, known to every rank: all ranks cut the same parts.
+        n = entry[0].numel() * entry[0].element_size() if coalesced else _CPU_PART_BYTES
+        if part and size + n > _CPU_PART_BYTES:
+            flush()
+        part.append(entry)
+        size += n
+    flush()
+    return out
+
+
 def tp_full_state_dict(
     model,
     adapters_only = False,
@@ -6788,7 +6822,11 @@ def tp_full_state_dict(
     return {key: full.detach() for key, full in zip(entries, fulls)}
 
 
-def _peft_state_dict(model, **kwargs):
+def _peft_state_dict(
+    model,
+    _keep = True,
+    **kwargs,
+):
     """Local tensors stay by reference: PEFT reruns its selection in save_pretrained and must see the same model."""
     import inspect
 
@@ -6822,9 +6860,11 @@ def _peft_state_dict(model, **kwargs):
         )
     layouts = _param_layouts(model)
     keys = [key for key, value in raw.items() if not _is_dtensor(value) or key in wanted]
+    shards = [key for key in keys if _is_dtensor(raw[key])]
     with torch.no_grad():
-        fulls = _full_many((raw[key], raw[key], layouts.get(id(raw[key]))) for key in keys)
-    return {key: full.detach() for key, full in zip(keys, fulls)}
+        fulls = _full_to_cpu([(raw[k], raw[k], layouts.get(id(raw[k]))) for k in shards], _keep)
+    whole = dict(zip(shards, fulls))
+    return {key: whole[key] if key in whole else raw[key].detach() for key in keys}
 
 
 def save_tp_adapter(model, save_directory, **kwargs):
@@ -6855,9 +6895,9 @@ def save_tp_adapter(model, save_directory, **kwargs):
     from .frozen_table_provenance import install as _install_table_provenance
 
     _install_table_provenance()
-    state = _peft_state_dict(model, **kwargs)
     rank = dist.get_rank() if dist.is_initialized() else 0
     kwargs.setdefault("is_main_process", rank == 0)
+    state = _peft_state_dict(model, _keep = kwargs["is_main_process"], **kwargs)
 
     def write():
         if kwargs["is_main_process"]:
@@ -9346,6 +9386,9 @@ def tp_trainer_setup(
         copies = _tp_rollout_copies(data_size, data_rank)
         trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
         _tp_share_grpo_rollout(trainer, tp_mesh, copies)
+    if pipeline:
+        trainer.accelerator.__dict__["_unsloth_tp_reward_group"] = tp_mesh.get_group()
+        _tp_share_grpo_rollout(trainer, tp_mesh, tp_mesh.size())
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
         # Trainer's counter gathers over world (tp-fold): fix only the new increment, not restored counts.

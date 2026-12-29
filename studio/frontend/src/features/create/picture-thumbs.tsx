@@ -3,8 +3,9 @@
 
 import { ImageAdd01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { StripDropLine } from "@/components/gallery-strip-reorder";
 import {
   Tooltip,
   TooltipContent,
@@ -13,13 +14,15 @@ import {
 import type { LibraryItem } from "@/features/library";
 import { useLibraryThumbnail } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
+import { useStripReorder } from "@/hooks/use-strip-reorder";
 import { cn } from "@/lib/utils";
 
 import { keptExamples, useLoadedExampleMarks } from "./example-marks";
 import type { WallExample } from "./example-viewer";
 import { ExampleStripTile, ItemStripTile } from "./strip-tile";
-import { usePictures } from "./use-wall-stacks";
-import { wallName } from "./wall-items";
+import { usePictures, useRests } from "./use-wall-stacks";
+import { fileIdOf, moveOnWall } from "./wall-actions";
+import { tileMoves, wallName } from "./wall-items";
 
 export function useNearThumbnail<T extends HTMLElement>(item: LibraryItem) {
   const ref = useRef<T>(null);
@@ -174,25 +177,57 @@ export function PictureStrip({
   onFile,
   onPick,
   onExample,
+  lead,
+  onReorder,
 }: {
   active: boolean;
   current: string | null;
   examples: readonly WallExample[];
+  /** A tile shown first, after the upload tile, such as the run in progress. */
+  lead?: ReactNode;
   onFile: (file: File) => void;
   onPick: (item: LibraryItem) => void;
   onExample: (example: WallExample) => void;
+  /** Called before a picture is moved, so the page can keep what it shows. */
+  onReorder?: () => void;
 }) {
   const stacks = usePictures(active);
+  const rests = useRests(active, stacks.length > 0);
   const ready = useLibraryStore((s) => s.status === "ready");
   const { marks } = useLoadedExampleMarks(active);
   const offered =
-    ready && stacks.length === 0 ? keptExamples(examples, marks) : [];
+    ready && stacks.length === 0 && !rests ? keptExamples(examples, marks) : [];
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex(({ versions }) =>
     versions.some(({ id }) => id === current),
   );
   const refresh = useLibraryStore((s) => s.refresh);
+  const moving = useRef(false);
+  // Same order as the wall in its own order: a drop or Alt+arrow moves the whole stack.
+  const reorder = useStripReorder(
+    (id, afterId) => {
+      if (moving.current) return;
+      const stack = stacks.find(({ item }) => item.id === id);
+      if (!stack) return;
+      onReorder?.();
+      const { items } = useLibraryStore.getState();
+      moving.current = true;
+      void moveOnWall(tileMoves(stack, afterId, items))
+        .then(refresh)
+        .finally(() => {
+          moving.current = false;
+        });
+    },
+    { axis: "y", dragData: fileIdOf },
+  );
+  const reorderable = (id: string) => ({
+    tile: reorder.tileProps(id),
+    className: cn(reorder.draggingId === id && "opacity-40"),
+    cue: reorder.cue?.id === id && (
+      <StripDropLine edge={reorder.cue.edge} axis="y" />
+    ),
+  });
   const unlisted = active && current?.startsWith("image:") && at < 0;
   useEffect(() => {
     if (unlisted) void refresh();
@@ -203,7 +238,7 @@ export function PictureStrip({
         ?.querySelector("[data-current]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
-  if (stacks.length === 0 && offered.length === 0) return null;
+  if (!lead && stacks.length === 0 && offered.length === 0 && !rests) return null;
   return (
     <div className="create-rail-clear pointer-events-none absolute top-(--create-top) right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] z-20 hidden items-center py-2 beside:flex">
       <div
@@ -211,6 +246,7 @@ export function PictureStrip({
         role="toolbar"
         aria-orientation="vertical"
         aria-label="Pictures"
+        {...reorder.stripProps}
         onScroll={({ currentTarget: el }) =>
           el.scrollHeight - el.scrollTop - el.clientHeight < 200 &&
           shown < stacks.length &&
@@ -219,6 +255,7 @@ export function PictureStrip({
         className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto create-pane rounded-xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]!"
       >
         <UploadTile onFile={onFile} />
+        {lead}
         {offered.map((example) => (
           <ExampleStripTile key={example.id} example={example} active={active}>
             <button
@@ -241,15 +278,26 @@ export function PictureStrip({
         ))}
         {stacks
           .slice(0, Math.max(shown, at + 1))
-          .map(({ item, versions }, index) =>
-            index === at && versions.length > 1 ? (
+          .map(({ item, versions }, index) => {
+            const { tile, className, cue } = reorderable(item.id);
+            return index === at && versions.length > 1 ? (
               <fieldset
                 key={item.id}
+                {...tile}
                 aria-label="Versions of this picture"
-                className="-mx-1 grid min-w-0 gap-2 rounded-xl bg-muted p-1"
+                className={cn(
+                  "relative -mx-1 grid min-w-0 gap-2 rounded-xl bg-muted p-1",
+                  className,
+                )}
               >
+                {cue}
                 {versions.map((version) => (
-                  <ItemStripTile key={version.id} item={version} active={active}>
+                  <ItemStripTile
+                    key={version.id}
+                    item={version}
+                    active={active}
+                    tile={{ draggable: true, "data-drag-id": version.id }}
+                  >
                     <Thumb
                       item={version}
                       current={version.id === current}
@@ -259,11 +307,18 @@ export function PictureStrip({
                 ))}
               </fieldset>
             ) : (
-              <ItemStripTile key={item.id} item={item} active={active}>
+              <ItemStripTile
+                key={item.id}
+                item={item}
+                active={active}
+                tile={tile}
+                className={className}
+              >
                 <Thumb item={item} current={index === at} onPick={onPick} />
+                {cue}
               </ItemStripTile>
-            ),
-          )}
+            );
+          })}
       </div>
     </div>
   );

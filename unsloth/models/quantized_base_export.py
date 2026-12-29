@@ -77,32 +77,70 @@ def has_bnb_weights(model):
 
 
 def _dense_bnb_state_dict(model, dtype):
-    import bitsandbytes.functional as bnb_F
-
     print(
         "Unsloth: this model's weights are in bitsandbytes 4-bit or 8-bit, so they are written as the 16-bit values "
         "they decode to. To merge a LoRA into the original 16-bit weights instead, call save_pretrained_merged or "
         "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
     )
-    out = model.state_dict()
-    weights = {name: (param, scale) for name, param, scale in _bnb_weights(model) if name in out}
-    for key in list(out):
-        # weight.absmax, weight.quant_state.bitsandbytes__nf4
-        if key.rpartition(".")[0] in weights or key.rsplit(".", 2)[0] in weights:
-            del out[key]
-    for name, (param, scale) in weights.items():
-        base, _, _ = name.rpartition(".")
+    return dict(_dense_base_items(model, dtype, _bnb_weights(model)))
+
+
+def _dense_base_items(
+    model,
+    dtype,
+    packed,
+    *,
+    merged = None,
+):
+    from ..save import _planned_save_dtypes, _unmerged_copy
+
+    state = model.state_dict()
+    planned = _planned_save_dtypes(model, state, dtype) if merged is not None else {}
+    weights = {name: (param, scale) for name, param, scale in packed if name in state}
+    if weights:
+        import bitsandbytes.functional as bnb_F
+    for name in weights:
+        base = name.rpartition(".")[0]
+        state.pop(f"{base}.SCB", None)
+        state.pop(f"{base}.weight_format", None)
+    previous, layer = None, None
+    for name, value in state.items():
+        prefix, _, leaf = name.rpartition(".")
+        if prefix in weights or prefix.rpartition(".")[0] in weights:
+            continue
+        if merged and prefix != previous:
+            previous, layer = prefix, None
+            if prefix in merged:
+                layer = _unmerged_copy(merged[prefix])
+        if layer is not None:
+            value = getattr(layer, leaf)
+        if name not in weights:
+            yield name, value.to(planned[name]) if name in planned else value
+            continue
+        param, scale = weights[name]
+        if layer is not None:
+            param, scale = value, getattr(value, "SCB", None)
         if scale is None:
             dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
             # A fused expert stack keeps its 3D shape beside the quant state.
             dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
         else:
             dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
-        out.pop(f"{base}.SCB", None)
-        out.pop(f"{base}.weight_format", None)
-        out[name] = dense.to(device = "cpu", dtype = dtype)
-        del dense  # before the next weight is decoded
-    return out
+        yield name, dense.to(device = "cpu", dtype = dtype)
+        del dense, param
+
+
+def write_streamed_merge_base(model, directory, dtype, merged):
+    packed = list(_bnb_weights(model))
+    if not packed and not merged:
+        return False
+    from .gguf_packed import _decoded_tables_beside, _dense_shard_bytes, _write_gguf_dense_base
+
+    dtype = dtype or _export_dtype(model)
+    items = _dense_base_items(model, dtype, packed, merged = merged)
+    with saved_as_dense(model), _decoded_tables_beside(directory):
+        _write_gguf_dense_base(model, directory, dtype, _dense_shard_bytes(), state_items = items)
+    return True
 
 
 def _is_torchao(value):
@@ -268,22 +306,24 @@ def write_base_checkpoint_16bit(
         method == "torchao" and not fp8_source_checkpoint(folder, token)
     ):
         return False  # already quantized on disk: decoded from the loaded weights instead
+    from .._no_network import cache_with_the_base_of
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 
-    if _source_is_modelopt_nvfp4(model.config._name_or_path, token):
-        return False  # unsloth_zoo has no ModelOpt decode
-    merge_and_overwrite_lora(
-        _merge_base_resolver(False),
-        model = model,
-        tokenizer = tokenizer,
-        save_directory = save_directory,
-        token = token,
-        save_method = "merged_16bit",
-        output_dtype = _export_dtype(model),
-        low_disk_space_usage = True,
-        without_adapter = True,
-    )
+    with cache_with_the_base_of(model):
+        if _source_is_modelopt_nvfp4(model.config._name_or_path, token):
+            return False  # unsloth_zoo has no ModelOpt decode
+        merge_and_overwrite_lora(
+            _merge_base_resolver(False),
+            model = model,
+            tokenizer = tokenizer,
+            save_directory = save_directory,
+            token = token,
+            save_method = "merged_16bit",
+            output_dtype = _export_dtype(model),
+            low_disk_space_usage = True,
+            without_adapter = True,
+        )
     return True
 
 

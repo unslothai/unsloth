@@ -831,8 +831,9 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for module in target.modules():
             if callable(getattr(module, "finalize_packed", None)):
                 module.finalize_packed()
-        # Popped: a merged save must not name the untrained release as the base of its adapters.
         source = target.config.__dict__.pop("unsloth_source", None)
+        commit = target.config.__dict__.pop("unsloth_source_commit", None)
+        target.__dict__["_unsloth_converted_base"] = (str(path), commit)
         if source:
             target.name_or_path = target.config._name_or_path = source
         return model

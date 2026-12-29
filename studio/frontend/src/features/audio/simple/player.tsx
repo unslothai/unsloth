@@ -28,24 +28,15 @@ import { useLibraryStore } from "@/features/library/store";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
 import { useBlobSound, useItemSound } from "../records/record-sound";
-import { useClock } from "../records/clock";
+import { useClock, useGoneAfterEnd } from "../records/clock";
 import { recordTitle } from "../records/use-record";
 import { ClipArt } from "./clip-list";
 import { ANY_WAY, ICON, PlayDot, SmallButton, Voice } from "./look";
 import { Wave } from "./wave";
 
-const AFTER_END_MS = 8000;
-
 export function Player({ onOpen }: { onOpen: (item: LibraryItem) => void }) {
-  const { track, ended } = usePlayback();
-  const [gone, setGone] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another track is another player
-  useEffect(() => {
-    setGone(false);
-    if (!ended) return;
-    const timer = setTimeout(() => setGone(true), AFTER_END_MS);
-    return () => clearTimeout(timer);
-  }, [ended, track?.id]);
+  const { track } = usePlayback();
+  const gone = useGoneAfterEnd();
   if (!track || gone) return null;
   return <PlayerCard key={track.id} track={track} onOpen={onOpen} />;
 }

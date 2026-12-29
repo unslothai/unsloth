@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
-from utils.account_context import current_account, current_account_id, run_as
+from utils.account_context import (
+    current_account,
+    current_account_id,
+    run_as,
+    via_api_key_context,
+)
 import asyncio
 import json
 import re
@@ -92,6 +97,7 @@ class CreateResearchRun(BaseModel):
     recoveredGenerationId: str | None = None
     # Cancel the run once no tab has followed it for a while; stored in config to survive retry and restart.
     stopWhenUnattended: bool = False
+    pastedText: bool = False
 
     @field_validator("budgets", mode = "before")
     @classmethod
@@ -544,10 +550,12 @@ def _sanitize_config(
         "budgets": budgets,
         "websitePolicy": website_policy,
         "instructions": (payload.instructions or "").strip(),
+        **({"pastedText": True} if payload.pastedText else {}),
         # Stamped once so a run keeps its starting date past midnight or a settings change.
         "currentDate": current_date_prompt_line(request = http_request),
         "question": (payload.question or "").strip(),
         **({"stopWhenUnattended": True} if payload.stopWhenUnattended else {}),
+        **({"viaApiKey": True} if via_api_key_context() else {}),
     }
 
 
@@ -758,6 +766,7 @@ def retry_research_run(
             model_timeout_seconds = model_timeout,
             website_policy = website_policy,
             inference_request = inference_request,
+            via_api_key = via_api_key_context(),
         )
     except (db.ResearchConflictError, KeyError) as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc

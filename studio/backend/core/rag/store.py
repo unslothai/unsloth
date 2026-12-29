@@ -449,12 +449,18 @@ def get_visible_document(conn: sqlite3.Connection, document_id: str) -> dict | N
     return dict(row) if row else None
 
 
-def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str | None:
+def document_by_hash(
+    conn: sqlite3.Connection,
+    scope: str,
+    sha256: str,
+    filename: str = "",
+) -> str | None:
+    """A file in a folder matches only its own path, so removing the folder leaves a loose copy."""
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
-        "AND linked_folder_id IS NULL "
+        "AND linked_folder_id IS NULL AND filename=COALESCE(?, REPLACE(filename, '/', '')) "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (scope, sha256),
+        (scope, sha256, filename if "/" in filename else None),
     ).fetchone()
     return row["id"] if row else None
 
@@ -494,11 +500,16 @@ def set_archive_ordinal(conn: sqlite3.Connection, document_id: str, ordinal: int
     conn.execute("UPDATE documents SET archive_ordinal=? WHERE id=?", (int(ordinal), document_id))
 
 
-def failed_documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
+def failed_documents_by_hash(
+    conn: sqlite3.Connection,
+    scope: str,
+    sha256: str,
+    filename: str = "",
+) -> list[dict]:
     rows = conn.execute(
         "SELECT id, stored_path FROM documents WHERE scope=? AND sha256=? AND status='failed' "
-        "AND linked_folder_id IS NULL",
-        (scope, sha256),
+        "AND linked_folder_id IS NULL AND filename=COALESCE(?, REPLACE(filename, '/', ''))",
+        (scope, sha256, filename if "/" in filename else None),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -901,6 +912,15 @@ def _donor_vectors_by_rowid(conn: sqlite3.Connection, source: dict, chunk_ids) -
         ).fetchall()
     found = {r["chunk_id"] for r in rows if r["scope"] == source["scope"]}
     return rows if len(rows) == len(found) and found == set(chunk_ids) else None
+
+
+def embedding_models(conn: sqlite3.Connection, scope: str) -> list[str | None]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT embedding_model FROM documents WHERE scope=?", (scope,)
+        )
+    ]
 
 
 def chunk_vector(conn: sqlite3.Connection, scope: str, chunk_id: str):

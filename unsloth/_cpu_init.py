@@ -5,14 +5,17 @@
 
 import contextlib
 import functools
+import inspect
 import os
 import sys
 import threading
 import types
 import torch
 
+from ._no_network import loads_without_network
 from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
+from ._rope_buffers import keep_rope_out_of_ddp
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
@@ -163,18 +166,20 @@ fix_transformers_torchao_checkpoint_message()
 del fix_transformers_torchao_checkpoint_message
 
 from .import_fixes import (
+    patch_peft_float8_adapter_upcast,
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
     patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
 
+patch_peft_float8_adapter_upcast()
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
 patch_peft_slow_adapter_filter()
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
-del patch_peft_slow_adapter_filter
+del patch_peft_slow_adapter_filter, patch_peft_float8_adapter_upcast
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -241,6 +246,10 @@ def _patch_cpu_rms_norms(model):
         )
     except Exception:
         return []
+
+
+def _patch_cpu_mamba_lora(model):
+    _load_by_file("_cpu_mamba_lora", "models", "_mamba_lora.py").patch_mamba_fused_lora(model)
 
 
 def _cpu_run_report():
@@ -432,10 +441,7 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     except merge.StreamMergeFallback as error:
         plan, reason = None, str(error)
     if plan is None:
-        print(
-            f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({reason}). Quantizing it can round a "
-            'small LoRA away; save_method = "lora" keeps all of it.'
-        )
+        print(f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({reason}).")
         return None
     folder = os.fspath(save_directory)
     os.makedirs(folder, exist_ok = True)
@@ -459,6 +465,73 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     if note:
         print(note)
     return [output]
+
+
+@contextlib.contextmanager
+def _lora_survives_requant(model, quantization_method):
+    if not getattr(model, "peft_config", None):
+        yield
+        return
+    save, packed = _import_without_triton("save"), _gguf_packed_module()
+    methods = _import_without_triton("models.gguf_stream_merge")._normalized_methods(
+        quantization_method
+    )
+    step = save._gguf_requant_step(model, methods)
+    if step is None:
+        note = save._packed_gguf_requant_note(model, methods)
+        if note:
+            print(note)
+        yield
+        return
+    from unsloth_zoo import llama_cpp
+
+    note, convert, done = save._gguf_requant_kept_note(methods), llama_cpp.convert_to_gguf, False
+    if note:
+        print(note)
+
+    @functools.wraps(convert)
+    def after_the_merge(model_name, input_folder, *args, **kwargs):
+        nonlocal done
+        if not done:
+            with packed.lora_survives_requant(step):
+                missing = packed.keep_lora_in_merged_files(model, input_folder)
+            done = True
+            if missing and note:
+                print(
+                    f"Unsloth (CPU): {len(missing)} trained weights, as {missing[0]}, may still lose their LoRA in "
+                    'this file. Export with quantization_method = "q8_0" to keep all of it.'
+                )
+        return convert(model_name, input_folder, *args, **kwargs)
+
+    llama_cpp.convert_to_gguf = after_the_merge
+    try:
+        yield
+    finally:
+        llama_cpp.convert_to_gguf = convert
+
+
+def _is_gguf_of(path, method):
+    return os.path.basename(path).endswith(f".{method.upper()}.gguf")
+
+
+@contextlib.contextmanager
+def _already_quantized(made):
+    from unsloth_zoo import llama_cpp
+
+    quantize = llama_cpp.quantize_gguf
+
+    @functools.wraps(quantize)
+    def only_the_others(input_gguf, output_gguf, quant_type, *args, **kwargs):
+        path = made.get(quant_type)
+        if path is not None and os.path.abspath(path) == os.path.abspath(output_gguf):
+            return output_gguf
+        return quantize(input_gguf, output_gguf, quant_type, *args, **kwargs)
+
+    llama_cpp.quantize_gguf = only_the_others
+    try:
+        yield
+    finally:
+        llama_cpp.quantize_gguf = quantize
 
 
 @contextlib.contextmanager
@@ -516,8 +589,28 @@ def _attach_cpu_lora_gguf(model):
                 token = kwargs.get("token"),
             )
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
-        direct = _cpu_stream_merged_gguf(
-            self, save_directory, tokenizer, quantization_method, dict(kwargs)
+        made, split = {}, _import_without_triton("save")
+        rounded, exact = split._split_requant_methods(self, quantization_method)
+        if rounded and exact and kwargs.get("is_main_process", True):
+            print(split._gguf_requant_split_note(rounded, exact))
+            save_directory, _ = split._preflight_gguf_disk(
+                model = self,
+                save_directory = os.path.normpath(os.fspath(save_directory)),
+                quantization_method = quantization_method,
+                model_dtype = "bf16",
+            )
+            files = self.save_pretrained_gguf(
+                save_directory, tokenizer, quantization_method = rounded, **kwargs
+            )
+            made = {
+                method: path for method in rounded for path in files if _is_gguf_of(path, method)
+            }
+        direct = (
+            None
+            if made
+            else _cpu_stream_merged_gguf(
+                self, save_directory, tokenizer, quantization_method, dict(kwargs)
+            )
         )
         if direct is not None:
             return direct
@@ -527,6 +620,7 @@ def _attach_cpu_lora_gguf(model):
         with (
             _gguf_packed_module().gguf_source_tokenizer_for_export(self),
             _text_only_config_for_converter(self),
+            _already_quantized(made) if made else _lora_survives_requant(self, quantization_method),
         ):
             return export(
                 save_directory, tokenizer, quantization_method = quantization_method, **kwargs
@@ -604,10 +698,12 @@ class FastLanguageModel(FastCPUModel):
         handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         _drop_cpu_offload_kwargs(kwargs, "from_pretrained")
         try:
-            return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            model, tokenizer = _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
             _raise_if_transformers_too_old(error, handling)
             raise
+        _cpu_declare_own_mean_loss(model)
+        return model, tokenizer
 
     @staticmethod
     @seed_default_lora_init
@@ -622,9 +718,72 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
+        keep_rope_out_of_ddp(model)
+        _patch_cpu_mamba_lora(model)
+        _cpu_declare_own_mean_loss(model)
         return _attach_cpu_lora_gguf(model)
 
 
+def _cpu_declare_own_mean_loss(model):
+    """Trainer does not divide by the accumulation steps for a forward with **kwargs: tell it when the loss is a plain
+    mean. Marked as a guess, so apply_accepts_loss_kwargs_fix decides again."""
+    import ast
+    import inspect
+    import textwrap
+
+    head = model.get_base_model() if hasattr(model, "get_base_model") else model
+    state, guess = getattr(head, "__dict__", {}), "_unsloth_guessed_accepts_loss_kwargs"
+    if guess in state and state.get("accepts_loss_kwargs") == state[guess]:
+        del state["accepts_loss_kwargs"], state[guess]  # the forward may have changed since
+    if hasattr(head, "accepts_loss_kwargs"):
+        return
+    used = state.get("forward")
+    if used is None or (getattr(used, "__module__", None) or "").startswith("unsloth"):
+        used = type(head).forward  # our chunked loss wraps the class forward and runs only in SFT
+    try:
+        used = inspect.unwrap(used)
+        forward = ast.parse(textwrap.dedent(inspect.getsource(used))).body[0]
+        namespace = used.__globals__
+    except Exception:
+        return
+
+    def is_known_loss(name, func):
+        if name == "loss_function":
+            module = getattr(getattr(head, name, None), "__module__", None) or ""
+            return module.startswith(("transformers.loss", "unsloth"))
+        owner, *path = ast.unparse(func).split(".")
+        found = functools.reduce(lambda o, part: getattr(o, part, None), path, namespace.get(owner))
+        return found is torch.nn.CrossEntropyLoss or found is torch.nn.functional.cross_entropy
+
+    nodes = list(ast.walk(forward))
+    if any(
+        "num_items_in_batch" in [getattr(n, k, None) for k in ("arg", "id", "value")] for n in nodes
+    ):
+        return  # remote code can divide by it outside the loss call
+    own_mean = False
+    for call in (node for node in nodes if isinstance(node, ast.Call)):
+        name = getattr(call.func, "attr", getattr(call.func, "id", ""))
+        if "loss" not in name.lower() and name != "cross_entropy":
+            continue
+        if any(isinstance(arg, ast.Starred) for arg in call.args):
+            return
+        if len(call.args) > {"CrossEntropyLoss": 1, "cross_entropy": 3}.get(name, len(call.args)):
+            return
+        for keyword in call.keywords:
+            reduction = getattr(keyword.value, "value", None)
+            if keyword.arg in (None, "size_average", "reduce") or (
+                keyword.arg == "reduction" and reduction != "mean"
+            ):
+                return
+        if name in ("CrossEntropyLoss", "cross_entropy", "loss_function"):
+            if not is_known_loss(name, call.func):
+                return
+            own_mean = True
+    if own_mean:
+        state["accepts_loss_kwargs"] = state[guess] = False
+
+
+@loads_without_network
 def _cpu_load(
     *args,
     unsloth_tiled_mlp = False,
@@ -928,6 +1087,8 @@ def _cpu_from_pretrained(
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
+    keep_rope_out_of_ddp(model)
+    _patch_cpu_mamba_lora(model)
     _report_cpu_memory("load", model)
     tokenizer = _import_without_triton("tokenizer_utils")._mark_inline_reasoning_split(tokenizer)
     return _attach_cpu_lora_gguf(model), tokenizer
@@ -1642,13 +1803,19 @@ def _install_cpu_single_bos_prompts(cls):
     if original is None or getattr(original, "_unsloth_single_bos", False):
         return
     tokenize_prompts = _load_by_file("_cpu_single_bos", "utils", "single_bos.py").tokenize_prompts
+    turn = getattr(cls, "_generate_single_turn", None)
+    rest = (
+        (None, {})
+        if turn is None or "multimodal_fields" in inspect.signature(turn).parameters
+        else (None,)
+    )
 
     @functools.wraps(original)
     def _tokenize_prompts(self, prompts):
         if not prompts or not isinstance(prompts[0], str):
             return original(self, prompts)
         ids = tokenize_prompts(self.processing_class, prompts, return_tensors = None, padding = False)
-        return ids["input_ids"], None, {}
+        return (ids["input_ids"], *rest)
 
     _tokenize_prompts._unsloth_single_bos = True
     cls._tokenize_prompts = _tokenize_prompts
