@@ -18,8 +18,13 @@ _RL_SCORING_METHODS = {
     # Not compute_loss: AsyncGRPO's loss options recompile its source with its globals.
     "async_grpo_trainer": ("training_step",),
     "online_dpo_trainer": ("_forward",),
-    "xpo_trainer": ("_compute_logprobs",),
-    "nash_md_trainer": ("_compute_logprobs",),
+    # The reference model may generate without a cache, so its rows grow past the limit too.
+    "xpo_trainer": ("_generate_completions", "_compute_logprobs"),
+    "nash_md_trainer": ("_generate_completions", "_compute_logprobs"),
+    "kto_trainer": ("get_batch_loss_metrics", "compute_reference_log_probs"),
+    "bco_trainer": ("get_batch_loss_metrics", "compute_reference_log_probs"),
+    "reward_trainer": ("compute_loss",),
+    "prm_trainer": ("compute_loss",),
     "ppo_trainer": ("train",),
     "gkd_trainer": ("compute_loss",),
     "gold_trainer": ("compute_loss",),

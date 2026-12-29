@@ -222,6 +222,19 @@ def allow_overlength(*models):
                     del state["_unsloth_allow_packed_overlength"]
 
 
+def longest_known_row(kwargs, seq_length):
+    """Longest row of a forward, 0 when only a GPU sync could tell."""
+    if kwargs.get("prefix_seg_info") is not None:
+        return 0
+    lengths = kwargs.get("packed_seq_lengths")
+    if lengths is None:
+        return seq_length
+    host = _attached_host_lengths(lengths)
+    if host is None and lengths.device.type == "cpu":
+        host = lengths.tolist()
+    return max(host) if host else 0
+
+
 def configure_sample_packing(config):
     _ensure_trl_warning_filter()
     setattr(config, "packing", True)

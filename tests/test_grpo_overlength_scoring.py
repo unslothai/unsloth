@@ -86,6 +86,14 @@ def _trainer_class(name, module):
         ("OnlineDPOTrainer", "online_dpo", "_forward"),
         ("XPOTrainer", "xpo", "_compute_logprobs"),
         ("NashMDTrainer", "nash_md", "_compute_logprobs"),
+        ("XPOTrainer", "xpo", "_generate_completions"),
+        ("NashMDTrainer", "nash_md", "_generate_completions"),
+        ("KTOTrainer", "kto", "get_batch_loss_metrics"),
+        ("KTOTrainer", "kto", "compute_reference_log_probs"),
+        ("BCOTrainer", "bco", "get_batch_loss_metrics"),
+        ("BCOTrainer", "bco", "compute_reference_log_probs"),
+        ("RewardTrainer", "reward", "compute_loss"),
+        ("PRMTrainer", "prm", "compute_loss"),
         ("PPOTrainer", "ppo", "train"),
         ("GKDTrainer", "gkd", "compute_loss"),
         ("GOLDTrainer", "gold", "compute_loss"),
@@ -104,18 +112,22 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
     model = _model()
     seen = []
 
-    def score_and_stop(*args):
+    def score_and_stop(*args, **kwargs):
         seen.append(_scored_length(model))
         raise _Scored
 
     trainer_class = _trainer_class(trainer_name, module)
+    if not hasattr(trainer_class, method_name):
+        pytest.skip(f"{trainer_name}.{method_name} is not in TRL {trl.__version__}")
     wrap_unpatched_trl_scoring(trainer_class)
 
     class _Probe(trainer_class):
         __getattr__ = score_and_stop
 
     class _Inputs(dict):
-        __getitem__ = score_and_stop
+        __getitem__ = items = score_and_stop
+
+    model.forward = score_and_stop
 
     trainer = _Probe.__new__(_Probe)
     trainer.model = model
@@ -125,6 +137,7 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
         "_forward": (model, ids, ids, ids, ids),
         "_get_per_token_logps_and_entropies": (model, None, None, 1),
         "_compute_logprobs": (model, _Inputs(), _Inputs(), 1)[: 4 if module == "xpo" else 3],
+        "compute_reference_log_probs": (_Inputs(),),
         "train": (),
         "training_step": (model, _Inputs(), None),
     }.get(method_name, (model, _Inputs()))
@@ -134,6 +147,16 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
 
     assert seen == [ROW_LENGTH]
     assert _scored_length(model) == MAX_SEQ_LENGTH
+
+
+@pytest.mark.parametrize(
+    "lengths, longest",
+    [(None, 9), ((3, 4), 4), ((3, 6), 6)],
+)
+def test_notice_looks_at_rows_not_at_the_packed_batch(lengths, longest):
+    from unsloth.utils.packing import longest_known_row
+    kwargs = {} if lengths is None else {"packed_seq_lengths": torch.tensor(lengths)}
+    assert longest_known_row(kwargs, 9) == longest
 
 
 def test_on_policy_distillation_scores_whole_rows(monkeypatch):

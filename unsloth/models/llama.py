@@ -128,6 +128,7 @@ from .float8_training import (
 )
 from ..utils.packing import (
     get_packed_info_from_kwargs,
+    longest_known_row,
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
@@ -1712,9 +1713,10 @@ def LlamaModel_fast_forward(
         and seq_length > (getattr(self, "max_seq_length", None) or seq_length)
         and getattr(self, "_unsloth_overlength_scopes", 0)
         and not torch.compiler.is_compiling()
+        and longest_known_row(kwargs, seq_length) > self.max_seq_length
     ):
         logger.warning_once(
-            f"Unsloth: scoring rows of {seq_length} tokens, more than max_seq_length = {self.max_seq_length}. "
+            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
             "They are scored whole, which takes more GPU memory than rows that fit. "
             "If it runs out, lower the completion length or shorten the prompts."
         )
