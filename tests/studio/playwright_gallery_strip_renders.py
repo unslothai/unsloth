@@ -193,6 +193,12 @@ TILE = "[data-wall-id]"
 
 def open_wall(page, route: str) -> None:
     page.goto(f"{BASE}{route}", timeout = 120_000)
+    noun = "images" if route == "/images" else "videos"
+    # The first visit shows a single item. Later visits remember the wall.
+    show_all = page.get_by_role("button", name = f"Show all {noun}", exact = True)
+    show_all.or_(page.get_by_test_id("media-wall")).first.wait_for(timeout = 120_000)
+    if show_all.is_visible():
+        show_all.press("Enter")
     page.wait_for_function(
         f"() => document.querySelectorAll('{TILE} img').length >= 10", timeout = 120_000
     )
