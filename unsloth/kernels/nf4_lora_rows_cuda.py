@@ -20,9 +20,9 @@ MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where whole steps were timed: (with LoRA, the base alone).
-_ROWS = {75: (32, 0), 80: (32, 0), 86: (32, 0), 89: (32, 0), 120: (32, 0)}
-# Fewest rows, where one row is not faster than base and LoRA one by one over a whole step.
-_LEAST = {75: 2, 80: 2, 120: 2}
+_ROWS = {75: (32, 64), 80: (32, 0), 86: (32, 64), 89: (32, 64), 120: (32, 64)}
+# Fewest rows, in the same pairs: with fewer, base and LoRA one by one, or bitsandbytes, are as fast.
+_LEAST = {75: (2, 2), 80: (2, 2), 86: (1, 1), 89: (1, 3), 120: (2, 2)}
 _FAILED = []
 _KERNELS = {}
 _LAUNCHING = (
@@ -527,12 +527,14 @@ def takes(
     lora = True,
 ):
     """Whether this many rows run in one launch on card `index`: base and LoRA, or the base alone."""
-    return _least_rows(index) <= rows <= _most_rows(index, lora)
+    return _least_rows(index, lora) <= rows <= _most_rows(index, lora)
 
 
 @functools.lru_cache(maxsize = None)
-def _least_rows(index):
-    return 1 if _ENV == "all" or not torch.version.cuda else _LEAST.get(C.arch(index), 1)
+def _least_rows(index, lora):
+    if _ENV == "all" or not torch.version.cuda:
+        return 1
+    return _LEAST.get(C.arch(index), (1, 1))[0 if lora else 1]
 
 
 def _most_rows(index, lora):
@@ -680,7 +682,10 @@ def nf4_lora_linear(
     ):
         return None
     M = X.shape[0]
-    tensors = _tensors(quant_state)
+    try:
+        tensors = _tensors(quant_state)
+    except AttributeError:  # state2 as a list, from an older bitsandbytes
+        return None
     N, K = (int(n) for n in quant_state.shape)
     rank_tiles = 0 if A is None else -(A.shape[0] // -16)
     arch = C.arch(device.index)
