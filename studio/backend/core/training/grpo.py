@@ -1236,7 +1236,6 @@ def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
 
 @lru_cache(maxsize = 64)
 def _choice_prefix(name: str):
-    # "0.5" and "A -5" are not lists of positive 5, but "A.5" and "A - 5" are.
     dot = r"\.(?!\d)" if name.isdecimal() else r"\."
     sep = rf"(?:[ \t]*(?:[)\]][.:]?|:)|{dot}|[ \t]+(?:\.(?!\d)|-(?=[ \t]))|[ \t])"
     return _re.compile(
