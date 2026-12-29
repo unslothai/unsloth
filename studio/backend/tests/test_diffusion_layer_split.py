@@ -485,7 +485,6 @@ def test_a_cut_denoiser_hands_its_blocks_results_straight_on(monkeypatch, build)
     ls._install_boundary(dit, plan, blocks, split)
     rec = _Recorder(monkeypatch)
     assert torch.equal(draw(), reference)
-    # MOSS-Image runs batch rows one by one, so the card-2 trip repeats per row
     lists_on_card_2 = len({g for q, g, _ in blocks if q not in before})
     rows = 2 if build is _small_moss_batch else 1
     assert rec.out_moves == (["cuda:1"] + ["cuda:0"] * lists_on_card_2) * rows

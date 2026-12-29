@@ -2387,7 +2387,6 @@ _WHOLE_FIRST_DENOISERS = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
-# The same, but only on two equal NVIDIA cards of 12 GB: no other pair has run them whole.
 _WHOLE_FIRST_ON_EQUAL_CARDS = ("MOSSImageTransformer",)
 _EQUAL_CARDS_MIB = 256
 # Below every 16 GB card (a T4 reports 14.6).

@@ -677,7 +677,6 @@ def test_a_split_priced_with_the_measured_row_is_a_calibrated_placement(monkeypa
 _WAN5B_T4 = dict(dit = 9582, te = 10836, vae = 1631)
 _WAN5B_BLOCKS = {"transformer": lsp.DenoiserLayout(192, (313,) * 30)}
 _WAN5B_HEADROOM = 7839  # estimate_video_runtime_mib at the family default 1280x704, 121 frames
-# Used per card once torch holds its context: 14,806 MiB free on card 0, read on two T4.
 _WAN5B_USED = (103, 281)
 
 

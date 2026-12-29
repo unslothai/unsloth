@@ -405,7 +405,7 @@ def test_moss_image_pairs_on_two_cards_and_survives_a_full_second_card():
     assert not torch.equal(references[0.8], references[0.0])
     router = _arm(dit)
     for strength, reference in references.items():
-        router.drop_replica()  # what a load does when its LoRAs change
+        router.drop_replica()
         assert torch.equal(draw(strength), reference), strength
         assert router.replica is not None and router.disabled_reason is None
     assert router.stats["steps_parallel"] > 0
