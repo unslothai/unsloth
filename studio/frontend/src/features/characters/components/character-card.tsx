@@ -108,7 +108,6 @@ export function CharacterCard({
             className={cn(
               "line-clamp-2 min-h-[2lh] text-ui-12 leading-snug transition-opacity",
               flat ? "text-muted-foreground" : "text-white/80",
-              // Chat and the checkbox take its place while they show.
               selecting
                 ? "pr-7"
                 : "not-pointer-coarse:group-hover/char:opacity-0 group-has-[[data-card-action]:focus-visible]/char:opacity-0",
