@@ -30,9 +30,13 @@ _VOCAB = 512
 _TOKEN_MAP = [i % 97 for i in range(_VOCAB)]
 
 
-def _skip_unless_supported():
+def _skip_without_reader():
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+
+
+def _skip_unless_supported():
+    _skip_without_reader()
     if gp.gguf_expert_param_class() is None:
         pytest.skip("this unsloth_zoo cannot keep GGUF expert stacks packed")
     from unsloth_zoo import frozen_table_store
@@ -879,6 +883,7 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
 
 
 def test_config_reads_the_optional_keys_like_llama_cpp():
+    _skip_without_reader()
     from unsloth.models.gguf_packed_archs import _deepseek41_config
 
     config, primes, offsets = _config()
@@ -892,6 +897,7 @@ def test_config_reads_the_optional_keys_like_llama_cpp():
 
 
 def test_config_rope_scaling_is_optional_like_llama_cpp():
+    _skip_without_reader()
     from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
     from unsloth.models.gguf_packed_archs import _deepseek41_config
 
