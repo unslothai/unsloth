@@ -179,6 +179,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     "@/features/hub/download-manager/download-manager-state": withPlain({ useDownloadManagerStore: create(() => ({ jobs: {} })) }),
     "@/config/env": withPlain({ usePlatformStore: create(() => ({ deviceType: "linux" })) }),
     "@/hooks/use-persisted-choice": { usePersistedChoice: (_key: string, usual: string) => { const [value, set] = react.useState(usual); return [value, react.useCallback(set, [])]; } },
+    "@/hooks/use-steady-actions": { useSteadyActions: (actions: unknown) => actions },
     "@/hooks/use-media-rail-width": withPlain({ useMediaRailWidth: () => ({ rootStyle: {} }) }),
     "@/hooks/use-llama-update-check": { useLlamaUpdateCheck: () => ({ status: null, apply: async () => ({ ok: true }) }) },
     "@/features/tour": withPlain({ useGuidedTourController: () => ({ tourProps: {} }) }),

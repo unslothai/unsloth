@@ -953,6 +953,7 @@ _VISION_KEYS = (
     "pixel_attention_mask",
     "image_sizes",
     "pixel_values_videos",
+    "images",
 )
 
 

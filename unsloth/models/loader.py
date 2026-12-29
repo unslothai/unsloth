@@ -2208,7 +2208,21 @@ def _probe_checkpoint_configs(
             cache_dir = cache_dir,
         )
     model_type_config = peft_config if peft_config is not None else model_config
-    if peft_config is not None and isinstance(token, str) and token:
+    pin = None
+    if peft_config is not None and adapter_fp8_source is None:
+        # PEFT's own field for the base; `revision` here names the adapter.
+        pin = getattr(peft_config, "revision", None)
+        if pin in (None, "", "main") or os.path.isdir(peft_config.base_model_name_or_path or ""):
+            pin = None
+        else:
+            adapter_fp8_source = {"revision": pin}
+            try:
+                model_type_config = _adapter_base_config(
+                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs, pin
+                )
+            except Exception:  # Our copy may load instead of this base.
+                pin = None
+    if pin is None and peft_config is not None and isinstance(token, str) and token:
         model_type_config = _adapter_base_config(
             peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
         )
@@ -3950,7 +3964,11 @@ class FastModel(FastBaseModel):
         if diffusion_config is None and peft_config is not None:
             try:
                 diffusion_config = _adapter_base_config(
-                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
+                    peft_config.base_model_name_or_path,
+                    token,
+                    trust_remote_code,
+                    kwargs,
+                    (adapter_fp8_source or {}).get("revision"),
                 )
             except Exception:
                 diffusion_config = None

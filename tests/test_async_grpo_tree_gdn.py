@@ -97,7 +97,8 @@ def _cpu_tree_attention(
 ):
     # Each segment's queries attend to its root path's K/V, causal within the segment.
     kv_index = kwargs["tree_kv_index"]
-    cu_q, cu_k = kwargs["tree_cu_seqlens_q"].tolist(), kwargs["tree_cu_seqlens_k"].tolist()
+    unit = "chains" if "tree_cu_chains_k" in kwargs else "seqlens"  # TRL >= 1.21: a path per chain
+    cu_q, cu_k = kwargs[f"tree_cu_{unit}_q"].tolist(), kwargs[f"tree_cu_{unit}_k"].tolist()
     groups = query.shape[1] // key.shape[1]
     key, value = (x.repeat_interleave(groups, dim = 1) for x in (key, value))
     out = torch.empty_like(query)
