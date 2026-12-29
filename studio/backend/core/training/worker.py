@@ -41,6 +41,7 @@ if sys.platform.startswith("linux") and "HSA_ENABLE_DXG_DETECTION" not in os.env
 
 logger = get_logger(__name__)
 from utils.child_stdio import utf8_child_env
+from utils.code_integrity import failed_import_message
 
 # A spawned interpreter does not inherit these process-wide patches.
 from utils.cpu_threads import install_openblas_runtime_cap
@@ -5216,7 +5217,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": str(exc) if layout_refusal else f"Failed to import ML libraries: {exc}",
+                "error": str(exc) if layout_refusal else failed_import_message(exc, "Training"),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -6403,8 +6404,12 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": f"Failed to import embedding libraries: {e}. "
-                "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                "error": failed_import_message(
+                    e,
+                    "Training",
+                    f"Failed to import embedding libraries: {e}. "
+                    "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                ),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
