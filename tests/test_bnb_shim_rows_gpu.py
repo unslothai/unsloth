@@ -129,7 +129,7 @@ def test_one_launch_takes_many_rows_and_matches_the_reference():
         from unsloth.kernels import nf4_lora_rows_cuda as Z
         major, minor = torch.cuda.get_device_capability()
         U._SHIM_ONE_LAUNCH = (10 * major + minor,)
-        res = {"dtype": str(dtype), "major": major, "cases": []}
+        res = {"dtype": str(dtype), "card": 10 * major + minor, "cases": []}
         took = lambda before: {k: U.SHIM_ROWS_STATS[k] - before[k] for k in before if U.SHIM_ROWS_STATS[k] != before[k]}
         far = lambda y, ref: float((y.reshape(ref.shape).float() - ref).abs().max() / ref.abs().max())
         for N, K, biased in ((1024, 1152, False), (3072, 2048, True), (6912, 1152, True)):
@@ -160,7 +160,8 @@ def test_one_launch_takes_many_rows_and_matches_the_reference():
         print("OUT " + json.dumps(res))
         """
     )
-    assert out["limit"] == ([256, 80, 80] if out["major"] == 7 else [256, 64, 200])
+    limits = {75: [256, 96, 128], 80: [256, 128, 96]}
+    assert out["limit"] == limits.get(out["card"], [256, 64, 200])
     for N, shape, took, shapes, dtypes, err in out["cases"]:
         assert shapes == [[*shape, N]] * 2 and dtypes == [out["dtype"]] * 2
         assert took == ({"one": 2} if shape[0] * shape[1] <= 256 else {}), (N, shape, took)
