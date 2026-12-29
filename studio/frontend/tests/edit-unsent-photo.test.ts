@@ -298,6 +298,33 @@ for (const fails of [false, true]) {
   });
 }
 
+for (const done of [true, false]) {
+  test(`a ${done ? "cancelled" : "failed"} crop during conversion still sends PNG to tools`, async (t) => {
+    let resume = () => {};
+    const converting = new Promise<void>((resolve) => (resume = resolve));
+    let conversions = 0;
+    const { box, open, hold, send, sent } = page(t, {
+      mcpToolOnlyEnabled: async () => true,
+      normalizeChatImage: async (file: File) => {
+        conversions++;
+        await converting;
+        return images.normalizeChatImage(file);
+      },
+    });
+    const adding = box.addAttachment(new File(["camera"], "photo.avif", { type: "image/avif" }));
+    await settled();
+    open();
+    hold(0)(done);
+    await settled();
+    resume();
+    await adding;
+    await settled();
+    await send();
+    assert.deepEqual(sent(), ["image/png:converted"]);
+    assert.equal(conversions, 1);
+  });
+}
+
 test("reopening during encoding still lets the user undo the crop", async (t) => {
   const { box, open, state, canvas, edit, send, sent } = page(t);
   await box.addAttachment(png("original"));
