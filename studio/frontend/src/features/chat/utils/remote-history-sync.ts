@@ -61,15 +61,13 @@ async function fetchRevisions(
   fetchRevision: RemoteHistorySyncDeps["fetchRevision"],
   ids: readonly string[],
 ): Promise<RemoteHistoryRevision | null> {
-  const requests = [fetchRevision(ids.slice(0, REVISION_IDS_PER_REQUEST))];
-  for (
-    let at = REVISION_IDS_PER_REQUEST;
-    at < ids.length;
-    at += REVISION_IDS_PER_REQUEST
-  ) {
+  const requests: ReturnType<typeof fetchRevision>[] = [];
+  let at = 0;
+  do {
     requests.push(fetchRevision(ids.slice(at, at + REVISION_IDS_PER_REQUEST)));
-  }
-  // No prototype, so a chat id such as "__proto__" is stored like any other.
+    at += REVISION_IDS_PER_REQUEST;
+  } while (at < ids.length);
+  // No prototype: a chat id may be "__proto__".
   const merged: RemoteHistoryRevision = {
     revision: 0,
     threads: Object.create(null),

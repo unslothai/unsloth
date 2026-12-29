@@ -431,7 +431,6 @@ test("a session with more open chats than one request allows keeps syncing", asy
   const limit = Number(/^_REVISION_THREADS_MAX = (\d+)$/m.exec(route)?.[1]);
   assert.ok(limit > 0);
   const ids = Array.from({ length: 2 * limit + 1 }, (_, i) => `t${i}`);
-  // The API accepts any string as a chat id.
   ids[0] = "__proto__";
   const revisions = new Map(ids.map((id) => [id, 1]));
   let revision = 1;
