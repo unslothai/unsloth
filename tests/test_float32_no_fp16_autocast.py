@@ -63,6 +63,7 @@ def _run(
     embed_dtype = None,
     cpu_autocast_dtype = None,
     printed = None,
+    float32_training = None,
 ):
     config = types.SimpleNamespace(dtype = model_dtype, torch_dtype = model_dtype)
     # from_pretrained records this only for an explicit dtype = torch.float32.
@@ -86,6 +87,8 @@ def _run(
         "UNSLOTH_ENABLE_FULL_FINETUNING": full_finetuning,
         "UNSLOTH_MIXED_PRECISION": mixed_precision,
     }
+    if float32_training is not None:
+        env["UNSLOTH_FLOAT32_TRAINING"] = float32_training
     fake_os = types.SimpleNamespace(environ = env)
 
     ns = {
@@ -330,6 +333,38 @@ def test_the_picked_precision_is_printed_only_when_no_flag_is_set(bf16_supported
     printed = []
     _run(torch.float32, bf16_supported = bf16_supported, fp16 = True, printed = printed)
     assert not printed
+
+
+def test_a_float32_load_that_trains_under_bf16_says_so_and_names_the_switch():
+    printed = []
+    args, _ = _run(torch.float32, bf16_supported = True, printed = printed)
+    assert args.bf16 is True
+    assert sum("UNSLOTH_FLOAT32_TRAINING" in line for line in printed) == 1, printed
+    for kwargs in (dict(user_float32 = "0"), dict(bf16 = True)):
+        printed = []
+        _run(torch.float32, bf16_supported = True, printed = printed, **kwargs)
+        assert not any("UNSLOTH_FLOAT32_TRAINING" in line for line in printed), printed
+
+
+@pytest.mark.parametrize("model_dtype", [torch.float32, torch.bfloat16])
+def test_the_switch_trains_a_float32_load_in_float32(model_dtype):
+    # A float32 load of a bf16 checkpoint keeps bfloat16 in its config.
+    kwargs = dict(bf16_supported = True, user_float32 = "1", embed_dtype = torch.float32)
+    args, env = _run(model_dtype, float32_training = "1", **kwargs)
+    assert (args.fp16, args.bf16) == (False, False)
+    assert env["ACCELERATE_MIXED_PRECISION"] == "no"
+    args, _ = _run(model_dtype, float32_training = "0", **kwargs)
+    assert args.bf16 is True
+
+
+def test_the_switch_changes_only_a_float32_load_without_flags():
+    for dtype, kwargs in (
+        (torch.bfloat16, dict(user_float32 = "0")),
+        (torch.float32, dict(user_float32 = "0")),
+        (torch.float32, dict(bf16 = True)),
+    ):
+        args, _ = _run(dtype, bf16_supported = True, float32_training = "1", **kwargs)
+        assert (args.fp16, args.bf16) == (False, True), (dtype, kwargs)
 
 
 def test_block_still_compiles():
