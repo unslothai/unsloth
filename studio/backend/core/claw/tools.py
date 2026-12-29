@@ -29,6 +29,11 @@ MAX_OUTSIDE_CHARS = 50_000
 OUTSIDE_TOOLS = ("web_search", "browser_", "mcp__")
 # Letters and digits in a row that a note shares with a page: longer than a name, an address or a time.
 COPIED_CHARS = 32
+OLD_VALUE_ADVICE = (
+    "This edit was held back once to check. If the owner only asked something, leave the file as it is "
+    "and answer from it. If they asked to change it back, or you just found out that it is so again, "
+    "call edit_file again with the same edit: it will go through."
+)
 
 
 @dataclass
@@ -61,6 +66,8 @@ class ClawContext:
     tool_tokens: int = 0
     said: str = ""
     turn: str = field(default_factory = lambda: uuid.uuid4().hex)
+    # Edits that put an old value back, refused once in this turn: the same edit again is meant.
+    old_values: set[str] = field(default_factory = set)
     # What the owner set the job to do, as it was when the run began.
     orders: str = ""
     # Calls the owner said no to since their last message, or in this run of a job.
@@ -390,7 +397,14 @@ def refused_edit(arguments: Any) -> str:
     path, edits = str(arguments.get("path") or ""), arguments.get("edits")
     try:
         context.memory_before = workspace.memory_text(path)
-        return workspace.old_value(path, edits, context.said, context.turn)
+        # What a job watches may go back to an earlier value.
+        old = context.kind == "chat" and workspace.old_value(
+            path, edits, context.said, context.turn
+        )
+        if not old or old in context.old_values:
+            return ""
+        context.old_values.add(old)
+        return f"Error: nothing was changed. {old} {OLD_VALUE_ADVICE}{workspace.text_now(path)}"
     except Exception:
         logger.exception("claw: could not check an edit of the memory")
         return ""

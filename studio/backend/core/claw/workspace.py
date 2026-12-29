@@ -407,7 +407,7 @@ def memory_text(path: str) -> str:
 
 
 def old_value(path: str, edits: object, said: str, turn: str) -> str:
-    """A model may restore a corrected fact from an older message: only the owner's words may."""
+    """Why an edit looks like a corrected fact put back from an older message, or ""."""
     before = after = memory_text(path)
     for edit in edits if isinstance(edits, list) else []:
         old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
@@ -421,18 +421,12 @@ def old_value(path: str, edits: object, said: str, turn: str) -> str:
         if key in was or key not in replaced or not out:
             continue
         if (value := _words([line]) - _words(out)) and not value <= _words([said]):
-            return (
-                f'Error: nothing was changed. "{line}" is an old value: it was replaced in an earlier '
-                f"turn, and the owner's message does not say it.{text_now(path)}"
-            )
+            return f'"{line}" is an old value: it was replaced in an earlier turn.'
     from core.claw import history
 
     gone, new = "\n".join(out), "\n".join(line for key, line in will.items() if key not in was)
     if gone and new and said_before(gone, new, said, history.owner_said()):
-        return (
-            f'Error: nothing was changed. The owner said "{gone[:200]}" later than "{new[:200]}", and their '
-            f"message now does not say it.{text_now(path)}"
-        )
+        return f'The owner said "{gone[:200]}" later than "{new[:200]}".'
     return ""
 
 

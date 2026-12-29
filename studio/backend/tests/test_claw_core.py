@@ -560,12 +560,16 @@ def test_a_memory_edit_does_not_write_a_line_a_second_time(ws, edit):
     assert unchanged == text and result.startswith("Error: ")
 
 
-def test_a_corrected_fact_is_not_put_back_unless_the_owner_says_so(ws, edit):
+def test_a_corrected_fact_is_put_back_only_when_that_is_meant(ws, edit):
     memory = ws / "MEMORY.md"
     memory.write_text("# Memory\n\n## Inbox\n- Kitchen budget: 4200 euros\n- Key: Yusuf\n")
 
-    def turn(said, *edits):
-        with _claw(ws, said = said):
+    def turn(
+        said,
+        *edits,
+        kind = "chat",
+    ):
+        with _claw(ws, kind, said = said):
             return [edit("MEMORY.md", pair) for pair in edits][-1]
 
     def edited(said, *edits):
@@ -588,6 +592,11 @@ def test_a_corrected_fact_is_not_put_back_unless_the_owner_says_so(ws, edit):
 
     edited("No, 5100 euros after all.", (b4750, b5100))
     assert "4750" in turn("How much is it?", (b5100, b4750))
+    # The owner need not name the value to undo a change: the same edit again in that turn is meant.
+    edited("Undo that.", (b5100, b4750), (b5100, b4750))
+    assert b4750 in memory.read_text()
+    # What a job watches may go back to an earlier value.
+    assert turn("", (b4750, b5100), kind = "job").startswith("Edited ")
     # A line that was only lost can come back, and one turn may change its mind.
     edited("Tidy up.", ("- Key: Yusuf\n", ""))
     edited("Who has the key?", (b5100, f"{b5100}\n- Key: Yusuf"))

@@ -1082,12 +1082,19 @@ async def test_a_question_does_not_put_an_earlier_word_over_a_later_one(claw):
     service, _, _ = claw
     thursday, friday = "- Date: Thursday\n- Time: 14:40", "- Date: Friday\n- Time: 09:05"
 
-    def edit(said, old, new):
+    def edit(
+        said,
+        old,
+        new,
+        times = 1,
+    ):
         token = tools.activate(context := service.context("chat"))
         context.said = said
         try:
             args = {"path": "MEMORY.md", "edits": [{"old_string": old, "new_string": new}]}
-            return execute_tool("edit_file", args, session_id = workspace.session_id())
+            for _ in range(times):
+                result = execute_tool("edit_file", args, session_id = workspace.session_id())
+            return result
         finally:
             tools.deactivate(token)
 
@@ -1100,6 +1107,8 @@ async def test_a_question_does_not_put_an_earlier_word_over_a_later_one(claw):
     refused = edit("When is my appointment with the notary?", friday, thursday)
     assert refused.startswith("Error: nothing was changed.") and "Friday" in refused
     assert "Thursday" not in workspace._read("MEMORY.md")
+    assert edit("Put back the day it was before.", friday, thursday, 2).startswith("Edited")
+    workspace._write("MEMORY.md", f"# Memory\n\n{friday}\n")
     assert edit("When is it?", "Friday", "Friday, 2026-12-25").startswith("Edited")
     assert edit("So it is Thursday after all.", "Friday, 2026-12-25", "Thursday").startswith(
         "Edited"
