@@ -140,9 +140,10 @@ export function hasCitationMarker(
   text: string,
   numbers: ReadonlySet<number>,
 ): boolean {
-  return [...text.matchAll(MARKER)].some((match) =>
-    citedNumbers(match).every((number) => numbers.has(number)),
-  );
+  for (const match of text.matchAll(MARKER)) {
+    if (citedNumbers(match).every((number) => numbers.has(number))) return true;
+  }
+  return false;
 }
 
 const COMMON = new Set(
@@ -300,6 +301,7 @@ function untouchable(markdown: string) {
 }
 
 const BETWEEN = String.raw`[ \t,;،、，]*`;
+const SUBSCRIPT = new RegExp(String.raw`^((?:\[\d+\])+)` + BETWEEN);
 const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
 const MARKS_IN_TEXT = new RegExp(String.raw`\(${MARKS}\)|${MARKS}`, "gi");
 const MARK_AND_GAP = new RegExp(`(?:${MARKER.source})${BETWEEN}`, "gi");
@@ -314,7 +316,6 @@ function unknownMarks(marks: string, known: ReadonlySet<number>): string {
   return left === "()" ? "" : left;
 }
 
-/** "Rule [1] covers", or a line or cell that starts with "[1]", is not about a source. */
 function belongsToText(
   before: string,
   after: string,
@@ -323,8 +324,11 @@ function belongsToText(
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
-  // report[1].pdf
-  if (/[\p{L}\p{N}_-]$/u.test(before) && /^\.[a-z]/.test(after)) return true;
+  if (
+    /[\p{L}\p{N}_-]$/u.test(before) &&
+    /^(?:\.(?:[a-z]|[A-Z]{2})|[ \t]*=)/.test(after)
+  )
+    return true;
   return (
     (writtenInFile || /[A-Za-z_]$/.test(before)) &&
     /^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) &&
@@ -336,13 +340,18 @@ export function withoutSourceMarks(
   markdown: string,
   passages: readonly NumberedPassage[],
 ): string {
+  if (!passages.length) return markdown;
   const known = new Set(passages.map(({ number }) => number));
   if (!hasCitationMarker(markdown, known)) return markdown;
-  const inFiles = new Set(
-    passages.flatMap(({ text }) =>
-      [...text.matchAll(MARKER)].flatMap(citedNumbers),
-    ),
-  );
+  const inFiles = new Set<number>();
+  const indexed = new Set<string>();
+  for (const { text } of passages) {
+    for (const match of text.matchAll(MARKER)) {
+      for (const number of citedNumbers(match)) inFiles.add(number);
+    }
+    for (const [token] of text.matchAll(/\b[a-zA-Z_]\w*(?:\[\d+\])+/g))
+      indexed.add(token);
+  }
   const escapes: TextEdit[] = [];
   const passes = [escapes];
   const shown = preprocessLaTeX(
@@ -362,9 +371,15 @@ export function withoutSourceMarks(
     const start = node.position.start.offset ?? 0;
     const text = shown.slice(start, node.position.end.offset);
     for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT)) {
-      const from = start + index;
-      if (!literal.some(([open, close]) => open < from && from < close))
-        found.push([from, from + marks.length]);
+      let from = start + index;
+      const to = from + marks.length;
+      if (literal.some(([open, close]) => open < from && from < close)) continue;
+      const subscript = indexed.size && SUBSCRIPT.exec(marks);
+      if (subscript) {
+        const name = /\b[a-zA-Z_]\w*$/.exec(text.slice(0, index))?.[0];
+        if (name && indexed.has(name + subscript[1])) from += subscript[0].length;
+      }
+      if (from < to) found.push([from, to]);
     }
   };
   visit(

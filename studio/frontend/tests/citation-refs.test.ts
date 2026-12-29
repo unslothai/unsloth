@@ -191,7 +191,8 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "https://a.example/?q=[1]",
     "See [1].\n\n[1]: https://a.example",
     "Under clause [7].",
-    "Open report[1].pdf or Müllplan-2024[1].docx.",
+    "Open report[1].pdf, report[2].PDF or Müllplan-2024[1].docx.",
+    "Set coords[1] = 20.",
     "Under clauses [7], [8] and [1, 9].",
     "Read grid[1][9].",
     "| No. | Rule |\n| --- | --- |\n| [1] | Noise |",
@@ -207,5 +208,10 @@ test("a copied reply keeps numbers that are no source marks", () => {
   const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }];
   assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
   assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
+  const code = [{ number: 1, text: "Read argv[1] and grid[1][2]." }];
+  assert.equal(
+    withoutSourceMarks("Read argv[1]. Use grid[1][2] [1].", code),
+    "Read argv[1]. Use grid[1][2].",
+  );
   assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
 });
