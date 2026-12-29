@@ -59,7 +59,8 @@ function cameFromOutside(text: string, address: Address): boolean {
 }
 
 /** Null when the text holds no address. */
-export function typedSitesIn(text: string): string[] | null {
+export function typedSitesIn(raw: string): string[] | null {
+  const text = lines(raw);
   for (const address of addressesIn(byHand)) {
     for (let size = SIDE_CHARS; size > 0; size--) {
       for (const key of around(byHand, address, size)) outside.get(address.site)?.delete(key);

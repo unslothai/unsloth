@@ -262,3 +262,12 @@ test("every way text gets in, is stored, opened again and judged is covered", ()
   assert.match(readSrc("features/chat/utils/show-paste.ts"), /noteOutsideText\(text\)/);
   assert.match(readSrc("features/chat/api/chat-adapter.ts"), /userTypedHost\(request\.host, survivingMessages\)/);
 });
+
+test("Windows line ends in text from outside make no address the user's own", async () => {
+  const { noteOutsideText, typedSitesIn } = await import("../src/features/chat/utils/typed-sites.ts");
+  for (const end of ["\r\n", "\r"]) {
+    const text = ["Read:", "https://crlf.example", "Summarize"].join(end);
+    noteOutsideText(text);
+    assert.deepEqual(typedSitesIn(text), []);
+  }
+});
