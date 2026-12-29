@@ -4172,6 +4172,7 @@ from state.tool_approvals import (
 from core.inference.model_ids import display_model_name, model_id_matches, public_model_id
 from core.inference.api_monitor import api_monitor
 from core.inference.image_orientation import exif_upright
+from core.inference.photo_details import drop_photo_details, without_details
 from core.inference.mcp_images import (
     MAX_MODEL_IMAGES as _MCP_MAX_MODEL_IMAGES,
     count_probably_decodable as _mcp_count_probably_decodable,
@@ -33095,10 +33096,12 @@ _VIDEO_URL_PROVIDER_TYPES = frozenset({"custom", "vllm", "llama_cpp", "ollama"})
 
 async def _external_video_url(clip: str) -> str:
     bare = _video_b64_rejection(clip)[0]
+    head = clip[: len(clip) - len(bare)] or "data:video/mp4;base64,"
+    bare = await asyncio.to_thread(without_details, bare)
     shrunk = await _shrink_clip_for_llama(bare, None)
     if shrunk != bare:
         return f"data:video/x-matroska;base64,{shrunk}"
-    return clip if clip[:5].lower() == "data:" else f"data:video/mp4;base64,{bare}"
+    return head + bare
 
 
 async def _forward_external_video(messages: list[dict], legacy_clip: Optional[str]) -> None:
@@ -33906,17 +33909,27 @@ async def _promote_local_mcp_images_async(
     )
 
 
-async def _build_external_messages_async(messages, supports_vision, **kwargs) -> list[dict]:
+async def _build_external_messages_async(
+    messages,
+    supports_vision,
+    *,
+    stays_here: bool = False,
+    **kwargs,
+) -> list[dict]:
     """Also collects what promotion created when the caller passes promoted_out."""
     """Promoting a replayed envelope decodes and re-encodes every picture in it,
     which is PIL work on the shared loop. Hop to a thread only when there is an
     envelope to promote, so an ordinary text turn keeps its direct call."""
     # Marker presence alone: a text-only target still needs the envelope stripped.
     if _messages_mention_mcp_images(messages):
-        return await asyncio.to_thread(
+        built = await asyncio.to_thread(
             _build_external_messages, messages, supports_vision, **kwargs
         )
-    return _build_external_messages(messages, supports_vision, **kwargs)
+    else:
+        built = _build_external_messages(messages, supports_vision, **kwargs)
+    if not stays_here and _messages_have_image(messages):
+        await asyncio.to_thread(drop_photo_details, built)
+    return built
 
 
 def _safe_retry_after_header(value: Any) -> Optional[str]:
@@ -36196,6 +36209,7 @@ async def _proxy_to_external_provider(
         payload.messages,
         # Caller images drop only for a registry text-only model.
         _external_reads_caller_images(_supports_vision, model, _pinfo),
+        stays_here = managed is not None,
         provider_type = provider_type,
         base_url = base_url,
         api_type = api_type,
@@ -37399,6 +37413,7 @@ def _relay_to_remote_unsloth(
         sent_done = False
         try:
             with _TrackedCancel.for_payload(cancel_event, payload, *cancel_keys, external = True):
+                await asyncio.to_thread(drop_photo_details, body)
                 async for line in gen:
                     line = remote_unsloth.relay_sse_line(line, _remember, deep_research)
                     if not line:
