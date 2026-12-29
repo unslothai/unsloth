@@ -15,6 +15,8 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { servedCheckpoint } from "@/features/hub";
+import { currentRuntimePerModelConfig } from "@/features/model-picker";
+import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { useShallow } from "zustand/react/shallow";
 import { type BaseSetting, fmtTokens } from "../lib/bench-math";
 
@@ -31,12 +33,18 @@ const SPEC_LABEL: Record<string, string> = {
   dflash: "DFlash",
 };
 
-function orAuto(v: number | null | undefined): string {
-  return v === null || v === undefined ? "auto" : String(v);
+/** A blank reads as the page shows it: Auto, plus what the server is running when that is known. */
+function orAuto(v: number | string | null | undefined, served?: number | string | null): string {
+  return String(v ?? (served == null ? "Auto" : `Auto (${served})`));
 }
 
-export function chatSettings(s: ChatState): BaseSetting[] {
+const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" };
+
+/** `ownModel` false: the rows load another model, so nothing read from chat's own server applies. */
+export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
   const spec = s.speculativeType ?? "auto";
+  const { reasoningBudget, reasoningBudgetMessage } = currentRuntimePerModelConfig();
+  const served = <T,>(v: T): T | null => (ownModel ? v : null);
   const rows: BaseSetting[] = [
     {
       field: "max_seq_length",
@@ -46,7 +54,7 @@ export function chatSettings(s: ChatState): BaseSetting[] {
     {
       field: "cache_type_kv",
       label: "KV Cache Dtype",
-      value: s.kvCacheDtype ?? "f16",
+      value: orAuto(s.kvCacheDtype, served(s.loadedEffectiveKvCacheDtype)),
     },
     {
       field: "speculative_type",
@@ -61,10 +69,18 @@ export function chatSettings(s: ChatState): BaseSetting[] {
     {
       field: "n_parallel",
       label: "Parallel Slots",
-      value: orAuto(s.nParallel),
+      value: orAuto(s.nParallel, served(s.loadedParallelSlots)),
     },
-    { field: "n_batch", label: "Batch Size", value: orAuto(s.nBatch) },
-    { field: "n_ubatch", label: "Micro-batch Size", value: orAuto(s.nUbatch) },
+    {
+      field: "n_batch",
+      label: "Batch Size",
+      value: orAuto(s.nBatch, served(s.loadedEffectiveNBatch)),
+    },
+    {
+      field: "n_ubatch",
+      label: "Micro-batch Size",
+      value: orAuto(s.nUbatch, served(s.loadedEffectiveNUbatch)),
+    },
     {
       field: "tensor_parallel",
       label: "Tensor Parallelism",
@@ -78,7 +94,7 @@ export function chatSettings(s: ChatState): BaseSetting[] {
     {
       field: "reasoning_budget",
       label: "Reasoning Budget",
-      value: String(s.reasoningBudget),
+      value: reasoningBudget === -1 ? "unlimited" : String(reasoningBudget),
     },
     {
       field: "gpu_memory_mode",
@@ -89,12 +105,16 @@ export function chatSettings(s: ChatState): BaseSetting[] {
           : "Default",
     },
   ];
-  if (s.reasoningBudgetMessage)
+  if (reasoningBudgetMessage)
     rows.push({
       field: "reasoning_budget_message",
       label: "Reasoning Budget Message",
-      value: s.reasoningBudgetMessage,
+      value: reasoningBudgetMessage,
     });
+  if (ownModel && s.chatTemplateOverride?.trim())
+    rows.push({ field: "chat_template_override", label: "Chat Template", value: "Custom" });
+  if (ownModel && s.engramPrecision != null)
+    rows.push({ field: "engram_precision", label: "Engram Table", value: s.engramPrecision });
   rows.push(
     {
       field: "spec_draft_cache_type",
@@ -104,14 +124,18 @@ export function chatSettings(s: ChatState): BaseSetting[] {
     {
       field: "gpu_ids",
       label: "GPU selection",
-      value: s.selectedGpuIds?.length ? s.selectedGpuIds.join(", ") : "auto",
+      value: s.selectedGpuIds?.length ? s.selectedGpuIds.join(", ") : "Auto",
     },
     {
       field: "tensor_split",
       label: "Split Ratio",
-      value: s.splitRatio ? String(s.splitRatio) : "auto",
+      value: s.splitRatio ? String(s.splitRatio) : "Auto",
     },
-    { field: "load_mode", label: "Mmap/Mlock", value: s.loadMode ?? "default" },
+    {
+      field: "load_mode",
+      label: "Mmap/Mlock",
+      value: LOAD_MODE_LABEL[s.loadMode ?? ""] ?? orAuto(s.loadMode),
+    },
     {
       field: "ctx_checkpoints",
       label: "Checkpoints",
@@ -120,7 +144,7 @@ export function chatSettings(s: ChatState): BaseSetting[] {
     {
       field: "cache_ram",
       label: "Cache RAM",
-      value: s.cacheRam === null ? "auto" : `${s.cacheRam} MiB`,
+      value: s.cacheRam == null ? "Auto" : `${s.cacheRam} MiB`,
     },
   );
   const extra = s.loadedLlamaExtraArgs ?? [];
@@ -158,10 +182,10 @@ export function chatSettings(s: ChatState): BaseSetting[] {
   return rows;
 }
 
-export function useChatSettings(): BaseSetting[] {
+export function useChatSettings(ownModel = true): BaseSetting[] {
   return useChatRuntimeStore(
     useShallow((s) =>
-      chatSettings(s).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
+      chatSettings(s, ownModel).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
     ),
   ).map((row) => {
     const [field, label, value] = row.split("\u0000");
@@ -229,15 +253,27 @@ export async function adoptLoadedModel(status: InferenceStatusResponse): Promise
   });
 }
 
+/** Slots the server was asked for that chat no longer has: a refreshed tab blanks an unsaved count.
+ *  Null when it is the default, which has to stay Auto. */
+async function forgottenSlots(status: InferenceStatusResponse): Promise<number | null> {
+  const asked = status.requested_parallel_slots;
+  if (asked == null) return null;
+  const limits = await loadManagedLlamaFlags();
+  if (!limits?.defaultParallelSlots || limits.parallelSlotsClamped) return null;
+  return asked === limits.defaultParallelSlots ? null : asked;
+}
+
 /**
  * The load chat would send for the loaded model with its sheet as it stands now. `ownModel` false
  * loads another model with chat's settings, minus those that only fit chat's own.
  */
-export function chatBaseLoad(
+export async function chatBaseLoad(
   status: InferenceStatusResponse,
   ownModel = true,
-): LoadModelRequest {
+): Promise<LoadModelRequest> {
   const s = useChatRuntimeStore.getState();
+  // The budget as asked for: sending what the environment made of it would pin that on the model.
+  const { reasoningBudget, reasoningBudgetMessage } = currentRuntimePerModelConfig();
   const base: LoadModelRequest = {
     model_path: status.active_model ?? "",
     gguf_variant: status.gguf_variant ?? s.activeGgufVariant ?? null,
@@ -249,8 +285,8 @@ export function chatBaseLoad(
     speculative_type: s.speculativeType,
     spec_draft_n_max: s.specDraftNMax,
     n_parallel: s.nParallel,
-    reasoning_budget: s.reasoningBudget,
-    reasoning_budget_message: s.reasoningBudgetMessage,
+    reasoning_budget: reasoningBudget,
+    reasoning_budget_message: reasoningBudgetMessage,
     llama_extra_args: [...(s.loadedLlamaExtraArgs ?? [])],
     tensor_parallel: s.tensorParallel,
     disable_vision: s.disableVision,
@@ -276,6 +312,7 @@ export function chatBaseLoad(
     // Chat reads Auto for a size it didn't save, and Auto can come back at the model's maximum.
     if (s.customContextLength == null && s.loadedCustomContextLength == null)
       base.max_seq_length = status.requested_context_length ?? 0;
+    base.n_parallel ??= await forgottenSlots(status);
   }
   return base;
 }
