@@ -393,6 +393,9 @@ async def load_video_model(
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
         raise
+    hidden = account_access.hidden_load_response(loaded)
+    if hidden is not None:
+        return hidden
     return redact_host_paths(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
@@ -629,6 +632,8 @@ async def load_video_model_gated(
                 **_nvfp4_route_kwarg(backend.begin_load, nvfp4_route),
             )
             media_load_ids.admitted("video", backend, request.load_token, prior, same_key)
+            if media_load_ids.replaces_anothers_model("video", backend):
+                return dict(account_access.HIDDEN_RESIDENT)
             return started
 
         from core.inference.chat_swap_kv import (
@@ -1680,14 +1685,20 @@ async def video_status(
 
     # A never-used backend is not imported; off the loop, as a first import can block.
     backend = await asyncio.to_thread(engine_if_imported, VIDEO)
+    hidden = media_load_ids.holds_anothers_model("video", backend)
     status_dict, load_id, resident_load_id = await asyncio.to_thread(
         media_load_ids.snapshot_ids,
         "video",
         backend,
         unloaded_video_status if backend is None else backend.status,
     )
-    if account_access.resident_hidden("video", status_dict.get("repo_id")):
-        return account_access.hidden_resident_response()
+    # Asked before and after the read: a load can begin or end in between.
+    if (
+        hidden
+        or media_load_ids.holds_anothers_model("video", backend)
+        or account_access.resident_hidden("video", status_dict.get("repo_id"))
+    ):
+        return account_access.hidden_resident_response(media_load_ids.own_load_id("video", backend))
     # Step-skip counters are shown only to the clip's own account.
     if (
         status_dict.get("transformer_cache_stats") is not None

@@ -108,6 +108,9 @@ os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 # Load-time check would disable Triton on fake CUDA cards.
 os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
+# `import unsloth` under a faked GPU would leak its bitsandbytes stand-in into later PEFT tests.
+if sys.platform != "win32":
+    os.environ.setdefault("UNSLOTH_BNB_SHIM", "0")
 # Avoid real pip installs for attention backends.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
@@ -1585,6 +1588,7 @@ def stub_embeddings(monkeypatch):
 
     from core.rag import config, embeddings
 
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: True)
     monkeypatch.setattr(config, "EMBED_BACKEND", "sentence-transformers")
     dim = 32
 

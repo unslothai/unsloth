@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
 import re
 import shutil
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -29,6 +31,20 @@ logger = get_logger(__name__)
 # ids are file stems; restrict to safe chars so a crafted id cannot escape the directory
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
+PART_ROLE = "part"
+_PART_ID_RE = re.compile(r"part-[0-9a-f]{32}")
+_PART_KEEP_SECONDS = 7 * 24 * 3600
+_PART_MAX_BYTES = 2 * 1024 * 1024 * 1024
+_PART_SPARE_SECONDS = 3600
+
+
+def _new_id(meta: dict[str, Any]) -> str:
+    return ("part-" if meta.get("role") == PART_ROLE else "") + uuid.uuid4().hex
+
+
+def _is_part(audio_id: str) -> bool:
+    return _PART_ID_RE.fullmatch(audio_id) is not None
+
 
 def gallery_dir() -> Path:
     if is_owner_context():
@@ -43,7 +59,7 @@ def save(
     source_wav: Optional[Path] = None,
 ) -> dict[str, Any]:
     """The WAV is written before its sidecar, the commit marker; any failure removes every artifact."""
-    audio_id = uuid.uuid4().hex
+    audio_id = _new_id(meta)
     directory = gallery_dir()
     wav_path = directory / f"{audio_id}.wav"
     wav_tmp = directory / f".{audio_id}.wav.tmp"
@@ -70,7 +86,7 @@ def save(
             except OSError:
                 pass
         raise
-    _prune_to_cap()
+    _after_save(audio_id)
     return _record(audio_id, meta, directory = directory)
 
 
@@ -81,7 +97,7 @@ def save_file(
     prune: bool = True,
 ) -> dict[str, Any]:
     """Multi-file runs pass prune=False and prune once at the end."""
-    audio_id = uuid.uuid4().hex
+    audio_id = _new_id(meta)
     directory = gallery_dir()
     wav_path = directory / f"{audio_id}.wav"
     wav_tmp = directory / f".{audio_id}.wav.tmp"
@@ -106,7 +122,7 @@ def save_file(
                 pass
         raise
     if prune:
-        _prune_to_cap()
+        _after_save(audio_id)
     return _record(audio_id, meta, directory = directory)
 
 
@@ -170,15 +186,41 @@ def _under_caps(directory: Path, cap: int, byte_cap: int) -> bool:
     return True
 
 
+def _after_save(audio_id: str) -> None:
+    if _is_part(audio_id):
+        _drop_old_parts(gallery_dir())
+    else:
+        _prune_to_cap()
+
+
+def _drop_old_parts(directory: Path) -> None:
+    try:
+        parts = []
+        for path in _clip_wavs(directory, parts = True):
+            if _is_part(path.stem):
+                with contextlib.suppress(OSError):
+                    info = path.stat()
+                    parts.append((info.st_mtime, path.stem, info.st_size))
+        now, total = time.time(), 0
+        for made, part_id, size in sorted(parts, reverse = True):
+            total += size
+            spare = now - made < _PART_SPARE_SECONDS or total <= _PART_MAX_BYTES
+            if now - made > _PART_KEEP_SECONDS or not spare:
+                _delete_in(directory, part_id, True)
+    except Exception as exc:  # noqa: BLE001 - never fail the save that triggered this
+        logger.warning("audio_gallery.old_parts_left: %s", exc)
+
+
 def _prune_to_cap() -> int:
     """Archived and pinned clips are exempt; an unreadable flag store skips the prune."""
+    directory = gallery_dir()
+    _drop_old_parts(directory)
     cap = _max_clips()
     byte_cap = _max_bytes()
     if cap <= 0 and byte_cap <= 0:
         return 0
     from storage import library_db
 
-    directory = gallery_dir()
     removed = 0
     try:
         # Select and delete under one lock, or a clip archived in between is deleted anyway.
@@ -321,8 +363,12 @@ def _remove_source(audio_id: str, directory: Optional[Path] = None) -> None:
         pass
 
 
-def _clip_wavs(directory: Path) -> list[Path]:
-    return [p for p in directory.glob("*.wav") if _ID_RE.match(p.stem)]
+def _clip_wavs(directory: Path, parts: bool = False) -> list[Path]:
+    return [
+        p
+        for p in directory.glob("*.wav")
+        if _ID_RE.match(p.stem) and (parts or not _is_part(p.stem))
+    ]
 
 
 # Path.glob folds case on Windows only.
@@ -342,7 +388,7 @@ def _clip_mtimes(directory: Path) -> list[tuple[str, float]]:
                 if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".wav"):
                     continue
                 stem = name[:-4]
-                if not _ID_RE.match(stem):
+                if not _ID_RE.match(stem) or _is_part(stem):
                     continue
                 try:
                     mtime = entry.stat().st_mtime
@@ -486,6 +532,17 @@ def _list_audio_entries(
     return entries[offset:] if limit is None else entries[offset : offset + limit]
 
 
+_LISTED_LINES_MAX = 200
+
+
+def listed(record: dict[str, Any]) -> dict[str, Any]:
+    settings = record.get("settings")
+    lines = settings.get("lines") if isinstance(settings, dict) else None
+    if not isinstance(lines, list) or len(lines) <= _LISTED_LINES_MAX:
+        return record
+    return {**record, "settings": {**settings, "lines": None}}
+
+
 def list_audio(
     limit: Optional[int] = None,
     offset: int = 0,
@@ -625,7 +682,7 @@ def clear(include_archived: bool = False, workflow: Optional[str] = None) -> int
     with gallery_flags.exclusive(directory, require_file_lock = not include_archived):
         flags = {} if include_archived else gallery_flags.read_trusted(directory)
         try:
-            paths = _clip_wavs(directory)
+            paths = _clip_wavs(directory, parts = include_archived)
         except OSError:
             return 0
         doomed = []

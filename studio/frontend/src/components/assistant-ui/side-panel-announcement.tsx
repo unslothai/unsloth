@@ -3,11 +3,14 @@
 
 import "@/i18n/en/surfaces";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
-import { usePlusMenuHintOnScreen } from "@/components/assistant-ui/plus-menu-hint";
+import { AnnouncementCard } from "@/components/announcement-card";
+import {
+  dismissSidePanelIntro,
+  useSidePanelIntroDone,
+} from "@/components/assistant-ui/side-panel-intro";
 import {
   Backdrop,
   Bar,
-  CLOSE,
   EDGE,
   FEATURE_ICON,
   INSET,
@@ -16,17 +19,13 @@ import {
   SHEET,
 } from "@/components/intro-dialog";
 import {
-  AUTH_SESSION_CLEARED_EVENT,
-  AUTH_SESSION_STORED_EVENT,
-} from "@/features/auth";
-import {
   useBrowserPanelAvailable,
   useBrowserPrefsStore,
   useBrowserStore,
 } from "@/features/browser";
+import { CreateAnnouncement } from "@/features/create/create-announcement";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { type TranslationKey, useT } from "@/i18n";
-import { browserAccountKey } from "@/lib/account-transition";
 import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
@@ -37,7 +36,6 @@ import { cn } from "@/lib/utils";
 import {
   ArrowTurnBackwardIcon,
   ArrowUp02Icon,
-  Cancel01Icon,
   CheckListIcon,
   ComputerTerminal01Icon,
   Layers01Icon,
@@ -57,60 +55,8 @@ import {
   SparklesIcon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import {
-  type FC,
-  type ReactNode,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-// Kept across sign-ins and resets: only the X hides it.
-const DISMISSED_PREFIX = "unsloth_side_panel_intro_dismissed:";
-
-function dismissedKey(): string {
-  return DISMISSED_PREFIX + browserAccountKey();
-}
-
-const listeners = new Set<() => void>();
-
-function readDismissed(): boolean {
-  try {
-    return localStorage.getItem(dismissedKey()) === "true";
-  } catch {
-    return true;
-  }
-}
-
-function dismiss(): void {
-  try {
-    localStorage.setItem(dismissedKey(), "true");
-  } catch {
-    // storage unavailable
-  }
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(DISMISSED_PREFIX)) {
-      listener();
-    }
-  };
-  window.addEventListener("storage", onStorage);
-  window.addEventListener(AUTH_SESSION_STORED_EVENT, listener);
-  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, listener);
-  return () => {
-    listeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
-    window.removeEventListener(AUTH_SESSION_STORED_EVENT, listener);
-    window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, listener);
-  };
-}
+import type { IconSvgElement } from "@hugeicons/react";
+import { type FC, type ReactNode, useRef, useState } from "react";
 
 const Bubble: FC<{ className?: string }> = ({ className }) => (
   <span
@@ -644,64 +590,34 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
 }) => {
   const t = useT();
   const source = useComposerModelPickerSource();
-  const dismissed = useSyncExternalStore(subscribe, readDismissed, () => true);
+  const introduced = useSidePanelIntroDone();
   const onboarding = useOnboardingStore((s) => s.pages !== null);
-  const underHint = usePlusMenuHintOnScreen();
   const panelAvailable = useBrowserPanelAvailable();
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const openPanelOnClose = useRef(false);
 
-  if (!source || source.browseOnly || source.selection || !panelAvailable) {
+  if (!source || source.browseOnly || source.selection) {
     return null;
   }
+  if (introduced) {
+    return onboarding ? null : <CreateAnnouncement className={className} />;
+  }
+  if (!panelAvailable) return null;
 
   return (
     <>
-      {!dismissed && !onboarding && (
-        <div
-          className={cn(
-            "flex justify-center px-2 fade-in slide-in-from-bottom-2 animate-in duration-500",
-            "[@media(max-height:34rem)]:hidden",
-            className,
-          )}
-          data-composer-announcement=""
-          data-under-hint={underHint ? "" : undefined}
-        >
-          <div className="relative w-full max-w-[calc(420px*var(--ui-space-scale,1))]">
-            <button
-              type="button"
-              onClick={() => {
-                setAt(0);
-                setOpen(true);
-              }}
-              className="announcement-surface glass-float-surface relative flex h-[calc(108px*var(--ui-space-scale,1))] w-full items-center overflow-hidden rounded-[calc(20px*var(--ui-space-scale,1))] bg-white ps-6 pe-[calc(168px*var(--ui-space-scale,1))] text-start shadow-[var(--composer-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-card"
-            >
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="font-heading font-semibold text-foreground text-ui-15 leading-tight tracking-[-0.01em]">
-                  {t("composerModelPicker.announcement.title")}
-                </span>
-                <span className="inline-flex items-center gap-0.5 text-muted-foreground text-xs">
-                  {t("composerModelPicker.announcement.learnMore")}
-                  <HugeiconsIcon
-                    icon={ChevronRightStandardIcon}
-                    strokeWidth={2}
-                    className="size-3.5 rtl:rotate-180"
-                  />
-                </span>
-              </span>
-              <CardArt />
-            </button>
-            <button
-              type="button"
-              onClick={dismiss}
-              aria-label={t("composerModelPicker.announcement.hideCard")}
-              className={cn(CLOSE, "absolute end-2.5 top-2.5 size-6")}
-            >
-              <Icon icon={Cancel01Icon} className="size-3" />
-            </button>
-          </div>
-        </div>
+      {!onboarding && (
+        <AnnouncementCard
+          title={t("composerModelPicker.announcement.title")}
+          art={<CardArt />}
+          onOpen={() => {
+            setAt(0);
+            setOpen(true);
+          }}
+          onDismiss={dismissSidePanelIntro}
+          className={className}
+        />
       )}
       <IntroDialog
         open={open}

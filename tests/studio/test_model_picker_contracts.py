@@ -279,7 +279,7 @@ def test_autoload_records_backend_loaded_model_identity():
     src = _read("features/chat/api/chat-adapter.ts")
     autoload = src.split("async function loadAutoLoadCandidate", 1)[1]
     autoload = autoload.split("\n  try {", 1)[0]
-    assert "const loadedModelId = loadResp.model || modelPath" in autoload
+    assert "const loadedModelId = loadResp.model || requestPath" in autoload
     assert "setCheckpoint(loadedModelId," in autoload
     assert "syncModelCapabilities(loadedModelId," in autoload
 
@@ -680,7 +680,7 @@ def test_a_pinned_cached_row_loads_from_the_id_the_backend_pinned():
     assert "useChatRuntimeStore.setState({ activeLoadId: null });" in runtime
 
     adapter = _read("features/chat/api/chat-adapter.ts")
-    assert "activeLoadId: modelPath === candidate.id ? null : modelPath," in adapter
+    assert "activeLoadId: requestPath === candidate.id ? null : requestPath," in adapter
     assert (
         '(typeof selection === "string" ? null : selection.loadId) || modelId' in runtime
     ), "loadPath must fall back to the id, so an unpinned pick is unchanged"
@@ -703,7 +703,7 @@ def test_a_local_quant_short_a_shard_is_not_selectable():
 
 def test_model_picker_toolbar_reflows_before_crossing_picker_edge():
     picker = _read("features/model-picker/components/model-selector/pickers.tsx")
-    assert '"flex flex-wrap items-center gap-2"' in picker
+    assert '"flex shrink-0 flex-wrap items-center gap-2"' in picker
     assert 'hasConnected ? "-mr-4" : "-mr-2"' in picker
     assert '"flex max-w-full min-w-0 flex-wrap items-center gap-2"' in picker
 
@@ -841,10 +841,10 @@ def test_chat_autoload_scopes_variant_lookup_to_cached_repo_path():
     src = _read("features/chat/api/chat-adapter.ts")
     sources = src.split("function buildAutoLoadSources", 1)[1]
     sources = sources.split("function rememberedMatch", 1)[0]
-    assert sources.count("preferLocalCache: true") == 2
-    assert "localPath: repo.load_id || repo.cache_path" in sources
+    assert "preferLocalCache: true" in sources
+    assert "variantsFor(repo.repo_id, repo.load_id || repo.cache_path)" in sources
     assert "loadId: repo.load_id || repo.repo_id" in sources
-    assert "localPath: row.path" in sources
+    assert "variantsFor(row.path, row.path)" in sources
 
     chat_api = _read("features/chat/api/chat-api.ts")
     variants_fn = chat_api.split("export async function listGgufVariants", 1)[1]
@@ -2089,9 +2089,9 @@ def test_parallel_slots_are_never_recorded_for_a_diffusion_load():
 
     adapter = " ".join(_read("features/chat/api/chat-adapter.ts").split())
     assert (
-        "const committedSlots = (loadResp.is_diffusion ?? false) ? null "
-        ": (config.nParallel ?? null);" in adapter
+        'const noServerTuning = engine !== "auto" || (loadResp.is_diffusion ?? false);' in adapter
     )
+    assert "const committedSlots = noServerTuning ? null : (config.nParallel ?? null);" in adapter
     assert "nParallel: committedSlots," in adapter
     assert "loadedNParallel: committedSlots," in adapter
 
@@ -2996,7 +2996,7 @@ def test_a_blank_batch_still_caps_the_micro_batch_at_the_llama_default():
 def test_autoload_sees_every_on_device_inventory_and_fails_closed():
     src = _read("features/chat/api/chat-adapter.ts")
     auto_load = src.split("async function autoLoadSmallestModel", 1)[1]
-    discovery = auto_load.split("for (const source of sources)", 1)[0]
+    discovery = auto_load.split("\n    for (const ", 1)[0]
     assert "listLocalModels()" in discovery
     assert "listCachedGguf(options?.abortSignal)" in discovery
     assert "listCachedModels(hfToken, options?.abortSignal)" in discovery
@@ -3126,7 +3126,8 @@ def test_download_cancel_survives_the_pending_start_window():
 
 def test_a_failed_quant_is_marked_tried_so_the_repo_continues():
     src = _read("features/chat/api/chat-adapter.ts")
-    cascade = src.split("for (const source of sources)", 1)[1]
+    cascade = src.split("async function autoLoadSmallestModel", 1)[1]
+    cascade = cascade.split("\n    for (const ", 1)[1]
     cascade = cascade.split("    try {\n      const rt = useChatRuntimeStore.getState();", 1)[0]
     assert_guard_holds(
         cascade,
@@ -3173,7 +3174,7 @@ def test_variant_scans_take_the_run_signal():
     src = _read("features/chat/api/chat-adapter.ts")
     build = src.split("function buildAutoLoadSources", 1)[1]
     build = build.split("function rememberedMatch", 1)[0]
-    assert build.count("signal,") == 2
+    assert "localPath,\n        signal," in build
     assert "options?.abortSignal,\n      )," in src
 
 

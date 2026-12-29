@@ -88,7 +88,13 @@ from core.inference.mcp_client import (
     tool_visible_to,
     until_signin,
 )
-from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
+from core.inference import (
+    mcp_connectors,
+    mcp_local_configs,
+    mcp_paste,
+    mcp_project_page,
+    mcp_start_help,
+)
 from core.inference.mcp_permissions import (
     ALLOW,
     EVERY_TOOL,
@@ -1764,8 +1770,16 @@ def parse_pasted_text(
     no_credential: WithoutCredential = False,
 ):
     trusted = not payload.suggested and _may_read_this_computer(via_api_key, no_credential)
-    env = os.environ if trusted else None
-    drafts, errors = mcp_paste.parse_paste(payload.text, env)
+    from_the_app = not (via_api_key or no_credential)
+    env = os.environ if trusted else {}
+    text, found = payload.text, None
+    if from_the_app and not payload.suggested and (link := mcp_project_page.project(text)):
+        found, problem = mcp_project_page.read(link)
+        if found is None:
+            return McpPasteResult(errors = [problem])
+        text, env = found, {}
+    drafts, errors = mcp_paste.parse_paste(text, env)
+    drafts = [mcp_paste.fill_blanks(draft, payload.fill) for draft in drafts]
     taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}
     return McpPasteResult(
         servers = [
@@ -1774,8 +1788,14 @@ def parse_pasted_text(
                 url = draft.url,
                 local = draft.is_stdio,
                 program = mcp_paste.program(draft.url, draft.is_stdio),
+                **(
+                    dict(zip(("package", "registry"), mcp_paste.package(draft.url)))
+                    if draft.is_stdio
+                    else {}
+                ),
                 headers = draft.headers or {},
                 missing = draft.missing or [],
+                blanks = [blank._asdict() for blank in mcp_paste.blanks(draft)],
                 use_oauth = draft.use_oauth,
                 client_id = draft.client_id,
                 client_secret = draft.client_secret,
@@ -1787,9 +1807,20 @@ def parse_pasted_text(
                 turned_off = draft.turned_off,
                 from_env = draft.from_env,
                 exists = (draft.display_name, draft.url) in taken,
+                **(
+                    dict(
+                        zip(
+                            ("cannot_start", "install_url"),
+                            mcp_start_help.cannot_start(draft.url, draft.headers),
+                        )
+                    )
+                    if draft.is_stdio and from_the_app
+                    else {}
+                ),
             )
             for draft in drafts
         ],
+        text = found,
         errors = errors,
     )
 
@@ -1878,7 +1909,15 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
         )
         detail = stdio_probe_error(url, connection_error_detail(exc, url), stderr)
         local_callback = use_oauth and oauth.get("oauth_flow") != OAUTH_FLOW_WEB
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
+        help_fields = {}
+        if is_stdio(url):
+            reason, keys = mcp_start_help.start_failure(
+                url, connection_error_detail(exc, url), stderr.log, headers
+            )
+            help_fields = {"reason": reason, "log": stderr.log or None, "missing_keys": keys}
+        return McpServerProbeResult(
+            ok = False, error = oauth_probe_error(detail, exc, local_callback), **help_fields
+        )
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 

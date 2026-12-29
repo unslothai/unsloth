@@ -462,17 +462,20 @@ def load_ltx25_transformer(
             "This LTX-2.5 checkpoint stores scaled fp8 weights, which this loader does not dequantize. Use the bf16 "
             "file, the int8-convrot file or a GGUF quant instead."
         )
+    from .diffusion_families import pinned_revision_kwargs
+    from .diffusion_offline_source import offline_config_source
+
+    config = _transformer_config_source(base_repo)
+    pinned = pinned_revision_kwargs(config)
     kwargs: dict[str, Any] = {
-        "config": _transformer_config_source(base_repo),
+        "config": offline_config_source(config, local_files_only = local_files_only, **pinned),
         "subfolder": "transformer",
         "torch_dtype": torch_dtype,
         "token": hf_token,
         "cache_dir": cache_dir,
         "local_files_only": local_files_only,
+        **pinned,
     }
-    from .diffusion_families import pinned_revision_kwargs
-
-    kwargs.update(pinned_revision_kwargs(kwargs["config"]))
     if is_gguf:
         kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(compute_dtype = torch_dtype)
     elif device is not None:

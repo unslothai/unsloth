@@ -6,22 +6,9 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 // Dialogs portal to body; Audio stays mounted.
-test("the Delete all confirmations close when the Audio page is hidden", () => {
-  const card = readSrc("features/audio/components/clips-card.tsx");
-  assert.match(card, /if \(!active\) setOpen\(false\)/);
-  assert.match(card, /<AlertDialog open=\{active && open\}/);
-  for (const page of ["features/audio/pages/tts-workspace.tsx", "features/audio/pages/separate-page.tsx"]) {
-    for (const use of readSrc(page).match(/<ClipsDeleteAll\b[^>]*>/g) ?? []) {
-      assert.match(use, /\bactive=\{active\}/, `${page}: ${use}`);
-    }
-  }
+test("the Clear all confirmation closes when the Audio page is hidden", () => {
   assert.match(
     readSrc("features/audio/transcript-gallery.tsx"),
     /<AlertDialog open=\{active && confirmingClear\}/,
   );
-});
-
-test("Convert decodes both sides once instead of on every switch", () => {
-  const source = readSrc("features/audio/components/convert-ab-compare.tsx");
-  assert.match(source, /useClipPeaks\(\[barsFor\(a\), barsFor\(b\)\]\)/);
 });

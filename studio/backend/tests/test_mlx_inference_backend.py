@@ -7,6 +7,7 @@ import builtins
 import contextlib
 import contextvars
 import copy
+import functools
 import json
 import os
 import subprocess
@@ -208,8 +209,56 @@ NEUTRAL_PLAIN_HELPERS = {
 PRIVATE_SCOPES = {"_defer_gdn_replay": _neutral_scope, "_on_stream": _neutral_scope}
 
 
+def _own_nodes(function):
+    """The function's own body, without what nested functions and classes hold."""
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+@functools.lru_cache(maxsize = 4)
+def _zoo_private_answers(inference_py):
+    """Do-nothing answers for zoo's private helpers that its source settles: a scope, or None where zoo itself returns it."""
+    answers = {}
+    for node in ast.parse(Path(inference_py).read_text(encoding = "utf-8")).body:
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("_"):
+            continue
+        if any(ast.unparse(d).endswith("contextmanager") for d in node.decorator_list):
+            answers[node.name] = _neutral_scope
+        elif any(
+            isinstance(n, ast.Return)
+            and (n.value is None or (isinstance(n.value, ast.Constant) and n.value.value is None))
+            for n in _own_nodes(node)
+        ):
+            answers[node.name] = _no_replay
+    return answers
+
+
+def _zoo_mlx_folder():
+    import importlib.util
+
+    spec = importlib.util.find_spec("unsloth_zoo")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(next(iter(spec.submodule_search_locations))) / "mlx"
+
+
+def _zoo_private_answer(name):
+    folder = _zoo_mlx_folder()
+    if folder is None or not (folder / "inference.py").is_file():
+        return None
+    return _zoo_private_answers(str(folder / "inference.py")).get(name)
+
+
 def _neutral_zoo_helper(name):
     """fused_*, inference_scopes and warm_inference raise, so a test that deletes one still sees it missing."""
+    if name.startswith("_") and not name.startswith("__"):
+        answer = _zoo_private_answer(name)
+        if answer is not None:
+            return answer
     if (
         name.startswith("_")
         or name.startswith("fused_")
@@ -910,12 +959,9 @@ def test_a_registry_or_scope_that_fails_to_enter_keeps_the_request_native(
 
 
 def _zoo_inference_imports():
-    import importlib.util
-
-    spec = importlib.util.find_spec("unsloth_zoo")
-    if spec is None or not spec.submodule_search_locations:
+    root = _zoo_mlx_folder()
+    if root is None:
         pytest.skip("unsloth_zoo source is not available")
-    root = Path(next(iter(spec.submodule_search_locations))) / "mlx"
     names = set()
     for path in sorted(root.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
@@ -952,6 +998,31 @@ def test_an_unknown_zoo_helper_is_neutral_but_a_deleted_fusion_stays_missing(
     assert not hasattr(mlx_inference_patches, "_private")
 
 
+def test_a_private_zoo_helper_is_answered_only_where_its_source_settles_the_answer(tmp_path):
+    source = tmp_path / "inference.py"
+    source.write_text(
+        "@contextlib.contextmanager\ndef _scope(model):\n    yield model\n"
+        "def _declines(x):\n    if x:\n        return None\n    return x\n"
+        "def _always(x):\n    def inner():\n        return None\n    return inner\n"
+        "def _checks(x):\n    return False\n"
+        "_TABLE = {}\n",
+        encoding = "utf-8",
+    )
+    # _always, _checks and _TABLE need a person to pick the answer.
+    assert _zoo_private_answers(str(source)) == {"_scope": _neutral_scope, "_declines": _no_replay}
+
+
+def test_the_answers_read_from_zoo_agree_with_the_ones_chosen_by_hand():
+    root = _zoo_mlx_folder()
+    if root is None:
+        pytest.skip("unsloth_zoo source is not available")
+    read = _zoo_private_answers(str(root / "inference.py"))
+    chosen = {**PLAIN_HELPERS, **NEUTRAL_PLAIN_HELPERS, **PRIVATE_SCOPES}
+    assert {n: a for n, a in read.items() if n in chosen} == {
+        n: chosen[n] for n in read if n in chosen
+    }
+
+
 @pytest.mark.parametrize(
     "args, kwargs",
     [((), {}), ((object(),), {}), ((object(), True), {}), ((object(),), {"int8_prefill": False})],
@@ -965,13 +1036,8 @@ def test_every_stub_scope_takes_any_arguments_and_yields_the_model(
 
 
 def test_the_stub_accepts_every_call_zoo_makes_to_an_inference_helper(mlx_inference_patches):
-    import importlib.util
-
-    spec = importlib.util.find_spec("unsloth_zoo")
-    if spec is None or not spec.submodule_search_locations:
-        pytest.skip("unsloth_zoo source is not available")
     imported = _zoo_inference_imports()
-    root = Path(next(iter(spec.submodule_search_locations))) / "mlx"
+    root = _zoo_mlx_folder()
     calls = []
     for path in sorted(root.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
@@ -987,7 +1053,8 @@ def test_the_stub_accepts_every_call_zoo_makes_to_an_inference_helper(mlx_infere
         args = [object() for _ in call.args]
         kwargs = {kw.arg: object() for kw in call.keywords if kw.arg}
         helper = getattr(mlx_inference_patches, call.func.id)
-        if call.func.id in PLAIN_HELPERS or call.func.id in NEUTRAL_PLAIN_HELPERS:
+        plain = call.func.id in PLAIN_HELPERS or call.func.id in NEUTRAL_PLAIN_HELPERS
+        if plain or helper is _no_replay:
             helper(*args, **kwargs)
             continue
         with helper(*args, **kwargs):
@@ -1007,16 +1074,13 @@ def _without_docstring(body):
 
 
 def test_each_plain_helper_stub_matches_zoos_body():
-    import importlib.util
     import inspect
     import textwrap
 
-    spec = importlib.util.find_spec("unsloth_zoo")
-    if spec is None or not spec.submodule_search_locations:
+    root = _zoo_mlx_folder()
+    if root is None:
         pytest.skip("unsloth_zoo source is not available")
-    source = (Path(next(iter(spec.submodule_search_locations))) / "mlx" / "inference.py").read_text(
-        encoding = "utf-8"
-    )
+    source = (root / "inference.py").read_text(encoding = "utf-8")
     zoo = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
     for name, helper in PLAIN_HELPERS.items():
         if name not in zoo:

@@ -514,7 +514,12 @@ def _drive_with_statuses(
     sleeps: list[float] = []
     requests: list[httpx.Request] = []
 
-    async def fake_sleep(delay):
+    real_sleep = asyncio.sleep
+    owner = threading.get_ident()
+
+    async def fake_sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
         sleeps.append(delay)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -574,8 +579,10 @@ def test_gemini_http_date_retry_after_is_honoured(monkeypatch):
 def test_gemini_transient_retry_keeps_the_penalty_rewrite(monkeypatch):
     monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
 
-    async def fake_sleep(delay):
-        pass
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay, *args, **kwargs):
+        return await real_sleep(0, *args, **kwargs)
 
     monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
     bodies: list[dict] = []

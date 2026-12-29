@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loggers import get_logger
+from utils.account_context import current_account_id
 
 from .diffusion_load_stop import raise_if_load_stopped
 
@@ -24,6 +25,7 @@ logger = get_logger(__name__)
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
+ACCOUNTS_ATTR = "_unsloth_lora_accounts"
 
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
@@ -1571,6 +1573,34 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
+    me = current_account_id()
+    # Added to the earlier ones: a change in place leaves another account's LoRA in the model, switched off.
+    brought = {i: me for (i, _w) in normalize_specs(specs)}
+    setattr(pipe, ACCOUNTS_ATTR, {**getattr(pipe, ACCOUNTS_ATTR, {}), **brought})
+
+
+def visible_loras(pipe: Any) -> dict[str, Any]:
+    from .diffusion_lora import HIDDEN_LORA, hidden_loras
+
+    specs, files = baked_lora_specs(pipe), baked_lora_files(pipe)
+    names, switchable = baked_lora_names(pipe), switchable_loras(pipe)
+    baked = [i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
+    brought = getattr(pipe, ACCOUNTS_ATTR, {})
+    held = [*baked, *switchable, *(spec["id"] for spec in specs)]
+    ids = hidden_loras((i, brought.get(i)) for i in held)
+    if ids:
+        shown = [name for i, name in zip(baked, names) if i not in ids]
+        # Last, so the others still line up with the specs the page selects for the next load.
+        names = shown + [HIDDEN_LORA] * (len(names) - len(shown))
+        specs = [spec for spec in specs if spec["id"] not in ids]
+        files = {i: file for i, file in files.items() if i not in ids}
+        switchable = [i for i in switchable if i not in ids]
+    return {
+        "baked_loras": names,
+        "baked_lora_specs": specs,
+        "baked_lora_files": files,
+        "switchable_loras": switchable,
+    }
 
 
 def baked_lora_names(pipe: Any) -> list[str]:

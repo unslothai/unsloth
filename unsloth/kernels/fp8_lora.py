@@ -33,6 +33,24 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+try:
+    from .input_rounding import (
+        keep_rounding_forward,
+        round_input,
+        rounds_output,
+    )
+except ImportError:
+
+    def keep_rounding_forward(module, state):
+        return None
+
+    def round_input(base, x):
+        return x
+
+    def rounds_output(module):
+        return False
+
+
 _ROCM = is_rocm_torch(torch)
 
 __all__ = [
@@ -1002,6 +1020,7 @@ def _autocast_dtype_for(x):
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    x = round_input(self, x)
     dtype = _autocast_dtype_for(x)  # what F.linear would compute in
     if dtype is not None and x.dtype != dtype:
         x = x.to(dtype)
@@ -1058,6 +1077,8 @@ def eligible_base(module) -> Optional[str]:
         return f"{module.in_features} x {module.out_features} is not a multiple of 16"
     if getattr(module, "weight_fake_quantizer", None) is not None:
         return "QAT fake-quantized"
+    if rounds_output(module):
+        return "the checkpoint rounds its output"
     return None
 
 
@@ -1111,6 +1132,7 @@ def attach_fp8_lora_base(module, offload: Optional[bool] = None) -> Fp8LoRABaseS
         )
         if state is None:
             state = Fp8LoRABaseState(module.weight)
+        keep_rounding_forward(module, state)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_fp8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)

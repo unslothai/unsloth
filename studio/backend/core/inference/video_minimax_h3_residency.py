@@ -1229,7 +1229,7 @@ def _pin_host_tensor(src: Any) -> Any:
     import torch
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
-    from .diffusion_memory import registered_host_copy
+    from .diffusion_memory import pin_refused, registered_host_copy
     from .diffusion_pinned_arena import _packable
 
     if is_traceable_wrapper_subclass(src):
@@ -1241,7 +1241,12 @@ def _pin_host_tensor(src: Any) -> Any:
             return registered_host_copy(src)
         except Exception:  # noqa: BLE001 -- registration refused: the allocator's pin for this tensor
             pass
-    pinned = src.pin_memory()
+    try:
+        pinned = src.pin_memory()
+    except RuntimeError as exc:
+        if not pin_refused(exc):
+            raise
+        return src
     if type(src) is torch.Tensor and (
         pinned is src or pinned.untyped_storage().data_ptr() == src.untyped_storage().data_ptr()
     ):

@@ -387,6 +387,18 @@ def _memory_flags(memory_mode: str, device: str) -> tuple[str, ...]:
     return (*offload_flags(policy, vae_tiling = True, vae_on_cpu = False), "--temporal-tiling")
 
 
+def _mapped_when_ram_short(
+    runtime: NativeVideoRuntime, flags: tuple[str, ...], device: str, cancel: threading.Event
+) -> tuple[str, ...]:
+    """Offload flags read each file into RAM and turn the engine's own placement off, so they need this check."""
+    from .sd_cpp_backend import _with_mmap_when_ram_short
+
+    if not flags:
+        return flags
+    binary = getattr(runtime.engine, "binary", None)
+    return _with_mmap_when_ram_short(flags, runtime.files, binary, device, cancel)
+
+
 def _find_binary(fam: Any, *, allow_install: bool, card: Optional[str]) -> str:
     from .sd_cpp_args import sd_cpp_supports_flag
     from .sd_cpp_backend import (
@@ -925,6 +937,8 @@ def _run_server(
         flags = slot.render_flags if slot.is_alive() else None
         flags = tuple(runtime.offload_flags) if flags is None else flags
         for _attempt in range(3):
+            if not slot.is_alive():
+                flags = _mapped_when_ram_short(runtime, flags, device, cancel)
             server = None
             try:
                 server = slot.get(
@@ -1006,6 +1020,7 @@ def _run_cli(
 
     flags, lost = tuple(runtime.offload_flags), False
     for _attempt in range(3):
+        flags = _mapped_when_ram_short(runtime, flags, device, cancel)
         try:
             return (
                 runtime.engine.generate_video(

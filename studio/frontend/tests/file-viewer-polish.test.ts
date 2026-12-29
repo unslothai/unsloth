@@ -8,19 +8,25 @@ import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { AiSpeechIcon, TextToSpeechIcon } = await import("../src/lib/hugeicons-derived.ts");
+const { AiSpeechIcon } = await import("../src/lib/hugeicons-derived.ts");
 const { ATTACHMENT_KIND_ICONS } = await import("../src/features/chat/lib/attachment-file-kind.ts");
 const { audioWorkflowTab } = await import("../src/features/audio/workflows.ts");
 
 const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
 
-test("audio reads as the bars-only icon everywhere and Text to Speech as ai-speech with its sparkle", () => {
+test("audio and making speech both read as the bars-only icon", () => {
   assert.equal(ATTACHMENT_KIND_ICONS.audio, AiSpeechIcon);
-  assert.equal(audioWorkflowTab("speak").icon, TextToSpeechIcon);
+  assert.equal(audioWorkflowTab("speak").icon, AiSpeechIcon);
   const paths = (icon: unknown) => (icon as [string, { d: string }][]).map(([, attrs]) => attrs.d);
   const sparkle = (d: string) => d.startsWith("M18.5 3.9375");
   assert.ok(!paths(AiSpeechIcon).some(sparkle), "audio carries no sparkle");
-  assert.ok(paths(TextToSpeechIcon).some(sparkle), "Text to Speech keeps ai-speech's sparkle");
+  for (const file of [
+    "features/audio/simple/tools.ts",
+    "features/hub/catalog/model-inspector.tsx",
+    "features/characters/components/editor/voice-editor.tsx",
+  ]) {
+    assert.match(read(file), /import \{ AiSpeechIcon \} from "@\/lib\/hugeicons-derived";/, file);
+  }
   for (const file of ["components/app-sidebar.tsx", "components/command-palette.tsx", "features/library/file-kind.ts"]) {
     assert.doesNotMatch(read(file), /AudioWave01Icon/, file);
   }

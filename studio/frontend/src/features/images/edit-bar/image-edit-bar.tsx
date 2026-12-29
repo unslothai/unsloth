@@ -21,6 +21,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { FLOATING, type ViewerEditor } from "@/components/media-viewer";
 import { Button } from "@/components/ui/button";
 import {
@@ -778,6 +779,7 @@ export default function ImageEditBar({
       data-edit-bar=""
       className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex max-w-172 flex-col items-center gap-2.5 px-3", className)}
     >
+      <ClearCornerCards of="[data-edit-bar]" />
       {!job && (
         <div
           ref={toolbar}
@@ -869,6 +871,7 @@ export default function ImageEditBar({
               <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
             </button>
             <textarea
+              dir="auto"
               ref={field}
               rows={1}
               value={text}

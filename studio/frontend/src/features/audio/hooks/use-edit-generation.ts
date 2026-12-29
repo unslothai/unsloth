@@ -13,10 +13,10 @@ import {
   selectionExpired,
   sourceRefOf,
 } from "../audio-run-request";
-import type { AudioSourceInputHandle } from "../components/audio-source-input";
+import type { AudioSourceInputHandle } from "../simple/source-context";
 import { buildEditRun, editAdapterFor, editPhaseLabel } from "../edit-adapters";
 import { type EditBlockerActionId, editBlocker } from "../edit-policy";
-import type { GenerateBlocker } from "../pages/tts-workspace";
+import type { GenerateBlocker } from "../generate-blocker";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioEditStore } from "../stores/audio-edit-store";
 import { audioToolPanelsFor } from "../tools/registry";
@@ -29,7 +29,7 @@ import {
 import type { EditCoreInputs } from "../tools/types";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
-import { REFERENCE_EXPIRED_MESSAGE } from "./audio-source-state";
+import { RECORDING_GONE } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
@@ -55,10 +55,12 @@ export function useEditGeneration({
   runGeneration,
   audioOptionValues,
   sttRepo,
+  sttReady,
 }: Pick<AudioHostState, "status"> & {
   runGeneration: RunGeneration;
   audioOptionValues: AudioOptionValues;
   sttRepo: string | null;
+  sttReady: boolean;
 }) {
   const source = useAudioEditStore((state) => state.source);
   const transcript = useAudioEditStore((state) => state.transcript);
@@ -178,12 +180,13 @@ export function useEditGeneration({
   const autoTranscribed = useRef<string | null>(null);
   const transcribe = transcriber.transcribe;
   useEffect(() => {
-    if (!source || sourceBusy || sourceExpired) return;
+    if (!sttReady || !source || sourceBusy || sourceExpired) return;
     if (transcriptFor === source.id || transcript.trim()) return;
     if (autoTranscribed.current === source.id) return;
     autoTranscribed.current = source.id;
     void transcribe(source);
   }, [
+    sttReady,
     source,
     sourceBusy,
     sourceExpired,
@@ -246,6 +249,9 @@ export function useEditGeneration({
     const recording = state.source;
     if (!(recording && adapter) || inputBlocker) return;
     await runGeneration({
+      title: state.edited,
+      workflow: "edit",
+      model,
       requiredOptions: {
         specs: advancedOptionSpecs,
         values: audioOptionValues,
@@ -275,13 +281,14 @@ export function useEditGeneration({
         if (!gone) return null;
         setExpiredSourceId(recording.id);
         sourceHandle.current?.markExpired();
-        return REFERENCE_EXPIRED_MESSAGE;
+        return RECORDING_GONE;
       },
       setError: setGenerationError,
       onEnd: () => setPhaseLabel(null),
     });
   }, [
     adapter,
+    model,
     inputBlocker,
     runGeneration,
     advancedOptionSpecs,

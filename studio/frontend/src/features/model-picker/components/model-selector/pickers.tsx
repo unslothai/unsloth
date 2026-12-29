@@ -293,6 +293,7 @@ import {
   loadScopedGpu,
   withMediaLoadRam,
   matchesFormatFilter,
+  leadRows,
   orderRecommendedRows,
   paramsFromId,
   pickerSearchMatches,
@@ -3933,6 +3934,7 @@ export function HubModelPicker({
   npu,
   rowFilter,
   rowNote,
+  leadIds,
   moreModels,
   cpuLoad = false,
 }: {
@@ -3969,6 +3971,7 @@ export function HubModelPicker({
   npu?: NpuPickerSource;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   moreModels?: {
     label: string;
     models: (ModelOption & {
@@ -4932,7 +4935,7 @@ export function HubModelPicker({
       );
     };
     const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
-    const unslothRows = orderRecommendedRows({
+    const unslothRows = leadRows(leadIds, orderRecommendedRows({
       seeds: smallSharedGpu ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true) : catalogSeedRows,
       results: recommendedSearch.results,
       keep,
@@ -4946,7 +4949,7 @@ export function HubModelPicker({
         ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
       tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
-    });
+    }));
     if (!communityRecommendedEnabled) return unslothRows;
     const above = new Set(unslothRows.map((r) => r.id.toLowerCase()));
     // A vendor repo whose unsloth mirror is listed above is the same files.
@@ -4964,6 +4967,7 @@ export function HubModelPicker({
     return [...unslothRows, ...communityRows];
   }, [
     rowFilter,
+    leadIds,
     budgetFraction,
     diffusionLoad,
     recommendedSearch.results,
@@ -8006,10 +8010,10 @@ export function HubModelPicker({
           : inferenceGpu.unifiedLoadBudgetGb) ?? null
       }
     >
-      <div className="relative space-y-2">
+      <div className="relative flex min-h-0 flex-col gap-2">
         <div
           className={cn(
-            "flex items-center gap-2 pb-1",
+            "flex shrink-0 items-center gap-2 pb-1",
             hasConnected ? "pr-0" : "pr-2",
           )}
         >
@@ -8060,7 +8064,7 @@ export function HubModelPicker({
 
         <div
           className={cn(
-            "flex flex-wrap items-center gap-2",
+            "flex shrink-0 flex-wrap items-center gap-2",
             hasConnected ? "-mr-4" : "-mr-2",
           )}
         >
@@ -8120,7 +8124,7 @@ export function HubModelPicker({
           ref={scrollRef}
           onScroll={(e) => updateListFades(e.currentTarget)}
           className={cn(
-            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
+            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] min-h-0 flex-[0_1_auto] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
             listScrolled && "is-scrolled",
             listMoreBelow && "is-bottom-faded",
           )}

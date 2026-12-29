@@ -228,9 +228,10 @@ test("a renewed link reaches only the recording it was signed for", () => {
 });
 
 test("playback redraws only the rows whose state changed", () => {
-  const view = readSrc("features/audio/components/transcript-view.tsx");
-  assert.match(view, /const SegmentRow = memo\(/);
+  const view = readSrc("features/audio/transcript/transcript-words.tsx");
+  assert.match(view, /const TurnText = memo\(/);
   assert.doesNotMatch(view, /setPosition\(/);
-  const row = view.slice(view.indexOf("<SegmentRow"));
+  assert.match(view, /at=\{at < turn\.from \? -1 : Math\.min\(at, turn\.to\)\}/);
+  const row = view.slice(view.indexOf("<TurnText"));
   assert.doesNotMatch(row.slice(0, row.indexOf("/>")), /=>|=\{\{|=\{\[/);
 });

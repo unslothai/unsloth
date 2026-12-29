@@ -49,6 +49,8 @@ export interface ChatSearchItem {
   updatedAt?: number;
   projectId?: string | null;
   isFork?: boolean;
+  /** Chats whose text is not in here: the server searches them. */
+  unloadedThreadIds?: string[];
 }
 
 const THREAD_LIMIT = 200;
@@ -85,7 +87,7 @@ function searchableText(value: unknown, depth = 0, toolName?: string): string {
   return "";
 }
 
-// routes/chat_history.py _search_view_message keeps only what this reads.
+// Mirrored in routes/chat_history.py by _search_view_message and _searchable_strings.
 function extractText(message: MessageRecord): string {
   const content = message.content;
   const pasted = attachmentsPastedText(message.attachments);
@@ -402,6 +404,9 @@ export async function buildChatSearchIndex(
       ...item,
       userSearchText: text.userSearchText,
       searchText: text.searchText,
+      ...(loaded.length < threadIds.length && {
+        unloadedThreadIds: threadIds.filter((id) => !loadedIds.has(id)),
+      }),
     });
   }
   if (!obsolete() && readItemTexts() === keptTexts) itemTexts = nextTexts;

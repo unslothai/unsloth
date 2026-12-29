@@ -214,13 +214,17 @@ torchao = ["torchao>=0.13.0"]
 triton = [
     # Floor stays 3.0.0: torch 2.6.0 pins triton==3.2.0.
     "triton>=3.0.0 ; ('linux' in sys_platform)",
+    # Triton 3.0 to 3.2 (torch 2.4 to 2.6) import setuptools without declaring it, and uv environments have none.
+    # On Python 3.12 and newer, torch asks for it itself. Keep <82: torch 2.11 and 2.12 want it, and uv would
+    # otherwise take the newest setuptools and an older torch.
+    "setuptools<82 ; ('linux' in sys_platform) and platform_machine == 'x86_64' and python_version < '3.12'",
     # triton-windows has win_arm64 wheels from 3.8.0.post28, so a floor works here, not a marker.
     "triton-windows ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "triton-windows>=3.8.0.post28 ; (sys_platform == 'win32') and platform_machine == 'ARM64'",
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.14",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -265,7 +269,7 @@ audio-torch280 = [
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.14",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -1055,7 +1059,7 @@ colab-ampere-torch220 = [
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.14",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",

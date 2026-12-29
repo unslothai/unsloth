@@ -118,7 +118,7 @@ export async function ejectCreateImage(): Promise<void> {
   const name = status?.loaded
     ? (status.display_repo_id ?? status.repo_id ?? null)
     : null;
-  const loading = !status?.loaded && (Boolean(status?.load_id) || preparing > 0);
+  const loading = Boolean(status?.load_id) || (!status?.loaded && preparing > 0);
   if (!name && loading) {
     try {
       await unloadDiffusionModel();

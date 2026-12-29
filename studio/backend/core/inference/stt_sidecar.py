@@ -271,7 +271,7 @@ def normalize_whisper_language(language: Optional[str]) -> Optional[str]:
     if not normalized or normalized == "auto":
         return None
     primary = normalized.split("-", 1)[0]
-    return _WHISPER_LANGUAGE_ALIASES.get(primary, primary)
+    return _WHISPER_LANGUAGE_ALIASES.get(primary) or _LANGUAGE_CODES_BY_NAME.get(primary, primary)
 
 
 # Whisper code -> Qwen3-ASR prompt name (config.support_languages; audio.cpp qwen3_asr/assets.cpp).
@@ -307,6 +307,24 @@ QWEN3_ASR_LANGUAGE_NAMES = {
     "yue": "Cantonese",
     "zh": "Chinese",
 }
+
+_LANGUAGE_CODES_BY_NAME = {
+    name: code
+    for code, name in (
+        entry.split(maxsplit = 1)
+        for entry in """
+        af afrikaans, am amharic, as assamese, az azerbaijani, ba bashkir, be belarusian, bg bulgarian,
+        bn bengali, bo tibetan, br breton, bs bosnian, ca catalan, cy welsh, et estonian, eu basque,
+        fo faroese, gl galician, gu gujarati, ha hausa, haw hawaiian, he hebrew, hr croatian,
+        ht haitian creole, hy armenian, is icelandic, jw javanese, ka georgian, kk kazakh, km khmer,
+        kn kannada, la latin, lb luxembourgish, ln lingala, lo lao, lt lithuanian, lv latvian,
+        mg malagasy, mi maori, ml malayalam, mn mongolian, mr marathi, mt maltese, my myanmar,
+        ne nepali, nn nynorsk, no norwegian, oc occitan, pa punjabi, ps pashto, sa sanskrit, sd sindhi,
+        si sinhala, sk slovak, sl slovenian, sn shona, so somali, sq albanian, sr serbian, su sundanese,
+        sw swahili, ta tamil, te telugu, tg tajik, tk turkmen, tl tagalog, tt tatar, uk ukrainian,
+        ur urdu, uz uzbek, yi yiddish, yo yoruba""".split(",")
+    )
+} | {name.lower(): code for code, name in QWEN3_ASR_LANGUAGE_NAMES.items()}
 
 
 def _stt_quiet_window_end(decoded_audio, start: int, window: int) -> Optional[int]:

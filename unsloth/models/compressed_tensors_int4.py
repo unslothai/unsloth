@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import os
+import sys
 import types
 
 import torch
@@ -163,9 +164,12 @@ class Int4PackedLinear(nn.Linear):
     def _save_to_state_dict(self, destination, prefix, keep_vars):
         super()._save_to_state_dict(destination, prefix, keep_vars)
         # A repacked weight is saved in the checkpoint's own layout; adapter saves drop base weights, so skip the copy.
+        # Not for the output layer: PEFT keeps it with new tokens or a LoRA on lm_head.
         if (
             self.__dict__.get("_int4_layout")
-            and not _ADAPTER_ONLY_SAVES[0]
+            # Swapped out by offload_layers: see `save_swapped_int4_in_checkpoint_order`.
+            and self._parameters["weight_packed"].numel()
+            and (not _ADAPTER_ONLY_SAVES[0] or self.__dict__.get("_int4_output_layer"))
             and prefix + "weight_packed" in destination
         ):
             from ..kernels.int4_packed import int4_unpack
@@ -266,13 +270,55 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
             module.__dict__.pop("_int4_quant_state", None)
             module._parameters["weight_packed"].__dict__.pop("quant_state", None)
             qs = module.quant_state
+            if getattr(module._parameters["weight_packed"], "_unsloth_disk", None) is not None:
+                count += 1
+                continue
             if qs.layout is None and int4_repack_(module._parameters["weight_packed"], qs):
                 module.__dict__["_int4_layout"] = qs.layout
             if qs.layout is not None:
                 # Once per (layout, device, zero points, dtype); later layers hit the cache.
                 int4_fast_self_check(module._parameters["weight_packed"], qs)
             count += 1
+    output = getattr(model, "get_output_embeddings", lambda: None)()
+    if isinstance(output, Int4PackedLinear):
+        output.__dict__["_int4_output_layer"] = True
     return count
+
+
+def save_swapped_int4_in_checkpoint_order(layers) -> None:
+    if (
+        isinstance(layers, nn.Module)
+        and _unpack_saved_words not in layers._state_dict_hooks.values()
+        and any(isinstance(m, Int4PackedLinear) for m in layers.modules())
+    ):
+        # On the list, not a layer: the swapper re-adds layer hooks when it takes more layers; this must run after them.
+        layers._register_state_dict_hook(_unpack_saved_words)
+
+
+def _unpack_saved_words(layers, state_dict, prefix, local_metadata) -> None:
+    from ..kernels.int4_packed import Int4QuantState, int4_unpack
+
+    swapper = getattr(layers, "_unsloth_block_swap", None)
+    if not getattr(swapper, "handles", None) or _ADAPTER_ONLY_SAVES[0]:
+        return
+    names = list(layers._modules)
+    for i in swapper.indices:
+        for name, module in layers[i].named_modules():
+            if not isinstance(module, Int4PackedLinear):
+                continue
+            key = f"{prefix}{names[i]}.{name}.weight_packed"
+            layout, words = module.__dict__.get("_int4_layout"), state_dict.get(key)
+            if layout is None or words is None or words.is_meta or not words.numel():
+                continue
+            shape, group = (module.out_features, module.in_features), module._int4_group_size
+            moved = words.to(swapper.device)
+            # Only the words are reordered: the scales are not read, and they may be swapped out.
+            scale = torch.empty(
+                (shape[0], shape[1] // group), dtype = torch.bfloat16, device = moved.device
+            )
+            qs = Int4QuantState(scale, None, None, shape, module._int4_bits, group, torch.bfloat16)
+            qs.layout = layout
+            state_dict[key] = int4_unpack(moved, qs).to(words.device)
 
 
 def save_packed_with_checkpoint_config(model, quantization_config) -> None:
@@ -332,6 +378,14 @@ def adapter_only_state_dict():
         yield
     finally:
         _ADAPTER_ONLY_SAVES[0] -= 1
+
+
+def adapter_state_dict(model):
+    """model.state_dict() for an adapter save: the layers that offload_layers keeps on disk stay there."""
+    # Not loaded: no layer is offloaded. Without the function: an older unsloth_zoo.
+    read = getattr(sys.modules.get("unsloth_zoo.block_swap"), "adapter_state_dict", None)
+    with adapter_only_state_dict():
+        return model.state_dict() if read is None else read(model)
 
 
 # PEFT merge on a packed base would write into a throwaway view: densify first, restore after.

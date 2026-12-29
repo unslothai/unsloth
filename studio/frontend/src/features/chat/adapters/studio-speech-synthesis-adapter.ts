@@ -4,6 +4,7 @@
 import { takeReadSelection } from "../voice/read-aloud-selection";
 import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
+import { soundStarted } from "@/features/library/audio-playback";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
@@ -312,12 +313,12 @@ function readAloudError(
 ): Error {
   if (/no model loaded|not an audio model/i.test(detail)) {
     return new Error(
-      "No Unsloth speech model is loaded. Open Audio › Text to Speech and load one, then try again.",
+      "No Unsloth speech model is loaded. Open Audio and load one, then try again.",
     );
   }
   if (model && /downloaded but not loaded|is not loaded/i.test(detail)) {
     return new Error(
-      "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio › Text to Speech.",
+      "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio.",
     );
   }
   // Only this 404 is about the voice; another one must not drop the user's choice.
@@ -332,7 +333,7 @@ function readAloudError(
   }
   if (voiceId && /can clone a voice/i.test(detail)) {
     return new Error(
-      "The loaded model can't use saved voices. Load a voice-cloning model in Audio › Text to Speech, or choose Model's own voice in Settings → Voice.",
+      "The loaded model can't use saved voices. Load a voice-cloning model in Audio, or choose Model's own voice in Settings → Voice.",
     );
   }
   return new Error(detail);
@@ -704,6 +705,10 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
       stripSearchImageTokens(selected ?? (routed ? routed.text : spokenText)),
     );
     const subscribers = new Set<() => void>();
+    let quiet = () => {};
+    const sounding = () => {
+      quiet = soundStarted(res.cancel);
+    };
 
     const handleEnd = (
       reason: "finished" | "error" | "cancelled",
@@ -722,6 +727,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
           );
       }
       res.status = { type: "ended", reason, error };
+      quiet();
       for (const handler of subscribers) handler();
     };
 
@@ -755,6 +761,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     }
     const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
     const speakWithSystemVoice = (spoken: string, native: boolean) => {
+      sounding();
       if (native) {
         const { ttsRate, ttsPitch, ttsVolume: volume } = useVoiceSettingsStore.getState();
         const rate = voice?.rate ?? ttsRate;
@@ -828,6 +835,7 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         onEnd,
         () => {
           if (res.status.type === "ended") return;
+          sounding();
           res.status = { type: "running" };
           for (const handler of subscribers) handler();
         },

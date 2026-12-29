@@ -157,6 +157,7 @@ function PinNote({ pin }: { pin: Pin }) {
       onPointerDown={(event) => event.stopPropagation()}
     >
       <textarea
+        dir="auto"
         ref={field}
         value={pin.text}
         rows={1}

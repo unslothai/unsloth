@@ -3,6 +3,7 @@
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
+import { FlowActions, FlowHead, focusesFields, useInFlow } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -12,10 +13,11 @@ import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink } from "@/lib/open-link";
+import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
 import { CustomIconPicker } from "@/components/custom-icon-picker";
@@ -199,12 +201,14 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
   );
 }
 
-export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
+export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, footerStart, onTyped, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
   entry: ConnectorEntry | null;
   editing: McpServerConfig | null;
   draft?: { name: string; url: string; clientId: string } | null;
   another?: { name: string; from: McpServerConfig } | null;
-  kindSwitch?: ReactNode;
+  kindSwitch?: (name: string, more: boolean) => ReactNode;
+  footerStart?: ReactNode;
+  onTyped?: (typed: boolean) => void;
   signIn: SignInState | undefined;
   busy: boolean;
   error: string | null;
@@ -214,6 +218,8 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
   onCancelSignIn: () => void;
 }) {
   const t = useT();
+  const popup = useInFlow();
+  const formId = useId();
   const editingHeader = Object.entries(editing?.headers ?? {}).find(
     ([key]) => !entry || key.toLowerCase() === entry.token_header?.toLowerCase(),
   );
@@ -240,6 +246,13 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
   // Open when the provider asked for the user's own OAuth app, and never hide a client that was typed in.
   const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
+  const given = draft?.url ? draft : { name: "", url: "", clientId: "" };
+  const more = values.url.trim() !== given.url || values.clientId !== given.clientId || values.token !== "" || values.clientSecret !== "";
+  const typed = more || values.name.trim() !== given.name;
+  useLayoutEffect(() => {
+    onTyped?.(typed);
+    return () => onTyped?.(false);
+  }, [typed, onTyped]);
   const named = custom || Boolean(editing) || Boolean(another);
   const name = named ? values.name.trim() || entry?.name || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
@@ -315,17 +328,20 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
     : custom ? t("settings.connectors.custom") : another ? `${entry.name} · ${t("settings.connectors.addAccount")}` : entry.name;
 
   return (
-    <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-connector-connect={entry?.id ?? "custom"}>
-      <SubpageHeader onBack={newSlack && slackAppOpened && !waiting ? () => setSlackAppOpened(false) : onBack} />
+    <div className={cn("@container flex shrink-0 flex-col gap-5", !popup && "-mt-3 pb-6")} data-connector-connect={entry?.id ?? "custom"}>
+      {popup
+        ? <FlowHead title={title} description={t("settings.connectors.aboutServers")} />
+        : <SubpageHeader onBack={newSlack && slackAppOpened && !waiting ? () => setSlackAppOpened(false) : onBack} />}
       <form
-        className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
+        id={formId}
+        className={cn("flex w-full flex-col gap-5", !popup && "max-w-[calc(640px*var(--ui-space-scale,1))]")}
         onSubmit={(event) => {
           event.preventDefault();
           const icon = { icon: iconDraft, iconShape: shapeDraft };
           if (canSubmit) onConnect(custom ? { ...values, url, ...icon } : { ...values, ...icon });
         }}
       >
-        <div className="flex items-start gap-3.5">
+        {!popup && <div className="flex items-start gap-3.5">
           <CustomIconPicker
             src={shownIcon}
             shape={shapeDraft ?? storedShape}
@@ -353,19 +369,21 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
             </p>
             {entry && !newSlack && !dropbox && !guidedToken && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
           </div>
-        </div>
+        </div>}
 
         {hasFields && !(dropbox && waiting) && (
           <fieldset
             disabled={busy || Boolean(waiting)}
             className="flex min-w-0 flex-col gap-5"
           >
+            {custom && kindSwitch?.(values.name, more)}
             {named && (
               <FieldRow stacked id="connector-name" label={t("settings.apiKeys.columnName")}>
                 <Input
                   id="connector-name"
                   value={values.name}
-                  placeholder={entry?.name ?? "MCP"}
+                  autoFocus={popup && !values.name && focusesFields()}
+                  placeholder={entry?.name ?? (popup ? t("settings.connectors.namePlaceholder") : "MCP")}
                   onChange={(event) => set({ name: event.target.value })}
                   className="h-10 text-sm"
                 />
@@ -412,7 +430,6 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
                 callback={connectorCallbackUrl()}
               />
             )}
-            {custom && kindSwitch}
             {custom && (
               <>
                 <FieldRow stacked id="connector-url" label="MCP URL">
@@ -576,12 +593,13 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
             )}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={busy}>
-                {t("common.cancel")}
-              </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={!canSubmit} data-connector-submit="">
+          <FlowActions start={footerStart}>
+              {!popup && (
+                <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={busy}>
+                  {t("common.cancel")}
+                </Button>
+              )}
+              <Button type="submit" form={formId} variant="primary" size={popup ? "default" : "sm"} disabled={!canSubmit} data-connector-submit="">
                 {busy ? <Spinner className="size-3.5" data-icon="inline-start" /> : null}
                 {editing && !accessChanged
                   ? t("common.save")
@@ -591,8 +609,7 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, s
                       ? t("settings.connectors.signIn")
                       : t("settings.connectors.connect")}
               </Button>
-            </div>
-          </div>
+          </FlowActions>
         )}
       </form>
     </div>

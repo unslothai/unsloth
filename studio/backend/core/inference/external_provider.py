@@ -2172,8 +2172,9 @@ class ExternalProviderClient:
         self.extra_headers = normalize_provider_extra_headers(extra_headers)
         self._header_vars: dict[str, str] = {}
         validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
-        from core.inference.providers import validate_provider_base_url
+        from core.inference.providers import provider_base_url_for_key, validate_provider_base_url
 
+        base_url = provider_base_url_for_key(provider_type, base_url, api_key)
         self.base_url = (
             base_url.rstrip("/")
             if managed_loopback or provider_type == "claude_agent"

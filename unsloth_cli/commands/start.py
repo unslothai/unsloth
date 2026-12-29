@@ -696,7 +696,7 @@ _CODEX_APP_OPTION = typer.Option(
     "--app",
     rich_help_panel = _PANEL_SESSION,
     help = (
-        "Switch the Codex desktop app to Unsloth instead of starting the CLI, open it, and "
+        "Switch Codex in the ChatGPT desktop app to Unsloth instead of starting the CLI, open it, and "
         "switch it back when this command exits or Unsloth stops (the app only offers one "
         "provider's models at a time)."
     ),
@@ -9259,7 +9259,7 @@ def _recover_codex_app() -> Optional[dict]:
         return state
     notes = _switch_codex_app_back(state_path, state)
     typer.echo(
-        "Switched the Codex app back from an earlier `unsloth start codex --app` that did not "
+        "Switched Codex back from an earlier `unsloth start codex --app` that did not "
         "exit cleanly."
     )
     for note in notes:
@@ -9267,15 +9267,27 @@ def _recover_codex_app() -> Optional[dict]:
     return None
 
 
+# The ChatGPT app has kept the Codex app's ids since July 2026.
+_OPEN_CODEX_APP_WINDOWS = """
+$app = Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex_*!*' } | Select-Object -First 1
+if (-not $app) { exit 1 }
+Start-Process ('shell:AppsFolder\\' + $app.AppID) -ErrorAction Stop
+"""
+
+
 def _open_codex_app() -> None:
+    command = None
     if sys.platform == "darwin":
-        with contextlib.suppress(OSError):
-            if (
-                subprocess.run(["open", "-b", "com.openai.codex"], capture_output = True).returncode
-                == 0
-            ):
+        command = ["open", "-b", "com.openai.codex"]
+    elif os.name == "nt":
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+        command.append(_OPEN_CODEX_APP_WINDOWS)
+    if command:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            opened = subprocess.run(command, capture_output = True, timeout = 30)
+            if opened.returncode == 0:
                 return
-    typer.echo("Open the Codex app now.")
+    typer.echo("Open the ChatGPT app now. Codex is part of it.")
 
 
 def _hold_codex_app(base: str) -> None:
@@ -9328,7 +9340,7 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
     try:
         _open_codex_app()
         typer.echo(
-            f"The Codex app is on {entry['id']} from Unsloth at {base} until this command exits "
+            f"Codex in the ChatGPT app is on {entry['id']} from Unsloth at {base} until this command exits "
             "(Ctrl+C). If the app was already open, quit and reopen it: it reads the model list "
             "only at startup. If this command is killed instead, the next `unsloth start codex` "
             "switches the app back."
@@ -9342,7 +9354,7 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
             _shutdown_auto_served()
             # After SIGHUP the terminal may be gone; the switch back has already happened.
             with contextlib.suppress(OSError):
-                typer.echo("Switched the Codex app back; restart it if a window is still open.")
+                typer.echo("Switched Codex back; restart the ChatGPT app if it is still open.")
                 for note in notes:
                     typer.echo(note)
         finally:
@@ -10287,7 +10299,7 @@ def codex(
     running = _recover_codex_app()
     if app and running is not None:
         _fail(
-            "The Codex app is already on Unsloth for another `unsloth start codex --app` "
+            "Codex is already on Unsloth for another `unsloth start codex --app` "
             f"(PID {running['owner']['pid']}). Stop that one first."
         )
     install_hint = _npm_install_hint("@openai/codex")
@@ -10337,7 +10349,7 @@ def codex(
         _shutdown_auto_served()
         raise
     if app and entry.get("connection"):
-        _fail("The Codex app can't use a Connection model yet. Drop --app to run it in Codex.")
+        _fail("The ChatGPT app can't use a Connection model yet. Drop --app to run it in Codex.")
     if app:
         return _codex_app_session(base, api_key, entry)
     if as_subagent:

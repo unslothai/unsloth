@@ -601,7 +601,6 @@ tags:
 - unsloth
 - {model_type}
 - {extra}
-license: apache-2.0
 language:
 - en
 ---
@@ -609,7 +608,6 @@ language:
 # Uploaded finetuned {method} model
 
 - **Developed by:** {username}
-- **License:** apache-2.0
 - **Finetuned from model :** {base_model}
 
 This {model_type} model was trained 2x faster with [Unsloth](https://github.com/unslothai/unsloth) and Huggingface's TRL library.
@@ -3523,8 +3521,12 @@ class ExportBackend:
 
         model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
         out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
+        from core._lora_gguf_converter import LORA_CONVERTER_RUNNER
+
         cmd = [
             _sys.executable,
+            "-c",
+            LORA_CONVERTER_RUNNER,
             converter,
             save_directory,
             "--outfile",

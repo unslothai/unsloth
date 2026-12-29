@@ -203,6 +203,7 @@ def test_merged_export_push_uploads_the_saved_folder_instead_of_merging_again(
     assert calls == _expected_merged_calls(private)
     assert f"# Uploaded finetuned {format_type} model" in seen["card"]
     assert "base_model: unsloth/Qwen2.5-0.5B-Instruct" in seen["card"]
+    assert "license" not in seen["card"].lower()
     assert seen["folder"] == output_path
     assert seen["uploaded"] == ["model.safetensors"]
 
@@ -1109,7 +1110,7 @@ def test_lora_adapter_push_writes_the_card_the_delegated_push_can_no_longer_writ
     assert seen["card_repo"] == "owner/model"
     assert "base_model: unsloth/Qwen2.5-0.5B-Instruct" in seen["card"]
     # unsloth not duplicated: the template already carries it
-    tags = seen["card"].split("tags:", 1)[1].split("license:", 1)[0]
+    tags = seen["card"].split("tags:", 1)[1].split("language:", 1)[0]
     assert sorted(line.strip("- ").strip() for line in tags.strip().splitlines()) == [
         "qwen2",
         "text-generation-inference",
@@ -1119,6 +1120,7 @@ def test_lora_adapter_push_writes_the_card_the_delegated_push_can_no_longer_writ
     ]
     # empty `method` leaves a double space from the template; markdown collapses it
     assert "# Uploaded finetuned  model" in seen["card"]
+    assert "license" not in seen["card"].lower()
     assert calls.index("model_card") < calls.index("model_push:owner/model")
 
 

@@ -28,7 +28,7 @@ export function RunViewer({
     <MediaViewer
       open={true}
       onOpenChange={onClose}
-      title={noun === "image" ? "Making your picture" : "Making your video"}
+      title={noun === "image" ? "Making your image" : "Making your video"}
       media={true}
       zoomable={false}
       keepRailRoom={keepRailRoom}

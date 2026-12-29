@@ -471,6 +471,8 @@ def _audio_name(record: dict) -> str:
     role = record.get("role")
     settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
     variation = settings.get("variation")
+    if isinstance(settings.get("title"), str) and settings["title"].strip():
+        prompt = settings["title"]
     if record.get("workflow") == "separate" and isinstance(role, str) and role:
         prompt = _AUDIO_EXTENSION_RE.sub("", prompt.strip())
         stem = _NAME_BREAK_RE.sub(" ", role.replace("_", " ").replace("-", " ")).strip()
@@ -484,6 +486,19 @@ def _audio_name(record: dict) -> str:
     return _prompt_name(prompt, "Audio", "wav", suffix)
 
 
+def _audio_voice_name(record: dict, settings: dict) -> Optional[str]:
+    if record.get("workflow") not in ("speak", "clone", "convert"):
+        return None
+    options = settings.get("options") if isinstance(settings.get("options"), dict) else {}
+    names = (record.get("reference_name"), settings.get("voice"), options.get("voice"))
+    return next((name for name in names if isinstance(name, str) and name.strip()), None)
+
+
+def _audio_style(record: dict, settings: dict) -> Optional[str]:
+    style = settings.get("instructions") if record.get("workflow") == "speak" else None
+    return style.strip()[:200] or None if isinstance(style, str) else None
+
+
 def _audio_details(record: dict) -> dict:
     settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
     music = record.get("workflow") == "music"
@@ -495,7 +510,10 @@ def _audio_details(record: dict) -> dict:
         "durationS": record.get("duration_s"),
         "model": record.get("model"),
         "mode": settings.get("mode") if music else None,
-        "variation": variation if music and type(variation) is int else None,
+        "variation": variation if type(variation) is int else None,
+        "voiceName": _audio_voice_name(record, settings),
+        "style": _audio_style(record, settings),
+        "sourceClipId": record.get("source_clip_id"),
     }
 
 
@@ -554,6 +572,7 @@ def _media_details(record: dict) -> dict:
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
         "edited": source is not None,
+        "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
     }
 

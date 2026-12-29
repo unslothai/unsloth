@@ -275,7 +275,7 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.equal(canVaryImage({ model: "sdxl", workflow: "controlnet" }, "sdxl"), false);
   const src = readSrc("features/images/images-page.tsx");
   const vary = src.slice(src.indexOf("const handleVary = useCallback("));
-  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+setVaryQueued\(true\);/);
+  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+startRun\("image"\);\n\s+setVaryQueued\(true\);/);
   assert.doesNotMatch(vary.slice(0, vary.indexOf("[busy, lora")), /void handleGenerate\(\)/);
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
   assert.match(src, /canVaryImage\(image, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);

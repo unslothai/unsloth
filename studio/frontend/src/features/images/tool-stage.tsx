@@ -14,10 +14,10 @@ export interface ExtendSides {
 }
 
 const SIDES = [
-  ["top", "left-1/2 -translate-x-1/2 bottom-full mb-2"],
-  ["bottom", "left-1/2 -translate-x-1/2 top-full mt-2"],
-  ["left", "top-1/2 -translate-y-1/2 right-full mr-2"],
-  ["right", "top-1/2 -translate-y-1/2 left-full ml-2"],
+  ["top", "left-1/2 -translate-x-1/2 bottom-full mb-2 low:-mb-3.5"],
+  ["bottom", "left-1/2 -translate-x-1/2 top-full mt-2 low:-mt-3.5"],
+  ["left", "top-1/2 -translate-y-1/2 right-full mr-2 low:-mr-3.5"],
+  ["right", "top-1/2 -translate-y-1/2 left-full ml-2 low:-ml-3.5"],
 ] as const;
 
 export function ExtendPreview({
@@ -41,13 +41,13 @@ export function ExtendPreview({
   const down = 1 + grown(sides.top) + grown(sides.bottom);
   const ratio = (width * across) / (height * down);
   return (
-    <div className="grid size-full place-items-center [container-type:size]">
+    <div className="grid size-full place-items-center [--spare:5rem] [container-type:size] low:[--spare:2rem]">
       <div
         data-testid="images-extend-preview"
         className="relative border border-dashed border-muted-foreground/60 bg-muted/50"
         style={{
           aspectRatio: ratio,
-          width: `min(100cqw - 5rem, (100cqh - 5rem) * ${ratio})`,
+          width: `min(100cqw - var(--spare), (100cqh - var(--spare)) * ${ratio})`,
         }}
       >
         <div
