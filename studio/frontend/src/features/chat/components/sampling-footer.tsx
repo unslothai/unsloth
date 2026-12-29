@@ -233,7 +233,6 @@ function ModelSamplingFooter({
     return now.id === clicked.id || !(now.own || clicked.own);
   };
 
-  // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = () => {
     const clicked = placeOf();
     setSaveAfterLoad(true);

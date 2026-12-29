@@ -948,7 +948,6 @@ function pickOf(info: {
 function endModelPick(model: { id: string; displayName: string; ggufVariant?: string | null; nativePathToken?: string | null }): void {
   const { params, clearLoadingModelPick } = useChatRuntimeStore.getState();
   clearLoadingModelPick(pickOf(model));
-  // What was typed for this model just left the box.
   if (useChatRuntimeStore.getState().params !== params) {
     toast.info(translate("chatComposer.toast.changesKept", { model: shortModelLabel(model.displayName) }));
   }

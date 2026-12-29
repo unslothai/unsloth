@@ -230,7 +230,6 @@ export function threadCapturesSampling(): boolean {
   return useCompareSettingsStore.getState().openId !== null || chatCapturesSampling();
 }
 
-/** Where the sliders on the page are, and whether they are its own instead of the model's. */
 export function samplingPlace() {
   const { openId } = useCompareSettingsStore.getState();
   const { activeThreadId, params } = useChatRuntimeStore.getState();

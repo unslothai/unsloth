@@ -4399,7 +4399,6 @@ let loadEdits: {
 
 export let samplingEditVersion = 0;
 
-/** The page already names the model being loaded, so a change is for that one. */
 export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
   const pick = state.loadingModelPick;
   return pick && !pick.selectionSuperseded
@@ -4421,7 +4420,6 @@ function noteLoadEdits(state: ChatRuntimeStore, edited: PersistedInferenceParams
   loadEdits.presetPicked ||= presetPicked;
 }
 
-/** The load was stopped or failed: the loaded model shows its own values again. */
 function undoLoadEdits(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const edits = loadEdits;
   let undone: Partial<ChatRuntimeStore> = {};
