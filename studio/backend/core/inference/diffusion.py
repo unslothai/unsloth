@@ -15853,11 +15853,25 @@ class DiffusionBackend:
                                         ),
                                         text_encoder_quant = text_encoder_quant,
                                     )
+                                    # The placement below turns whole-module offload into streaming where int8 is over the budget.
+                                    landed = (
+                                        refine_memory_plan_for_components(
+                                            pipe,
+                                            replanned,
+                                            sizes_mib = {
+                                                "transformer": estimate.steady_transformer_mib
+                                            },
+                                        )
+                                        if rdna_explicit_int8 is not None
+                                        else replanned
+                                    )
                                     streams_int8 = (
                                         rdna_explicit_int8 is not None
-                                        and not plan_keeps_transformer_resident(replanned)
-                                        and rocm_discrete_streams_int8(fam, target, replanned)
+                                        and not plan_keeps_transformer_resident(landed)
+                                        and rocm_discrete_streams_int8(fam, target, landed)
                                     )
+                                    if streams_int8:
+                                        replanned = landed
                                     placed = (
                                         (
                                             replanned

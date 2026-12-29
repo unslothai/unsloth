@@ -4956,8 +4956,10 @@ def refine_memory_plan_for_components(
     plan: MemoryPlan,
     *,
     headroom_mib: int = 0,
+    sizes_mib: Optional[dict[str, int]] = None,
 ) -> MemoryPlan:
-    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check."""
+    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check.
+    sizes_mib: what a component will take once it is quantised, in place of what it takes now."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
@@ -4992,6 +4994,7 @@ def refine_memory_plan_for_components(
             if not isinstance(component, torch.nn.Module):
                 continue
             sizes[str(name)] = (_module_storage_bytes(component, set()) + mib - 1) // mib
+        sizes.update({n: int(m) for n, m in (sizes_mib or {}).items() if n in sizes})
     except Exception:  # noqa: BLE001 - runtime measurement is an optional refinement
         return plan
 
