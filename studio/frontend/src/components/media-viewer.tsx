@@ -515,8 +515,7 @@ export function MediaViewer({
                     label={t("imageViewer.previous")}
                     icon={ArrowLeft02Icon}
                     onClick={gallery.onPrevious}
-                    className={place ? undefined : rail ? "left-3 sm:left-23" : "left-3"}
-                    style={place ? { left: place.pageLeft + 12 } : undefined}
+                    className={rail && !place ? "left-3 sm:left-23" : "left-3"}
                   />
                 ) : null}
                 {gallery.onNext ? (
@@ -625,7 +624,7 @@ export function MediaViewer({
                   onFitScale={setFitScale}
                   inset={{
                     ...lightboxInset(rail !== undefined || keepRailRoom, editing !== undefined || Boolean(footer)),
-                    ...(place && { left: place.left, right: place.right }),
+                    ...(place && { left: place.left, right: place.right, middle: place.middle }),
                   }}
                 >
                   {editing && fitScale !== null && (
@@ -649,7 +648,7 @@ export function MediaViewer({
                 current={itemKey}
                 onPick={gallery.onPick}
                 onMore={gallery.onMore}
-                fromRight={place?.rail}
+                place={place ? { right: place.rail, bottom: place.railBottom } : undefined}
               />
             )}
             {galleryArrows}

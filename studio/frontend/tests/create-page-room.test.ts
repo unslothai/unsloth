@@ -8,8 +8,10 @@ import { viewerPlace } from "../src/features/create/viewer-place-math.ts";
 import { open } from "./helpers/component-view.ts";
 import { createShell } from "./helpers/create-shell.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { view, store, load } = createShell();
+const { placedLeft } = load<typeof import("../src/components/media-zoom.tsx")>("../../components/media-zoom.tsx");
 const { migrateCreateView, panelShown } = store;
 const now = () => panelShown(view.getState());
 
@@ -26,6 +28,37 @@ test("what an older version stored unasked is dropped once; what was chosen stay
   assert.deepEqual(migrateCreateView(old, 2), { toolMenu: "closed" });
   assert.deepEqual(migrateCreateView(undefined, 0), {});
   assert.match(readSrc("features/create/create-store.ts"), /version: 4,\s*migrate: migrateCreateView,/);
+});
+
+test("the wall and closed settings chosen after the update are kept by the next visit", async () => {
+  const stored = new Map<string, string>();
+  const localStorage = {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => void stored.set(key, value),
+    removeItem: (key: string) => void stored.delete(key),
+  };
+  Object.assign(globalThis, { localStorage, window: { localStorage } });
+  const real = {
+    react: {},
+    zustand: await import("zustand"),
+    "zustand/middleware": await import("zustand/middleware"),
+    "@/lib/strip-selection": await import("../src/lib/strip-selection.ts"),
+    "./wall-sort": await import("../src/features/create/wall-sort.ts"),
+  };
+  const visit = () =>
+    loadWithStubs<typeof store>(new URL("../src/features/create/create-store.ts", import.meta.url), real).useCreateView.getState();
+  const seen = () => {
+    const { single, panelOpen } = visit();
+    return { single, panelOpen };
+  };
+  const key = "unsloth_create_view";
+  stored.set(key, JSON.stringify({ state: { single: { image: false, video: false }, panelOpen: false }, version: 3 }));
+  assert.deepEqual(seen(), { single: { image: true, video: true }, panelOpen: null });
+  const page = visit();
+  page.setSingle("image", false);
+  page.setPanelOpen(false);
+  for (const _ of [1, 2]) assert.deepEqual(seen(), { single: { image: false, video: true }, panelOpen: false });
+  assert.equal(JSON.parse(stored.get(key)!).version, 4);
 });
 
 test("the settings stand open on a wide page until they are closed, and stay as they were left", () => {
@@ -117,21 +150,25 @@ test("a long prompt can be opened tall, and Escape closes that first", async () 
   assert.equal(frame()["data-prompt-size"], "writing");
 });
 
-test("the page keeps room for one line of prompt, whatever is written", () => {
+test("the page keeps room for one line of prompt, whatever is written; thumbnails it would cover end above it", () => {
   const dock = readSrc("features/create/create-layout.tsx");
   const paint = /const paint = \(\) => \{([\s\S]*?)\n {4}\};/.exec(dock)?.[1].replace("<HTMLElement>", "");
-  const room = (height: number) => {
+  const heights = (height: number, page: number) => {
     const set: Record<string, string> = {};
     const box = { offsetHeight: height };
-    new Function("dock", "stage", "getComputedStyle", paint!)(
-      { offsetHeight: 84 + height, querySelector: () => box },
-      { style: { setProperty: (name: string, value: string) => (set[name] = value) } },
+    new Function("dock", "stage", "getComputedStyle", "STRIP_ROOM", "uiSpaceScale", paint!)(
+      { offsetHeight: 84 + height, offsetWidth: 756, querySelector: () => box },
+      { clientWidth: page, style: { setProperty: (name: string, value: string) => (set[name] = value) } },
       () => ({ minHeight: "42px" }),
+      100,
+      1,
     );
-    assert.equal(set["--create-dock-top"], `${84 + height}px`);
-    return set["--create-dock-height"];
+    return [set["--create-dock-height"], set["--create-dock-top"], set["--create-strip-bottom"]];
   };
-  assert.deepEqual([42, 64, 112, 480].map(room), ["126px", "126px", "126px", "126px"]);
+  for (const height of [42, 64, 112, 480]) {
+    assert.deepEqual(heights(height, 804), ["126px", `${84 + height}px`, `${92 + height}px`]);
+    assert.deepEqual(heights(height, 1304), ["126px", `${84 + height}px`, "0px"]);
+  }
 });
 
 test("an opened picture has its prompt where the page's is and its thumbnails where the strip is", () => {
@@ -139,7 +176,13 @@ test("an opened picture has its prompt where the page's is and its thumbnails wh
   const at = viewerPlace(box(280, 1304), box(452, 960), 12, { width: 1920, height: 1080 });
   assert.deepEqual(at?.bar, { left: 452, width: 960, bottom: 12 });
   assert.equal(at?.rail, 1920 - 1584 + 18);
-  assert.equal(at!.left + (1920 - at!.right), 2 * (280 + 652));
+  assert.equal(at?.railBottom, 0);
+  assert.equal(viewerPlace(box(280, 804, 768), box(304, 756, 768), 12, { width: 1366, height: 768 })?.railBottom, 76);
+  assert.equal(at?.middle, 280 + 652);
+  const room = { top: 0, bottom: 0, left: at!.left, right: at!.right, middle: at!.middle };
+  assert.equal(placedLeft(600, 1920, room), 932 - 300);
+  assert.equal(placedLeft(1000, 1920, room), 1920 - at!.right - 1000);
+  assert.equal(placedLeft(600, 1920, { ...room, left: 0, right: 0, middle: undefined }), 660);
   assert.equal(viewerPlace(box(0, 390, 800), box(8, 374, 800), 8, { width: 390, height: 800 }), null);
   const noPrompt = viewerPlace(box(280, 1640), box(0, 0, 0), 0, { width: 1920, height: 1080 });
   assert.deepEqual(noPrompt?.bar, { left: 690, width: 820, bottom: 16 });

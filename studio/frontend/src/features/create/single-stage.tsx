@@ -237,7 +237,7 @@ function Strip({
   const setHidden = useCreateView((s) => s.setStripHidden);
   const toggle = hidden ? `Show other ${noun}` : `Hide other ${noun}`;
   return (
-    <div className="create-rail-clear pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-top,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
+    <div className="create-rail-clear create-strip pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-top,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
       <div
         ref={ref}
         role="toolbar"

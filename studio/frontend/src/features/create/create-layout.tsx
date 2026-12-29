@@ -705,6 +705,7 @@ export function CreateDock({
   const covered = useCreateView(
     (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
   );
+  const uiSpaceScale = useUiSpaceScale();
   useLayoutEffect(() => {
     const dock = ref.current;
     const stage = dock?.parentElement;
@@ -721,12 +722,20 @@ export function CreateDock({
       );
       // Thumbnails right above the prompt move up with it, or it would cut them in half.
       stage.style.setProperty("--create-dock-top", `${dock.offsetHeight}px`);
+      // Thumbnails beside the picture end above the prompt only where it reaches under them.
+      const meets =
+        (stage.clientWidth - dock.offsetWidth) / 2 < STRIP_ROOM * uiSpaceScale;
+      stage.style.setProperty(
+        "--create-strip-bottom",
+        meets ? `${dock.offsetHeight + 8}px` : "0px",
+      );
     };
     paint();
     const observer = new ResizeObserver(paint);
-    observer.observe(dock, { box: "border-box" });    return () => observer.disconnect();
-  }, []);
-  const uiSpaceScale = useUiSpaceScale();
+    observer.observe(dock, { box: "border-box" });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [uiSpaceScale]);
   useEffect(
     () =>
       ref.current
@@ -834,6 +843,8 @@ export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(-
 const MAIN_MIN = 440;
 const OVER_REM = 56;
 const WIDE_REM = 80;
+// The strip of thumbnails, the page's edge beside it and a gap.
+const STRIP_ROOM = 100;
 
 export function CreatePanel({
   kind,
