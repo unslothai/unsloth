@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib
 import json
 import threading
 import weakref
@@ -304,15 +305,17 @@ def test_a_quantized_base_is_written_in_16bit_from_cache_dir(caches, monkeypatch
     monkeypatch.setattr(loader_utils, "checkpoint_folder_quant_method", lambda folder: "fp8")
     monkeypatch.setattr(quantized_base_export, "_zoo_decodes", lambda folder: True)
     monkeypatch.setattr(quantized_base_export, "_export_dtype", lambda model: None)
-    monkeypatch.setattr("unsloth.save._vocab_resized_since_load", lambda model, folder: False)
+    save = importlib.import_module("unsloth.save")
+    monkeypatch.setattr(save, "_vocab_resized_since_load", lambda model, folder: False)
     model = _offline_model(monkeypatch, other)
     assert quantized_base_export.write_base_checkpoint_16bit(model, None, "out")
     assert seen == [str(other)] and constants.HF_HUB_CACHE == str(default)
 
 
 def test_the_mxfp4_base_is_found_in_cache_dir(caches, monkeypatch):
-    from unsloth import save
     from unsloth_zoo import saving_utils
+
+    save = importlib.import_module("unsloth.save")
 
     default, other = caches
     _fill(other, 64)
