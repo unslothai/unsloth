@@ -249,6 +249,21 @@ def test_a_file_that_does_not_fit_leaves_the_request_as_it_was(
     assert CLAUSES[0][:60] in asked[0][1][0][-1]["content"]
 
 
+def test_whole_file_replaces_passages_in_the_budget(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    clauses = [f"Clause {n}. " + "The lease runs for twelve months. " * 29 for n in range(20)]
+    _add_file(clauses = clauses)
+    prompts, run, _ = _run(
+        monkeypatch, 32_768, found = _found(clauses = clauses, count = 15), spread = True
+    )
+    for phase in ("synthesis_audit", "synthesis"):
+        text = _text(prompts, phase)
+        assert all(text.count(clause) == 1 for clause in clauses)
+        assert worker._prompt_cost(text) <= worker._prompt_char_budget(worker._SYNTHESIS_MAX_TOKENS)
+    assert run["report"] == REPORT
+
+
 def test_the_shortest_files_are_read_whole_and_the_others_named(research_home, monkeypatch):
     note = ["The deposit is 900 pounds."]
     _add_file("long.pdf", LONG)
