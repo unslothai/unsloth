@@ -3711,13 +3711,15 @@ def build_chat_history_export(
             f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
         ).fetchall()
         clones = sources = {}
-        if any(row["forked_from_thread_id"] for row in thread_rows):
-            from storage.profile_stats_db import _fork_clones, _fork_origin, _usage_source
+        if any(
+            row["forked_from_thread_id"] or row["fork_boundary_message_id"] for row in thread_rows
+        ):
+            from storage.profile_stats_db import _fork_clones, _fork_origin, _restored_source
             clones, sources = _fork_clones(conn)
             for mid, raw in conn.execute(
                 """SELECT id, metadata_json FROM chat_messages WHERE instr(metadata_json, '"usageSourceId"') > 0"""
             ):
-                if mid not in clones and (original := _usage_source(raw)):
+                if mid not in clones and (original := _restored_source(conn, raw, clones)):
                     sources.setdefault(mid, original)
         conn.commit()
         messages = [_chat_message_from_row(row) for row in message_rows]

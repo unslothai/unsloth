@@ -328,7 +328,7 @@ def _fork_clones(
             if thread in deleting and (pruned is None or mid in pruned):
                 removed_copies.add(mid)
 
-    inherited = []
+    inherited = [(mid, _fork_origin(mid, clones)) for mid in removed_copies]
     for mid in list(children):
         if mid not in children or (pruned is not None and mid not in pruned):
             continue
@@ -375,6 +375,16 @@ def _usage_source(raw: Optional[str]) -> Optional[str]:
     except (ValueError, TypeError, RecursionError):
         return None
     return _clean_str(data.get("usageSourceId")) if isinstance(data, dict) else None
+
+
+def _restored_source(conn, raw, clones):
+    source = _usage_source(raw)
+    if not source:
+        return None
+    link = conn.execute(
+        "SELECT usage_id FROM chat_usage_links WHERE message_id = ?", (source,)
+    ).fetchone()
+    return _fork_origin(link[0] if link else source, clones)
 
 
 def _usage_owner(conn, source: str):
@@ -475,7 +485,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 if mid in clones:
                     inherited |= clones[mid][1]
                     continue
-                source = _usage_source(raw)
+                source = _restored_source(conn, raw, clones)
                 timeline = timelines.get(tid) if timelines else None
                 usage = _usage_json(raw) if role == "assistant" else None
                 if source and source != mid:
@@ -537,7 +547,7 @@ def _restored_usage(conn, clones, kept):
            WHERE instr(m.metadata_json, '"usageSourceId"') > 0
            ORDER BY inherited, COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
     ):
-        if mid in clones or not (source := _usage_source(raw)) or source == mid:
+        if mid in clones or not (source := _restored_source(conn, raw, clones)) or source == mid:
             continue
         if role == "assistant":
             snapshots[source] = _better_usage(snapshots.get(source), _usage_json(raw))
@@ -658,7 +668,9 @@ def _fold_messages(
             fold.assistant_messages += 1
             raw_metadata = row["metadata_json"]
             if row["prior"] or snapshots:
-                source = _usage_source(raw_metadata) or sources.get(row["id"], row["usage_id"])
+                source = _restored_source(conn, raw_metadata, clones) or sources.get(
+                    row["id"], row["usage_id"]
+                )
                 alternative = _better_usage(row["prior"], snapshots.get(source))
                 if alternative:
                     raw_metadata = _better_usage(_usage_json(raw_metadata), alternative)

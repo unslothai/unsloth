@@ -2075,6 +2075,7 @@ def test_reimported_fork_counts_one_copy(stats_db, restored):
         "pruned",
         "pruned_stale",
         "detached",
+        "legacy_detached",
         "prefix",
     ],
 )
@@ -2105,15 +2106,16 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
             )
         before = _usage_view()
         csv_before = profile_stats_db.export_usage_csv()
-    if mode not in ("original_live", "stale_live", "pruned", "pruned_stale", "detached"):
+    detached = mode.endswith("detached")
+    if not detached and mode not in ("original_live", "stale_live", "pruned", "pruned_stale"):
         studio_db.clear_chat_history()
     if mode == "pruned_stale":
         studio_db.upsert_chat_message({**messages[-1], "metadata": {}})
-    if mode in ("original_live", "pruned", "pruned_stale", "detached"):
+    if detached or mode in ("original_live", "pruned", "pruned_stale"):
         studio_db.fork_chat_thread(
             "original", None, "fork", _ms(start) + 20000, iter("ab").__next__
         )
-    if mode == "detached":
+    if detached:
         studio_db.upsert_chat_message(
             {
                 **messages[-1],
@@ -2128,6 +2130,10 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
             conn.commit()
         _, threads, messages = studio_db.build_chat_history_export(archived_only = True)
         threads[0].pop("forkedFromThreadId")
+        if mode == "legacy_detached":
+            _simulate_legacy_fork()
+            for m in messages:
+                (m.get("metadata") or {}).pop("usageSourceId", None)
         before = _usage_view()
         csv_before = profile_stats_db.export_usage_csv()
     if mode.startswith("pruned"):
@@ -2138,7 +2144,7 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         messages[-1]["metadata"] = {"generationStatus": "running"}
     for tid in ("first", "second"):
         thread = {**threads[0], "id": tid}
-        if mode == "detached":
+        if detached:
             thread["forkBoundaryMessageId"] = tid + "b"
         studio_db.upsert_chat_thread(thread)
         copies = [
@@ -2158,8 +2164,11 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         assert current["totals"]["totalTokens"] == before["totals"]["totalTokens"]
         assert current["totals"]["messages"] == before["totals"]["messages"]
         assert profile_stats_db.export_usage_csv() == csv_before
-        if mode == "detached":
+        if detached:
             assert current == before
+            if mode == "legacy_detached":
+                studio_db.delete_chat_threads(["fork"])
+                assert _usage_view() == before
         if mode == "prefix":
             assert current == before
             assert compute_profile_stats(days = 7)["longestChat"]["threadId"] == tid
