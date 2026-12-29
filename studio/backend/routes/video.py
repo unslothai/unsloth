@@ -583,6 +583,13 @@ async def load_video_model_gated(
             ).device
         )
 
+        if device == "cpu" and video_sd_cpp.runs_natively(fam, kind):
+            from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+
+            # A retained GPU build renders on the card although no driver check named one.
+            if await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch):
+                device = "gpu"
+
         from core.inference.same_media_load import load_key, same_load
 
         same_key = (

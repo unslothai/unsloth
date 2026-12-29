@@ -59242,6 +59242,7 @@ async def load_diffusion_model_gated(
         engine_for,
         image_install_accelerator,
         loaded_state_of,
+        native_engine_on_gpu_beside_cpu_torch,
         note_engine_pick,
         off_torch_sd_cpp_device,
         predict_engine,
@@ -59264,7 +59265,6 @@ async def load_diffusion_model_gated(
     from hub.utils.gguf import extract_quant_token
     from core.inference.sd_cpp_args import forces_cpu_backend
     from core.inference.sd_cpp_backend import (
-        managed_sd_cpp_accelerator,
         preferred_accelerator,
         sd_cpp_binaries_all_cpu,
         selected_card_identity,
@@ -59384,16 +59384,12 @@ async def load_diffusion_model_gated(
         # MLX drives the Apple GPU even where torch resolved "cpu": take the arbiter.
         if pending_name == ENGINE_MLX:
             needs_gpu = True
-        # So does a GPU sd.cpp build a CPU torch is routed to (Vulkan beside AMD / Arc, CUDA beside
-        # NVIDIA) or retains, unless the ladder has moved it to the CPU build.
+        # So does a GPU sd.cpp build beside a CPU torch or none (Vulkan on AMD / Arc, CUDA on NVIDIA,
+        # Metal on a Mac), chosen or retained, unless the ladder has moved it to the CPU build.
         gpu_build_on_cpu_torch = (
             device == "cpu"
             and off_torch is None
-            and await asyncio.to_thread(
-                lambda: preferred_accelerator(image_install_accelerator("cpu"), None)
-                in ("vulkan", "cuda")
-                or managed_sd_cpp_accelerator() in ("vulkan", "cuda")
-            )
+            and await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch)
         )
         if pending_name == ENGINE_SD_CPP and gpu_build_on_cpu_torch:
             needs_gpu = True
@@ -59578,7 +59574,7 @@ async def load_diffusion_model_gated(
             needs_gpu = (
                 activated == ENGINE_SD_CPP
                 and gpu_build_on_cpu_torch
-                and not await asyncio.to_thread(sd_cpp_binaries_all_cpu)
+                and await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch, settled = True)
             )
         if activated == ENGINE_MLX:
             needs_gpu = True

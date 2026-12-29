@@ -424,6 +424,23 @@ def image_install_accelerator(backend: str) -> str:
     return _install_accelerator_for(backend)
 
 
+def native_engine_on_gpu_beside_cpu_torch(*, settled: bool = False) -> bool:
+    """Torch is missing or names the CPU: does sd.cpp still draw on a graphics chip? ``settled``: its build is installed."""
+    from core.inference import sd_cpp_backend
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    # The Mac build is recorded as "cpu" and runs on Metal.
+    if metal_without_torch():
+        return True
+    if settled:
+        return not sd_cpp_backend.sd_cpp_binaries_all_cpu()
+    builds = ("vulkan", "cuda", "rocm")
+    return (
+        sd_cpp_backend.preferred_accelerator(image_install_accelerator("cpu"), None) in builds
+        or sd_cpp_backend.managed_sd_cpp_accelerator() in builds
+    )
+
+
 def image_gguf_vulkan_only(backend: Optional[str]) -> bool:
     from core.inference.sd_cpp_backend import preferred_accelerator
     return (
