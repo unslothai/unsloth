@@ -3125,7 +3125,7 @@ export const zhTW = {
         idleUnsaved: "尚未儲存。",
         keepKv: "卸載後保留聊天上下文",
         keepKvDescription:
-          "在閒置卸載前，或在圖片或影片模型佔用 GPU 前儲存 KV 快取，讓恢復的聊天不必重新讀取記錄。最多佔用 10 GB 磁碟空間。",
+          "在閒置卸載前，或在圖片或影片模型佔用 GPU 前儲存 KV 快取，讓恢復的聊天不必重新讀取記錄。最多佔用 32 GB 磁碟空間。",
         keepKvKeywords:
           "KV 快取 上下文 交換 恢復 圖片 影片 kv cache context swap resume image video",
         apiOnly: "只卸載由 API 載入的模型",

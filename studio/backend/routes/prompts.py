@@ -6,7 +6,7 @@
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from storage.studio_db import (
@@ -19,6 +19,7 @@ from storage.studio_db import (
     upsert_prompt_entry,
     upsert_prompt_list,
 )
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 

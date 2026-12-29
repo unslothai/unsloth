@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel
+from utils.lazy_model import BaseModel
 
 from .diffusion_families import _FAMILIES as IMAGE_FAMILIES
 from .diffusion_families import (

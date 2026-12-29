@@ -3903,6 +3903,46 @@ def _nothing_to_report(state: dict) -> bool:
     return True
 
 
+def _root_hooks(module: Any) -> dict:
+    return {
+        **(getattr(module, "_forward_pre_hooks", None) or {}),
+        **(getattr(module, "_forward_hooks", None) or {}),
+    }
+
+
+def _first_forward_hook_ids(module: Any) -> set:
+    slots = module.__dict__
+    handles = [
+        *(slots.get("_unsloth_first_call_hooks") or {}).values(),
+        slots.get("_unsloth_weight_pitch_hook"),
+    ]
+    return {h.id for h in handles if hasattr(h, "id")}
+
+
+def _run_first_forward_hooks(module: Any) -> None:
+    """Must run before the replica is copied, or the copy keeps the stock kernels."""
+    ids = _first_forward_hook_ids(module)
+    for i, hook in list(module._forward_pre_hooks.items()):
+        if i in ids:
+            hook(module, (), {}) if i in module._forward_pre_hooks_with_kwargs else hook(module, ())
+
+
+def _root_hook_refusal(module: Any) -> Optional[str]:
+    """Refuse a root hook the second card's call would skip; the hooks handled by id below pass."""
+    from .diffusion_dynamic_text import hook_ids
+
+    fine = _first_forward_hook_ids(module)
+    fine |= hook_ids(module)
+    # AMD's attention gate: the replica has its own (track_rocm_flash_replica)
+    fine |= {h.id for h in module.__dict__.get("_unsloth_rocm_flash_hooks") or ()}
+    for i, hook in _root_hooks(module).items():
+        if i not in fine:
+            fn = getattr(hook, "__func__", hook)
+            name = getattr(fn, "__qualname__", type(hook).__name__)
+            return f"denoiser carries a root hook ({_hook_origin(hook)}.{name})"
+    return None
+
+
 def _hooks_present(module: Any) -> Optional[str]:
     """Name of the first submodule carrying state a replica cannot inherit faithfully, else None."""
     plain: dict = {}
@@ -5365,8 +5405,9 @@ class CfgParallelRouter:
             return f"{type(module).__name__} has no batch split"
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
-        if own_split and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
-            return "denoiser carries root hooks"
+        hooked = _root_hook_refusal(module) if own_split else None
+        if hooked is not None:
+            return hooked
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
         if self._split_scaled is None:
@@ -5668,8 +5709,16 @@ class CfgParallelRouter:
         module = self.module_ref()
         if module is None or _holds_opaque_tensors((args, kwargs)):
             return None
-        if not inside_call and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
-            return None
+        if not inside_call and _root_hooks(module):
+            hooked = _root_hook_refusal(module)
+            if hooked is not None or _first_forward_hook_ids(module) & set(_root_hooks(module)):
+                return self._skip_split(hooked or "the first step arms the kernels on one card")
+            from .diffusion_dynamic_text import around_calls
+
+            with around_calls(module):
+                return self.run_pair(
+                    primary_call, args, kwargs, inside_call = True, signatures = signatures
+                )
         self._drop_pending()
         self.template = None
         self.prev_latent = None
@@ -5981,6 +6030,9 @@ class CfgParallelRouter:
                 raise _NoRoomForCopy(
                     f"replica needs {need_mib} MiB{beside}, {free} MiB free on {self.secondary}"
                 )
+            if at_load:
+                with outside_capture(), _device_context(self.primary):
+                    _run_first_forward_hooks(module)
             self.fingerprint = weights_fingerprint(module)
             # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
