@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/select";
 import { useLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { Delete02Icon } from "@hugeicons/core-free-icons";
+import { Delete02Icon, WorkHistoryIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useMemo, useState } from "react";
 import type { BenchRunSummary } from "../api/bench-runs-api";
@@ -32,12 +32,12 @@ import {
   familyOf,
   ctxNote,
   simplestTied,
-  inSentence,
   modelShort,
   ranToEnd,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
 import { ago } from "../lib/ago";
+import { EmptyPanel } from "./bench-parts";
 import { useFamilyColors } from "./family-colors";
 
 const ALL = "\u0000all";
@@ -94,20 +94,24 @@ function scoreRun(run: BenchRunSummary): {
   return { rows, best, base, speedup };
 }
 
+/** Slim bars in rank order, so a run of two rows doesn't fill the card with two blocks. */
 function MiniBars({ rows }: { rows: Scored[] }): ReactElement | null {
   const colors = useFamilyColors();
   if (rows.length < 2) return null;
   const top = Math.max(...rows.map((r) => r.tps));
   return (
-    <span className="flex h-8 items-end gap-[2px]" aria-hidden={true}>
-      {rows.slice(0, 24).map((r) => (
+    <span
+      className="flex h-10 max-w-[45%] shrink-0 items-end gap-[3px]"
+      aria-hidden={true}
+    >
+      {rows.slice(0, 16).map((r) => (
         <span
           key={r.label}
-          className="min-w-[3px] flex-1 rounded-t-[2px]"
+          className="w-1.5 min-w-[3px] rounded-t-[2px]"
           style={{
             height: `${Math.max(8, (r.tps / top) * 100)}%`,
             background: r.isBase ? "var(--muted-foreground)" : colors[r.family],
-            opacity: r.isBase ? 0.45 : 0.9,
+            opacity: r.isBase ? 0.45 : 1,
           }}
         />
       ))}
@@ -150,7 +154,7 @@ export function HistoryGrid({
         {["a", "b", "c"].map((k) => (
           <div
             key={k}
-            className="h-40 animate-pulse rounded-xl border bg-muted/30"
+            className="h-40 animate-pulse rounded-2xl border bg-muted/30"
           />
         ))}
       </div>
@@ -158,9 +162,11 @@ export function HistoryGrid({
   }
   if (runs.length === 0) {
     return (
-      <p className="py-16 text-center text-sm text-muted-foreground">
-        No saved runs yet. Every benchmark is kept here as it runs.
-      </p>
+      <EmptyPanel
+        icon={WorkHistoryIcon}
+        title="No saved runs yet"
+        body="Every sweep is kept here as it runs, so you can come back to it or compare models later."
+      />
     );
   }
 
@@ -206,14 +212,13 @@ export function HistoryGrid({
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 4xl:grid-cols-4">
         {shown.map((run) => {
-          const { rows, best, base, speedup } = scoreRun(run);
+          const { rows, best, speedup } = scoreRun(run);
           const running = live?.run.id === run.id;
           const state = running
             ? "running"
             : run.finishedAt && ranToEnd(run)
               ? "done"
               : "partial";
-          const rowsTotal = run.config.variants.length;
           return (
             <div
               key={run.id}
@@ -226,79 +231,84 @@ export function HistoryGrid({
               <button
                 type="button"
                 onClick={() => onOpen(run.id)}
-                className="flex h-full w-full flex-col gap-3 rounded-[inherit] p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex h-full w-full flex-col justify-between gap-5 rounded-[inherit] p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <span className="flex items-center justify-between gap-2 pr-6">
-                  <span
-                    className={cn(
-                      "inline-flex items-center rounded-full px-2 py-0.5 text-ui-10 font-semibold",
-                      BADGE[state],
-                    )}
-                  >
-                    {state === "running"
-                      ? "Running"
-                      : state === "done"
-                        ? "Complete"
-                        : "Stopped early"}
+                <span className="flex w-full items-start justify-between gap-3">
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {SWEEP_TITLE[run.config.sweep]}
+                      </span>
+                      {/* Finished is the normal case, so only the others carry a badge. */}
+                      {state !== "done" && (
+                        <span
+                          className={cn(
+                            "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-ui-10 font-semibold",
+                            BADGE[state],
+                          )}
+                        >
+                          {state === "running" ? "Running" : "Stopped early"}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className="truncate text-xs text-muted-foreground"
+                      title={run.model}
+                    >
+                      {modelShort(run.model)}
+                      {run.ggufVariant ? ` · ${run.ggufVariant}` : ""}
+                    </span>
+                    <span className="truncate text-xs text-muted-foreground/80">
+                      {[run.kv && `KV ${run.kv}`, ctxNote(run), run.meta.gpu]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
                   </span>
                   <span
-                    className="text-ui-10 text-muted-foreground"
+                    className={cn(
+                      "shrink-0 text-ui-11 leading-5 text-muted-foreground transition-opacity",
+                      !running && "group-hover:opacity-0 pointer-coarse:pr-6",
+                    )}
                     title={new Date(run.createdAt).toLocaleString()}
                   >
                     {ago(run.createdAt, locale)}
                   </span>
                 </span>
-                <span className="block min-w-0">
-                  <span className="block truncate text-sm font-medium">
-                    {SWEEP_TITLE[run.config.sweep]}
-                  </span>
-                  <span
-                    className="block truncate text-xs text-muted-foreground"
-                    title={run.model}
-                  >
-                    {modelShort(run.model)}
-                    {run.ggufVariant ? ` · ${run.ggufVariant}` : ""}
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground/80">
-                    {[
-                      run.kv && `KV ${run.kv}`,
-                      ctxNote(run),
-                      run.meta.gpu,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-                <MiniBars rows={rows} />
-                <span className="flex flex-col gap-0.5 text-ui-11 text-muted-foreground">
-                  {best ? (
-                    <span className="flex items-baseline gap-1.5">
-                      <span className="font-semibold tabular-nums text-foreground">
-                        {best.tps.toFixed(1)} tok/s
-                      </span>
-                      <span className="truncate" title={best.label}>
-                        {best.label}
-                      </span>
-                    </span>
-                  ) : (
-                    <span>No measured rows</span>
-                  )}
-                  <span className="flex flex-wrap gap-x-3 tabular-nums">
-                    {speedup !== null && base && (
-                      <span>
-                        {speedup.toFixed(2)}× {inSentence(base.label)}
+                <span className="flex w-full items-end justify-between gap-4">
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    {best ? (
+                      <>
+                        <span className="flex items-baseline gap-1">
+                          <span className="font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground">
+                            {best.tps.toFixed(best.tps >= 100 ? 0 : 1)}
+                          </span>
+                          <span className="text-ui-12 text-muted-foreground">
+                            tok/s
+                          </span>
+                        </span>
+                        <span
+                          className="truncate text-ui-11p5 text-muted-foreground"
+                          title={best.label}
+                        >
+                          {best.label}
+                          {speedup !== null && speedup > 1 && !best.isBase
+                            ? ` · ${speedup.toFixed(2)}×`
+                            : ""}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-ui-12 text-muted-foreground">
+                        Nothing measured
                       </span>
                     )}
-                    <span>
-                      {rows.length} of {rowsTotal} rows
-                    </span>
                   </span>
+                  <MiniBars rows={rows} />
                 </span>
               </button>
               {!running && (
                 <button
                   type="button"
-                  className="absolute right-3 top-3 z-10 rounded-md p-1 text-muted-foreground/50 opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                  className="absolute right-3 top-3 z-10 rounded-full p-1.5 text-muted-foreground/70 opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                   aria-label="Delete this run"
                   onClick={() => setDeleteTarget(run.id)}
                 >

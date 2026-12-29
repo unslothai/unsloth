@@ -25,16 +25,38 @@ import {
   ChartFrame,
   chartHead,
   chartHeight,
+  fitText,
   footerLines,
+  textWidth,
+  useChartWidth,
   useInk,
 } from "./chart-frame";
-import { AXIS_H, RIGHT_W, TOP, W, clip, niceMax, tickText, ticks } from "./chart-math";
+import {
+  AXIS_H,
+  EXPORT_PAD,
+  TOP,
+  niceMax,
+  tickText,
+  ticks,
+} from "./chart-math";
 import { useFamilyColors } from "./family-colors";
 
 export type ChartKind = "bars" | "runs" | "depth";
 
-const LINE_H = 320;
-const LEFT_AXIS = 70;
+const LINE_H = 280;
+const LEFT_AXIS = 40;
+const END_FS = 11.5;
+/** From a line's last point to its name, spanned by a leader since crowded names are pushed apart. */
+const LEADER_W = 26;
+
+/** Room right of the lines for the names at their ends, up to a third of the chart. */
+function endColumn(names: string[], width: number): number {
+  const widest = Math.max(0, ...names.map((n) => textWidth(n, END_FS)));
+  return Math.min(
+    Math.ceil(widest) + LEADER_W + 6,
+    Math.round(width * 0.36),
+  );
+}
 
 /** Push overlapping end labels apart, keeping their order. */
 function spreadLabels(
@@ -53,6 +75,36 @@ function spreadLabels(
   const over = out.length ? Math.max(...out) - hi : 0;
   if (over > 0) for (const i of idx) out[i] -= over;
   return out;
+}
+
+function EndLabel({
+  x,
+  from,
+  y,
+  color,
+  ink,
+  text,
+}: {
+  x: number;
+  from: number;
+  y: number;
+  color: string;
+  ink: string;
+  text: string;
+}): ReactElement {
+  return (
+    <>
+      <path
+        d={`M${x + 7},${from} L${x + LEADER_W - 5},${y}`}
+        stroke={color}
+        strokeWidth={1}
+        strokeOpacity={0.6}
+      />
+      <text x={x + LEADER_W} y={y + 4} fontSize={END_FS} fill={ink}>
+        {text}
+      </text>
+    </>
+  );
 }
 
 export interface PendingRow {
@@ -90,6 +142,9 @@ export const BenchChart = memo(function BenchChart({
   const [tip, setTip] = useState<Tip | null>(null);
   const baseline = rows.find((r) => r.isBaseline) ?? null;
   const head = chartHead(bare, subtitle);
+  const [frameRef, chartW] = useChartWidth(bare);
+  const pad = bare ? 0 : EXPORT_PAD;
+  const width = chartW - 2 * pad;
 
   let plotH: number;
   let body: ReactElement;
@@ -128,7 +183,7 @@ export const BenchChart = memo(function BenchChart({
       },
     ];
     const queued = pending.map((p) => ({ ...p, color: palette[p.family] }));
-    plotH = barRowsHeight(groups, queued);
+    plotH = barRowsHeight(groups, queued, width);
     body = (
       <BarRows
         groups={groups}
@@ -141,8 +196,9 @@ export const BenchChart = memo(function BenchChart({
             : "Generation throughput (tokens / sec)"
         }
         marker={baseline?.mean ?? null}
+        width={width}
         ink={{ ink, muted, grid, card }}
-        onTip={(t) => setTip(t && { ...t, y: head + t.y })}
+        onTip={(t) => setTip(t && { ...t, x: t.x + pad, y: head + t.y })}
       />
     );
   } else if (kind === "runs") {
@@ -154,7 +210,8 @@ export const BenchChart = memo(function BenchChart({
     const maxVal = niceMax(
       Math.max(0, ...series.flatMap((s) => s.points.map((p) => p.value))),
     );
-    const plotW = W - LEFT_AXIS - RIGHT_W - 60;
+    const endW = endColumn(series.map((s) => s.label), width);
+    const plotW = width - LEFT_AXIS - endW;
     const x = (seq: number) => LEFT_AXIS + ((seq - 1) / (maxSeq - 1)) * plotW;
     const y = (v: number) => TOP + LINE_H - (v / maxVal) * LINE_H;
     const endYs = spreadLabels(
@@ -166,7 +223,7 @@ export const BenchChart = memo(function BenchChart({
     for (const s of series)
       for (const p of s.points)
         points.push({
-          x: x(p.seq),
+          x: pad + x(p.seq),
           y: head + y(p.value),
           lines: [
             s.label,
@@ -188,7 +245,7 @@ export const BenchChart = memo(function BenchChart({
             <text
               x={LEFT_AXIS - 10}
               y={y(t) + 4}
-              fontSize={12}
+              fontSize={11}
               textAnchor="end"
               fill={muted}
             >
@@ -201,7 +258,7 @@ export const BenchChart = memo(function BenchChart({
             key={seq}
             x={x(seq)}
             y={TOP + LINE_H + 20}
-            fontSize={12}
+            fontSize={11}
             textAnchor="middle"
             fill={muted}
           >
@@ -210,8 +267,8 @@ export const BenchChart = memo(function BenchChart({
         ))}
         <text
           x={LEFT_AXIS + plotW / 2}
-          y={TOP + LINE_H + 42}
-          fontSize={12.5}
+          y={TOP + LINE_H + 40}
+          fontSize={11}
           textAnchor="middle"
           fill={muted}
         >
@@ -235,20 +292,20 @@ export const BenchChart = memo(function BenchChart({
                 key={p.seq}
                 cx={x(p.seq)}
                 cy={y(p.value)}
-                r={4.5}
+                r={4}
                 fill={p.warmup ? card : palette[s.family]}
                 stroke={p.warmup ? palette[s.family] : card}
                 strokeWidth={2}
               />
             ))}
-            <text
-              x={x(s.points[s.points.length - 1].seq) + 10}
-              y={endYs[si] + 4}
-              fontSize={11.5}
-              fill={ink}
-            >
-              {clip(s.label, 30)}
-            </text>
+            <EndLabel
+              x={x(s.points[s.points.length - 1].seq)}
+              from={y(s.points[s.points.length - 1].value)}
+              y={endYs[si]}
+              color={palette[s.family]}
+              ink={ink}
+              text={fitText(s.label, endW - LEADER_W, END_FS)}
+            />
           </g>
         ))}
       </g>
@@ -267,7 +324,14 @@ export const BenchChart = memo(function BenchChart({
         baseline?.mean ?? 0,
       ),
     );
-    const plotW = W - LEFT_AXIS - RIGHT_W - 60;
+    const baseName = baseline
+      ? `${baseline.label} ${fmtRate(baseline.mean)}`
+      : "";
+    const endW = endColumn(
+      [...depth.map((s) => FAMILY_LABEL[s.family]), baseName],
+      width,
+    );
+    const plotW = width - LEFT_AXIS - endW;
     const x = (n: number) =>
       LEFT_AXIS + 24 + ((n - lo) / Math.max(1, hi - lo)) * (plotW - 48);
     const y = (v: number) => TOP + LINE_H - (v / maxVal) * LINE_H;
@@ -280,7 +344,7 @@ export const BenchChart = memo(function BenchChart({
     for (const s of depth)
       for (const p of s.points)
         points.push({
-          x: x(p.n),
+          x: pad + x(p.n),
           y: head + y(p.mean),
           lines: [
             p.label,
@@ -302,7 +366,7 @@ export const BenchChart = memo(function BenchChart({
             <text
               x={LEFT_AXIS - 10}
               y={y(t) + 4}
-              fontSize={12}
+              fontSize={11}
               textAnchor="end"
               fill={muted}
             >
@@ -315,7 +379,7 @@ export const BenchChart = memo(function BenchChart({
             key={n}
             x={x(n)}
             y={TOP + LINE_H + 20}
-            fontSize={12}
+            fontSize={11}
             textAnchor="middle"
             fill={muted}
           >
@@ -324,8 +388,8 @@ export const BenchChart = memo(function BenchChart({
         ))}
         <text
           x={LEFT_AXIS + plotW / 2}
-          y={TOP + LINE_H + 42}
-          fontSize={12.5}
+          y={TOP + LINE_H + 40}
+          fontSize={11}
           textAnchor="middle"
           fill={muted}
         >
@@ -345,10 +409,10 @@ export const BenchChart = memo(function BenchChart({
             <text
               x={LEFT_AXIS + plotW + 10}
               y={y(baseline.mean) + 4}
-              fontSize={11.5}
+              fontSize={END_FS}
               fill={muted}
             >
-              {clip(baseline.label, 18)} {fmtRate(baseline.mean)}
+              {fitText(baseName, endW - 12, END_FS)}
             </text>
           </g>
         )}
@@ -383,20 +447,20 @@ export const BenchChart = memo(function BenchChart({
                 key={p.n}
                 cx={x(p.n)}
                 cy={y(p.mean)}
-                r={5}
+                r={4.5}
                 fill={palette[s.family]}
                 stroke={card}
                 strokeWidth={2}
               />
             ))}
-            <text
-              x={x(s.points[s.points.length - 1].n) + 12}
-              y={endYs[si] + 4}
-              fontSize={12}
-              fill={ink}
-            >
-              {FAMILY_LABEL[s.family]}
-            </text>
+            <EndLabel
+              x={x(s.points[s.points.length - 1].n)}
+              from={y(s.points[s.points.length - 1].mean)}
+              y={endYs[si]}
+              color={palette[s.family]}
+              ink={ink}
+              text={fitText(FAMILY_LABEL[s.family], endW - LEADER_W, END_FS)}
+            />
           </g>
         ))}
       </g>
@@ -408,7 +472,7 @@ export const BenchChart = memo(function BenchChart({
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (kind === "bars" || points.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const vx = ((e.clientX - rect.left) * W) / rect.width;
+    const vx = ((e.clientX - rect.left) * chartW) / rect.width;
     const vy = ((e.clientY - rect.top) * height) / rect.height;
     let best: Tip | null = null;
     let bestD = 28;
@@ -431,6 +495,8 @@ export const BenchChart = memo(function BenchChart({
       head={head}
       plotH={plotH}
       height={height}
+      width={chartW}
+      frameRef={frameRef}
       card={card}
       ink={ink}
       muted={muted}
@@ -439,7 +505,7 @@ export const BenchChart = memo(function BenchChart({
       onMouseMove={onMove}
       onMouseLeave={() => setTip(null)}
     >
-      {body}
+      <g transform={`translate(${pad}, 0)`}>{body}</g>
     </ChartFrame>
   );
 });

@@ -20,6 +20,9 @@ import {
   acceptText,
   chatFeaturesText,
   drafterNote,
+  runProgress,
+  stepText,
+  timeLeft,
   ngramIdleNote,
   tied,
   vsBaselineText,
@@ -1262,4 +1265,37 @@ test("a sweep is named like the Run Settings field it varies", () => {
   assert.equal(SWEEP_TITLE.context, "Context");
   for (const k of ["kv", "spec", "parallel", "context"] as const)
     assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
+});
+
+test("live progress counts reps once and owes nothing for a row that failed", () => {
+  const row = (label: string, state: string) => ({ label, state });
+  const rep = (variant: string, n: number, turn = 0) => ({ variant, rep: n, turn });
+  const run = {
+    config: { variants: [{}, {}, {}], warmup: 1, repetitions: 3 },
+    outcomes: [row("off", "done"), row("mtp", "error"), row("ngram", "running")],
+    // Two turns of one session are one rep.
+    results: [0, 1, 2, 3].flatMap((n) => [rep("off", n, 0), rep("off", n, 1)]).concat(rep("mtp", 0)),
+  } as unknown as BenchRun;
+  assert.deepEqual(runProgress(run), {
+    current: "ngram",
+    index: 2,
+    done: 5,
+    total: 12,
+    fraction: 8 / 12,
+  });
+});
+
+test("the running card names the step, not the row again", () => {
+  const row = "MTP · 3 draft tokens";
+  assert.equal(stepText(`${row} · run 1/3`, row), "Run 1 of 3");
+  assert.equal(stepText(`Loading ${row}`, row), "Loading the model");
+  assert.equal(stepText("Stopping after the current step", row), "Stopping after the current step");
+});
+
+test("time left waits for a tenth of the run, then rounds", () => {
+  assert.equal(timeLeft(60_000, 0.05), null);
+  assert.equal(timeLeft(60_000, 0.8), "Under a minute left");
+  assert.equal(timeLeft(120_000, 0.25), "About 6 min left");
+  assert.equal(timeLeft(3_600_000, 0.4), "About 1.5 hr left");
+  assert.equal(timeLeft(60_000, 1), null);
 });

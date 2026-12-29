@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The setup side panel and the model strip, built from the pieces Train and the Hub use:
-// Train's field labels and Selects, the Hub's stat pills, the shared Checkbox and Input.
+// The setup column of Config sweeps: what to vary, which rows to run, and the Run button.
 
 import { SegmentedTabsList } from "@/components/segmented-tabs";
-import { Checkbox } from "@/components/ui/checkbox";
-import { InfoHint } from "@/components/ui/info-hint";
-import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -21,12 +18,13 @@ import {
   type InferenceStatusResponse,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
-  ArrowDown01Icon,
   Cancel01Icon,
+  MinusSignIcon,
   PlusSignIcon,
-  StarIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
@@ -50,8 +48,15 @@ import {
 } from "../lib/bench-math";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
+import {
+  CountInput,
+  Field,
+  MoreSettings,
+  SettingLine,
+  SetupCard,
+  SwitchLine,
+} from "./bench-parts";
 import { useFamilyColors } from "./family-colors";
-import { useFitToViewport } from "./use-fit-to-viewport";
 
 export function StatPill({
   icon,
@@ -67,105 +72,52 @@ export function StatPill({
   return (
     <span
       title={title}
-      className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[color-mix(in_srgb,var(--foreground)_calc(8%*var(--contrast-edge-gain,1)),transparent)] bg-[color-mix(in_srgb,var(--foreground)_calc(2.5%*var(--contrast-wash-gain,1)),transparent)] px-3 text-ui-12 leading-none text-muted-foreground dark:bg-[color-mix(in_srgb,var(--foreground)_calc(6.5%*var(--contrast-wash-gain,1)),transparent)]"
+      className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-wash-5 px-3.5 text-ui-12p5 leading-none text-muted-foreground"
     >
       {icon && (
         <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-3.5" />
       )}
-      <span className="font-semibold tabular-nums text-foreground">
-        {value}
-      </span>
+      <span className="font-medium tabular-nums text-foreground">{value}</span>
       {label && <span>{label}</span>}
     </span>
   );
 }
 
-export function Field({
-  label,
-  hint,
-  aside,
-  className,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  aside?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}): ReactElement {
-  return (
-    <div className={cn("flex flex-col gap-2", className)}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-ui-11 font-medium uppercase tracking-[0.05em] text-muted-foreground/70">
-          {label}
-          {hint && <InfoHint>{hint}</InfoHint>}
-        </span>
-        {aside}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-/** Clamps on blur, not per keystroke, so clearing it to type doesn't snap to the minimum. */
-export function CountInput({
-  value,
-  min,
-  max,
-  step,
-  onCommit,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onCommit: (n: number) => void;
-}): ReactElement {
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft === null) return;
-    const n = Number(draft);
-    if (draft.trim() !== "" && Number.isFinite(n))
-      onCommit(Math.min(max, Math.max(min, Math.round(n))));
-    setDraft(null);
-  };
-  return (
-    <Input
-      type="number"
-      value={draft ?? value}
-      min={min}
-      max={max}
-      step={step}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") commit();
-      }}
-      className="text-center font-mono tabular-nums"
-    />
-  );
-}
-
-/** Filled for on, a ring for off. The colour is the family's, so it doubles as the legend. */
-function Dot({
+/** A checkbox in the family's chart colour, so the list doubles as the chart's legend. */
+function ColorCheck({
   color,
-  filled,
+  state,
 }: {
   color: string;
-  filled: boolean;
+  state: "on" | "some" | "off";
 }): ReactElement {
   return (
     <span
-      className="size-2.5 shrink-0 rounded-full border-[1.5px] transition-colors"
-      style={
-        filled
-          ? { background: color, borderColor: color }
-          : { background: "transparent", borderColor: color, opacity: 0.6 }
-      }
+      className="grid size-4 shrink-0 place-items-center rounded-[5px] border-[1.5px] text-white transition-colors"
+      style={{
+        background: state === "off" ? "transparent" : color,
+        borderColor:
+          state === "off"
+            ? `color-mix(in oklab, ${color} 55%, transparent)`
+            : color,
+      }}
       aria-hidden={true}
-    />
+    >
+      {state !== "off" && (
+        <HugeiconsIcon
+          icon={state === "on" ? Tick02Icon : MinusSignIcon}
+          strokeWidth={3}
+          className="size-2.5"
+        />
+      )}
+    </span>
   );
 }
+
+const ROW =
+  "group flex min-h-8 items-center rounded-lg pr-2 transition-colors hover:bg-wash-5";
+const ROW_TOGGLE =
+  "flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-lg pl-2 text-left text-ui-12p5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function shortLabel(label: string, family: Family): string {
   const prefix = `${FAMILY_LABEL[family]} \u00b7 `;
@@ -190,42 +142,40 @@ function VariantRow({
   onBaseline: () => void;
 }): ReactElement {
   return (
-    <li className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/60">
+    <li className={ROW}>
       <button
         type="button"
+        role="checkbox"
+        aria-checked={active}
         onClick={onToggle}
-        aria-pressed={active}
-        aria-label={`Include ${title}`}
-        className="grid size-5 shrink-0 place-items-center rounded-full"
-      >
-        <Dot color={color} filled={active} />
-      </button>
-      <button
-        type="button"
-        onClick={onToggle}
+        title={title}
         className={cn(
-          "min-w-0 flex-1 truncate text-left text-ui-12p5",
+          ROW_TOGGLE,
           active ? "text-foreground" : "text-muted-foreground",
         )}
-        title={title}
       >
-        {label}
+        <ColorCheck color={color} state={active ? "on" : "off"} />
+        <span className="min-w-0 truncate">{label}</span>
       </button>
       <button
         type="button"
         disabled={!active}
+        aria-pressed={isBase}
         onClick={onBaseline}
-        title={isBase ? "Baseline" : "Make this the baseline"}
+        title={
+          isBase
+            ? "The other rows are measured against this one"
+            : "Measure the other rows against this one"
+        }
         className={cn(
-          "grid size-6 shrink-0 place-items-center rounded-full transition-colors",
-          "text-transparent group-hover:text-muted-foreground/60 hover:!text-foreground focus-visible:text-foreground",
+          "shrink-0 rounded-full px-2 py-0.5 text-ui-11 transition-[color,background-color,opacity]",
+          isBase
+            ? "bg-wash-6 text-muted-foreground hover:text-foreground"
+            : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+          !active && "invisible",
         )}
       >
-        <HugeiconsIcon
-          icon={StarIcon}
-          strokeWidth={1.75}
-          className={cn("size-3.5", isBase && "fill-current")}
-        />
+        {isBase ? "Baseline" : "Set baseline"}
       </button>
     </li>
   );
@@ -234,6 +184,12 @@ function VariantRow({
 const KIND_OPTIONS = [
   { value: "sweep", label: "Config sweep" },
   { value: "tune", label: "Auto-tune" },
+] as const;
+
+const COUNTS = [
+  ["Measured runs", "repetitions", 1, 50, 1, "Generations per row that count towards its speed."],
+  ["Warm-up runs", "warmup", 0, 10, 1, "Run first in each row and left out of the numbers."],
+  ["Max tokens", "maxTokens", 16, 8192, 16, "Where each reply is cut off."],
 ] as const;
 
 const PROMPT_SEP = "\n---\n";
@@ -339,8 +295,8 @@ export function SweepsModelPicker({
       }
       loaded={!config.tuneModel && Boolean(status?.active_model)}
       locked={locked}
-      variant="ghost"
-      className="!h-[calc(34px*var(--ui-space-scale,1))] max-w-full"
+      variant="muted"
+      className="max-w-full"
       placeholder="Pick a GGUF to benchmark"
       onPick={(value, meta) => {
         const same =
@@ -359,11 +315,11 @@ export function SweepsModelPicker({
 export function SetupPanel({
   maxContext,
   shape,
-  locked,
+  footer,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
-  locked: boolean;
+  footer: ReactNode;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
@@ -374,7 +330,6 @@ export function SetupPanel({
   const colors = useFamilyColors();
   const kind: BenchKind = config.sweep === "tune" ? "tune" : "sweep";
   const on = config.variants.filter((v) => !disabled.includes(v.label)).length;
-  const perRow = config.warmup + config.repetitions;
   const allOn = on === config.variants.length;
   const groups = useMemo(() => {
     const out: { family: Family; rows: Variant[] }[] = [];
@@ -387,7 +342,6 @@ export function SetupPanel({
     return out;
   }, [config.variants]);
   const [opened, setOpened] = useState<Family[]>([]);
-  const [fitRef, fitHeight] = useFitToViewport();
   const prompts = [
     ...PROMPT_SETS.map((p) => ({ id: p.id, name: p.name, hint: p.hint })),
     {
@@ -398,236 +352,209 @@ export function SetupPanel({
   ];
 
   return (
-    <fieldset
-      ref={fitRef}
-      disabled={locked}
-      style={{ maxHeight: fitHeight ?? undefined }}
-      className="corner-squircle flex min-w-0 flex-col gap-6 rounded-3xl bg-card px-5 pb-5 pt-4 ring-1 ease-out [&>*]:shrink-0 motion-safe:transition-[max-height] motion-safe:duration-300 ring-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] disabled:opacity-60"
-    >
-        <Tabs
+    <SetupCard footer={footer}>
+      <Tabs
+        value={kind}
+        onValueChange={(v) => chooseKind(v as BenchKind)}
+        className="contents"
+      >
+        <SegmentedTabsList
           value={kind}
-          onValueChange={(v) => chooseKind(v as BenchKind)}
-          className="contents"
-        >
-          <SegmentedTabsList
-            value={kind}
-            options={KIND_OPTIONS}
-            ariaLabel="Benchmark type"
-            size="compact"
-            className="w-full"
-          />
-        </Tabs>
+          options={KIND_OPTIONS}
+          ariaLabel="Benchmark type"
+          className="w-full"
+        />
+      </Tabs>
 
-        {kind === "sweep" ? (
-          <Field
-            label="Sweep"
-            hint={`Which load setting changes from row to row. Everything else comes from chat's Run Settings. ${SWEEP_BLURB[config.sweep]}`}
-          >
-            <Select
-              value={config.sweep}
-              onValueChange={(v) =>
-                choosePreset(v as SweepKind, maxContext, shape)
-              }
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {SWEEP_KINDS.map((k) => (
-                  <SelectItem key={k} value={k}>
-                    {SWEEP_TITLE[k]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-        ) : (
-          <p className="-mt-3 text-ui-11p5 leading-relaxed text-muted-foreground">
-            {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
-          </p>
-        )}
-
+      {kind === "sweep" ? (
         <Field
-          label="Compare"
-          className="!shrink min-h-[calc(140px*var(--ui-space-scale,1))]"
-          hint="Each row is one model load. The star marks the baseline the others are measured against."
-          aside={
+          label="Sweep"
+          hint={`Which load setting changes from row to row. Everything else comes from chat's Run Settings. ${SWEEP_BLURB[config.sweep]}`}
+        >
+          <Select
+            value={config.sweep}
+            onValueChange={(v) => choosePreset(v as SweepKind, maxContext, shape)}
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SWEEP_KINDS.map((k) => (
+                <SelectItem key={k} value={k}>
+                  {SWEEP_TITLE[k]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : (
+        <p className="text-ui-12 leading-relaxed text-muted-foreground">
+          {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
+        </p>
+      )}
+
+      <Field
+        label="Compare"
+        hint="Each row is one model load. The others are measured against the baseline."
+        aside={
+          <span className="flex items-center gap-2 text-ui-11p5 tabular-nums text-muted-foreground">
+            {on} of {config.variants.length}
             <button
               type="button"
-              className="text-ui-11 tabular-nums text-muted-foreground hover:text-foreground"
+              className="font-medium text-foreground/80 transition-colors hover:text-foreground"
               onClick={() => {
                 for (const v of config.variants)
                   if (allOn || disabled.includes(v.label))
                     toggleVariant(v.label);
               }}
             >
-              {on} of {config.variants.length} · {allOn ? "clear" : "all"}
+              {allOn ? "Clear" : "Select all"}
             </button>
-          }
-        >
-          <ul className="-mx-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain">
-            {groups.map((g) => {
-              const rows = g.rows.map((v) => (
-                <VariantRow
-                  key={v.label}
-                  label={
-                    g.rows.length === 1 || groups.length === 1
-                      ? v.label
-                      : shortLabel(v.label, g.family)
-                  }
-                  title={v.label}
-                  color={colors[g.family]}
-                  active={!disabled.includes(v.label)}
-                  isBase={config.baseline === v.label}
-                  onToggle={() => toggleVariant(v.label)}
-                  onBaseline={() =>
-                    setConfig({
-                      baseline: config.baseline === v.label ? null : v.label,
-                    })
-                  }
-                />
-              ));
-              // One family (an offload or KV sweep) is just a list; a lone row keeps its full name.
-              if (g.rows.length === 1 || groups.length === 1) return rows;
-              const activeHere = g.rows.filter(
-                (v) => !disabled.includes(v.label),
-              ).length;
-              const expanded = opened.includes(g.family);
-              return (
-                <li key={g.family} className="flex flex-col">
-                  <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/60">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOpened((o) =>
-                          o.includes(g.family)
-                            ? o.filter((f) => f !== g.family)
-                            : [...o, g.family],
-                        )
-                      }
-                      aria-expanded={expanded}
-                      aria-label={`${expanded ? "Collapse" : "Expand"} ${FAMILY_LABEL[g.family]}`}
-                      className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:text-foreground"
-                    >
-                      <HugeiconsIcon
-                        icon={ArrowDown01Icon}
-                        strokeWidth={1.75}
-                        className={cn(
-                          "size-3.5 transition-transform",
-                          !expanded && "-rotate-90",
-                        )}
-                      />
-                    </button>
-                    <Dot color={colors[g.family]} filled={activeHere > 0} />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const allHere = activeHere === g.rows.length;
-                        for (const v of g.rows)
-                          if (allHere || disabled.includes(v.label))
-                            toggleVariant(v.label);
-                      }}
-                      className={cn(
-                        "min-w-0 flex-1 truncate text-left text-ui-12p5",
-                        activeHere > 0
-                          ? "text-foreground"
-                          : "text-muted-foreground",
-                      )}
-                      title={`Turn ${activeHere === g.rows.length ? "off" : "on"} every ${FAMILY_LABEL[g.family]} row`}
-                    >
+          </span>
+        }
+      >
+        <ul className="-mx-2 flex flex-col">
+          {groups.map((g) => {
+            const rows = g.rows.map((v) => (
+              <VariantRow
+                key={v.label}
+                label={
+                  g.rows.length === 1 || groups.length === 1
+                    ? v.label
+                    : shortLabel(v.label, g.family)
+                }
+                title={v.label}
+                color={colors[g.family]}
+                active={!disabled.includes(v.label)}
+                isBase={config.baseline === v.label}
+                onToggle={() => toggleVariant(v.label)}
+                onBaseline={() =>
+                  setConfig({
+                    baseline: config.baseline === v.label ? null : v.label,
+                  })
+                }
+              />
+            ));
+            // One family (an offload or KV sweep) is just a list; a lone row keeps its full name.
+            if (g.rows.length === 1 || groups.length === 1) return rows;
+            const activeHere = g.rows.filter(
+              (v) => !disabled.includes(v.label),
+            ).length;
+            const allHere = activeHere === g.rows.length;
+            const expanded = opened.includes(g.family);
+            return (
+              <li key={g.family} className="flex flex-col">
+                <div className={ROW}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={
+                      allHere ? true : activeHere > 0 ? "mixed" : false
+                    }
+                    onClick={() => {
+                      for (const v of g.rows)
+                        if (allHere || disabled.includes(v.label))
+                          toggleVariant(v.label);
+                    }}
+                    className={cn(
+                      ROW_TOGGLE,
+                      activeHere > 0
+                        ? "text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    <ColorCheck
+                      color={colors[g.family]}
+                      state={allHere ? "on" : activeHere > 0 ? "some" : "off"}
+                    />
+                    <span className="min-w-0 truncate">
                       {FAMILY_LABEL[g.family]}
-                    </button>
-                    <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
-                      {activeHere} of {g.rows.length}
                     </span>
-                  </div>
-                  {expanded && <ul className="flex flex-col pl-5">{rows}</ul>}
-                </li>
-              );
-            })}
-          </ul>
-        </Field>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpened((o) =>
+                        o.includes(g.family)
+                          ? o.filter((f) => f !== g.family)
+                          : [...o, g.family],
+                      )
+                    }
+                    aria-expanded={expanded}
+                    aria-label={`${expanded ? "Collapse" : "Expand"} ${FAMILY_LABEL[g.family]}`}
+                    className="flex shrink-0 items-center gap-1 self-stretch rounded-full pl-2 text-ui-11 tabular-nums text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    {activeHere} of {g.rows.length}
+                    <HugeiconsIcon
+                      icon={ChevronDownStandardIcon}
+                      className={cn(
+                        "size-3.5 transition-transform",
+                        expanded && "rotate-180",
+                      )}
+                    />
+                  </button>
+                </div>
+                {expanded && <ul className="flex flex-col pl-6">{rows}</ul>}
+              </li>
+            );
+          })}
+        </ul>
+      </Field>
 
-        <Field
-          label="Prompt"
-          hint={`Each measured run sends one of these. Rotating them keeps ngram drafting honest. ${prompts.find((p) => p.id === config.promptSet)?.hint ?? ""}`}
+      <Field
+        label="Prompt"
+        hint={`Each measured run sends one of these. Rotating them keeps ngram drafting honest. ${prompts.find((p) => p.id === config.promptSet)?.hint ?? ""}`}
+      >
+        <Select
+          value={config.promptSet}
+          onValueChange={(promptSet) => setConfig({ promptSet })}
         >
-          <Select
-            value={config.promptSet}
-            onValueChange={(promptSet) => setConfig({ promptSet })}
-          >
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {prompts.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {config.promptSet === CUSTOM_PROMPT_ID ? (
-            <PromptListEditor
-              value={config.customPrompt}
-              onChange={(customPrompt) => setConfig({ customPrompt })}
-            />
-          ) : null}
-        </Field>
-
-        <Field
-          label="Runs"
-          hint="Generations per row. Warm-ups run first and are left out of the numbers."
-          aside={
-            <span className="text-ui-11 tabular-nums text-muted-foreground">
-              {on * perRow} total
-            </span>
-          }
-        >
-          {/* Two per row: number fields reserve room for the stepper, too much for three in this column. */}
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                ["Measured", "repetitions", 1, 50, 1],
-                ["Warm-up", "warmup", 0, 10, 1],
-                ["Max tokens", "maxTokens", 16, 8192, 16],
-              ] as const
-            ).map(([label, key, min, max, step]) => (
-              <label
-                key={key}
-                className={cn(
-                  "flex flex-col gap-1",
-                  key === "maxTokens" && "col-span-2",
-                )}
-              >
-                <span className="text-ui-11 text-muted-foreground">
-                  {label}
-                </span>
-                <CountInput
-                  value={config[key]}
-                  min={min}
-                  max={max}
-                  step={step}
-                  onCommit={(n) => setConfig({ [key]: n })}
-                />
-              </label>
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {prompts.map((p) => (
+              <SelectItem key={p.id} value={p.id}>
+                {p.name}
+              </SelectItem>
             ))}
-          </div>
-          <label className="flex items-center gap-2.5 text-ui-12p5 text-foreground">
-            <Checkbox
-              checked={config.rotatePrompts}
-              onCheckedChange={(v) => setConfig({ rotatePrompts: v === true })}
+          </SelectContent>
+        </Select>
+        {config.promptSet === CUSTOM_PROMPT_ID ? (
+          <PromptListEditor
+            value={config.customPrompt}
+            onChange={(customPrompt) => setConfig({ customPrompt })}
+          />
+        ) : null}
+      </Field>
+
+      <MoreSettings
+        summary={`${config.repetitions} run${config.repetitions === 1 ? "" : "s"}, ${config.maxTokens} tokens`}
+      >
+        {COUNTS.map(([label, key, min, max, step, hint]) => (
+          <SettingLine key={key} label={label} hint={hint}>
+            <CountInput
+              label={label}
+              value={config[key]}
+              min={min}
+              max={max}
+              step={step}
+              onCommit={(n) => setConfig({ [key]: n })}
             />
-            Rotate prompts
-          </label>
-          <label className="flex items-center gap-2.5 text-ui-12p5 text-foreground">
-            <Checkbox
-              checked={config.restoreAfter}
-              onCheckedChange={(v) => setConfig({ restoreAfter: v === true })}
-            />
-            Restore chat's settings after
-          </label>
-        </Field>
-    </fieldset>
+          </SettingLine>
+        ))}
+        <SwitchLine
+          label="Rotate prompts"
+          hint="Send a different prompt each run, so a cached reply can't look like speed."
+          checked={config.rotatePrompts}
+          onChange={(rotatePrompts) => setConfig({ rotatePrompts })}
+        />
+        <SwitchLine
+          label="Restore chat's settings after"
+          checked={config.restoreAfter}
+          onChange={(restoreAfter) => setConfig({ restoreAfter })}
+        />
+      </MoreSettings>
+    </SetupCard>
   );
 }

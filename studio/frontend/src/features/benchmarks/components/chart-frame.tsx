@@ -11,6 +11,7 @@ import {
   type ReactElement,
   type ReactNode,
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -62,6 +63,54 @@ export function useInk(): Ink {
   };
 }
 
+let ruler: CanvasRenderingContext2D | null | undefined;
+
+/** How wide a chart label draws. An average per character stands in where there is no canvas. */
+export function textWidth(text: string, size: number, weight = 400): number {
+  if (ruler === undefined)
+    ruler =
+      typeof document === "undefined"
+        ? null
+        : document.createElement("canvas").getContext("2d");
+  if (!ruler) return text.length * size * 0.56;
+  ruler.font = `${weight} ${size}px ${FONT}`;
+  return ruler.measureText(text).width;
+}
+
+/** The text, cut with an ellipsis where it would run past `width`. */
+export function fitText(text: string, width: number, size: number): string {
+  if (textWidth(text, size) <= width) return text;
+  let n = text.length - 1;
+  while (n > 1 && textWidth(`${text.slice(0, n)}…`, size) > width) n--;
+  return `${text.slice(0, n).trimEnd()}…`;
+}
+
+const MIN_W = 320;
+
+/** The width to draw at: the card's own on screen, the fixed export width otherwise. */
+export function useChartWidth(
+  bare: boolean,
+): [(el: HTMLDivElement | null) => void, number] {
+  const [width, setWidth] = useState(W);
+  const observer = useRef<ResizeObserver | null>(null);
+  const ref = useCallback(
+    (el: HTMLDivElement | null) => {
+      observer.current?.disconnect();
+      observer.current = null;
+      if (!el || !bare) return;
+      const measure = () => {
+        // 0 while a tab hides it: keep the last width rather than redraw at the minimum.
+        if (el.clientWidth > 0) setWidth(Math.max(MIN_W, el.clientWidth));
+      };
+      measure();
+      observer.current = new ResizeObserver(measure);
+      observer.current.observe(el);
+    },
+    [bare],
+  );
+  return [ref, bare ? width : W];
+}
+
 export interface Tip {
   x: number;
   y: number;
@@ -69,7 +118,7 @@ export interface Tip {
 }
 
 export function chartHead(bare: boolean, subtitle?: string): number {
-  return bare ? 8 : subtitle ? 70 : 48;
+  return bare ? 0 : subtitle ? 74 : 52;
 }
 
 export function chartHeight(
@@ -78,7 +127,7 @@ export function chartHeight(
   footLines: string[],
 ): number {
   return (
-    head + plotH + (footLines.length ? 10 + footLines.length * FOOT_LINE : 0) + 10
+    head + plotH + (footLines.length ? 20 + footLines.length * FOOT_LINE : 0)
   );
 }
 
@@ -94,6 +143,8 @@ export function ChartFrame({
   head,
   plotH,
   height,
+  width,
+  frameRef,
   card,
   ink,
   muted,
@@ -110,6 +161,9 @@ export function ChartFrame({
   head: number;
   plotH: number;
   height: number;
+  width: number;
+  /** From useChartWidth, so the chart is redrawn when its card resizes. */
+  frameRef: (el: HTMLDivElement | null) => void;
   card: string;
   ink: string;
   muted: string;
@@ -119,31 +173,35 @@ export function ChartFrame({
   onMouseLeave: () => void;
   children: ReactNode;
 }): ReactElement {
-  const frameRef = useRef<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const setBox = useCallback(
+    (el: HTMLDivElement | null) => {
+      boxRef.current = el;
+      frameRef(el);
+    },
+    [frameRef],
+  );
   return (
-    <div
-      ref={frameRef}
-      className="relative mx-auto max-w-[calc(1000px*var(--ui-space-scale,1))]"
-    >
+    <div ref={setBox} className="relative w-full min-w-0">
       <svg
         ref={svgRef}
-        viewBox={`0 0 ${W} ${height}`}
+        viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        className="mx-auto block max-w-[calc(1000px*var(--ui-space-scale,1))]"
+        className="block"
         role="img"
         aria-label={title}
         style={{ fontFamily: FONT }}
         onMouseMove={onMouseMove}
         onMouseLeave={onMouseLeave}
       >
-        <rect x={0} y={0} width={W} height={height} fill={card} />
+        {!bare && <rect x={0} y={0} width={width} height={height} fill={card} />}
         {!bare && (
-          <text x={24} y={30} fontSize={18} fontWeight={650} fill={ink}>
+          <text x={24} y={34} fontSize={18} fontWeight={650} fill={ink}>
             {title}
           </text>
         )}
         {!bare && subtitle && (
-          <text x={24} y={52} fontSize={12.5} fill={muted}>
+          <text x={24} y={56} fontSize={12.5} fill={muted}>
             {subtitle}
           </text>
         )}
@@ -152,7 +210,7 @@ export function ChartFrame({
           <text
             key={`${i}-${line}`}
             x={24}
-            y={head + plotH + 14 + i * FOOT_LINE}
+            y={head + plotH + 10 + i * FOOT_LINE}
             fontSize={11}
             fill={muted}
           >
@@ -160,7 +218,7 @@ export function ChartFrame({
           </text>
         ))}
       </svg>
-      {tip && <ChartTip tip={tip} height={height} frame={frameRef} />}
+      {tip && <ChartTip tip={tip} width={width} height={height} frame={boxRef} />}
     </div>
   );
 }
@@ -171,10 +229,12 @@ const EDGE = 8;
 /** On document.body, so the chart card's overflow can't clip it; it flips to stay on screen. */
 function ChartTip({
   tip,
+  width: drawnW,
   height,
   frame,
 }: {
   tip: Tip;
+  width: number;
   height: number;
   frame: RefObject<HTMLDivElement | null>;
 }): ReactElement | null {
@@ -185,7 +245,7 @@ function ChartTip({
       const box = frame.current?.getBoundingClientRect();
       const el = ref.current;
       if (!box || !el) return;
-      const x = box.left + (tip.x / W) * box.width;
+      const x = box.left + (tip.x / drawnW) * box.width;
       const y = box.top + (tip.y / height) * box.height;
       const { width, height: h } = el.getBoundingClientRect();
       let left = x + TIP_GAP;
@@ -205,7 +265,7 @@ function ChartTip({
       window.removeEventListener("scroll", place, { capture: true });
       window.removeEventListener("resize", place);
     };
-  }, [tip, height, frame]);
+  }, [tip, drawnW, height, frame]);
   return createPortal(
     <div
       ref={ref}

@@ -1489,6 +1489,63 @@ export function fmtPct(p: number | null): string {
   return `${p > 0 ? "+" : ""}${Math.round(p)}%`;
 }
 
+export interface RunProgress {
+  /** The row being loaded or measured, and its place in the queue. */
+  current: string | null;
+  index: number;
+  /** Generations finished, of all the run will do. */
+  done: number;
+  total: number;
+  fraction: number;
+}
+
+export function runProgress(run: BenchRun): RunProgress {
+  const perRow = run.config.warmup + run.config.repetitions;
+  // Counted in reps: a session's turns and a parallel row's streams share one.
+  const reps = (label?: string) =>
+    new Set(
+      run.results
+        .filter((r) => label === undefined || r.variant === label)
+        .map((r) => `${r.variant}\u0000${r.rep}`),
+    ).size;
+  // A row that stopped early still owes the reps it never ran.
+  const settled = run.outcomes
+    .filter((o) => o.state === "skipped" || o.state === "error")
+    .reduce((n, o) => n + Math.max(0, perRow - reps(o.label)), 0);
+  const index = run.outcomes.findIndex(
+    (o) => o.state === "loading" || o.state === "running",
+  );
+  const done = reps();
+  const total = run.config.variants.length * perRow;
+  return {
+    current: run.outcomes[index]?.label ?? null,
+    index,
+    done,
+    total,
+    fraction: total ? Math.min(1, (done + settled) / total) : 0,
+  };
+}
+
+/** The runner's progress line without the row's name, which sits right above it. */
+export function stepText(progress: string, label: string): string {
+  if (progress === `Loading ${label}`) return "Loading the model";
+  const prefix = `${label} · `;
+  if (!progress.startsWith(prefix)) return progress;
+  const step = progress.slice(prefix.length).replace("/", " of ");
+  return step.charAt(0).toUpperCase() + step.slice(1);
+}
+
+/** From the pace so far. Nothing until a tenth is done, when a first load no longer skews it. */
+export function timeLeft(elapsedMs: number, fraction: number): string | null {
+  if (fraction < 0.1 || fraction >= 1) return null;
+  const sec = ((elapsedMs / fraction) * (1 - fraction)) / 1000;
+  if (sec < 60) return "Under a minute left";
+  const min = Math.round(sec / 60);
+  return min < 60
+    ? `About ${min} min left`
+    : `About ${Math.round(min / 6) / 10} hr left`;
+}
+
 export function fmtMs(ms: number | null): string {
   if (ms === null) return "";
   if (ms < 1000) return `${Math.round(ms)} ms`;
