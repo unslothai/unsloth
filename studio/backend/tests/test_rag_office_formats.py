@@ -2330,6 +2330,14 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         (rb"2024\u8211\endash 2026", "2024\u20132026"),
         (rb"\u8364{\b 5000}", "\u20ac5000"),
         (rb"\u8364\bin3 {x}5000", "\u20ac5000"),
+        (rb"Send to {\v Oldport or }{\v0 Pinehaven}", "Send to Pinehaven"),
+        (rb"A\v1 x\'e9\u233?\~\emdash{\v0 B}y\plain C", "ABC"),
+        (rb"A{\deleted\v0 x}{\v\deleted0 y{\chftn}{\footnote\plain Draft}}B", "AB"),
+        (
+            rb"A{\chftn}{\footnote First}B{\v{\v0\chftn}{\footnote Secret}}"
+            rb"C{\deleted{\deleted0\chftn}{\*\footnote Gone}}D{\chftn}{\footnote Last}",
+            "A[1]BCD[2]\n\nFootnotes\n[1] First\n[2] Last",
+        ),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
         (
@@ -2341,6 +2349,10 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         "control-word-fallback",
         "fallback-ends-at-group",
         "binary-fallback",
+        "hidden-run",
+        "hidden-nested-reset",
+        "hidden-and-deleted",
+        "skipped-footnote-references",
         "index-entries",
         "nested-cells",
         "deleted-footnote",

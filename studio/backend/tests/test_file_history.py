@@ -2453,6 +2453,41 @@ def test_a_file_history_cannot_answer_for_is_left_out(chat, monkeypatch):
     }
 
 
+def test_an_unavailable_project_does_not_hide_a_created_file(chat, monkeypatch):
+    workdir, _history = chat
+    file_history.set_turn("chat-1", "u1")
+    assert _edit("new.txt", "", "created").startswith("Created")
+    moved = workdir.rename(workdir.with_name("moved"))
+    assert _net(monkeypatch, ("u1", "new.txt"))["new.txt"]["status"] == "added"
+    moved.rename(workdir)
+    (workdir / "new.txt").unlink()
+    assert _net(monkeypatch, ("u1", "new.txt"))["new.txt"]["status"] == "unchanged"
+
+
+def test_unreadable_subfolder_is_not_a_deletion(chat, monkeypatch):
+    workdir, _history = chat
+    folder = workdir / "notes"
+    folder.mkdir()
+    file_history.set_turn("chat-1", "u1")
+    path = "notes/new.txt"
+    assert _edit(path, "", "created").startswith("Created")
+    listdir = os.listdir
+    parent = str(folder.resolve())
+
+    def denied(directory):
+        if directory == parent:
+            raise PermissionError(directory)
+        return listdir(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", denied)
+        assert _net(monkeypatch, ("u1", path))[path]["status"] == "added"
+    folder.rename(workdir / "moved")
+    assert _net(monkeypatch, ("u1", path))[path]["status"] == "unchanged"
+    folder.write_text("replacement", encoding = "utf-8")
+    assert _net(monkeypatch, ("u1", path))[path]["status"] == "unchanged"
+
+
 def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkeypatch):
     workdir, history = chat
     (workdir / "a.txt").write_text("one\n", encoding = "utf-8")

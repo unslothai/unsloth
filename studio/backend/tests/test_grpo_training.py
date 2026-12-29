@@ -864,6 +864,43 @@ def test_numeric_match_reads_latex_digit_group_commas_in_plain_fractions():
     assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    answers = ["4210_{5}", "204_5", "4343_6", "52_8", "40_9", "2516_8"]
+    boxed = [rf"\boxed{{{answer}}}" for answer in answers]
+    assert _score(spec, boxed, answers) == [1] * 6
+    wrong = ["4211_{5}", "304_5", "1_6", "8", "41_9", "1234_8"]
+    assert _score(spec, wrong, answers) == [0] * 6
+    assert _score(spec, ["2516_7", "2516_{ 7 }", "3_7 = 2516", "3_7 = 2516_8"], ["2516_8"] * 4) == [
+        0,
+        0,
+        1,
+        1,
+    ]
+    # The question names the base, so leaving the subscript out is still right.
+    assert (
+        _score(spec, ["4210", "204_{5}", "= 2516_{ 8 }$."], ["4210_{5}", "204_5", "2516_8"])
+        == [1] * 3
+    )
+    assert _score(spec, ["-101_2", "1,101_2", "10.1_2"], ["-101", "1101", "10.1"]) == [1] * 3
+    replies = ["(2516)_8", r"\left(2516\right)_{8}", "(1)_10", ".1_2", "0.1_2"]
+    refs = ["2516_8", "2516_8", "10_2", "0.1_2", ".1_2"]
+    assert _score(spec, replies, refs) == [1, 1, 0, 1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number", "boxed"])
+def test_numeric_match_keeps_the_base_outside_a_box(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    replies = [r"\boxed{2516 _{8}}", r"\boxed{2516} _ 8", r"\boxed{2516}_{7}", r"\boxed{2516_7}"]
+    assert _score(spec, replies, ["2516_8"] * 3 + [r"\boxed{2516}_8"]) == [1, 1, 0, 0]
+
+
+def test_numeric_match_keeps_subscripts_that_are_not_a_base():
+    completions = ["x_1 = 7", r"\log_2 8 = 3", "a_{10}", "x1_2", "7 = x_2"]
+    assert _score({"type": "numeric_match"}, completions, ["7", "3", "10", "2", "2"]) == [1] * 5
+
+
 def test_auto_answer_ignores_reasoning():
     draft = r"<think>Try \boxed{5}.</think>"
     completions = [
@@ -2241,6 +2278,56 @@ def test_grpo_rows_without_a_prompt_are_left_out():
     host = _prepare_harness()
     assert host._prepare_grpo_dataset(_dataset(rows[:5]), _grpo()) is None
     assert "empty in every row" in host.progress[-1]["error"]
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"question": None, "choices": None, "answer": None},
+        {"question": " ", "choices": ["Mars", "Earth"], "answer": "unknown"},
+    ],
+)
+def test_grpo_skipped_prompts_do_not_hide_the_choices(empty):
+    question = "Which planet is larger?"
+    rows = [
+        {"question": question, "choices": ["Earth", "Mars"], "answer": "A"},
+        {"question": question, "choices": ["Mars", "Earth"], "answer": "B"},
+    ]
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([empty, *rows]),
+        _grpo(rewards = [{"type": "exact_match"}]),
+        eval_dataset = _dataset(rows),
+    )
+    for split in (info["dataset"], held):
+        assert [row["prompt"][-1]["content"] for row in split] == [
+            f"{question}\n\nA. Earth\nB. Mars",
+            f"{question}\n\nA. Mars\nB. Earth",
+        ]
+        assert list(split["answer"]) == ["A", "B"]
+
+
+def test_grpo_prompt_detection_ignores_unused_images(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict(
+        {
+            "question": [None, "2+2?"],
+            "answer": [None, "A"],
+            "choices": [None, ["4", "5"]],
+            "image": [None, str(tmp_path / "missing.png")],
+        }
+    ).cast_column("image", datasets.Image())
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert mapped[0]["prompt"][-1]["content"] == "2+2?\n\nA. 4\nB. 5"
+
+
+def test_grpo_skipped_prompts_do_not_hide_the_final_assistant_answer():
+    chat = [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}]
+    rows = _dataset([{"messages": None}, {"messages": []}, {"messages": chat}])
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+    assert result is not None, host.progress
+    info, held = result
+    assert list(info["dataset"]) == list(held) == [{"prompt": chat[:1], "answer": "4"}]
 
 
 def test_prepare_grpo_dataset_keeps_qa_context():
