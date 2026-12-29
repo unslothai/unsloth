@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local pick's other files. On Device picks the subfolder that holds the GGUF, not the release's own folder."""
-
 from __future__ import annotations
 
 import os
@@ -36,7 +34,6 @@ def _holds(folder: Path, name: str) -> bool:
 
 
 def companion_folder(picked: str, name: str) -> Optional[Path]:
-    """The folder that holds ``name``: the picked one first, then the one above it."""
     if not Path(picked).expanduser().exists():
         return None
     folder, _ = _pick(picked, None)
@@ -47,13 +44,11 @@ def companion_folder(picked: str, name: str) -> Optional[Path]:
 
 
 def _partner_above(folder: Path, name: str) -> Optional[str]:
-    """HighNoise/x-HighNoise.gguf pairs with LowNoise/x-LowNoise.gguf; None if both share a folder."""
     own = Path(os.path.abspath(folder)).name
     return moe_partner_filename(f"{own}/{name}") if moe_partner_filename(own) else None
 
 
 def local_partner(picked: str, filename: Optional[str]) -> Optional[Path]:
-    """The other expert of a local high_noise / low_noise pick."""
     folder, name = _pick(picked, filename)
     partner = moe_partner_filename(name)
     path = Path(picked).expanduser()

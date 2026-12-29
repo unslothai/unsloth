@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A release downloaded with its subfolders: On Device picks the subfolder, the other files lie next to it."""
-
 from __future__ import annotations
 
 import os
@@ -14,8 +12,6 @@ import pytest
 from core.inference import same_media_load, torch_free, video as v, video_sd_cpp as native
 from core.inference.video_release_files import companion_folder, local_partner
 
-# File names as published in QuantStack/Wan2.2-T2V-A14B-GGUF, unsloth/LTX-2.5-GGUF, unsloth/LTX-2.3-GGUF and
-# unsloth/MiniMax-H3-GGUF.
 HIGH = "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
 LOW = "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
 WAN = (HIGH, LOW, HIGH.replace("Q4_K_M", "Q8_0"), "VAE/Wan2.1_VAE.safetensors")
@@ -67,7 +63,6 @@ def no_torch(request, monkeypatch):
 
 
 def _picks(root: Path, name: str) -> tuple:
-    """What a folder row and a file row send."""
     path = root / name
     return ((str(path.parent), path.name), (str(path), path.name))
 
@@ -119,7 +114,6 @@ def test_ltx_takes_its_files_from_the_release_folder(tmp_path, added, monkeypatc
         assert set(_roles(pick, "").values()) == {str(root / f) for f in files}
         plan = native.download_plan(fam, *pick, hf_token = None)
         fetched = [name for entry in plan["entries"] for name in entry["files"]]
-        # LTX-2.3's text encoder is published in a repo of its own.
         assert fetched == ([] if files is LTX25 else [native._LTX23_TE.filename])
     assert set(asked) <= {native._LTX23_TE.repo}
 
