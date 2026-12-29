@@ -447,7 +447,8 @@ class _Values:
                 if isinstance(value, _Scope) and value.takes_self:
                     self._put_self(value, owner)
             if found:
-                return found
+                # Instances share a scope, not necessarily the same writable field.
+                return list(map(_maybe, found)) if len(set(found)) > 1 else found
             if cls not in visited:
                 visited.add(cls)
                 bases = [v for b in cls.node.bases for v in self._scopes_in(b, cls.outer)]
@@ -582,6 +583,27 @@ class _Values:
         lines_up = len(callee.held.get("return", ())) == 1 and len(values) == len(callee.rows)
         return [values[i] for i in sent] if lines_up and None not in sent else values
 
+    def _text_rows(self, pieces, scope):
+        if sum(len(values) > 1 for values in pieces.values()) < 2:
+            yield from _rows(pieces.values()) or [()]
+            return
+        groups = {}
+        for part, values in pieces.items():
+            sources = self._filled_by(part, scope) if len(values) > 1 else ()
+            source = next(iter(sources)) if len(sources) == 1 else None
+            loop = source[1] if isinstance(source, tuple) else None
+            key = loop if isinstance(loop, (ast.For, ast.AsyncFor, ast.comprehension)) else None
+            groups.setdefault(key, {})[part] = values
+        if len(groups) - (None in groups) < 2:
+            yield from _rows(pieces.values())
+            return
+        # Each loop contributes a row, not one independent choice per unpacked name.
+        order = [part for group in groups.values() for part in group]
+        choices = itertools.product(*(_rows(group.values()) for group in groups.values()))
+        for row in itertools.islice(choices, max(1, _MAX_ITEMS // len(order))):
+            values = dict(zip(order, itertools.chain.from_iterable(row)))
+            yield tuple(values[part] for part in pieces)
+
     def _texts(self, node, scope) -> list:
         pieces, stack = {}, list(ast.iter_child_nodes(node))
         while stack:
@@ -590,12 +612,12 @@ class _Values:
             values = [] if joined or not isinstance(part, ast.expr) else self._values(part, scope)
             texts = [v if isinstance(v, str) else None for v in values]
             if any(text is not None for text in texts):
-                pieces[id(part)] = texts
+                pieces[part] = texts
             else:
                 stack.extend(ast.iter_child_nodes(part))
         out: list = []
-        for row in _rows(pieces.values()) or [()]:
-            known = {part: text for part, text in zip(pieces, row) if text is not None}
+        for row in self._text_rows(pieces, scope):
+            known = {id(part): text for part, text in zip(pieces, row) if text is not None}
             try:
                 text = _gate._folded_path(node, None, self._ctors, self._joins, known)
             except Exception:  # noqa: BLE001 - folding is best effort
@@ -661,6 +683,13 @@ class _Values:
         if spec.vararg is not None:
             given[spec.vararg.arg] = _rows(args[len(fields) :])
         names = [*fields, *(p.arg for p in (*spec.kwonlyargs, spec.vararg) if p)]
+        if spec.kwarg is not None:
+            explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
+            extra = {key: values for key, values in named.items() if key not in explicit}
+            given[spec.kwarg.arg] = [
+                _Pairs(zip(extra, row)) for row in _rows(extra.values()) or [()]
+            ]
+            names.append(spec.kwarg.arg)
         sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
         rows = self._kept(dict.fromkeys([*callee.rows, *sent]))
         callee.rows = {row: index for index, row in enumerate(rows)}

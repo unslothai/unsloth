@@ -186,6 +186,33 @@ def test_literal_calls_are_only_scanned_once():
     assert tool_path_approval._python_followed_operands(tree) == [(_FILE, False)]
 
 
+def test_independent_loops_read_each_filename_in_each_folder():
+    code = f"for root in ['{_A}', '{_B}']:\n    for name in ['x', 'y']:\n        open(root + '/' + name)"
+    assert set(_host_path_operands("python", code)) == {
+        (root + "/" + name, False) for root in (_A, _B) for name in ("x", "y")
+    }
+
+
+def test_paired_loop_keeps_each_filename_with_its_folder():
+    code = f"for root, name in [('{_A}', 'x'), ('{_B}', 'y')]:\n    open(root + '/' + name)"
+    assert set(_host_path_operands("python", code)) == {(_A + "/x", False), (_B + "/y", False)}
+
+
+def test_ambiguous_instance_paths_do_not_get_write_access():
+    code = (
+        "class Notes:\n    def __init__(self, path): self.path = path\n"
+        "    def read(self): open(self.path)\n    def save(self): open(self.path, 'w')\n"
+        f"Notes('{_A}').read()\nNotes('{_B}').save()"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+@pytest.mark.parametrize("kwargs", ["", ", mode='r'", ", **{'mode': 'rb'}"])
+def test_keyword_rest_preserves_read_mode(kwargs):
+    code = f"def read(path, **opts):\n    open(path, opts.get('mode', 'r'))\nread('{_A}'{kwargs})"
+    assert _host_path_operands("python", code) == [(_A, False)]
+
+
 @pytest.mark.parametrize("alias", ["from io import open as read", "read = open"])
 def test_aliased_opener_uses_the_same_modes(alias):
     code = (
