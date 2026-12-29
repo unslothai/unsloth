@@ -1868,7 +1868,8 @@ async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | nu
   let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
   for (;;) {
     const response = await asked;
-    if (response.status === 404) {
+    // 405: the page's own catch-all GET route matches the address.
+    if (response.status === 404 || response.status === 405) {
       yield null;
       return;
     }

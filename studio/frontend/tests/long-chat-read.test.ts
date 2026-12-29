@@ -22,7 +22,7 @@ function harness(perPage: number, { old = false, namesNext = true } = {}) {
     readAt: null as string | null,
     exists: true,
     knowsChanged: true,
-    knowsAfter: true,
+    noAfterRoute: 0,
     asked: [] as string[],
     sent: 0,
     beforeAnswer: undefined as ((request: string) => void) | undefined,
@@ -30,7 +30,7 @@ function harness(perPage: number, { old = false, namesNext = true } = {}) {
     slowText: undefined as (() => Promise<void>) | undefined,
   };
   const digest = (message: Message) => JSON.stringify(message);
-  const answer = (body: { messages: Message[]; more?: boolean } | null, dated = !old) => {
+  const answer = (body: { messages: Message[]; more?: boolean } | null, dated = !old, missing = 404) => {
     server.sent += body?.messages.length ?? 0;
     const text = JSON.stringify(body);
     const headers: Record<string, string> = {
@@ -40,7 +40,7 @@ function harness(perPage: number, { old = false, namesNext = true } = {}) {
     if (body?.more && namesNext) headers["X-Unsloth-Chat-After"] = encodeURIComponent(body.messages.at(-1)!.id);
     const { slowText } = server;
     return {
-      status: body ? 200 : 404,
+      status: body ? 200 : missing,
       ok: Boolean(body),
       headers: { get: (name: string) => (dated ? headers[name] ?? null : null) },
       json: async () => {
@@ -85,7 +85,7 @@ function harness(perPage: number, { old = false, namesNext = true } = {}) {
       const ids = server.messages.map(({ id }) => id);
       return answer({ ...page(server.messages.filter((m) => known[m.id] !== digest(m))), ids } as never);
     }
-    if (after !== null && !server.knowsAfter) return answer(null);
+    if (after !== null && server.noAfterRoute) return answer(null, !old, server.noAfterRoute);
     if (old || !(body.pageBytes ?? searchParams.get("pageBytes"))) return answer({ messages: server.messages });
     const from = after === null ? 0 : server.messages.findIndex(({ id }) => id === after) + 1;
     return answer(page(server.messages.slice(from)));
@@ -287,11 +287,13 @@ test("a server without pages, or one that lost the second route, still gives the
 });
 
 test("a server without the route for the later pages still gives the whole chat", async () => {
-  const { server, read } = harness(2);
-  server.messages = chat(5);
-  server.knowsAfter = false;
-  assert.deepEqual(await read(), server.messages);
-  assert.deepEqual(server.asked, ["read", "after m1", "read"]);
+  for (const status of [404, 405]) {
+    const { server, read } = harness(2);
+    server.messages = chat(5);
+    server.noAfterRoute = status;
+    assert.deepEqual(await read(), server.messages);
+    assert.deepEqual(server.asked, ["read", "after m1", "read"]);
+  }
 });
 
 test("a deleted chat reads as empty and leaves nothing behind", async () => {

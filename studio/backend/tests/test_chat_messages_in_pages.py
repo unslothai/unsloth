@@ -130,6 +130,7 @@ def test_a_write_between_two_pages_shows_in_the_revision(client):
     first = _json(client.get(f"{URL}?pageBytes=1"))
     _put(client, "m0", 0, "edited")
     second = _after(client, "m0")
+    assert _json(client.get(f"{URL}?pageBytes=1&after=m0")) == second
     assert second["messages"][0]["id"] == "m1"
     assert second["at"] != first["at"]
     client.put(URL, json = {"messages": [], "pruneMissing": True, "deletedMessageIds": ["m1"]})

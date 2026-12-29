@@ -2439,12 +2439,14 @@ def _messages_response(parts: list[bytes], source: str, revision: int) -> Respon
 def get_thread_messages(
     thread_id: str,
     page_bytes: Optional[int] = Query(default = None, alias = "pageBytes", ge = 1),
+    after: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     if page_bytes is not None:
-        return _messages_page(thread_id, None, page_bytes)
+        # A tab opened before messages:after existed asks with `after`; ignored, it would ask forever.
+        return _messages_page(thread_id, after, page_bytes)
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
