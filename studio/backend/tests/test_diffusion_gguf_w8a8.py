@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import types
 
 import pytest
@@ -599,3 +600,34 @@ def test_the_kill_switch_and_other_families(w8, monkeypatch):
     assert _install(w8, monkeypatch)[0] == 0
     monkeypatch.delenv(w8.GGUF_W8A8_ENV)
     assert w8.install(_dit(), types.SimpleNamespace(name = "wan2.2-ti2v-5b"), None) == 0
+
+
+@pytest.mark.parametrize(
+    "rows, parts",
+    [(131072, [131072]), (133760, [131072, 2688])],
+)
+def test_a_very_long_clip_is_converted_in_parts_the_32_bit_offsets_reach(monkeypatch, rows, parts):
+    """1280 x 704, 601 frames with guidance: 133,760 rows of 16,384 values are more than 2 ** 31."""
+    from core.inference import diffusion_gguf_rotq_triton as rotq
+
+    launches = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            def run(raw, half, word, q, s, n, **options):
+                assert raw.shape[0] == q.shape[0] == s.shape[0] == n
+                launches.append((raw.storage_offset(), q.storage_offset(), s.storage_offset(), n))
+
+            return run
+
+    cdiv = types.SimpleNamespace(cdiv = lambda a, b: -(-a // b))
+    monkeypatch.setattr(
+        rotq, "_kernels", lambda: types.SimpleNamespace(gguf_rotq_i8 = Kernel(), triton = cdiv)
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda *_a: contextlib.nullcontext())
+    k = 16384
+    x = torch.empty((rows, k), dtype = torch.bfloat16, device = "meta")
+    q, s = rotq._launch(x, rotq._BF16, 2 * rotq._GROUP, k)
+    assert q.shape == (rows, k) and s.shape == (rows,)
+    starts = [sum(parts[:i]) for i in range(len(parts))]
+    assert launches == [(at * k, at * k, at, n) for at, n in zip(starts, parts)]

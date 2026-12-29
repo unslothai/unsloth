@@ -32,6 +32,7 @@ _SCALE_BYTES = {
     "Q6_K": (208,),
     "Q8_0": (0,),
 }
+_MAX_ELEMS = 1 << 31  # the kernel's offsets are 32 bit; wider ones would cost every launch
 _READY: dict = {}  # card index -> the (format name, row width) pairs whose kernel passed there
 
 
@@ -279,9 +280,12 @@ def _launch(raw: Any, fmt: int, nbytes: int, k: int) -> tuple:
         torch.empty((n, k), device = raw.device, dtype = torch.int8),
         torch.empty((n,), device = raw.device, dtype = torch.float32),
     )
-    grid, args, options = _arguments(raw, fmt, nbytes, k, out)
+    step = max(1, _MAX_ELEMS // k)
     with torch.cuda.device(raw.device):
-        _kernels().gguf_rotq_i8[grid](*args, **options)
+        for i in range(0, n, step):
+            part = tuple(t[i : i + step] for t in out)
+            grid, args, options = _arguments(raw[i : i + step], fmt, nbytes, k, part)
+            _kernels().gguf_rotq_i8[grid](*args, **options)
     return out
 
 
