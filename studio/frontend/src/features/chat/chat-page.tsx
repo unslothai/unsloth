@@ -110,7 +110,7 @@ import {
   useNativePathLeasesSupported,
 } from "@/features/native-intents";
 import { useMarkChatCompare } from "@/features/chat-background";
-import { isNpuModelId, useNpuCatalogStore } from "@/features/npu";
+import { isNpuModelId, useNpuCatalogStore, useNpuStatus } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { isTauri } from "@/lib/api-base";
 // These barrels export only pages, so status comes from api to keep pages out of the chat chunk.
@@ -5363,6 +5363,8 @@ export function ChatPage({
   const loraInventorySettled = useChatRuntimeStore((state) => state.loraInventorySettled);
   const onDeviceListed = localModelInventory.localModels.ready && loraInventorySettled;
   const npuModels = useNpuCatalogStore((state) => state.models);
+  const [npuStatus] = useNpuStatus(false);
+  const npuUnsupported = npuStatus?.supported === false;
   const onDeviceModelIds = useMemo(
     () =>
       new Set([
@@ -5386,7 +5388,7 @@ export function ChatPage({
           (npu
             ? npuModels?.some((model) => model.model_path === own.modelId && model.downloaded) === true
             : chatModelSelectableId(own.modelId, onDeviceModelIds) !== null),
-        listed: npu ? npuModels !== null : onDeviceListed,
+        listed: npu ? npuUnsupported || npuModels !== null : onDeviceListed,
       });
       leftConnectedModelRef.current = next.left;
       if (next.checkpoint === checkpoint) return;
@@ -5403,7 +5405,7 @@ export function ChatPage({
         ...(loaded && { adopting: servedCheckpoint(store.loadedModels, loaded.modelId, loaded.ggufVariant) }),
       });
     };
-  }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, npuModels, refresh]);
+  }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, npuModels, npuUnsupported, refresh]);
   useEffect(() => {
     if (modelOperationInProgress) leftConnectedModelRef.current = "";
     if (!noticeOpenKey || modelOperationInProgress) return;
@@ -5428,7 +5430,7 @@ export function ChatPage({
     return () => {
       open = false;
     };
-  }, [noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds, npuModels]);
+  }, [noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds, npuModels, npuUnsupported]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {

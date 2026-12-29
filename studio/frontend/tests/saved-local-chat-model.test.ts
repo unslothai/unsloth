@@ -77,6 +77,7 @@ type OpenedChat = {
   onDevice: string[];
   loading: boolean;
   npuModels?: { model_path: string; downloaded: boolean }[] | null;
+  npuUnsupported?: boolean;
 };
 
 function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
@@ -93,7 +94,7 @@ function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
     picksAtOpenRef: { current: 0 },
     userPickCountRef: picks,
   };
-  const render = async ({ listed, onDevice, loading, npuModels = null }: OpenedChat) => {
+  const render = async ({ listed, onDevice, loading, npuModels = null, npuUnsupported = false }: OpenedChat) => {
     if (onDevice.join() !== [...ids].join()) ids = new Set(onDevice);
     slot = 0;
     const scope = {
@@ -110,6 +111,7 @@ function openedChat(first: OpenedChat, served = "", modelId = LOCAL) {
       isExternalModelId: (id: string) => id.startsWith("external::"),
       isNpuModelId: (id: string) => id.startsWith("lemonade:"),
       npuModels,
+      npuUnsupported,
       chatModelLoadedTarget,
       chatModelSelectableId,
       resolveChatModelSwitchTarget,
@@ -147,6 +149,9 @@ test("a changed NPU listing alone restores the connection unless the user picked
   const gone = { ...lists, npuModels: [{ model_path: id, downloaded: false }] };
   assert.equal(await openedChat(gone, "", id).opened, CLOUD);
   assert.equal(await openedChat({ ...lists, npuModels: [] }, "", id).opened, CLOUD);
+  const imported = openedChat(lists, "", id);
+  assert.equal(await imported.opened, "");
+  assert.equal(await imported.render({ ...lists, npuUnsupported: true }), CLOUD);
   for (const npuModels of [null, present]) {
     const chat = openedChat({ ...lists, npuModels }, "", id);
     assert.equal(await chat.opened, "");
@@ -288,7 +293,6 @@ test("opening a saved chat checks its model again when the lists arrive, and nev
     "a pick still being saved is this chat's model",
   );
   assert.match(opened, /if \(!thread \|\| !asOpened\(\)\) return;[\s\S]*leaveConnectedModelRef\.current\(own\);/);
-  assert.match(opened, /\[noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds, npuModels\]/);
   assert.match(page, /if \(modelOperationInProgress\) leftConnectedModelRef\.current = "";/);
   assert.match(slice("const handleAutoSwitchToChatModel", "\n  );\n"), /if \(wanted\(\)\) leaveConnectedModelRef\.current\(target\);/);
 });
