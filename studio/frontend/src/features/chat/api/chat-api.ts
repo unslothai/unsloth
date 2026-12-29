@@ -1856,6 +1856,7 @@ async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> 
   return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
 }
 
+/** Null: no such chat, or not on this server. */
 async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
   const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
   const askAfter = (after: string) =>
@@ -1867,7 +1868,7 @@ async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | nu
   let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
   for (;;) {
     const response = await asked;
-    // 405: the catch-all GET route of an older server.
+    // 405: the page's own catch-all GET route matches the address.
     if (response.status === 404 || response.status === 405) {
       yield null;
       return;
