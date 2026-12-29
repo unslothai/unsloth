@@ -25,6 +25,8 @@ LLAMA_RESOURCE_CACHE_SWITCH_ENV = "UNSLOTH_LLAMA_RESOURCE_CACHE"
 # AMD's default: an eighth of the card.
 LLAMA_RESOURCE_CACHE_ENV = "GPU_MAX_RESOURCE_CACHE_SIZE"
 LLAMA_RESOURCE_CACHE_MIB = "1024"
+# On a full card, where prompt buffers would otherwise land in system RAM.
+LLAMA_RESOURCE_CACHE_FULL_CARD_MIB = "64"
 _SMALL_PC_BYTES = 40 * 1024**3
 _APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
@@ -58,6 +60,17 @@ def limit_llama_resource_cache(
     if not os.path.isfile(os.path.join(lib_dir, "ggml-hip.dll")):
         return False
     env[LLAMA_RESOURCE_CACHE_ENV] = LLAMA_RESOURCE_CACHE_MIB
+    return True
+
+
+def keep_less_freed_vram(env: MutableMapping[str, str]) -> bool:
+    """Only over Studio's own limit: HIP reports the memory it keeps as free, so nothing plans around it."""
+    if (
+        LLAMA_RESOURCE_CACHE_ENV in os.environ
+        or env.get(LLAMA_RESOURCE_CACHE_ENV) != LLAMA_RESOURCE_CACHE_MIB
+    ):
+        return False
+    env[LLAMA_RESOURCE_CACHE_ENV] = LLAMA_RESOURCE_CACHE_FULL_CARD_MIB
     return True
 
 

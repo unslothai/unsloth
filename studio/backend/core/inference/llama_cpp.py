@@ -38,7 +38,11 @@ from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_mem
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
-from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
+from utils.rocm_pal_env import (
+    keep_less_freed_vram,
+    limit_llama_resource_cache,
+    strip_copy_serialize_default,
+)
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
 import shutil
@@ -17165,6 +17169,10 @@ def _nemochonk_card24_fit_target_argv(
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 # A K/V that starts at 32,768 cells leaves the prompt batches less room: a 27K prompt was 1.5x faster with this.
 _KV_LEND_PROMPT_ROOM_MIB = 192
+# HIP on Windows also hides its own memory and what Windows never hands out.
+_WINDOWS_RADEON_UNSEEN_MIB = 416
+# Late in a full context a batch may grow this buffer by 600 MiB; llama.cpp then takes smaller batches.
+_WINDOWS_RADEON_GROW_FLOOR_MIB = 160
 
 
 def _rocm_lend_fit_target_argv(
@@ -18930,6 +18938,18 @@ def _shared_ram_kv_grows_env(
         return {}
     cells = str(_KV_LEND_KEEP_CELLS)
     return dict(zip(names, (cells, cells, "1")))
+
+
+def _windows_radeon_lends_kv(env: Mapping[str, str], arch: Optional[str]) -> bool:
+    """Such a launch makes its prompt buffer anew for each batch, as the last thing on a full card."""
+    lent = str(env.get("LLAMA_KV_LEND") or "").strip()
+    return (
+        sys.platform == "win32"
+        and arch in _QWEN4_ARCHS
+        and lent.isdigit()
+        and int(lent) > 0
+        and not _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
+    )
 
 
 def _prompt_room_beside_others_env(
@@ -47252,12 +47272,25 @@ class LlamaCppBackend:
                 _env.setdefault(_LM_WHOLE_MAX_ENV, "0.10")
             return _env
         others = getattr(self, "_amd_others_fit_mib", 0)
+        lends = (
+            _windows_radeon_lends_kv(_env, _arch)
+            and _pin_backend() == "rocm"
+            and not self._rocm_plans_as_apu(cmd[0])
+        )
+        if lends:
+            others += _WINDOWS_RADEON_UNSEEN_MIB
         if others and _moe_cache_on(cmd, _env) and not cpu_only:
             total = (getattr(self, "_detected_gpu_total_mib", None) or (0,))[0]
             room = _prompt_room_beside_others_env(_env, others, total, _llama_lib_dir(cmd[0]))
             if _arch in _QWEN4_ARCHS:
                 room.update(_kv_lend_step_beside_others_env(_env, _llama_lib_dir(cmd[0])))
             _env.update(room)
+            if lends:
+                if _LM_GROW_FLOOR_ENV in room:
+                    _env[_LM_GROW_FLOOR_ENV] = str(
+                        int(room[_LM_GROW_FLOOR_ENV]) + _WINDOWS_RADEON_GROW_FLOOR_MIB
+                    )
+                keep_less_freed_vram(_env)
             _set = _set or room
         return _env if _set else None
 
@@ -47409,10 +47442,12 @@ class LlamaCppBackend:
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0)
+            unseen = _windows_radeon_lends_kv(env, arch) and not self._rocm_plans_as_apu(cmd[0])
+            lend_hidden = hidden + (_WINDOWS_RADEON_UNSEEN_MIB if unseen else 0)
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
             raised = (
                 _prompt_free_floor_argv(cmd, env, arch, free_mib, rocm = True)
-                or _rocm_lend_fit_target_argv(cmd, env, arch, hidden)
+                or _rocm_lend_fit_target_argv(cmd, env, arch, lend_hidden)
                 or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden, free_mib)
             )
         elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):
@@ -81318,6 +81353,9 @@ _binary_scan.register(
             *_GEMMA_HIP_AUTO_ENV,
             _LM_UNION_ENV,
             _LM_RESERVE_ENV,
+            _LM_POOL_ENV,
+            _LM_GROW_FLOOR_ENV,
+            _KV_LEND_STEP_ENV,
             _VK_GDN_PENDING_ENV,
         )
     ),
