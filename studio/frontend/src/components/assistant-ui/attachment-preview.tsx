@@ -38,11 +38,11 @@ import {
   ArtifactHtmlFrame,
   attachmentAudioSrc,
   attachmentTextLanguage,
+  composerPhoto,
   countAttachmentTextLines,
   isMcpToolOnly,
   parseAttachmentText,
   readAttachmentText,
-  replacePhoto,
   truncateAttachmentPreviewText,
 } from "@/features/chat";
 import { uploadLibraryFiles } from "@/features/library";
@@ -137,7 +137,7 @@ const ComposerImage: FC<PropsWithChildren<{ source: AttachmentSource; src: strin
         key: `composer:${id}`,
         unsent: true,
         libraryId: file ? () => saveComposerImage(file) : undefined,
-        replace: (edit) => replacePhoto(() => aui.composer(), id, image.load, edit, toolOnly),
+        ...composerPhoto(() => aui.composer(), id, source.name, image.load, toolOnly),
         remove: {
           label: t("imageViewer.removeFromMessage"),
           run: () => void aui.composer().attachment({ id }).remove(),

@@ -143,8 +143,8 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     const pictures = now.attachments.map((attachment) => {
       const { id, file, content } = attachment;
       const load = async () => file ?? loadSent?.() ?? new Blob([content![0]!.image.replace("image/png:", "")], { type: "image/png" });
-      const replace: ViewerImage["replace"] = (edit) => photos.replacePhoto(() => shown, id, load, edit, deps.isMcpToolOnly(attachment));
-      return { key: `composer:${id}`, title: "", fileName: "", unsent: true, load, replace };
+      const photo = photos.composerPhoto(() => shown, id, attachment.name, load, deps.isMcpToolOnly(attachment));
+      return { key: `composer:${id}`, title: "", fileName: "", unsent: true, ...photo };
     });
     state().show(pictures);
   };
@@ -177,7 +177,7 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
 }
 
 test("a photo edited before it is sent goes out as edited, in its own place, also after a second edit", async (t) => {
-  assert.match(readSrc("components/assistant-ui/attachment-preview.tsx"), /replace: \(edit\) => replacePhoto\(/);
+  assert.match(readSrc("components/assistant-ui/attachment-preview.tsx"), /\.\.\.composerPhoto\(/);
   const { box, open, state, edit, holds, send, sent, errors } = page(t);
   const [first, second] = [png("first"), png("second")];
   await box.addAttachment(first);
@@ -394,6 +394,32 @@ test("a slow source read for a hold cannot replace the crop in a sent question",
   release(true);
   await settled();
   await send(message);
+  assert.deepEqual(sent(), ["image/png:cropped"]);
+  assert.equal(reads, 1);
+});
+
+test("Send waits for the crop without fetching the displayed photo again", async (t) => {
+  const { box, open, state, hold, edit, send, sent, thread } = page(t);
+  await box.addAttachment(png("address"));
+  await send();
+  const message = thread.getMessageByIndex(0).composer as unknown as Composer;
+  message.beginEdit();
+  const source = new Blob(["address"], { type: "image/png" });
+  let reads = 0;
+  let resume = () => {};
+  const slow = new Promise<Blob>((resolve) => (resume = () => resolve(source)));
+  open(message, async () => ++reads === 1 ? source : slow);
+  await state().images[0]!.load();
+  const release = hold(0);
+  await settled();
+  const parked = message.getState().attachments[0]!.status.type === "running";
+  const crop = edit(0, "cropped");
+  state().close();
+  if (!parked) await send(message);
+  resume();
+  await crop;
+  release(true);
+  if (parked) await send(message);
   assert.deepEqual(sent(), ["image/png:cropped"]);
   assert.equal(reads, 1);
 });

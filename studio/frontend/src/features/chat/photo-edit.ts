@@ -21,37 +21,45 @@ const sentPhotos = new WeakSet<File>();
 export const isSentPhoto = (file: File): boolean => sentPhotos.has(file);
 
 type WaitingPhoto = { id: string; file?: File; mcpToolOnly?: boolean };
-const sentSources = new WeakMap<WaitingPhoto, Promise<File>>();
 type PhotoComposer = {
   getState: () => { attachments: readonly (WaitingPhoto & { name: string })[] };
   addAttachment: (file: File) => Promise<void>;
 };
 
+export function composerPhoto(
+  composer: () => PhotoComposer,
+  id: string,
+  name: string,
+  read: () => Promise<Blob>,
+  toolOnly: boolean,
+) {
+  // The editor opens only after load. A second fetch here would leave Send enabled.
+  let source: Promise<File> | undefined;
+  const load = () => (source ??= read()
+    .then((blob) => blob instanceof File ? blob : new File([blob], name, { type: blob.type }))
+    .catch((error) => {
+      source = undefined;
+      throw error;
+    }));
+  return { load, replace: (edit: PictureEdit) => replacePhoto(composer, id, load, edit, toolOnly) };
+}
+
 export async function replacePhoto(
   composer: () => PhotoComposer,
   id: string,
-  load: () => Promise<Blob>,
+  load: () => Promise<File>,
   { picture, cutout, original }: PictureEdit,
   originalToolOnly?: boolean,
 ): Promise<boolean> {
   const waiting = () => composer().getState().attachments.find((attachment) => attachment.id === id);
   let attachment = waiting();
-  let photo = attachment?.file;
+  let photo = attachment?.file ?? (await load());
   if (!attachment) {
-    const blob = await load();
-    photo = blob instanceof File ? draftFileNow(blob) : undefined;
-    if (!photo) return false;
+    const kept = draftFileNow(photo);
+    if (!kept) return false;
+    photo = kept;
     attachment = composer().getState().attachments.find(({ file }) => file === photo);
-  } else if (!photo) {
-    // The click and crop must share a File key even before the URL resolves.
-    const source = attachment;
-    let pending = sentSources.get(source);
-    if (!pending) {
-      pending = load().then((blob) => new File([blob], source.name, { type: blob.type }))
-        .finally(() => sentSources.delete(source));
-      sentSources.set(source, pending);
-    }
-    photo = await pending;
+  } else if (!attachment.file) {
     attachment = waiting();
     if (!attachment) return false;
     photo = attachment.file ?? photo;
