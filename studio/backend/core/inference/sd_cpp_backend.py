@@ -7351,8 +7351,12 @@ class SdCppDiffusionBackend:
             gen.preview_seq += 1
 
     def _mid_steps(self) -> bool:
+        """False between passes too: the card decodes or reads a prompt there."""
         gen = self._gen
-        return gen is not None and 0 < gen.step < gen.total_steps
+        if gen is None:
+            return False
+        steps = gen.passes[gen.pass_index] if gen.passes else gen.total_steps
+        return 0 < gen.step - gen.pass_offset < steps
 
     def generate_progress(self) -> dict[str, Any]:
         pool = getattr(self, "_replicas", None)

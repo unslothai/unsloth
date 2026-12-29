@@ -769,7 +769,7 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
         m.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
         assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, rows[0]]
     host(total_gb = 67.4, available_gb = 29.0)
-    assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, rows[0]]
+    assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, *rows]
     host(total_gb = 33.4, available_gb = 29.0)
     for name in (vmh3.H3_12GB_TIER_ENV, "UNSLOTH_DIFFUSION_PREQUANT_MMAP"):
         with monkeypatch.context() as m:
