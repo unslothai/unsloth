@@ -2063,14 +2063,22 @@ def test_reimported_fork_counts_one_copy(stats_db, restored):
     assert profile_stats_db.export_usage_csv() == csv_before
 
 
-def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db):
+@pytest.mark.parametrize("mode", ["clear", "original_live", "surviving_fork"])
+def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
     with closing(studio_db.get_connection()) as conn:
-        _seed_thread(conn, "original", "m", [(datetime.now(), _metadata(100, 50))])
+        start = datetime.now() - timedelta(hours = 1)
+        _seed_thread(conn, "original", "m", [(start, _metadata(100, 50))])
         conn.commit()
     before = _usage_view()
     csv_before = profile_stats_db.export_usage_csv()
+    if mode == "surviving_fork":
+        studio_db.fork_chat_thread(
+            "original", None, "fork", _ms(start) + 20000, iter("ab").__next__
+        )
+        studio_db.delete_chat_threads(["original"])
     _, threads, messages = studio_db.build_chat_history_export()
-    studio_db.clear_chat_history()
+    if mode != "original_live":
+        studio_db.clear_chat_history()
     for tid in ("first", "second"):
         studio_db.upsert_chat_thread({**threads[0], "id": tid})
         copies = [
@@ -2079,15 +2087,19 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db):
                 "id": tid + m["id"],
                 "threadId": tid,
                 "parentId": tid + m["parentId"] if m.get("parentId") else None,
-                "metadata": {**(m.get("metadata") or {}), "usageSourceId": m["id"]},
+                "metadata": {"usageSourceId": m["id"], **(m.get("metadata") or {})},
             }
             for m in messages
         ]
         studio_db.sync_chat_messages(tid, copies)
-        assert _usage_view() == before
+        current = _usage_view()
+        assert current["totals"]["totalTokens"] == 150
+        assert current["totals"]["messages"] == 2
         assert profile_stats_db.export_usage_csv() == csv_before
-        studio_db.clear_chat_history()
-        assert _usage_view() == before
+        studio_db.delete_chat_threads([tid])
+        assert profile_stats_db.export_usage_csv() == csv_before
+        if mode != "surviving_fork":
+            assert _usage_view() == before
 
 
 def test_reparented_fork_passes_on_archived_ownership(stats_db):

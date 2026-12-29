@@ -254,7 +254,7 @@ def _usage_role(role: str) -> str:
     return role if role in ("user", "assistant", "system", "tool") else "other"
 
 
-def _fork_clones(conn, deleting: Optional[set[str]] = None) -> dict[str, bool]:
+def _fork_clones(conn, deleting: Optional[set[str]] = None) -> dict[str, tuple[str, bool]]:
     clones = {}
     keepers = {}
     children = {}
@@ -270,18 +270,21 @@ def _fork_clones(conn, deleting: Optional[set[str]] = None) -> dict[str, bool]:
             WHERE t.forked_from_thread_id IS NOT NULL AND m.created_at < t.created_at
         )
         SELECT m.*,
-               EXISTS (SELECT 1 FROM chat_messages p WHERE p.thread_id = m.source
-                       AND p.created_at = m.created_at AND p.role = m.role),
-               EXISTS (SELECT 1 FROM chat_usage_history a WHERE a.thread_id = m.source
+               (SELECT p.id FROM chat_messages p WHERE p.thread_id = m.source
+                       AND p.created_at = m.created_at AND p.role = m.role ORDER BY p.id LIMIT 1),
+               (SELECT a.usage_id FROM chat_usage_history a WHERE a.thread_id = m.source
                        AND a.created_at = m.created_at AND a.role = m.role
-                       AND a.thread_id NOT IN (SELECT id FROM chat_threads))
+                       AND a.thread_id NOT IN (SELECT id FROM chat_threads) ORDER BY a.usage_id LIMIT 1)
         FROM copies m ORDER BY m.thread_id
         """
     ):
         key = (source, stamp, role)
-        owner = source if original or archived else keepers.setdefault(key, thread)
+        if original or archived:
+            owner, usage_id = source, original or archived
+        else:
+            owner, usage_id = keepers.setdefault(key, (thread, mid))
         if owner != thread:
-            clones[mid] = bool(archived)
+            clones[mid] = (usage_id, bool(archived))
             if deleting:
                 children.setdefault((owner, stamp, role), []).append(thread)
                 copied.add((thread, stamp, role))
@@ -369,7 +372,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 (tid,),
             ):
                 if mid in clones:
-                    inherited |= clones[mid]
+                    inherited |= clones[mid][1]
                     continue
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
@@ -417,6 +420,7 @@ def _fold_messages(
         UNION ALL
         SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, usage_id
         FROM chat_usage_history WHERE thread_id NOT IN (SELECT id FROM chat_threads)
+          AND (usage_id IS NULL OR usage_id NOT IN (SELECT id FROM chat_messages))
         ORDER BY thread_id, created_at
         """
     )

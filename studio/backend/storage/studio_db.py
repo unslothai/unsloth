@@ -3713,11 +3713,28 @@ def build_chat_history_export(
         message_rows = conn.execute(
             f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
         ).fetchall()
+        clones = {}
+        if any(row["forked_from_thread_id"] for row in thread_rows):
+            from storage.profile_stats_db import _fork_clones
+            clones = _fork_clones(conn)
         conn.commit()
+        messages = [_chat_message_from_row(row) for row in message_rows]
+        if clones:
+            for message in messages:
+                source = message["id"]
+                if source not in clones:
+                    continue
+                seen = set()
+                while source in clones and source not in seen:
+                    seen.add(source)
+                    source = clones[source][0]
+                metadata = message.get("metadata") or {}
+                metadata.setdefault("usageSourceId", source)
+                message["metadata"] = metadata
         return (
             [_chat_project_from_row(row) for row in project_rows],
             [_chat_thread_from_row(row) for row in thread_rows],
-            [_chat_message_from_row(row) for row in message_rows],
+            messages,
         )
     except Exception:
         conn.rollback()
