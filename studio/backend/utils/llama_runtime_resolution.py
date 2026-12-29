@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Private selected llama.cpp runtime snapshots; no native execution here."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -45,14 +46,26 @@ class ResolvedRuntime:
         # Stable only within this backend lifetime. Never expose raw paths,
         # file stamps, approval manifests or environment values as a token.
         key = self.key
-        identity = (key.profile_id, key.approval_generation, key.executable, key.binary_revision,
-                    key.approved_key, key.default_authority, self.library_dir)
-        return hmac.new(_REVISION_SECRET, repr(identity).encode("utf-8"), hashlib.sha256).hexdigest()
+        identity = (
+            key.profile_id,
+            key.approval_generation,
+            key.executable,
+            key.binary_revision,
+            key.approved_key,
+            key.default_authority,
+            self.library_dir,
+        )
+        return hmac.new(
+            _REVISION_SECRET, repr(identity).encode("utf-8"), hashlib.sha256
+        ).hexdigest()
 
 
 def _default_authority():
-    return (stock.custom_llama_cpp_path_revision(), stock._environment_override(),
-            str(stock.get_stored_custom_llama_cpp_path() or ""))
+    return (
+        stock.custom_llama_cpp_path_revision(),
+        stock._environment_override(),
+        str(stock.get_stored_custom_llama_cpp_path() or ""),
+    )
 
 
 def assert_current_authority(runtime: ResolvedRuntime):
@@ -64,7 +77,6 @@ def assert_current_authority(runtime: ResolvedRuntime):
                 raise RuntimeError("Default llama.cpp runtime changed; refresh and try again")
         elif profiles.get_named_runtime_key(key.profile_id) != key.approved_key:
             raise RuntimeError("Selected llama.cpp runtime changed; refresh and try again")
-
 
 
 def runtime_matches(resident: ResolvedRuntime | None, planned: ResolvedRuntime | None) -> bool:
@@ -85,7 +97,15 @@ def runtime_matches(resident: ResolvedRuntime | None, planned: ResolvedRuntime |
     return True
 
 
-def resolve_runtime(selected, *, find_default, launch_path, binary_revision, library_dir, parallel_reviewed=False) -> ResolvedRuntime:
+def resolve_runtime(
+    selected,
+    *,
+    find_default,
+    launch_path,
+    binary_revision,
+    library_dir,
+    parallel_reviewed = False,
+) -> ResolvedRuntime:
     """Capture one immutable planning identity and validate named approved bytes.
 
     Default delegates to the existing finder/wrapper policy, including missing
@@ -106,7 +126,9 @@ def resolve_runtime(selected, *, find_default, launch_path, binary_revision, lib
         executable = launch_path(binary) if binary else None
         stamp = tuple(binary_revision(executable)) if executable else ()
         libraries = str(library_dir(executable)) if executable else None
-        key = SelectedRuntimeKey("default", authority[0], executable, stamp, default_authority = authority)
+        key = SelectedRuntimeKey(
+            "default", authority[0], executable, stamp, default_authority = authority
+        )
     else:
         executable = str(approved.executable)
         try:
@@ -117,8 +139,11 @@ def resolve_runtime(selected, *, find_default, launch_path, binary_revision, lib
                 candidate = inspect_catalog_bound_runtime(approved)
             if candidate is None:
                 candidate = profiles.inspect_local_bundle(approved.canonical_root)
-            if (candidate.canonical_root != approved.canonical_root or candidate.relative_executable != approved.relative_executable
-                or candidate.bundle_digest != approved.bundle_digest):
+            if (
+                candidate.canonical_root != approved.canonical_root
+                or candidate.relative_executable != approved.relative_executable
+                or candidate.bundle_digest != approved.bundle_digest
+            ):
                 raise ValueError("mismatched bundle")
             after = tuple(binary_revision(executable))
             if not before or before != after:
@@ -128,8 +153,12 @@ def resolve_runtime(selected, *, find_default, launch_path, binary_revision, lib
                 raise ValueError("library directory escaped approved bundle")
             libraries = str(resolved_lib)
         except (OSError, ValueError, RuntimeError):
-            raise RuntimeError("Selected llama.cpp runtime bytes changed or are unavailable; revalidate the profile") from None
-        key = SelectedRuntimeKey(selected, approved.approval_generation, executable, after, approved_key = approved)
+            raise RuntimeError(
+                "Selected llama.cpp runtime bytes changed or are unavailable; revalidate the profile"
+            ) from None
+        key = SelectedRuntimeKey(
+            selected, approved.approval_generation, executable, after, approved_key = approved
+        )
     result = ResolvedRuntime(key, libraries)
     assert_current_authority(result)
     return result
@@ -148,10 +177,16 @@ def resident_runtime_metadata(runtime: ResolvedRuntime | None, *, loaded: bool) 
     if not loaded:
         return dict(llama_runtime_id = None, llama_runtime_revision = None, llama_runtime_stale = None)
     if runtime is None:
-        return dict(llama_runtime_id = "default", llama_runtime_revision = None, llama_runtime_stale = None)
+        return dict(
+            llama_runtime_id = "default", llama_runtime_revision = None, llama_runtime_stale = None
+        )
     stale = False
     try:
         assert_current_authority(runtime)
     except (ValueError, OSError, RuntimeError):
         stale = True
-    return dict(llama_runtime_id = runtime.key.profile_id, llama_runtime_revision = runtime.public_revision, llama_runtime_stale = stale)
+    return dict(
+        llama_runtime_id = runtime.key.profile_id,
+        llama_runtime_revision = runtime.public_revision,
+        llama_runtime_stale = stale,
+    )

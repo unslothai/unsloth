@@ -1786,7 +1786,8 @@ def coreside_locked(
             for backend in llama_cpp._serving_backends_snapshot()
         )
     overlap = [
-        name for name, gpus in view.items()
+        name
+        for name, gpus in view.items()
         if name != owner and (_overlaps(gpus, target) or (name == arb.CHAT and unqualified_chat))
     ]
     for name in [n for n in overlap if n not in arb._KEPT_UNDER_ALWAYS]:

@@ -7673,6 +7673,7 @@ def compare_and_set_app_setting(
 
 def _decode_app_setting_object_strict(raw: str) -> dict[str, Any]:
     """Decode an object-valued setting without treating corrupt data as absence."""
+
     def reject_duplicate_keys(pairs):
         result = {}
         for name, value in pairs:
@@ -7711,9 +7712,7 @@ def get_app_setting_object_strict(key: str) -> dict[str, Any] | None:
 
 
 def compare_and_set_app_setting_object_strict(
-    key: str,
-    expected: dict[str, Any] | None,
-    value: dict[str, Any],
+    key: str, expected: dict[str, Any] | None, value: dict[str, Any]
 ) -> bool:
     """Atomically compare a strictly decoded object; None expects a missing row."""
     if not isinstance(value, dict) or (expected is not None and not isinstance(expected, dict)):
@@ -7750,12 +7749,12 @@ def compare_and_set_app_setting_object_strict(
         conn.close()
 
 
-
-
 def _strict_setting_keys(keys):
     keys = tuple(keys)
-    if not keys or len(set(keys)) != len(keys) or any(
-        type(key) is not str or not key for key in keys
+    if (
+        not keys
+        or len(set(keys)) != len(keys)
+        or any(type(key) is not str or not key for key in keys)
     ):
         raise ValueError("Expected distinct setting keys")
     return keys
@@ -7783,8 +7782,7 @@ def get_app_setting_objects_strict(keys: tuple[str, ...]) -> dict[str, dict[str,
 
 
 def compare_and_set_app_setting_objects_strict(
-    expected: dict[str, dict[str, Any] | None],
-    values: dict[str, dict[str, Any]],
+    expected: dict[str, dict[str, Any] | None], values: dict[str, dict[str, Any]]
 ) -> bool:
     """Compare every expected row, atomically write a nonempty subset of them.
 
@@ -7794,8 +7792,10 @@ def compare_and_set_app_setting_objects_strict(
     if type(expected) is not dict or type(values) is not dict or not values:
         raise ValueError("Expected object settings")
     keys = _strict_setting_keys(expected)
-    if not set(values) <= set(keys) or any(type(v) is not dict for v in values.values()) or any(
-        v is not None and type(v) is not dict for v in expected.values()
+    if (
+        not set(values) <= set(keys)
+        or any(type(v) is not dict for v in values.values())
+        or any(v is not None and type(v) is not dict for v in expected.values())
     ):
         raise ValueError("Expected object settings")
 
@@ -7881,7 +7881,10 @@ def upsert_app_setting_map_entry(
             current = {}
         if preserve_fields and not fill_absent_fields and isinstance(current.get(entry_key), dict):
             stored = current[entry_key]
-            entry_value = {**(entry_value or {}), **{field: stored[field] for field in preserve_fields if field in stored}}
+            entry_value = {
+                **(entry_value or {}),
+                **{field: stored[field] for field in preserve_fields if field in stored},
+            }
         if fill_absent_fields:
             if not entry_value:
                 conn.rollback()

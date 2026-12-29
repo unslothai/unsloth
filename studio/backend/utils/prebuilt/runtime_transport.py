@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Bounded public HTTPS downloads for exact owner-approved runtime artifacts."""
+
 from __future__ import annotations
 
 import hashlib
@@ -23,22 +24,35 @@ _MAX_SECONDS = 60 * 60
 
 
 def _redirect(current, location, artifact):
-    if not isinstance(location, str) or not location or len(location) > 8192 or any(ord(c) < 32 for c in location):
+    if (
+        not isinstance(location, str)
+        or not location
+        or len(location) > 8192
+        or any(ord(c) < 32 for c in location)
+    ):
         raise ValueError("Invalid runtime artifact redirect")
     try:
         url = urljoin(current, location)
         parsed = urlsplit(url)
     except ValueError:
         raise ValueError("Invalid runtime artifact redirect") from None
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.netloc != parsed.hostname
-        or parsed.hostname not in artifact.redirect_hosts or parsed.fragment or "\\" in url):
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.netloc != parsed.hostname
+        or parsed.hostname not in artifact.redirect_hosts
+        or parsed.fragment
+        or "\\" in url
+    ):
         raise ValueError("Unapproved runtime artifact redirect")
     return url
 
 
 def _response_size(response, artifact):
     lengths = response.headers.get_list("content-length")
-    if lengths and (len(lengths) != 1 or not lengths[0].isdigit() or int(lengths[0]) != artifact.size_bytes):
+    if lengths and (
+        len(lengths) != 1 or not lengths[0].isdigit() or int(lengths[0]) != artifact.size_bytes
+    ):
         raise ValueError("Runtime artifact response length differs from reviewed length")
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ValueError("Unexpected runtime artifact content encoding")
@@ -50,11 +64,19 @@ def _rate_limit(response):
     if response.request.url.host != "api.github.com" or response.status_code not in (403, 429):
         return
     raw = next(response.iter_raw(chunk_size = 2048), b"")
-    failure = SimpleNamespace(code = response.status_code, headers = response.headers, read = lambda _: raw)
+    failure = SimpleNamespace(
+        code = response.status_code, headers = response.headers, read = lambda _: raw
+    )
     freshness_flow.hold_github_api(freshness_flow.rate_limit_wait(failure))
 
 
-def download_artifact(artifact: catalog.Artifact, job_directory: Path, *, check = lambda: None, transport = None):
+def download_artifact(
+    artifact: catalog.Artifact,
+    job_directory: Path,
+    *,
+    check = lambda: None,
+    transport = None,
+):
     """Stream one verified public asset into a fresh private archive file.
 
     The caller owns the job lock and resolves the artifact from the bundled
@@ -65,8 +87,11 @@ def download_artifact(artifact: catalog.Artifact, job_directory: Path, *, check 
     check()
     job = Path(job_directory)
     _staging(job)
-    if (not isinstance(artifact, catalog.Artifact) or not catalog._FILENAME.fullmatch(artifact.filename)
-        or not 0 < artifact.size_bytes <= catalog._MAX_ARTIFACT_BYTES):
+    if (
+        not isinstance(artifact, catalog.Artifact)
+        or not catalog._FILENAME.fullmatch(artifact.filename)
+        or not 0 < artifact.size_bytes <= catalog._MAX_ARTIFACT_BYTES
+    ):
         raise ValueError("Invalid runtime artifact descriptor")
     catalog._https_url(artifact.url)
     if urlsplit(artifact.url).hostname not in {"github.com", "api.github.com"}:
@@ -88,14 +113,27 @@ def download_artifact(artifact: catalog.Artifact, job_directory: Path, *, check 
 
     url = artifact.url
     try:
-        with httpx.Client(transport = transport, follow_redirects = False, verify = True,
-                          timeout = httpx.Timeout(30.0, connect = 10.0), trust_env = True,
-                          headers = {"Accept": "application/octet-stream", "Accept-Encoding": "identity",
-                                     "User-Agent": "unsloth-studio-runtime-install"}) as client:
+        with httpx.Client(
+            transport = transport,
+            follow_redirects = False,
+            verify = True,
+            timeout = httpx.Timeout(30.0, connect = 10.0),
+            trust_env = True,
+            headers = {
+                "Accept": "application/octet-stream",
+                "Accept-Encoding": "identity",
+                "User-Agent": "unsloth-studio-runtime-install",
+            },
+        ) as client:
             for redirect_count in range(_MAX_REDIRECTS + 1):
                 checkpoint()
-                if urlsplit(url).hostname == "api.github.com" and freshness_flow.github_rate_limit_remaining() > 0:
-                    raise RuntimeError("GitHub API temporarily rate limited; retry after the shared backoff")
+                if (
+                    urlsplit(url).hostname == "api.github.com"
+                    and freshness_flow.github_rate_limit_remaining() > 0
+                ):
+                    raise RuntimeError(
+                        "GitHub API temporarily rate limited; retry after the shared backoff"
+                    )
                 client.cookies.clear()
                 with client.stream("GET", url, auth = None) as response:
                     if response.status_code in (301, 302, 303, 307, 308):
@@ -105,7 +143,9 @@ def download_artifact(artifact: catalog.Artifact, job_directory: Path, *, check 
                         continue
                     if response.status_code != 200:
                         _rate_limit(response)
-                        raise RuntimeError(f"Runtime artifact request failed (HTTP {response.status_code})")
+                        raise RuntimeError(
+                            f"Runtime artifact request failed (HTTP {response.status_code})"
+                        )
                     _response_size(response, artifact)
                     total, digest = 0, hashlib.sha256()
                     with partial.open("xb") as output:

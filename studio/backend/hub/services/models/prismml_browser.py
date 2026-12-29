@@ -15,8 +15,11 @@ from typing import Optional
 from hub.schemas.inventory import GgufRuntimeRequirement, GgufVariantsResponse
 
 from hub.utils.prismml_qualification import (
-    REPO as _REPO, PACKED as _PACKED, STOCK as _STOCK,
-    PACKED_SIZE, STOCK_SIZE,
+    REPO as _REPO,
+    PACKED as _PACKED,
+    STOCK as _STOCK,
+    PACKED_SIZE,
+    STOCK_SIZE,
 )
 
 
@@ -29,16 +32,30 @@ _QUALIFICATION_SLOT = threading.Lock()
 
 
 def _packed_listing(repo_id, response, local_path):
-    return (local_path is None and repo_id.casefold() == _REPO.casefold()
-            and response.repo_id.casefold() == _REPO.casefold())
+    return (
+        local_path is None
+        and repo_id.casefold() == _REPO.casefold()
+        and response.repo_id.casefold() == _REPO.casefold()
+    )
 
 
 def _packed_row(row):
-    return row.filename == _PACKED and row.quant.casefold() == "pq2_0" and row.size_bytes == PACKED_SIZE
+    return (
+        row.filename == _PACKED
+        and row.quant.casefold() == "pq2_0"
+        and row.size_bytes == PACKED_SIZE
+    )
 
 
-def annotate_prismml_browser_response(repo_id: str, response: GgufVariantsResponse, *, local_path: Optional[str] = None):
-    if not _packed_listing(repo_id, response, local_path) or not any(_packed_row(row) for row in response.variants):
+def annotate_prismml_browser_response(
+    repo_id: str,
+    response: GgufVariantsResponse,
+    *,
+    local_path: Optional[str] = None,
+):
+    if not _packed_listing(repo_id, response, local_path) or not any(
+        _packed_row(row) for row in response.variants
+    ):
         return response
     # Responses can originate from a shared cache; do not mutate the cached body.
     projected = response.model_copy(deep = True)
@@ -47,23 +64,40 @@ def annotate_prismml_browser_response(repo_id: str, response: GgufVariantsRespon
             from utils.prebuilt import prismml_managed_isolated as managed_test
             from routes import llama_runtime_profiles as runtime_routes
             from utils.prebuilt import runtime_qualification as qualification
-            ids=[]
+
+            ids = []
             if row.downloaded and runtime_routes.named_launch_ready():
-                ids=qualification.qualified_cached_profile_ids(repo_id,row.filename,row.size_bytes,row.cache_path)
+                ids = qualification.qualified_cached_profile_ids(
+                    repo_id, row.filename, row.size_bytes, row.cache_path
+                )
             elif row.downloaded and managed_test.launch_active():
-                ids=managed_test.qualified_cached_profile_ids()
+                ids = managed_test.qualified_cached_profile_ids()
             row.runtime_requirement = GgufRuntimeRequirement(
-                distribution_id = "prismml", release_tag = "prism-b12220-41c86f7",
+                distribution_id = "prismml",
+                release_tag = "prism-b12220-41c86f7",
                 status = "qualified_runtime_registered" if ids else "requires_qualified_runtime",
                 qualified_runtime_ids = ids,
             )
     if projected.default_variant and projected.default_variant.casefold() == "pq2_0":
-        projected.default_variant = next((row.quant for row in projected.variants
-            if row.filename == _STOCK and row.quant.casefold() == "q2_0" and row.size_bytes == STOCK_SIZE), None)
+        projected.default_variant = next(
+            (
+                row.quant
+                for row in projected.variants
+                if row.filename == _STOCK
+                and row.quant.casefold() == "q2_0"
+                and row.size_bytes == STOCK_SIZE
+            ),
+            None,
+        )
     return projected
 
 
-async def annotate_prismml_browser_response_async(repo_id: str, response: GgufVariantsResponse, *, local_path: Optional[str] = None):
+async def annotate_prismml_browser_response_async(
+    repo_id: str,
+    response: GgufVariantsResponse,
+    *,
+    local_path: Optional[str] = None,
+):
     # Unmatched or not-downloaded rows cannot reach the byte-verification
     # branch. Read readiness only inside annotation, never cache or infer it.
     if not _packed_listing(repo_id, response, local_path) or not any(
@@ -77,8 +111,11 @@ async def annotate_prismml_browser_response_async(repo_id: str, response: GgufVa
         await asyncio.sleep(0.05)
     try:
         future = _QUALIFICATION_POOL.submit(
-            contextvars.copy_context().run, annotate_prismml_browser_response,
-            repo_id, response, local_path = local_path,
+            contextvars.copy_context().run,
+            annotate_prismml_browser_response,
+            repo_id,
+            response,
+            local_path = local_path,
         )
     except BaseException:
         _QUALIFICATION_SLOT.release()

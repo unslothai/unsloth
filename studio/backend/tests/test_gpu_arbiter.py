@@ -1247,8 +1247,7 @@ def test_a_failed_first_load_and_an_unpriced_one_restore_nothing_stale(cores, mo
 def test_named_gpu_chat_has_no_physical_media_fit(cores, policy):
     cores.no_probe()
     arb.acquire_for(arb.DIFFUSION, gpu_ids = [1], need_mib = {1: 4096})
-    kwargs = dict(policy = policy, gpu_ids = [0], need_mib = {0: 1024},
-                  unqualified_gpu_mapping = True)
+    kwargs = dict(policy = policy, gpu_ids = [0], need_mib = {0: 1024}, unqualified_gpu_mapping = True)
     if policy == "always":
         with pytest.raises(arb.MultiModelAlwaysRefusal):
             arb.acquire_for(arb.CHAT, **kwargs)
@@ -1263,9 +1262,14 @@ def test_named_gpu_chat_has_no_physical_media_fit(cores, policy):
 @pytest.mark.parametrize("policy", ["fit", "always", "off"])
 def test_media_cannot_assume_named_chat_is_on_another_gpu(cores, monkeypatch, policy):
     from core.inference import llama_cpp
-    named = types.SimpleNamespace(is_active = True, _gpu_offload_active = True,
+
+    named = types.SimpleNamespace(
+        is_active = True,
+        _gpu_offload_active = True,
         last_load_intent = types.SimpleNamespace(
-            runtime = types.SimpleNamespace(allows_stock_recovery = False)))
+            runtime = types.SimpleNamespace(allows_stock_recovery = False)
+        ),
+    )
     monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [named])
     cores.no_probe()
     arb.acquire_for(arb.CHAT, gpu_ids = [0])

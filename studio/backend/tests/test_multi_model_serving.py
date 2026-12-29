@@ -2809,12 +2809,14 @@ def test_status_reads_embedding_detection_once_per_file():
     assert inference._status_is_embedding(backend) is True
     assert Backend.calls == 2
 
+
 def test_mixed_named_runtime_gpu_admission_refuses_before_creating_slot(backends, monkeypatch):
     from types import SimpleNamespace
     from fastapi import HTTPException
+
     primary, extra = backends
     runtime_id = "00000000-0000-4000-8000-000000000001"
-    named = LoadRequest(model_path="org/C-GGUF", llama_runtime_id=runtime_id, alongside=True)
+    named = LoadRequest(model_path = "org/C-GGUF", llama_runtime_id = runtime_id, alongside = True)
     with pytest.raises(HTTPException) as exc:
         _selected(named)
     assert exc.value.status_code == 409
@@ -2824,9 +2826,11 @@ def test_mixed_named_runtime_gpu_admission_refuses_before_creating_slot(backends
     assert _selected(named) not in (None, extra)
     # A stock replacement must not price the kept named resident by its ordinal.
     extra.llama._gpu_offload_active = True
-    extra.llama.last_load_intent = SimpleNamespace(runtime=SimpleNamespace(allows_stock_recovery=False))
+    extra.llama.last_load_intent = SimpleNamespace(
+        runtime = SimpleNamespace(allows_stock_recovery = False)
+    )
     with pytest.raises(HTTPException) as exc:
-        _selected(LoadRequest(model_path="org/C-GGUF"))
+        _selected(LoadRequest(model_path = "org/C-GGUF"))
     assert exc.value.status_code == 409
     assert primary.is_active and extra.llama.is_active
 
@@ -2834,6 +2838,8 @@ def test_mixed_named_runtime_gpu_admission_refuses_before_creating_slot(backends
 def test_named_replacement_is_not_a_second_gpu_resident(backends):
     primary, extra = backends
     model_slots.slots[:] = []
-    named = LoadRequest(model_path="org/C-GGUF", llama_runtime_id="00000000-0000-4000-8000-000000000001")
+    named = LoadRequest(
+        model_path = "org/C-GGUF", llama_runtime_id = "00000000-0000-4000-8000-000000000001"
+    )
     assert _selected(named) is None
     assert primary.is_active

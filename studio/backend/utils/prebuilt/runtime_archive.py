@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Non-executing extraction of the exact reviewed runtime artifact set."""
+
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -27,8 +28,12 @@ def _invalid():
 
 
 def _regular(info):
-    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not
-            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and not getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
 
 
 def _verified_archive(stack, path, artifact, check):
@@ -40,7 +45,10 @@ def _verified_archive(stack, path, artifact, check):
     stream = stack.enter_context(os.fdopen(fd, "rb"))
     actual = os.fstat(stream.fileno())
     if not _regular(actual) or (actual.st_dev, actual.st_ino, actual.st_size) != (
-        before.st_dev, before.st_ino, before.st_size):
+        before.st_dev,
+        before.st_ino,
+        before.st_size,
+    ):
         _invalid()
     digest = hashlib.sha256()
     total = 0
@@ -108,8 +116,12 @@ def _review_members(archive, artifact):
 
 
 def _staging(job):
-    if (not job.is_absolute() or not profiles._uuid_key(job.name)
-        or job.parent.name != "staging" or job.parent.parent.name != "llama-runtime-profiles"):
+    if (
+        not job.is_absolute()
+        or not profiles._uuid_key(job.name)
+        or job.parent.name != "staging"
+        or job.parent.parent.name != "llama-runtime-profiles"
+    ):
         raise ValueError("Invalid runtime staging directory")
     for directory in (job.parent.parent, job.parent, job, job / "archives"):
         install._unredirected_directory(directory)
@@ -141,7 +153,12 @@ def _write_member(archive, info, entry, destination, check):
         path.chmod(0o600)
 
 
-def extract_reviewed_release(release: catalog.Release, job_directory: Path, *, check = lambda: None) -> Path:
+def extract_reviewed_release(
+    release: catalog.Release,
+    job_directory: Path,
+    *,
+    check = lambda: None,
+) -> Path:
     """Verify every archive and layout first, then write an inactive staging bundle.
 
     Caller must own the job lock. Any partial bundle from a failure remains
@@ -159,7 +176,9 @@ def extract_reviewed_release(release: catalog.Release, job_directory: Path, *, c
         raise ValueError("Runtime staging bundle already exists")
     if {path.name for path in archives.iterdir()} != {item.filename for item in release.artifacts}:
         _invalid()
-    catalog._validate_layout(tuple(file for artifact in release.artifacts for file in artifact.files))
+    catalog._validate_layout(
+        tuple(file for artifact in release.artifacts for file in artifact.files)
+    )
     if shutil.disk_usage(job).free < sum(item.expanded_size_bytes for item in release.artifacts):
         raise OSError("Insufficient space for runtime staging bundle")
     try:
@@ -186,14 +205,22 @@ def extract_reviewed_release(release: catalog.Release, job_directory: Path, *, c
     return verify_reviewed_bundle(release, destination, check = check)
 
 
-def verify_reviewed_bundle(release: catalog.Release, bundle: Path, *, check = lambda: None) -> Path:
+def verify_reviewed_bundle(
+    release: catalog.Release,
+    bundle: Path,
+    *,
+    check = lambda: None,
+) -> Path:
     """Rehash every exact file and reject added entries before approval/activation."""
     check()
     bundle = Path(bundle)
     if bundle.name == "bundle":
         _staging(bundle.parent)
-    elif (profiles._uuid_key(bundle.name) and bundle.parent.name == "instances"
-          and bundle.parent.parent.name == "llama-runtime-profiles"):
+    elif (
+        profiles._uuid_key(bundle.name)
+        and bundle.parent.name == "instances"
+        and bundle.parent.parent.name == "llama-runtime-profiles"
+    ):
         install._unredirected_directory(bundle.parent.parent)
         install._unredirected_directory(bundle.parent)
         install._local_volume(bundle.parent.parent)
@@ -226,11 +253,18 @@ def verify_reviewed_bundle(release: catalog.Release, bundle: Path, *, check = la
             before = child.lstat()
             if not _regular(before) or before.st_size != file.size_bytes:
                 _invalid()
-            with os.fdopen(os.open(child, os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                                  | getattr(os, "O_NOFOLLOW", 0)), "rb") as stream:
+            with os.fdopen(
+                os.open(
+                    child, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                ),
+                "rb",
+            ) as stream:
                 actual = os.fstat(stream.fileno())
-                if (not _regular(actual) or (actual.st_dev, actual.st_ino, actual.st_size) !=
-                    (before.st_dev, before.st_ino, before.st_size)):
+                if not _regular(actual) or (actual.st_dev, actual.st_ino, actual.st_size) != (
+                    before.st_dev,
+                    before.st_ino,
+                    before.st_size,
+                ):
                     _invalid()
                 total, digest = 0, hashlib.sha256()
                 while chunk := stream.read(_CHUNK):
@@ -240,14 +274,20 @@ def verify_reviewed_bundle(release: catalog.Release, bundle: Path, *, check = la
                         _invalid()
                     digest.update(chunk)
                 after = os.fstat(stream.fileno())
-                if (total != file.size_bytes or digest.hexdigest() != file.sha256 or
-                    (actual.st_dev, actual.st_ino, actual.st_size, actual.st_mtime_ns) !=
-                    (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+                if (
+                    total != file.size_bytes
+                    or digest.hexdigest() != file.sha256
+                    or (actual.st_dev, actual.st_ino, actual.st_size, actual.st_mtime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                ):
                     _invalid()
             current = child.lstat()
-            if (not _regular(current) or child.resolve(strict = True) != child or
-                (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) !=
-                (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)):
+            if (
+                not _regular(current)
+                or child.resolve(strict = True) != child
+                or (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            ):
                 _invalid()
             found.add(relative)
     if found != expected.keys():
@@ -262,13 +302,21 @@ def _rename_without_replacement(source: Path, target: Path):
         os.rename(source, target)
         return
     import sys
+
     if sys.platform.startswith("linux"):
         import ctypes
+
         libc = ctypes.CDLL(None, use_errno = True)
         renameat2 = getattr(libc, "renameat2", None)
         if renameat2 is None:
             raise OSError("Non-replacing runtime rename is unavailable")
-        renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        renameat2.argtypes = (
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        )
         renameat2.restype = ctypes.c_int
         # AT_FDCWD and RENAME_NOREPLACE are defined by Linux.
         if renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1):
@@ -278,7 +326,9 @@ def _rename_without_replacement(source: Path, target: Path):
     raise OSError("Non-replacing runtime rename is unavailable")
 
 
-def promote_reviewed_candidate(release: catalog.Release, job_directory: Path, *, catalog_version: int) -> Path:
+def promote_reviewed_candidate(
+    release: catalog.Release, job_directory: Path, *, catalog_version: int
+) -> Path:
     """Move verified staged bytes to the reserved inactive instance, under its OS lock.
 
     No registry write, approval or probe takes place here. Recovery must reconcile
@@ -294,11 +344,13 @@ def promote_reviewed_candidate(release: catalog.Release, job_directory: Path, *,
 def _promote_under_lock(release, job, *, catalog_version):
     _staging(job)
     root = job.parent.parent
+
     def current():
         _, _, _, record = install._active_job(job.name, release, catalog_version, "staged")
         if record["action"] == "rollback":
             raise RuntimeError("Runtime install is not ready for candidate promotion")
         return record
+
     record = current()
     next_check = 0.0
 

@@ -6064,23 +6064,40 @@ def test_the_video_page_probe_resolves_the_helper_it_imports():
 
 def test_models_picker_includes_exact_prismml_requirement_without_mutating_hub_answer(monkeypatch):
     from hub.schemas.inventory import GgufVariantDetail, GgufVariantsResponse
-    repo="prism-ml/Ternary-Bonsai-2-2B-gguf"
-    listing=GgufVariantsResponse(repo_id=repo,variants=[
-        GgufVariantDetail(filename="Ternary-Bonsai-2-2B-PQ2_0.gguf",quant="PQ2_0",size_bytes=517312992),
-        GgufVariantDetail(filename="Ternary-Bonsai-2-2B-Q2_0.gguf",quant="Q2_0",size_bytes=546689504),
-    ],default_variant="PQ2_0")
-    async def answer(repo_id,**kwargs):
-        return GV.VariantsAnswer(listing,None)
-    monkeypatch.setattr(GV,"get_gguf_variants_answer",answer)
-    monkeypatch.setattr(models_route,"_read_native_context_length",lambda model,*,is_local:2048)
-    result=asyncio.run(models_route.get_gguf_variants(repo_id=repo,hf_token=None,current_subject="test-user",via_api_key=False))
-    assert result.default_variant=="Q2_0"
-    assert result.variants[0].runtime_requirement.distribution_id=="prismml"
-    assert result.variants[0].runtime_requirement.status=="requires_qualified_runtime"
+
+    repo = "prism-ml/Ternary-Bonsai-2-2B-gguf"
+    listing = GgufVariantsResponse(
+        repo_id = repo,
+        variants = [
+            GgufVariantDetail(
+                filename = "Ternary-Bonsai-2-2B-PQ2_0.gguf", quant = "PQ2_0", size_bytes = 517312992
+            ),
+            GgufVariantDetail(
+                filename = "Ternary-Bonsai-2-2B-Q2_0.gguf", quant = "Q2_0", size_bytes = 546689504
+            ),
+        ],
+        default_variant = "PQ2_0",
+    )
+
+    async def answer(repo_id, **kwargs):
+        return GV.VariantsAnswer(listing, None)
+
+    monkeypatch.setattr(GV, "get_gguf_variants_answer", answer)
+    monkeypatch.setattr(
+        models_route, "_read_native_context_length", lambda model, *, is_local: 2048
+    )
+    result = asyncio.run(
+        models_route.get_gguf_variants(
+            repo_id = repo, hf_token = None, current_subject = "test-user", via_api_key = False
+        )
+    )
+    assert result.default_variant == "Q2_0"
+    assert result.variants[0].runtime_requirement.distribution_id == "prismml"
+    assert result.variants[0].runtime_requirement.status == "requires_qualified_runtime"
     assert result.variants[1].runtime_requirement is None
-    assert listing.default_variant=="PQ2_0"
+    assert listing.default_variant == "PQ2_0"
     assert listing.variants[0].runtime_requirement is None
-    assert result.context_length==2048
+    assert result.context_length == 2048
 
 
 @pytest.fixture
@@ -6089,88 +6106,131 @@ def downloaded_prismml_listing(monkeypatch):
     from routes import llama_runtime_profiles as runtime_routes
     from hub.routes import inventory
     from utils.prebuilt import runtime_qualification as managed
-    repo="prism-ml/Ternary-Bonsai-2-2B-gguf"
-    listing=GgufVariantsResponse(repo_id=repo,variants=[
-        GgufVariantDetail(filename="Ternary-Bonsai-2-2B-PQ2_0.gguf",quant="PQ2_0",size_bytes=517312992,downloaded=True,cache_path="verified-cache"),
-        GgufVariantDetail(filename="Ternary-Bonsai-2-2B-Q2_0.gguf",quant="Q2_0",size_bytes=546689504),
-    ],default_variant="PQ2_0")
 
-    async def answer(repo_id,**kwargs):
-        return GV.VariantsAnswer(listing,None)
-    monkeypatch.setattr(GV,"get_gguf_variants_answer",answer)
-    monkeypatch.setattr(models_route,"_read_native_context_length",lambda model,*,is_local:2048)
-    monkeypatch.setattr(runtime_routes,"named_launch_ready",lambda:True)
+    repo = "prism-ml/Ternary-Bonsai-2-2B-gguf"
+    listing = GgufVariantsResponse(
+        repo_id = repo,
+        variants = [
+            GgufVariantDetail(
+                filename = "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+                quant = "PQ2_0",
+                size_bytes = 517312992,
+                downloaded = True,
+                cache_path = "verified-cache",
+            ),
+            GgufVariantDetail(
+                filename = "Ternary-Bonsai-2-2B-Q2_0.gguf", quant = "Q2_0", size_bytes = 546689504
+            ),
+        ],
+        default_variant = "PQ2_0",
+    )
+
+    async def answer(repo_id, **kwargs):
+        return GV.VariantsAnswer(listing, None)
+
+    monkeypatch.setattr(GV, "get_gguf_variants_answer", answer)
+    monkeypatch.setattr(
+        models_route, "_read_native_context_length", lambda model, *, is_local: 2048
+    )
+    monkeypatch.setattr(runtime_routes, "named_launch_ready", lambda: True)
 
     async def request(route):
-        if route=="models":
-            return await models_route.get_gguf_variants(repo_id=repo,hf_token=None,current_subject="test-user",via_api_key=False)
-        return await inventory.get_gguf_variants(repo_id=repo,prefer_local_cache=False,offline=False,local_path=None,
-            include_cache_locations=True,hf_token=None,current_subject="test-user",via_api_key=False)
-    return listing,managed,request
+        if route == "models":
+            return await models_route.get_gguf_variants(
+                repo_id = repo, hf_token = None, current_subject = "test-user", via_api_key = False
+            )
+        return await inventory.get_gguf_variants(
+            repo_id = repo,
+            prefer_local_cache = False,
+            offline = False,
+            local_path = None,
+            include_cache_locations = True,
+            hf_token = None,
+            current_subject = "test-user",
+            via_api_key = False,
+        )
+
+    return listing, managed, request
 
 
-@pytest.mark.parametrize("route",["models","hub"])
-def test_downloaded_prismml_picker_verification_keeps_event_loop_responsive(downloaded_prismml_listing,monkeypatch,route):
+@pytest.mark.parametrize("route", ["models", "hub"])
+def test_downloaded_prismml_picker_verification_keeps_event_loop_responsive(
+    downloaded_prismml_listing, monkeypatch, route
+):
     from utils.account_context import AccountContext, bind_account, reset_account, current_account
-    listing,managed,request=downloaded_prismml_listing
-    begun=threading.Event()
-    release=threading.Event()
-    observed=[]
-    owner=AccountContext("test-owner","test-owner","owner",credential_gen="generation")
+
+    listing, managed, request = downloaded_prismml_listing
+    begun = threading.Event()
+    release = threading.Event()
+    observed = []
+    owner = AccountContext("test-owner", "test-owner", "owner", credential_gen = "generation")
 
     def verify(*args):
-        observed.append((threading.get_ident(),current_account(),args))
+        observed.append((threading.get_ident(), current_account(), args))
         begun.set()
         release.wait(0.5)
         return ["qualified-profile"]
 
-    monkeypatch.setattr(managed,"qualified_cached_profile_ids",verify)
+    monkeypatch.setattr(managed, "qualified_cached_profile_ids", verify)
 
     async def exercise():
-        token=bind_account(owner)
-        task=None
+        token = bind_account(owner)
+        task = None
         try:
-            loop_thread=threading.get_ident()
-            task=asyncio.create_task(request(route))
+            loop_thread = threading.get_ident()
+            task = asyncio.create_task(request(route))
             for _ in range(200):
-                if begun.is_set():break
-                await asyncio.sleep(.01)
+                if begun.is_set():
+                    break
+                await asyncio.sleep(0.01)
             assert begun.is_set()
-            assert observed[0][0]!=loop_thread,"qualification blocked the event loop"
-            assert not task.done(),"event loop did not progress during verification"
-            assert observed[0][1]==owner
-            assert observed[0][2]==(listing.repo_id,listing.variants[0].filename,517312992,"verified-cache")
+            assert observed[0][0] != loop_thread, "qualification blocked the event loop"
+            assert not task.done(), "event loop did not progress during verification"
+            assert observed[0][1] == owner
+            assert observed[0][2] == (
+                listing.repo_id,
+                listing.variants[0].filename,
+                517312992,
+                "verified-cache",
+            )
             release.set()
-            result=await asyncio.wait_for(task,2)
-            assert result.default_variant=="Q2_0"
-            assert result.variants[0].runtime_requirement.qualified_runtime_ids==["qualified-profile"]
-            assert listing.default_variant=="PQ2_0" and listing.variants[0].runtime_requirement is None
+            result = await asyncio.wait_for(task, 2)
+            assert result.default_variant == "Q2_0"
+            assert result.variants[0].runtime_requirement.qualified_runtime_ids == [
+                "qualified-profile"
+            ]
+            assert (
+                listing.default_variant == "PQ2_0"
+                and listing.variants[0].runtime_requirement is None
+            )
         finally:
             release.set()
             if task is not None:
-                await asyncio.gather(task,return_exceptions=True)
+                await asyncio.gather(task, return_exceptions = True)
             reset_account(token)
 
     asyncio.run(exercise())
 
 
-def test_prismml_picker_cancellation_does_not_allow_overlapping_hashes(downloaded_prismml_listing,monkeypatch):
-    listing,managed,request=downloaded_prismml_listing
-    begun=threading.Event()
-    release=threading.Event()
-    second_begun=threading.Event()
-    observations=[]
-    active=0
-    peak=0
-    lock=threading.Lock()
+def test_prismml_picker_cancellation_does_not_allow_overlapping_hashes(
+    downloaded_prismml_listing, monkeypatch
+):
+    listing, managed, request = downloaded_prismml_listing
+    begun = threading.Event()
+    release = threading.Event()
+    second_begun = threading.Event()
+    observations = []
+    active = 0
+    peak = 0
+    lock = threading.Lock()
 
     def verify(*args):
-        nonlocal active,peak
+        nonlocal active, peak
         with lock:
-            first=not observations
+            first = not observations
             observations.append(args)
-            active+=1
-            peak=max(peak,active)
+            active += 1
+            peak = max(peak, active)
         try:
             if first:
                 begun.set()
@@ -6179,38 +6239,48 @@ def test_prismml_picker_cancellation_does_not_allow_overlapping_hashes(downloade
                 second_begun.set()
             return ["qualified-profile"]
         finally:
-            with lock:active-=1
+            with lock:
+                active -= 1
 
-    monkeypatch.setattr(managed,"qualified_cached_profile_ids",verify)
+    monkeypatch.setattr(managed, "qualified_cached_profile_ids", verify)
 
     async def exercise():
-        first=asyncio.create_task(request("models"))
-        second=None
-        third=None
+        first = asyncio.create_task(request("models"))
+        second = None
+        third = None
         try:
             for _ in range(200):
-                if begun.is_set():break
-                await asyncio.sleep(.01)
+                if begun.is_set():
+                    break
+                await asyncio.sleep(0.01)
             assert begun.is_set()
-            assert not first.done(),"qualification blocked event loop"
+            assert not first.done(), "qualification blocked event loop"
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await first
-            second=asyncio.create_task(request("hub"))
-            third=asyncio.create_task(request("models"))
-            await asyncio.sleep(.12)
-            assert not second_begun.is_set(),"cancelled request released verification slot while hashing"
+            second = asyncio.create_task(request("hub"))
+            third = asyncio.create_task(request("models"))
+            await asyncio.sleep(0.12)
+            assert (
+                not second_begun.is_set()
+            ), "cancelled request released verification slot while hashing"
             assert not second.done() and not third.done()
             third.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await third
             release.set()
-            result=await asyncio.wait_for(second,2)
+            result = await asyncio.wait_for(second, 2)
             assert second_begun.is_set()
-            assert peak==1 and active==0 and len(observations)==2
-            assert result.variants[0].runtime_requirement.qualified_runtime_ids==["qualified-profile"]
+            assert peak == 1 and active == 0 and len(observations) == 2
+            assert result.variants[0].runtime_requirement.qualified_runtime_ids == [
+                "qualified-profile"
+            ]
         finally:
             release.set()
-            await asyncio.gather(first,*(task for task in (second,third) if task is not None),return_exceptions=True)
+            await asyncio.gather(
+                first,
+                *(task for task in (second, third) if task is not None),
+                return_exceptions = True,
+            )
 
     asyncio.run(exercise())

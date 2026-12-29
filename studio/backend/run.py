@@ -2607,9 +2607,15 @@ def run_server(
         raise SystemExit("--host cannot be empty; use 0.0.0.0 to bind every IPv4 interface.")
 
     from utils.prebuilt import prismml_managed_isolated as managed_test
+
     managed_test.arm_if_requested(
-        host = host, port = port, cloudflare = cloudflare, secure = secure,
-        enable_tools = enable_tools, api_only = api_only, parallel = llama_parallel_slots,
+        host = host,
+        port = port,
+        cloudflare = cloudflare,
+        secure = secure,
+        enable_tools = enable_tools,
+        api_only = api_only,
+        parallel = llama_parallel_slots,
     )
 
     boot_started = time.perf_counter()

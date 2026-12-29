@@ -682,7 +682,6 @@ class StudioChat:
             raise RuntimeError(f"reloaded {loaded_identity()!r}, expected {snap.identity!r}")
         if snap.exact_runtime is not None:
             from utils.llama_runtime_resolution import named_runtime_restore_key
-
             if named_runtime_restore_key(self._llama()) != snap.exact_runtime:
                 raise RuntimeError("The original llama.cpp runtime was not restored")
         self._llama()._loaded_by_user_action = bool(snap.extra.get("user_loaded", False))

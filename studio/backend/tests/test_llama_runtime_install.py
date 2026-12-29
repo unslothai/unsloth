@@ -37,15 +37,18 @@ def test_atomic_job_and_registry_conflicts_do_not_publish(registry_db):
         {KEY: dict(EMPTY, revision = 1), JOBS: {"phase": "installed"}},
     )
     assert studio_db.get_app_setting_objects_strict((KEY, JOBS)) == {
-        KEY: EMPTY, JOBS: {"phase": "cancelled"}
+        KEY: EMPTY,
+        JOBS: {"phase": "cancelled"},
     }
 
 
 def test_second_write_failure_rolls_back_first(registry_db):
     with registry_db() as conn:
-        conn.execute("CREATE TRIGGER fail_job BEFORE INSERT ON app_settings "
-                     "WHEN NEW.key = 'llama_runtime_install_jobs_v1' "
-                     "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        conn.execute(
+            "CREATE TRIGGER fail_job BEFORE INSERT ON app_settings "
+            "WHEN NEW.key = 'llama_runtime_install_jobs_v1' "
+            "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+        )
     with pytest.raises(Exception, match = "injected failure"):
         studio_db.compare_and_set_app_setting_objects_strict(
             {KEY: None, JOBS: None}, {KEY: EMPTY, JOBS: {"phase": "installed"}}
@@ -75,8 +78,10 @@ def test_two_competing_publications_have_one_winner(registry_db):
         barrier.wait(timeout = 5)
         return studio_db.compare_and_set_app_setting_objects_strict(
             {KEY: EMPTY, JOBS: {"phase": "committing"}},
-            {KEY: dict(EMPTY, revision = 1, label = label),
-             JOBS: {"phase": "installed", "label": label}},
+            {
+                KEY: dict(EMPTY, revision = 1, label = label),
+                JOBS: {"phase": "installed", "label": label},
+            },
         )
 
     with ThreadPoolExecutor(max_workers = 2) as pool:
@@ -85,8 +90,16 @@ def test_two_competing_publications_have_one_winner(registry_db):
     assert snapshot[KEY]["label"] == snapshot[JOBS]["label"]
 
 
-@pytest.mark.parametrize("expected,values", [({}, {}), ({KEY: None}, {}),
-    ({KEY: None}, {JOBS: {}}), ({KEY: []}, {KEY: {}}), ({KEY: None}, {KEY: None})])
+@pytest.mark.parametrize(
+    "expected,values",
+    [
+        ({}, {}),
+        ({KEY: None}, {}),
+        ({KEY: None}, {JOBS: {}}),
+        ({KEY: []}, {KEY: {}}),
+        ({KEY: None}, {KEY: None}),
+    ],
+)
 def test_invalid_transaction_arguments_fail_before_writes(registry_db, expected, values):
     with pytest.raises(ValueError):
         studio_db.compare_and_set_app_setting_objects_strict(expected, values)
@@ -100,15 +113,25 @@ from test_llama_runtime_profiles import signed_owner
 
 def _reserve(session = "session", **kwargs):
     from utils.prebuilt.runtime_install import reserve_job
-    defaults = dict(action = "add", artifact_key = "prism-release", artifact_digest = "a" * 64,
-                    catalog_version = 1, expected_revision = 0, target_id = None,
-                    expected_generation = None, label = "Example", retained_id = None)
+
+    defaults = dict(
+        action = "add",
+        artifact_key = "prism-release",
+        artifact_digest = "a" * 64,
+        catalog_version = 1,
+        expected_revision = 0,
+        target_id = None,
+        expected_generation = None,
+        label = "Example",
+        retained_id = None,
+    )
     defaults.update(kwargs)
     return reserve_job(session, **defaults)
 
 
 def test_reservation_is_durable_and_does_not_change_registry(registry_db, signed_owner):
     from utils.prebuilt import runtime_install as jobs
+
     first = _reserve()
     assert first["phase"] == "confirmed" and first["sequence"] == 0
     assert first["candidate_id"] != first["job_id"]
@@ -121,6 +144,7 @@ def test_reservation_is_durable_and_does_not_change_registry(registry_db, signed
 
 def test_phase_sequence_and_cancel_are_fenced(registry_db, signed_owner):
     from utils.prebuilt import runtime_install as jobs
+
     first = _reserve()
     job_id = first["job_id"]
     started = jobs.advance_job(job_id, 0, "downloading")
@@ -142,16 +166,19 @@ def test_phase_sequence_and_cancel_are_fenced(registry_db, signed_owner):
 
 def test_reservations_require_current_registry_and_valid_target(registry_db, signed_owner):
     import uuid
+
     with pytest.raises(RuntimeError, match = "registry changed"):
         _reserve(expected_revision = 1)
     with pytest.raises(ValueError, match = "target"):
-        _reserve(action = "repair", target_id = str(uuid.uuid4()), expected_generation = 1,
-                 label = None)
+        _reserve(action = "repair", target_id = str(uuid.uuid4()), expected_generation = 1, label = None)
     assert studio_db.get_app_setting_object_strict(JOBS) is None
 
 
-def test_other_session_cannot_cancel_and_status_contains_no_session_material(registry_db, signed_owner):
+def test_other_session_cannot_cancel_and_status_contains_no_session_material(
+    registry_db, signed_owner
+):
     from utils.prebuilt import runtime_install as jobs
+
     first = _reserve(session = "private-session")
     assert "private-session" not in str(first)
     assert "private-session" not in str(studio_db.get_app_setting_object_strict(JOBS))
@@ -162,6 +189,7 @@ def test_other_session_cannot_cancel_and_status_contains_no_session_material(reg
 
 def test_concurrent_reservation_has_only_one_winner(registry_db, signed_owner):
     from utils.account_context import current_account, run_as
+
     account = current_account()
     barrier = threading.Barrier(2)
 
@@ -180,24 +208,49 @@ def test_concurrent_reservation_has_only_one_winner(registry_db, signed_owner):
 def _managed_registry(tmp_path):
     import uuid
     from utils import llama_runtime_profiles as profiles
+
     pid, iid = str(uuid.uuid4()), str(uuid.uuid4())
-    registry = dict(EMPTY, revision = 1, entries = {pid: dict(kind = "managed", label = "Managed",
-        approval_generation = 1, active_instance_id = iid, history = [])}, instances = {iid: dict(
-        kind = "managed", owning_profile_uuid = pid, canonical_root = str(tmp_path.resolve()),
-        approved_relative_exe = "llama-server.exe", bundle_digest = "b" * 64,
-        artifact_key_if_managed = "prism-release", validation_record = {}, validated_at = "now",
-        last_probe = {})})
+    registry = dict(
+        EMPTY,
+        revision = 1,
+        entries = {
+            pid: dict(
+                kind = "managed",
+                label = "Managed",
+                approval_generation = 1,
+                active_instance_id = iid,
+                history = [],
+            )
+        },
+        instances = {
+            iid: dict(
+                kind = "managed",
+                owning_profile_uuid = pid,
+                canonical_root = str(tmp_path.resolve()),
+                approved_relative_exe = "llama-server.exe",
+                bundle_digest = "b" * 64,
+                artifact_key_if_managed = "prism-release",
+                validation_record = {},
+                validated_at = "now",
+                last_probe = {},
+            )
+        },
+    )
     profiles._validate_registry(registry)
     assert studio_db.compare_and_set_app_setting_object_strict(KEY, None, registry)
     return pid, iid
 
 
-def test_reserved_managed_target_cannot_be_unregistered_or_renamed(registry_db, signed_owner, tmp_path):
+def test_reserved_managed_target_cannot_be_unregistered_or_renamed(
+    registry_db, signed_owner, tmp_path
+):
     from utils import llama_runtime_profiles as profiles
     from utils.prebuilt import runtime_install as jobs
+
     pid, _ = _managed_registry(tmp_path)
-    job = _reserve(action = "repair", target_id = pid, expected_generation = 1,
-                   expected_revision = 1, label = None)
+    job = _reserve(
+        action = "repair", target_id = pid, expected_generation = 1, expected_revision = 1, label = None
+    )
     with pytest.raises(RuntimeError, match = "reserved"):
         profiles.LocalRuntimeApprovals().unregister(pid, 1)
     with pytest.raises(RuntimeError, match = "reserved"):
@@ -212,6 +265,7 @@ def test_reserved_managed_target_cannot_be_unregistered_or_renamed(registry_db, 
 
 def test_stale_registry_prevents_worker_progress_but_allows_failure(registry_db, signed_owner):
     from utils.prebuilt import runtime_install as jobs
+
     record = _reserve()
     assert studio_db.compare_and_set_app_setting_object_strict(KEY, None, dict(EMPTY, revision = 1))
     with pytest.raises(RuntimeError, match = "registry changed"):
@@ -220,7 +274,9 @@ def test_stale_registry_prevents_worker_progress_but_allows_failure(registry_db,
 
 
 def test_malformed_job_store_fails_closed(registry_db, signed_owner):
-    assert studio_db.compare_and_set_app_setting_object_strict(JOBS, None, {"schema": 1, "jobs": {"bad": {}}})
+    assert studio_db.compare_and_set_app_setting_object_strict(
+        JOBS, None, {"schema": 1, "jobs": {"bad": {}}}
+    )
     with pytest.raises(ValueError, match = "Invalid runtime install jobs"):
         _reserve()
     assert studio_db.get_app_setting_object_strict(KEY) is None
@@ -228,6 +284,7 @@ def test_malformed_job_store_fails_closed(registry_db, signed_owner):
 
 def test_managed_destination_rejects_overlap_before_creating_files(tmp_path):
     from utils.prebuilt import runtime_install as jobs
+
     root = tmp_path / "studio"
     root.mkdir()
     with pytest.raises(ValueError, match = "overlap"):
@@ -240,6 +297,7 @@ def test_managed_destination_rejects_overlap_before_creating_files(tmp_path):
 
 def test_managed_destination_rejects_redirect(tmp_path):
     from utils.prebuilt import runtime_install as jobs
+
     root = tmp_path / "studio"
     root.mkdir()
     outside = tmp_path / "outside"
@@ -256,16 +314,19 @@ def test_managed_destination_rejects_redirect(tmp_path):
 def test_worker_lock_blocks_independent_owner_and_releases_on_exit(tmp_path):
     import uuid
     from utils.prebuilt import runtime_install as jobs
+
     root = tmp_path / "studio"
     root.mkdir()
     dest = jobs.prepare_managed_root(root, [])
     identifier = str(uuid.uuid4())
     with jobs.worker_lock(dest, identifier):
         with ThreadPoolExecutor(max_workers = 1) as pool:
+
             def competing():
                 with pytest.raises(RuntimeError, match = "worker"):
                     with jobs.worker_lock(dest, identifier):
                         pytest.fail("duplicate worker")
+
             pool.submit(competing).result(timeout = 5)
     with jobs.worker_lock(dest, identifier):
         pass
@@ -281,6 +342,7 @@ def test_os_worker_lock_is_exclusive_between_processes_and_released_after_crash(
     import sys
     import uuid
     from utils.prebuilt import runtime_install as jobs
+
     root = tmp_path / "studio"
     root.mkdir()
     dest = jobs.prepare_managed_root(root, [])
@@ -297,7 +359,12 @@ except RuntimeError:
     os._exit(17)
 """
     args = [sys.executable, "-X", "utf8", "-B", "-c", child, str(dest), identifier]
-    kwargs = dict(capture_output = True, timeout = 30, creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0), cwd = str(Path(__file__).resolve().parents[1]))
+    kwargs = dict(
+        capture_output = True,
+        timeout = 30,
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        cwd = str(Path(__file__).resolve().parents[1]),
+    )
     with jobs.worker_lock(dest, identifier):
         result = subprocess.run(args, **kwargs)
         assert result.returncode == 17, result.stderr.decode(errors = "replace")
@@ -310,6 +377,7 @@ except RuntimeError:
 
 def test_network_managed_root_is_rejected_before_any_creation(tmp_path, monkeypatch):
     from utils.prebuilt import runtime_install as jobs
+
     root = tmp_path / "studio"
     root.mkdir()
     monkeypatch.setattr(jobs.profiles, "_network_mount", lambda _: True)
@@ -318,8 +386,11 @@ def test_network_managed_root_is_rejected_before_any_creation(tmp_path, monkeypa
     assert list(root.iterdir()) == []
 
 
-def test_recovery_fails_only_abandoned_jobs_and_never_removes_files(tmp_path, registry_db, signed_owner):
+def test_recovery_fails_only_abandoned_jobs_and_never_removes_files(
+    tmp_path, registry_db, signed_owner
+):
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -339,9 +410,12 @@ def test_recovery_fails_only_abandoned_jobs_and_never_removes_files(tmp_path, re
     assert _reserve(artifact_key = "one", label = "One")["job_id"] != abandoned["job_id"]
 
 
-def test_expired_confirmation_is_not_resumed_and_cancelled_job_releases_reservation(tmp_path, registry_db, signed_owner, monkeypatch):
+def test_expired_confirmation_is_not_resumed_and_cancelled_job_releases_reservation(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from datetime import datetime, timezone, timedelta
     from utils.prebuilt import runtime_install as jobs
+
     root = tmp_path / "studio"
     root.mkdir()
     dest = jobs.prepare_managed_root(root, [])
@@ -358,10 +432,13 @@ def test_expired_confirmation_is_not_resumed_and_cancelled_job_releases_reservat
     assert jobs.get_job(new["job_id"])["phase"] == "cancelled"
 
 
-def test_production_managed_root_derives_only_studio_child_and_protects_configured_paths(tmp_path, monkeypatch, registry_db):
+def test_production_managed_root_derives_only_studio_child_and_protects_configured_paths(
+    tmp_path, monkeypatch, registry_db
+):
     from utils.prebuilt import runtime_install as jobs
     from utils.paths import storage_roots as roots
     from utils import hf_cache_settings as hf
+
     studio = tmp_path / "studio"
     studio.mkdir()
     monkeypatch.setattr(roots, "studio_root", lambda: studio)
@@ -372,8 +449,10 @@ def test_production_managed_root_derives_only_studio_child_and_protects_configur
     monkeypatch.setattr(jobs.shutil, "which", lambda _: None)
     monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_PATH", raising = False)
+
     def scans():
         return [{"path": str(studio / "llama-runtime-profiles" / "models")}]
+
     monkeypatch.setattr(studio_db, "list_scan_folders", scans)
     with pytest.raises(ValueError, match = "overlap"):
         jobs.prepare_studio_managed_root()
@@ -383,23 +462,33 @@ def test_production_managed_root_derives_only_studio_child_and_protects_configur
     assert jobs.prepare_studio_managed_root() == studio / "llama-runtime-profiles"
 
 
-def test_production_managed_root_fails_closed_on_corrupt_default_path(tmp_path, monkeypatch, registry_db):
+def test_production_managed_root_fails_closed_on_corrupt_default_path(
+    tmp_path, monkeypatch, registry_db
+):
     from utils.prebuilt import runtime_install as jobs
     from utils.paths import storage_roots as roots
     from utils import llama_cpp_path_settings as stock
+
     studio = tmp_path / "studio"
     studio.mkdir()
     monkeypatch.setattr(roots, "studio_root", lambda: studio)
     with registry_db() as conn:
-        conn.execute("INSERT INTO app_settings VALUES (?, ?, ?)", (stock.CUSTOM_LLAMA_CPP_PATH_SETTING_KEY, "invalid", "old"))
+        conn.execute(
+            "INSERT INTO app_settings VALUES (?, ?, ?)",
+            (stock.CUSTOM_LLAMA_CPP_PATH_SETTING_KEY, "invalid", "old"),
+        )
     with pytest.raises(ValueError, match = "Default"):
         jobs.prepare_studio_managed_root()
     assert not (studio / "llama-runtime-profiles").exists()
 
+
 # A credential or admission failure can occur before the worker acquires its lock.
 # A failed dispatcher may release only its own untouched reservation, never another job.
-def test_failed_dispatch_terminalizes_exact_session_and_phase(tmp_path, registry_db, signed_owner, monkeypatch):
+def test_failed_dispatch_terminalizes_exact_session_and_phase(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -418,8 +507,11 @@ def test_failed_dispatch_terminalizes_exact_session_and_phase(tmp_path, registry
     assert _reserve()["job_id"] != job_id
 
 
-def test_failed_dispatch_cannot_terminalize_progressed_worker(tmp_path, registry_db, signed_owner, monkeypatch):
+def test_failed_dispatch_cannot_terminalize_progressed_worker(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -430,8 +522,11 @@ def test_failed_dispatch_cannot_terminalize_progressed_worker(tmp_path, registry
     assert jobs.get_job(record["job_id"])["phase"] == "downloading"
 
 
-def test_failed_dispatch_respects_concurrent_cancel(tmp_path, registry_db, signed_owner, monkeypatch):
+def test_failed_dispatch_respects_concurrent_cancel(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -444,12 +539,17 @@ def test_failed_dispatch_respects_concurrent_cancel(tmp_path, registry_db, signe
 
 def test_startup_recovery_does_not_prepare_storage_without_known_jobs(registry_db, monkeypatch):
     from utils.prebuilt import runtime_install as jobs
-    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: pytest.fail("unnecessary storage access"))
+    monkeypatch.setattr(
+        jobs, "prepare_studio_recovery_root", lambda: pytest.fail("unnecessary storage access")
+    )
     assert jobs.recover_managed_jobs_on_startup() == {}
 
 
-def test_startup_recovery_uses_existing_job_records_only(tmp_path, registry_db, signed_owner, monkeypatch):
+def test_startup_recovery_uses_existing_job_records_only(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -458,11 +558,15 @@ def test_startup_recovery_uses_existing_job_records_only(tmp_path, registry_db, 
     assert jobs.recover_managed_jobs_on_startup() == {record["job_id"]: "failed"}
     assert jobs.get_job(record["job_id"])["recovery"] == "abandoned"
 
+
 @pytest.mark.parametrize("fail_to_start", [True, False])
-def test_dispatcher_handles_thread_start_and_prelock_failures(tmp_path, registry_db, signed_owner, monkeypatch, fail_to_start):
+def test_dispatcher_handles_thread_start_and_prelock_failures(
+    tmp_path, registry_db, signed_owner, monkeypatch, fail_to_start
+):
     from routes import llama_runtime_profiles as routes
     from utils import account_context
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -492,8 +596,11 @@ def test_dispatcher_handles_thread_start_and_prelock_failures(tmp_path, registry
     assert studio_db.get_app_setting_object_strict(KEY) is None
 
 
-def test_failed_activation_cannot_reuse_consumed_approval(tmp_path, registry_db, signed_owner, monkeypatch):
+def test_failed_activation_cannot_reuse_consumed_approval(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from utils.prebuilt import runtime_install as jobs
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
@@ -501,9 +608,15 @@ def test_failed_activation_cannot_reuse_consumed_approval(tmp_path, registry_db,
     initial = _reserve()
     stored, _, records = jobs._snapshot()
     record = records["jobs"][initial["job_id"]]
-    record.update(phase = "awaiting_approval", sequence = 5,
-                  review = dict(canonical_root = str(root / "instances" / initial["candidate_id"]),
-                                relative_executable = "bin/llama-server.exe", bundle_digest = "b" * 64))
+    record.update(
+        phase = "awaiting_approval",
+        sequence = 5,
+        review = dict(
+            canonical_root = str(root / "instances" / initial["candidate_id"]),
+            relative_executable = "bin/llama-server.exe",
+            bundle_digest = "b" * 64,
+        ),
+    )
     jobs._write(stored, records)
     received = jobs.get_job(initial["job_id"])
     failed = jobs.fail_unstarted_job("session", received)
@@ -511,10 +624,14 @@ def test_failed_activation_cannot_reuse_consumed_approval(tmp_path, registry_db,
     assert failed["review"] == received["review"]
     assert studio_db.get_app_setting_object_strict(KEY) is None
 
-def test_startup_recovery_releases_known_job_despite_new_protected_overlap(tmp_path, registry_db, signed_owner, monkeypatch):
+
+def test_startup_recovery_releases_known_job_despite_new_protected_overlap(
+    tmp_path, registry_db, signed_owner, monkeypatch
+):
     from utils.prebuilt import runtime_install as jobs
     from utils.paths import storage_roots as roots
     from utils import hf_cache_settings as hf
+
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])

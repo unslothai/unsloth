@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Selected-runtime process probes. Only bounded help/version/device queries."""
+
 from __future__ import annotations
 
 import os
@@ -19,11 +20,21 @@ from utils import process_lifetime
 
 
 _SEARCH_VARS = ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
-_BLOCKED = frozenset({"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PYTHONHOME", "CUDA_INJECTION64_PATH"})
+_BLOCKED = frozenset(
+    {"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PYTHONHOME", "CUDA_INJECTION64_PATH"}
+)
 _MAX_PROBE_OUTPUT = 2 * 1024**2
 
 
-def _selected_environment(base, selected_directory, allowed_roots, protected_roots, *, scratch = None, probe = True):
+def _selected_environment(
+    base,
+    selected_directory,
+    allowed_roots,
+    protected_roots,
+    *,
+    scratch = None,
+    probe = True,
+):
     """Copy/scrub child environment; never satisfy native dependencies from another bundle."""
     env = scrub_env(base)
     if probe:
@@ -53,7 +64,9 @@ def _selected_environment(base, selected_directory, allowed_roots, protected_roo
                 ):
                     raise ValueError("unreviewed plugin location")
             except (ValueError, OSError, RuntimeError):
-                raise RuntimeError("Selected runtime backend plugin path is outside its reviewed bundle") from None
+                raise RuntimeError(
+                    "Selected runtime backend plugin path is outside its reviewed bundle"
+                ) from None
             if "GGML_BACKEND_PATH" in env:
                 raise RuntimeError("Selected runtime has conflicting backend plugin paths")
             env["GGML_BACKEND_PATH"] = str(resolved)
@@ -62,8 +75,14 @@ def _selected_environment(base, selected_directory, allowed_roots, protected_roo
         for key in tuple(env):
             if key.upper() == name:
                 values.extend(env.pop(key).split(os.pathsep))
-        if name != "PATH" and not values and not ((sys.platform == "darwin" and name == "DYLD_LIBRARY_PATH")
-            or (sys.platform.startswith("linux") and name == "LD_LIBRARY_PATH")):
+        if (
+            name != "PATH"
+            and not values
+            and not (
+                (sys.platform == "darwin" and name == "DYLD_LIBRARY_PATH")
+                or (sys.platform.startswith("linux") and name == "LD_LIBRARY_PATH")
+            )
+        ):
             continue
         paths = [selected]
         for value in values:
@@ -81,7 +100,8 @@ def _selected_environment(base, selected_directory, allowed_roots, protected_roo
             if path.is_relative_to(selected):
                 paths.append(path)
             elif any(path.is_relative_to(item) for item in allowed) and not any(
-                    path.is_relative_to(item) for item in protected):
+                path.is_relative_to(item) for item in protected
+            ):
                 paths.append(path)
         env[name] = os.pathsep.join(map(str, paths))
     return env
@@ -89,7 +109,9 @@ def _selected_environment(base, selected_directory, allowed_roots, protected_roo
 
 def selected_probe_environment(base, selected_directory, allowed_roots, protected_roots, scratch):
     """Probes have isolated scratch home and no inherited model args."""
-    return _selected_environment(base, selected_directory, allowed_roots, protected_roots, scratch = scratch, probe = True)
+    return _selected_environment(
+        base, selected_directory, allowed_roots, protected_roots, scratch = scratch, probe = True
+    )
 
 
 def selected_launch_environment(runtime, base_env):
@@ -102,8 +124,14 @@ def selected_launch_environment(runtime, base_env):
 
 def _bounded_command(argv, env, cwd, *, timeout, limit):
     """Bound bytes and elapsed time; reap the owned child using Studio helpers."""
-    options = dict(stdin = subprocess.DEVNULL, stdout = subprocess.PIPE, stderr = subprocess.STDOUT,
-                   cwd = str(cwd), env = env, shell = False)
+    options = dict(
+        stdin = subprocess.DEVNULL,
+        stdout = subprocess.PIPE,
+        stderr = subprocess.STDOUT,
+        cwd = str(cwd),
+        env = env,
+        shell = False,
+    )
     command = argv
     if os.name == "nt":
         options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -111,11 +139,18 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
         # launcher whose parent PID can no longer be traced. The trusted Python
         # worker joins the job before it starts the selected executable.
         worker = Path(__file__).with_name("llama_runtime_probe_worker.py").resolve(strict = True)
-        command = [getattr(sys, "_base_executable", None) or sys.executable, "-I", "-S", str(worker), *argv]
+        command = [
+            getattr(sys, "_base_executable", None) or sys.executable,
+            "-I",
+            "-S",
+            str(worker),
+            *argv,
+        ]
     else:
         options["start_new_session"] = True
     proc = process_lifetime.spawn_on_lifetime_thread(
-        lambda: subprocess.Popen(command, **options, **process_lifetime.child_popen_kwargs()))
+        lambda: subprocess.Popen(command, **options, **process_lifetime.child_popen_kwargs())
+    )
     process_lifetime.adopt_pid(proc.pid)
     data = bytearray()
     finished, overflow, read_error = threading.Event(), threading.Event(), threading.Event()
@@ -158,7 +193,9 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
                 break
             finished.wait(0.02) if not finished.is_set() else time.sleep(0.02)
         if failure is not None:
-            process_lifetime.terminate_pid(proc.pid, timeout = 0.5, owner_verified = proc.poll() is None)
+            process_lifetime.terminate_pid(
+                proc.pid, timeout = 0.5, owner_verified = proc.poll() is None
+            )
             if proc.poll() is None:
                 proc.kill()
             try:
@@ -167,7 +204,9 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
                 pass
             reader.join(1)
             raise OSError(failure)
-        return subprocess.CompletedProcess(argv, proc.wait(timeout = 1), stdout = data.decode("utf-8", errors = "replace"), stderr = "")
+        return subprocess.CompletedProcess(
+            argv, proc.wait(timeout = 1), stdout = data.decode("utf-8", errors = "replace"), stderr = ""
+        )
     finally:
         # A successful parent can exit after spawning helpers that closed stdout.
         # Keep the Popen handle and adopted identity through tree/group cleanup.
@@ -179,16 +218,30 @@ def _probe_args(args):
     args = tuple(args)
     if args in {("--version",), ("--help",), ("--list-devices",)}:
         return args
-    if (len(args) == 3 and args[0] == "--reasoning-budget" and args[2] == "--help"
-        and isinstance(args[1], str) and args[1].isdigit() and len(args[1]) <= 10 and int(args[1]) > 0):
+    if (
+        len(args) == 3
+        and args[0] == "--reasoning-budget"
+        and args[2] == "--help"
+        and isinstance(args[1], str)
+        and args[1].isdigit()
+        and len(args[1]) <= 10
+        and int(args[1]) > 0
+    ):
         return args
     raise ValueError("Unsupported runtime probe arguments")
 
 
 def _native_search_roots(base, selected):
     from utils.paths.storage_roots import studio_root, unsloth_home
+
     project = Path(__file__).resolve().parents[3]
-    protected = [studio_root() / "llama.cpp", Path.home() / ".unsloth" / "llama.cpp", project / "llama.cpp", project / "bin", profiles.managed_runtime_root()]
+    protected = [
+        studio_root() / "llama.cpp",
+        Path.home() / ".unsloth" / "llama.cpp",
+        project / "llama.cpp",
+        project / "bin",
+        profiles.managed_runtime_root(),
+    ]
     master = unsloth_home()
     if master:
         protected.append(master / "llama.cpp")
@@ -200,15 +253,35 @@ def _native_search_roots(base, selected):
     custom = stock.get_stored_custom_llama_cpp_path()
     if custom:
         protected.append(custom)
-    protected.extend(Path(instance["canonical_root"]) for instance in profiles.read_registry()["instances"].values())
+    protected.extend(
+        Path(instance["canonical_root"])
+        for instance in profiles.read_registry()["instances"].values()
+    )
     allowed = [Path(selected), Path(sys.prefix)]
     sdk_vars = {"SYSTEMROOT", "WINDIR", "CUDA_PATH", "HIP_PATH", "ROCM_PATH", "ONEAPI_ROOT"}
     for key, value in base.items():
         if key.upper() in sdk_vars and value and Path(value).is_absolute():
             allowed.append(Path(value))
     if os.name != "nt":
-        allowed.extend(map(Path, ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/bin", "/bin",
-            "/usr/local/lib", "/usr/local/cuda", "/usr/local/cuda-12", "/usr/local/cuda-12.8", "/opt/rocm", "/opt/intel/oneapi")))
+        allowed.extend(
+            map(
+                Path,
+                (
+                    "/lib",
+                    "/lib64",
+                    "/usr/lib",
+                    "/usr/lib64",
+                    "/usr/bin",
+                    "/bin",
+                    "/usr/local/lib",
+                    "/usr/local/cuda",
+                    "/usr/local/cuda-12",
+                    "/usr/local/cuda-12.8",
+                    "/opt/rocm",
+                    "/opt/intel/oneapi",
+                ),
+            )
+        )
     return allowed, protected
 
 
@@ -222,5 +295,10 @@ def run_selected_probe(runtime, args, base_env):
         env = selected_probe_environment(base_env, runtime.library_dir, allowed, protected, scratch)
         if sys.platform == "darwin" and args != ("--list-devices",):
             env["GGML_METAL_DEVICES"] = "0"
-        return _bounded_command([runtime.executable, *args], env, Path(scratch), timeout = 30 if args == ("--list-devices",) else 10,
-                                limit = _MAX_PROBE_OUTPUT)
+        return _bounded_command(
+            [runtime.executable, *args],
+            env,
+            Path(scratch),
+            timeout = 30 if args == ("--list-devices",) else 10,
+            limit = _MAX_PROBE_OUTPUT,
+        )

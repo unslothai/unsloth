@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Windows-only isolated probe supervisor; invoked through trusted Python -I -S."""
+
 import runpy
 from pathlib import Path
 import subprocess
@@ -22,8 +23,9 @@ def main():
     # Explicitly forward the outer worker's two bounded output handles.
     # Do not rely on platform-specific implicit inheritance or give the
     # selected executable an interactive stdin.
-    return subprocess.call(sys.argv[1:], shell = False, stdin = subprocess.DEVNULL,
-                           stdout = sys.stdout, stderr = sys.stderr)
+    return subprocess.call(
+        sys.argv[1:], shell = False, stdin = subprocess.DEVNULL, stdout = sys.stdout, stderr = sys.stderr
+    )
 
 
 if __name__ == "__main__":

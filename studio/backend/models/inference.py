@@ -138,9 +138,13 @@ class LoadRequest(BaseModel):
         "'vllm' and 'sglang' require an installed optional engine.",
     )
     model_path: str = Field(..., description = "Model identifier or local path")
-    llama_runtime_id: Optional[str] = Field(None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection")
+    llama_runtime_id: Optional[str] = Field(
+        None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection"
+    )
     expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
-    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(None, description = "Index namespace of an explicit named-runtime GPU pin")
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
+        None, description = "Index namespace of an explicit named-runtime GPU pin"
+    )
     _resolved_llama_runtime: Any = PrivateAttr(default = None)
 
     @field_validator("llama_runtime_id", mode = "before")
@@ -827,9 +831,13 @@ class ValidateModelRequest(BaseModel):
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
-    llama_runtime_id: Optional[str] = Field(None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection")
+    llama_runtime_id: Optional[str] = Field(
+        None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection"
+    )
     expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
-    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(None, description = "Index namespace of an explicit named-runtime GPU pin")
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
+        None, description = "Index namespace of an explicit named-runtime GPU pin"
+    )
     _resolved_llama_runtime: Any = PrivateAttr(default = None)
 
     @field_validator("llama_runtime_id", mode = "before")
@@ -1246,7 +1254,8 @@ class EstimateMemoryRequest(BaseModel):
 
     model_path: str = Field(..., description = "Model identifier or local path")
     llama_runtime_id: Optional[str] = Field(
-        None, description = "Runtime to price; named runtimes without verified device mapping are unsizable.",
+        None,
+        description = "Runtime to price; named runtimes without verified device mapping are unsizable.",
     )
 
     @field_validator("llama_runtime_id", mode = "before")
@@ -2479,7 +2488,8 @@ class _InferenceRuntimeFields(BaseModel):
         ),
     )
     requested_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
-        None, description = "Verified index namespace of the successful named-runtime requested GPU pin."
+        None,
+        description = "Verified index namespace of the successful named-runtime requested GPU pin.",
     )
     requested_parallel_slots: Optional[int] = Field(
         None,
@@ -2678,6 +2688,7 @@ class LoadProgressResponse(BaseModel):
 
 class LlamaRuntimeInfoResponse(BaseModel):
     """Nonexecuting selected runtime lookup, with no native filesystem paths."""
+
     llama_runtime_id: str
     llama_runtime_revision: Optional[str] = None
     availability: Literal["default", "missing", "registered"]
@@ -2687,6 +2698,7 @@ class LlamaRuntimeInfoResponse(BaseModel):
 
 class LlamaRuntimeDevicesResponse(BaseModel):
     """Explicit selected-device probe; ordinals are not physical memory capacity."""
+
     llama_runtime_id: str
     llama_runtime_revision: str
     index_kind: Optional[Literal["vulkan"]] = None

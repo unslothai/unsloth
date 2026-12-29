@@ -515,28 +515,47 @@ class TestChatLoadGuardRoute(unittest.TestCase):
         runtime = SimpleNamespace(allows_stock_recovery = False)
         config = SimpleNamespace(is_gguf = True, is_lora = False, path = None)
         captured = []
-        with patch.object(self.route, "_classify_diffusion_gguf", return_value = False), patch.object(
-            self.route.LlamaCppBackend, "_find_llama_server_binary",
-            side_effect = AssertionError("Named guard must not inspect Default"),
+        with (
+            patch.object(self.route, "_classify_diffusion_gguf", return_value = False),
+            patch.object(
+                self.route.LlamaCppBackend,
+                "_find_llama_server_binary",
+                side_effect = AssertionError("Named guard must not inspect Default"),
+            ),
         ):
             with self.assertRaises(self.route.HTTPException) as exc:
-                self._guard(config = config, training_active = True, decision = (True, {}),
-                            selected_runtime = runtime, captured = captured)
+                self._guard(
+                    config = config,
+                    training_active = True,
+                    decision = (True, {}),
+                    selected_runtime = runtime,
+                    captured = captured,
+                )
         self.assertEqual(exc.exception.status_code, 409)
         self.assertIn("selected llama.cpp runtime", exc.exception.detail.lower())
         self.assertEqual(captured, [])
 
     def test_named_inactive_training_guard_does_not_refuse_normal_chat(self):
         runtime = SimpleNamespace(allows_stock_recovery = False)
-        self._guard(training_active = False, decision = (False, {}), selected_runtime = runtime,
-                    config = SimpleNamespace(is_gguf = True, is_lora = False, path = None))
+        self._guard(
+            training_active = False,
+            decision = (False, {}),
+            selected_runtime = runtime,
+            config = SimpleNamespace(is_gguf = True, is_lora = False, path = None),
+        )
 
     def test_named_manual_training_guard_preserves_explicit_manual_policy(self):
         runtime = SimpleNamespace(allows_stock_recovery = False)
         config = SimpleNamespace(is_gguf = True, is_lora = False, path = None)
         with patch.object(self.route, "_classify_diffusion_gguf", return_value = False):
-            self._guard(config = config, training_active = True, decision = (False, {}),
-                        gpu_memory_mode = "manual", gpu_layers = 0, selected_runtime = runtime)
+            self._guard(
+                config = config,
+                training_active = True,
+                decision = (False, {}),
+                gpu_memory_mode = "manual",
+                gpu_layers = 0,
+                selected_runtime = runtime,
+            )
 
     def test_noop_when_training_inactive(self):
         self._guard(training_active = False, decision = (False, {}))

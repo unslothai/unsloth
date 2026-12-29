@@ -185,6 +185,7 @@ def get_lan_access_auto_start() -> bool:
 
 def set_lan_access_auto_start(enabled: bool) -> bool:
     from utils.prebuilt import prismml_managed_isolated as qualification
+
     if enabled:
         qualification.deny_network_exposure()
     if not isinstance(enabled, bool):
@@ -621,8 +622,10 @@ def _server_loop(app_state):
 def start_lan_access(app, prefer_port: int | None = None) -> dict:
     """Bring the LAN listener up for this launch. Repeated requests are idempotent."""
     from utils.prebuilt import prismml_managed_isolated as qualification
+
     qualification.deny_network_exposure()
     from lan_access import start_lan_listener
+
     with _management_lock:
         status = lan_access_status(app)
         if status["state"] == "online":
@@ -675,9 +678,11 @@ def maybe_auto_start_lan_access(app) -> bool:
 
 def restart_lan_access(app, prefer_port: int | None = None) -> dict:
     from utils.prebuilt import prismml_managed_isolated as qualification
+
     qualification.deny_network_exposure()
     from lan_access import clear_lan_listener_error, stop_lan_listener
     from utils.process_lifetime import is_process_shutting_down
+
     with _management_lock:
         status = lan_access_status(app)
         if status["managed_by"] == "launch":

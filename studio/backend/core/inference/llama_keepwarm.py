@@ -700,7 +700,6 @@ def restore_kv_resume(backend, manifest) -> None:
             # A DLL-only repair or revoked approval invalidates old native KV, even
             # when the executable metadata and launch fingerprint are unchanged.
             from core.inference.llama_cpp import LlamaCppBackend
-
             LlamaCppBackend._assert_selected_runtime_current(backend.last_load_intent.runtime)
         gguf = manifest.get("gguf")
         binary = manifest.get("binary")

@@ -81,7 +81,8 @@ def test_an_arm64_module_an_x64_python_cannot_load_is_listed_by_llama_server(mon
         )
 
     monkeypatch.setattr(
-        LlamaCppBackend, "_find_llama_server_binary",
+        LlamaCppBackend,
+        "_find_llama_server_binary",
         staticmethod(lambda: str(tmp_path / "bin" / "llama-server")),
     )
     rows, outcome = _outcome(monkeypatch, tmp_path, run)
@@ -109,7 +110,8 @@ def test_nondefault_runtime_loader_error_never_uses_raw_server_probe(monkeypatch
         calls.append(cmd)
         if "--list-devices" in cmd:
             return SimpleNamespace(
-                returncode = 0, stdout = "Available devices:\n  Vulkan0: Radeon (16000 MiB, 10000 MiB free)\n",
+                returncode = 0,
+                stdout = "Available devices:\n  Vulkan0: Radeon (16000 MiB, 10000 MiB free)\n",
                 stderr = "",
             )
         return SimpleNamespace(

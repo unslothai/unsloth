@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 
-@dataclass(frozen=True)
+@dataclass(frozen = True)
 class HostCandidate:
     vendor_id: int
     device_id: int
@@ -48,10 +48,19 @@ _DEVICE_HEADER = re.compile(r"^\s*GPU(\d+):\s*$", re.M)
 
 def _has_override(environment):
     return any(
-        (name.upper().startswith(("VK_", "GGML_VK_")) or name.upper() in {
-            "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES",
-            "GPU_DEVICE_ORDINAL", "GGML_BACKEND_PATH", "GGML_BACKEND_DL",
-        }) and value
+        (
+            name.upper().startswith(("VK_", "GGML_VK_"))
+            or name.upper()
+            in {
+                "HIP_VISIBLE_DEVICES",
+                "ROCR_VISIBLE_DEVICES",
+                "CUDA_VISIBLE_DEVICES",
+                "GPU_DEVICE_ORDINAL",
+                "GGML_BACKEND_PATH",
+                "GGML_BACKEND_DL",
+            }
+        )
+        and value
         for name, value in environment.items()
     )
 
@@ -63,7 +72,7 @@ def identify_host(summary: str, os_rows: list[dict], environment: dict) -> Optio
     headers = list(_DEVICE_HEADER.finditer(summary))
     if len(headers) != 1 or headers[0].group(1) != "0":
         return None
-    tail = summary[headers[0].end():]
+    tail = summary[headers[0].end() :]
     fields = {}
     for line in tail.splitlines():
         match = re.fullmatch(r"\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*", line)
@@ -91,14 +100,20 @@ def _windows_system_directory():
     copied = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
     if copied == 0 or copied >= len(buf):
         raise OSError("System directory unavailable")
-    return Path(buf.value).resolve(strict=True)
+    return Path(buf.value).resolve(strict = True)
 
 
 def _bounded(args, cwd, environment):
     result = subprocess.run(
-        args, cwd=str(cwd), env=environment, shell=False, capture_output=True,
-        encoding="utf-8", errors="replace", timeout=15,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        args,
+        cwd = str(cwd),
+        env = environment,
+        shell = False,
+        capture_output = True,
+        encoding = "utf-8",
+        errors = "replace",
+        timeout = 15,
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if result.returncode or len(result.stdout) > 512 * 1024:
         raise RuntimeError("Metadata probe unavailable")
@@ -120,9 +135,24 @@ def probe_candidate_host() -> Optional[HostCandidate]:
         if not vulkan.is_file() or vulkan.is_symlink() or not powershell.is_file():
             return None
         # Don't use PATH to resolve binaries or pass arbitrary VK overrides.
-        env = {key: value for key, value in os.environ.items()
-               if key.upper() in {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP",
-                                  "USERPROFILE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "OS"}}
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper()
+            in {
+                "SYSTEMROOT",
+                "WINDIR",
+                "SYSTEMDRIVE",
+                "COMSPEC",
+                "TEMP",
+                "TMP",
+                "USERPROFILE",
+                "PROGRAMDATA",
+                "PROGRAMFILES",
+                "PROGRAMFILES(X86)",
+                "OS",
+            }
+        }
         env["PATH"] = str(system)
         # Fixed trusted path; PowerShell single-quote escaping remains literal.
         literal = str(vulkan).replace("'", "''")
@@ -133,7 +163,11 @@ def probe_candidate_host() -> Optional[HostCandidate]:
             "[pscustomobject]@{status=[string]$s.Status;signer=$s.SignerCertificate.Subject;rows=$r}"
             "|ConvertTo-Json -Depth 4 -Compress"
         )
-        observed = json.loads(_bounded([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script], system, env))
+        observed = json.loads(
+            _bounded(
+                [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script], system, env
+            )
+        )
         if observed["status"] != "Valid" or observed["signer"] != _SIGNER:
             return None
         summary = _bounded([str(vulkan), "--summary"], system, env)

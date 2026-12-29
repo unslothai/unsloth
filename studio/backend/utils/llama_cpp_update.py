@@ -1280,7 +1280,11 @@ def _run_reload_phase(set_progress) -> dict:
         logger.info("llama update: model reloaded", model = name)
         return {
             "reload_required": True,
-            "message": (f"Reloaded {name} on its original runtime." if snap.exact_runtime is not None else f"Reloaded {name} on the new build."),
+            "message": (
+                f"Reloaded {name} on its original runtime."
+                if snap.exact_runtime is not None
+                else f"Reloaded {name} on the new build."
+            ),
         }
     logger.warning("llama update: automatic reload failed", model = name, error = error)
     return {
@@ -1576,10 +1580,14 @@ def runtime_catalog_checkpoint():
     """
     with _job_lock:
         if not _operation_lock.acquire(blocking = False):
-            raise RuntimeError("Stock llama.cpp maintenance is in progress; retry the runtime operation")
+            raise RuntimeError(
+                "Stock llama.cpp maintenance is in progress; retry the runtime operation"
+            )
         if _job["state"] == _JOB_RUNNING:
             _operation_lock.release()
-            raise RuntimeError("Stock llama.cpp maintenance is in progress; retry the runtime operation")
+            raise RuntimeError(
+                "Stock llama.cpp maintenance is in progress; retry the runtime operation"
+            )
     try:
         yield
     finally:

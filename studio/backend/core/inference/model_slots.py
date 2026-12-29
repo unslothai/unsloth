@@ -100,8 +100,11 @@ def cpu_only(llama) -> bool:
 
 def unverified_runtime_gpu_conflict(incoming_named: bool, peer) -> bool:
     """A GPU-resident peer cannot be safely priced in an unrelated runtime's index space."""
-    return bool(getattr(peer, "is_active", False) and not cpu_only(peer)
-                and (incoming_named or unverified_runtime_gpu_mapping(peer)))
+    return bool(
+        getattr(peer, "is_active", False)
+        and not cpu_only(peer)
+        and (incoming_named or unverified_runtime_gpu_mapping(peer))
+    )
 
 
 def holds_vram() -> bool:
@@ -126,8 +129,12 @@ def visible_loading() -> Optional[tuple[ExtraSlot, str]]:
 
 def serving_slot(requested: str, candidates: list[ExtraSlot], satisfies) -> Optional[ExtraSlot]:
     """Slot serving requested (None: primary); among one repo's quants the last used wins, primary on ties."""
-    serving = [slot for slot in (None, *candidates)
-               if (slot is None or not slot.runtime_pending) and in_slot(slot, lambda: satisfies(requested))]
+    serving = [
+        slot
+        for slot in (None, *candidates)
+        if (slot is None or not slot.runtime_pending)
+        and in_slot(slot, lambda: satisfies(requested))
+    ]
     return max(serving, key = lambda s: s.last_used if s else primary_last_used, default = None)
 
 

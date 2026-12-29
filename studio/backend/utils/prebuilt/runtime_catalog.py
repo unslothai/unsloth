@@ -150,7 +150,12 @@ def _fields(value, names):
         _fail()
 
 
-def _text(value, *, max_len = 1024, empty = False):
+def _text(
+    value,
+    *,
+    max_len = 1024,
+    empty = False,
+):
     if (
         type(value) is not str
         or len(value) > max_len
@@ -204,8 +209,12 @@ def _safe_relative(value, *, empty = False):
     if "\\" in value or ":" in value:
         _fail()
     if any(
-        not part or part in (".", "..") or part.endswith((".", " ")) or part.startswith(" ")
-        or not part.isascii() or not re.fullmatch(r"[A-Za-z0-9._+ ()-]+", part)
+        not part
+        or part in (".", "..")
+        or part.endswith((".", " "))
+        or part.startswith(" ")
+        or not part.isascii()
+        or not re.fullmatch(r"[A-Za-z0-9._+ ()-]+", part)
         or _RESERVED_WIN.match(part)
         or any(char in part for char in '<>"|?*')
         for part in value.split("/")
@@ -228,7 +237,20 @@ def _nonfinite(_value):
 
 
 _MAX_ARCHIVE_FILES = 4096
-_SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1", ".sh", ".py", ".js", ".vbs", ".msi", ".com", ".scr", ".lnk", ".reg")
+_SCRIPT_SUFFIXES = (
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".sh",
+    ".py",
+    ".js",
+    ".vbs",
+    ".msi",
+    ".com",
+    ".scr",
+    ".lnk",
+    ".reg",
+)
 
 
 def _archive_file(value):
@@ -236,8 +258,12 @@ def _archive_file(value):
     path = _safe_relative(value["path"])
     size = value["size_bytes"]
     digest = _text(value["sha256"], max_len = 64)
-    if (path.lower().endswith(_SCRIPT_SUFFIXES) or type(size) is not int
-        or not 0 <= size <= _MAX_ARTIFACT_BYTES or not re.fullmatch("[0-9a-f]{64}", digest)):
+    if (
+        path.lower().endswith(_SCRIPT_SUFFIXES)
+        or type(size) is not int
+        or not 0 <= size <= _MAX_ARTIFACT_BYTES
+        or not re.fullmatch("[0-9a-f]{64}", digest)
+    ):
         _fail()
     return ArchiveFile(path, size, digest)
 
@@ -263,8 +289,9 @@ def _validate_layout(files):
 
 def _artifact(value, tag):
     _fields(
-        value, "kind repository asset_id filename url redirect_hosts size_bytes sha256 "
-        "archive_prefix expanded_size_bytes files provenance"
+        value,
+        "kind repository asset_id filename url redirect_hosts size_bytes sha256 "
+        "archive_prefix expanded_size_bytes files provenance",
     )
     kind = value["kind"]
     if kind not in ("primary", "dependency"):
@@ -298,10 +325,18 @@ def _artifact(value, tag):
     if sum(item.size_bytes for item in files) != expanded:
         _fail()
     return Artifact(
-        kind, repository, asset_id, filename, url, redirects,
+        kind,
+        repository,
+        asset_id,
+        filename,
+        url,
+        redirects,
         _integer(value["size_bytes"], maximum = _MAX_ARTIFACT_BYTES),
-        digest, _safe_relative(value["archive_prefix"], empty = True),
-        expanded, files, _text(value["provenance"]),
+        digest,
+        _safe_relative(value["archive_prefix"], empty = True),
+        expanded,
+        files,
+        _text(value["provenance"]),
     )
 
 
@@ -317,7 +352,9 @@ def _dependency(value):
     filename = _safe_relative(value["filename"])
     if "/" in filename or not filename.lower().endswith(".dll"):
         _fail()
-    return NativeDependency(filename, _text(value["version"]), _hex(value["sha256"], 64), _text(value["signer"]))
+    return NativeDependency(
+        filename, _text(value["version"]), _hex(value["sha256"], 64), _text(value["signer"])
+    )
 
 
 def _native_device(value):
@@ -328,9 +365,15 @@ def _native_device(value):
     dependencies = tuple(_dependency(item) for item in _items(value["dependencies"]))
     if len({item.filename.casefold() for item in dependencies}) != len(dependencies):
         _fail()
-    return NativeDevice(_hex(value["vendor_id"], 4), _hex(value["device_id"], 4),
-                        _slug(value["family"]), _text(value["backend_driver"]), ordinal,
-                        _text(value["description"]), dependencies)
+    return NativeDevice(
+        _hex(value["vendor_id"], 4),
+        _hex(value["device_id"], 4),
+        _slug(value["family"]),
+        _text(value["backend_driver"]),
+        ordinal,
+        _text(value["description"]),
+        dependencies,
+    )
 
 
 def _model_blob(value):
@@ -338,7 +381,9 @@ def _model_blob(value):
     filename = _safe_relative(value["filename"])
     if "/" in filename or not filename.lower().endswith(".gguf"):
         _fail()
-    return ModelBlob(filename, _integer(value["size_bytes"], maximum = 64 * 1024**3), _hex(value["sha256"], 64))
+    return ModelBlob(
+        filename, _integer(value["size_bytes"], maximum = 64 * 1024**3), _hex(value["sha256"], 64)
+    )
 
 
 def _qualified_model(value):
@@ -348,23 +393,50 @@ def _qualified_model(value):
         _fail()
     model = _model_blob(value["model"])
     projector = None if value["projector"] is None else _model_blob(value["projector"])
-    if projector is not None and (projector.filename.casefold() == model.filename.casefold() or projector.sha256 == model.sha256):
+    if projector is not None and (
+        projector.filename.casefold() == model.filename.casefold()
+        or projector.sha256 == model.sha256
+    ):
         _fail()
-    return QualifiedModel(repo, _hex(value["revision"], 40), _text(value["format"]), _text(value["graph"]),
-                          model, projector, _integer(value["max_context"], maximum = 2**31-1),
-                          _integer(value["parallel"], maximum = 1024), _integer(value["gpu_layers"], maximum = 2**31-1))
+    return QualifiedModel(
+        repo,
+        _hex(value["revision"], 40),
+        _text(value["format"]),
+        _text(value["graph"]),
+        model,
+        projector,
+        _integer(value["max_context"], maximum = 2**31 - 1),
+        _integer(value["parallel"], maximum = 1024),
+        _integer(value["gpu_layers"], maximum = 2**31 - 1),
+    )
 
 
 def _native_qualification(value, formats, graphs, families):
     _fields(value, "build devices models")
     devices = tuple(_native_device(item) for item in _items(value["devices"]))
     models = tuple(_qualified_model(item) for item in _items(value["models"]))
-    if (not devices or not models or any(device.family not in families for device in devices)
-        or len({(device.vendor_id, device.device_id, device.family, device.backend_driver, device.ordinal) for device in devices}) != len(devices)
+    if (
+        not devices
+        or not models
+        or any(device.family not in families for device in devices)
+        or len(
+            {
+                (
+                    device.vendor_id,
+                    device.device_id,
+                    device.family,
+                    device.backend_driver,
+                    device.ordinal,
+                )
+                for device in devices
+            }
+        )
+        != len(devices)
         or len({model.model.sha256 for model in models}) != len(models)
-        or any(model.format not in formats or model.graph not in graphs for model in models)):
+        or any(model.format not in formats or model.graph not in graphs for model in models)
+    ):
         _fail()
-    return NativeQualification(_integer(value["build"], maximum = 2**31-1), devices, models)
+    return NativeQualification(_integer(value["build"], maximum = 2**31 - 1), devices, models)
 
 
 def _qualification(value, families):
@@ -376,14 +448,21 @@ def _qualification(value, families):
         _fail()
     formats = _strings(value["formats"], nonempty = True)
     graphs = _strings(value["graphs"], nonempty = True)
-    native = _native_qualification(value["native"], formats, graphs, families) if "native" in value else None
-    return Qualification(_text(value["evidence"]), True, _text(value["driver"]), formats, graphs, native)
+    native = (
+        _native_qualification(value["native"], formats, graphs, families)
+        if "native" in value
+        else None
+    )
+    return Qualification(
+        _text(value["evidence"]), True, _text(value["driver"]), formats, graphs, native
+    )
 
 
 def _release(value):
     _fields(
-        value, "key source_revision tag reviewed_sequence platform architecture accelerator "
-        "device_families executable qualification artifacts"
+        value,
+        "key source_revision tag reviewed_sequence platform architecture accelerator "
+        "device_families executable qualification artifacts",
     )
     source = _text(value["source_revision"], max_len = 40)
     if not re.fullmatch("[0-9a-f]{40}", source):
@@ -412,26 +491,42 @@ def _release(value):
     ):
         _fail()
     _validate_layout(tuple(file for artifact in artifacts for file in artifact.files))
-    if not any(file.path == executable and file.size_bytes > 0
-               for artifact in artifacts if artifact.kind == "primary" for file in artifact.files):
+    if not any(
+        file.path == executable and file.size_bytes > 0
+        for artifact in artifacts
+        if artifact.kind == "primary"
+        for file in artifact.files
+    ):
         _fail()
     families = tuple(sorted(_strings(value["device_families"])))
     qualification = _qualification(value["qualification"], families)
     if qualification.native is not None and accelerator == "cpu":
         _fail()  # Structured v1 records describe a verified GPU execution mode.
     return Release(
-        _slug(value["key"]), source, tag, _integer(value["reviewed_sequence"]),
-        platform, architecture, accelerator, families,
-        executable, qualification, artifacts,
+        _slug(value["key"]),
+        source,
+        tag,
+        _integer(value["reviewed_sequence"]),
+        platform,
+        architecture,
+        accelerator,
+        families,
+        executable,
+        qualification,
+        artifacts,
     )
 
 
 def _distribution(value):
     _fields(value, "id name publisher homepage license format_notes source_note releases")
     return Distribution(
-        _slug(value["id"]), _text(value["name"], max_len = 128),
-        _text(value["publisher"], max_len = 128), _https_url(value["homepage"]),
-        _text(value["license"]), _strings(value["format_notes"]), _text(value["source_note"]),
+        _slug(value["id"]),
+        _text(value["name"], max_len = 128),
+        _text(value["publisher"], max_len = 128),
+        _https_url(value["homepage"]),
+        _text(value["license"]),
+        _strings(value["format_notes"]),
+        _text(value["source_note"]),
         tuple(_release(item) for item in _items(value["releases"])),
     )
 
@@ -448,8 +543,11 @@ def _validate_catalog(catalog):
         seen_distributions.add(distribution.id)
         for release in distribution.releases:
             variant = (
-                distribution.id, release.platform, release.architecture,
-                release.accelerator, release.device_families,
+                distribution.id,
+                release.platform,
+                release.architecture,
+                release.accelerator,
+                release.device_families,
             )
             release_key = (variant, release.tag)
             sequence_key = (variant, release.reviewed_sequence)
@@ -464,8 +562,14 @@ def _validate_catalog(catalog):
             seen_sequences.add(sequence_key)
             for artifact in release.artifacts:
                 asset_key = (artifact.repository.casefold(), artifact.asset_id)
-                identity = (artifact.filename, artifact.sha256, artifact.size_bytes, artifact.archive_prefix,
-                            artifact.expanded_size_bytes, artifact.files)
+                identity = (
+                    artifact.filename,
+                    artifact.sha256,
+                    artifact.size_bytes,
+                    artifact.archive_prefix,
+                    artifact.expanded_size_bytes,
+                    artifact.files,
+                )
                 if seen_assets.setdefault(asset_key, identity) != identity:
                     _fail()
 
@@ -522,16 +626,20 @@ def catalog_options(
             "format_notes": list(distribution.format_notes),
         }
         if not distribution.releases:
-            result.append({
-                **metadata, "status": "informational", "reason": distribution.source_note
-            })
+            result.append(
+                {**metadata, "status": "informational", "reason": distribution.source_note}
+            )
             continue
         for release in distribution.releases:
             if (
-                release.platform != platform or release.architecture != architecture
+                release.platform != platform
+                or release.architecture != architecture
                 or (accelerators is not None and release.accelerator not in accelerators)
-                or (device_families is not None and release.device_families
-                    and not set(release.device_families).intersection(device_families))
+                or (
+                    device_families is not None
+                    and release.device_families
+                    and not set(release.device_families).intersection(device_families)
+                )
             ):
                 status, reason = "unavailable", "This release does not match the host"
             elif release.qualification.native is not None:
@@ -540,21 +648,30 @@ def catalog_options(
                 status = (release_host_status or {}).get(release.key, "awaiting_device_validation")
                 if status not in {"eligible", "unavailable", "awaiting_device_validation"}:
                     _fail()
-                reason = {"eligible": "Reviewed package; local validation is still required",
-                          "unavailable": "This release does not match the verified host",
-                          "awaiting_device_validation": "Exact device and driver compatibility needs validation"}[status]
+                reason = {
+                    "eligible": "Reviewed package; local validation is still required",
+                    "unavailable": "This release does not match the verified host",
+                    "awaiting_device_validation": "Exact device and driver compatibility needs validation",
+                }[status]
             elif accelerators is None or (release.device_families and device_families is None):
                 status = "awaiting_device_validation"
                 reason = "Device compatibility needs validation"
             else:
                 status, reason = "eligible", "Reviewed package; local validation is still required"
-            result.append({
-                **metadata, "release_key": release.key, "tag": release.tag,
-                "platform": release.platform, "architecture": release.architecture,
-                "accelerator": release.accelerator, "status": status, "reason": reason,
-                "download_bytes": sum(item.size_bytes for item in release.artifacts),
-                "expanded_bytes": sum(item.expanded_size_bytes for item in release.artifacts),
-            })
+            result.append(
+                {
+                    **metadata,
+                    "release_key": release.key,
+                    "tag": release.tag,
+                    "platform": release.platform,
+                    "architecture": release.architecture,
+                    "accelerator": release.accelerator,
+                    "status": status,
+                    "reason": reason,
+                    "download_bytes": sum(item.size_bytes for item in release.artifacts),
+                    "expanded_bytes": sum(item.expanded_size_bytes for item in release.artifacts),
+                }
+            )
     return result
 
 
@@ -565,8 +682,13 @@ def release_fingerprint(release: Release, catalog_version: int) -> str:
     fields = asdict(release)
     if fields["qualification"]["native"] is None:
         del fields["qualification"]["native"]
-    text = json.dumps({"version": catalog_version, "release": fields},
-                      sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False)
+    text = json.dumps(
+        {"version": catalog_version, "release": fields},
+        sort_keys = True,
+        separators = (",", ":"),
+        ensure_ascii = True,
+        allow_nan = False,
+    )
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
@@ -582,6 +704,10 @@ def release_content_fingerprint(release: Release) -> str:
         artifact["repository"] = artifact["repository"].casefold()
         artifact["files"] = sorted(artifact["files"], key = lambda item: item["path"])
         normalized.append(artifact)
-    fields["artifacts"] = sorted(normalized, key = lambda item: (item["repository"], item["asset_id"]))
-    text = json.dumps(fields, sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False)
+    fields["artifacts"] = sorted(
+        normalized, key = lambda item: (item["repository"], item["asset_id"])
+    )
+    text = json.dumps(
+        fields, sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False
+    )
     return hashlib.sha256(text.encode("ascii")).hexdigest()

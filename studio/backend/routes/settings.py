@@ -3234,14 +3234,20 @@ def update_openai_auto_switch_override(
                     )
                 }
             )
-        if not is_removal and "llama_runtime_id" in payload.model_fields_set and payload.llama_runtime_id != "default":
+        if (
+            not is_removal
+            and "llama_runtime_id" in payload.model_fields_set
+            and payload.llama_runtime_id != "default"
+        ):
             from routes import llama_runtime_profiles as runtime_routes
+
             # Retaining the acting account's existing concrete-model selection
             # does not authorize a new runtime or loading it. Do not use a
             # broader model/owner fallback as evidence of an unchanged choice.
             unchanged = (
                 not payload.fill_absent_fields
-                and get_model_override(payload.model_id).get("llama_runtime_id") == payload.llama_runtime_id
+                and get_model_override(payload.model_id).get("llama_runtime_id")
+                == payload.llama_runtime_id
             )
             if not unchanged:
                 if not runtime_routes.RUNTIME_PROFILES_ENABLED:
@@ -3251,7 +3257,9 @@ def update_openai_auto_switch_override(
                     managed_test.require_profile(payload.llama_runtime_id)
                 elif runtime_routes.named_launch_ready():
                     from utils.prebuilt import runtime_qualification as qualification
-                    qualification.require_profile(payload.llama_runtime_id,verify_bytes=False,fresh_host=False)
+                    qualification.require_profile(
+                        payload.llama_runtime_id, verify_bytes = False, fresh_host = False
+                    )
                 try:
                     runtime_routes.profiles.get_named_runtime_key(payload.llama_runtime_id)
                 except (RuntimeError, ValueError):
@@ -3424,15 +3432,28 @@ def update_openai_auto_switch_override(
             # Carry only a row for this same concrete model identity, never a
             # broader repo/other quant or a managed account's owner fallback.
             runtime_fields = {}
-            preserve_runtime = not is_removal and "llama_runtime_id" not in fields_set and not payload.fill_absent_fields
+            preserve_runtime = (
+                not is_removal
+                and "llama_runtime_id" not in fields_set
+                and not payload.fill_absent_fields
+            )
             if not is_removal and "llama_runtime_id" in fields_set:
                 runtime_fields["llama_runtime_id"] = payload.llama_runtime_id
             elif preserve_runtime:
-                same_aliases = [key for key in (*cached_repo_alias_keys(payload.model_id), _legacy_standalone_gguf_key(payload.model_id)) if key]
+                same_aliases = [
+                    key
+                    for key in (
+                        *cached_repo_alias_keys(payload.model_id),
+                        _legacy_standalone_gguf_key(payload.model_id),
+                    )
+                    if key
+                ]
                 same_aliases.sort(key = lambda key: not is_cache_load_path_key(key))
                 for alias in same_aliases:
                     alias_row = get_model_override(alias)
-                    if alias_row and (is_cache_load_path_key(alias) or not get_model_override(target_id)):
+                    if alias_row and (
+                        is_cache_load_path_key(alias) or not get_model_override(target_id)
+                    ):
                         if "llama_runtime_id" in alias_row:
                             runtime_fields["llama_runtime_id"] = alias_row["llama_runtime_id"]
                         preserve_runtime = False

@@ -34,14 +34,18 @@ _REVIEWED_PARALLEL_MIN_BYTES = 256 * 1024**2
 _REVIEWED_PARALLEL_WORKERS = 4
 _REVIEWED_HASH_POOL_GATE = threading.Lock()
 _NATIVE_DEPENDENCY = re.compile(
-    r"(?:\.dll|\.so(?:\.\d+)*|(?:\.\d+)*\.dylib|\.hsaco|\.co|"
-    r"\.metallib|\.spv|\.fatbin)$", re.IGNORECASE
+    r"(?:\.dll|\.so(?:\.\d+)*|(?:\.\d+)*\.dylib|\.hsaco|\.co|\.metallib|\.spv|\.fatbin)$",
+    re.IGNORECASE,
 )
 _MACHO_MAGICS = {
-    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
-    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
-    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
 }
 
 
@@ -57,7 +61,6 @@ def _network_mount(root: Path) -> bool:
     # common remote filesystem types from the actual mount table when available.
     if sys.platform == "win32":
         import ctypes
-
         return ctypes.windll.kernel32.GetDriveTypeW(str(root.anchor)) == 4
     if sys.platform.startswith("linux"):
         try:
@@ -164,9 +167,10 @@ def _digest_file(root: Path, path: Path, remaining_bytes: int):
 
 
 def _native_dependency_name(name: str) -> bool:
-    return bool(_NATIVE_DEPENDENCY.search(name) or (
-        name.startswith("TensileLibrary") and name.lower().endswith(".dat")
-    ))
+    return bool(
+        _NATIVE_DEPENDENCY.search(name)
+        or (name.startswith("TensileLibrary") and name.lower().endswith(".dat"))
+    )
 
 
 def _reviewed_native_plan(reviewed_files: dict[str, tuple[int, str]], relative_executable: str):
@@ -175,12 +179,15 @@ def _reviewed_native_plan(reviewed_files: dict[str, tuple[int, str]], relative_e
     if "/" in relative_executable or relative_executable not in reviewed_files:
         return {}
     return {
-        path: value for path, value in reviewed_files.items()
+        path: value
+        for path, value in reviewed_files.items()
         if path == relative_executable or _native_dependency_name(path.rsplit("/", 1)[-1])
     }
 
 
-def _reviewed_parallel_eligible(reviewed_files: dict[str, tuple[int, str]], relative_executable: str) -> bool:
+def _reviewed_parallel_eligible(
+    reviewed_files: dict[str, tuple[int, str]], relative_executable: str
+) -> bool:
     native = _reviewed_native_plan(reviewed_files, relative_executable)
     return (
         len(native) >= _REVIEWED_PARALLEL_MIN_FILES
@@ -232,7 +239,8 @@ def _reviewed_regular_file(info):
     return (
         stat.S_ISREG(info.st_mode)
         and info.st_nlink == 1
-        and not getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        and not getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     )
 
 
@@ -240,7 +248,8 @@ def _reviewed_directory_snapshot(root, directory, before):
     info = directory.lstat()
     if (
         not stat.S_ISDIR(info.st_mode)
-        or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        or getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
         or _contained(root, directory) != directory
         or _stat_key(info) != before
     ):
@@ -273,8 +282,16 @@ def _parallel_reviewed_digests(root, ordered, native):
     if set(names) != native.keys() or len(names) != len(native) or len(names) > _MAX_NATIVE_FILES:
         raise ValueError("Reviewed runtime native membership changed")
     plan = [native[name] for name in names]
-    if any(type(size) is not int or size < 0 or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
-           for size, sha in plan) or sum(size for size, _ in plan) > _MAX_NATIVE_BYTES:
+    if (
+        any(
+            type(size) is not int
+            or size < 0
+            or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            for size, sha in plan
+        )
+        or sum(size for size, _ in plan) > _MAX_NATIVE_BYTES
+    ):
         raise ValueError("Reviewed runtime bundle exceeds its size or digest limits")
     workers = min(_REVIEWED_PARALLEL_WORKERS, os.cpu_count() or 1, len(plan))
     results = [None] * len(plan)
@@ -286,13 +303,13 @@ def _parallel_reviewed_digests(root, ordered, native):
     # No unbounded executor queue or background pool. Every running worker
     # has its exact catalog byte cap and at most four exist at once. Don't
     # refill until every completed future in this batch has succeeded.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers = workers) as pool:
         pending = set()
         try:
             for _ in range(workers):
                 pending.add(pool.submit(digest, next(indices)))
             while pending:
-                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                done, pending = wait(pending, return_when = FIRST_COMPLETED)
                 for future in done:
                     index, result = future.result()
                     results[index] = result
@@ -323,12 +340,14 @@ def inspect_local_bundle(raw_root: str) -> BundleCandidate:
     return _inspect_bundle(raw_root)
 
 
-def inspect_reviewed_managed_bundle(raw_root: str, reviewed_files: dict[str, tuple[int, str]]) -> BundleCandidate:
+def inspect_reviewed_managed_bundle(
+    raw_root: str, reviewed_files: dict[str, tuple[int, str]]
+) -> BundleCandidate:
     """Internal structured-catalog inspection. Never accepts request-provided hashes."""
-    return _inspect_bundle(raw_root, reviewed_files=reviewed_files)
+    return _inspect_bundle(raw_root, reviewed_files = reviewed_files)
 
 
-def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
+def _inspect_bundle(raw_root: str, *, reviewed_files = None) -> BundleCandidate:
     pool_owned = False
     try:
         root = _root_for_preview(raw_root)
@@ -341,9 +360,9 @@ def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
         manifest = []
         snapshots = []
         relative = binary.relative_to(root).as_posix()
-        ordered = sorted(files, key=lambda path: path.relative_to(root).as_posix())
+        ordered = sorted(files, key = lambda path: path.relative_to(root).as_posix())
         if reviewed_files is not None and _reviewed_parallel_eligible(reviewed_files, relative):
-            pool_owned = _REVIEWED_HASH_POOL_GATE.acquire(blocking=False)
+            pool_owned = _REVIEWED_HASH_POOL_GATE.acquire(blocking = False)
         if pool_owned:
             native = _reviewed_native_plan(reviewed_files, relative)
             for directory, before in directories.items():
@@ -359,12 +378,14 @@ def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
                 resolved, before, digest = next(results)
             except StopIteration:
                 raise ValueError("Runtime bundle scan was incomplete") from None
-            manifest.append([
-                file.relative_to(root).as_posix(),
-                resolved.relative_to(root).as_posix(),
-                before.st_size,
-                digest,
-            ])
+            manifest.append(
+                [
+                    file.relative_to(root).as_posix(),
+                    resolved.relative_to(root).as_posix(),
+                    before.st_size,
+                    digest,
+                ]
+            )
             snapshots.append((file, resolved, _stat_key(before)))
         try:
             next(results)
@@ -397,6 +418,7 @@ def _inspect_bundle(raw_root: str, *, reviewed_files=None) -> BundleCandidate:
     finally:
         if pool_owned:
             _REVIEWED_HASH_POOL_GATE.release()
+
 
 # Registry storage is installation-owner scoped. Model settings store only IDs.
 REGISTRY_SETTING_KEY = "llama_runtime_profiles_v1"
@@ -551,34 +573,49 @@ def _commit_registry(stored, registry):
     _validate_registry(registry)
     previous = {} if stored is None else stored["entries"]
     managed_changes = {
-        key for key, entry in previous.items()
+        key
+        for key, entry in previous.items()
         if entry["kind"] == "managed" and entry != registry["entries"].get(key)
     }
     if managed_changes:
         from utils.prebuilt import runtime_install
 
-        job_state = run_as(OWNER, studio_db.get_app_setting_object_strict, runtime_install.JOBS_SETTING_KEY)
+        job_state = run_as(
+            OWNER, studio_db.get_app_setting_object_strict, runtime_install.JOBS_SETTING_KEY
+        )
         if job_state is not None:
             for job in runtime_install._validate_jobs(job_state)["jobs"].values():
-                if job["phase"] not in runtime_install._TERMINAL and job["target_id"] in managed_changes:
+                if (
+                    job["phase"] not in runtime_install._TERMINAL
+                    and job["target_id"] in managed_changes
+                ):
                     raise RuntimeError("Runtime install target is reserved")
         # Compare both rows, so a reservation appearing between the inspection
         # and publication cannot be bypassed by a concurrent rename/removal.
         committed = run_as(
-            OWNER, studio_db.compare_and_set_app_setting_objects_strict,
+            OWNER,
+            studio_db.compare_and_set_app_setting_objects_strict,
             {REGISTRY_SETTING_KEY: stored, runtime_install.JOBS_SETTING_KEY: job_state},
             {REGISTRY_SETTING_KEY: registry},
         )
     else:
         committed = run_as(
-            OWNER, studio_db.compare_and_set_app_setting_object_strict,
-            REGISTRY_SETTING_KEY, stored, registry,
+            OWNER,
+            studio_db.compare_and_set_app_setting_object_strict,
+            REGISTRY_SETTING_KEY,
+            stored,
+            registry,
         )
     if not committed:
         raise RuntimeError("Runtime registry changed; refresh and try again")
 
 
-def _unique_label(registry, label, *, exclude = None):
+def _unique_label(
+    registry,
+    label,
+    *,
+    exclude = None,
+):
     value = _label(label)
     if any(
         key != exclude and item["label"].casefold() == value.casefold()
@@ -609,7 +646,6 @@ def _owner_binding(session: str):
 def managed_runtime_root() -> Path:
     """The catalog's app-owned namespace, independent of Default's path."""
     from utils.paths.storage_roots import studio_root
-
     return (studio_root() / "llama-runtime-profiles").resolve(strict = False)
 
 
@@ -621,7 +657,6 @@ def _assert_local_registration_root(raw_root: str) -> None:
         raise ValueError("Runtime folder or managed destination cannot be resolved") from None
     if root.is_relative_to(managed) or managed.is_relative_to(root):
         raise ValueError("Local runtime folder must not overlap managed runtime storage")
-
 
 
 def _check_environment_pin():
@@ -666,7 +701,6 @@ def get_named_runtime_key(profile_id: str) -> RuntimeKey:
     )
 
 
-
 @dataclass(frozen = True)
 class ProbeEvidence:
     state: str
@@ -678,11 +712,14 @@ class ProbeEvidence:
     device_rows: tuple[tuple[str, str], ...] | None = None
 
     def record(self):
-        if self.state != "ready" or (
-            self.build is not None and not _valid_generation(self.build)
-        ) or (self.device_count is not None and (
-            type(self.device_count) is not int or not 0 <= self.device_count <= 256
-        )):
+        if (
+            self.state != "ready"
+            or (self.build is not None and not _valid_generation(self.build))
+            or (
+                self.device_count is not None
+                and (type(self.device_count) is not int or not 0 <= self.device_count <= 256)
+            )
+        ):
             raise RuntimeError("Runtime validation failed")
         result = {"state": self.state, "build": self.build}
         if self.device_count is not None:
@@ -717,13 +754,26 @@ class LocalRuntimeApprovals:
     integrated and tested.
     """
 
-    def __init__(self, *, clock = time.monotonic, ttl_seconds = 300):
+    def __init__(
+        self,
+        *,
+        clock = time.monotonic,
+        ttl_seconds = 300,
+    ):
         self._clock = clock
         self._ttl = ttl_seconds
         self._lock = threading.Lock()
         self._pending = {}
 
-    def preview(self, session, raw_root, label, expected_revision, *, profile_id = None):
+    def preview(
+        self,
+        session,
+        raw_root,
+        label,
+        expected_revision,
+        *,
+        profile_id = None,
+    ):
         binding = _owner_binding(session)
         _, registry = _expected_state(expected_revision)
         if profile_id is not None:
@@ -748,7 +798,12 @@ class LocalRuntimeApprovals:
             )
         return LocalApprovalPreview(ref, candidate, validated_label, expected_revision, profile_id)
 
-    def _consume(self, session, reference, expected_profile_id = None):
+    def _consume(
+        self,
+        session,
+        reference,
+        expected_profile_id = None,
+    ):
         binding = _owner_binding(session)
         if not isinstance(reference, str) or not 1 <= len(reference) <= 128:
             raise RuntimeError("Invalid or expired runtime preview")
@@ -776,7 +831,12 @@ class LocalRuntimeApprovals:
             raise RuntimeError("Runtime bundle changed; a new preview is required")
 
     def confirm(
-        self, session, reference, probe, *, expected_profile_id = None,
+        self,
+        session,
+        reference,
+        probe,
+        *,
+        expected_profile_id = None,
         credential_guard = nullcontext,
     ):
         pending = self._consume(session, reference, expected_profile_id)

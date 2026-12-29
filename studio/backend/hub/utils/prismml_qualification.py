@@ -23,6 +23,9 @@ def verified_packed_projector(repo_id, main_expected, projector_expected):
     model = main_expected[0]
     if (model.path, model.size, model.sha256) != (PACKED, PACKED_SIZE, PACKED_SHA256):
         return None
-    matches = [row for row in projector_expected
-               if (row.path, row.size, row.sha256) == (PROJECTOR, PROJECTOR_SIZE, PROJECTOR_SHA256)]
+    matches = [
+        row
+        for row in projector_expected
+        if (row.path, row.size, row.sha256) == (PROJECTOR, PROJECTOR_SIZE, PROJECTOR_SHA256)
+    ]
     return matches[0] if len(matches) == 1 else None
