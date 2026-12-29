@@ -8,7 +8,6 @@ import { draftFileNow, replaceDraftFile } from "./utils/draft-files.ts";
 export type PhotoEdit = {
   id: string;
   toolOnly: boolean;
-  waits: () => boolean;
   file: Promise<File>;
   /** What the message keeps if this edit fails. */
   otherwise: Promise<File>;
@@ -60,7 +59,6 @@ export async function replacePhoto(
   const edit: PhotoEdit = {
     id,
     toolOnly: Boolean(mcpToolOnly),
-    waits: () => waiting() !== undefined,
     file,
     otherwise: earlier ? resultOf(earlier).catch(() => earlier.otherwise) : Promise.resolve(photo),
   };

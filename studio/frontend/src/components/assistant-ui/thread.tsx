@@ -10300,7 +10300,7 @@ const EditComposer: FC = () => {
           <Button
             type="submit"
             variant="dark"
-            disabled={researchActive || editEmpty}
+            disabled={researchActive || editEmpty || (savingPhoto && photoEditFailed)}
           >
             {sendWhenReady && <Spinner />}
             {t("messageActions.send")}

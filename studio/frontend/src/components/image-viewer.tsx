@@ -42,7 +42,8 @@ type ImageViewerState = {
   pick: (key: string) => void;
   extend: (images: ViewerImage[]) => void;
   add: (key: string, image: ViewerImage) => void;
-  drop: (key: string) => void;
+  /** Rejects, and drops nothing, when the message can't have the earlier picture back. */
+  drop: (key: string) => Promise<void>;
 };
 
 let edits: ViewerImage[] = [];
@@ -125,17 +126,15 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
       index: show ? at + 1 : at < index ? index + 1 : index,
     });
   },
-  drop: (key) => {
+  drop: async (key) => {
     edits = edits.filter((image) => image.key !== key);
-    const { images, index, close } = get();
-    const at = images.findIndex((image) => image.key === key);
-    if (at < 0) return;
+    const find = () => get().images.findIndex((image) => image.key === key);
     const place = places.get(key);
-    const before = place?.holds === key && images.slice(0, at).reverse().find((image) => places.get(image.key) === place);
-    if (before)
-      placeEdit(key, { picture: before.load, original: before.replace !== undefined })
-        .then((name) => name?.(before.key))
-        .catch(() => undefined);
+    const before = place?.holds === key && get().images.slice(0, Math.max(0, find())).reverse().find((image) => places.get(image.key) === place);
+    if (before) (await placeEdit(key, { picture: before.load, original: before.replace !== undefined }))?.(before.key);
+    const { images, index, close } = get();
+    const at = find();
+    if (at < 0) return;
     const left = images.filter((image) => image.key !== key);
     if (left.length === 0) close();
     else set({ images: left, index: Math.min(at < index ? index - 1 : index, left.length - 1) });

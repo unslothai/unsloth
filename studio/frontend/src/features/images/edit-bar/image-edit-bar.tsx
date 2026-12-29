@@ -463,7 +463,7 @@ export default function ImageEditBar({
       release(true);
     } catch (error) {
       release(false);
-      toast.error(t("imageEdit.failed"), { description: error instanceof Error ? error.message : undefined });
+      toast.error(t("imageEdit.failed"), { description: error instanceof Error ? error.message : undefined, duration: 20_000 });
     } finally {
       setPreparing(false);
     }

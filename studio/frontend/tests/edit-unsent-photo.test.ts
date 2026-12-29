@@ -9,6 +9,7 @@ import * as zustand from "zustand";
 import type { ViewerImage, holdMessage, placeEdit, useImageViewerStore } from "../src/components/image-viewer.tsx";
 import * as images from "../src/features/chat/image-normalize.ts";
 import * as photos from "../src/features/chat/photo-edit.ts";
+import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachment-adapter.ts";
 import * as drafts from "../src/features/chat/utils/draft-files.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
@@ -34,7 +35,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 const png = (text: string) => new File([text], "photo.png", { type: "image/png" });
 
 /** The real message box, image adapter, viewer list and edit jobs. The browser's canvas and the server are stand-ins. */
-function page(t: TestContext, overrides: Record<string, unknown> = {}) {
+function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCurrent?: () => () => boolean) {
   const errors: string[] = [];
   const toast = { error: (said: string) => errors.push(said), success: () => undefined };
   const deps = {
@@ -52,7 +53,8 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}) {
     translate: (key: string) => key,
     ...overrides,
   };
-  const attachments = new Function(...Object.keys(deps), `${adapterCode}\nreturn new VisionImageAdapter();`)(...Object.values(deps));
+  const adapter = new Function(...Object.keys(deps), `${adapterCode}\nreturn new VisionImageAdapter();`)(...Object.values(deps));
+  const attachments = captureCurrent ? new DraftScopedAttachmentAdapter(adapter, captureCurrent) : adapter;
   const chatModel = { run: async () => ({ content: [] }) };
   const { thread } = new AssistantRuntimeImpl(new LocalRuntimeCore({ adapters: { attachments, chatModel } } as never, undefined) as never);
 
@@ -528,6 +530,66 @@ test("a crop that ends after its chat was left and opened again is in the messag
   assert.deepEqual([await holds(), await Promise.all((await drafts.draftFiles("chat-draft:back")).map((file) => file.text()))], [["cropped"], ["cropped"]]);
   await send();
   assert.deepEqual(sent(), ["image/png:cropped"]);
+});
+
+test("a crop goes on in an unsent chat that was left and opened again, though the first try is cleaned up after that", async (t) => {
+  let visit = 1;
+  const { box, open, canvas, edit, holds, send, sent } = page(t, {}, () => {
+    const at = visit;
+    return () => at === visit;
+  });
+  let finish = () => {};
+  canvas.encode = (image, type) => new Promise((resolve) => (finish = () => resolve(new Blob([image], { type }))));
+  const photo = png("address");
+  await box.addAttachment(photo);
+  await drafts.keepDraftFiles("chat-draft:unsent", [photo]);
+  open();
+  const crop = edit(0, "cropped");
+  await settled();
+  visit += 1;
+  await box.getAttachmentByIndex(0).remove();
+  const back = box.addAttachment((await drafts.draftFiles("chat-draft:unsent"))[0]!);
+  await settled();
+  finish();
+  await Promise.all([crop, back]);
+  await settled();
+  assert.deepEqual([await holds(), box.getState().attachments.map(({ status }) => status.type)], [["cropped"], ["requires-action"]]);
+  await send();
+  assert.deepEqual(sent(), ["image/png:cropped"]);
+});
+
+test("an edit that fails is marked at once, also while an older one is still being made", async (t) => {
+  const { box, open, canvas, edit, holds } = page(t);
+  const ends: { go: () => void; fail: () => void }[] = [];
+  canvas.encode = (image, type) =>
+    new Promise((resolve, reject) => ends.push({ go: () => resolve(new Blob([image], { type })), fail: () => reject(new Error("out of memory")) }));
+  await box.addAttachment(png("address"));
+  open();
+  const first = edit(0, "first crop");
+  await settled();
+  const second = assert.rejects(edit(0, "second crop"), /out of memory/);
+  await settled();
+  ends[1]!.fail();
+  await second;
+  const mark = () => [box.getState().attachments[0]!.status.type, "editFailed" in box.getState().attachments[0]!];
+  assert.deepEqual(mark(), ["running", true]);
+  ends[0]!.go();
+  await first;
+  await settled();
+  assert.deepEqual([await holds(), ...mark()], [["first crop"], "requires-action", true]);
+  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /imageEdit\.failed"\), \{[^}]*duration: 20_000/, "still there when the older one is done");
+});
+
+test("an undo that can't load the earlier picture is refused, and the edit stays in the viewer as in the message", async (t) => {
+  const { box, open, state, edit, holds } = page(t);
+  await box.addAttachment(png("photo"));
+  open();
+  await edit(0, "crop");
+  await edit(1, "crop and mark");
+  state().images[1]!.load = async () => Promise.reject(new Error("disk error"));
+  await assert.rejects(state().drop("image:g2"), /disk error/);
+  assert.deepEqual([await holds(), state().images.map(({ key }) => key).slice(1)], [["crop and mark"], ["image:g1", "image:g2"]]);
+  assert.match(readSrc("components/image-viewer-dialog.tsx"), /await drop\(gone\.key\);\s+await gone\.remove\?\.run\(\);\s+\} catch \(error\) \{\s+toast\.error\(/);
 });
 
 test("a crop that ends after its chat was left waits in the draft of that chat, unless the photo was removed", async (t) => {
