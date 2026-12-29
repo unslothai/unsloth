@@ -639,9 +639,11 @@ def pp_push_adapter(model, push, options):
     import tempfile
 
     from . import tp_replica
+    from .tp_native import _agree_write
 
     stage = _stage_of(model)
-    with tempfile.TemporaryDirectory() as directory:
+    # Agreed: a rank without room for its folder would leave the others waiting in the gather.
+    with _agree_write(tempfile.TemporaryDirectory) as directory:
         pp_save_adapter(model, (directory,), options)
         stage._saved_adapter = directory
         try:

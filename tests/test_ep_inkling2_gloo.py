@@ -387,7 +387,7 @@ def _case_entrypoints(rank, world, tmp, mode):
             "is_ep": ep_native.is_expert_parallel(model),
             "adapter": load_file(os.path.join(out, "adapter_model.safetensors")),
             "pushed": pushed,
-            "said": "NOT uploaded" in said.getvalue(),
+            "said": said.getvalue().count("NOT uploaded"),
         }
     if mode == "best":
         model = tp_env.tensor_parallel_env_peft(peft)(ink.build(True, lora = False))
@@ -480,7 +480,7 @@ def test_ep_direct_save_pretrained_writes_one_gpu_adapter():
     want = ref["adapter"]
     for rank, r in enumerate(results):
         assert r["is_ep"]
-        assert r["said"] == (rank == 0)
+        assert r["said"] == int(rank == 0)
         assert r["pushed"] is not None and "push_to_hub is not supported" in r["pushed"], r[
             "pushed"
         ]
