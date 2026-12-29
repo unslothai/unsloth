@@ -132,7 +132,6 @@ def test_text_with_automatic_eos_or_explicit_bos():
         single = "<s> $A <|im_end|>",
         special_tokens = [("<s>", tok.bos_token_id), (tok.eos_token, tok.eos_token_id)],
     )
-    # Starting with BOS suppresses the whole post-processor, including its EOS.
     assert _lengths([{"text": "hi"}, {"text": "<s> hi"}], tok) == [3, 3]
 
 
