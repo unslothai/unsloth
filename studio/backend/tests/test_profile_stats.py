@@ -2234,6 +2234,33 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
         assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
 
 
+@pytest.mark.parametrize("prune", [True, False])
+def test_restored_fork_keeps_one_copy_on_source_removal(stats_db, prune):
+    start = datetime.now() - timedelta(hours = 1)
+    turns = [(start, {"usageSourceId": "root-a0", **_metadata(100, 50)})]
+    if not prune:
+        with closing(studio_db.get_connection()) as conn:
+            _seed_thread(conn, "root", "m", [(start, _metadata(100, 50))])
+            conn.commit()
+        studio_db.clear_chat_history()
+        turns.append((start + timedelta(seconds = 20), _metadata(100, 50)))
+    tid = "restored"
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, tid, "m", turns)
+        conn.commit()
+    studio_db.fork_chat_thread(tid, None, "fork", _ms(start) + 40000, iter("abcd").__next__)
+    if prune:
+        studio_db.sync_chat_messages(
+            tid, [], prune_missing = True, deleted_message_ids = ["restored-u0", "restored-a0"]
+        )
+    else:
+        studio_db.delete_chat_threads([tid])
+    expected = 150 if prune else 300
+    assert _usage_view()["totals"]["totalTokens"] == expected
+    studio_db.clear_chat_history()
+    assert _usage_view()["totals"]["totalTokens"] == expected
+
+
 def test_reparented_fork_passes_on_archived_ownership(stats_db):
     start = datetime.now() - timedelta(hours = 1)
     with closing(studio_db.get_connection()) as conn:

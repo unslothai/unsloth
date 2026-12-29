@@ -278,9 +278,13 @@ def _fork_clones(
         SELECT m.*,
                (SELECT p.id FROM chat_messages p WHERE p.thread_id = m.source
                        AND p.created_at = m.created_at AND p.role = m.role ORDER BY p.id LIMIT 1),
-               (SELECT a.usage_id FROM chat_usage_history a WHERE a.thread_id = m.source
-                       AND a.created_at = m.created_at AND a.role = m.role
-                       ORDER BY a.usage_id LIMIT 1)
+               CASE WHEN m.usage_id IS NOT NULL THEN
+                   (SELECT usage_id FROM chat_usage_history WHERE usage_id = m.usage_id)
+               ELSE
+                   (SELECT a.usage_id FROM chat_usage_history a WHERE a.thread_id = m.source
+                           AND a.created_at = m.created_at AND a.role = m.role
+                           ORDER BY a.usage_id LIMIT 1)
+               END
         FROM copies m ORDER BY m.thread_id
         """
     ):
@@ -399,7 +403,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     if not thread_ids:
         return
     clones, sources = _fork_clones(conn, thread_ids)
-    kept = set(sources.values())
+    kept = {source: mid for mid, source in sources.items()}
     conn.create_function("better_usage", 2, _better_usage)
     conn.executemany(
         "DELETE FROM chat_usage_history WHERE thread_id = ? AND usage_id IS NULL AND EXISTS "
@@ -426,7 +430,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     continue
                 source = _usage_source(raw)
                 if source and source != mid:
-                    if source in kept:
+                    if source in kept and kept[source] != mid:
                         continue
                     if timelines is None:
                         timelines = _restored_usage(conn, clones, kept)[0]
@@ -471,7 +475,7 @@ def _restored_usage(conn, clones, kept):
             continue
         if role == "assistant":
             snapshots[source] = _better_usage(snapshots.get(source), _usage_json(raw))
-        if source in kept:
+        if source in kept and kept[source] != mid:
             duplicates.add(mid)
             continue
         if source in seen:
@@ -481,6 +485,12 @@ def _restored_usage(conn, clones, kept):
             timelines[tid] = owner[:2]
             duplicates.add(mid)
         seen[source] = timelines.get(tid, (tid, pair))
+    for tid, (owner, pair) in timelines.items():
+        visited = {tid}
+        while owner in timelines and owner not in visited:
+            visited.add(owner)
+            owner, pair = timelines[owner]
+        timelines[tid] = (owner, pair)
     return timelines, duplicates, snapshots
 
 
@@ -492,7 +502,8 @@ def _fold_messages(
     fold = _MessageFold()
     clones, sources = _fork_clones(conn)
     attachments = chat_attachment_counts(conn)
-    timelines, duplicates, snapshots = _restored_usage(conn, clones, set(sources.values()))
+    kept = {source: mid for mid, source in sources.items()}
+    timelines, duplicates, snapshots = _restored_usage(conn, clones, kept)
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
