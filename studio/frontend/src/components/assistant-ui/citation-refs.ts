@@ -310,7 +310,7 @@ function belongsToText(
 ): boolean {
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
-  if (/[*_]$/.test(before) && /^[*_]/.test(after)) return true;
+  if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
   return (
     (writtenInFile || /[A-Za-z_]$/.test(before)) &&
     /^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) &&

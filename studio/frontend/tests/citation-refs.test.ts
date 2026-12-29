@@ -196,6 +196,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "Use <code>argv[1]</code>, <CODE class=\"x\">**b[2]**</CODE> or <pre>c[1]</pre>.",
     'See <a href="https://a.example">page [1]</a>.',
     "| Name |\n| --- |\n| <code>argv[1]</code> |",
+    "~~[1]~~\n\nPay by Friday.",
   ])
     assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th [2].`, LEASE), `${kept}\n\nDue on the 5th.`);
   const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }];
