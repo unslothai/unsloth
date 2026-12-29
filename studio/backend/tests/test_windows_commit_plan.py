@@ -73,6 +73,14 @@ def test_the_price_counts_the_card_and_every_expert_in_ram(monkeypatch):
     assert spare(_fit(25_000, 1_500), mapped = True, file_backed_bytes = 1000 * MIB) == 24_556
 
 
+def test_a_kv_cache_in_ram_counts_beside_a_mapped_load(monkeypatch):
+    spare = _backend(monkeypatch, commit_mib = 40_000)._windows_commit_spare_mib
+    on_card = spare(_fit(25_000), mapped = True)
+    assert spare(_fit(25_000, extra_args = ["--no-kv-offload"]), mapped = True) == on_card - 1_000
+    in_env = _fit(25_000, env = {"LLAMA_ARG_KV_OFFLOAD": "0"})
+    assert spare(in_env, mapped = True) == on_card - 1_000
+
+
 def test_the_scheduler_memory_of_todays_llama_cpp_counts(monkeypatch):
     backend = _backend(monkeypatch, commit_mib = 40_000)
     backend._sched_commit_fits = False
