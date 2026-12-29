@@ -17,3 +17,6 @@ export const toolTakesStage = ({
   next !== "create" &&
   stageId !== null &&
   !(source && (source.onStage || next === open || source.id === stageId));
+
+// Reference draws a new image, so picking a picture in the strip only shows it; the reference changes on an explicit use.
+export const stripPickShowsOnly = (workflow: WorkflowId): boolean => workflow === "reference";

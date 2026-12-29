@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { toolTakesStage } from "../src/features/images/lib/tool-source.ts";
+import { stripPickShowsOnly, toolTakesStage } from "../src/features/images/lib/tool-source.ts";
 import { upscaledSize } from "../src/features/images/lib/upscale-size.ts";
 
 test("changing tools keeps an uploaded picture, and otherwise takes the one on the stage", () => {
@@ -29,4 +29,17 @@ test("an upscale shows the size it really comes out at", () => {
     [2048, 1152, 2, null],
   ] as const)
     assert.deepEqual(upscaledSize({ width, height }, scale), expected);
+});
+
+test("in Reference a picked strip picture is only shown, other tools work on it", () => {
+  for (const [workflow, showsOnly] of [
+    ["reference", true],
+    ["create", false],
+    ["edit", false],
+    ["transform", false],
+    ["inpaint", false],
+    ["extend", false],
+    ["upscale", false],
+  ] as const)
+    assert.equal(stripPickShowsOnly(workflow), showsOnly, workflow);
 });
