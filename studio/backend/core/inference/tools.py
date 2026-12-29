@@ -26990,6 +26990,7 @@ def _drain_process_output(
 
 
 _MAX_REPORTED_FILES = 25
+_MAX_PAGES_FIRST = 5
 # In path segments, matching the download route, so cards never advertise refused files.
 _MAX_SANDBOX_PATH_SEGMENTS = 16
 # Files deeper than this get a walk of their own, so they never take the place of nearer ones.
@@ -27481,13 +27482,17 @@ def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> s
     return result + sentinels
 
 
-def _card_rows(names: "list[str]", after: "dict[str, tuple]") -> "list[str]":
-    if len(names) > _MAX_REPORTED_FILES:
+def _card_rows(
+    names: "list[str]",
+    after: "dict[str, tuple]",
+    room: int = _MAX_REPORTED_FILES,
+) -> "list[str]":
+    if len(names) > room:
         # Deeper ones as they were written: what a build makes comes after what it is made from.
         names = sorted(
             names, key = lambda name: (True, after[name][0]) if _is_deeper(name) else (False,)
         )
-    return names[:_MAX_REPORTED_FILES]
+    return names[:room]
 
 
 def _created_file_sentinels(
@@ -27532,15 +27537,18 @@ def _created_file_sentinels(
             digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
             if token is not None and not token.get("shared"):
                 _note_attachment_edit(workdir, name, digest)
-    # Stable sort: pages go first, so the cut below never drops them.
     changed.sort(key = lambda name: not _is_page(name))
+    # A page keeps its row however deep a build put it; a few, so built docs hide no other file.
+    pages = _card_rows([name for name in changed if _is_page(name)], after, _MAX_PAGES_FIRST)
+    rest = [name for name in changed if name not in pages]
+    listed = pages + _card_rows(rest, after, _MAX_REPORTED_FILES - len(pages))
 
     import json as _json
 
     images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
     images = _card_rows(images, after)
     entries = []
-    for name in _card_rows(changed, after):
+    for name in listed:
         try:
             size = os.stat(os.path.join(workdir, name)).st_size
         except OSError:

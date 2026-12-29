@@ -131,7 +131,9 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const areYears = (at: number) =>
     columns[at].every((text) => /^\d{4}$/.test(asciiDigits(text))) &&
     numbers[at]?.values.every((value) => isYearNumber(value, locale)) === true;
-  const areValues = (at: number) => numbers[at] !== null && !areIds(at) && !areYears(at);
+  // "5 Mar" and "12 Mar" are days, but "5 M" is an amount.
+  const areDays = (at: number) => (numbers[at]?.unit.length ?? 0) > 1 && columns[at].every(isWrittenDate);
+  const areValues = (at: number) => numbers[at] !== null && !areIds(at) && !areYears(at) && !areDays(at);
 
   const counts = columns[0].every((text, row) => asciiDigits(text).replace(/^#|[.)]$/g, "") === String(row + 1));
   const labelled = counts && names.length > 1 && !areValues(1) ? 1 : 0;

@@ -607,12 +607,15 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
   let top = 10;
   if (names.length > 0) {
     let x = 0;
+    let down = 0;
     names.forEach((name, i) => {
-      add(page, "circle", { cx: x + 6, cy: 10, r: 5, fill: SERIES[i], stroke: "none" });
-      write(page, { lines: [name], size: SMALL, w: 0, h: 0 }, x + 17, 1.5, "start", "var(--ink)");
-      x += textWidth(name, SMALL) + 40;
+      const width = textWidth(name, SMALL);
+      if (x > 0 && x + 17 + width > WIDTH) [x, down] = [0, down + 20];
+      add(page, "circle", { cx: x + 6, cy: down + 10, r: 5, fill: SERIES[i], stroke: "none" });
+      write(page, { lines: [name], size: SMALL, w: 0, h: 0 }, x + 17, down + 1.5, "start", "var(--ink)");
+      x += width + 40;
     });
-    top += 26;
+    top += down + 26;
   }
   if (unit) {
     write(page, { lines: [unit], size: SMALL, w: 0, h: 0 }, 0, top - 8, "start", "var(--muted)");

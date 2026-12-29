@@ -1075,8 +1075,9 @@ _OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
         "glimmer",
     }
 )
-_GO_ACTION_RE = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.DOTALL)
-_GO_SYSTEM = r"[$.]\w*system\w*"
+# A remote server sends the template, so no pattern here may backtrack over long input.
+_GO_SYSTEM = r"[$.](?=\w*system)\w+"
+_GO_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?')
 _GO_NO_SYSTEM_RE = re.compile(rf'\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_SYSTEM}\s+""', re.IGNORECASE)
 
 
@@ -1089,9 +1090,14 @@ def _go_template_has_a_prompt(template: Any) -> bool:
 
     blocks: list[str] = []
     end = 0
-    for action in _GO_ACTION_RE.finditer(template):
-        text, end, code = template[end : action.start()], action.end(), action.group(1)
-        words = [text, *re.findall(r'"((?:[^"\\]|\\.)*)"', code)]
+    while (start := template.find("{{", end)) >= 0:
+        close = template.find("}}", start + 2)
+        if close < 0:
+            break
+        text, code = template[end:start], template[start + 2 : close]
+        end = close + 2
+        code = code.removeprefix("-").removesuffix("-").strip()
+        words = [text, *_GO_STRING_RE.findall(code)]
         if "none" in blocks and "tools" not in blocks and any(is_prose(part) for part in words):
             return True
         keyword, _, condition = code.removeprefix("else ").partition(" ")

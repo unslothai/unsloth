@@ -15,6 +15,7 @@ const marks = await import("../src/features/browser/annotate-marks.ts");
 const images = await import("../src/components/assistant-ui/sandbox-html-images.ts");
 const documentAnnotations = await import("../src/features/chat/utils/document-annotations.ts");
 const projectFiles = await import("../src/features/chat/utils/project-files.ts");
+const sandboxFiles = await import("../src/components/assistant-ui/sandbox-files.ts");
 const { useBrowserStore } = store;
 
 const noop = () => undefined;
@@ -110,6 +111,7 @@ test("a text file opened from its card in the chat carries its place", async () 
     "@/lib/api-base": { isTauri: false },
     "@/features/browser": { filesOpenInBrowser: () => true, openFileInBrowser: (file: Props) => void opened.push(file) },
     "./link-context-menu": { FileContextMenu: ({ children }: Props) => children, loadSandboxFile: async () => new Blob(["x"], { type: "text/markdown" }) },
+    "./sandbox-files": sandboxFiles,
   });
   const files = open(view.SandboxFiles, () => ({ sessionId: place.sessionId, files: [{ name: place.file, size: 9 }] }));
   await files.settle();

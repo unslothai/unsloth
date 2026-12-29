@@ -470,7 +470,8 @@ function livePage({ data, close, network }: PageSetup) {
     const height = contentHeight();
     if (height === null) return fill();
     if (height === 0) {
-      if (performance.now() - loadedAt > 1000) fill();
+      // Not for good: the page may still be waiting for what it shows.
+      if (sent !== 400 && performance.now() - loadedAt > 1000) send(400);
       return;
     }
     if (height === innerHeight) steps = 0;

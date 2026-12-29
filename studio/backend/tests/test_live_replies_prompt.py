@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 
 import routes.inference as inference
 import utils.current_date_prompt_settings as date_settings
+from core.inference.external_provider import _ollama_own_prompt
 from models.inference import ChatCompletionRequest, ChatCountTokensRequest
 from utils.live_replies_prompt import fit_live_replies, live_replies_prompt
 
@@ -123,6 +125,34 @@ def test_without_the_field_a_prompt_is_unchanged(local, dates):
 
 
 _NO_PROMPT_TEMPLATE = "{{ .System }}{{ .Prompt }}"
+_OWN_PROMPT_TEMPLATE = (
+    "{{- if .System }}{{ .System }}{{ else }}You are a careful assistant.{{ end }}{{ .Prompt }}"
+)
+
+
+@pytest.mark.parametrize(
+    "template, own",
+    [(_NO_PROMPT_TEMPLATE, ""), (_OWN_PROMPT_TEMPLATE, None)],
+)
+def test_an_ollama_template_says_if_the_model_has_its_own_prompt(template, own):
+    assert _ollama_own_prompt({"template": template}) == own
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{{ " + " " * 100_000,
+        "{{" * 50_000,
+        '{{ "' + '\\"' * 50_000 + " }}",
+        "{{ if ." + "system" * 20_000 + "! }}",
+        "{{ if eq ." + "system" * 20_000 + " x }}",
+    ],
+    ids = ["spaces", "opens", "quotes", "name", "compare"],
+)
+def test_a_servers_malformed_template_is_read_without_a_stall(template):
+    started = time.process_time()
+    assert _ollama_own_prompt({"template": template}) == ""
+    assert time.process_time() - started < 2
 
 
 def test_a_model_that_is_taught_no_pages_keeps_the_tool_that_makes_them(monkeypatch):

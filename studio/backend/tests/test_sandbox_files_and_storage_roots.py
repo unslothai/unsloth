@@ -638,6 +638,28 @@ def test_deeper_files_take_no_row_from_nearer_ones(tmp_path, monkeypatch):
     assert _offered(tools, workdir, before) == sorted(near)[: tools._MAX_REPORTED_FILES]
 
 
+@pytest.mark.parametrize("page", ["site/index.html", "app/apps/web/dist/index.html"])
+def test_a_page_keeps_its_row_among_many_files(tmp_path, monkeypatch, page):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_page1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    _write(workdir, page, *(f"data{n:02}.csv" for n in range(30)))
+    offered = _offered(tools, workdir, before)
+    assert offered[0] == page
+    assert len(offered) == tools._MAX_REPORTED_FILES
+
+
+def test_built_docs_leave_rows_for_the_sources(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    workdir = Path(tools.get_sandbox_workdir("__LOCALID_docs1"))
+    before = tools._snapshot_workdir_files(str(workdir))
+    sources = [f"src/m{n:02}.py" for n in range(10)]
+    _write(workdir, *sources, *(f"build/docs/api/v1/c{n:02}.html" for n in range(40)))
+    offered = _offered(tools, workdir, before)
+    assert set(sources) <= set(offered)
+    assert len(offered) == tools._MAX_REPORTED_FILES
+
+
 @pytest.mark.parametrize("cap", ["_MAX_SNAPSHOT_FILES", "_MAX_SNAPSHOT_DIRS"])
 def test_old_deep_files_a_capped_walk_reaches_later_are_not_offered(tmp_path, monkeypatch, cap):
     tools = _shared_setup_1(monkeypatch, tmp_path)
