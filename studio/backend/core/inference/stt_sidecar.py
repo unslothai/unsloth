@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -1305,6 +1306,21 @@ def _av_open(av, source, **extra):
             raise
         # format = None is PyAV's default; spelling it out keeps the text-encoding lint from flagging Path.open.
         return av.open(source, mode = "r", format = None, **extra)
+
+
+def plain_wav(audio: bytes) -> Optional[memoryview]:
+    try:
+        with wave.open(io.BytesIO(audio)) as clip:
+            layout = (clip.getnchannels(), clip.getsampwidth(), clip.getframerate())
+            if (
+                layout != (1, 2, _TARGET_SAMPLE_RATE)
+                or not 0 < clip.getnframes() <= _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
+            ):
+                return None
+            pcm = clip.readframes(clip.getnframes())
+    except (EOFError, RuntimeError, ValueError, wave.Error):
+        return None
+    return memoryview(pcm).cast("h") if pcm and len(pcm) % 2 == 0 else None
 
 
 def _decode_audio_bounded(audio: bytes, cancel_event = None):

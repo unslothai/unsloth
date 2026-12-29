@@ -6254,13 +6254,27 @@ _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
 )
 
 
+_classifying_user_folder: "ContextVar" = ContextVar(
+    "unsloth_classifying_user_folder", default = lambda: None
+)
+
+
 @contextlib.contextmanager
-def classifying_under(sandbox_level: "str | None"):
+def classifying_under(sandbox_level: "str | None", session_id: "str | None" = None):
     token = _classifying_sandbox_level.set(sandbox_level)
+    # Looked up at most once per call: a script can name hundreds of paths.
+    folder_token = _classifying_user_folder.set(
+        functools.cache(functools.partial(_user_folder, session_id))
+    )
     try:
         yield
     finally:
+        _classifying_user_folder.reset(folder_token)
         _classifying_sandbox_level.reset(token)
+
+
+def classified_user_folder() -> "str | None":
+    return _classifying_user_folder.get()()
 
 
 class PythonCallAnalyses:
@@ -12476,19 +12490,23 @@ def _project_workdir_for(session_id: "str | None") -> "str | None":
     return _get_project_workdir(session_id)
 
 
-def session_runs_in_user_folder(session_id: "str | None") -> bool:
+def _user_folder(session_id: "str | None") -> "str | None":
     if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
+        return None
     try:
         from storage.studio_db import available_project_working_folder, get_chat_project
 
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
         if not available_project_working_folder(project):
-            return False
+            return None
         workdir = _project_workdir_for(session_id)
-        return bool(workdir) and _is_user_project_folder(session_id, workdir)
+        return workdir if workdir and _is_user_project_folder(session_id, workdir) else None
     except Exception:
-        return False
+        return None
+
+
+def session_runs_in_user_folder(session_id: "str | None") -> bool:
+    return _user_folder(session_id) is not None
 
 
 def _get_project_workdir(session_id: str) -> str | None:

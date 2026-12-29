@@ -235,7 +235,12 @@ export function useChatAudioUpload({
           return;
         }
         try {
-          const status = await fetchSttStatus(undefined, targetModel, signal);
+          const status = await fetchSttStatus(
+            undefined,
+            targetModel,
+            signal,
+            target.engine,
+          );
           // status tracks rows; a pinned quant is ready only when its own files are
           const quantDownloaded = await sttQuantDownloaded(
             targetModel,
