@@ -242,7 +242,7 @@ def refuse_packed_merge(
 
 
 def _unchanged_checkpoint_folder(model, token = None):
-    from .._loaded_weights import names_other_weights
+    from unsloth._loaded_weights import names_other_weights
     from ..save import _attached_mtp_head, _vocab_resized_since_load
 
     if getattr(model, "_unsloth_full_finetuning", False) or getattr(

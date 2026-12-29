@@ -5244,7 +5244,7 @@ def _staged_checkpoint_copy_bytes(
         if not _gguf_reuses_loaded_checkpoint(model, state_dict):
             return 0
         source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
-        from ._loaded_weights import loaded_weights
+        from unsloth._loaded_weights import loaded_weights
 
         unused = (loaded_weights(model, source) or ((), None, ()))[2]
         linked = []
@@ -5287,7 +5287,7 @@ def _stage_reused_checkpoint(
 ):
     """Links weights and very large files, copies the rest: later steps rewrite those, and links would alter the source."""
     import tempfile
-    from ._loaded_weights import link_or_copy, loaded_weights, write_plain_index
+    from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
 
     # A relative source would make every symlink below resolve against the staging folder.
     source = os.path.abspath(source)
@@ -8704,7 +8704,7 @@ def _links_to_the_loaded_weights(model, folder):
     """(folder, temporary folder to remove): the checkpoint with only the loaded weights, under their usual names."""
     import tempfile
 
-    from ._loaded_weights import link_or_copy, loaded_weights, write_plain_index
+    from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
 
     folder = os.path.abspath(folder)
     files, index, others = loaded_weights(model, folder)
@@ -8747,7 +8747,7 @@ def _subfolder_merge_base(
     in_place = False,
 ):
     """The local folder to merge into, for a model loaded from a subfolder, a variant or a file its config names."""
-    from ._loaded_weights import loaded_weights, names_other_weights
+    from unsloth._loaded_weights import loaded_weights, names_other_weights
 
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     picked = names_other_weights(model)
