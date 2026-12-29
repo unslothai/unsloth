@@ -242,8 +242,8 @@ def test_one_load_asks_for_the_host_links_once(monkeypatch):
 def test_a_link_narrower_than_its_maximum_is_asked_for_again(monkeypatch):
     from utils.hardware import gpu_query
 
-    resting, working = "0, 4, 16, 4\n", "0, 4, 16, 16\n"
-    answers, asked = [resting, resting, working], []
+    resting, unread, working = "0, 4, 16, 4\n", "0, 4, 16, [N/A]\n", "0, 4, 16, 16\n"
+    answers, asked = [unread, resting, resting, working], []
 
     def run(argv, **_kwargs):
         asked.append(argv[1])
@@ -252,9 +252,10 @@ def test_a_link_narrower_than_its_maximum_is_asked_for_again(monkeypatch):
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
     links = LlamaCppBackend._nvidia_host_links
     with lc._load_probe_memo_scope():
+        assert links() == pytest.approx({0: 31.504})
         assert links() == links() == pytest.approx({0: 7.876})
         assert links() == links() == pytest.approx({0: 31.504})
-    assert len(asked) == 3
+    assert len(asked) == 4
     assert all("pcie.link.gen.max" in q and "gen.current" not in q for q in asked)
 
 

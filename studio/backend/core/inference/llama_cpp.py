@@ -30530,9 +30530,11 @@ class LlamaCppBackend:
         for parts in nvidia.query_rows(fields, timeout = 10) or ():
             try:
                 lanes = int(parts[2])
-                if len(parts) > 3 and parts[3].isdigit() and 0 < int(parts[3]) < lanes:
-                    # A smaller slot, or a card at rest that widens the link once it works: ask again.
-                    lanes, lasting = int(parts[3]), False
+                now = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+                # Narrower: a smaller slot, or a card at rest that widens the link once it works.
+                lasting = lasting and now == lanes
+                if 0 < now < lanes:
+                    lanes = now
                 links[int(parts[0])] = _PCIE_LANE_GBPS[int(parts[1])] * lanes
             except (IndexError, KeyError, ValueError):
                 lasting = False
