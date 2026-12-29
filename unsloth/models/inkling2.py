@@ -577,15 +577,11 @@ def save_inkling2_merged_16bit(
             revision = revision,
         )
     index_path = os.path.join(source, "model.safetensors.index.json")
-    single, weight_map = os.path.join(source, "model.safetensors"), {}
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             weight_map = json.load(f)["weight_map"]
-    # A single file the index does not name is another save, the one transformers loaded.
-    if not weight_map or (
-        os.path.exists(single) and "model.safetensors" not in weight_map.values()
-    ):
-        with safe_open(single, "pt") as f:
+    else:
+        with safe_open(os.path.join(source, "model.safetensors"), "pt") as f:
             weight_map = {k: "model.safetensors" for k in f.keys()}
     from unsloth_zoo.saving_utils import _shard_name_stays_inside
 
