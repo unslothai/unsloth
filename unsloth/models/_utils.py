@@ -9506,6 +9506,25 @@ def _call_forwards_count(node, call):
     )
 
 
+def _head_forward(head):
+    """The model's own forward, below every wrapper: `__wrapped__`, or the marks of wrappers accelerate must not peel."""
+    forward = getattr(head, "forward", None)
+    for _ in range(16):
+        if forward is None:
+            return None
+        forward = inspect.unwrap(forward)
+        inner = getattr(forward, "_unsloth_wrapped_forward", None)
+        if (
+            inner is None
+            and getattr(forward, "__name__", None) == "_bf16_autocast_instance_forward"
+        ):
+            inner = getattr(head, "__dict__", {}).get("_unsloth_autocast_orig_forward")
+        if inner is None:
+            return forward
+        forward = inner
+    raise ValueError("wrapper loop")
+
+
 def _forward_function_node(forward, depth = 0):
     try:
         forward = inspect.unwrap(forward)
@@ -9738,7 +9757,10 @@ def _forward_consumes_num_items_in_batch(head):
     """True: every loss call gets the count. False: micro-batch mean. None: mixed or cannot tell."""
     if head is None:
         return None
-    forward = getattr(head, "forward", None)
+    try:
+        forward = _head_forward(head)
+    except ValueError:
+        return None
     resolved = _forward_function_node(forward) if forward is not None else None
     if resolved is None:
         return None
@@ -10366,9 +10388,8 @@ def _forward_ignores_num_items_in_batch(model):
     if m is None:
         return None
     # Trainer inspects and calls the instance forward, which accelerate hooks and loaders replace.
-    forward = getattr(m, "forward", None)
     try:
-        forward = inspect.unwrap(forward) if forward is not None else None
+        forward = _head_forward(m)
     except ValueError:
         return None
     try:
