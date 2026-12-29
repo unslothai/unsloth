@@ -152,6 +152,9 @@ const savedCard = (voice: AudioVoice): VoiceCard => ({
 });
 
 const PREVIEW_LETTERS = 160;
+/** Up to here a text is read at every letter, a longer one at a pause in the typing. */
+const LONG_TEXT = 20_000;
+const PAUSE_MS = 300;
 
 function firstLines(story: Story): Map<string, string> {
   const lines = new Map<string, string>();
@@ -189,12 +192,20 @@ export function StoryStage({
   const kept = useStoryDesk((state) => state.voices);
   const running = run.phase === "making" || run.phase === "joining";
   const page = running && run.job ? run.job.text : text;
-  const read = useDeferredValue(page);
+  const empty = page.trim() === "";
+  const [editing, setEditing] = useState(false);
+  const writing = !running && (editing || empty);
+  const [before, setBefore] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every letter starts the pause again
+  useEffect(() => {
+    if (before === null) return;
+    const timer = setTimeout(() => setBefore(null), PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [before, text]);
+  const read = useDeferredValue(writing && before !== null ? before : page);
   useEffect(() => deskFor(read), [read]);
   const story = useMemo(() => readStory(read, choices, added), [read, choices, added]);
   const sense = useMemo(() => wordSense(read), [read]);
-  const empty = page.trim() === "";
-  const [editing, setEditing] = useState(false);
   const [atEnd, setAtEnd] = useState(0);
   const [word, setWord] = useState<PickedWord | null>(null);
   const [sayings, setSayings] = useState<readonly Pronunciation[]>([]);
@@ -242,7 +253,7 @@ export function StoryStage({
   );
   const colours = useMemo(() => castColours(everyone), [everyone]);
   const lines = useMemo(() => firstLines(story), [story]);
-  const title = story.title ?? (clipTitle(read) || says.name);
+  const title = useMemo(() => story.title ?? (clipTitle(read) || says.name), [story, read, says]);
   const many = story.chapters.length > 1;
   const out = useMemo(
     () => new Set(many ? chapterKeys(story).flatMap((key, i) => (skipped.includes(key) ? [i] : [])) : []),
@@ -258,6 +269,12 @@ export function StoryStage({
     }),
     [read, host.model, host.voiceOption, sayings, story, reading, title, out],
   );
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!asked.current || read !== page) return;
+    asked.current = false;
+    readTheStory(job);
+  }, [read, page, job]);
 
   const hear = useHear(host.model, host.voiceOption, sayings, host.onGetVoices);
   const list: VoiceList = {
@@ -344,7 +361,6 @@ export function StoryStage({
   const onSide = size.height < 480 && size.width >= 600;
   const narrow = size.width < 720 && !onSide;
   const tight = size.width < 1100;
-  const writing = !running && (editing || empty);
   useEffect(() => {
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
     if (!writing) keepVoices(cast.voices);
@@ -594,6 +610,7 @@ export function StoryStage({
                     atEnd={atEnd}
                     onText={(next, pasted) => {
                       if (empty && !pasted) setEditing(true);
+                      setBefore((had) => (pasted || next.length <= LONG_TEXT ? null : (had ?? page)));
                       onText(next);
                       if (empty && pasted) toTop();
                     }}
@@ -674,7 +691,8 @@ export function StoryStage({
                   onRead={() => {
                     setEditing(false);
                     setWord(null);
-                    readTheStory(job);
+                    if (read === page) readTheStory(job);
+                    else asked.current = true;
                   }}
                 />
               </footer>

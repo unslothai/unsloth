@@ -266,26 +266,55 @@ def h3_host_released_floor_enabled() -> bool:
     )
 
 
-def h3_released_set_gb() -> float:
-    """What a streamed int8 load needs before the host copies its card gives back are taken off."""
+def h3_small_plan_exists() -> bool:
     from utils.paths.path_utils import _is_wsl
-
     value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
     # WSL2 is unmeasured: there card memory counts against the PC's RAM too.
-    if (
-        value in ("0", "off", "false", "no")
-        or _is_wsl()
-        or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-    ):
-        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-    return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
+    return value not in ("0", "off", "false", "no") and not _is_wsl()
 
 
-def _h3_budgeted_pins_apply() -> bool:
+# Settled by the load that places its weights, and kept for its clips: pins, blocks and RAM limits belong together.
+_small_plan_by_free_ram = False
+
+
+def h3_settle_small_plan(small: bool) -> None:
+    global _small_plan_by_free_ram
+    _small_plan_by_free_ram = bool(small)
+
+
+def h3_released_set_gb(small: Optional[bool] = None) -> float:
+    if small is None:
+        small = (
+            _small_plan_by_free_ram
+            or h3_host_total_bytes() / 1e9 < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+        )
+    if small and h3_small_plan_exists():
+        return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
+    return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+
+
+def h3_small_plan_wanted(
+    capacity_gb: float,
+    released_gb: float,
+    adapter_gb: float = 0.0,
+) -> Optional[bool]:
+    """None: neither plan has the RAM. The 0.5 GB margins: a clip finds up to 1 GB less than its load did."""
+    whole = h3_released_host_ram_gb(released_gb, 0.0, adapter_gb = adapter_gb, small = False)
+    if capacity_gb >= whole + 0.5 or not h3_small_host(True):
+        return False
+    need_gb = h3_released_host_ram_gb(
+        released_gb, adapter_gb = adapter_gb, budgeted_pins = True, small = True
+    )
+    if need_gb < whole and capacity_gb + 0.5 >= need_gb:
+        return True
+    return False if capacity_gb + 0.5 >= whole else None
+
+
+def _h3_budgeted_pins_apply(small: Optional[bool] = None) -> bool:
     from .diffusion_prequant import prequant_mmap_enabled
 
     # Unmapped, an unpinned block is a private copy too.
-    return h3_small_host() and prequant_mmap_enabled("cuda")
+    return h3_small_host(small) and prequant_mmap_enabled("cuda")
 
 
 def h3_budgeted_pins_spare_bytes() -> int:
@@ -304,15 +333,16 @@ def h3_released_host_ram_gb(
     *,
     adapter_gb: float = 0.0,
     budgeted_pins: bool = False,
+    small: Optional[bool] = None,
 ) -> float:
     """``clip_gb``: frames beyond the default clip's, in RAM twice at most (the frames and the encoder's queue)."""
     whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb + adapter_gb
     lowered = whole
     kept = released_gb >= H3_RELEASED_SET_MIN_GB
     if kept:
-        lowered = h3_released_set_gb() - released_gb + adapter_gb
+        lowered = h3_released_set_gb(small) - released_gb + adapter_gb
     # A load keeping that much on the card never copies it; only the line above judges its clips.
-    if budgeted_pins and not (kept and clip_gb is None) and _h3_budgeted_pins_apply():
+    if budgeted_pins and not (kept and clip_gb is None) and _h3_budgeted_pins_apply(small):
         slack = 0.0 if clip_gb is None else H3_BUDGETED_PINS_CLIP_SLACK_GB
         lowered = min(lowered, H3_BUDGETED_PINS_GB - slack + adapter_gb)
     if lowered == whole:
@@ -320,10 +350,10 @@ def h3_released_host_ram_gb(
     return min(whole, max(lowered + 2 * (clip_gb or 0.0), H3_RELEASED_SET_LEAST_GB))
 
 
-def h3_small_host() -> bool:
+def h3_small_host(small: Optional[bool] = None) -> bool:
     return (
         h3_host_released_floor_enabled()
-        and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+        and h3_released_set_gb(small) < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     )
 
 
@@ -633,8 +663,10 @@ def h3_diffusers_preload_host_shortfall(
     released_gb: Optional[float] = None,
     adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
+    large_pc_small_plan: Optional[bool] = None,
 ) -> Optional[str]:
-    """released_gb lowers the floor, but then only free RAM counts: so small a host is killed if others hold the rest."""
+    """With released_gb only free RAM counts: so small a host is killed if others hold the rest.
+    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -650,12 +682,18 @@ def h3_diffusers_preload_host_shortfall(
         capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
-    if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
+    large = max(total_gb, capacity_gb) + 0.5 >= floor_gb
+    if large and large_pc_small_plan is None:
         return None
     need_gb = floor_gb
     if released_gb is not None:
-        need_gb = h3_released_host_ram_gb(released_gb, adapter_gb = adapter_gb, budgeted_pins = True)
-    if need_gb < floor_gb and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
+        need_gb = h3_released_host_ram_gb(
+            released_gb,
+            adapter_gb = adapter_gb,
+            budgeted_pins = True,
+            small = large_pc_small_plan if large else None,
+        )
+    if (large or need_gb < floor_gb) and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
         if capacity_gb + 0.5 >= need_gb:
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."
@@ -812,9 +850,10 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
-        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+        # The page compares these with the free RAM, by which a larger PC takes the same plan.
+        if not laptop and h3_small_host(True):
             # 16 GB cards report 15.5 to 16.0 GiB.
-            smaller = h3_12gb_tier_applies() and _h3_budgeted_pins_apply()
+            smaller = h3_12gb_tier_applies() and _h3_budgeted_pins_apply(True)
             tiers.append(
                 {
                     "gpu_gb": h3_streamed_card_gib() if smaller else 15.4,

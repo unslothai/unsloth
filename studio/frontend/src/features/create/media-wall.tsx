@@ -93,7 +93,8 @@ import {
   removeExamples,
   useLoadedExampleMarks,
 } from "./example-marks";
-import { useWallStacks } from "./use-wall-stacks";
+import { useRests, useWallStacks } from "./use-wall-stacks";
+import { ViewerPlace } from "./viewer-place";
 import {
   archiveFromWall,
   deleteFromWall,
@@ -807,7 +808,6 @@ export function MediaWall({
   const setViewing = useCreateView((s) => s.setViewing);
   const one: SingleKind = kind === "audio" ? "image" : kind;
   const mixed = useOnlyFavorites();
-  const single = useCreateView((s) => kind !== "audio" && s.single[kind]) && !(toolStart || mixed);
   const asked = useCreateView((s) => s.subject[one]);
   const setSubject = useCreateView((s) => s.setSubject);
   const viewing = useCreateView((s) => s.viewing);
@@ -868,6 +868,14 @@ export function MediaWall({
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
 
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
+  const made = useMemo(
+    () => status !== "ready" || all.some(({ id }) => wallMedia(id) === kind),
+    [all, status, kind],
+  );
+  const single =
+    useCreateView((s) => kind !== "audio" && s.single[kind]) &&
+    (made || running.length > 0 || settling.length > 0) &&
+    !(toolStart || mixed);
   const [news, setNews] = useState("");
   const before = useRef<ReadonlySet<string>>(NOTHING);
   const runs = useCreateView((s) => (kind === "audio" ? 0 : s.runs[kind]));
@@ -973,7 +981,8 @@ export function MediaWall({
   const removed = (examples ?? [])
     .map(({ id }) => id)
     .filter((id) => marks[id] === "removed");
-  const none = items.length === 0;
+  const rests = useRests(active, items.length > 0);
+  const none = items.length === 0 && !rests;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {
     if (!examples || !marked || status !== "ready") return;
@@ -1256,7 +1265,7 @@ export function MediaWall({
       places.indexOf(used ?? "") + shown.length,
     ),
   );
-  const nothing = items.length === 0 && shown.length === 0 && !offered;
+  const nothing = none && shown.length === 0 && !offered;
   const waiting =
     nothing &&
     status !== "error" &&
@@ -1490,15 +1499,19 @@ export function MediaWall({
       </div>
       )}
       {watchedTile && active && (
-        <RunViewer
-          tile={watchedTile}
-          noun={one}
-          keepRailRoom={items.length > 0}
-          onClose={() => setWatched(null)}
-        />
+        <ViewerPlace open={true}>
+          <RunViewer
+            tile={watchedTile}
+            noun={one}
+            keepRailRoom={items.length > 0}
+            onClose={() => setWatched(null)}
+          />
+        </ViewerPlace>
       )}
       {offered && onExample && active && (
-        <ExampleViewer examples={offered} onUse={onExample} />
+        <ViewerPlace open={viewing !== null}>
+          <ExampleViewer examples={offered} onUse={onExample} />
+        </ViewerPlace>
       )}
       {picked.on && (
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">
