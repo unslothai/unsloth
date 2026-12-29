@@ -125,8 +125,8 @@ export function stepConnectedModelInLocalChat(input: {
 }): { checkpoint: string; left: string } {
   const { checkpoint, left, onDevice, listed } = input;
   if (listed && !onDevice) return { checkpoint: checkpoint || left, left: "" };
-  if (!isExternalModelId(checkpoint)) return { checkpoint, left: onDevice ? "" : left };
-  return { checkpoint: "", left: onDevice ? "" : checkpoint };
+  if (!isExternalModelId(checkpoint)) return { checkpoint, left };
+  return { checkpoint: "", left: checkpoint };
 }
 
 export type ChatModelAutoSwitch = { threadId?: string; settled: boolean; loadsEnded?: number };

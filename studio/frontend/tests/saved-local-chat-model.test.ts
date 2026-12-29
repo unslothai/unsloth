@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import * as zustand from "zustand";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -12,7 +13,7 @@ const { store: storage } = installLocalStorageFake();
 storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
-const { stepConnectedModelInLocalChat } = await import("../src/features/chat/components/chat-model-notice-switch.ts");
+const { chatModelLoadedTarget, chatModelSelectableId, resolveChatModelSwitchTarget, stepConnectedModelInLocalChat } = await import("../src/features/chat/components/chat-model-notice-switch.ts");
 const { useChatRuntimeStore, withChatOwnedSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 
 const LOCAL = "unsloth/Qwen3-0.6B-GGUF";
@@ -23,8 +24,8 @@ const step = (checkpoint: string, onDevice: boolean, listed: boolean, left = "")
   stepConnectedModelInLocalChat({ checkpoint, left, onDevice, listed });
 
 test("a chat held with a local model leaves the connected model another chat used", () => {
-  assert.deepEqual(step(CLOUD, true, true), { checkpoint: "", left: "" });
-  assert.deepEqual(step(CLOUD, true, false), { checkpoint: "", left: "" });
+  assert.deepEqual(step(CLOUD, true, true), { checkpoint: "", left: CLOUD });
+  assert.deepEqual(step(CLOUD, true, false), { checkpoint: "", left: CLOUD });
   assert.equal(step(LOCAL, true, true).checkpoint, LOCAL, "a local model may answer for another");
   assert.equal(step("", true, true).checkpoint, "");
 });
@@ -37,7 +38,7 @@ test("while the models on this computer are not listed yet, the chat leaves and 
   const waiting = step(CLOUD, false, false);
   assert.deepEqual(waiting, { checkpoint: "", left: CLOUD });
   assert.deepEqual(step(waiting.checkpoint, false, false, waiting.left), waiting, "a list that never comes changes nothing");
-  assert.deepEqual(step(waiting.checkpoint, true, true, waiting.left), { checkpoint: "", left: "" });
+  assert.deepEqual(step(waiting.checkpoint, true, true, waiting.left), waiting);
   assert.deepEqual(step(waiting.checkpoint, false, true, waiting.left), { checkpoint: CLOUD, left: "" });
   assert.deepEqual(step(LOCAL, false, true, waiting.left), { checkpoint: LOCAL, left: "" }, "a model loaded meanwhile stays");
 });
@@ -61,6 +62,139 @@ function slice(from: string, to: string): string {
   return page.slice(start, page.indexOf(to, start));
 }
 
+test("a chat whose NPU model is known to be deleted stays on the connected model", () => {
+  const { useNpuCatalogStore, npuModelGone } = loadWithStubs<typeof import("../src/features/npu/npu-catalog-store.ts")>(
+    new URL("../src/features/npu/npu-catalog-store.ts", import.meta.url),
+    {
+      zustand,
+      "@/features/auth/account-session": {},
+      "@/lib/downloads-activity": { reportDownloadsActive: () => undefined },
+      "@/lib/toast": {},
+      "./api": {},
+      "./display-name": {},
+      "./npu-download-mirror": {},
+    },
+  );
+  const source = slice("leaveConnectedModelRef.current = (own) => {", "\n  }, [handleCheckpointChange, onDeviceListed");
+  const open = (models: { model_path: string; downloaded: boolean }[] | null) => {
+    useNpuCatalogStore.setState({ models: models as never });
+    const store = { params: { checkpoint: CLOUD }, loadedModels: [], clearCheckpoint: () => (store.params.checkpoint = "") };
+    const scope = {
+      leaveConnectedModelRef: { current: (_own: { modelId: string }) => undefined as void },
+      leftConnectedModelRef: { current: "" },
+      useChatRuntimeStore: { getState: () => store, setState: () => undefined },
+      isExternalModelId: (id: string) => id.startsWith("external::"),
+      isNpuModelId: (id: string) => id.startsWith("lemonade:"),
+      npuModelGone,
+      chatModelLoadedTarget: () => null,
+      chatModelSelectableId: () => null,
+      stepConnectedModelInLocalChat,
+      withChatOwnedSettings: () => ({}),
+      onDeviceModelIds: new Set(),
+      onDeviceListed: true,
+      refresh: async () => undefined,
+    };
+    new Function(...Object.keys(scope), source)(...Object.values(scope));
+    scope.leaveConnectedModelRef.current({ modelId: "lemonade:own" });
+    return store.params.checkpoint;
+  };
+  assert.equal(open(null), "", "an unknown list leaves, as before");
+  assert.equal(open([{ model_path: "lemonade:own", downloaded: true }]), "");
+  assert.equal(open([{ model_path: "lemonade:own", downloaded: false }]), CLOUD);
+  assert.equal(open([]), CLOUD);
+});
+
+type OpenedChat = { listed: boolean; onDevice: string[]; loading: boolean };
+
+function openedChat(first: OpenedChat) {
+  const effects = slice("useEffect(() => {\n    leaveConnectedModelRef.current = (own)", "\n\n  const inventoryRefreshStartedRef");
+  const store = { params: { checkpoint: CLOUD }, loadedModels: [], clearCheckpoint: () => (store.params.checkpoint = "") };
+  const picks = { current: 0 };
+  const seen: { deps: unknown[]; stop?: () => void }[] = [];
+  let slot = 0;
+  let ids = new Set<string>();
+  const refs = {
+    leaveConnectedModelRef: { current: () => undefined },
+    leftConnectedModelRef: { current: "" },
+    restoreNewChatModelRef: { current: () => undefined },
+    picksAtOpenRef: { current: 0 },
+    userPickCountRef: picks,
+  };
+  const render = async ({ listed, onDevice, loading }: OpenedChat) => {
+    if (onDevice.join() !== [...ids].join()) ids = new Set(onDevice);
+    slot = 0;
+    const scope = {
+      ...refs,
+      useEffect: (run: () => (() => void) | undefined, deps: unknown[]) => {
+        const last = seen[slot];
+        if (!last || deps.some((dep, i) => dep !== last.deps[i])) {
+          last?.stop?.();
+          seen[slot] = { deps, stop: run() };
+        }
+        slot += 1;
+      },
+      useChatRuntimeStore: { getState: () => store, setState: () => undefined },
+      isExternalModelId: (id: string) => id.startsWith("external::"),
+      isNpuModelId: () => false,
+      chatModelLoadedTarget,
+      chatModelSelectableId,
+      resolveChatModelSwitchTarget,
+      stepConnectedModelInLocalChat,
+      withChatOwnedSettings: () => ({}),
+      persistChatModelSelection: { whenSettled: async () => undefined },
+      getStoredChatThread: async () => ({ modelId: LOCAL }),
+      onlyOwnModelsAnswer: async () => false,
+      handleCheckpointChange: select,
+      refresh,
+      noticeOpenKey: "chat",
+      modelOperationInProgress: loading,
+      onDeviceListed: listed,
+      onDeviceModelIds: ids,
+    };
+    new Function(...Object.keys(scope), effects)(...Object.values(scope));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return store.params.checkpoint;
+  };
+  const select = (id: string) => (store.params.checkpoint = id);
+  const refresh = async () => undefined;
+  const pick = (id: string) => {
+    picks.current += 1;
+    store.params.checkpoint = id;
+  };
+  return { opened: render(first), render, pick, select: select };
+}
+
+test("a chat opened on an outdated list gets its connected model back once the new list lacks its own", async () => {
+  const old = { listed: true, onDevice: [LOCAL], loading: false };
+  const now = { ...old, onDevice: [] };
+  const never = openedChat({ ...now, listed: false });
+  assert.equal(await never.opened, "");
+  assert.equal(await never.render(now), CLOUD, "a list read for the first time");
+
+  const gone = openedChat(old);
+  assert.equal(await gone.opened, "");
+  assert.equal(await gone.render(now), CLOUD);
+
+  const kept = openedChat(old);
+  await kept.opened;
+  assert.equal(await kept.render({ ...old, onDevice: [LOCAL, "other/model"] }), "");
+
+  for (const id of ["external::openai::other", "other/model"]) {
+    const picked = openedChat(old);
+    await picked.opened;
+    picked.pick(id);
+    assert.equal(await picked.render(now), id, "a model picked by hand stays");
+  }
+
+  const loaded = openedChat(old);
+  await loaded.opened;
+  await loaded.render({ ...old, loading: true });
+  loaded.select("other/model");
+  assert.equal(await loaded.render({ ...now, loading: false }), "other/model", "a loaded model stays");
+  loaded.select("");
+  assert.equal(await loaded.render({ ...now, onDevice: ["other/model"] }), "", "a load ends the way back");
+});
+
 test("opening a saved chat checks its model again when the lists arrive, and never after a pick", () => {
   const leave = slice("leaveConnectedModelRef.current = (own) => {", "[handleCheckpointChange, onDeviceListed");
   assert.match(leave, /store\.clearCheckpoint\(\{ persist: false, preserveChatRuns: true \}\);/);
@@ -72,7 +206,7 @@ test("opening a saved chat checks its model again when the lists arrive, and nev
     "a pick still being saved is this chat's model",
   );
   assert.match(opened, /if \(!thread \|\| !asOpened\(\)\) return;[\s\S]*leaveConnectedModelRef\.current\(own\);/);
-  assert.match(opened, /\[noticeOpenKey, modelOperationInProgress, onDeviceListed\]/);
+  assert.match(opened, /\[noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds\]/);
   assert.match(page, /if \(modelOperationInProgress\) leftConnectedModelRef\.current = "";/);
   assert.match(slice("const handleAutoSwitchToChatModel", "\n  );\n"), /if \(wanted\(\)\) leaveConnectedModelRef\.current\(target\);/);
 });
