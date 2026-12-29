@@ -22,7 +22,7 @@ import {
   samplingSaveStatus,
 } from "../lib/sampling-memory";
 import type { modelOnPage } from "../stores/chat-runtime-store";
-import type { threadCapturesSampling, useRunSettingsStore } from "../stores/compare-settings-store";
+import type { samplingPlace, threadCapturesSampling, useRunSettingsStore } from "../stores/compare-settings-store";
 import type { InferenceStatusResponse } from "../types/api";
 import type { InferenceParams } from "../types/runtime";
 import type { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
@@ -36,6 +36,7 @@ type Deps = {
   qwenThinking: typeof resolveQwenThinkingParams;
   modelOf: typeof modelOnPage;
   chatHoldsSampling: typeof threadCapturesSampling;
+  placeOf: typeof samplingPlace;
   readsThinking: (modelId: string) => Promise<boolean | null>;
 };
 
@@ -56,6 +57,7 @@ export default function SamplingFooter({
   qwenThinking,
   modelOf,
   chatHoldsSampling,
+  placeOf,
   readsThinking,
 }: Deps) {
   const t = useT();
@@ -212,10 +214,13 @@ export default function SamplingFooter({
   // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = async () => {
     const waiting = (waitingSave = {});
+    const clicked = placeOf();
     setSaveAfterLoad(true);
     const arrived = await whenLoaded();
     if (waitingSave !== waiting) return;
-    if (arrived) await save();
+    const now = placeOf();
+    if (arrived && (now.id === clicked.id || !(now.own || clicked.own))) await save();
+    else if (arrived) notify.error(translate("chatExtras.samplingFooter.saveFailed"));
     setSaveAfterLoad(false);
   };
 

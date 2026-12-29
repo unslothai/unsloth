@@ -143,7 +143,7 @@ import {
   modelOnPage,
   UNLIMITED_TOOL_CALLS,
 } from "./stores/chat-runtime-store";
-import { inheritedSystemPrompt, threadCapturesSampling, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
+import { inheritedSystemPrompt, samplingPlace, threadCapturesSampling, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -1700,6 +1700,7 @@ export function ChatSettingsPanel({
                   qwenThinking={resolveQwenThinkingParams}
                   modelOf={modelOnPage}
                   chatHoldsSampling={threadCapturesSampling}
+                  placeOf={samplingPlace}
                   readsThinking={fetchTemplateReasoningSupport}
                 />
               </Suspense>
