@@ -283,6 +283,7 @@ import {
   startsNewCodexToolRound,
   type CodexReasoningLedger,
 } from "../codex-reasoning";
+import { type ClaudeSteps, claudeStepFor, withClaudeStep } from "../claude-steps";
 import {
   toolModelNoteTarget,
   toolModelSuffixExtraContent,
@@ -1750,6 +1751,7 @@ function expandGeminiContinuationReplay(
 function serializeAssistantReplayMessages(
   message: RunMessage,
   includeReasoningContent = false,
+  replayClaude = false,
 ): SerializedMessage[] {
   if (isAnthropicRefusalMessage(message)) {
     return [];
@@ -1836,20 +1838,42 @@ function serializeAssistantReplayMessages(
     }
 
     if (hasToolCalls) {
+      const callIds = pendingToolCalls.map((call) => call.id);
       setAssistantCodexReasoning(
         assistantMessage,
-        codexReasoningForToolCalls(
-          codexReasoning,
-          pendingToolCalls.map((call) => call.id),
-        ),
+        codexReasoningForToolCalls(codexReasoning, callIds),
       );
       setAssistantOpenAIResponsesReasoning(
         assistantMessage,
-        codexReasoningForToolCalls(
-          openAIResponsesReasoning,
-          pendingToolCalls.map((call) => call.id),
-        ),
+        codexReasoningForToolCalls(openAIResponsesReasoning, callIds),
       );
+      const claudeStep = replayClaude && claudeStepFor(
+        (message as { metadata?: unknown }).metadata,
+        callIds,
+      );
+      if (claudeStep) {
+        if (!Array.isArray(claudeStep)) {
+          if (claudeStep.partial) {
+            messages.push(
+              { role: "assistant", content: claudeStep.partial },
+              { role: "user", content: CONTINUE_INSTRUCTION },
+            );
+          }
+          for (const { text, blocks, prompt } of claudeStep.nudges ?? []) {
+            messages.push(
+              { role: "assistant", content: text, extra_content: { anthropic: { content: blocks } } },
+              { role: "user", content: prompt },
+            );
+          }
+          assistantMessage.content = claudeStep.blocks
+            .filter((block) => block.type === "text")
+            .map((block) => block.text).join("") || null;
+        }
+        assistantMessage.extra_content = {
+          ...(assistantMessage.extra_content as object | undefined),
+          anthropic: { content: Array.isArray(claudeStep) ? claudeStep : claudeStep.blocks },
+        };
+      }
     }
 
     messages.push(assistantMessage);
@@ -1958,6 +1982,7 @@ function toOpenAIMessages(
   message: RunMessage,
   includeReasoningContent = false,
   expandGeminiContinuations = false,
+  replayClaude = false,
 ): SerializedMessage[] {
   message = modelVisibleMessage(message);
   if (
@@ -1971,7 +1996,7 @@ function toOpenAIMessages(
   if (message.role === "assistant") {
     const serialized = fillStoppedAssistantReplay(
       message,
-      serializeAssistantReplayMessages(message, includeReasoningContent),
+      serializeAssistantReplayMessages(message, includeReasoningContent, replayClaude),
     );
     return expandGeminiContinuations
       ? expandGeminiContinuationReplay(message, serialized)
@@ -6224,6 +6249,7 @@ export function createOpenAIStreamAdapter(
             message,
             replayReasoning,
             isGeminiApiProviderType(externalProvider?.providerType),
+            externalProvider?.providerType === "anthropic",
           );
           const [turn] = serialized;
           if (lonePicture && message.id === lonePicture.id && Array.isArray(turn?.content)) {
@@ -6338,11 +6364,12 @@ export function createOpenAIStreamAdapter(
             providerCompactionTargetConnectionKey,
           )
         : null;
-      // The run's messages stop at the user turn, so the partial is appended here for the backend to resume.
+      let claudePartial: string | undefined;
       if (continuation && resumesText) {
         const resumedPartial = characterRun
           ? characterRun.prefill(continuation.partial)
           : continuation.partial;
+        if (externalProvider?.providerType === "anthropic") claudePartial = resumedPartial;
         const geminiReplayTurns =
           isGeminiApiProviderType(externalProvider?.providerType)
             ? continuation.geminiReplayTurns
@@ -6887,6 +6914,7 @@ export function createOpenAIStreamAdapter(
           readOpenAIResponsesReasoning(carriedTurn?.metadata)?.byToolCall ?? {},
       };
       let codexRoundToolCallIds: string[] = [];
+      let claudeSteps = carriedCustom?.claudeSteps as ClaudeSteps | undefined;
       let contextTruncation: OpenAIChatChunk["context_truncated"];
       let compactionMarkers = carriedCustom?.compactionMarkers as
         | CompactionMarker[]
@@ -6934,6 +6962,7 @@ export function createOpenAIStreamAdapter(
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
         openaiResponsesReasoning: openAIResponsesReasoningLedger,
+        claudeSteps,
         contextTruncation,
         compactionMarkers,
         providerCompaction,
@@ -9340,6 +9369,12 @@ export function createOpenAIStreamAdapter(
                   );
                   replayStateChanged = true;
                 }
+                const steps = withClaudeStep(claudeSteps, extraRecord, claudePartial);
+                if (steps !== claudeSteps) {
+                  claudePartial = undefined;
+                  replayStateChanged = true;
+                  claudeSteps = steps;
+                }
               }
 
               if (chunk.choices?.[0]?.finish_reason) {
@@ -10101,6 +10136,7 @@ export function createOpenAIStreamAdapter(
 
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
+              claudeSteps,
               reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
@@ -10294,6 +10330,7 @@ export function createOpenAIStreamAdapter(
               timing: partialTiming,
               custom: {
                 ...reasoningDurationTracker.metadata(),
+                claudeSteps,
                 contextTruncation,
                 compactionMarkers,
                 providerCompaction,

@@ -33476,7 +33476,7 @@ _INPUT_DOCUMENT_PROVIDERS = frozenset({"anthropic", "openai"})
 
 # Frontend ids "<provider id>:<uuid4>" are 66 chars; OpenAI caps call ids at 64.
 _MINTED_TOOL_CALL_ID_SUFFIX = _re.compile(
-    r":[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    r":[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?::\d+)?$"
 )
 
 # Mistral requires replayed tool-call ids to match ^[a-zA-Z0-9]{9}$.
