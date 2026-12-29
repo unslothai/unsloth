@@ -2413,7 +2413,7 @@ def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> No
         if not isinstance(content, StoredJson):
             parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
             continue
-        # Only strings and nulls come before it, with their quotes escaped: the first match is the field.
+        # Only strings and nulls precede it, with quotes escaped: the first match is the field.
         around = _MESSAGE_JSON.dump_json(
             message.model_copy(update = {"content": None}), by_alias = True
         )
@@ -2444,7 +2444,7 @@ def get_thread_messages(
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     if page_bytes is not None:
-        # A tab opened before messages:after existed asks with `after`; ignored, it would ask forever.
+        # Old tabs ask with `after` here; ignoring it would make them ask forever.
         return _messages_page(thread_id, after, page_bytes)
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
@@ -2472,14 +2472,12 @@ class ChatMessagesAfterRequest(BaseModel):
     pageBytes: int = Field(ge = 1)
 
 
-# Not a query of the GET: on Desktop every new address costs a preflight.
 @router.post("/threads/{thread_id}/messages:after")
 def get_thread_messages_after(
     thread_id: str,
     payload: ChatMessagesAfterRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """The pages after the first one, as GET answers with pageBytes."""
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     return _messages_page(thread_id, payload.after, payload.pageBytes)

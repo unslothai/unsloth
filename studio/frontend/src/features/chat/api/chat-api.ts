@@ -1856,7 +1856,6 @@ async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> 
   return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
 }
 
-/** Null: no such chat, or not on this server. */
 async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
   const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
   const askAfter = (after: string) =>
@@ -1868,14 +1867,12 @@ async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | nu
   let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
   for (;;) {
     const response = await asked;
-    // 405: the page's own catch-all GET route matches the address.
     if (response.status === 404 || response.status === 405) {
       yield null;
       return;
     }
     const after = response.headers?.get(CHAT_AFTER_HEADER);
     const next = after ? askAfter(decodeURIComponent(after)) : undefined;
-    // This page may fail before anyone waits for the next one.
     next?.catch(() => undefined);
     const page = await parseMessagesPage<MessagesPage>(response);
     yield page;
@@ -1927,7 +1924,6 @@ async function readMessages(threadId: string): Promise<MessagesRead> {
   let same = true;
   for await (const page of messagePages(threadId)) {
     if (!page) return (first && (await fetchAllMessages(threadId))) ?? { messages: [] };
-    // An older server ignores the query and sends everything, without `more`.
     if (!first && !page.more) return page;
     first ??= page;
     hold(messages, page);
