@@ -46,7 +46,6 @@ def _publish_manager(monkeypatch, seen):
     monkeypatch.setattr(
         data_recipe_jobs_routes,
         "publish_recipe_dataset",
-        # **kwargs keeps the stub from going stale when the route grows an argument.
         lambda *, artifact_path, repo_id, description, hf_token, private, **kwargs: (
             seen.update(token = hf_token, **kwargs)
             or f"{kwargs.get('link_endpoint') or OFFICIAL_HF}/datasets/{repo_id}"
@@ -55,8 +54,6 @@ def _publish_manager(monkeypatch, seen):
 
 
 def test_publish_refuses_an_api_key_without_a_token(monkeypatch):
-    """The hole this PR exists for: publish_recipe_dataset passes the token straight to
-    HuggingFaceHubClient and card.push_to_hub, so None publishes as the host's login."""
     _publish_manager(monkeypatch, {})
     response = TestClient(_app(via_api_key = True)).post(
         "/api/data-recipe/jobs/job-1/publish",
@@ -136,7 +133,6 @@ def test_push_with_a_token_reaches_the_backend_unchanged(monkeypatch, endpoint, 
 def test_a_local_export_carries_the_callers_identity(
     monkeypatch, endpoint, method, extra, via_api_key, expected
 ):
-    """No push, but a local GGUF export fetches its base and imatrix from the Hub, so it needs a token."""
     backend = _backend(monkeypatch, method)
     response = TestClient(_app(via_api_key)).post(
         endpoint, json = {"save_directory": "/tmp/x", "push_to_hub": False, **extra}
@@ -172,9 +168,7 @@ def test_load_checkpoint_forwards_the_policy(
 
 @pytest.fixture
 def worker_in_process(monkeypatch):
-    """Let run_export_process run here without it taking over the pytest process:
-    _setup_log_capture dup2s pipes over fds 1 and 2 with no teardown, and
-    UNSLOTH_OFFLINE_PROBE keeps a live Hub request out of a unit test."""
+    """Log capture dup2s over fds 1 and 2 with no teardown; the env var blocks a live Hub probe."""
     from core.export import worker
 
     monkeypatch.setattr(worker, "_setup_log_capture", lambda resp_queue: None)
@@ -231,8 +225,6 @@ def test_the_worker_environment_matches_the_callers_policy(
 def test_a_non_ambient_worker_holds_no_credential_for_the_next_caller(
     monkeypatch, worker_in_process
 ):
-    """One worker serves many callers, so a credential in its environment is a credential
-    in the ambient position for whoever exports next, the caller's own included."""
     import os
 
     worker = worker_in_process
@@ -281,7 +273,6 @@ def test_a_non_ambient_worker_holds_no_credential_for_the_next_caller(
 
 
 def test_an_old_orchestrator_config_keeps_the_previous_behaviour(monkeypatch, worker_in_process):
-    """A config from before this change has neither key; it must read as ambient."""
     import os
 
     worker = worker_in_process
@@ -314,8 +305,7 @@ def test_an_old_orchestrator_config_keeps_the_previous_behaviour(monkeypatch, wo
 def test_the_load_preflight_runs_under_the_callers_credential(
     monkeypatch, allow_ambient, caller_token, expected
 ):
-    """model_config's shared-cache guards read is_anonymous(), so a plain None walks past
-    them; every preflight helper but tier detection gets the same canonical value."""
+    """model_config's shared-cache guards read is_anonymous(), so a plain None walks past them."""
     from core.export import worker
     from utils import security as security_pkg
     from utils import transformers_version
@@ -378,8 +368,7 @@ def test_the_load_preflight_runs_under_the_callers_credential(
 def test_the_weight_loader_never_receives_none_for_an_anonymous_caller(
     monkeypatch, hf_token, expected
 ):
-    """The whole point of the sentinel: hf_login(None) calls get_token(), which reads the
-    operator's stored login from disk, and no environment scrub touches that."""
+    """hf_login(None) reads the operator's stored login, which no environment scrub touches."""
     from core.export import export as export_backend_module
 
     seen: dict = {}
@@ -418,7 +407,6 @@ def test_the_weight_loader_never_receives_none_for_an_anonymous_caller(
 
 
 def test_hf_login_reads_none_as_fetch_the_operators_stored_token():
-    """The upstream contract the sentinel exists for. If this flips, the threading is moot."""
     import inspect
 
     # Not importorskip: unsloth raises a plain ImportError on torch-less installs.
@@ -436,7 +424,6 @@ def test_hf_login_reads_none_as_fetch_the_operators_stored_token():
 def test_a_local_gguf_lora_conversion_carries_the_sentinel(
     monkeypatch, tmp_path, hf_token, expected
 ):
-    """save.py substitutes get_token() only when the token is None, so False has to reach it."""
     from core.export import export as export_backend_module
 
     seen: dict = {}
@@ -473,7 +460,6 @@ def test_a_local_gguf_lora_conversion_carries_the_sentinel(
 
 @pytest.mark.parametrize("hf_token,expected", [(False, False), ("hf_caller", "hf_caller")])
 def test_a_local_merged_save_carries_the_sentinel(monkeypatch, tmp_path, hf_token, expected):
-    """A local merge resolves its base repo, and a None token falls back to the operator's stored login."""
     from core.export import export as export_backend_module
 
     seen: dict = {}
@@ -500,8 +486,7 @@ def test_a_local_merged_save_carries_the_sentinel(monkeypatch, tmp_path, hf_toke
 
 
 def test_offline_type_detection_is_not_degraded_by_the_sentinel(monkeypatch):
-    """model_config's cache guards refuse an anonymous cached read, which offline turns a
-    cached vision model into a text one. Detection keeps the plain token for that reason."""
+    """Offline, the sentinel's refused cache read turns vision models into text."""
     from core.export import export as export_backend_module
 
     seen: dict = {}
@@ -540,8 +525,7 @@ def test_offline_type_detection_is_not_degraded_by_the_sentinel(monkeypatch):
 
 
 def test_offline_tier_detection_is_not_degraded_by_the_sentinel(monkeypatch, tmp_path):
-    """_load_config_json refuses a hub-cache read for the sentinel, so offline a cached model
-    whose tier is only in its config.json drops to the default sidecar."""
+    """_load_config_json refuses hub-cache reads for the anonymous sentinel."""
     import json
     from types import SimpleNamespace
 
@@ -576,8 +560,6 @@ def test_offline_tier_detection_is_not_degraded_by_the_sentinel(monkeypatch, tmp
 
 
 def test_every_export_entry_point_declares_the_anonymous_sentinel_type():
-    """``str | None`` on a parameter that receives ``False`` invites normalising it back
-    to ``None``, which is the ambient state."""
     import inspect
 
     from core.export.export import ExportBackend
@@ -606,7 +588,6 @@ def test_every_export_entry_point_declares_the_anonymous_sentinel_type():
 
 
 def test_every_hub_write_route_names_the_ambient_policy():
-    """The check that would have caught the two routes #10126 reported."""
     import inspect
 
     from auth.authentication import allow_ambient_hf_token
@@ -635,10 +616,6 @@ def test_every_hub_write_route_names_the_ambient_policy():
 
 
 def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
-    """The MCP export tool reaches the export routes as the agent's API key, so the routes'
-    own policy holds: allow_ambient is False for that caller. The tool sends the agent's token
-    in the body of both calls, and a push without one meets the route's refusal instead of
-    the server's own Hugging Face token."""
     import json
 
     pytest.importorskip("fastmcp")
@@ -650,7 +627,6 @@ def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
     backend = _backend(monkeypatch, "export_gguf")
 
     def status(request, body):
-        # Like the real route: it names the checkpoint the last load put in the worker.
         loaded = bodies(studio, "/api/export/load-checkpoint")
         return {
             "last_op_seq": 0,
@@ -674,7 +650,6 @@ def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
     studio.dependency_overrides[get_current_subject] = lambda: "unsloth"
 
     def export(**args):
-        # The job runs in the background; a fixed number of back-to-back polls can beat it on a slow host.
         sent = {"checkpoint": "run", "format": "gguf", "save_directory": "out", **args}
         return run_export_job(monkeypatch, studio, sent)[1]["structuredContent"]
 
@@ -699,7 +674,7 @@ def test_the_mcp_export_tool_never_goes_ambient(monkeypatch):
 
 
 def test_the_worker_can_still_disable_implicit_tokens_when_it_starts():
-    """HF_HUB_DISABLE_IMPLICIT_TOKEN is latched at import, so any early huggingface_hub import breaks it."""
+    """HF_HUB_DISABLE_IMPLICIT_TOKEN is latched at import, so an early huggingface_hub import breaks it."""
     import subprocess
     import sys
     import textwrap

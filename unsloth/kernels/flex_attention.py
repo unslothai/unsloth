@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import torch
 from functools import lru_cache
@@ -50,8 +42,7 @@ if not HAS_FLEX_ATTENTION:
         K = K.reshape(bsz, n_heads, kv_len, head_dim)
         V = V.reshape(bsz, n_heads, kv_len, head_dim)
 
-        # Gemma 9b should use 256, not hidden_size // num_attention_heads (224); 27b uses the derived value,
-        # so default to the config. See google/gemma_pytorch commit 03e6575.
+        # Gemma 9b needs 256, not hidden_size // num_attention_heads (224).
         s = self.config.query_pre_attn_scalar
         t = self.config.attn_logit_softcapping
 
@@ -79,8 +70,7 @@ if not HAS_FLEX_ATTENTION:
             except torch.OutOfMemoryError:
                 raise
             except Exception as error:
-                # Checkpoint control flow (the non-reentrant recompute's early stop, a CheckpointError) and an
-                # OOM raised while compiling are not compile failures: latching eager would hide them.
+                # Checkpoint control flow and OOM while compiling are not compile failures: latching eager would hide them.
                 if type(error).__name__ in (
                     "_StopRecomputationError",
                     "CheckpointError",

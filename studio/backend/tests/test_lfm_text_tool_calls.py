@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LFM2 / LFM2.5 text tool calls (#18802). Blocks are real llama-server b12588 outputs (LFM2.5-1.2B-Thinking
-Q4_K_M, tool_choice "none", seed 3407; the last is the reporter's LFM2.5-24B-A2B)."""
+"""Blocks are real llama-server b12588 outputs; the last is the reporter's (#18802)."""
 
 import json
 import sys
@@ -54,12 +53,10 @@ QUOTES_AND_COMMAS = (
     '\n<|tool_call_start|>[web_search(query="Liquid AI\'s LFM2.5, 24B-A2B (license, benchmarks)")]'
     "<|tool_call_end|>"
 )
-# Sampled after a web_search result was replayed: the model asks to read the top hit.
 AFTER_RESULTS = (
     "\n<|tool_call_start|>[web_search(query='LFM2.5-24B-A2B', "
     "url='https://www.liquid.ai/blog/lfm2-5-24b-a2b')]<|tool_call_end|>"
 )
-# The same quote inside a single-quoted string, unescaped.
 UNESCAPED_QUOTE = (
     "\n<|tool_call_start|>[web_search(query='what's new in LFM2.5, and why it matters')]"
     "<|tool_call_end|>"
@@ -115,7 +112,6 @@ def _calls(text, **kwargs):
             REPORTED,
             [("web_fetch", {"url": "https://localai.stats.com/models/hf-liquidai-lfm2-5-24b-a2b"})],
         ),
-        # The chat template's own rendering: quotes, backslashes and newlines escaped, mappings as JSON.
         (
             START
             + '[python(code=\'print(\\\'a, b\\\')\\nx = "\\\\\\\\"\', opts={"n": 2, "ok": true})]'
@@ -159,7 +155,6 @@ def _calls(text, **kwargs):
 )
 def test_a_text_block_parses_to_calls(text, expected):
     assert _calls(text) == expected
-    # Prose before the block is not part of the call.
     assert _calls("Let me look that up." + text) == expected
 
 
@@ -175,7 +170,6 @@ def test_auto_heal_reads_a_string_holding_its_own_quote():
         ("web_search", {"query": "what's new in LFM2.5, and why it matters"})
     ]
     assert _calls(UNESCAPED_QUOTE, allow_incomplete = False) == []
-    # Escapes the model did write still decode.
     assert _calls(START + "[web_search(query='it's a \\'test\\'\\nnext')]" + END) == [
         ("web_search", {"query": "it's a 'test'\nnext"})
     ]
@@ -262,7 +256,6 @@ def test_the_display_strip_hides_a_call_block_and_keeps_the_prose(text):
 
 
 def test_the_streaming_stripper_never_shows_a_complete_block():
-    """An open block is held as with MiniMax (the route strip hides it, below); once closed it is gone."""
     reply = "Let me look that up." + MULTI + " Done."
     stripper = StreamingMarkupStripper(ENABLED, seg_final = False)
     snapshots = [stripper.strip(reply[:i]) for i in range(1, len(reply) + 1)]
@@ -291,7 +284,6 @@ def test_the_route_display_strip_hides_a_block():
 def test_pasted_markup_is_neutralized_and_the_closer_is_kept_for_the_parser():
     assert START not in neutralize_control_markup("see " + SINGLE)
     assert END not in neutralize_control_markup("see " + SINGLE)
-    # A runtime stop on the closer is kept when the LFM opener is in the text.
     assert closes_an_open_envelope(SINGLE, END)
 
 
@@ -323,7 +315,7 @@ def test_a_megabyte_of_adversarial_markup_parses_in_linear_time(text):
     assert time.perf_counter() - start < 10.0
 
 
-# Page-read names other harnesses ship; LFM2.5 calls web_fetch for what web_search's url argument does.
+# LFM2.5 calls web_fetch, a page-read name, for what web_search's url argument does.
 
 
 def _decide(
@@ -353,19 +345,13 @@ def test_a_page_read_call_runs_as_web_search_on_its_url(name):
 def test_a_page_read_call_otherwise_stays_an_unknown_tool():
     url = {"url": "https://example.com"}
     assert _decide("web_fetch", {"query": "lfm"}).action == "disabled"
-    # Auto-Heal off: names run exactly as sent.
     assert _decide("web_fetch", url, auto_heal = False).action == "disabled"
-    # Search is off for this request.
     python_tool = {"type": "function", "function": {"name": "python", "parameters": {}}}
     assert _decide("web_fetch", url, tools = (python_tool,)).action == "disabled"
     assert _decide("open_browser", url).action == "disabled"
-    # A real web_fetch tool (an MCP server's, say) wins over the alias.
     web_fetch_tool = {"type": "function", "function": {"name": "web_fetch", "parameters": {}}}
     decision = _decide("web_fetch", url, tools = (WEB_SEARCH_TOOL, web_fetch_tool))
     assert (decision.action, decision.tool_name) == ("execute", "web_fetch")
-
-
-# The GGUF tool loop end to end, with llama-server streams shaped like the captured ones.
 
 
 def _content_snapshots(events):
@@ -373,7 +359,6 @@ def _content_snapshots(events):
 
 
 def test_a_web_fetch_call_keeps_the_research_going(monkeypatch):
-    """#18802: an undeclared web_fetch call ended the loop and the final pass showed the raw block."""
     url = "https://www.liquid.ai/blog/lfm2-5-24b-a2b"
     streams = [
         [
@@ -410,7 +395,13 @@ def test_a_web_fetch_call_keeps_the_research_going(monkeypatch):
             AFTER_RESULTS,
             [
                 ("web_search", {"query": "LFM2.5-24B-A2B model"}),
-                ("web_search", {"url": "https://www.liquid.ai/blog/lfm2-5-24b-a2b"}),
+                (
+                    "web_search",
+                    {
+                        "query": "LFM2.5-24B-A2B",
+                        "url": "https://www.liquid.ai/blog/lfm2-5-24b-a2b",
+                    },
+                ),
             ],
         ),
         (
@@ -471,7 +462,7 @@ def test_malformed_text_in_a_tool_round_stays_the_answer(monkeypatch):
 
 
 def _client_view(events, strip):
-    """Mimics the GGUF streaming route: strip each cumulative event, forward growth; status/tool_start resets."""
+    """Mimics the GGUF streaming route: strips each cumulative event; status/tool_start resets."""
     shown, prev = "", ""
     for event in events:
         if event.get("type") == "tool_start" or (
@@ -538,8 +529,7 @@ def test_markup_quoted_across_formats_stays_argument_data():
     assert strip_tool_markup("ok " + lfm, final = True, enabled_tool_names = ENABLED) == "ok"
 
 
-# The final answer pass: tool_choice "none" leaves the tools in the prompt, so LFM still writes a call. Banning its
-# one opener token, with the budget notice as a user turn, keeps that pass prose (#18802).
+# tool_choice "none" leaves tools in the prompt; banning LFM's call opener keeps the pass prose (#18802).
 
 
 class _FakeTokenizeClient:
@@ -618,7 +608,6 @@ def test_the_lfm_final_pass_bans_the_opener_and_nudges_as_a_user_turn(monkeypatc
     assert final["tool_choice"] == "none"
     last = final["messages"][-1]
     if opener_id is None:
-        # Unchanged for every other template: no ban, the notice rides the tool result.
         assert "logit_bias" not in final
         assert last["role"] == "tool"
     else:

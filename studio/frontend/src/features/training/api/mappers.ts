@@ -29,7 +29,7 @@ function parseSliceValue(value: string | null): number | null {
   return num;
 }
 
-// The backend takes a whole number in [0, 1000]; a half-typed or out-of-range field must not 422 the Start.
+// The backend 422s out-of-range patience.
 function normalizeEarlyStoppingPatience(value: number): number {
   if (!Number.isFinite(value) || value < 1) return 0;
   return Math.min(Math.floor(value), 1000);
@@ -51,7 +51,7 @@ function buildS3PayloadConfig(config: TrainingConfigState) {
   return s3;
 }
 
-/** The backend refuses 4-bit for models routed to the latest-transformers sidecar. */
+/** The backend refuses 4-bit for latest-transformers sidecar models. */
 export function trainingLoadsIn4Bit(
   config: Pick<TrainingConfigState, "trainingMethod" | "selectedModel">,
 ): boolean {
@@ -63,16 +63,12 @@ export function trainingLoadsIn4Bit(
   const isFourBitModel = (config.selectedModel ?? "")
     .toLowerCase()
     .includes("4bit");
-  // CPT, GRPO and DPO / ORPO / KTO follow the checkpoint: a pre-quantized 4-bit repo trains as QLoRA.
+  // CPT, GRPO, DPO/ORPO/KTO follow the checkpoint: a 4-bit repo trains as QLoRA.
   return (
     (adapterMethod && isQloraMethod) || ((isCpt || isGrpo) && isFourBitModel)
   );
 }
 
-/** Whether a run can offload layers: LoRA on the main trainer (embedding and decision models
- * train elsewhere, and the Whisper / codec audio paths have no decoder stack to stream; an
- * audio-input vision model such as Gemma 3n/4 does) with gradient checkpointing on, which
- * swapped layers need. */
 export function offloadSupported(
   config: Pick<
     TrainingConfigState,
@@ -96,9 +92,6 @@ export function offloadSupported(
   );
 }
 
-/** Whether this host can swap layers to system RAM, by core's install_block_swap rule: a CUDA or
- * ROCm backend with at least one card that is not a unified-memory APU (XPU, MLX and CPU have no
- * swap path). True until `/api/system` answers; the backend refuses the same cases itself. */
 export function offloadHardwareSupported(
   system: Pick<SystemInfoResponse, "status" | "device_backend" | "gpu"> | null | undefined,
 ): boolean {
@@ -108,7 +101,7 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
-/** Judges a model before it is picked, so by its own type and not the selected model's. */
+/** Judges by the passed model's type, not the selected model's. */
 export function autoOffloads(
   config: Pick<
     TrainingConfigState,
@@ -161,7 +154,6 @@ export function lowPrecisionSupported(
   );
 }
 
-/** Core's refusal text for a LoRA precision choice on this GPU, or null when it runs or is not reported yet. */
 export function loraPrecisionRefusal(
   system: Pick<SystemInfoResponse, "lora_precision_support"> | null | undefined,
   choice: "fp8_lora" | "gguf_int8_base",
@@ -171,7 +163,7 @@ export function loraPrecisionRefusal(
   return entry.reason || "Not available on this GPU.";
 }
 
-/** INT8 Full Finetuning: a full finetune on a host whose backend reports it (NVIDIA 8.0+, Core with it). */
+/** INT8 Full Finetuning is offered only if the backend reports it. */
 export function int8FullFinetuningSupported(
   config: Parameters<typeof lowPrecisionSupported>[0] &
     Pick<TrainingConfigState, "trainingMethod">,
@@ -193,7 +185,6 @@ export function clampQatDistill(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-/** QAT distillation needs a QAT scheme and a LoRA run (the adapter-off base is the teacher). */
 export function qatDistillAllowed(
   config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme">,
 ): boolean {
@@ -259,7 +250,7 @@ export function lowPrecisionPayload(
   return {
     lora_base_precision: precision,
     qat_scheme: qatScheme,
-    // null (not 0) when off keeps today's request: the backend then defers to UNSLOTH_QAT_DISTILL.
+    // Send null, not 0, when off: the backend then defers to UNSLOTH_QAT_DISTILL.
     qat_distill: qatDistillActive({ ...config, qatScheme: qatScheme ?? "none" })
       ? clampQatDistill(config.qatDistill)
       : null,
@@ -273,7 +264,6 @@ export function trainsOnGguf(
   return config.trainingGguf != null && config.trainingGguf.model === config.selectedModel;
 }
 
-/** Mirrors the backend's MLX and CPU refusal; true until `/api/system` answers. */
 export function trainerHooksSupported(
   system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
   cpuTrainingHost = false,
@@ -283,8 +273,6 @@ export function trainerHooksSupported(
   return system.device_backend !== "mlx" && system.device_backend !== "cpu";
 }
 
-/** The offload fields, sent off wherever the controls are hidden. `gpuIndices` are the GPUs
- * training can see; with more than one, the budget goes out per card. */
 export function offloadPayload(
   config: Pick<
     TrainingConfigState,
@@ -322,8 +310,7 @@ export function offloadPayload(
   const multi = gpuIndices.length > 1;
   return {
     offload_layers: layers,
-    // The budget only sizes "auto"; with a fixed count or off it would cap the run for nothing.
-    // Several cards hide the single input, so a value left in it from a one-card setup is not sent.
+    // The VRAM budget only sizes "auto"; multi-GPU omits the single value.
     offload_vram_gb:
       !multi && layers === "auto" && config.offloadVramGb && config.offloadVramGb > 0
         ? config.offloadVramGb
@@ -339,7 +326,7 @@ export function offloadPayload(
   };
 }
 
-/** Entry i is GPU index i's budget, null where a card has none; null when no card has one. */
+/** Entry i is GPU index i's budget; null where that card has none. */
 export function perDeviceBudgetPayload(
   perDevice: Record<string, number | null> | undefined,
   gpuIndices: readonly number[],
@@ -358,7 +345,6 @@ export function perDeviceBudgetPayload(
   return any ? out : null;
 }
 
-/** The GPU indices training sees, from the torch inventory in `/api/system`. */
 export function trainingGpuIndices(
   gpu: { available?: boolean; devices?: { index?: number | null }[] } | null | undefined,
 ): number[] {
@@ -372,11 +358,10 @@ export function buildTrainingStartPayload(
   config: TrainingConfigState,
   hfToken: string | null,
   system: SystemInfoResponse | null = null,
-  // The platform store's isCpuTrainingHost(): settled with the health verdict, unlike /api/system.
+  // isCpuTrainingHost() settles with the health verdict, unlike /api/system.
   cpuTrainingHost = false,
 ): TrainingStartRequest {
   const isDecision = config.modelType === "decision";
-  // Laya trains in 16-bit (LoRA or full); Clef and an LLM decision model also take QLoRA.
   const hasLlmBackbone =
     isDecision &&
     (config.decisionLayout === "clef" || config.decisionLayout === "llm");
@@ -387,14 +372,12 @@ export function buildTrainingStartPayload(
       ? "lora"
       : config.trainingMethod;
   const isCpt = trainingMethod === "cpt";
-  // GRPO: prompt-only data, no packing or completion masking; evaluation scores the rewards on held-out prompts.
-  // DPO / ORPO / KTO: paired rows; no evaluation yet, packing or completion masking.
   const isPreference = trainingMethod === "preference";
   const isGrpo = trainingMethod === "grpo" || isPreference;
   const adapterMethod = trainingMethod !== "full";
   const loraVariants = adapterMethod && !isDecision;
   const _selectedModelLower = (config.selectedModel ?? "").toLowerCase();
-  // DeepSeek OCR ignores user-selected image size; do not send it.
+  // DeepSeek OCR ignores the image size.
   const isDeepseekOcr =
     _selectedModelLower.includes("deepseek") &&
     _selectedModelLower.includes("ocr");
@@ -496,12 +479,11 @@ export function buildTrainingStartPayload(
         ? normalizeEarlyStoppingPatience(config.earlyStoppingPatience)
         : 0,
     weight_decay: config.weightDecay,
-    // max_grad_norm omitted on purpose: the backend honors an explicit value. Guarded by
-    // tests/training-start-payload-grad-norm.test.ts.
+    // max_grad_norm is omitted on purpose: the backend honors an explicit value.
     max_grad_value: null,
     random_seed: config.randomSeed,
     packing: isEmbedding || isDecision || isGrpo ? false : config.packing,
-    // Laya's recipe needs torch AdamW; Clef keeps its recipe's (8-bit) optimizer.
+    // Laya's recipe needs torch AdamW.
     optim:
       isDecision && config.decisionLayout !== "clef"
         ? "adamw_torch"
@@ -529,7 +511,6 @@ export function buildTrainingStartPayload(
     use_pissa: loraVariants && config.loraVariant === "pissa",
     loraplus_lr_ratio:
       loraVariants && !isEmbedding ? config.loraPlusRatio : null,
-    // CPT always trains on full sequences (no chat format masking)
     train_on_completions:
       isEmbedding || isDecision || isCpt || isRawText || isGrpo
         ? false
@@ -539,7 +520,6 @@ export function buildTrainingStartPayload(
     finetune_attention_modules: config.finetuneAttentionModules,
     finetune_mlp_modules: config.finetuneMLPModules,
     is_dataset_image: isEmbedding ? false : !!config.isDatasetImage,
-    // The decision trainer reads its rows itself; this flag selects the chat audio path.
     is_dataset_audio: isEmbedding || isDecision ? false : config.isDatasetAudio,
     is_embedding: isEmbedding && !isDecision,
     is_decision: isDecision,
@@ -553,7 +533,7 @@ export function buildTrainingStartPayload(
     tensorboard_dir: config.enableTensorboard
       ? config.tensorboardDir.trim() || null
       : null,
-    // Spread only when sent: a run without a drafter posts exactly the fields it did before.
+    // Spread so runs without a drafter post no drafter field.
     ...(sendsDrafter(config, system, cpuTrainingHost)
       ? { drafter: drafterRequestFrom(config) }
       : {}),
@@ -564,9 +544,7 @@ export function buildTrainingStartPayload(
   };
 }
 
-/** On, a run type with a drafter phase, not MLX or the CPU backend, and not a model the backend said cannot train one.
- * A capability check still pending (or for a previous model) sends it: the backend re-checks the
- * model before the drafter phase and reports a warning instead of dropping the request silently. */
+/** A pending capability check still sends the drafter; the backend re-checks. */
 export function sendsDrafter(
   config: TrainingConfigState,
   system: SystemInfoResponse | null = null,

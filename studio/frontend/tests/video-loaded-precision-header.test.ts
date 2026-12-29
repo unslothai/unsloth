@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The video picker header names the resident build's precision: an FP8 load of the BF16 Wan row read "BF16"
-// (NVIDIA feedback p.8, p.37). Restoring a clip's settings also restores the precision it ran with.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -35,14 +32,14 @@ test("the video ModelSelector passes the loaded precision, as the Images page do
   const selector = VIDEO.slice(VIDEO.indexOf('triggerDataTour="video-model"'));
   assert.match(
     selector.slice(0, selector.indexOf("/>")),
-    /loadedPrecisionOverride=\{busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
+    /loadedPrecisionOverride=\{!hosted && busy !== "unloading" \? loadedTransformerPrecisionLabel\(status\) : null\}/,
   );
 });
 
 test("a clip's engaged precision maps to the select value that reproduces it", () => {
   assert.equal(clipPrecisionSelection("fp8", "pipeline"), "fp8");
   assert.equal(clipPrecisionSelection("INT8", "pipeline"), "int8");
-  // A recorded dense run: the sidecar wrote model_kind beside a null transformer_quant.
+  // The sidecar writes model_kind beside a null transformer_quant for a dense run.
   assert.equal(clipPrecisionSelection(null, "pipeline"), "none");
   assert.equal(clipPrecisionSelection(null, "gguf"), "none");
   assert.equal(clipPrecisionSelection("off", "pipeline"), "none");
@@ -50,7 +47,7 @@ test("a clip's engaged precision maps to the select value that reproduces it", (
 });
 
 test("an older clip without a precision record keeps the current pick, even as the API's null", () => {
-  // /video/gallery serialises an absent transformer_quant (and model_kind) as null, not undefined.
+  // /video/gallery serialises absent fields as null, not undefined.
   assert.equal(clipPrecisionSelection(null, null), null);
   assert.equal(clipPrecisionSelection(null), null);
   assert.equal(clipPrecisionSelection(undefined, undefined), null);
@@ -59,5 +56,5 @@ test("an older clip without a precision record keeps the current pick, even as t
 test("Restore sets Precision from the clip", () => {
   const restore = VIDEO.slice(VIDEO.indexOf("const restoreSettings = useCallback("));
   const body = restore.slice(0, restore.indexOf('toast.success("Settings restored to inputs")'));
-  assert.match(body, /const precision = clipPrecisionSelection\(video\.transformer_quant, video\.model_kind\);\s*if \(precision\) setTransformerQuant\(precision\);/);
+  assert.match(body, /transformerQuant: clipPrecisionSelection\(video\.transformer_quant, video\.model_kind\),/);
 });

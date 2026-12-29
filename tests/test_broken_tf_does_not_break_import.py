@@ -1,20 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""A broken TensorFlow / Flax install must not break importing Unsloth. Transformers
-4.x imports either backend merely because it is installed, via `processing_utils`
--> `image_transforms`."""
 
 import ast
 import functools
@@ -35,9 +20,7 @@ _BROKEN_TF = "raise ImportError(\"cannot import name 'runtime_version' from 'goo
 
 
 def _fake_tensorflow(tmp_path):
-    """A `tensorflow` Transformers detects but cannot import. `_tf_available` needs
-    a `find_spec` hit *and* an installed version >= 2, hence the
-    `.dist-info/METADATA`. Never touches site-packages."""
+    """Transformers' _tf_available needs a find_spec hit and an installed version >= 2, hence METADATA."""
     site = tmp_path / "fakesite"
     package = site / "tensorflow"
     package.mkdir(parents = True)
@@ -52,7 +35,6 @@ def _fake_tensorflow(tmp_path):
 
 
 def _working_tensorflow(tmp_path):
-    """A `tensorflow` that Transformers detects *and* imports cleanly."""
     site = tmp_path / "worksite"
     package = site / "tensorflow"
     package.mkdir(parents = True)
@@ -66,7 +48,7 @@ def _working_tensorflow(tmp_path):
     return site
 
 
-# `USE_TORCH` too: an inherited `USE_TORCH=1` forces `_tf_available` False.
+# An inherited USE_TORCH=1 forces _tf_available False.
 _BACKEND_ENV = ("USE_TF", "USE_FLAX", "USE_TORCH", "FORCE_TF_AVAILABLE")
 
 
@@ -75,7 +57,6 @@ def _run(
     site = None,
     **env,
 ):
-    """Run `code` in a fresh interpreter, so no module state leaks between cases."""
     path = [str(_ROOT)] + ([str(site)] if site is not None else [])
     if os.environ.get("PYTHONPATH"):
         path.append(os.environ["PYTHONPATH"])
@@ -104,9 +85,7 @@ _V4_ONLY = ("_tf_available", "_flax_available", "USE_TF")
 
 @functools.cache
 def _v4_names():
-    """Which v4-only `import_utils` names the installed Transformers still has.
-    5.x dropped TF/Flax and these names with them, so reading one there is an
-    `AttributeError` rather than a failing assertion."""
+    """Transformers 5.x dropped these v4-only names, so reading one there raises AttributeError."""
     out = _run(
         """
         from transformers.utils import import_utils
@@ -130,7 +109,6 @@ def _needs_v4_flag(name):
 
 
 def _exec_guard(modules, environ):
-    """Execute the opt-out block against a synthetic `sys.modules` / environment."""
     scope = {
         "os": types.SimpleNamespace(environ = environ),
         "sys": types.SimpleNamespace(modules = modules),
@@ -139,7 +117,6 @@ def _exec_guard(modules, environ):
 
 
 def _guard_block():
-    """The `if "transformers" not in sys.modules:` block, or None."""
     for node in ast.parse(_SOURCE).body:
         if not isinstance(node, ast.If):
             continue
@@ -169,7 +146,6 @@ def test_the_backends_are_opted_out_of_before_transformers_loads():
 
 @pytest.mark.parametrize("value", ["1", "true", "YES", "On"])
 def test_an_explicit_choice_is_never_overwritten(value):
-    """Explicit USE_TF/USE_FLAX values survive, in any spelling Transformers accepts."""
     environ = {"USE_TF": value, "USE_FLAX": value}
     _exec_guard({}, environ)
     assert environ["USE_TF"] == value
@@ -178,7 +154,7 @@ def test_an_explicit_choice_is_never_overwritten(value):
 
 @pytest.mark.parametrize("value", ["AUTO", "auto", "Auto"])
 def test_auto_is_overwritten_because_transformers_reads_it_as_enabled(value):
-    """AUTO reads as enabled to Transformers, so it is overwritten; setdefault would keep it."""
+    """Transformers reads AUTO as enabled, so setdefault would not do."""
     environ = {"USE_TF": value, "USE_FLAX": value}
     _exec_guard({}, environ)
     assert environ["USE_TF"] == "0"
@@ -186,16 +162,13 @@ def test_auto_is_overwritten_because_transformers_reads_it_as_enabled(value):
 
 
 def test_force_tf_available_alone_counts_as_an_opt_in():
-    """`FORCE_TF_AVAILABLE=1` asks for TensorFlow without also asking Transformers
-    to disable PyTorch, so it is the spelling a real user reaches for."""
+    """USE_TF=1 also disables PyTorch, so FORCE_TF_AVAILABLE is what a real user sets."""
     environ = {"FORCE_TF_AVAILABLE": "1"}
     _exec_guard({}, environ)
     assert environ.get("USE_TF") != "0", environ
 
 
 def test_a_value_that_means_off_is_normalised_rather_than_preserved():
-    """Anything Transformers does not read as true already means off, so
-    rewriting it to "0" changes no behaviour."""
     environ = {"USE_TF": "0", "USE_FLAX": "false"}
     _exec_guard({}, environ)
     assert environ["USE_TF"] == "0"
@@ -204,7 +177,6 @@ def test_a_value_that_means_off_is_normalised_rather_than_preserved():
 
 @pytest.mark.parametrize("value", ["0", "1"])
 def test_transformers_reads_the_variable_from_the_environment(value):
-    """The half in Transformers: read once at import, so ours must land first."""
     _needs_v4_flag("USE_TF")
     env = dict(os.environ, USE_TF = value)
     out = subprocess.run(
@@ -231,7 +203,6 @@ def test_the_variables_are_written_even_once_transformers_is_loaded():
 
 
 def test_the_environment_branch_honours_an_already_imported_backend():
-    """Nothing imported: opt both out. One imported: leave that one to its user."""
     for modules, expected in (
         ({}, {"USE_TF": "0", "USE_FLAX": "0"}),
         ({"tensorflow": object()}, {"USE_FLAX": "0"}),
@@ -245,7 +216,6 @@ def test_the_environment_branch_honours_an_already_imported_backend():
 
 
 def test_a_broken_backend_still_loses_when_transformers_came_first(tmp_path):
-    """The regression: `_tf_available` was cached True before Unsloth got a say."""
     _needs_unsloth()
     out = _run(
         """
@@ -269,7 +239,7 @@ def test_a_broken_backend_still_loses_when_transformers_came_first(tmp_path):
 
 def test_the_environment_path_still_covers_the_transformers_not_loaded_case(tmp_path):
     _needs_unsloth()
-    # getattr because 5.x has no such flag; the TF-never-loads case still asserts there.
+    # getattr because Transformers 5.x has no USE_TF flag.
     out = _run(
         """
         import unsloth, os, sys
@@ -288,7 +258,7 @@ def test_the_environment_path_still_covers_the_transformers_not_loaded_case(tmp_
 
 
 def _run_env_branch(tmp_path, preamble, site, **env):
-    """Runs the real opt-out block with Transformers unimported; leaving TF on needs a genuine tf.keras."""
+    """Leaving TF on needs a genuine tf.keras."""
     guard = tmp_path / "env_guard.py"
     guard.write_text(ast.unparse(_guard_block()), encoding = "utf-8")
     return _run(
@@ -306,7 +276,6 @@ def _run_env_branch(tmp_path, preamble, site, **env):
 
 
 def test_an_imported_backend_is_not_opted_out_when_transformers_comes_later(tmp_path):
-    """Env-var branch must honour an in-use backend; setdefault can't, as nothing set USE_TF."""
     site = _working_tensorflow(tmp_path)
     out = _run_env_branch(tmp_path, "import tensorflow", site)
     assert out.returncode == 0, out.stderr[-3000:]
@@ -325,7 +294,6 @@ def test_an_imported_backend_is_not_opted_out_when_transformers_comes_later(tmp_
 
 
 def test_a_broken_uninvolved_backend_is_still_opted_out(tmp_path):
-    """The protection this file exists for, in the same real-process harness."""
     out = _run_env_branch(tmp_path, "", _fake_tensorflow(tmp_path))
     assert out.returncode == 0, out.stderr[-3000:]
     assert "ENV_USE_TF 0" in out.stdout, out.stdout
@@ -333,7 +301,6 @@ def test_a_broken_uninvolved_backend_is_still_opted_out(tmp_path):
 
 
 def _run_guard(tmp_path, preamble, **env):
-    """Run the block against a real, already-imported Transformers (v4 only)."""
     _needs_v4_flag("_tf_available")
     guard = tmp_path / "guard.py"
     guard.write_text(ast.unparse(_guard_block()), encoding = "utf-8")
@@ -352,29 +319,24 @@ def _run_guard(tmp_path, preamble, **env):
 
 
 def test_an_explicit_opt_in_keeps_the_backend(tmp_path):
-    """FORCE_TF_AVAILABLE=1 means the user wants TensorFlow; never sabotage that.
-    Not USE_TF=1, which Transformers also reads as "disable PyTorch"."""
     out = _run_guard(tmp_path, "", FORCE_TF_AVAILABLE = "1")
     assert out.returncode == 0, out.stderr[-3000:]
     assert "BEFORE True" in out.stdout and "AFTER True" in out.stdout, out.stdout
 
 
 def test_a_backend_already_in_use_is_left_alone(tmp_path):
-    """`tensorflow` imported already: the user is using it, hands off."""
     out = _run_guard(tmp_path, 'sys.modules["tensorflow"] = types.ModuleType("tensorflow")')
     assert out.returncode == 0, out.stderr[-3000:]
     assert "BEFORE True" in out.stdout and "AFTER True" in out.stdout, out.stdout
 
 
 def test_the_cached_flag_is_cleared_against_a_real_transformers(tmp_path):
-    """Same harness, nothing opted in: the flag flips."""
     out = _run_guard(tmp_path, "")
     assert out.returncode == 0, out.stderr[-3000:]
     assert "BEFORE True" in out.stdout and "AFTER False" in out.stdout, out.stdout
 
 
 def test_an_opt_in_that_was_consumed_and_restored_still_counts(tmp_path):
-    """Transformers reads these once at import, so a consumed, restored opt-in still counts."""
     out = _run_guard(
         tmp_path,
         'del os.environ["FORCE_TF_AVAILABLE"]',
@@ -385,7 +347,6 @@ def test_an_opt_in_that_was_consumed_and_restored_still_counts(tmp_path):
 
 
 def test_transformers_5x_has_neither_flag_and_nothing_raises():
-    """5.x dropped both backends: no attribute to clear, no exception either."""
     import_utils = types.ModuleType("transformers.utils.import_utils")
     modules = {
         "transformers": types.ModuleType("transformers"),
@@ -407,7 +368,6 @@ def test_transformers_5x_has_neither_flag_and_nothing_raises():
     ],
 )
 def test_the_v4_only_cases_skip_on_transformers_5x(monkeypatch, tmp_path, case):
-    """With the flags gone, these read a name that no longer exists: skip, not error."""
     monkeypatch.setattr(sys.modules[__name__], "_v4_names", dict)
     kwargs = {"tmp_path": tmp_path} if "tmp_path" in case.__code__.co_varnames else {"value": "0"}
     with pytest.raises(pytest.skip.Exception) as caught:
@@ -416,7 +376,6 @@ def test_the_v4_only_cases_skip_on_transformers_5x(monkeypatch, tmp_path, case):
 
 
 def test_a_partly_imported_transformers_still_gets_the_variables():
-    """Being in sys.modules does not mean Transformers is ready: a half-run import is already published."""
     environ = {}
     _exec_guard({"transformers": types.ModuleType("transformers")}, environ)
     assert environ == {"USE_TF": "0", "USE_FLAX": "0"}
@@ -432,14 +391,12 @@ def test_a_partly_imported_transformers_still_gets_the_variables():
     ],
 )
 def test_the_partial_window_write_still_obeys_every_opt_in(case):
-    """The new write is the same decision as the other branch, not a blunter one."""
     environ, expected = dict(case[0]), case[1]
     _exec_guard({"transformers": types.ModuleType("transformers")}, environ)
     assert environ == expected
 
 
 def test_the_partial_window_write_leaves_an_imported_backend_alone():
-    """A backend already in `sys.modules` is one in use, in this branch too."""
     for modules, expected in (
         ({"tensorflow": object()}, {"USE_FLAX": "0"}),
         ({"jax": object()}, {"USE_TF": "0"}),
@@ -451,7 +408,6 @@ def test_the_partial_window_write_leaves_an_imported_backend_alone():
 
 
 def test_a_cached_opt_in_also_blocks_the_partial_window_write():
-    """`import_utils` present and opted in: neither the flag nor the variable moves."""
     import_utils = types.ModuleType("transformers.utils.import_utils")
     import_utils.USE_JAX = "1"
     import_utils.FORCE_TF_AVAILABLE = "1"
@@ -464,8 +420,7 @@ def test_a_cached_opt_in_also_blocks_the_partial_window_write():
 
 
 def test_the_subprocess_environment_drops_every_backend_variable(monkeypatch):
-    """Backend variables are removed from the subprocess env, or USE_TORCH=1 fails every case."""
-    # Spelled out, so shortening `_BACKEND_ENV` fails here instead of narrowing.
+    # Spelled out, so shortening `_BACKEND_ENV` fails here.
     names = ("USE_TF", "USE_FLAX", "USE_TORCH", "FORCE_TF_AVAILABLE")
     for name in names:
         monkeypatch.setenv(name, "1")
@@ -505,7 +460,7 @@ def test_the_flags_are_cleared_only_when_the_backend_is_unused():
 
 
 def test_the_snapshot_transformers_kept_counts_as_an_opt_in():
-    """USE_FLAX is stored as USE_JAX in the snapshot, so a USE_FLAX lookup finds nothing."""
+    """USE_FLAX is stored as USE_JAX in the snapshot."""
     import_utils = types.ModuleType("transformers.utils.import_utils")
     modules = {"transformers": object(), "transformers.utils.import_utils": import_utils}
     for flag, cached in (
@@ -521,8 +476,6 @@ def test_the_snapshot_transformers_kept_counts_as_an_opt_in():
 
 
 def test_the_default_snapshot_is_not_an_opt_in():
-    """All three default to `"AUTO"` when unset, which Transformers reads as "enable
-    if installed": accepting it would make the guard a no-op on most machines."""
     import_utils = types.ModuleType("transformers.utils.import_utils")
     import_utils._tf_available = True
     import_utils._flax_available = True
@@ -535,7 +488,7 @@ def test_the_default_snapshot_is_not_an_opt_in():
 
 
 def test_the_snapshot_is_overwritten_while_import_utils_is_mid_body():
-    """Overwrites a snapshot between import_utils lines 102-104 (copy) and 264 / 355 (flags)."""
+    """Lines 102-104 of import_utils copy the variables; lines 264 / 355 set the flags."""
     import_utils = types.ModuleType("transformers.utils.import_utils")
     import_utils.USE_TF = "AUTO"
     import_utils.FORCE_TF_AVAILABLE = "AUTO"
@@ -562,8 +515,6 @@ def test_the_snapshot_is_overwritten_while_import_utils_is_mid_body():
 
 
 def test_a_broken_backend_loses_inside_the_real_import_utils_window(tmp_path):
-    """The same window against the real `import_utils.py`, run in two halves with the
-    guard between them. Without the constant write this ends `_tf_available` True."""
     _needs_v4_flag("USE_TF")
     out = _run(
         """

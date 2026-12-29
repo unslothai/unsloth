@@ -71,9 +71,7 @@ export function selectResidentEstimateSettings(state: ResidentState) {
   };
 }
 
-/** Copy only source identity from the pending request. `mlx`: the resident is an MLX load,
- *  which reads its window from maxSeqLength and its cache width from mlxKvQuant, not nCtx, and
- *  is priced at the offload it applied rather than what Auto would pick now. */
+/** MLX residents read maxSeqLength and mlxKvQuant, not nCtx, and price the applied offload. */
 export function resolveResidentEstimateRequest(
   source: MemoryEstimateRequest | null,
   settings: ReturnType<typeof selectResidentEstimateSettings>,

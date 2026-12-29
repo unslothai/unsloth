@@ -22,9 +22,8 @@ import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useState } from "react";
 
-/** Remove companion assets (shared encoders, VAE) no installed model still needs. Every row
- *  is opt-in and removal uses the normal delete endpoint and its shared-asset guard. */
-/** Keyed per cache root: a repo cached twice must appear as two distinct rows. */
+/** Every row is opt-in; removal uses the normal delete endpoint's shared-asset guard. */
+/** Keyed per cache root: a repo cached twice needs two distinct rows. */
 const companionIdentity = (companion: CachedCopyInfo) =>
   `${companion.repo_id}\u0000${companion.cache_path ?? ""}`;
 

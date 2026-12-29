@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Frontend CI is ubuntu-only, so Windows breakages are caught from source: fileURLToPath passed to
-// import() fails (ERR_UNSUPPORTED_ESM_URL_SCHEME), and a file: URL pathname as an fs path opens a
-// doubled drive path; both APIs take a URL, and fileURLToPath into existsSync is fine.
+// Frontend CI is ubuntu-only, so Windows path breakages are caught from source.
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -30,7 +28,7 @@ function collect(dir: URL, out: URL[] = []): URL[] {
 
 const FILES = collect(TESTS_DIR);
 
-/** `barrier` models a sanitizer: descent stops there, so a converted value is clean. */
+/** `barrier` marks a sanitizer: descent stops there. */
 type Barrier = (n: ts.Node) => boolean;
 
 function walk(
@@ -82,7 +80,7 @@ function identifiersIn(
   return out;
 }
 
-// Lexical resolver: taint is carried by a BINDING, not a name, since tests reuse names freely.
+// Taint follows a binding, not a name, since tests reuse names.
 const isScope = (n: ts.Node): boolean =>
   ts.isSourceFile(n) ||
   ts.isBlock(n) ||
@@ -115,7 +113,7 @@ function declarationTable(
     }
     if (!inScope.has(name.text)) inScope.set(name.text, declaration);
   };
-  /** Each destructured element is its own declaration: only `pathname` is tainted, not `href`. */
+  /** Each destructured element is its own declaration, so taint stays per element. */
   const record = (name: ts.BindingName, declaration: ts.Node): void => {
     if (ts.isIdentifier(name)) {
       put(name, declaration);
@@ -134,7 +132,6 @@ function declarationTable(
   return table;
 }
 
-/** Null when undeclared in the file; an unresolved name is never tainted. */
 function resolve(
   use: ts.Identifier,
   table: Map<ts.Node, Map<string, ts.Node>>,
@@ -157,7 +154,7 @@ function importModuleOf(declaration: ts.Node): string | null {
   return null;
 }
 
-/** Resolves both import aliases and the source module, so `router.open` is not an fs call. */
+/** Resolves import aliases and source module, so `router.open` is not an fs call. */
 function resolvedCallee(
   call: ts.CallExpression,
   table: Map<ts.Node, Map<string, ts.Node>>,
@@ -211,7 +208,7 @@ const isPathnameRead = (n: ts.Node): boolean =>
 const isDynamicImport = (n: ts.Node): n is ts.CallExpression =>
   ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword;
 
-// Mapped to how many leading arguments are paths; a destination breaks like a source.
+// Values are the number of leading path arguments.
 const FS_PATH_APIS = new Map([
   ["access", 1],
   ["accessSync", 1],
@@ -299,11 +296,7 @@ function parametersOf(
   return null;
 }
 
-/**
- * Bindings derived from `seed`, propagated to a fixpoint through initialization, reassignment,
- * destructuring, arr.push/for-of, and local helper parameters. The parameter step
- * over-approximates on purpose. `barrier` marks a sanitizer.
- */
+/** The helper-parameter step over-approximates on purpose. */
 function taintedBindings(
   source: ts.SourceFile,
   table: Map<ts.Node, Map<string, ts.Node>>,
@@ -430,7 +423,6 @@ function scanSource(source: ts.SourceFile, label: string): Scan {
     pathnameToFs: [],
   };
   const table = declarationTable(source);
-  // Alias-aware and module-aware, like the fs rule.
   const isFileURLToPathCall = (n: ts.Node): boolean => {
     if (!ts.isCallExpression(n)) return false;
     const callee = resolvedCallee(n, table);
@@ -440,10 +432,7 @@ function scanSource(source: ts.SourceFile, label: string): Scan {
       URL_MODULES.has(callee.module)
     );
   };
-  /**
-   * pathToFileURL inverts fileURLToPath, so it sanitizes the import() rule only. The pathname
-   * rule gets no barrier: on Windows a pathname is "/D:/...", not a native path.
-   */
+  /** Sanitizes only the import() rule: a Windows pathname is "/D:/...", not a native path. */
   const isPathToFileURLCall = (n: ts.Node): boolean => {
     if (!ts.isCallExpression(n)) return false;
     const callee = resolvedCallee(n, table);
@@ -519,7 +508,6 @@ function scan(file: URL): Scan {
 
 const SCANS = FILES.map(scan);
 
-// Guards against a refactor turning both rules into green no-ops.
 test("the scan reads the whole suite", () => {
   assert.ok(
     FILES.length > 200,
@@ -559,7 +547,6 @@ test("no test reads a file through a URL pathname", () => {
   );
 });
 
-// Exercise the detectors on known-bad source too, or gutted detectors would still pass.
 test("the rules fire on the shapes they exist for, and only those", () => {
   const check = (code: string, label: string): Scan =>
     scanSource(
@@ -696,7 +683,6 @@ test("the rules fire on the shapes they exist for, and only those", () => {
   );
 });
 
-// Silencing a sanitizer and repairing it look identical, so assert both halves.
 test("pathToFileURL clears the native-path taint, and only it does", () => {
   const check = (code: string): Scan =>
     scanSource(

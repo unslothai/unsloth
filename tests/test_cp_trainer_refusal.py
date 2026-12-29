@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CP_SIZE on a trainer without a context parallel wrapper: the refusal names the real cause (CPU backend,
-non-SFT / DPO / GRPO trainer, failed patched-trainer build), and the build skips unsloth_zoo's CPU trainer quietly."""
-
 import sys
 import types
 
@@ -33,7 +30,7 @@ def _refusal(trainer_cls):
 def _sft_like():
     import trl
 
-    class SFTTrainer(trl.SFTTrainer):  # what TRL's own class looks like: no CP wrapper on it
+    class SFTTrainer(trl.SFTTrainer):
         pass
 
     SFTTrainer.__unsloth_context_parallel__ = False
@@ -70,8 +67,7 @@ def test_allow_cpu_names_the_variable(cp_env):
 
 
 def test_patched_trainer_build_skips_the_zoo_cpu_trainer(monkeypatch):
-    """unsloth_zoo.cpu replaces trl.trainer.sft_trainer.SFTTrainer with a subclass inspect cannot read; the build
-    used to fail on it with "OSError: source code not available" and warn. It now keeps it, quietly."""
+    """inspect cannot read unsloth_zoo.cpu's SFTTrainer subclass; the build must keep it quietly."""
     from trl.trainer import sft_trainer
 
     from unsloth.models import rl

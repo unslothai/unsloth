@@ -25,7 +25,6 @@ export interface ModelConfigHandoffRequest {
   id: string;
   displayName?: string;
   meta: ModelSelectorChangeMeta;
-  /** Section or field the Run settings page opens on. */
   focus?: ModelConfigFocus;
   standalone?: boolean;
 }
@@ -60,7 +59,7 @@ export function createModelConfigHandoffRequestId(
   }
 }
 
-/** A load pick keyed as its resident Run settings: a bare HF snapshot by repo id, a standalone .gguf by bare path. */
+/** A bare HF snapshot is keyed by repo id, a standalone .gguf by bare path. */
 export function settingsKeyedPick(
   id: string,
   meta: ModelSelectorChangeMeta,
@@ -127,7 +126,7 @@ export function residentModelConfigTarget({
   isLora: boolean;
   contextLength: number | null;
 }): ModelPickTarget {
-  // /status labels a standalone .gguf with a quant; other entry points key settings by the bare path.
+  // /status labels a standalone .gguf with a quant; settings are keyed by the bare path.
   const settingsGgufVariant = isStandaloneGgufPath(modelId)
     ? null
     : ggufVariant;

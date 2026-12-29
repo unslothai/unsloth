@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The SDPA alignment wrapper one test installs does not leak into the next test on the same xdist worker.
-
-The DiT trainer's compile step (``_maybe_compile_transformer``) installs it and only the full run's ``finally``
-takes it out, so a test that called the compile step alone left inductor's SDPA constraint wrapped and
-``|unsloth_sdpa_align=unguarded`` in torch's ``cache_key_tag``; test_diffusion_cache_tag_contexts.py then failed
-on the next test of that worker. The two tests below run in order on one worker: the first leaves the wrapper
-installed, the second fails unless conftest took it out in between."""
+"""Order matters: one xdist worker."""
 
 from __future__ import annotations
 

@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A concrete `auto_model` class resolves to the compiler's replacement in its modeling module."""
 
 import sys
 import types
@@ -80,7 +79,7 @@ def test_real_whisper_class_follows_module_swap(monkeypatch):
 
 
 def test_registered_auto_class_follows_the_module_swap_and_the_restore(monkeypatch):
-    """Registered Auto classes must follow the compiler's swap, else the compiled fused-CE forward is skipped."""
+    """Registered Auto classes must follow the compiler's swap, else compiled fused-CE forward is skipped."""
     stock = type("FakeForCausalLM", (_Stock,), {})
     module = _fake_module(monkeypatch, stock)
     compiled = _compiled(monkeypatch, type("FakeForCausalLM", (_Stock,), {}))
@@ -89,11 +88,11 @@ def test_registered_auto_class_follows_the_module_swap_and_the_restore(monkeypat
     mapping = types.SimpleNamespace(_extra_content = {config: stock})
     auto = type("FakeAutoModelForCausalLM", (), {"_model_mapping": mapping})
     _sync_registered_auto_classes(auto)
-    assert mapping._extra_content[config] is stock  # nothing swapped yet
+    assert mapping._extra_content[config] is stock
     setattr(module, "FakeForCausalLM", compiled)
     _sync_registered_auto_classes(auto)
     assert mapping._extra_content[config] is compiled
-    setattr(module, "FakeForCausalLM", stock)  # restored
+    setattr(module, "FakeForCausalLM", stock)
     _sync_registered_auto_classes(auto)
     assert mapping._extra_content[config] is stock
-    _sync_registered_auto_classes(None)  # no mapping: no-op
+    _sync_registered_auto_classes(None)

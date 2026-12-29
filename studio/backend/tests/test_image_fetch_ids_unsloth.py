@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every Hub repo an IMAGE load can fetch resolves to ``unsloth/*``.
-
-Walks the family table (bases, named variants, prequant / TE checkpoints, sd-cli VAE and text encoders, train and
-deploy bases), the frontend image catalog (every artifact row and the base each GGUF / bnb row takes its companions
-from) and fails on any fetch id outside ``unsloth/*``. Fully offline: the cache probe is forced to "not cached", so the
-answer is what a fresh install fetches, not what this host happens to hold.
-"""
-
 from __future__ import annotations
 
 import re
@@ -28,22 +20,15 @@ from core.inference.diffusion_families import (
     upstream_is_gated,
 )
 
-# Vendor repos an image load may still fetch because a licence clause forbids a mirror.
 _LICENCE_BLOCKED: dict[str, str] = {
-    # Tencent Hunyuan Community License: "Territory" means the worldwide territory, excluding the territory of the
-    # European Union, United Kingdom and South Korea. A public Hub mirror cannot honour a territorial limit.
+    # Tencent's licence excludes the EU, UK and South Korea, which a public mirror cannot honour.
     "hunyuanvideo-community/hunyuanimage-2.1-diffusers": "territory-restricted licence",
 }
-# Bases fetched from upstream because no unsloth mirror of them is made.
 _UNMIRRORED: dict[str, str] = {
     "lodestones/chroma1-hd": "Chroma",
     "circlestone-labs/anima-base-v1.0-diffusers": "Anima",
-    # Native-layout release read by Studio's own loader; no unsloth mirror of it exists yet.
     "minimaxai/minimax-h3-image": "MiniMax-H3-Image",
-    # NVIDIA's 4-step Qwen-Image student, picked by its own repo id; no unsloth mirror of it exists yet.
     "nvidia/qwen-image-flash": "Qwen-Image-Flash",
-    # Gated official releases (bf16, fp8, nf4) assembled per component by diffusion_ideogram4_6; no unsloth mirror of
-    # them exists yet.
     "ideogram-ai/ideogram-4.6-dev": "Ideogram 4.6",
     "ideogram-ai/ideogram-4.6-dev-fp8": "Ideogram 4.6",
     "ideogram-ai/ideogram-4.6-dev-nf4": "Ideogram 4.6",
@@ -52,7 +37,7 @@ _UNMIRRORED: dict[str, str] = {
 # Not licence-blocked: no unsloth GGUF yet; companions come from unsloth/FLUX.1-Krea-dev.
 _THIRD_PARTY_DENOISER_ROWS: frozenset[str] = frozenset({"quantstack/flux.1-krea-dev-gguf"})
 
-# GGUF/bnb companions come from the card tag, as no family table names card-tag-only variants.
+# No family table names card-tag-only variants, so their bases come from the card tag.
 _CARD_BASES: dict[str, str] = {
     "unsloth/Z-Image-Turbo-GGUF": "Tongyi-MAI/Z-Image-Turbo",
     "unsloth/Z-Image-Turbo-unsloth-bnb-4bit": "Tongyi-MAI/Z-Image-Turbo",
@@ -82,7 +67,7 @@ _CARD_BASES: dict[str, str] = {
     "unsloth/MiniMax-H3-Image-GGUF": "MiniMaxAI/MiniMax-H3-Image",
 }
 
-# No mirror repo: official diffusers folders live in the unsloth repo (-FP8 if any, else -GGUF).
+# No mirror repo: diffusers folders live in the unsloth -FP8 repo if any, else -GGUF.
 _NEW_PAIRS = (
     ("Qwen/Qwen-Image-2.1-Turbo", "unsloth/Qwen-Image-2.1-Turbo-FP8"),
     ("Qwen/Qwen-Image-Edit", "unsloth/Qwen-Image-Edit-GGUF"),
@@ -93,8 +78,7 @@ _NEW_PAIRS = (
     ("OpenMOSS-Team/MOSS-Image-Base", "unsloth/MOSS-Image-Base-FP8"),
 )
 
-# Repacks built by ComfyUI (or its unsloth/* copies). No image load may fetch from one, not even through the
-# legacy-cache fallback.
+# ComfyUI-built repacks: no image load may fetch one, even via the legacy-cache fallback.
 _COMFY_MADE: frozenset[str] = frozenset(
     {
         "unsloth/flux-text-encoders",
@@ -119,7 +103,6 @@ def _is_comfy(repo: str) -> bool:
 
 @pytest.fixture(autouse = True)
 def _fresh_install(monkeypatch):
-    """Nothing is cached and the opt-out is off: the fetch id a fresh install uses."""
     monkeypatch.setattr(df, "_upstream_is_cached", lambda repo_id, files = None, **_k: False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
 
@@ -136,7 +119,6 @@ def _allowed(repo: str) -> bool:
 
 
 def _family_fetch_ids() -> list[tuple[str, str, str, str]]:
-    """(family, role, table id, fetch id) for every repo the image family table can hand a fetch site."""
     rows: list[tuple[str, str, str, str]] = []
 
     def add(fam, role, repo):
@@ -166,7 +148,6 @@ def _family_fetch_ids() -> list[tuple[str, str, str, str]]:
 
 
 def _sd_cpp_fetch_ids() -> list[tuple[str, str, str, str]]:
-    """The sd-cli VAE and every text-encoder candidate, through the backend's own per-repo fetch map."""
     from core.inference.sd_cpp_backend import _fetch_repo_map
 
     rows: list[tuple[str, str, str, str]] = []
@@ -186,7 +167,7 @@ def test_new_mirror_pairs_round_trip():
         assert mirror_repo(upstream) == mirror
         assert mirror_repo(upstream.lower()) == mirror
         assert canonical_base(mirror) == upstream
-        # Ungated upstreams: the mirror only keeps the fetch in unsloth/*, it must not override a user's cache.
+        # Ungated upstreams: the mirror must not override a user's cache.
         assert not upstream_is_gated(upstream)
         assert _fetch_id(upstream) == mirror
 
@@ -220,7 +201,6 @@ def test_moss_image_components_come_from_its_fp8_repos():
 
 
 def test_layered_sd_cpp_vae_comes_from_the_mirror():
-    """Layered's sd-cli VAE is read from its own base, so the base mirror is what keeps it inside unsloth/*."""
     fam = detect_family("", override = "qwen-image-layered")
     assert fam is not None and fam.sd_cpp_vae
     rows = [r for r in _sd_cpp_fetch_ids() if r[0] == "qwen-image-layered" and r[1] == "sd_cpp:vae"]
@@ -235,7 +215,7 @@ def _image_catalog() -> str:
     images = text.split("export const IMAGE_CATALOG", 1)[1].split("export const VIDEO_CATALOG", 1)[
         0
     ]
-    # Comments name withdrawn repos (the old QuantStack HunyuanImage GGUF); only live code counts.
+    # Comments name withdrawn repos; only live code counts.
     return re.sub(r"^\s*//.*$", "", images, flags = re.M)
 
 
@@ -260,7 +240,6 @@ def test_every_image_catalog_row_fetches_from_unsloth():
     for helper, repo in _catalog_rows():
         fetch = _catalog_fetch_id(helper, repo)
         if helper == "bf16Mirror":
-            # The row's id is only usable if the backend maps it back to the upstream it copies.
             assert mirror_repo(repo) == fetch, repo
         if _allowed(fetch) or repo.lower() in _THIRD_PARTY_DENOISER_ROWS:
             continue
@@ -288,7 +267,6 @@ def test_every_quantised_catalog_row_takes_its_companions_from_unsloth():
 
 
 def test_licence_allowlist_is_still_needed():
-    """The allowlist cannot outlive its reason: each entry must still be a fetch id with no mirror."""
     ids = {row[2].lower() for row in _family_fetch_ids()} | {r.lower() for _h, r in _catalog_rows()}
     for repo in _LICENCE_BLOCKED:
         assert repo in ids, f"{repo} is no longer fetched; drop it from _LICENCE_BLOCKED"
@@ -304,7 +282,6 @@ def test_licence_allowlist_is_still_needed():
 
 
 def test_no_image_asset_names_a_comfy_repack():
-    """Tables, fetch map and legacy-cache fallback must never name a ComfyUI-built file."""
     rows = _family_fetch_ids() + _sd_cpp_fetch_ids()
     bad = [r for r in rows if _is_comfy(r[2]) or _is_comfy(r[3])]
     assert not bad, bad
@@ -315,7 +292,6 @@ def test_no_image_asset_names_a_comfy_repack():
 
 
 def test_sd_cpp_text_encoders_are_unsloth_ggufs_or_official_files():
-    """Every sd-cli text encoder is an unsloth GGUF or an official upstream file (through its unsloth mirror)."""
     for fam, role, repo, fetch in _sd_cpp_fetch_ids():
         if role == "sd_cpp:vae":
             continue
@@ -328,8 +304,6 @@ def test_sd_cpp_text_encoders_are_unsloth_ggufs_or_official_files():
 
 
 def test_every_sampling_grid_index_is_read_from_an_unsloth_repo(monkeypatch):
-    """The native route reads a variant base's model_index.json for its sample_sigmas grid outside the asset table,
-    so it needs its own walk: every base a grid family can name must resolve to an unsloth repo on a fresh install."""
     from core.inference import diffusion_families as families
     from core.inference import sd_cpp_backend as bk
 

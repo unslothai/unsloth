@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -597,6 +598,23 @@ def test_local_child_sheds_inherited_provider_routing(monkeypatch, tmp_path):
         "CLAUDE_CODE_USE_MANTLE",
     ):
         assert child_env.get(name, "") == "", name
+
+
+@pytest.mark.parametrize("bypass", ["0", "1"])
+def test_an_editing_child_is_told_not_to_work_around_a_refusal(monkeypatch, tmp_path, bypass):
+    monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_SANDBOX", "workspace-write")
+    _stub_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS", bypass)
+    sent = []
+
+    def worker(executable, command, env, unset, prompt, *rest):
+        sent.append(prompt)
+        return SimpleNamespace(returncode = 0), json.dumps({"result": "OK"}), ""
+
+    monkeypatch.setattr(bridge, "_run_worker", worker)
+    bridge.run_local_agent("run the tests")
+    note = "" if bypass == "1" else f"\n\n{bridge._SUBAGENT_REFUSED_NOTE}"
+    assert sent == [f"Task: run the tests{note}"]
 
 
 def test_read_only_local_child_only_gets_read_tools(monkeypatch, tmp_path):

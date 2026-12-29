@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallelism for DPO / GRPO: decoder sharding + hidden-state gather, peer sync, refusals (CPU, gloo)."""
-
 import contextlib
 import dataclasses as _dc
 import os
@@ -20,8 +18,6 @@ from unsloth import context_parallel as cp
 
 
 class _Decoder(torch.nn.Module):
-    """Causal toy decoder: position-dependent, mixes earlier tokens, returns an HF-style output."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -37,11 +33,10 @@ class _Decoder(torch.nn.Module):
         **kwargs,
     ):
         if cp.get_cp_manager() is not None:
-            # Per-shard masks differ across peers (only the last holds padding): the hook must drop it.
+            # Per-shard masks differ across peers, so the hook must drop the mask.
             assert attention_mask is None
         h = self.embed_tokens(input_ids) * (1 + 0.01 * position_ids[..., None].float())
         first = h
-        # Sum over earlier tokens of the FULL sequence (stands in for Ulysses attention).
         manager = cp.get_cp_manager()
         if manager is not None:
             rank = dist.get_rank()
@@ -85,29 +80,25 @@ def _worker(rank, world, init_file, queue):
         cp.attach_rl_hooks(manager, torch.nn.ModuleDict({"model": model}))
         with cp._manager_scope(manager):
             out = model(input_ids = ids, attention_mask = mask, output_hidden_states = True)
-            # Every peer computes the same loss on the gathered (unpadded) sequence.
             (out.last_hidden_state * weight).sum().backward()
         assert out.last_hidden_state.shape == (2, 7, 8)
         assert out.hidden_states[-1] is out.last_hidden_state
         assert out.hidden_states[0].shape == (2, 7, 8)
-        # Trimmed from the padded gather as fresh tensors: compiled consumers must not guard on a view base.
+        # Fresh tensors, not views: compiled consumers must not guard on a view base.
         assert out.last_hidden_state._base is None and out.hidden_states[0]._base is None
         torch.testing.assert_close(
             out.last_hidden_state, full.last_hidden_state, rtol = 1e-5, atol = 1e-6
         )
-        # DDP's average over the CP group, as the trainer gets it.
         for p in model.parameters():
             dist.all_reduce(p.grad)
             p.grad /= world
         for p, q in zip(model.parameters(), reference.parameters()):
             torch.testing.assert_close(p.grad, q.grad, rtol = 1e-5, atol = 1e-6)
 
-        # Outside the scope the hooks pass through untouched.
         plain = model(input_ids = ids, attention_mask = mask, position_ids = torch.arange(7).expand(2, 7))
         torch.testing.assert_close(plain.last_hidden_state, full.last_hidden_state)
         assert model._unsloth_cp_rl_stack == []
 
-        # Peers adopt rank 0's object; rank 1's own differs.
         mine = {"ids": torch.full((2,), rank), "text": [f"r{rank}"], "pair": (rank, None)}
         got = cp._broadcast_from_group_root(mine, manager, torch.device("cpu"))
         assert got["text"] == ["r0"] and got["pair"] == (0, None)
@@ -181,7 +172,6 @@ def _args(**kw):
         ("dpo_trainer", {"padding_free": True}, "padding_free"),
         ("dpo_trainer", {"precompute_ref_log_probs": True}, "precompute_ref_log_probs"),
         ("dpo_trainer", {"generate_during_eval": True}, "generate_during_eval"),
-        ("grpo_trainer", {"use_vllm": True}, "vLLM"),
         ("grpo_trainer", {"per_device_train_batch_size": 3}, "multiples of num_generations"),
         ("grpo_trainer", {"scale_rewards": "batch"}, "per-group reward scaling"),
         ("grpo_trainer", {"multi_objective_aggregation": "normalize_then_sum"}, "per-group"),
@@ -191,6 +181,36 @@ def test_unsupported_rl_configs_are_refused(kind, attrs, message):
     trainer = types.SimpleNamespace(args = _args(**attrs), _generate = None, eval_dataset = None)
     with pytest.raises(NotImplementedError, match = message):
         cp._check_rl_config(trainer, kind)
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [{"vllm_mode": "colocate"}, {"vllm_mode": "server"}, {"vllm_tensor_parallel_size": 2}],
+    ids = ["own", "server", "tensor_parallel_size"],
+)
+def test_grpo_with_vllm_splits_the_rows_over_the_peers(engine):
+    args = _args(use_vllm = True, **engine)
+    trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None, use_vllm = True)
+    cp._check_rl_config(trainer, "grpo_trainer")
+    prompts = [f"p{i // 4}" for i in range(8)]
+    assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) == slice(4, 8)
+    trainer.model = types.SimpleNamespace(
+        vllm_engine = types.SimpleNamespace(_unsloth_tensor_parallel = 2), training = True
+    )
+    assert cp._generation_share(trainer, prompts, (), {}, _manager(1)) is None
+    with pytest.raises(NotImplementedError, match = "cp alone or with dp"):
+        cp._check_rl_config(trainer, "grpo_trainer")
+
+
+@pytest.mark.parametrize("axis", ["UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE"])
+def test_grpo_with_vllm_beside_model_shards_is_refused(axis, monkeypatch):
+    monkeypatch.setenv(axis, "2")
+    args = _args(use_vllm = True, vllm_mode = "server")
+    trainer = types.SimpleNamespace(args = args, _generate = None, eval_dataset = None)
+    with pytest.raises(NotImplementedError, match = "cp alone or with dp"):
+        cp._check_rl_config(trainer, "grpo_trainer")
+    args.use_vllm = False
+    cp._check_rl_config(trainer, "grpo_trainer")
 
 
 def test_grpo_without_generate_hook_is_refused():
@@ -208,7 +228,9 @@ def _fake_trainer_class(log):
         def __init__(self, args):
             self.args = args
             self.model = torch.nn.Linear(1, 1)
-            self.accelerator = types.SimpleNamespace(device = torch.device("cpu"))
+            self.accelerator = types.SimpleNamespace(
+                device = torch.device("cpu"), gather_for_metrics = lambda x: x
+            )
 
         def training_step(self, model, inputs):
             self._prepare_inputs(inputs)
@@ -279,6 +301,39 @@ def test_rl_scopes_keep_generation_unsharded(monkeypatch, kind):
         assert ("same", ["p"]) in log
 
 
+@pytest.mark.parametrize("kind", ["dpo_trainer", "grpo_trainer"])
+def test_rl_neftune_uses_width_before_decoder_sharding(monkeypatch, kind):
+    manager = _manager(0)
+    monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a: None)
+    monkeypatch.setattr(cp, "_check_cp_trainer", lambda *a: None)
+    monkeypatch.setattr(cp, "ContextParallelManager", lambda size, backend: manager)
+    monkeypatch.setattr(cp, "gather_sequence", lambda x, manager: torch.cat([x, x], dim = 1))
+
+    class Decoder(_Decoder):
+        def forward(
+            self,
+            input_ids = None,
+            **kwargs,
+        ):
+            return (self.embed_tokens(input_ids),)
+
+    class Trainer(_fake_trainer_class([])):
+        def __init__(self, args):
+            super().__init__(args)
+            self.model = Decoder()
+
+    cp.patch_rl_trainer(Trainer, kind)
+    model = Trainer(_args(neftune_noise_alpha = 5.0)).model
+    embed = model.embed_tokens
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_pre_hook(lambda m, args: seen.append(m.neftune_noise_alpha))
+    with cp._manager_scope(manager):
+        model(input_ids = torch.arange(7)[None])
+    model(input_ids = torch.arange(7)[None])
+    assert seen == [pytest.approx(5.0 * (4 / 7) ** 0.5), 5.0]
+
+
 def test_rl_trainers_refuse_ring(monkeypatch):
     Trainer = _fake_trainer_class([])
     cp.patch_rl_trainer(Trainer, "dpo_trainer")
@@ -287,8 +342,6 @@ def test_rl_trainers_refuse_ring(monkeypatch):
 
 
 def _accelerate_cp_accelerator(monkeypatch, cp_size):
-    # What `accelerate launch` with parallelism_config_cp_size hands the Accelerator: a ParallelismConfig
-    # built from the environment, read through the real Accelerator.parallelism_config property.
     from accelerate import Accelerator
     from accelerate.parallelism_config import ParallelismConfig
 
@@ -301,6 +354,7 @@ def _accelerate_cp_accelerator(monkeypatch, cp_size):
         def __init__(self):
             self.state = types.SimpleNamespace(parallelism_config = ParallelismConfig())
             self.device = torch.device("cpu")
+            self.gather_for_metrics = lambda x: x
 
     return _Accelerator()
 
@@ -314,9 +368,10 @@ def test_rl_trainers_refuse_transformers_cp(monkeypatch, kind, route, cp_size, u
     monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a: None)
     monkeypatch.setattr(cp, "_check_cp_trainer", lambda *a: None)
     monkeypatch.setattr(cp, "attach_rl_hooks", lambda *a: None)
-    monkeypatch.setattr(cp, "ContextParallelManager", lambda size, backend: object())
+    monkeypatch.setattr(
+        cp, "ContextParallelManager", lambda size, backend: types.SimpleNamespace(size = size)
+    )
     accelerator = _accelerate_cp_accelerator(monkeypatch, cp_size)
-    # transformers forwards TrainingArguments.parallelism_config to the Accelerator.
     args_pc = accelerator.state.parallelism_config if route == "parallelism_config" else None
 
     class Trainer(_fake_trainer_class([])):
@@ -345,15 +400,12 @@ def test_rl_trainers_without_cp_are_untouched(monkeypatch):
     cp.patch_rl_trainer(Trainer, "grpo_trainer")
     trainer = Trainer(_args(context_parallel_size = 1))
     assert trainer._context_parallel_manager is None
-    # Without CP only __init__ is wrapped: the step methods stay the original functions.
     assert all(Trainer.__dict__[name] is fn for name, fn in originals.items())
     trainer.training_step(trainer.model, {})
     assert all(value is None for name, value in log if name != "compute_loss_returned")
     assert trainer._get_train_sampler().batch_size == 8
 
 
-# Objective parity: a Llama-shaped decoder (RoPE on global positions, GQA, real Ulysses all-to-all) under the
-# RL hooks, scored with TRL's DPO sigmoid loss and GRPO's default dapo loss, against the same model without CP.
 _H, _NH, _NKV, _D, _V = 16, 4, 2, 4, 40
 
 
@@ -468,7 +520,6 @@ def _dpo_sigmoid(
     world,
     beta = 0.1,
 ):
-    # trl DPOTrainer._compute_loss: completion sums, rows [chosen, rejected], -logsigmoid(beta * delta).mean()
     ids, mask, completion = batch
     logps = (policy.token_logps(ids, mask) * completion).sum(1)
     with torch.no_grad():
@@ -485,14 +536,13 @@ def _grpo_dapo(
     beta = 0.04,
     eps = 0.2,
 ):
-    # trl GRPOTrainer (loss_type "dapo", num_iterations 1): token sum over gather(mask.sum()).sum() / num_processes
     ids, mask, completion, rewards = batch
     adv = ((rewards - rewards.mean()) / (rewards.std() + 1e-4)).to(policy.lm_head.weight.dtype)[
         :, None
     ]
     completion = completion.to(adv.dtype)
     counts = [completion.sum().float()]
-    if world > 1:  # accelerator.gather over every process: CP peers each count the full rows
+    if world > 1:
         counts = [torch.zeros(()) for _ in range(world)]
         dist.all_gather(counts, completion.sum().float())
     normalizer = torch.stack(counts).sum().clamp(min = 1.0) / world
@@ -544,7 +594,7 @@ def _objective_worker(rank, world, init_file, queue):
                         loss = objective(policy, ref, batch, world if use_cp else 1)
                         loss.backward()
                     grads = torch.cat([p.grad.flatten() for p in policy.parameters()])
-                    if use_cp:  # DDP's average over the CP group
+                    if use_cp:
                         dist.all_reduce(grads)
                         grads /= world
                     results.append((loss.detach(), grads))
@@ -579,7 +629,6 @@ def test_dpo_and_grpo_objectives_match_without_cp_in_fp64_and_fp32():
     assert results == {0: "ok", 1: "ok"}, results
 
 
-# Review follow-ups: evaluation entry checks, pre-CP trainers, split batches, the GRPO DAPO token count.
 def _cp_fake_trainer(
     monkeypatch,
     kind,
@@ -604,7 +653,6 @@ def _cp_fake_trainer(
 
 
 def test_grpo_evaluate_checks_generation_groups_of_a_late_eval_dataset(monkeypatch):
-    # No eval_dataset at construction, so __init__ cannot check the eval batch; evaluate() must.
     Trainer = _cp_fake_trainer(monkeypatch, "grpo_trainer", [])
     trainer = Trainer(_args(per_device_eval_batch_size = 3))
     trainer.eval_dataset = None
@@ -637,8 +685,6 @@ def test_rl_evaluate_and_predict_refuse_iterable_datasets(monkeypatch, kind):
 
 
 def test_trainers_built_before_cp_keep_the_plain_methods(monkeypatch):
-    # RL trainers bind self.train in __init__ from the CP train if bound, else the class; a trainer
-    # built before CP keeps the class train; CP installs its state only inside train.
     installs = []
     Trainer = _cp_fake_trainer(monkeypatch, "dpo_trainer", [], installs)
     plain_train = Trainer.__dict__.get("train")
@@ -660,8 +706,6 @@ def test_trainers_built_before_cp_keep_the_plain_methods(monkeypatch):
 
 
 def test_grpo_refuses_split_batches():
-    # split_batches hands each data parallel slice per_device_train_batch_size / D rows, so a slice holds part
-    # of a generation group and TRL's gather would group peer copies together.
     trainer = types.SimpleNamespace(
         args = _args(),
         _generate = None,
@@ -678,7 +722,7 @@ def _dapo_count_worker(rank, world, init_file, queue):
     dist.init_process_group("gloo", init_method = f"file://{init_file}", rank = rank, world_size = world)
     try:
         manager = _manager(rank, world)
-        # Forked and discarded: patch the module directly (no monkeypatch fixture in the child).
+        # The forked child is discarded, so patching the module directly is safe.
         cp._check_cp_runtime = cp._check_cp_trainer = cp._install_accelerator_state = (
             lambda *a: None
         )
@@ -690,15 +734,14 @@ def _dapo_count_worker(rank, world, init_file, queue):
             dist.all_gather(parts, t)
             return torch.cat(parts)
 
-        # Each rank samples its own completions (rank 0: 2 tokens each, rank 1: 4); peers then adopt rank 0's.
         completion_ids = [[1] * (2 + 2 * rank) for _ in range(4)]
         tool_mask = [[1] * (1 + rank) + [0] * (1 + rank) for _ in range(4)]
         lengths = torch.tensor([len(ids) for ids in completion_ids])
         tool_lengths = torch.tensor([sum(m) for m in tool_mask])
         layouts = {
-            # TRL 0.24 / 0.25: prompt_ids, completion_ids, total_completion_tokens, logprobs, extra
+            # TRL 0.24 / 0.25 layout
             5: (lambda: (["p"], completion_ids, gather(lengths).sum(), None, {}), 2, 8 * world),
-            # TRL 0.27 - 1.0: prompt_ids, completion_ids, tool_mask, completions, count, logprobs, extra
+            # TRL 0.27 - 1.0 layout
             7: (
                 lambda: (
                     ["p"],
@@ -712,7 +755,7 @@ def _dapo_count_worker(rank, world, init_file, queue):
                 4,
                 4 * world,
             ),
-            # TRL 1.7 - 1.11: the 7 above plus images, tool_images
+            # TRL 1.7 - 1.11 layout
             9: (
                 lambda: (
                     ["p"],
@@ -739,9 +782,8 @@ def _dapo_count_worker(rank, world, init_file, queue):
             trainer.accelerator = types.SimpleNamespace(device = torch.device("cpu"), gather = gather)
             out = trainer._generate(["p"])
             assert type(out) is tuple and len(out) == size
-            assert out[1] == [[1] * 2] * 4  # rank 0's completions on every peer
+            assert out[1] == [[1] * 2] * 4
             if index is not None:
-                # TRL's count is gather(lengths).sum() over every process, of the completions actually scored.
                 assert int(out[index]) == expected, (size, int(out[index]), expected)
         queue.put((rank, "ok"))
     except BaseException:  # pragma: no cover - reported to the parent
@@ -818,13 +860,11 @@ def _gather_worker(rank, world, init_file, queue):
                 assert torch.equal(old, new), (dtype, shape)
                 assert new_grad.shape == shape and new_grad.dtype == dtype
                 assert torch.equal(old_grad, new_grad), (dtype, shape)
-                # And against a closed form: this rank's slice of sum_r (weight + r).
                 local = shape[1]
                 expect = sum((weight + r).to(dtype) for r in range(world)).narrow(
                     1, rank * local, local
                 )
                 torch.testing.assert_close(new_grad, expect)
-        # A contiguous multi-row shard is sent as is and its gradient shard is returned as received.
         seen = {}
         rs, ag = cp._reduce_scatter, cp._all_gather_into
 
@@ -844,7 +884,6 @@ def _gather_worker(rank, world, init_file, queue):
             cp._all_gather_into, cp._reduce_scatter = ag, rs
         assert seen["sent"] == leaf.data_ptr()
         assert seen["shard"] == leaf.grad.data_ptr()
-        # A backend without the single-tensor collectives (MPI) keeps the list path.
         dist_get_backend = dist.get_backend
         try:
             dist.get_backend = lambda group = None: "mpi"

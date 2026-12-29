@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The FP8 / NVFP4 activation quantisers' on-device checks are persisted per card in ``diffusion_probe_cache``: a
-returning process reads the stored verdict instead of re-checking, any key change (driver, Triton, torch, card,
-kernel source) or a corrupt entry re-checks, an error is never stored, and the kill switches still win."""
-
 from __future__ import annotations
 
 import json
@@ -39,8 +35,7 @@ _FP = {
 
 @pytest.fixture
 def cache(monkeypatch, tmp_path):
-    """A real Namespace on a tmp dir and a fake card fingerprint the test can change; ``new_process()`` drops every
-    in-process verdict, as a fresh Studio process would start."""
+    """new_process() drops in-process verdicts, as a fresh Studio process would start."""
     fp = dict(_FP)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
     monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "diffusion_quant_probe.json")
@@ -84,9 +79,6 @@ def _counting(result):
 _DEV = types.SimpleNamespace(index = 0, type = "cuda")
 
 
-# ---------------------------------------------------------------- diffusion_fp8_act_quant
-
-
 @pytest.mark.parametrize("verdict", [True, False])
 def test_act_quant_second_process_reads_the_stored_verdict(monkeypatch, cache, verdict):
     fake, calls = _counting(verdict)
@@ -94,7 +86,7 @@ def test_act_quant_second_process_reads_the_stored_verdict(monkeypatch, cache, v
     assert fq.ready(_DEV) is verdict and len(calls) == 1
     assert (cache.dir / "diffusion_fp8_act_quant.json").is_file()
     cache.new_process()
-    assert fq.ready(_DEV) is verdict and len(calls) == 1  # read, not re-checked
+    assert fq.ready(_DEV) is verdict and len(calls) == 1
     assert fq.describe()["persisted"] == {"0": verdict}
 
 
@@ -146,7 +138,7 @@ def test_act_quant_kill_switches_win_over_a_stored_verdict(monkeypatch, cache):
     monkeypatch.setenv(fq.FAST_QUANT_ENV, "0")
     assert fq.ready(_DEV) is False
     monkeypatch.delenv(fq.FAST_QUANT_ENV)
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")  # cache off: checked as before
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     cache.new_process()
     assert fq.ready(_DEV) and len(calls) == 2
 
@@ -168,16 +160,14 @@ def test_act_quant_prewarm_checks_and_compiles_at_load(monkeypatch, cache):
     monkeypatch.setattr(fq, "_warm_launch", lambda device: launched.append(device))
     assert fq.prewarm(torch.device("cuda", 0)) is True
     assert len(calls) == 1 and launched == [torch.device("cuda", 0)]
-    assert fq.ready(_DEV) and len(calls) == 1  # the first denoise step finds the verdict
+    assert fq.ready(_DEV) and len(calls) == 1
     fake2, _ = _counting(False)
     cache.new_process()
     monkeypatch.setattr(fq, "_verify", fake2)
     monkeypatch.setattr(
         fq, "_STORE", fq._STORE.__class__("x_fresh", ())
     )  # a cold cache: check fails
-    assert (
-        fq.prewarm(torch.device("cuda", 0)) is False and len(launched) == 1
-    )  # no launch after a failed check
+    assert fq.prewarm(torch.device("cuda", 0)) is False and len(launched) == 1
 
 
 def test_act_quant_prewarm_is_a_noop_when_off_or_without_cuda(monkeypatch, cache):
@@ -190,7 +180,6 @@ def test_act_quant_prewarm_is_a_noop_when_off_or_without_cuda(monkeypatch, cache
 
 
 def test_act_quant_second_real_process_reads_the_stored_verdict(tmp_path):
-    """Two real interpreters sharing the cache dir: the second never runs the check."""
     code = textwrap.dedent(
         """
         import sys, types, torch
@@ -220,9 +209,6 @@ def test_act_quant_second_real_process_reads_the_stored_verdict(tmp_path):
     assert outs == ["READY True CHECKS 1", "READY True CHECKS 0"]
 
 
-# ---------------------------------------------------------------- diffusion_fp8_row_quant
-
-
 def test_row_quant_second_process_reads_each_width(monkeypatch, cache):
     fake, calls = _counting(True)
     monkeypatch.setattr(frq, "_verify", fake)
@@ -231,7 +217,6 @@ def test_row_quant_second_process_reads_each_width(monkeypatch, cache):
     cache.new_process()
     assert frq.ready(dev, torch.bfloat16, (3072, 12288), (1e-12,)) and len(calls) == 1
     assert frq.ready(dev, torch.bfloat16, (3072,), (1e-12,)) and len(calls) == 1
-    # a width never checked on this card is still checked, and only it
     assert frq.ready(dev, torch.bfloat16, (3072, 4096), (1e-12,)) and len(calls) == 2
     assert calls[-1][2:] == ((4096,), (1e-12,))
     assert frq.describe()["persisted"] >= 2
@@ -250,7 +235,7 @@ def test_row_quant_stored_mismatch_keeps_torchao(monkeypatch, cache):
     monkeypatch.setattr(frq, "_verify", fake2)
     assert not frq.ready(dev, torch.bfloat16, (128,), (1e-12,)) and calls2 == []
     cache.new_process()
-    cache.fp["triton"] = "3.7.0"  # a Triton update re-checks the stored mismatch
+    cache.fp["triton"] = "3.7.0"
     assert frq.ready(dev, torch.bfloat16, (128,), (1e-12,)) and len(calls2) == 1
 
 
@@ -278,9 +263,6 @@ def test_row_quant_kill_switch_and_corrupt_file(monkeypatch, cache):
     (cache.dir / "diffusion_fp8_row_quant.json").write_text("[1, 2")
     cache.new_process()
     assert frq.ready(dev, torch.bfloat16, (64,), (1e-12,)) and len(calls) == 2
-
-
-# ---------------------------------------------------------------- diffusion_nvfp4_act_quant
 
 
 @pytest.fixture
@@ -342,7 +324,7 @@ def test_nvfp4_kill_switch_and_errors(monkeypatch, cache, nvfp4_env):
     assert aq.install_nvfp4_act_quant_patch() is False
     nvfp4_env.new_process()
     monkeypatch.setattr(aq, "verify", lambda: calls.append(1) or (True, "stub"))
-    assert aq.install_nvfp4_act_quant_patch() and len(calls) == 2  # the error was not stored
+    assert aq.install_nvfp4_act_quant_patch() and len(calls) == 2
     aq.uninstall_nvfp4_act_quant_patch()
 
 
@@ -361,10 +343,7 @@ def test_video_load_prewarms_only_a_static_w8a8_cuda_load(monkeypatch, runtime, 
     assert video._prewarm_modelopt_act_quant(transformer, target) is want
     assert seen == (["cuda:1"] if want else [])
     monkeypatch.setattr(fq, "prewarm", lambda dev: 1 / 0)
-    assert video._prewarm_modelopt_act_quant(transformer, target) is False  # never raises
-
-
-# ---------------------------------------------------------------- diffusion_int8_fused (_device_ok / _act_quant_device_ok)
+    assert video._prewarm_modelopt_act_quant(transformer, target) is False
 
 
 @pytest.fixture
@@ -401,11 +380,9 @@ def test_int8_fused_second_process_reads_the_stored_verdict(
     assert getattr(i8.fused, fn)(0) is verdict and len(calls) == 1
     i8.new_process()
     assert getattr(i8.fused, fn)(0) is verdict and len(calls) == 1
-    assert (
-        getattr(i8.fused, fn)(1) is verdict and len(calls) == 2
-    )  # another card is checked on its own
+    assert getattr(i8.fused, fn)(1) is verdict and len(calls) == 2
     i8.new_process()
-    cache.fp["driver"] = "nvrm590.10"  # a driver update re-checks, a stored mismatch included
+    cache.fp["driver"] = "nvrm590.10"
     assert getattr(i8.fused, fn)(0) is verdict and len(calls) == 3
 
 
@@ -415,11 +392,11 @@ def test_int8_fused_second_process_reads_the_stored_verdict(
 def test_int8_fused_errors_corrupt_entries_and_kill_switch(monkeypatch, cache, i8, fn, check):
     fake, _ = _counting(RuntimeError("ptxas failed"))
     monkeypatch.setattr(i8.fused, check, fake)
-    assert getattr(i8.fused, fn)(0) is False  # an error keeps the stock path ...
+    assert getattr(i8.fused, fn)(0) is False
     i8.new_process()
     fake, calls = _counting(True)
     monkeypatch.setattr(i8.fused, check, fake)
-    assert getattr(i8.fused, fn)(0) is True and len(calls) == 1  # ... and was never stored
+    assert getattr(i8.fused, fn)(0) is True and len(calls) == 1
     path = cache.dir / "diffusion_int8_fused.json"
     data = json.loads(path.read_text())
     for entry in data.values():
@@ -428,13 +405,8 @@ def test_int8_fused_errors_corrupt_entries_and_kill_switch(monkeypatch, cache, i
     i8.new_process()
     assert getattr(i8.fused, fn)(0) is True and len(calls) == 2
     i8.new_process()
-    monkeypatch.setattr(
-        i8.fused, "_kernels", lambda: None
-    )  # no Triton kernels: stock path, no stored read
+    monkeypatch.setattr(i8.fused, "_kernels", lambda: None)
     assert getattr(i8.fused, fn)(0) is False and len(calls) == 2
-
-
-# ---------------------------------------------------------------- LTX-2.5 / Qwen-Image-2.1 fused QK norm + RoPE probes
 
 
 @pytest.fixture
@@ -469,9 +441,7 @@ def test_ltx25_probe_second_process_reads_the_stored_verdict(
     assert ltx.verdict(q, 32, table, True) is passed and len(calls) == 1
     rope_probes.new_process()
     assert ltx.verdict(q, 32, table, True) is passed and len(calls) == 1
-    assert (
-        ltx.verdict(q, 32, table, False) is passed and len(calls) == 2
-    )  # another shape key: probed
+    assert ltx.verdict(q, 32, table, False) is passed and len(calls) == 2
     rope_probes.new_process()
     cache.fp["triton"] = "3.7.0"
     assert ltx.verdict(q, 32, table, True) is passed and len(calls) == 3
@@ -545,9 +515,7 @@ def test_q21_qkrope_launch_error_is_never_stored(monkeypatch, cache, rope_probes
     path = cache.dir / "diffusion_qwenimage21_qkrope.json"
     data = json.loads(path.read_text())
     for entry in data.values():
-        entry["decisions"] = {
-            k: {"exact": True, "fusion": None} for k in entry["decisions"]
-        }  # unusable
+        entry["decisions"] = {k: {"exact": True, "fusion": None} for k in entry["decisions"]}
     path.write_text(json.dumps(data))
     rope_probes.new_process()
     assert q21.verdict(dev, torch.bfloat16)["exact"] is True and len(calls) == 2

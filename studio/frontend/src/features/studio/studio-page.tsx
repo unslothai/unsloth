@@ -156,8 +156,7 @@ export function StudioPage(): ReactElement {
     t,
   });
 
-  // The root guard lets /studio through while the hardware verdict is out, so wait here.
-  // AppSidebar re-reads /api/health into this store, so no second poll is needed.
+  // /studio can open before the hardware verdict is in.
   const showTrainingHydrating =
     capabilitiesUnknown || (!hasHydratedRuntime && isHydratingRuntime);
   const reloadReadySent = useRef(false);

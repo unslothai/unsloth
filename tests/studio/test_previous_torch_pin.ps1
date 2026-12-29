@@ -1,9 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit test for install.ps1's torch release preservation helpers (Windows port of
-# _previous_torch_pin).
-# Run: pwsh -NoProfile -File tests/studio/test_previous_torch_pin.ps1
 
 $ErrorActionPreference = "Stop"
 $installPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "install.ps1")

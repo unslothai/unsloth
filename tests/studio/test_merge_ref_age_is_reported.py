@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The merge-ref-age notice says a PR's merge ref may predate main's fix; it must never fail a job."""
-
 from __future__ import annotations
 
 import re
@@ -43,7 +41,6 @@ def _jobs_that_run_pytest() -> list[str]:
 
 
 def test_some_job_here_runs_pytest():
-    """Rule 1 below is vacuous if nothing matches it, which is how such rules die."""
     assert _jobs_that_run_pytest(), (
         f"the Studio test workflows no longer have a job that runs pytest, so either the suites "
         f"moved and this guard should move with them, or it is reading the wrong file"

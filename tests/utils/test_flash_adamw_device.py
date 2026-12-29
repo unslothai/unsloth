@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Real FlashOptim on two GPUs: an update of a parameter on a non-current device (device_map
-split model) must match the same update run with that device current, bit for bit."""
-
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers/trl)
@@ -70,8 +67,7 @@ def test_adamw_flash_noncurrent_cuda_device(dtype, quantize, entry):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_adamw_flash_uncompressed_state_dict_round_trip_noncurrent_device(dtype):
-    """compress_state_dict=False dequantizes the moments on save and requantizes them on load,
-    both with Triton: a parameter on cuda:1 with cuda:0 current must save and resume."""
+    """compress_state_dict=False dequantizes on save and requantizes on load, both with Triton."""
     pytest.importorskip("flashoptim")
     from unsloth.optimizers.flash_adamw import _get_flash_adamw_class
 

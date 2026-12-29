@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A plan with the whole model on the card keeps no memory for an MTP head Auto does not draft with, and no launch loses
-context, slots or 16-bit K/V for that. Launches with experts in RAM stay as they are."""
-
 from __future__ import annotations
 
 import sys
@@ -20,6 +17,8 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference import auto_one_card  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("unused_mtp_head_context")
 
 HEAD, PLAIN = "qwen36_35b_a3b_mtp_q4kxl", "qwen36_35b_a3b_q4kxl"
 OFF = {"UNSLOTH_UNUSED_MTP_HEAD": "0"}

@@ -34,6 +34,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { LIGHT_CARD } from "../lib/card";
 import {
   WALLPAPER_PRESETS,
   type WallpaperPreset,
@@ -139,7 +140,10 @@ function ModeCard({
       type="button"
       aria-pressed={active}
       onClick={onPick}
-      className="bg-muted/50 hover:bg-muted relative flex flex-col rounded-xl p-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "relative flex flex-col rounded-xl p-1.5 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring dark:bg-muted/50 dark:shadow-none dark:hover:bg-muted",
+        LIGHT_CARD,
+      )}
     >
       <span className="block aspect-[16/9] overflow-hidden rounded-md">
         {mode.value === "system" ? (

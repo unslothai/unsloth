@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""One-click MXC host preparation from Settings: the elevated `--prepare-host` run as a background job."""
 
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ _on_finish: list[Callable[[], None]] = []
 @dataclass
 class HostPrepJob:
     id: str
-    state: str = "running"  # running | succeeded | declined | failed
+    state: str = "running"
     started_at: float = field(default_factory = time.time)
     finished_at: float | None = None
     exit_code: int | None = None
@@ -123,7 +122,7 @@ def start() -> HostPrepJob:
     with HOST_CHANGE_LOCK:
         setup = sandbox_setup_job.current()
         if setup is not None and setup.state == "running":
-            # Only the chained setup ends in this preparation; a runtime-only install never does.
+            # Only the chained setup ends in this preparation.
             return sandbox_setup_job._joined(setup, sandbox_setup_plan.WINDOWS_SETUP)
         with _lock:
             if _current is not None and _current.state == "running":

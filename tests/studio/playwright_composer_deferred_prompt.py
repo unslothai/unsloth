@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeferredTextarea (the Images prompt box) under a slow owner; PW_ENGINE picks the browser engine (#15221)."""
-
 import json
 import os
 
@@ -29,7 +27,7 @@ def check(page):
     in_key = page.evaluate("window.ownerRendersInKey")
     assert in_key == 0, f"the owner rendered inside {in_key} of {len(TYPED)} keystrokes"
 
-    # A Generate pressed right after the last key reads the full text, not a pending transition.
+    # Generate right after typing must read the full text, not a pending transition.
     box.press_sequentially(" now")
     page.get_by_role("button", name = "Generate", exact = True).click()
     expect(generated).to_have_text(

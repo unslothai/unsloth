@@ -60,13 +60,19 @@ from core.training import parallel_launch as _parallel_launch
 from core.training.offload_default import default_offload_layers
 from core.training.muon_args import muon_ddp_optim_args
 from core.training.resume import checked_resume_checkpoint
+from core.training.text_only_load import (
+    loaded_text_decoder,
+    name_layers_as_full_model,
+)
 from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     fp8_lora_gemm_summary,
     fp8_not_applied_warning,
+    applied_base_precision,
     lora_base_precision_env,
     low_precision_module_counts,
+    write_base_precision_note,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
@@ -74,6 +80,7 @@ from utils.datasets.audio_rows import (
     audio_transcription_messages,
     image_slot_count,
     prepare_audio_vlm_image_column,
+    require_audio_columns,
     resolve_audio_columns,
     resolve_audio_vlm_image_column,
 )
@@ -138,6 +145,7 @@ from .grpo import (
 from .preference import (
     PreferenceConfigError,
     build_preference_dataset,
+    fit_rows_with_tools,
     is_preference_log,
     method_label,
     preference_config_kwargs,
@@ -187,10 +195,66 @@ def _build_report_targets(training_args) -> list[str] | str:
     return report_to or "none"
 
 
+def _set_wandb_env(training_args, keep_variable = False) -> None:
+    """With `keep_variable`, WANDB_PROJECT beats the names that Studio and its configs fill in."""
+    if not training_args.get("enable_wandb", False):
+        return
+    project = training_args.get("wandb_project")
+    variable = os.environ.get("WANDB_PROJECT")
+    filled_in = (
+        "llm-finetuning",
+        "embedding-finetuning",
+        "decision-finetuning",
+        "unsloth-training",
+    )
+    if keep_variable and project in filled_in:
+        project = variable or project
+    os.environ["WANDB_PROJECT"] = project or variable or "unsloth-training"
+    if training_args.get("wandb_token"):
+        os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
+
+
+def _warmup_args(steps, ratio) -> dict:
+    if ratio is None:
+        return {} if steps is None else {"warmup_steps": steps}
+    from transformers import TrainingArguments
+
+    # transformers 5.15+ has no warmup_ratio: warmup_steps < 1 is the ratio. Every 5.x reads 1.0 as one step.
+    has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
+    ratio = min(float(ratio), math.nextafter(1.0, 0.0))
+    return {"warmup_ratio" if has_ratio else "warmup_steps": ratio}
+
+
+def _base_training_args(training_args, output_dir) -> dict:
+    config = {
+        "per_device_train_batch_size": training_args.get("batch_size", 2),
+        "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
+        "learning_rate": training_args.get("learning_rate", 2e-4),
+        "fp16": not is_bfloat16_supported(),
+        "bf16": is_bfloat16_supported(),
+        "logging_steps": 1,
+        "optim": training_args.get("optim", "adamw_8bit"),
+        "weight_decay": training_args.get("weight_decay", 0.001),
+        "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
+        "seed": training_args.get("random_seed", 3407),
+        "output_dir": output_dir,
+        "report_to": _build_report_targets(training_args),
+        "disable_tqdm": _hf_stdout_progress_disabled(),
+        **_tensorboard_overrides(training_args),
+        **_optimizer_overrides(training_args),
+    }
+    max_steps = int(training_args.get("max_steps") or 0)
+    if max_steps > 0:
+        config["max_steps"] = max_steps
+    else:
+        config["num_train_epochs"] = training_args.get("num_epochs", 3)
+    return apply_save_strategy(
+        config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
+    )
+
+
 def _verbose_logging_requested() -> bool:
-    """Whether `unsloth studio --verbose` is in effect. --verbose zeroes both access-log windows
-    (unsloth_cli/commands/studio.py), and the env is inherited by the training subprocess, so the
-    same pair is the signal here."""
+    """`unsloth studio --verbose` zeroes both access-log windows, and this subprocess inherits the env."""
 
     def _zero(name: str) -> bool:
         raw = (os.environ.get(name) or "").strip()
@@ -227,9 +291,7 @@ def _embedding_module_path(model, name: str):
 
 
 def _block_swap_engaged(trainer) -> Any:
-    """The run's offload_layers as the fork veto reads it. "auto" offloads nothing when the model fits, so it
-    counts only once a swapper is attached; a fixed count stands as asked. Core attaches one on its own too: a
-    packed GGUF too big for the card defaults to auto (discrete ROCm included) when the run resolved Off."""
+    """ "auto" may offload nothing, so it counts only once a swapper is attached; core may attach one on its own."""
     layers = getattr(trainer, "_offload_layers", 0)
     if layers and layers != "auto":
         return layers
@@ -238,10 +300,7 @@ def _block_swap_engaged(trainer) -> Any:
 
 
 def _tokenizer_blocks_map_workers(tokenizer) -> bool:
-    """True when `dataset_num_proc` workers cannot receive this tokenizer. dill pickles a remote-code
-    tokenizer class by value (transformers 5.5 does not set its module on the parent package), dragging
-    in module globals up to huggingface_hub's live HTTP client: "cannot pickle 'SSLContext' object"
-    (Dream's DreamTokenizer). Stock tokenizer classes pickle by reference, so only those are probed."""
+    """dill pickles remote-code tokenizer classes by value, which can drag in an unpicklable SSLContext."""
     inner = getattr(tokenizer, "tokenizer", tokenizer)
     if not str(getattr(type(inner), "__module__", "")).startswith("transformers_modules"):
         return False
@@ -338,9 +397,6 @@ def _metadata_lookup_name(
 
 
 def _spark_tts_tokenizer_kwargs(audio_type: Optional[str], lookup_name: str) -> dict:
-    """``subfolder`` for a Spark-TTS repo root, empty for anything else. Only the canonical repo
-    layout needs it: a local checkpoint or an alias that already names LLM/ points at the
-    tokenizer directly."""
     if audio_type != "bicodec":
         return {}
     name = str(lookup_name).replace("\\", "/").rstrip("/")
@@ -703,8 +759,7 @@ def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
 
 
 def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
-    """AutoTokenizer for *lookup_name*. A PEFT adapter saved without tokenizer files falls back
-    to the base it names, as Unsloth's own adapter loader does (#13140)."""
+    """A PEFT adapter saved without tokenizer files falls back to its base model's tokenizer."""
     try:
         return _load_root_or_compat_tokenizer(lookup_name, hf_token, **kwargs)
     except Exception:
@@ -720,8 +775,7 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
 
 
 def _preference_trainer_classes(method: str):
-    """(Config, Trainer) for DPO / ORPO / KTO, Unsloth-patched on import. TRL 0.29+ keeps ORPO (and from
-    some versions KTO) only under trl.experimental."""
+    """TRL 0.29+ keeps ORPO (and from some versions KTO) only under trl.experimental."""
     names = {
         "dpo": ("DPOConfig", "DPOTrainer"),
         "orpo": ("ORPOConfig", "ORPOTrainer"),
@@ -770,6 +824,7 @@ class UnslothTrainer:
         self.gguf_file = None
         self.gguf_lora_outtype = None
         self.lora_base_precision = "default"
+        self._applied_base_precision = None
         self.qat_scheme = None
         self.qat_distill = None
         self.full_finetuning_precision = "default"
@@ -781,6 +836,7 @@ class UnslothTrainer:
         self._offload_plan_shape = {}
         # GRPO with vLLM generation: fast_inference kwargs for the text model load.
         self._fast_inference_kwargs = {}
+        self._text_decoder_only = False
         # True until a probe says otherwise, so a path that never probes cannot trip the inconclusive-detection guard.
         self._audio_type_known = True
         self._is_dataset_audio = False
@@ -1030,8 +1086,7 @@ class UnslothTrainer:
                     # Spark-TTS tokenizer lives under LLM/; the root has no vocab and misleadingly blames sentencepiece.
                     **_spark_tts_tokenizer_kwargs(self._audio_type, lookup_name),
                 )
-            # Transformers 5 builds a one-token tokenizer from a snapshot without vocab files instead of raising, which
-            # skipped the incomplete-cache Hub retry and trained to NaN loss (#6958).
+            # Transformers 5 builds a one-token tokenizer from a snapshot without vocab files, giving NaN loss (#6958).
             if local_files_only and _tokenizer_is_empty(self.tokenizer):
                 raise FileNotFoundError(
                     f"The cached snapshot of {model_name} has no tokenizer files."
@@ -1117,8 +1172,6 @@ class UnslothTrainer:
         return _spark_tts_hub_repo(self._spark_tts_repo_source[0])
 
     def _detect_diffusion_lm(self, lookup_name, hf_token, local_files_only, model_revision):
-        """Text-diffusion LMs train with their own denoising objective on the text path, never the VLM one
-        (DiffusionGemma ships a vision tower the diffusion objective does not use)."""
         self.diffusion_lm_profile = (
             None
             if self.is_audio or self.is_audio_vlm
@@ -1170,8 +1223,7 @@ class UnslothTrainer:
         # Loading the offloaded layers straight into host RAM is what lets a model larger than the card load at all.
         if not self._offload_layers:
             return {}
-        # A fixed count loads to host only onto one card (core raises on a multi-GPU map); get_peft_model swaps it there.
-        # Under DDP Core pins each rank's map to its own card (prepare_device_map).
+        # Without DDP, core raises if a fixed offload count loads on a multi-GPU map; get_peft_model offloads then.
         if (
             self._offload_layers != "auto"
             and device_map in ("unsloth_balanced", "balanced")
@@ -1186,6 +1238,31 @@ class UnslothTrainer:
                 **self._offload_plan_shape,
             },
         }
+
+    def _can_load_text_decoder(self, lookup_name, hf_token, full_finetuning) -> bool:
+        """Only a new LoRA on text loads the text decoder alone: an existing LoRA may hold vision layers."""
+        if (
+            full_finetuning
+            or self._fast_inference_kwargs
+            or self._low_precision_requested()
+            or _parallel_launch.is_multi_process()
+        ):
+            return False
+        from utils.models.model_config import get_base_model_from_lora_identifier
+
+        try:
+            return not get_base_model_from_lora_identifier(lookup_name, hf_token)
+        except Exception:
+            return False
+
+    def _finish_adapter_files(self, output_dir: str) -> None:
+        if self._text_decoder_only:
+            try:
+                name_layers_as_full_model(output_dir, self.model.config.model_type)
+            except Exception as error:
+                # Core maps either layout, so the LoRA still loads in Studio and Unsloth.
+                logger.warning("Kept the text decoder's layer names in the LoRA: %s", error)
+        self._patch_adapter_config(output_dir)
 
     def _low_precision_requested(self) -> Optional[str]:
         precision = self.lora_base_precision or "default"
@@ -1243,7 +1320,11 @@ class UnslothTrainer:
         counts = low_precision_module_counts(self.model)
         summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
         logger.info(f"{chosen}: low-precision layers {summary}")
-        fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
+        # On RTX 40 / 50 get_peft_model moves the FP8 base to INT8 kernels: what the load gave decides.
+        applied = getattr(self, "_applied_base_precision", None) == self.lora_base_precision
+        fp8_warning = None
+        if not applied:
+            fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
         if fp8_warning:
             # Core prints this only to the log; the run panel would otherwise still read FP8.
             self._record_warning(fp8_warning)
@@ -1565,6 +1646,58 @@ class UnslothTrainer:
         )
         return steps_per_epoch * num_epochs
 
+    def _begin_run(self, training_args) -> None:
+        self.batch_size = training_args.get("batch_size", 2)
+        self.max_seq_length = training_args.get("max_seq_length", 2048)
+        self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
+        self.training_start_time = time.time()
+        self._update_progress(is_training = True, error = None)
+        token = training_args.get("wandb_token")
+        _set_wandb_env(training_args, keep_variable = not token)
+        if training_args.get("enable_wandb", False) and token and _parallel_launch.is_main_rank():
+            import wandb
+            wandb.init(project = os.environ["WANDB_PROJECT"])
+
+    def _run_trainer(self, training_args, label, total_steps) -> None:
+        self._update_progress(
+            total_steps = total_steps, status_message = f"Starting {label} training..."
+        )
+        logger.info(f"Starting {label} training...\n")
+        self.trainer.train(
+            resume_from_checkpoint = checked_resume_checkpoint(
+                training_args.get("resume_from_checkpoint")
+            )
+        )
+
+    def _fail_run(self, label, exc) -> None:
+        import traceback
+
+        logger.error(f"{label} error: {exc}")
+        logger.error(f"Full traceback:\n{traceback.format_exc()}")
+        self._update_progress(is_training = False, error = str(exc))
+
+    def _use_training_template(self, label) -> None:
+        self.tokenizer = get_training_chat_template(
+            self.tokenizer, self.model_name, "chatml_messages"
+        )
+        if not getattr(self.tokenizer, "chat_template", None):
+            raise ValueError(
+                f"{label} renders the rows with the model's chat template, and this tokenizer has none."
+            )
+        allow_null_thinking(self.tokenizer)
+
+    def _rl_training_args(self, training_args, label, method_args) -> dict:
+        config_args = {
+            **_base_training_args(training_args, training_args.get("output_dir")),
+            **_warmup_args(training_args.get("warmup_steps"), training_args.get("warmup_ratio")),
+            **method_args,
+        }
+        if training_args.get("loraplus_lr_ratio") is not None:
+            config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
+        self._apply_muon_ddp_optim_args(config_args)
+        logger.info(f"{label} configuration: {config_args}\n")
+        return config_args
+
     def _build_audio_training_args(
         self,
         training_args,
@@ -1572,58 +1705,11 @@ class UnslothTrainer:
         *,
         extra_args = None,
     ):
-        """Build the training args dict for audio branches: common config (batch size, lr, warmup,
-        fp16/bf16, etc.) with per-branch overrides via extra_args."""
-        batch_size = training_args.get("batch_size", 2)
-        gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-        warmup_steps_val = training_args.get("warmup_steps", 5)
-        warmup_ratio_val = training_args.get("warmup_ratio")
-        max_steps_val = training_args.get("max_steps", 0)
-        learning_rate = training_args.get("learning_rate", 2e-4)
-        weight_decay = training_args.get("weight_decay", 0.001)
-        lr_scheduler_type = training_args.get("lr_scheduler_type", "linear")
-        random_seed = training_args.get("random_seed", 3407)
-        optim_value = training_args.get("optim", "adamw_8bit")
-
-        config = {
-            "per_device_train_batch_size": batch_size,
-            "gradient_accumulation_steps": gradient_accumulation_steps,
-            "learning_rate": learning_rate,
-            "fp16": not is_bfloat16_supported(),
-            "bf16": is_bfloat16_supported(),
-            "logging_steps": 1,
-            "optim": optim_value,
-            "weight_decay": weight_decay,
-            "lr_scheduler_type": lr_scheduler_type,
-            "seed": random_seed,
-            "output_dir": output_dir,
-            "report_to": _build_report_targets(training_args),
-            # The subprocess stdout is teed into the server log, so HF's bar is noise there; --verbose restores it.
-            "disable_tqdm": _hf_stdout_progress_disabled(),
-        }
-
-        config.update(_tensorboard_overrides(training_args))
-
-        # transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
-        # 1.0 as one step, so full warmup is sent just under 1.
-        if warmup_steps_val is None and warmup_ratio_val is not None:
-            from transformers import TrainingArguments
-
-            has_ratio = "warmup_ratio" in TrainingArguments.__dataclass_fields__
-            ratio = min(float(warmup_ratio_val), math.nextafter(1.0, 0.0))
-            config["warmup_ratio" if has_ratio else "warmup_steps"] = ratio
-        else:
-            config["warmup_steps"] = warmup_steps_val if warmup_steps_val is not None else 5
-
-        if max_steps_val and max_steps_val > 0:
-            config["max_steps"] = max_steps_val
-        else:
-            config["num_train_epochs"] = training_args.get("num_epochs", 3)
-
-        apply_save_strategy(
-            config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
-        )
-        config.update(_optimizer_overrides(training_args))
+        config = _base_training_args(training_args, output_dir)
+        steps = training_args.get("warmup_steps", 5)
+        # Unlike the other paths, steps win over the ratio.
+        ratio = training_args.get("warmup_ratio") if steps is None else None
+        config.update(_warmup_args(steps, ratio) or {"warmup_steps": 5})
         config.update(_regularization_overrides(training_args))
         if extra_args:
             config.update(extra_args)
@@ -1651,7 +1737,7 @@ class UnslothTrainer:
             self.trainer.save_model()
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
-                self._patch_adapter_config(output_dir)
+                self._finish_adapter_files(output_dir)
                 if self.gguf_file:
                     self._export_gguf_lora(output_dir)
             elif self.gguf_file and self._gguf_export_is_collective():
@@ -1674,7 +1760,7 @@ class UnslothTrainer:
             self.trainer.save_model()
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
-                self._patch_adapter_config(output_dir)
+                self._finish_adapter_files(output_dir)
                 if self.gguf_file:
                     self._export_gguf_lora(output_dir)
             elif self.gguf_file and self._gguf_export_is_collective():
@@ -1689,18 +1775,75 @@ class UnslothTrainer:
                 ),
             )
 
-    def _audio_rows(self, writer_batch_size: int = 8) -> ArrowRows:
+    def _audio_rows(self, writer_batch_size: int) -> ArrowRows:
         """A row list for audio preprocessing that keeps its rows on disk; removed when this trainer goes."""
         if getattr(self, "_audio_rows_dir", None) is None:
             import tempfile
 
             from utils.paths import tmp_root
+
             self._audio_rows_dir = tempfile.TemporaryDirectory(
                 prefix = "audio-rows-",
                 dir = str(ensure_dir(tmp_root())),
                 ignore_cleanup_errors = True,
             )
+            from core.export.reap import _register_staging
+
+            _register_staging(self._audio_rows_dir.name)
         return ArrowRows(self._audio_rows_dir.name, writer_batch_size)
+
+    def _encode_audio_rows(
+        self,
+        dataset,
+        label: str,
+        status: str,
+        audio_col: str,
+        text_col: str,
+        encode_row,
+        writer_batch_size: int = 100,
+    ):
+        self._update_progress(status_message = f"{status}...")
+        rows = self._audio_rows(writer_batch_size)
+        skipped = 0
+        last_error = ""
+        for idx in range(len(dataset)):
+            if self.should_stop:
+                logger.info(f"Stopped during {label} preprocessing\n")
+                break
+
+            row = None
+            try:
+                example = dataset[idx]
+                text, audio = example.get(text_col), example.get(audio_col)
+                # Read once: torchcodec 0.11 returns a resampled clip 1 ms late on every later read.
+                audio_array = audio["array"] if text and audio is not None else None
+                if audio_array is not None:
+                    row = encode_row(example, text, audio_array)
+            except Exception as e:
+                logger.warning(f"Error processing {label} example {idx}: {e}")
+                last_error = f": {e}"
+
+            # Outside the try: a failed write, such as a full disk, is not a bad clip.
+            if row is None:
+                skipped += 1
+            else:
+                rows.append(row)
+
+            if (idx + 1) % 100 == 0:
+                self._update_progress(status_message = f"{status}... {idx + 1}/{len(dataset)}")
+
+        if not rows:
+            rows.close()
+            raise ValueError(
+                f"No valid examples after {label} preprocessing (skipped {skipped}){last_error}"
+            )
+        logger.info(f"{label} preprocessing complete: {len(rows)} examples ({skipped} skipped)\n")
+        return rows.dataset()
+
+    def _release_audio_codec_memory(self):
+        gc.collect()
+        clear_gpu_cache()
+        self._cuda_audio_used = True
 
     def _cleanup_audio_artifacts(self):
         """Leftover audio modules would make the next dataset.map(num_proc=N) fork children deadlock."""
@@ -1749,6 +1892,7 @@ class UnslothTrainer:
         offload_layers: Union[int, str, None] = None,
         prefetch_depth: Union[int, str] = 2,
         offload_plan_shape: Optional[dict] = None,
+        allow_text_only: bool = False,
     ) -> bool:
         """Load model for training (supports both text and vision models)"""
         # Offloading streams frozen base weights, so it has nothing to do in a full finetune.
@@ -1760,12 +1904,16 @@ class UnslothTrainer:
                 gpu_ids = gpu_ids,
             )
         self._offload_layers = 0 if full_finetuning else (offload_layers or 0)
+        if not self._offload_layers:
+            # Off (chosen, or GRPO) stays off: Core would offload a 4-bit load that does not fit.
+            os.environ["UNSLOTH_4BIT_AUTO_OFFLOAD"] = "0"
         self._full_finetuning = bool(full_finetuning)
         self._prefetch_depth = prefetch_depth or 2
         # Physical ids behind each torch ordinal, so the panel names cards as the settings do.
         self._gpu_ids = list(gpu_ids) if gpu_ids else None
         self._offload_plan_shape = {k: v for k, v in (offload_plan_shape or {}).items() if v}
         self.load_in_4bit = load_in_4bit
+        self._applied_base_precision = None
         self.trust_remote_code = trust_remote_code
         # The loader installs the checkpointing implementation; a full finetune never reinstalls it.
         use_gradient_checkpointing = normalize_gradient_checkpointing(use_gradient_checkpointing)
@@ -2162,6 +2310,12 @@ class UnslothTrainer:
                 )
                 logger.info(f"[VLM Diagnostic] Usable as vision processor: {has_image_proc}\n")
             else:
+                text_only = (
+                    allow_text_only
+                    and vision
+                    and not trust_remote_code  # a repo's own class can name its layers anything
+                    and self._can_load_text_decoder(lookup_name, hf_token, full_finetuning)
+                )
                 self.model, self.tokenizer = FastLanguageModel.from_pretrained(
                     model_name = lookup_name,
                     max_seq_length = max_seq_length,
@@ -2177,10 +2331,13 @@ class UnslothTrainer:
                     on_model_resolved = on_model_resolved,
                     **self._offload_load_kwargs(device_map),
                     **self._fast_inference_kwargs,
+                    **({"text_only": True} if text_only else {}),
                 )
+                self._text_decoder_only = loaded_text_decoder(self.model, text_only)
                 logger.info("Loaded text model")
-                # The config probe misses a Hub LoRA (no config.json), but core loads a diffusion base through
-                # its diffusion path: train it with its own objective, never next-token SFT.
+                if self._text_decoder_only:
+                    logger.info("Skipped the vision / audio weights: this run trains on text")
+                # The config probe misses a Hub LoRA of a diffusion base.
                 loaded = loaded_diffusion_profile(self.model)
                 if loaded:
                     self.diffusion_lm_profile = loaded
@@ -2189,6 +2346,11 @@ class UnslothTrainer:
             raise_if_offloaded(self.model, device_map, "Unsloth training")
             if full_finetuning:
                 self._report_low_precision()
+            elif (self.lora_base_precision or "default") != "default":
+                # Before get_peft_model, which may move an FP8 base on to int8 for training.
+                self._applied_base_precision = applied_base_precision(
+                    self.lora_base_precision, low_precision_module_counts(self.model)
+                )
 
             restored_repo_id = restore_hf_cache_repo_identity(
                 self.model,
@@ -2244,6 +2406,7 @@ class UnslothTrainer:
                     offload_layers = offload_layers,
                     prefetch_depth = prefetch_depth,
                     offload_plan_shape = offload_plan_shape,
+                    allow_text_only = allow_text_only,
                 )
             error_msg = str(e)
             error_lower = error_msg.lower()
@@ -2305,9 +2468,7 @@ class UnslothTrainer:
         random_state = 3407,
         use_pissa = False,
     ) -> bool:
-        """LoRA for a text-diffusion model through its profile. Studio's default target list names
-        autoregressive projections (LLaDA has none of o/gate/down_proj, and the MoE families must keep their
-        experts and router frozen), so the default list means "the profile's own targets"."""
+        """For text-diffusion, the default target list (autoregressive names) means the profile's own targets."""
         from unsloth import FastModel
 
         unsupported = [
@@ -2662,8 +2823,7 @@ class UnslothTrainer:
             return False
 
     def _apply_csm_forward_fix(self):
-        """The stock forward leaks Trainer kwargs into the depth decoder, causing a None loss and a
-        crash."""
+        """The stock forward leaks Trainer kwargs into the depth decoder, causing a None loss and a crash."""
         import torch
         import torch.nn as nn
         from transformers.models.csm.modeling_csm import (
@@ -2847,15 +3007,9 @@ class UnslothTrainer:
         # A leaked pad_to_multiple_of is rejected by EncodecFeatureExtractor.
         processor.tokenizer.init_kwargs.pop("pad_to_multiple_of", None)
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        speaker_key = resolved["speaker_col"]
-
-        if audio_col is None:
-            raise ValueError(f"No audio column found in dataset. Columns: {dataset.column_names}")
-        if text_col is None:
-            raise ValueError(f"No text column found in dataset. Columns: {dataset.column_names}")
+        audio_col, text_col, speaker_key = require_audio_columns(
+            dataset, custom_format_mapping, "CSM"
+        )
         if speaker_key is None:
             logger.info("No speaker found, adding default 'source' of 0 for all examples\n")
             dataset = dataset.add_column("source", ["0"] * len(dataset))
@@ -2875,75 +3029,54 @@ class UnslothTrainer:
             "input_values_cutoffs",
         ]
 
-        self._update_progress(status_message = "Preprocessing CSM dataset...")
-        processed_examples = self._audio_rows()
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during CSM preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            conversation = [
+                {
+                    "role": str(example[speaker_key]),
+                    "content": [
+                        {"type": "text", "text": text},
+                        {"type": "audio", "path": audio_array},
+                    ],
+                }
+            ]
+            # pad_to_multiple_of omitted: _merge_kwargs leaks it to EncodecFeatureExtractor.
+            model_inputs = processor.apply_chat_template(
+                conversation,
+                tokenize = True,
+                return_dict = True,
+                output_labels = True,
+                text_kwargs = {
+                    "padding": "max_length",
+                    "max_length": 256,
+                    "padding_side": "right",
+                },
+                audio_kwargs = {
+                    "sampling_rate": 24_000,
+                    "max_length": 240001,
+                    "padding": "max_length",
+                },
+                common_kwargs = {"return_tensors": "pt"},
+            )
 
-            example = dataset[idx]
-            try:
-                conversation = [
-                    {
-                        "role": str(example[speaker_key]),
-                        "content": [
-                            {"type": "text", "text": example.get(text_col, "")},
-                            {"type": "audio", "path": example[audio_col]["array"]},
-                        ],
-                    }
-                ]
-                # pad_to_multiple_of omitted: _merge_kwargs leaks it to EncodecFeatureExtractor.
-                model_inputs = processor.apply_chat_template(
-                    conversation,
-                    tokenize = True,
-                    return_dict = True,
-                    output_labels = True,
-                    text_kwargs = {
-                        "padding": "max_length",
-                        "max_length": 256,
-                        "padding_side": "right",
-                    },
-                    audio_kwargs = {
-                        "sampling_rate": 24_000,
-                        "max_length": 240001,
-                        "padding": "max_length",
-                    },
-                    common_kwargs = {"return_tensors": "pt"},
-                )
+            out = {}
+            for k in required_keys:
+                if k not in model_inputs:
+                    raise KeyError(f"Missing required key '{k}' in model outputs")
+                out[k] = model_inputs[k][0]
 
-                out = {}
-                for k in required_keys:
-                    if k not in model_inputs:
-                        raise KeyError(f"Missing required key '{k}' in model outputs")
-                    out[k] = model_inputs[k][0]
+            if not all(isinstance(out[k], torch.Tensor) for k in out):
+                return None
+            return out
 
-                if not all(isinstance(out[k], torch.Tensor) for k in out):
-                    skipped += 1
-                    continue
-
-                processed_examples.append(out)
-
-            except Exception as e:
-                logger.warning(f"Error processing CSM example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(
-                    status_message = f"Preprocessing CSM... {idx + 1}/{len(dataset)}"
-                )
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after CSM preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"CSM preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
+        return self._encode_audio_rows(
+            dataset,
+            "CSM",
+            "Preprocessing CSM",
+            audio_col,
+            text_col,
+            encode_row,
+            writer_batch_size = 8,
         )
-        return result_dataset
 
     _resolve_audio_vlm_image_column = staticmethod(resolve_audio_vlm_image_column)
 
@@ -2956,17 +3089,13 @@ class UnslothTrainer:
     ):
         from datasets import Audio
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"Audio VLM dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
+        audio_col, text_col, speaker_col = require_audio_columns(
+            dataset, custom_format_mapping, "Audio VLM"
+        )
 
         self._audio_vlm_audio_col = audio_col
         image_col = self._resolve_audio_vlm_image_column(
-            dataset, custom_format_mapping, audio_col, text_col, resolved["speaker_col"]
+            dataset, custom_format_mapping, audio_col, text_col, speaker_col
         )
         self._audio_vlm_image_col = image_col
 
@@ -3030,7 +3159,6 @@ class UnslothTrainer:
     ):
         """Interleaves 7 SNAC codes per frame and trains on the full sequence, with no label masking."""
         import torch
-        import torchaudio.transforms as T
 
         SNAC_MODEL_NAME = "hubertsiuzdak/snac_24khz"
         SNAC_SAMPLE_RATE = 24000
@@ -3049,28 +3177,15 @@ class UnslothTrainer:
         END_OF_TEXT = 128009
         AUDIO_OFFSET = 128266
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        speaker_col = resolved["speaker_col"]
+        audio_col, text_col, speaker_col = require_audio_columns(
+            dataset, custom_format_mapping, "SNAC"
+        )
         has_source = speaker_col is not None
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"SNAC dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
 
         # Cast audio so datasets 4.x AudioDecoder objects decode to dicts
         from datasets import Audio
 
         dataset = dataset.cast_column(audio_col, Audio(sampling_rate = SNAC_SAMPLE_RATE))
-
-        # Sample rate from first example (after cast, always SNAC_SAMPLE_RATE)
-        first_audio = dataset[0][audio_col]
-        ds_sample_rate = (
-            first_audio.get("sampling_rate", SNAC_SAMPLE_RATE)
-            if isinstance(first_audio, dict)
-            else SNAC_SAMPLE_RATE
-        )
 
         self._update_progress(status_message = "Loading SNAC codec model...")
         logger.info("Loading SNAC codec model...\n")
@@ -3079,137 +3194,84 @@ class UnslothTrainer:
         snac_model = SNAC.from_pretrained(SNAC_MODEL_NAME)
         snac_model = snac_model.to(device).eval()
 
-        resample_transform = (
-            T.Resample(orig_freq = ds_sample_rate, new_freq = SNAC_SAMPLE_RATE)
-            if ds_sample_rate != SNAC_SAMPLE_RATE
-            else None
-        )
-
-        self._update_progress(status_message = "Encoding audio with SNAC...")
         logger.info(
             f"SNAC preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
-            f"has_source={has_source}, ds_sample_rate={ds_sample_rate}\n"
+            f"has_source={has_source}\n"
         )
 
-        processed_examples = self._audio_rows(writer_batch_size = 100)
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during SNAC preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            waveform = torch.from_numpy(audio_array).to(dtype = torch.float32)
+            waveform = waveform.unsqueeze(0).unsqueeze(0).to(device)
+            with torch.inference_mode():
+                codes = snac_model.encode(waveform)
 
-            example = dataset[idx]
-            try:
-                text = example.get(text_col)
-                if not text:
-                    skipped += 1
-                    continue
+            all_codes = []
+            # One host copy per level: .item() is a device sync per scalar on CUDA.
+            c0, c1, c2 = (level[0].tolist() for level in codes[:3])
+            for i in range(codes[0].shape[1]):
+                all_codes.append(c0[i] + AUDIO_OFFSET)
+                all_codes.append(c1[2 * i] + AUDIO_OFFSET + 4096)
+                all_codes.append(c2[4 * i] + AUDIO_OFFSET + (2 * 4096))
+                all_codes.append(c2[(4 * i) + 1] + AUDIO_OFFSET + (3 * 4096))
+                all_codes.append(c1[(2 * i) + 1] + AUDIO_OFFSET + (4 * 4096))
+                all_codes.append(c2[(4 * i) + 2] + AUDIO_OFFSET + (5 * 4096))
+                all_codes.append(c2[(4 * i) + 3] + AUDIO_OFFSET + (6 * 4096))
 
-                audio_data = example.get(audio_col)
-                if audio_data is None or audio_data.get("array") is None:
-                    skipped += 1
-                    continue
+            if len(all_codes) == 0:
+                return None
 
-                waveform = (
-                    torch.from_numpy(audio_data["array"]).unsqueeze(0).to(dtype = torch.float32)
-                )
-                if resample_transform is not None:
-                    waveform = resample_transform(waveform)
+            deduped = all_codes[:7]
+            for i in range(7, len(all_codes), 7):
+                if all_codes[i] != deduped[-7]:
+                    deduped.extend(all_codes[i : i + 7])
+            all_codes = deduped
 
-                waveform = waveform.unsqueeze(0).to(device)
-                with torch.inference_mode():
-                    codes = snac_model.encode(waveform)
+            text_prompt = (
+                f"{example[speaker_col]}: {text}"
+                if has_source and example.get(speaker_col)
+                else text
+            )
+            text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
+            text_ids.append(END_OF_TEXT)
 
-                all_codes = []
-                # One host copy per level: .item() is a device sync per scalar on CUDA.
-                c0, c1, c2 = (level[0].tolist() for level in codes[:3])
-                for i in range(codes[0].shape[1]):
-                    all_codes.append(c0[i] + AUDIO_OFFSET)
-                    all_codes.append(c1[2 * i] + AUDIO_OFFSET + 4096)
-                    all_codes.append(c2[4 * i] + AUDIO_OFFSET + (2 * 4096))
-                    all_codes.append(c2[(4 * i) + 1] + AUDIO_OFFSET + (3 * 4096))
-                    all_codes.append(c1[(2 * i) + 1] + AUDIO_OFFSET + (4 * 4096))
-                    all_codes.append(c2[(4 * i) + 2] + AUDIO_OFFSET + (5 * 4096))
-                    all_codes.append(c2[(4 * i) + 3] + AUDIO_OFFSET + (6 * 4096))
+            input_ids = (
+                [START_OF_HUMAN]
+                + text_ids
+                + [END_OF_HUMAN]
+                + [START_OF_AI]
+                + [START_OF_SPEECH]
+                + all_codes
+                + [END_OF_SPEECH]
+                + [END_OF_AI]
+            )
 
-                if len(all_codes) == 0:
-                    skipped += 1
-                    continue
+            input_ids = input_ids[:max_length]
 
-                deduped = all_codes[:7]
-                for i in range(7, len(all_codes), 7):
-                    if all_codes[i] != deduped[-7]:
-                        deduped.extend(all_codes[i : i + 7])
-                all_codes = deduped
+            labels = list(input_ids)
+            attention_mask = [1] * len(input_ids)
 
-                text_prompt = (
-                    f"{example[speaker_col]}: {text}"
-                    if has_source and example.get(speaker_col)
-                    else text
-                )
-                text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
-                text_ids.append(END_OF_TEXT)
+            return {
+                "input_ids": input_ids,
+                "labels": labels,
+                "attention_mask": attention_mask,
+            }
 
-                input_ids = (
-                    [START_OF_HUMAN]
-                    + text_ids
-                    + [END_OF_HUMAN]
-                    + [START_OF_AI]
-                    + [START_OF_SPEECH]
-                    + all_codes
-                    + [END_OF_SPEECH]
-                    + [END_OF_AI]
-                )
-
-                input_ids = input_ids[:max_length]
-
-                # Labels = input_ids (no masking; Orpheus trains full sequence)
-                labels = list(input_ids)
-                attention_mask = [1] * len(input_ids)
-
-                processed_examples.append(
-                    {
-                        "input_ids": input_ids,
-                        "labels": labels,
-                        "attention_mask": attention_mask,
-                    }
-                )
-
-            except Exception as e:
-                logger.warning(f"Error processing SNAC example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(status_message = f"Encoding audio... {idx + 1}/{len(dataset)}")
-
-        logger.info("Freeing SNAC codec model from GPU...\n")
-        snac_model.to("cpu")
-        del snac_model
-
-        gc.collect()
-
-        clear_gpu_cache()
-        self._cuda_audio_used = True
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after SNAC preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"SNAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
-        )
-        return result_dataset
+        try:
+            return self._encode_audio_rows(
+                dataset, "SNAC", "Encoding audio", audio_col, text_col, encode_row
+            )
+        finally:
+            logger.info("Freeing SNAC codec model from GPU...\n")
+            snac_model.to("cpu")
+            del snac_model
+            self._release_audio_codec_memory()
 
     def _preprocess_bicodec_dataset(
         self,
         dataset,
         custom_format_mapping = None,
     ):
-        """Preprocess dataset for Spark-TTS training with BiCodec tokenizer. Mirrors
-        Spark_TTS_(0_5B).ipynb: encode audio with BiCodec (semantic + global tokens), format as
-        special-token text strings for SFTTrainer with dataset_text_field="text"."""
+        """Mirrors Spark_TTS_(0_5B).ipynb."""
         import torch
         import numpy as np
         import torchaudio.transforms as T
@@ -3230,15 +3292,10 @@ class UnslothTrainer:
             spark_code_dir,
         ).audio_volume_normalize
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        speaker_col = resolved["speaker_col"]
+        audio_col, text_col, speaker_col = require_audio_columns(
+            dataset, custom_format_mapping, "BiCodec"
+        )
         has_source = speaker_col is not None
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"BiCodec dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
 
         # Cast so datasets 4.x AudioDecoder yields dicts; skip resample since BiCodec target_sr may differ.
         from datasets import Audio
@@ -3251,7 +3308,6 @@ class UnslothTrainer:
 
         target_sr = audio_tokenizer.config["sample_rate"]
 
-        self._update_progress(status_message = "Encoding audio with BiCodec...")
         logger.info(
             f"BiCodec preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
             f"has_source={has_source}, target_sr={target_sr}\n"
@@ -3282,113 +3338,74 @@ class UnslothTrainer:
             ) / 3
             return feats_mix
 
-        processed_examples = self._audio_rows(writer_batch_size = 100)
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during BiCodec preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            sampling_rate = example[audio_col].get("sampling_rate", target_sr)
 
-            example = dataset[idx]
-            try:
-                text = example.get(text_col)
-                if not text:
-                    skipped += 1
-                    continue
+            if sampling_rate != target_sr:
+                resampler = T.Resample(orig_freq = sampling_rate, new_freq = target_sr)
+                audio_tensor_temp = torch.from_numpy(audio_array).float()
+                audio_array = resampler(audio_tensor_temp).numpy()
 
-                audio_data = example.get(audio_col)
-                if audio_data is None or audio_data.get("array") is None:
-                    skipped += 1
-                    continue
+            if audio_tokenizer.config.get("volume_normalize", False):
+                audio_array = audio_volume_normalize(audio_array)
 
-                audio_array = audio_data["array"]
-                sampling_rate = audio_data.get("sampling_rate", target_sr)
+            ref_wav_np = audio_tokenizer.get_ref_clip(audio_array)
 
-                if sampling_rate != target_sr:
-                    resampler = T.Resample(orig_freq = sampling_rate, new_freq = target_sr)
-                    audio_tensor_temp = torch.from_numpy(audio_array).float()
-                    audio_array = resampler(audio_tensor_temp).numpy()
+            audio_tensor = torch.from_numpy(audio_array).unsqueeze(0).float().to(device)
+            ref_wav_tensor = torch.from_numpy(ref_wav_np).unsqueeze(0).float().to(device)
 
-                if audio_tokenizer.config.get("volume_normalize", False):
-                    audio_array = audio_volume_normalize(audio_array)
+            feat = extract_wav2vec2_features(audio_tensor)
 
-                ref_wav_np = audio_tokenizer.get_ref_clip(audio_array)
+            batch = {
+                "wav": audio_tensor,
+                "ref_wav": ref_wav_tensor,
+                "feat": feat.to(device),
+            }
 
-                audio_tensor = torch.from_numpy(audio_array).unsqueeze(0).float().to(device)
-                ref_wav_tensor = torch.from_numpy(ref_wav_np).unsqueeze(0).float().to(device)
+            semantic_token_ids, global_token_ids = audio_tokenizer.model.tokenize(batch)
 
-                feat = extract_wav2vec2_features(audio_tensor)
+            global_tokens = "".join(
+                [f"<|bicodec_global_{i}|>" for i in global_token_ids.squeeze().cpu().numpy()]
+            )
+            semantic_tokens = "".join(
+                [f"<|bicodec_semantic_{i}|>" for i in semantic_token_ids.squeeze().cpu().numpy()]
+            )
 
-                batch = {
-                    "wav": audio_tensor,
-                    "ref_wav": ref_wav_tensor,
-                    "feat": feat.to(device),
-                }
+            text_content = (
+                f"{example[speaker_col]}: {text}"
+                if has_source and example.get(speaker_col)
+                else text
+            )
 
-                semantic_token_ids, global_token_ids = audio_tokenizer.model.tokenize(batch)
+            formatted = "".join(
+                [
+                    "<|task_tts|>",
+                    "<|start_content|>",
+                    text_content,
+                    "<|end_content|>",
+                    "<|start_global_token|>",
+                    global_tokens,
+                    "<|end_global_token|>",
+                    "<|start_semantic_token|>",
+                    semantic_tokens,
+                    "<|end_semantic_token|>",
+                    "<|im_end|>",
+                ]
+            )
 
-                global_tokens = "".join(
-                    [f"<|bicodec_global_{i}|>" for i in global_token_ids.squeeze().cpu().numpy()]
-                )
-                semantic_tokens = "".join(
-                    [
-                        f"<|bicodec_semantic_{i}|>"
-                        for i in semantic_token_ids.squeeze().cpu().numpy()
-                    ]
-                )
+            return {"text": formatted}
 
-                text_content = (
-                    f"{example[speaker_col]}: {text}"
-                    if has_source and example.get(speaker_col)
-                    else text
-                )
+        try:
+            result_dataset = self._encode_audio_rows(
+                dataset, "BiCodec", "Encoding audio with BiCodec", audio_col, text_col, encode_row
+            )
+        finally:
+            logger.info("Freeing BiCodec tokenizer from GPU...\n")
+            audio_tokenizer.model.cpu()
+            audio_tokenizer.feature_extractor.cpu()
+            del audio_tokenizer
+            self._release_audio_codec_memory()
 
-                formatted = "".join(
-                    [
-                        "<|task_tts|>",
-                        "<|start_content|>",
-                        text_content,
-                        "<|end_content|>",
-                        "<|start_global_token|>",
-                        global_tokens,
-                        "<|end_global_token|>",
-                        "<|start_semantic_token|>",
-                        semantic_tokens,
-                        "<|end_semantic_token|>",
-                        "<|im_end|>",
-                    ]
-                )
-
-                processed_examples.append({"text": formatted})
-
-            except Exception as e:
-                logger.warning(f"Error processing BiCodec example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(
-                    status_message = f"Encoding audio with BiCodec... {idx + 1}/{len(dataset)}"
-                )
-
-        logger.info("Freeing BiCodec tokenizer from GPU...\n")
-        audio_tokenizer.model.cpu()
-        audio_tokenizer.feature_extractor.cpu()
-        del audio_tokenizer
-
-        gc.collect()
-
-        clear_gpu_cache()
-        self._cuda_audio_used = True
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after BiCodec preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"BiCodec preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
-        )
         sample = result_dataset[0]["text"]
         logger.info(f"Sample text (first 200 chars): {sample[:200]}...\n")
         logger.info(f"Sample text length: {len(sample)} chars\n")
@@ -3405,7 +3422,6 @@ class UnslothTrainer:
         import torch
         import numpy as np
         import soundfile as sf
-        from datasets import Dataset as HFDataset
         from utils.paths import ensure_dir, tmp_root
 
         # OuteTTS DAC/Whisper preprocess unvalidated on Intel XPU; CPU fallback kept.
@@ -3431,13 +3447,7 @@ class UnslothTrainer:
             outetts_code_dir,
         ).text_normalizations
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"DAC dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
+        audio_col, text_col, _ = require_audio_columns(dataset, custom_format_mapping, "DAC")
 
         from datasets import Audio
 
@@ -3465,111 +3475,72 @@ class UnslothTrainer:
         prompt_processor.tokenizer = self.tokenizer
         prompt_processor.get_audio_token_map()
 
-        self._update_progress(status_message = "Preprocessing audio with OuteTTS...")
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
-        processed_examples = self._audio_rows(writer_batch_size = 100)
-        skipped = 0
-        for idx in range(len(dataset)):
-            if self.should_stop:
-                logger.info("Stopped during DAC preprocessing\n")
-                break
+        def encode_row(example, text, audio_array):
+            if not isinstance(text, str):
+                return None
+            audio_array = np.array(audio_array, dtype = np.float32)
+            buf = io.BytesIO()
+            sf.write(buf, audio_array, 24000, format = "WAV", subtype = "FLOAT")
+            buf.seek(0)
+            audio_bytes = buf.getvalue()
 
-            example = dataset[idx]
+            with tempfile.NamedTemporaryFile(
+                suffix = ".wav",
+                delete = False,
+                dir = str(ensure_dir(tmp_root())),
+            ) as tmp:
+                tmp.write(audio_bytes)
+                tmp.flush()
+                tmp_path = tmp.name
             try:
-                text = example.get(text_col)
-                if not text or not isinstance(text, str):
-                    skipped += 1
-                    continue
+                whisper_result = whisper_model.transcribe(tmp_path, word_timestamps = True)
+            finally:
+                Path(tmp_path).unlink(missing_ok = True)
 
-                audio_data = example.get(audio_col)
-                if audio_data is None or audio_data.get("array") is None:
-                    skipped += 1
-                    continue
+            normalized_transcript = text_normalizations(text)
+            words_with_timings = []
+            if whisper_result and "segments" in whisper_result:
+                for segment in whisper_result["segments"]:
+                    for word_info in segment.get("words", []):
+                        cleaned = word_info["word"].strip()
+                        if cleaned:
+                            words_with_timings.append(
+                                {
+                                    "word": cleaned,
+                                    "start": float(word_info["start"]),
+                                    "end": float(word_info["end"]),
+                                }
+                            )
 
-                audio_array = np.array(audio_data["array"], dtype = np.float32)
-                sampling_rate = audio_data.get("sampling_rate", 24000)
+            if not words_with_timings:
+                return None
 
-                buf = io.BytesIO()
-                sf.write(buf, audio_array, sampling_rate, format = "WAV", subtype = "FLOAT")
-                buf.seek(0)
-                audio_bytes = buf.getvalue()
+            speaker_data_dict = {
+                "audio": {"bytes": audio_bytes},
+                "text": normalized_transcript,
+                "words": words_with_timings,
+            }
+            speaker = audio_processor.create_speaker_from_dict(speaker_data_dict)
+            if speaker is None:
+                return None
 
-                with tempfile.NamedTemporaryFile(
-                    suffix = ".wav",
-                    delete = False,
-                    dir = str(ensure_dir(tmp_root())),
-                ) as tmp:
-                    tmp.write(audio_bytes)
-                    tmp.flush()
-                    tmp_path = tmp.name
-                try:
-                    whisper_result = whisper_model.transcribe(tmp_path, word_timestamps = True)
-                finally:
-                    Path(tmp_path).unlink(missing_ok = True)
+            prompt = prompt_processor.get_training_prompt(speaker)
+            return {"text": prompt} if prompt else None
 
-                normalized_transcript = text_normalizations(text)
-                words_with_timings = []
-                if whisper_result and "segments" in whisper_result:
-                    for segment in whisper_result["segments"]:
-                        for word_info in segment.get("words", []):
-                            cleaned = word_info["word"].strip()
-                            if cleaned:
-                                words_with_timings.append(
-                                    {
-                                        "word": cleaned,
-                                        "start": float(word_info["start"]),
-                                        "end": float(word_info["end"]),
-                                    }
-                                )
+        try:
+            result_dataset = self._encode_audio_rows(
+                dataset, "DAC", "Preprocessing audio with OuteTTS", audio_col, text_col, encode_row
+            )
+        finally:
+            logger.info("Moving Whisper model to CPU...\n")
+            whisper_model.to("cpu")
+            del whisper_model
+            del audio_processor
+            del prompt_processor
+            self._release_audio_codec_memory()
 
-                if not words_with_timings:
-                    skipped += 1
-                    continue
-
-                speaker_data_dict = {
-                    "audio": {"bytes": audio_bytes},
-                    "text": normalized_transcript,
-                    "words": words_with_timings,
-                }
-                speaker = audio_processor.create_speaker_from_dict(speaker_data_dict)
-                if speaker is None:
-                    skipped += 1
-                    continue
-
-                prompt = prompt_processor.get_training_prompt(speaker)
-                if prompt:
-                    processed_examples.append({"text": prompt})
-
-            except Exception as e:
-                logger.warning(f"Error processing DAC example {idx}: {e}")
-                skipped += 1
-                continue
-
-            if (idx + 1) % 100 == 0:
-                self._update_progress(
-                    status_message = f"Preprocessing audio with OuteTTS... {idx + 1}/{len(dataset)}"
-                )
-
-        logger.info("Moving Whisper model to CPU...\n")
-        whisper_model.to("cpu")
-        del whisper_model
-        del audio_processor
-        del prompt_processor
-
-        gc.collect()
-
-        clear_gpu_cache()
-        self._cuda_audio_used = True
-
-        if not processed_examples:
-            processed_examples.close()
-            raise ValueError(f"No valid examples after DAC preprocessing (skipped {skipped})")
-
-        result_dataset = processed_examples.dataset()
-        logger.info(
-            f"DAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
-        )
         sample = result_dataset[0]["text"]
         logger.info(f"Sample text (first 200 chars): {sample[:200]}...\n")
         return result_dataset
@@ -3665,13 +3636,7 @@ class UnslothTrainer:
 
         WHISPER_SAMPLE_RATE = 16000
 
-        resolved = resolve_audio_columns(dataset, custom_format_mapping)
-        audio_col = resolved["audio_col"]
-        text_col = resolved["text_col"]
-        if not audio_col or not text_col:
-            raise ValueError(
-                f"Whisper dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-            )
+        audio_col, text_col, _ = require_audio_columns(dataset, custom_format_mapping, "Whisper")
 
         dataset = dataset.cast_column(audio_col, Audio(sampling_rate = WHISPER_SAMPLE_RATE))
 
@@ -3705,66 +3670,56 @@ class UnslothTrainer:
             dataset = splits["train"]
             eval_dataset_raw = splits["test"]
 
-        self._update_progress(status_message = "Processing audio for Whisper...")
         logger.info(
             f"Whisper preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
             f"samples={len(dataset)}\n"
         )
 
-        def process_split(ds, split_name = "train"):
-            processed = []
-            skipped = 0
-            for idx in range(len(ds)):
-                if self.should_stop:
-                    logger.info(f"Stopped during Whisper {split_name} preprocessing\n")
-                    break
+        # Up to half a second over is rounding; the feature extractor truncates it.
+        window = getattr(self.tokenizer.feature_extractor, "n_samples", None)
+        too_long = 0
 
-                example = ds[idx]
-                try:
-                    audio_data = example.get(audio_col)
-                    text = example.get(text_col)
-                    if audio_data is None or audio_data.get("array") is None or not text:
-                        skipped += 1
-                        continue
-
-                    features = self.tokenizer.feature_extractor(
-                        audio_data["array"], sampling_rate = audio_data["sampling_rate"]
-                    )
-                    tokenized_text = self.tokenizer.tokenizer(text)
-
-                    processed.append(
-                        {
-                            "input_features": features.input_features[0],
-                            "labels": tokenized_text.input_ids,
-                        }
-                    )
-                except Exception as e:
-                    logger.warning(f"Error processing Whisper {split_name} example {idx}: {e}")
-                    skipped += 1
-                    continue
-
-                if (idx + 1) % 100 == 0:
-                    self._update_progress(
-                        status_message = f"Processing {split_name} audio... {idx + 1}/{len(ds)}"
-                    )
-
-            logger.info(
-                f"Whisper {split_name} preprocessing: {len(processed)} examples ({skipped} skipped)\n"
+        def encode_row(example, text, audio_array):
+            nonlocal too_long
+            if window and len(audio_array) > window + WHISPER_SAMPLE_RATE // 2:
+                too_long += 1
+                raise ValueError(
+                    f"the recording is longer than the {window / WHISPER_SAMPLE_RATE:g} seconds Whisper can "
+                    "hear. Split it and its transcript into shorter pieces"
+                )
+            features = self.tokenizer.feature_extractor(
+                audio_array, sampling_rate = WHISPER_SAMPLE_RATE
             )
-            return processed
+            return {
+                "input_features": features.input_features[0],
+                "labels": self.tokenizer.tokenizer(text).input_ids,
+            }
+
+        def process_split(ds, split_name):
+            nonlocal too_long
+            too_long = 0
+            rows = self._encode_audio_rows(
+                ds,
+                f"Whisper {split_name}",
+                f"Processing {split_name} audio",
+                audio_col,
+                text_col,
+                encode_row,
+                writer_batch_size = 8,
+            )
+            if too_long:
+                self._record_warning(
+                    f"{too_long} of {len(ds)} {split_name} recordings were skipped: they are longer than the "
+                    f"{window / WHISPER_SAMPLE_RATE:g} seconds Whisper can hear, so their transcripts would "
+                    "not match. Split them and their transcripts into shorter pieces to use them."
+                )
+            # Python lists would rebuild 240,000 floats on every read.
+            return rows.with_format("numpy", columns = ["input_features"], output_all_columns = True)
 
         train_data = process_split(dataset, "train")
-        eval_data = process_split(eval_dataset_raw, "eval") if eval_dataset_raw else None
-
-        if not train_data:
-            raise ValueError("No valid examples after Whisper preprocessing")
-
-        if eval_dataset_raw and not eval_data and not self.should_stop:
-            # Every row was skipped; the trainer branch would silently read [] as "no eval".
-            self._record_warning(
-                "No usable rows were left in the eval dataset after preprocessing, so this run "
-                "has no evaluation."
-            )
+        eval_data = self._preprocess_audio_eval_split(
+            eval_dataset_raw or None, lambda ds, _mapping: process_split(ds, "eval"), None
+        )
 
         return (train_data, eval_data)
 
@@ -3836,8 +3791,7 @@ class UnslothTrainer:
         grpo: Optional[dict] = None,
         preference: Optional[dict] = None,
     ) -> Optional[tuple]:
-        """hf_token must reach every load_dataset call; otherwise gated datasets read the ambient
-        HF_TOKEN."""
+        """hf_token must reach every load_dataset call, or gated datasets read the ambient HF_TOKEN."""
         from core.training.s3_dataset import S3DownloadCancelled
 
         # datasets has no env var; silence its bars via the class before any load.
@@ -3850,7 +3804,7 @@ class UnslothTrainer:
         # This worker lacks the API process's torchcodec shim; install it before Audio decode.
         try:
             ensure_audio_decoding()
-        except Exception:  # noqa: BLE001 - never let a broken librosa stop a text run
+        except Exception:  # noqa: BLE001 - never let a broken audio library stop a text run
             pass
 
         # Every map below and TRL's / Unsloth's tokenization hash the tokenizer to name cache files.
@@ -3934,8 +3888,7 @@ class UnslothTrainer:
                 logger.info(f"Downloaded {len(local_datasets)} file(s) from S3\n")
 
             if local_datasets:
-                # load_dataset() is Arrow-backed; an in-memory Dataset.from_list() has no cache and forces num_proc=1
-                # during tokenization.
+                # Use Arrow-backed load_dataset(): an in-memory Dataset.from_list() has no cache and forces num_proc=1.
                 saved = self._load_saved_dataset(local_datasets)
                 all_files = [] if saved is not None else self._resolve_local_files(local_datasets)
                 if saved is not None:
@@ -4158,8 +4111,7 @@ class UnslothTrainer:
                                     f"Could not list splits for '{dataset_source}' "
                                     f"to validate eval_split='{eval_split}': {probe_err}"
                                 )
-                            # Streaming rejects HF slice syntax and the request validator blocks bracketed streaming
-                            # splits, so eval_split is always a bare split name here.
+                            # The request validator blocks bracketed streaming splits, so eval_split is a bare name here.
                             if eval_split not in available_splits:
                                 raise ValueError(
                                     f"Requested eval split '{eval_split}' not found in "
@@ -4167,8 +4119,7 @@ class UnslothTrainer:
                                     f"{available_splits}"
                                 )
                             eval_dataset = load_dataset(**eval_load_kwargs, streaming = True)
-                            # Streaming eval has no __len__; .take() stays lazy and survives the later format and
-                            # raw-text map() passes.
+                            # .take() stays lazy and survives the later map() passes.
                             if not hasattr(eval_dataset, "__len__"):
                                 eval_dataset = eval_dataset.take(STREAMING_EVAL_MAX_SAMPLES)
                                 logger.info(
@@ -4333,10 +4284,7 @@ class UnslothTrainer:
                 if self._model_accepts_audio_input:
                     self.is_audio_vlm = True
 
-            # An inconclusive probe must not read as "not an audio model": falling through lands on the text path,
-            # which fails later with a column-mapping complaint. _dataset_has_audio_column is the tiebreaker because
-            # _is_dataset_audio is true on a column-NAME match alone; raw/CPT is exempt.
-            # ========== AUDIO MODELS: custom preprocessing ==========
+            # An inconclusive probe must not reach text. # ========== AUDIO MODELS: custom preprocessing ==========
             if (
                 not self._audio_type
                 and not getattr(self, "_audio_type_known", True)
@@ -4357,7 +4305,7 @@ class UnslothTrainer:
                     raise RuntimeError(
                         "This host cannot decode audio datasets: torchcodec cannot load its "
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
-                        "librosa. Install an FFmpeg full-shared build, or install both."
+                        "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
@@ -4546,8 +4494,7 @@ class UnslothTrainer:
                 if eval_info.get("dropped_rows_warning"):
                     self._record_warning(f"Eval dataset: {eval_info['dropped_rows_warning']}")
                 eval_dataset = eval_info["dataset"]
-                # Formatted on its own, so it can resolve to another format than the training split (a split carved
-                # out of train has no entry and shares the training format).
+                # The eval split is formatted on its own, so its format can differ from the training split's.
                 dataset_info["eval_final_format"] = str(
                     eval_info.get("final_format", "") or ""
                 ).lower()
@@ -4643,8 +4590,6 @@ class UnslothTrainer:
         return None
 
     def _resolve_eval_split_from_dataset(self, dataset) -> Optional[tuple]:
-        """Split a dataset into train and eval portions. Returns (train_dataset, eval_dataset), or
-        None if too small."""
         from core.training.eval_dataset import (
             MIN_TOTAL_ROWS_FOR_EVAL,
             split_dataset_for_evaluation,
@@ -4929,14 +4874,11 @@ class UnslothTrainer:
         except Exception as exc:  # noqa: BLE001 - cleanup must never fail a finished run
             logger.warning(f"Online tokenization worker shutdown failed: {exc}")
             return
-        # _online_prewarm_batches records how the run was configured and the A/B harness reads it back; a second call
-        # is a no-op.
         if released:
             logger.info(f"Online tokenization: shut down {released} DataLoader workers\n")
 
     def _preflight_first_batch(self) -> Optional[str]:
-        """Catches empty chat templates that would crash step 1; batches are re-tokenized on the
-        online path."""
+        """Catches empty chat templates that would crash step 1."""
         prewarm = int(getattr(self, "_online_prewarm_batches", 0) or 0)
         if prewarm:
             from utils.datasets.online_tokenization import memoize_train_dataloader
@@ -4948,8 +4890,7 @@ class UnslothTrainer:
             iterator = iter(loader)
             # Pull one batch only: train()'s reset drains in-flight batches, and step 1 tokenizes those rows again.
             batch = next(iterator)
-            # Drop the local names: on the eager path that tears the loader down, while on the online path the memo
-            # still holds it so the workers survive.
+            # Tears the loader down on the eager path; the online memo keeps its workers alive.
             del iterator, loader
         except StopIteration:
             return (
@@ -5003,9 +4944,6 @@ class UnslothTrainer:
         preference: dict | None = None,
         **training_args,
     ):
-        """Streaming datasets always arrive wrapped in the dict, never as a bare IterableDataset.
-        A GRPO run (grpo settings set) trains through _train_grpo, a DPO / ORPO / KTO run
-        (preference settings set) through _train_preference."""
         if grpo is not None:
             return self._train_grpo(dataset, grpo = grpo, **training_args)
         if preference is not None:
@@ -5016,22 +4954,7 @@ class UnslothTrainer:
                 from utils.cache_cleanup import register_compiled_cache_on_path
                 register_compiled_cache_on_path()
 
-            self.batch_size = training_args.get("batch_size", 2)
-            self.max_seq_length = training_args.get("max_seq_length", 2048)
-            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-
-            self.training_start_time = time.time()
-
-            self._update_progress(is_training = True, error = None)
-
-            if (
-                training_args.get("enable_wandb", False)
-                and training_args.get("wandb_token")
-                and _parallel_launch.is_main_rank()
-            ):
-                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-                import wandb
-                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
+            self._begin_run(training_args)
 
             output_dir = str(resolve_output_dir(training_args.get("output_dir")))
             ensure_dir(Path(output_dir))
@@ -5068,8 +4991,7 @@ class UnslothTrainer:
                 _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
-                # Unsloth publishes progress itself, so HF's stdout callbacks are pure duplication in a log that has
-                # no terminal; --verbose keeps them.
+                # Unsloth publishes progress itself, so HF's stdout callbacks are dropped unless --verbose.
                 _drop_hf_stdout_callbacks(self.trainer)
 
                 batch_size = training_args.get("batch_size", 2)
@@ -5080,13 +5002,8 @@ class UnslothTrainer:
                     training_args.get("num_epochs", 3),
                     training_args.get("max_steps", 0),
                 )
-                self._update_progress(total_steps = total, status_message = "Starting CSM training...")
                 logger.info(f"CSM training config: {config}\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "CSM", total)
                 self._finalize_training(output_dir, "CSM")
                 return
 
@@ -5129,13 +5046,8 @@ class UnslothTrainer:
                     training_args.get("num_epochs", 3),
                     training_args.get("max_steps", 0),
                 )
-                self._update_progress(total_steps = total, status_message = "Starting SNAC training...")
                 logger.info(f"SNAC training config: {config}\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "SNAC", total)
                 self._finalize_training(output_dir, "SNAC")
                 return
 
@@ -5193,15 +5105,8 @@ class UnslothTrainer:
                     training_args.get("num_epochs", 3),
                     training_args.get("max_steps", 0),
                 )
-                self._update_progress(
-                    total_steps = total, status_message = "Starting Whisper training..."
-                )
                 logger.info(f"Whisper training config: {config}\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "Whisper", total)
                 self._finalize_training(output_dir, "Whisper")
                 return
 
@@ -5299,6 +5204,7 @@ class UnslothTrainer:
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
                 from utils.datasets.data_collators import mask_padding_labels
+                from utils.datasets.training_pictures import training_rgb
 
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
@@ -5360,7 +5266,9 @@ class UnslothTrainer:
                             row = row if isinstance(row, list) else [row]
                             images.append(
                                 [
-                                    i.convert("RGB") if hasattr(i, "convert") else i
+                                    training_rgb(i, getattr(processor, "image_processor", None))
+                                    if hasattr(i, "convert")
+                                    else i
                                     for i in row
                                     if i is not None
                                 ]
@@ -5410,9 +5318,6 @@ class UnslothTrainer:
                     )
                 logger.info("Vision data collator configured\n")
 
-            warmup_steps_val = training_args.get("warmup_steps", None)
-            warmup_ratio_val = training_args.get("warmup_ratio", None)
-
             lr_value = training_args.get("learning_rate", 2e-4)
             logger.info(
                 f"[DEBUG] learning_rate from training_args: {lr_value} (type: {type(lr_value).__name__})\n"
@@ -5423,25 +5328,17 @@ class UnslothTrainer:
                 host_memory_snapshot,
             )
 
-            # A tokenizer pool forked off a trainer this size can OOM the host; UNSLOTH_DATASET_NUM_PROC still wins.
-            # One reading per run, shared with the online tokenization gate.
+            # A tokenizer pool forked off a trainer this big can OOM the host; UNSLOTH_DATASET_NUM_PROC still wins.
             self._fork_host_memory = host_memory_snapshot()
             fork_veto = host_memory_fork_veto(_block_swap_engaged(self), self._fork_host_memory)
             if fork_veto:
                 logger.info(f"Tokenizing in process: {fork_veto}\n")
+            warmup_args = _warmup_args(
+                training_args.get("warmup_steps"), training_args.get("warmup_ratio")
+            )
             config_args = {
-                "per_device_train_batch_size": training_args.get("batch_size", 2),
-                "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
-                "num_train_epochs": training_args.get("num_epochs", 3),
-                "learning_rate": lr_value,
-                "fp16": not is_bfloat16_supported(),
-                "bf16": is_bfloat16_supported(),
-                "logging_steps": 1,
-                "weight_decay": training_args.get("weight_decay", 0.001),
-                "seed": training_args.get("random_seed", 3407),
-                "output_dir": output_dir,
-                "report_to": _build_report_targets(training_args),
-                "disable_tqdm": _hf_stdout_progress_disabled(),
+                **_base_training_args(training_args, output_dir),
+                **(warmup_args or {"warmup_steps": 5}),
                 "include_num_input_tokens_seen": True,
                 # Config boundary: None lets the shared policy size workers from affinity/cgroups.
                 "dataset_num_proc": dataset_map_num_proc(
@@ -5462,7 +5359,6 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            config_args.update(_tensorboard_overrides(training_args))
             logger.info(
                 f"[DEBUG] dataset_num_proc={config_args['dataset_num_proc']} (is_audio={self.is_audio}, is_audio_vlm={self.is_audio_vlm}, _cuda_audio_used={self._cuda_audio_used})"
             )
@@ -5472,30 +5368,6 @@ class UnslothTrainer:
                 import transformers as _tf
                 if _tf.__version__.startswith("5."):
                     config_args["dataloader_num_workers"] = 0
-
-            if warmup_ratio_val is not None:
-                config_args["warmup_ratio"] = warmup_ratio_val
-                logger.info(f"Using warmup_ratio: {warmup_ratio_val}\n")
-            elif warmup_steps_val is not None:
-                config_args["warmup_steps"] = warmup_steps_val
-                logger.info(f"Using warmup_steps: {warmup_steps_val}\n")
-            else:
-                config_args["warmup_steps"] = 5
-                logger.info("Using default warmup_steps: 5\n")
-
-            apply_save_strategy(
-                config_args,
-                training_args.get("save_steps", 0),
-                training_args.get("save_total_limit", 2),
-            )
-
-            max_steps_val = training_args.get("max_steps", 0)
-            if max_steps_val and max_steps_val > 0:
-                del config_args["num_train_epochs"]
-                config_args["max_steps"] = max_steps_val
-                logger.info(f"Training for {max_steps_val} steps\n")
-            else:
-                logger.info(f"Training for {config_args['num_train_epochs']} epochs\n")
 
             eval_dataset = training_args.get("eval_dataset", None)
             eval_steps_val = training_args.get("eval_steps", 0.00)
@@ -5528,20 +5400,14 @@ class UnslothTrainer:
             else:
                 logger.info("No eval dataset — evaluation disabled\n")
 
-            optim_value = training_args.get("optim", "adamw_8bit")
-            lr_scheduler_type_value = training_args.get("lr_scheduler_type", "linear")
-
             if (self.is_vlm or self.is_audio_vlm) and not raw_text_mode:
                 # Vision/audio VLMs need skip_prepare_dataset and remove_unused_columns; raw-text takes text path.
                 label = "audio VLM" if self.is_audio_vlm else "vision"
                 logger.info(f"Configuring {label} model training parameters\n")
-                optim_value = training_args.get("optim", "adamw_torch_fused")
-                lr_scheduler_type_value = training_args.get("lr_scheduler_type", "cosine")
                 config_args.update(
                     {
-                        "optim": optim_value,
-                        "lr_scheduler_type": lr_scheduler_type_value,
-                        "max_grad_norm": 0.3,
+                        "lr_scheduler_type": training_args.get("lr_scheduler_type", "cosine"),
+                        "max_grad_norm": config_args.get("max_grad_norm", 0.3),
                         "remove_unused_columns": False,
                         "dataset_text_field": "",
                         "dataset_kwargs": {"skip_prepare_dataset": True},
@@ -5559,13 +5425,7 @@ class UnslothTrainer:
                     logger.info("Configuring raw-text training parameters\n")
                 else:
                     logger.info("Configuring text model training parameters\n")
-                config_args.update(
-                    {
-                        "optim": optim_value,
-                        "lr_scheduler_type": lr_scheduler_type_value,
-                        "dataset_text_field": "text",
-                    }
-                )
+                config_args["dataset_text_field"] = "text"
 
                 # Packing for text models only (DeepSeek OCR is VLM)
                 if not is_deepseek_ocr:
@@ -5581,7 +5441,6 @@ class UnslothTrainer:
                         f"Sequence packing: {'enabled' if packing_enabled else 'disabled'}\n"
                     )
 
-            config_args.update(_optimizer_overrides(training_args))
             config_args.update(_regularization_overrides(training_args))
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
@@ -5604,13 +5463,10 @@ class UnslothTrainer:
                 except Exception:
                     vocab_size = None
                 max_seq = training_args.get("max_seq_length", 2048)
-                # completion_mask is applied (so checked) only under completion_only_loss, which TRL resolves
-                # once from the train split when unset and uses for eval too.
+                # TRL resolves completion_only_loss once from the train split when unset, and uses it for eval too.
                 completion_only = resolve_completion_only_loss(
                     dataset["dataset"], config_args.get("completion_only_loss")
                 )
-            # Each split goes by its own format: a separately supplied eval split can be pre-tokenized while the
-            # training split is text, and the reverse.
             if pretokenized_mode:
                 # Packing on TRL < 1.7 keeps only input_ids, silently replacing the user's labels.
                 if config_args.get("packing"):
@@ -5623,8 +5479,7 @@ class UnslothTrainer:
                     completion_only_loss = completion_only,
                 )
             if eval_pretokenized:
-                # TRL packs eval by `packing` unless eval_packing says otherwise, and packing keeps only input_ids,
-                # so a pre-tokenized eval split beside a packed text train split would lose its labels.
+                # Packing keeps only input_ids, so a packed pre-tokenized eval split would lose its labels.
                 if config_args.get("packing"):
                     logger.info("Pre-tokenized eval dataset: eval sequence packing turned off\n")
                     config_args["eval_packing"] = False
@@ -5949,8 +5804,7 @@ class UnslothTrainer:
 
             self.trainer.add_callback(self._create_progress_callback())
             self._attach_early_stopping(training_args)
-            # Unsloth publishes progress itself, so HF's stdout callbacks are pure duplication in a log that has no
-            # terminal; --verbose keeps them.
+            # Unsloth publishes progress itself, so HF's stdout callbacks are dropped unless --verbose.
             _drop_hf_stdout_callbacks(self.trainer)
 
             train_dataset_obj = dataset["dataset"] if isinstance(dataset, dict) else dataset
@@ -6010,11 +5864,7 @@ class UnslothTrainer:
             self._finalize_training(output_dir)
 
         except Exception as e:
-            import traceback
-
-            logger.error(f"Training error: {e}")
-            logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            self._update_progress(is_training = False, error = str(e))
+            self._fail_run("Training", e)
 
         finally:
             # Backstop for returns that skip train(), e.g. a preflight error after workers already forked.
@@ -6030,8 +5880,6 @@ class UnslothTrainer:
         eval_dataset = None,
         split_for_eval: bool = False,
     ) -> Optional[tuple]:
-        """Prompt-only rows (prompt as chat messages, optional answer) for GRPOTrainer, plus the held-out
-        prompts the rewards are evaluated on: a separate eval split, else (split_for_eval) a slice of train."""
         _raise_if_empty_train_split(dataset, "")
         if detect_streaming_dataset(dataset):
             raise ValueError("GRPO needs the whole prompt dataset; turn off dataset streaming.")
@@ -6124,69 +5972,18 @@ class UnslothTrainer:
             from trl import GRPOConfig, GRPOTrainer
             from unsloth.optimizers.muon import build_training_args
 
-            self.batch_size = training_args.get("batch_size", 2)
-            self.max_seq_length = training_args.get("max_seq_length", 2048)
-            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-            self.training_start_time = time.time()
-            self._update_progress(is_training = True, error = None)
-            if (
-                training_args.get("enable_wandb", False)
-                and training_args.get("wandb_token")
-                and _parallel_launch.is_main_rank()
-            ):
-                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-                import wandb
-                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
-
+            self._begin_run(training_args)
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
-            # The same template the SFT path renders chat rows with; TRL applies it to each prompt.
-            self.tokenizer = get_training_chat_template(
-                self.tokenizer, self.model_name, "chatml_messages"
+            self._use_training_template("GRPO")
+            reward_funcs, reward_weights = build_reward_functions(
+                grpo.get("rewards") or [], self.tokenizer
             )
-            if not getattr(self.tokenizer, "chat_template", None):
-                raise ValueError(
-                    "GRPO renders prompts with the model's chat template, and this tokenizer has none."
-                )
-            allow_null_thinking(self.tokenizer)
-            reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
-            config_args = {
-                "per_device_train_batch_size": self.batch_size,
-                "gradient_accumulation_steps": self.gradient_accumulation_steps,
-                "num_train_epochs": training_args.get("num_epochs", 1),
-                "learning_rate": training_args.get("learning_rate", 5e-6),
-                "fp16": not is_bfloat16_supported(),
-                "bf16": is_bfloat16_supported(),
-                "logging_steps": 1,
-                "weight_decay": training_args.get("weight_decay", 0.001),
-                "seed": training_args.get("random_seed", 3407),
-                "output_dir": output_dir,
-                "report_to": _build_report_targets(training_args),
-                "disable_tqdm": _hf_stdout_progress_disabled(),
-                "optim": training_args.get("optim", "adamw_8bit"),
-                "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
-                "reward_weights": reward_weights,
-                **grpo_config_kwargs(grpo, self.max_seq_length),
-            }
-            if training_args.get("loraplus_lr_ratio") is not None:
-                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            config_args.update(_tensorboard_overrides(training_args))
-            if training_args.get("warmup_ratio") is not None:
-                config_args["warmup_ratio"] = training_args["warmup_ratio"]
-            elif training_args.get("warmup_steps") is not None:
-                config_args["warmup_steps"] = training_args["warmup_steps"]
-            apply_save_strategy(
-                config_args,
-                training_args.get("save_steps", 0),
-                training_args.get("save_total_limit", 2),
+            config_args = self._rl_training_args(
+                training_args,
+                "GRPO",
+                {"reward_weights": reward_weights, **grpo_config_kwargs(grpo, self.max_seq_length)},
             )
-            config_args.update(_optimizer_overrides(training_args))
-            max_steps = int(training_args.get("max_steps") or 0)
-            if max_steps > 0:
-                del config_args["num_train_epochs"]
-                config_args["max_steps"] = max_steps
-            self._apply_muon_ddp_optim_args(config_args)
-            logger.info(f"GRPO configuration: {config_args}\n")
             with tool_call_rendering(
                 self.tokenizer, train_dataset, training_args.get("eval_dataset")
             ):
@@ -6222,8 +6019,6 @@ class UnslothTrainer:
                             "has no evaluation."
                         )
                 if eval_dataset is not None:
-                    # One eval batch generates as many completions as one training generation round
-                    # (batch_size * gradient_accumulation_steps, whole num_generations groups by validation).
                     config_args["eval_strategy"] = "steps"
                     config_args["eval_steps"] = float(eval_steps)
                     config_args["per_device_eval_batch_size"] = max(
@@ -6252,31 +6047,17 @@ class UnslothTrainer:
                     run_args.num_generations,
                     run_args.per_device_train_batch_size,
                     run_args.gradient_accumulation_steps,
-                    training_args.get("num_epochs", 1),
-                    max_steps,
+                    training_args.get("num_epochs", 3),
+                    training_args.get("max_steps") or 0,
                 )
-                self._update_progress(
-                    total_steps = total_steps, status_message = "Starting GRPO training..."
-                )
-                logger.info("Starting GRPO training...\n")
-                self.trainer.train(
-                    resume_from_checkpoint = checked_resume_checkpoint(
-                        training_args.get("resume_from_checkpoint")
-                    )
-                )
+                self._run_trainer(training_args, "GRPO", total_steps)
             self._finalize_training(output_dir, "GRPO")
         except Exception as e:
-            import traceback
-
-            logger.error(f"GRPO training error: {e}")
-            logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            self._update_progress(is_training = False, error = str(e))
+            self._fail_run("GRPO training", e)
         finally:
             self.is_training = False
 
     def _prepare_preference_dataset(self, dataset, preference: dict) -> Optional[tuple]:
-        """DPO / ORPO rows (prompt, chosen, rejected) or KTO rows (prompt, completion, label) as chat
-        messages, which TRL renders with the chat template; no eval split."""
         _raise_if_empty_train_split(dataset, "")
         method = preference.get("method")
         label = method_label(method)
@@ -6311,8 +6092,7 @@ class UnslothTrainer:
         )
 
     def _train_preference(self, dataset: Dataset | dict, preference: dict, **training_args):
-        """DPO / ORPO / KTO on the prepared LoRA model with Unsloth's patched TRL trainers. ref_model stays
-        None, so DPO and KTO score the reference with the adapter turned off (no second model copy)."""
+        """ref_model stays None, so DPO and KTO score the reference with the adapter turned off."""
         method = preference.get("method")
         label = method_label(method)
         try:
@@ -6321,31 +6101,10 @@ class UnslothTrainer:
             from unsloth.optimizers.muon import build_training_args
 
             config_cls, trainer_cls = _preference_trainer_classes(method)
-            self.batch_size = training_args.get("batch_size", 2)
-            self.max_seq_length = training_args.get("max_seq_length", 2048)
-            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
-            self.training_start_time = time.time()
-            self._update_progress(is_training = True, error = None)
-            if (
-                training_args.get("enable_wandb", False)
-                and training_args.get("wandb_token")
-                and _parallel_launch.is_main_rank()
-            ):
-                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
-                import wandb
-                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
-
+            self._begin_run(training_args)
             output_dir = training_args.get("output_dir")
             train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
-            # The same template the SFT path renders chat rows with; TRL applies it to each row.
-            self.tokenizer = get_training_chat_template(
-                self.tokenizer, self.model_name, "chatml_messages"
-            )
-            if not getattr(self.tokenizer, "chat_template", None):
-                raise ValueError(
-                    f"{label} renders the pairs with the model's chat template, and this tokenizer has none."
-                )
-            allow_null_thinking(self.tokenizer)
+            self._use_training_template(label)
             if getattr(self.tokenizer, "pad_token", None) is None and getattr(
                 self.tokenizer, "eos_token", None
             ):
@@ -6355,45 +6114,25 @@ class UnslothTrainer:
                 if dataclasses.is_dataclass(config_cls)
                 else set()
             )
-            config_args = {
-                "per_device_train_batch_size": self.batch_size,
-                "gradient_accumulation_steps": self.gradient_accumulation_steps,
-                "num_train_epochs": training_args.get("num_epochs", 1),
-                "learning_rate": training_args.get("learning_rate", 5e-6),
-                "fp16": not is_bfloat16_supported(),
-                "bf16": is_bfloat16_supported(),
-                "logging_steps": 1,
-                "weight_decay": training_args.get("weight_decay", 0.0),
-                "seed": training_args.get("random_seed", 3407),
-                "output_dir": output_dir,
-                "report_to": _build_report_targets(training_args),
-                "disable_tqdm": _hf_stdout_progress_disabled(),
-                "optim": training_args.get("optim", "adamw_8bit"),
-                "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
-                **preference_config_kwargs(method, preference, self.max_seq_length, config_fields),
-            }
-            if training_args.get("loraplus_lr_ratio") is not None:
-                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            config_args.update(_tensorboard_overrides(training_args))
-            if training_args.get("warmup_ratio") is not None:
-                config_args["warmup_ratio"] = training_args["warmup_ratio"]
-            elif training_args.get("warmup_steps") is not None:
-                config_args["warmup_steps"] = training_args["warmup_steps"]
-            apply_save_strategy(
-                config_args,
-                training_args.get("save_steps", 0),
-                training_args.get("save_total_limit", 2),
+            config_args = self._rl_training_args(
+                training_args,
+                label,
+                preference_config_kwargs(method, preference, self.max_seq_length, config_fields),
             )
-            config_args.update(_optimizer_overrides(training_args))
-            max_steps = int(training_args.get("max_steps") or 0)
-            if max_steps > 0:
-                del config_args["num_train_epochs"]
-                config_args["max_steps"] = max_steps
-            self._apply_muon_ddp_optim_args(config_args)
-            logger.info(f"{label} configuration: {config_args}\n")
 
             # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
             tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
+            if "tools" in (getattr(train_dataset, "column_names", None) or ()):
+                with tool_call_rendering(tokenizer, train_dataset):
+                    train_dataset, too_long = fit_rows_with_tools(
+                        train_dataset, tokenizer, config_args, preference.get("max_prompt_length")
+                    )
+                if too_long:
+                    self._record_warning(
+                        f"Left out {too_long:,} rows: their tools, prompt and answer are longer than the context "
+                        f"length ({self.max_seq_length:,} tokens) or the maximum prompt length. Raise it to train "
+                        "on them."
+                    )
             trainer_kwargs = {
                 "model": self.model,
                 "args": build_training_args(config_cls, **config_args),
@@ -6416,25 +6155,13 @@ class UnslothTrainer:
                 len(train_dataset),
                 self.batch_size,
                 self.gradient_accumulation_steps,
-                training_args.get("num_epochs", 1),
-                max_steps,
+                training_args.get("num_epochs", 3),
+                training_args.get("max_steps") or 0,
             )
-            self._update_progress(
-                total_steps = total_steps, status_message = f"Starting {label} training..."
-            )
-            logger.info(f"Starting {label} training...\n")
-            self.trainer.train(
-                resume_from_checkpoint = checked_resume_checkpoint(
-                    training_args.get("resume_from_checkpoint")
-                )
-            )
+            self._run_trainer(training_args, label, total_steps)
             self._finalize_training(output_dir, label)
         except Exception as e:
-            import traceback
-
-            logger.error(f"{label} training error: {e}")
-            logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            self._update_progress(is_training = False, error = str(e))
+            self._fail_run(f"{label} training", e)
         finally:
             self.is_training = False
 
@@ -6467,6 +6194,7 @@ class UnslothTrainer:
 
             with open(config_path, "w", encoding = "utf-8") as f:
                 json.dump(config, f, indent = 2)
+            write_base_precision_note(output_dir, self._applied_base_precision)
 
         except Exception as e:
             logger.warning(f"Failed to patch adapter_config.json: {e}")

@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-chat file history: what python, terminal and edit_file change is recorded per turn, and
-/rewind puts back exactly this chat's changes."""
-
+import hashlib
+import importlib.util
+import itertools
 import os
+import stat
+import subprocess
 import sys
+import threading
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -158,6 +164,28 @@ def test_only_a_freshly_written_file_is_read_again(chat, monkeypatch):
     assert read == ["new.txt"]
 
 
+def test_a_file_that_grew_during_the_first_scan_is_not_read_on_every_call(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(workdir)
+    log = workdir / "build.log"
+    log.write_text("one\n", encoding = "utf-8")
+    walked = _walk(root)
+    log.write_text("one\ntwo\n", encoding = "utf-8")
+    past = log.stat().st_mtime_ns - 2 * file_history.FRESH_NS
+    os.utime(log, ns = (past, past))
+    history._sync(root, walked[0])
+    assert history._walk_sync(root, _walk) == {}
+    read = []
+    capture = history._capture
+    monkeypatch.setattr(
+        history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
+    )
+    assert history._walk_sync(root, _walk) == {}
+    history._state.clear()
+    assert history._walk_sync(root, _walk) == {}
+    assert read == []
+
+
 def test_nothing_is_recorded_outside_a_chat_turn(chat):
     workdir, history = chat
     _edit("a.txt", "", "a\n")
@@ -245,6 +273,361 @@ def test_the_route_previews_rewinds_and_refuses_while_generating(chat, monkeypat
     done = call()
     assert done["deleted"] == ["a.txt"] and done["undo_turn_id"]
     assert not (workdir / "a.txt").exists()
+
+
+BUDGET = "rent,900\nfood,400\n"
+
+
+def _reworded(workdir, between = lambda budget: None):
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("budget.csv", "rent,900", "rent,950")
+    _edit("letter.md", "", "950 is too much\n")
+    between(budget)
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "food,400", "food,350")
+    return budget
+
+
+def test_an_earlier_wording_is_rewound_with_the_one_on_screen(chat, monkeypatch):
+    workdir, history = chat
+    budget = _reworded(workdir)
+    report = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["budget.csv"] and report["deleted"] == ["letter.md"]
+    assert budget.read_text(encoding = "utf-8") == BUDGET
+    again = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert not again["undo_turn_id"]
+
+    _rewind(history, [report["undo_turn_id"]])
+    assert budget.read_text(encoding = "utf-8") == "rent,950\nfood,350\n"
+    assert (workdir / "letter.md").exists()
+
+
+@pytest.mark.parametrize(
+    "by_hand",
+    [
+        BUDGET,
+        BUDGET + "internet,40\n",
+        "rent,950\nfood,400\ngym,30\n",
+        "rent,925\nfood,400\n",
+        "food,400\n",
+    ],
+    ids = ["put back", "put back and added to", "added to", "same line", "line removed"],
+)
+@pytest.mark.parametrize("rewound", [False, True])
+def test_a_file_changed_by_hand_between_two_wordings_goes_back_to_that(
+    chat, monkeypatch, by_hand, rewound
+):
+    workdir, history = chat
+
+    def between(budget):
+        if rewound:
+            _rewind(history, ["u1"])
+        budget.write_text(by_hand, encoding = "utf-8")
+
+    budget = _reworded(workdir, between)
+    report = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["budget.csv"] and report["conflicts"] == []
+    again = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert not again["undo_turn_id"]
+    assert budget.read_text(encoding = "utf-8") == by_hand
+
+
+@pytest.mark.parametrize("changed, gone", [("budget.csv", "letter.md"), ("letter.md", None)])
+def test_a_file_changed_by_hand_after_both_wordings_is_listed_and_the_other_goes_back(
+    chat, monkeypatch, changed, gone
+):
+    workdir, _history = chat
+    budget = _reworded(workdir)
+    with open(workdir / changed, "a", encoding = "utf-8") as file:
+        file.write("typed later\n")
+
+    report = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert report["conflicts"] == [changed]
+    assert report["deleted"] == ([gone] if gone else [])
+    assert (budget.read_text(encoding = "utf-8") == BUDGET) is (changed != "budget.csv")
+    assert (workdir / changed).read_text(encoding = "utf-8").endswith("typed later\n")
+
+
+def test_a_line_typed_after_the_wording_on_screen_keeps_only_its_own_file(chat, monkeypatch):
+    workdir, _history = chat
+    budget = _reworded(workdir)
+    budget.write_text("rent,950\nfood,350\ngym,30\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("budget.csv", "food,350", "food,300")
+
+    report = _route_rewind(monkeypatch, ["u0", "u1b", "u2"], hidden_turn_ids = ["u1"])
+    assert report["conflicts"] == ["budget.csv"] and report["deleted"] == ["letter.md"]
+
+
+def test_a_file_deleted_by_hand_between_two_wordings_stays_deleted(chat, monkeypatch):
+    workdir, _history = chat
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("budget.csv", "rent,900", "rent,950")
+    _edit("letter.md", "", "950 is too much\n")
+    budget.unlink()
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "", "food,350\n")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["deleted"] == ["budget.csv"]
+    again = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert not again["undo_turn_id"] and not budget.exists()
+
+
+def test_a_large_file_replaced_by_hand_between_two_wordings_is_kept(chat, monkeypatch):
+    workdir, _history = chat
+    data = workdir / "data.csv"
+    data.write_text("mine\n", encoding = "utf-8")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('data.csv', 'w').write('m' * 20)"}, session_id = "s")
+    data.write_text("h" * 30, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1b")
+    shorten = "s = open('data.csv').read(); open('data.csv', 'w').write(s[:5])"
+    execute_tool("python", {"code": shorten}, session_id = "s")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == []
+    assert data.read_text(encoding = "utf-8") == "hhhhh"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "needs file modes")
+def test_a_script_made_executable_between_two_wordings_stays_executable(chat, monkeypatch):
+    workdir, _history = chat
+    script = workdir / "run.sh"
+    script.write_text("echo a\n", encoding = "utf-8")
+    script.chmod(0o644)
+    file_history.set_turn("chat-1", "u1")
+    _edit("run.sh", "echo a", "echo b")
+    script.chmod(0o755)
+    file_history.set_turn("chat-1", "u1b")
+    execute_tool("python", {"code": "import os; os.remove('run.sh')"}, session_id = "s")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["recreated"] == ["run.sh"]
+    assert script.read_text(encoding = "utf-8") == "echo b\n"
+    assert script.stat().st_mode & 0o777 == 0o755
+
+
+def test_what_an_earlier_rewind_took_back_does_not_return(chat, monkeypatch):
+    workdir, history = chat
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u0")
+    _edit("budget.csv", "rent,900", "rent,950")
+    file_history.set_turn("chat-1", "u2")
+    _edit("budget.csv", "food,400", "food,350")
+    _rewind(history, ["u0", "u2"])
+    file_history.set_turn("chat-1", "u2b")
+    _edit("letter.md", "", "x\n")
+
+    report = _route_rewind(monkeypatch, ["u1", "u2b"], hidden_turn_ids = ["u2"])
+    assert report["deleted"] == ["letter.md"]
+    assert budget.read_text(encoding = "utf-8") == BUDGET
+
+
+def test_an_earlier_wording_does_not_keep_a_file_on_screen_from_going_back(chat, monkeypatch):
+    workdir, _history = chat
+    notes, extra = workdir / "notes.md", workdir / "extra.md"
+    notes.write_text("mine\nkeep\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    move = "open('notes.md', 'w').write('keep\\n'); open('extra.md', 'w').write('mine\\n')"
+    execute_tool("python", {"code": move}, session_id = "s")
+    file_history.set_turn("chat-1", "u1b")
+    _edit("extra.md", "mine", "mine\nmore")
+    notes.write_text("keep\ntyped\n", encoding = "utf-8")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["extra.md"]
+    assert extra.read_text(encoding = "utf-8") == "mine\n"
+
+
+def test_a_skipped_file_in_one_folder_does_not_hide_one_in_another(chat, monkeypatch, tmp_path):
+    workdir, _history = chat
+    other = tmp_path / "other"
+    other.mkdir()
+    file_history.set_turn("chat-1", "u1b")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(other))
+    _edit("extra.md", "", "draft\n")
+    (other / "extra.md").write_text("typed later\n", encoding = "utf-8")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    notes, extra = workdir / "notes.md", workdir / "extra.md"
+    notes.write_text("mine\nkeep\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    move = "open('notes.md', 'w').write('keep\\n'); open('extra.md', 'w').write('mine\\n')"
+    execute_tool("python", {"code": move}, session_id = "s")
+    file_history.set_turn("chat-1", "u1b")
+    _edit("extra.md", "mine", "mine\nmore")
+    notes.write_text("keep\ntyped\n", encoding = "utf-8")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == report["conflicts"] == ["extra.md"]
+    assert extra.read_text(encoding = "utf-8") == "mine\n"
+    assert (other / "extra.md").read_text(encoding = "utf-8") == "typed later\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "needs links")
+def test_a_kept_file_of_a_linked_folder_does_not_hold_up_its_namesake(chat, monkeypatch, tmp_path):
+    workdir, _history = chat
+    old = tmp_path / "old"
+    for folder in (workdir / "docs", old / "docs"):
+        folder.mkdir(parents = True)
+        (folder / "plan.md").write_text("plan\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("docs/plan.md", "plan", "plan b")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(old))
+    _edit("docs/plan.md", "plan", "plan c")
+    (old / "docs").rename(tmp_path / "moved")
+    (old / "docs").symlink_to(tmp_path / "moved", target_is_directory = True)
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "", "food,350\n")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == report["conflicts"] == ["docs/plan.md"]
+    assert (workdir / "docs" / "plan.md").read_text(encoding = "utf-8") == "plan\n"
+    assert (tmp_path / "moved" / "plan.md").read_text(encoding = "utf-8") == "plan c\n"
+
+
+@pytest.mark.parametrize("hidden", [[], ["u0"]])
+def test_a_rewind_without_changes_in_an_earlier_wording_reads_no_history(chat, monkeypatch, hidden):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "a\n")
+    monkeypatch.setattr(history, "_found_by_hidden", lambda *args: pytest.fail("read the history"))
+    report = _route_rewind(monkeypatch, ["u1"], hidden_turn_ids = hidden)
+    assert report["deleted"] == ["a.txt"] and not (workdir / "a.txt").exists()
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs links and folder permissions that bind"
+)
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "folder in its place",
+        "link",
+        "closed folder",
+        "unreadable folder",
+        "copy lost",
+        "old folder gone",
+        "old folder linked",
+        "old folder busy",
+    ],
+)
+def test_an_earlier_wording_that_cannot_go_back_holds_nothing_up(
+    chat, monkeypatch, tmp_path, problem
+):
+    workdir, history = chat
+    docs, old = workdir / "docs", tmp_path / "old"
+    (tmp_path / "elsewhere").mkdir()
+    for folder in (docs, old):
+        folder.mkdir()
+        (folder / "plan.md").write_text("plan\n", encoding = "utf-8")
+    (workdir / "budget.csv").write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    remove = {"code": "import os; os.remove('docs/plan.md')"}
+    if problem.startswith("old"):
+        monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(old))
+        remove = {"code": "import os; os.remove('plan.md')"}
+    execute_tool("python", remove, session_id = "s")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    if problem == "folder in its place":
+        (docs / "plan.md").mkdir()
+        (docs / "plan.md" / "mine.md").write_text("mine\n", encoding = "utf-8")
+    elif problem == "link":
+        docs.rmdir()
+        docs.symlink_to(tmp_path / "elsewhere", target_is_directory = True)
+    elif problem == "closed folder":
+        docs.chmod(0o555)
+    elif problem == "unreadable folder":
+        docs.chmod(0o333)
+    elif problem == "copy lost":
+        os.remove(history._blob_path(hashlib.sha256(b"plan\n").hexdigest()))
+    elif problem == "old folder gone":
+        old.rename(tmp_path / "moved")
+    elif problem == "old folder linked":
+        old.rename(tmp_path / "moved")
+        old.symlink_to(tmp_path / "moved", target_is_directory = True)
+    elif problem == "old folder busy":
+        monkeypatch.setitem(tools._workdir_calls, str(old), 1)
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "food,400", "food,350")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    docs.chmod(0o755)
+    assert report["restored"] == ["budget.csv"]
+    assert report["conflicts"] == report["errors"] == []
+    if problem != "folder in its place":
+        talked = _route_rewind(monkeypatch, ["u2"], hidden_turn_ids = ["u1"], dry_run = True)
+        assert not talked["has_changes"] or problem in ("closed folder", "unreadable folder")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason = "needs permissions that bind")
+@pytest.mark.parametrize("locked", ["docs", "docs/deep"])
+def test_a_folder_that_cannot_be_opened_on_the_way_counts_as_locked(tmp_path, locked):
+    (tmp_path / "docs" / "deep").mkdir(parents = True)
+    file_history._require_writable(str(tmp_path), "docs/deep/plan.md")
+    (tmp_path / locked).chmod(0o333)
+    try:
+        with pytest.raises(OSError):
+            file_history._require_writable(str(tmp_path), "docs/deep/plan.md")
+    finally:
+        (tmp_path / locked).chmod(0o755)
+
+
+def test_an_earlier_wording_that_ran_beside_another_chat_stays_as_it_is(chat, monkeypatch):
+    workdir, _history = chat
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-2", "v1")
+    stop = _serve("chat-2")
+    file_history.set_turn("chat-1", "u1")
+    _edit("letter.md", "", "either chat's\n")
+    stop()
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "food,400", "food,350")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["budget.csv"] and report["conflicts"] == []
+    assert (workdir / "letter.md").exists()
+
+
+def test_a_folder_with_the_name_of_an_earlier_wordings_file_still_gets_its_files_back(
+    chat, monkeypatch
+):
+    workdir, _history = chat
+    (workdir / "notes").write_text("old\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "import os; os.remove('notes')"}, session_id = "s")
+    (workdir / "notes").mkdir()
+    (workdir / "notes" / "mine.md").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1b")
+    execute_tool("python", {"code": "import os; os.remove('notes/mine.md')"}, session_id = "s")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["recreated"] == ["notes/mine.md"]
+    assert (workdir / "notes" / "mine.md").read_text(encoding = "utf-8") == "mine\n"
+
+
+def test_rewind_keeps_the_manual_copy_when_the_project_moves_to_a_subfolder(chat, monkeypatch):
+    workdir, history = chat
+    sub = workdir / "sub"
+    sub.mkdir()
+    notes = sub / "notes.md"
+    for folder, turn, text in ((workdir, "u1", "original"), (sub, "u1b", "manual")):
+        notes.write_text(text, encoding = "utf-8")
+        token = history.begin("chat-1", str(folder), turn, _walk(str(folder))[0])
+        notes.unlink()
+        history.end(token, {})
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert notes.read_text(encoding = "utf-8") == "manual"
+    assert report["recreated"] == ["notes.md"] and not report["conflicts"]
 
 
 def test_a_walk_cut_short_by_the_folder_cap_is_not_complete(chat, monkeypatch):
@@ -528,6 +911,124 @@ def test_a_call_after_the_handoff_leaves_what_ran_before_it_restorable(chat):
     assert task.done.wait(30)
     assert _rewind(history, ["u1"]).deleted == ["built.txt"]
     assert not (workdir / "built.txt").exists()
+
+
+def _serve(chat_id = "chat-1"):
+    from core.inference import tool_tasks
+
+    execute_tool(
+        "terminal",
+        {"command": f'"{sys.executable}" -c "import time; time.sleep(60)"', "background": True},
+        session_id = "s",
+        thread_id = chat_id,
+        timeout = 60,
+        background_tasks = True,
+    )
+    [task] = [t for t in tool_tasks.thread_tasks(chat_id) if t.running()]
+
+    def stop():
+        task.stop("user")
+        assert task.done.wait(30)
+
+    return stop
+
+
+@pytest.mark.parametrize("by_hand", ["", "by hand\n"])
+def test_edits_beside_the_chats_own_server_are_rewound(chat, by_hand):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    page.write_text("<h1>Hello</h1>\n" + by_hand, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("index.html", "Hello", "Goodbye")
+    _edit("style.css", "", "h1{color:red}\n")
+    stop()
+
+    report = _rewind(history, ["u2"])
+    assert (report.restored, report.deleted, report.conflicts) == (
+        ["index.html"],
+        ["style.css"],
+        [],
+    )
+    assert page.read_text(encoding = "utf-8") == "<h1>Hello</h1>\n" + by_hand
+    undo = _rewind(history, [report.undo_turn_id])
+    assert (undo.restored, undo.recreated) == (["index.html"], ["style.css"])
+
+
+def test_text_saved_after_an_edit_beside_a_server_is_kept(chat):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    file_history.set_turn("chat-1", "u2")
+    _edit("index.html", "Hello", "Goodbye")
+    page.write_text("<h1>Goodbye</h1>\nby hand\n", encoding = "utf-8")
+    stop()
+
+    assert _rewind(history, ["u2"]).conflicts == ["index.html"]
+    assert page.read_text(encoding = "utf-8") == "<h1>Goodbye</h1>\nby hand\n"
+
+
+def test_edits_beside_another_chats_server_are_left_alone(chat):
+    workdir, history = chat
+    (workdir / "index.html").write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-2", "v1")
+    stop = _serve("chat-2")
+    file_history.set_turn("chat-1", "u1")
+    _edit("index.html", "Hello", "Goodbye")
+    stop()
+
+    assert _rewind(history, ["u1"]).conflicts == ["index.html"]
+
+
+@pytest.mark.parametrize("their_paths", [None, {"index.html"}])
+def test_every_call_that_overlaps_another_chats_is_flagged(chat, their_paths):
+    workdir, history = chat
+    calls = {
+        "server": ("chat-1", None),
+        "edit": ("chat-1", {"index.html"}),
+        "theirs": ("chat-2", their_paths),
+    }
+    for order in sorted(set(itertools.permutations([*calls] * 2))):
+        tokens, met = {}, {name: set() for name in calls}
+        active = []
+        for name in order:
+            chat_id, paths = calls[name]
+            if name in tokens:
+                active.remove(name)
+                history.end(tokens[name], {}, paths)
+                continue
+            tokens[name] = history.begin(chat_id, str(workdir), "u1", {}, paths)
+            for other in active:
+                met[name].add(other)
+                met[other].add(name)
+            active.append(name)
+        for name, others in met.items():
+            if any(calls[other][0] != calls[name][0] for other in others):
+                assert tokens[name].ambiguous, (order, name)
+        if met["edit"] == {"server"} and order.index("server") < order.index("edit"):
+            assert not tokens["edit"].ambiguous, order
+
+
+def test_text_another_chat_adds_during_an_edit_beside_a_server_is_kept(chat):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    file_history.set_turn("chat-1", "u2")
+    edit = tools._history_begin_file("s", str(page))
+    theirs = history.begin("chat-2", str(workdir), "v1", _walk(workdir)[0])
+    page.write_text("<h1>Goodbye</h1>\ntheirs\n", encoding = "utf-8")
+    tools._history_end_file(edit)
+    history.end(theirs, _walk(workdir)[0])
+    stop()
+
+    assert _rewind(history, ["u2"]).conflicts == ["index.html"]
+    assert page.read_text(encoding = "utf-8") == "<h1>Goodbye</h1>\ntheirs\n"
 
 
 def _route_rewind(monkeypatch, turn_ids, **body):
@@ -1151,6 +1652,222 @@ def test_a_folder_the_chat_replaced_with_a_file_comes_back(chat, monkeypatch, na
     assert (workdir / "config" / "settings.json").read_text(encoding = "utf-8") == "{}\n"
 
 
+def test_a_file_that_replaced_a_folder_comes_back_on_undo(chat):
+    workdir, history = chat
+    (workdir / "config" / "deep").mkdir(parents = True)
+    (workdir / "config" / "s.json").write_text("{}\n", encoding = "utf-8")
+    (workdir / "config" / "deep" / "t.json").write_text("[]\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = "import shutil; shutil.rmtree('config'); open('config', 'w').write('new')"
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    report = _rewind(history, ["u1"])
+    undo = _rewind(history, [report.undo_turn_id])
+    assert undo.errors == [] and undo.conflicts == []
+    assert (workdir / "config").read_text(encoding = "utf-8") == "new"
+    again = _rewind(history, [undo.undo_turn_id])
+    assert again.errors == [] and again.conflicts == []
+    assert (workdir / "config" / "deep" / "t.json").read_text(encoding = "utf-8") == "[]\n"
+
+
+@pytest.mark.parametrize("inside", ["", "open('config/a/b.txt', 'w').write('two')"])
+def test_a_file_the_chat_replaced_with_a_folder_comes_back(chat, inside):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = f"import os; os.remove('config'); os.makedirs('config/a'); {inside}"
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    preview = _rewind(history, ["u1"], dry_run = True)
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.conflicts == [] and report.recreated == ["config"]
+    assert preview.recreated == report.recreated and preview.deleted == report.deleted
+    assert (workdir / "config").read_text(encoding = "utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_folder_that_has_to_stay_keeps_all_its_files(chat, damaged):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    if damaged:
+        for blob in Path(history.objects).glob("??/*"):
+            blob.write_bytes(b"R" + b"garbage")
+    else:
+        (workdir / "config" / "by-hand.txt").write_text("mine too\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert report.conflicts == ["a.md", "config", "config/b.txt"] and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a symlink")
+def test_a_folder_whose_file_became_a_link_keeps_its_other_files(chat, tmp_path):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config');"
+        " open('config/a.txt', 'w').write('one'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("theirs\n", encoding = "utf-8")
+    (workdir / "config" / "b.txt").unlink()
+    (workdir / "config" / "b.txt").symlink_to(outside)
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "a.txt").read_text(encoding = "utf-8") == "one"
+    assert (workdir / "config" / "b.txt").is_symlink()
+    assert outside.read_text(encoding = "utf-8") == "theirs\n"
+
+
+def _config_became_a_folder(workdir, *files):
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = "import os; os.remove('config'); os.makedirs('config/sub')"
+    code += "".join(f"; open('config/{name}', 'w').write('two')" for name in files)
+    execute_tool("python", {"code": code}, session_id = "s")
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs folder permissions that bind"
+)
+@pytest.mark.parametrize("mode", [0o000, 0o555])
+def test_a_folder_with_a_closed_subfolder_keeps_all_its_files(chat, mode):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt", "sub/c.txt")
+    closed = workdir / "config" / "sub"
+    if mode == 0:
+        (closed / "c.txt").unlink()
+        (closed / "by-hand.txt").write_text("mine too\n", encoding = "utf-8")
+    closed.chmod(mode)
+    try:
+        report = _rewind(history, ["u1"])
+    finally:
+        closed.chmod(0o755)
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs folder permissions that bind"
+)
+def test_a_folder_whose_place_cannot_be_written_keeps_its_files(chat):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt")
+    workdir.chmod(0o555)
+    try:
+        report = _rewind(history, ["u1"])
+    finally:
+        workdir.chmod(0o755)
+    assert "config" in report.conflicts
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_file_spelled_in_another_case_keeps_the_folder(chat, linked):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt")
+    by_hand = workdir / "config" / "B.txt"
+    if by_hand.exists():
+        pytest.skip("this file system ignores case")
+    if linked:
+        by_hand.symlink_to("b.txt")
+    else:
+        by_hand.write_text("mine too\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+    assert by_hand.read_text(encoding = "utf-8") == ("two" if linked else "mine too\n")
+
+
+def test_a_folder_listed_in_another_case_can_go(chat):
+    workdir, history = chat
+    (workdir / "Config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('Config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    if not (workdir / "Config").exists():
+        # Stands in for a file system that ignores case: both spellings lead to one file.
+        (workdir / "Config").mkdir()
+        os.link(workdir / "config" / "b.txt", workdir / "Config" / "b.txt")
+        [blob] = history._db.execute(
+            "SELECT before_blob FROM file_versions WHERE rel_path='Config'"
+        ).fetchone()
+        leaving = {"config/b.txt": ["config/b.txt"]}
+        assert not history._folder_stays(str(workdir), "Config", ("blob", blob), leaving)
+        return
+
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.conflicts == []
+    assert (workdir / "Config").read_text(encoding = "utf-8") == "mine\n"
+
+
+def _junction(monkeypatch, link, target):
+    """A real junction on Windows; elsewhere a link that looks like one to lstat and islink."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)], check = True)
+        return
+    link.symlink_to(target, target_is_directory = True)
+    lstat, islink = os.lstat, os.path.islink
+
+    def fake_lstat(path, **kwargs):
+        if str(path) != str(link):
+            return lstat(path, **kwargs)
+        return SimpleNamespace(st_mode = stat.S_IFDIR | 0o777, st_file_attributes = 0x400)
+
+    monkeypatch.setattr(file_history, "DIR_FD_WALK", False)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os.path, "islink", lambda path: str(path) != str(link) and islink(path))
+
+
+@pytest.mark.parametrize("name", ["config", "config/linked"])
+def test_a_folder_with_a_junction_is_left_alone(chat, monkeypatch, tmp_path, name):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents = True)
+    if name == "config":
+        (workdir / "config" / "b.txt").unlink()
+        (workdir / "config").rmdir()
+    _junction(monkeypatch, workdir / name, outside)
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (outside / "empty").is_dir()
+    if name != "config":
+        assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+def test_removing_an_empty_folder_never_enters_a_junction(monkeypatch, tmp_path):
+    (tmp_path / "outside" / "empty").mkdir(parents = True)
+    _junction(monkeypatch, tmp_path / "config", tmp_path / "outside")
+    with pytest.raises(OSError, match = "no longer a plain folder"):
+        file_history._remove_empty_folder(str(tmp_path / "config"), None)
+    assert (tmp_path / "outside" / "empty").is_dir()
+
+
 def test_an_original_line_moved_out_of_a_skipped_file_is_kept(chat):
     workdir, history = chat
     notes = workdir / "notes.md"
@@ -1389,3 +2106,605 @@ def test_a_file_is_not_put_back_over_another_spelling_the_user_made(chat):
     assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
     assert [p.name for p in workdir.glob("*.md")] == ["Notes.md"]
     assert (workdir / "Notes.md").read_text(encoding = "utf-8") == "by hand\n"
+
+
+def _use_zlib(monkeypatch, compress):
+    monkeypatch.setattr(file_history, "_zstd", None, raising = False)
+    monkeypatch.setattr(
+        file_history,
+        "zlib",
+        SimpleNamespace(compress = compress, decompress = zlib.decompress, error = zlib.error),
+    )
+
+
+def _compress_calls(monkeypatch):
+    calls = []
+    compress = zlib.compress
+
+    def spy(data, level = -1):
+        calls.append((threading.get_ident(), len(data)))
+        return compress(data, level)
+
+    _use_zlib(monkeypatch, spy)
+    return calls
+
+
+@pytest.fixture
+def first_call(tmp_path):
+    def run(files, history = None):
+        workdir = tmp_path / "project"
+        workdir.mkdir(exist_ok = True)
+        for name, data in files.items():
+            (workdir / name).write_bytes(data)
+        snap = {name: file_history._probe(str(workdir), [name])[name] for name in files}
+        history = history or file_history.FileHistory(str(tmp_path / "project_history"))
+        history.begin("chat-1", str(workdir), "u1", snap)
+        return history
+
+    return run
+
+
+def _states(history):
+    return {
+        rel: (kind, blob)
+        for rel, kind, blob in history._db.execute("SELECT rel_path, kind, blob FROM workdir_state")
+    }
+
+
+@pytest.mark.parametrize("size, calls", [(1000, 1), (64 << 10, 1), ((64 << 10) + 1, 2)])
+def test_a_file_the_probe_read_whole_is_compressed_once(first_call, monkeypatch, size, calls):
+    seen = _compress_calls(monkeypatch)
+    data = (b"some text\n" * size)[:size]
+    history = first_call({"a.txt": data})
+    assert len(seen) == calls
+    digest = _states(history)["a.txt"][1]
+    assert Path(history._blob_path(digest)).read_bytes() == b"Z" + zlib.compress(data, 1)
+    assert history._get_blob(digest) == data
+
+
+def _many_files(count = 300):
+    return {
+        f"f{i:03}.txt": os.urandom(5000)
+        if i % 50 == 7
+        else f"text of {i - (i % 10 == 9)}\n".encode() * 300
+        for i in range(count)
+    }
+
+
+def test_many_files_are_compressed_beside_the_calling_thread(first_call, monkeypatch):
+    monkeypatch.setattr(file_history.os, "cpu_count", lambda: 4)
+    seen = _compress_calls(monkeypatch)
+    files = _many_files()
+    history = first_call(files)
+    assert {thread for thread, _ in seen} - {threading.get_ident()}
+    states = _states(history)
+    assert list(states) == list(files)
+    for name, data in files.items():
+        assert states[name] == ("blob", hashlib.sha256(data).hexdigest())
+        assert history._get_blob(states[name][1]) == data
+    stored = {
+        digest: size for digest, size in history._db.execute("SELECT hash, stored FROM blobs")
+    }
+    on_disk = {
+        blob.parent.name + blob.name: blob.stat().st_size
+        for blob in Path(history.objects).glob("??/*")
+    }
+    assert stored == on_disk and history._added == sum(stored.values())
+    assert not os.listdir(os.path.join(history.objects, "tmp"))
+
+
+def test_the_budget_goes_to_the_same_files_in_the_order_of_the_walk(first_call, monkeypatch):
+    files = _many_files()
+    left, kinds = 1_000_000, {}
+    for name, data in files.items():
+        kinds[name] = "blob" if left >= len(data) else "untracked"
+        left -= len(data) if kinds[name] == "blob" else 0
+    assert set(kinds.values()) == {"blob", "untracked"}
+    monkeypatch.setattr(file_history, "BASELINE_BUDGET_BYTES", 1_000_000)
+    assert {name: kind for name, (kind, _) in _states(first_call(files)).items()} == kinds
+
+
+def test_few_files_start_no_thread(first_call, tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(file_history, "ThreadPoolExecutor", refuse, raising = False)
+    small = {f"f{i}.txt": b"x%d\n" % i * 50 for i in range(20)}
+    assert [kind for kind, _ in _states(first_call(small)).values()] == ["blob"] * 20
+    other = file_history.FileHistory(str(tmp_path / "other"))
+    first_call({"large.txt": b"line\n" * 800_000}, other)
+    assert _states(other)["large.txt"][0] == "blob"
+
+
+def test_many_files_are_recorded_when_no_thread_can_start(first_call, monkeypatch):
+    class NoThreads:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def submit(self, *args):
+            raise RuntimeError("can't start new thread")
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(file_history, "ThreadPoolExecutor", NoThreads, raising = False)
+    files = _many_files()
+    states = _states(first_call(files))
+    assert states == {
+        name: ("blob", hashlib.sha256(data).hexdigest()) for name, data in files.items()
+    }
+
+
+def test_a_failure_while_packing_reaches_the_caller_and_leaves_no_rows(first_call, monkeypatch):
+    def fail(data, level = -1):
+        raise MemoryError("no room")
+
+    history = first_call({"start.txt": b"start\n"})
+    before = _states(history)
+    _use_zlib(monkeypatch, fail)
+    with pytest.raises(MemoryError, match = "no room"):
+        first_call(_many_files(), history)
+    monkeypatch.undo()
+    assert _states(history) == before
+    first_call(_many_files(), history)
+    assert len(_states(history)) == 301
+
+
+def test_zstd_objects_are_not_shared_between_threads(tmp_path, monkeypatch):
+    class OneThread:
+        def __init__(self, level = None):
+            self.owner = None
+
+        def _own(self, data):
+            self.owner = self.owner or threading.get_ident()
+            assert self.owner == threading.get_ident(), "used from two threads"
+            return data
+
+        def compress(self, data):
+            return zlib.compress(self._own(data), 1)
+
+        def decompress(self, data):
+            return zlib.decompress(self._own(data))
+
+    fake = SimpleNamespace(ZstdCompressor = OneThread, ZstdDecompressor = OneThread)
+    monkeypatch.setitem(sys.modules, "zstandard", fake)
+    spec = importlib.util.spec_from_file_location("file_history_with_zstd", file_history.__file__)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+
+    def account(name):
+        history = module.FileHistory(str(tmp_path / name))
+        data = name.encode() * 1000
+        return history._get_blob(history._put_blob(data)) == data
+
+    with ThreadPoolExecutor(1) as first, ThreadPoolExecutor(1) as second:
+        assert first.submit(account, "a").result()
+        assert second.submit(account, "b").result()
+
+
+def _net_answer(
+    monkeypatch,
+    edits,
+    turn_id = None,
+    others = False,
+):
+    from routes import chat_history
+
+    monkeypatch.setattr(chat_history, "get_chat_thread", lambda thread_id: {"id": thread_id})
+    monkeypatch.setattr(chat_history, "chat_turn_had_another_reply", lambda *_reply: others)
+    request = chat_history.ChatNetChangesRequest(
+        edits = [{"turn_id": turn, "path": path} for turn, path in edits],
+        latest_reply = turn_id and {"turn_id": turn_id, "ids": ["reply"]},
+    )
+    return chat_history.get_thread_net_changes("chat-1", request, current_subject = "user")
+
+
+def _net(monkeypatch, *edits):
+    return {change["path"]: change for change in _net_answer(monkeypatch, edits)["files"]}
+
+
+def _latest(monkeypatch, *edits):
+    answer = _net_answer(monkeypatch, edits, edits[-1][0])
+    return {change["path"]: change for change in answer["latest"]}
+
+
+def _drop_oldest(history):
+    history._drop_checkpoint(
+        history._db.execute("SELECT MIN(id) FROM checkpoints WHERE chat_id='chat-1'").fetchone()[0]
+    )
+
+
+def _turns(path, *steps):
+    for number, (old, new) in enumerate(steps, 1):
+        file_history.set_turn("chat-1", f"u{number}")
+        assert _edit(path, old, new).startswith("Edited"), (old, new)
+    return [(f"u{number}", path) for number in range(1, len(steps) + 1)]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("two", "TWO"), ("TWO", "two")],
+        [("two", "TWO"), ("one\nTWO\n", "one\ntwo\n")],
+        [("two\nthree", "2\n3"), ("3", "three"), ("2", "two")],
+        [("two", "b"), ("b", "c"), ("c", "two")],
+        [("one", "1"), ("three", "3"), ("1", "one"), ("3", "three")],
+    ],
+)
+def test_a_file_the_chat_put_back_has_no_net_change(chat, monkeypatch, steps):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\nthree\n", encoding = "utf-8")
+    edits = _turns("a.txt", *steps)
+    assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
+    last = _latest(monkeypatch, *edits)["a.txt"]
+    assert last["status"] == "modified" and last["added"] and last["removed"]
+
+
+def test_a_line_changed_twice_shows_its_last_text_and_place(chat, monkeypatch):
+    workdir, _history = chat
+    lines = [f"line {number}" for number in range(1, 21)]
+    (workdir / "a.txt").write_text("\n".join(lines), encoding = "utf-8")
+    edits = _turns(
+        "a.txt", ("line 9\n", "nine\n"), ("nine", "NINE"), ("line 1\n", "line 0\nline 1\n")
+    )
+    change = _net(monkeypatch, *edits)["a.txt"]
+    assert (change["added"], change["removed"]) == (2, 1)
+    assert change["diff"] == (
+        "@@ -1,3 +1,4 @@\n+line 0\n line 1\n line 2\n line 3\n"
+        "@@ -6,7 +7,7 @@\n line 6\n line 7\n line 8\n-line 9\n+NINE\n line 10\n line 11\n line 12\n"
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_a_command_or_the_user_can_put_an_edited_file_back(chat, monkeypatch):
+    workdir, _history = chat
+    for name in ("shell.txt", "hand.txt", "gone.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+    names = ("shell.txt", "hand.txt", "gone.txt", "new.txt")
+    file_history.set_turn("chat-1", "u1")
+    for name in names[:3]:
+        _edit(name, "one", "two")
+    _edit("new.txt", "", "new\n")
+    file_history.set_turn("chat-1", "u2")
+    _terminal("printf 'one\\n' > shell.txt")
+    execute_tool(
+        "python", {"code": "import os; os.remove('gone.txt'); os.remove('new.txt')"}, session_id = "s"
+    )
+    (workdir / "hand.txt").write_text("one\n", encoding = "utf-8")
+
+    found = _net(monkeypatch, *(("u1", name) for name in names))
+    assert {name: found[name]["status"] for name in names} == {
+        "shell.txt": "unchanged",
+        "hand.txt": "unchanged",
+        "gone.txt": "deleted",
+        "new.txt": "unchanged",
+    }
+    assert found["gone.txt"]["diff"] == "@@ -1,1 +0,0 @@\n-one\n"
+
+
+def test_a_command_between_an_edit_and_its_reverse_stays_visible(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("a c\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "a", "b")
+    execute_tool("python", {"code": "open('a.txt', 'w').write('a b\\n')"}, session_id = "s")
+    _edit("a.txt", "b", "a")
+    change = _net(monkeypatch, ("u1", "a.txt"), ("u1", "a.txt"))["a.txt"]
+    assert change["diff"] == "@@ -1,1 +1,1 @@\n-a c\n+a a\n"
+
+
+def test_edits_by_anyone_else_are_not_shown_as_the_chats(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "1")
+    (workdir / "a.txt").write_text("1\ntwo\nmine\n", encoding = "utf-8")
+    change = _net(monkeypatch, ("u1", "a.txt"))["a.txt"]
+    assert (change["added"], change["removed"]) == (1, 1) and "mine" not in change["diff"]
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "two", "2")
+    edits = [("u1", "a.txt"), ("u2", "a.txt")]
+    assert _net(monkeypatch, *edits) == {}
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
+
+
+def test_net_changes_follow_the_file_through_an_abandoned_branch_and_a_rewind(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    _turns("a.txt", ("one", "two"), ("two", "three"))
+    file_history.set_turn("chat-1", "u3")
+    _edit("a.txt", "three", "four")
+    change = _net(monkeypatch, ("u1", "a.txt"), ("u3", "a.txt"))["a.txt"]
+    assert change["diff"] == "@@ -1,1 +1,1 @@\n-one\n+four\n"
+    assert _rewind(history, ["u2", "u3"]).restored == ["a.txt"]
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["diff"].endswith("-one\n+two\n")
+
+
+def test_a_file_history_cannot_answer_for_is_left_out(chat, monkeypatch):
+    workdir, history = chat
+    for name in ("trimmed.txt", "big.txt", "binary.txt", "damaged.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+    (workdir / "endings.txt").write_bytes(b"one\r\n")
+    file_history.set_turn("chat-1", "u1")
+    _edit("trimmed.txt", "one", "two")
+    _edit("trimmed.txt", "two", "one")
+    _drop_oldest(history)
+    _edit("damaged.txt", "one", "damaged")
+    after = history._load_state(os.path.realpath(workdir))["damaged.txt"].blob
+    Path(history._blob_path(after)).write_bytes(b"R")
+    _edit("binary.txt", "one", "bin")
+    _edit("endings.txt", "one", "two")
+    execute_tool(
+        "python",
+        {
+            "code": "open('binary.txt', 'wb').write(b'\\0'); open('endings.txt', 'wb').write(b'one\\n')"
+        },
+        session_id = "s",
+    )
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    _edit("big.txt", "one", "one and a lot more")
+    names = ("trimmed.txt", "damaged.txt", "binary.txt", "endings.txt", "big.txt", "../outside.txt")
+    net = _net(monkeypatch, ("u1", "trimmed.txt"), *(("u1", name) for name in names))
+    assert net == {
+        name: {"path": name, "status": "modified", "diff": None}
+        for name in ("binary.txt", "endings.txt")
+    }
+
+
+def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "two")
+    execute_tool("python", {"code": "open('a.txt', 'w').write('one\\n')"}, session_id = "s")
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
+    _drop_oldest(history)
+    assert _net(monkeypatch, ("u1", "a.txt")) == {}
+    assert _latest(monkeypatch, ("u1", "a.txt")) == {}
+
+
+def test_an_edit_by_someone_else_to_a_file_too_large_to_record_is_not_shown(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "one and a lot more")
+    (workdir / "a.txt").write_text("one and a lot more\nmine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "one and a lot more", "x")
+    assert _net(monkeypatch, ("u1", "a.txt"), ("u2", "a.txt")) == {}
+
+
+@pytest.mark.parametrize("how", ["one edit after another", "a later command", "a rewind"])
+def test_the_latest_reply_does_not_show_what_was_undone_since(chat, monkeypatch, how):
+    workdir, history = chat
+    for name in ("a.txt", "b.txt"):
+        (workdir / name).write_text("A\n", encoding = "utf-8")
+    edits = [*_turns("a.txt", ("A", "B"), ("B", "C")), ("u2", "b.txt")]
+    _edit("b.txt", "A", "B")
+    if how == "one edit after another":
+        _edit("a.txt", "C", "B")
+        edits.append(("u2", "a.txt"))
+    elif how == "a later command":
+        file_history.set_turn("chat-1", "u3")
+        execute_tool("python", {"code": "open('a.txt', 'w').write('B\\n')"}, session_id = "s")
+    else:
+        assert _rewind(history, ["u2"]).restored == ["a.txt", "b.txt"]
+    last = _latest(monkeypatch, *edits)
+    assert last["a.txt"]["status"] == "unchanged"
+    assert last["b.txt"]["status"] == ("unchanged" if how == "a rewind" else "modified")
+    assert _net(monkeypatch, *edits)["a.txt"]["diff"].endswith("-A\n+B\n")
+
+
+def test_a_reply_to_a_prompt_with_others_is_left_out_as_the_history_mixes_them(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
+    edits = _turns("a.txt", ("A", "B"), ("B", "C"))
+    _edit("a.txt", "C", "D")
+    alone = _net_answer(monkeypatch, edits, "u2")
+    assert alone["latest"][0]["diff"].endswith("-B\n+D\n")
+    mixed = _net_answer(monkeypatch, edits, "u2", others = True)
+    assert mixed["latest"] == [] and mixed["files"] == alone["files"]
+
+
+def test_an_empty_file_is_listed_with_no_lines_to_show_until_it_is_filled(chat, monkeypatch):
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('b.txt', 'w').close()"}, session_id = "s")
+    change = _net(monkeypatch, ("u1", "b.txt"))["b.txt"]
+    assert (change["status"], change["diff"]) == ("added", None)
+    file_history.set_turn("chat-1", "u2")
+    execute_tool("python", {"code": "open('b.txt', 'w').write('one\\n')"}, session_id = "s")
+    edits = [("u1", "b.txt"), ("u2", "b.txt")]
+    assert _net(monkeypatch, *edits)["b.txt"]["status"] == "added"
+    assert _latest(monkeypatch, *edits)["b.txt"]["status"] == "modified"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+@pytest.mark.parametrize("why", ["too many changes", "binary", "too large to record"])
+def test_a_change_with_no_lines_to_show_is_still_listed(chat, monkeypatch, why):
+    from core import project_files
+
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("".join(f"{n}\n" for n in range(200)), encoding = "utf-8")
+    edits = _turns("a.txt", ("100\n", "hundred\n"))
+    file_history.set_turn("chat-1", "u2")
+    command = "sort -rn -o a.txt a.txt"
+    if why == "too many changes":
+        monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 1000)
+    elif why == "binary":
+        command = r"printf '\0\1' > a.txt"
+    else:
+        monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 1000)
+        command = "seq 1000 > a.txt"
+    tools.execute_tool("terminal", {"command": command}, session_id = "s")
+    change = _net(monkeypatch, *edits).get("a.txt")
+    if why == "too large to record":
+        assert change is None
+    else:
+        assert (change["status"], change["diff"]) == ("modified", None)
+
+
+def test_an_undo_that_loses_the_final_newline_is_not_a_list_of_edits(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    edits = _turns("a.txt", ("two\n", "deux\n"), ("deux\n", "two"))
+    change = _net(monkeypatch, *edits)["a.txt"]
+    assert (change["status"], change["diff"]) == ("modified", None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_an_edit_that_restores_what_a_command_changed_is_no_change_of_the_chat(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    tools.execute_tool("terminal", {"command": "echo B > a.txt"}, session_id = "s")
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "B", "A")
+    edit = ("u2", "a.txt")
+    assert _net(monkeypatch, edit)["a.txt"]["status"] == "unchanged"
+    assert _latest(monkeypatch, edit)["a.txt"]["diff"].endswith("-B\n+A\n")
+
+
+def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat, monkeypatch):
+    from core.inference import tool_tasks
+
+    workdir, _history = chat
+    (workdir / ".signal").mkdir()
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "two")
+    code = "import os, time\nwhile not os.path.exists('.signal/end'): time.sleep(0.1)"
+    execute_tool(
+        "python",
+        {"code": code, "background": True},
+        session_id = "s",
+        thread_id = "chat-1",
+        timeout = 60,
+        background_tasks = True,
+    )
+    [task] = [t for t in tool_tasks.thread_tasks("chat-1") if t.running()]
+    (workdir / "a.txt").write_text("two\nmine\n", encoding = "utf-8")
+    (workdir / ".signal" / "end").touch()
+    assert task.done.wait(30)
+    assert _net(monkeypatch, ("u1", "a.txt")) == {}
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
+
+
+def test_a_diff_counts_only_changed_lines_among_many_identical_ones():
+    from core.project_files import net_file_diff
+
+    same = ["same"] * 2999
+    before, after = (
+        "\n".join([first, *same, last]).encode() for first, last in (("a", "b"), ("A", "B"))
+    )
+    change = net_file_diff("a.txt", before, after)
+    assert (change["added"], change["removed"]) == (2, 2)
+    assert change["diff"] == (
+        "@@ -1,4 +1,4 @@\n-a\n+A\n same\n same\n same\n"
+        "@@ -2998,4 +2998,4 @@\n same\n same\n same\n-b\n+B\n"
+    )
+
+
+def test_a_diff_keeps_the_lines_after_a_removed_repeat():
+    from core.project_files import net_file_diff
+    change = net_file_diff("a.txt", b"b\nb\nb\nb\nc\nd\n", b"b\nb\nb\nc\nd\n")
+    assert change["diff"] == "@@ -1,6 +1,5 @@\n b\n b\n b\n-b\n c\n d\n"
+
+
+def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monkeypatch):
+    from core import project_files
+
+    def counts(old, new):
+        change = project_files.net_file_diff(
+            "a.txt", "\n".join(old).encode(), "\n".join(new).encode()
+        )
+        return change["diff"] and (change["added"], change["removed"])
+
+    same = ["same"] * 10801
+    edited = [f"new {at}" if at % 13 == 0 else line for at, line in enumerate(same)]
+    old, new = ([f"{side} {number}" for number in range(5000)] for side in ("old", "new"))
+    swapped = [line for pair in zip(old[1::2], old[::2]) for line in pair]
+    assert counts(same, edited) == (831, 831)
+    monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 10_000)
+    assert counts(old, new) == (5000, 5000)
+    assert counts([], new)[0] == 5000
+    assert counts(old, swapped) is None
+
+
+def test_a_cut_off_diff_still_counts_every_line(monkeypatch):
+    from core import project_files
+
+    before, after = (
+        b"".join(b"%s %d\n" % (side, at) for at in range(500)) for side in (b"a", b"b")
+    )
+    whole = project_files.net_file_diff("a.txt", before, after)
+    monkeypatch.setattr(project_files, "DIFF_MAX_BYTES", 100)
+    cut = project_files.net_file_diff("a.txt", before, after)
+    assert (cut["added"], cut["removed"], cut["truncated"]) == (500, 500, True)
+    assert whole["diff"].startswith(cut["diff"])
+
+    def limited_rows(*args):
+        yield "é" * 49 + "\n"
+        yield "é\n"
+        pytest.fail("formatted rows beyond the byte limit")
+
+    monkeypatch.setattr(project_files, "_diff_rows", limited_rows)
+    added = project_files.net_file_diff("a.txt", None, after)
+    assert (added["added"], added["diff"], added["truncated"]) == (500, "é" * 49, True)
+
+
+def test_a_file_too_large_to_compare_is_left_out_unless_restored(chat, monkeypatch):
+    from core import project_files
+
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\n" * 10, encoding = "utf-8")
+    (workdir / "b.txt").write_text("two\n" + "one\n" * 9, encoding = "utf-8")
+    monkeypatch.setattr(project_files, "_NET_DIFF_FILE_MAX", 20)
+    file_history.set_turn("chat-1", "u1")
+    _edit("b.txt", "two", "three")
+    _edit("a.txt", "one\n" * 10, "two\n" * 10)
+    _edit("a.txt", "two\n" * 10, "one\n" * 10)
+    found = _net(monkeypatch, ("u1", "b.txt"), ("u1", "a.txt"), ("u1", "a.txt"))
+    assert {name: change["status"] for name, change in found.items()} == {"a.txt": "unchanged"}
+
+
+def test_net_changes_load_one_file_at_a_time(chat, monkeypatch):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    for name in ("a.txt", "b.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+        _edit(name, "one", f"two {name}")
+    read = []
+    load = history._get_blob
+    monkeypatch.setattr(history, "_get_blob", lambda blob: read.append(blob) or load(blob))
+    changes = history.net_changes("chat-1", [("u1", "a.txt"), ("u1", "b.txt")])
+    assert next(changes)[0] == "a.txt" and len(read) == 2
+    assert next(changes)[0] == "b.txt" and len(read) == 4
+
+
+def test_net_diffs_too_large_together_leave_the_counts(chat, monkeypatch):
+    from routes import chat_history
+
+    workdir, _history = chat
+    file_history.set_turn("chat-1", "u1")
+    names = ("a.txt", "b.txt", "c.txt")
+    for name, new in zip(names, ("two", "two" * 100, "three")):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+        _edit(name, "one", new)
+    monkeypatch.setattr(chat_history, "_NET_DIFFS_MAX", 100)
+    found = _net(monkeypatch, *(("u1", name) for name in names))
+    assert [found[name]["diff"] is None for name in names] == [False, True, False]
+    assert (found["b.txt"]["added"], found["b.txt"]["removed"]) == (1, 1)
+
+
+def test_reading_net_changes_records_nothing(chat, monkeypatch):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "a\n")
+    (workdir / "a.txt").write_text("a\nmine\n", encoding = "utf-8")
+    dump = list(history._db.iterdump())
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "added"
+    assert list(history._db.iterdump()) == dump

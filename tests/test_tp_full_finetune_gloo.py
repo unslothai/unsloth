@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning (every base weight trainable, no LoRA) under tensor parallel on a gloo CPU world vs one
-process: the direct API (apply_tensor_parallel + a custom loop) and UNSLOTH_TP_SIZE=2 with the HF Trainer
-(loader flag full_finetuning = True, tensor parallel applied at Trainer init, Trainer.save_model)."""
-
 import multiprocessing
 import os
 
@@ -33,8 +29,7 @@ from test_tp_native_gloo import (  # noqa: E402
 from test_tp_native_oracle import ARCHS, _batch, build  # noqa: E402
 
 _ENV_KEYS = ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_FSDP2", "UNSLOTH_FSDP2_BACKEND")
-# Adam's m / (sqrt(v) + eps) turns fp32 reduction-order noise on near-zero gradients into visible weight
-# drift at eps 1e-8; at 1e-4 a real tp error (a missing all-reduce) still moves the weights far more.
+# eps 1e-4: at 1e-8 fp32 reduction noise drifts weights; a missing all-reduce still moves them far more.
 _ADAM_EPS = 1e-4
 
 
@@ -146,7 +141,7 @@ def _case_env(rank, world, tmp, ckpt):
     try:
         trainer = SequentialTrainer(model = model, args = args, train_dataset = data)
     except RuntimeError as e:
-        if "full finetuning on a tensor parallel x native FSDP2" not in str(e):
+        if "tensor parallel full finetuning with FSDP2 replicas" not in str(e):
             raise
         return {"refused": None, "trainer_refused": str(e)}
     trainer.train()
@@ -201,7 +196,6 @@ def _case_qat(
     lora,
     kv_heads = 2,
 ):
-    """QAT (torchao QATConfig prepare, as Unsloth's qat_scheme) on full finetuning or under LoRA."""
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
     from torchao.quantization import quantize_
@@ -330,7 +324,7 @@ def test_tp2_full_finetuning_matches_one_process(arch):
     for rank, res in enumerate(results):
         ref_grads, ref_losses, ref_norms = res["ref"]
         grads, losses, norms = res["tp"]
-        assert res["trainable_shards"] > 0  # the sharded base weights themselves train
+        assert res["trainable_shards"] > 0
         assert set(grads) == set(ref_grads) and len(ref_grads) > 0
         for name in ref_grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
@@ -352,7 +346,7 @@ def test_env_tp2_full_finetuning_trainer_matches_one_process():
         results = _spawn("env", 2, {"UNSLOTH_TP_SIZE": "2"}, tmp = tmp, ckpt = ckpt)
     assert ref["refused"] is None and not ref["is_tp"]
     for rank, res in enumerate(results):
-        assert res["refused"] is None, res["refused"]  # main: "does not support full finetuning"
+        assert res["refused"] is None, res["refused"]
         assert res["is_tp"]
         assert res["losses"] == pytest.approx(ref["losses"], rel = 1e-5), (
             res["losses"],
@@ -368,8 +362,7 @@ def test_env_tp2_full_finetuning_trainer_matches_one_process():
 
 
 def test_env_tp2_x_fsdp2_full_finetuning_is_refused_before_training():
-    # tp x native FSDP2 cannot gather the whole model for save_model / Trainer checkpoints: before the fix the
-    # run trained and then died at its first checkpoint (save_model refused, pointing at a missing adapter).
+    # tp x native FSDP2 cannot gather the whole model for save_model / Trainer checkpoints.
     if _torch_below_2_7():
         pytest.skip("torch < 2.7: tensor parallel x FSDP2 is refused at load")
     with tempfile.TemporaryDirectory() as tmp:
@@ -379,7 +372,7 @@ def test_env_tp2_x_fsdp2_full_finetuning_is_refused_before_training():
         )
     for res in results:
         assert res["refused"] is None, res["refused"]  # the load itself is fine
-        assert "UNSLOTH_TP_SIZE without UNSLOTH_FSDP2" in res.get("trainer_refused", ""), res
+        assert "tp alone or with DDP replicas" in res.get("trainer_refused", ""), res
 
 
 def _torch_below_2_7():
@@ -396,7 +389,7 @@ def _torchao():
 
 
 def _skip_unsupported_qat(kind):
-    """Older torchao (0.13) cannot QATConfig-prepare every scheme (IntxWeightOnlyConfig, ...): skip there."""
+    """torchao 0.13 cannot QATConfig-prepare every scheme."""
     from torchao.quantization import quantize_
     from torchao.quantization.qat import QATConfig
 
@@ -417,7 +410,7 @@ def _skip_unsupported_qat(kind):
         ("int8_group", False, 2),
         ("int4", True, 2),
         ("int8_group", True, 2),
-        # num_key_value_heads < tp: the replicated key / value projections fake quantize whole rows.
+        # num_key_value_heads < tp: replicated key / value projections fake quantize whole rows.
         ("int4", True, 1),
         ("int4", False, 1),
     ],
@@ -427,17 +420,14 @@ def test_tp2_qat_weight_only_matches_one_process(kind, lora, kv_heads):
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("qat", 2, tmp = tmp, kind = kind, lora = lora, kv_heads = kv_heads)
     for rank, res in enumerate(results):
-        assert res["refused"] is None, res[
-            "refused"
-        ]  # main: "does not support QAT fake quantization"
+        assert res["refused"] is None, res["refused"]
         assert res["fake_quantized"] > 0
         ref_grads, ref_losses, ref_norms = res["ref"]
         grads, losses, norms = res["tp"]
         assert set(grads) == set(ref_grads) and ref_grads
         for name in ref_grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
-        # Step 1 is exact; afterwards a weight that differs by fp32 reduction-order noise can round to the
-        # neighbouring quantization level (a step function), which shows up as ~1e-4 in the later losses.
+        # Only step 1 is exact: later, fp32 reduction noise can flip a weight's quantization level.
         assert losses[0] == pytest.approx(ref_losses[0], rel = 1e-6), (rank, losses, ref_losses)
         assert norms[0] == pytest.approx(ref_norms[0], rel = 1e-5), (rank, norms, ref_norms)
         assert losses == pytest.approx(ref_losses, rel = 5e-4), (rank, losses, ref_losses)

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Studio's CSP (backend and tauri.conf.json) has no data: in connect-src, so fetch() on a sent
-// attachment's data URL is refused outside `tauri dev`: "Could not open clip.mp4" (#16248).
+// Studio's CSP blocks fetch() of data: URLs outside `tauri dev`.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,6 +9,7 @@ import test from "node:test";
 
 import type * as OpenModule from "../src/components/assistant-ui/attachment-browser-open.tsx";
 import type * as NativeFilesModule from "../src/lib/native-files.ts";
+import * as fileKinds from "../src/components/file-viewer/kind.ts";
 import * as dataUri from "../src/lib/data-uri.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -42,7 +42,10 @@ function load() {
         isPastedTextContent: () => false,
         parseAttachmentText: () => ({ label: null }),
         attachmentBodyText: (text: string) => text,
+        isServerReadAttachmentName: () => false,
+        isToolOnlyAttachmentName: () => false,
       },
+      "@/components/file-viewer/kind": fileKinds,
       "@/features/browser": { openFileInBrowser: (o: { blob: Blob; name: string }) => opened.push(o) },
       "@/lib/api-base": { isStudioUrl: () => false },
       "@/lib/data-uri": dataUri,
@@ -53,6 +56,7 @@ function load() {
       "./attachment-browser-open-context": { AttachmentBrowserOpenContext: { Provider: "Provider" } },
       "./link-context-menu": { FileContextMenu: "FileContextMenu" },
     },
+    { relativePassthrough: true },
   );
   return { mod, fetched, opened, restore: () => (globalThis.fetch = realFetch) };
 }

@@ -280,3 +280,30 @@ def test_edit_and_upscale_inputs_land_in_their_body_fields(monkeypatch, args, ex
     result, studio = _generate(monkeypatch, args, {("GET", f"{GALLERY}/src-1/file"): _png})
     assert result["isError"] is False
     assert bodies(studio, "/api/inference/images/generate") == [{**args, **expected}]
+
+
+LORAS = {
+    ("GET", "/api/inference/images/loaded-loras"): {
+        "loras": [{"id": "pixel", "name": "Pixel art", "weight": 0.8, "trigger": "pxl"}]
+    }
+}
+
+
+@pytest.mark.parametrize("weight, sent", [(None, 0.8), (1.5, 1.5), (0, 0.0)])
+def test_a_picked_lora_reaches_the_request(monkeypatch, weight, sent):
+    pick = {"id": "pixel"} if weight is None else {"id": "pixel", "weight": weight}
+    _result, studio = _generate(monkeypatch, {"prompt": "a", "loras": [pick]}, LORAS)
+    assert bodies(studio, GENERATE[1])[0].get("loras") == [{"id": "pixel", "weight": sent}]
+
+
+def test_a_lora_that_is_not_installed_is_refused_before_the_render(monkeypatch):
+    result, studio = _generate(monkeypatch, {"prompt": "a", "loras": [{"id": "org/repo"}]}, LORAS)
+    assert result["isError"] is True
+    assert "Unknown LoRA org/repo. Available: pixel." in result["content"][0]["text"]
+    assert bodies(studio, GENERATE[1]) == []
+
+
+@pytest.mark.parametrize("args", [{}, {"loras": []}])
+def test_no_pick_sends_no_loras(monkeypatch, args):
+    _result, studio = _generate(monkeypatch, {"prompt": "a", **args})
+    assert bodies(studio, GENERATE[1])[0].get("loras") is None

@@ -18,8 +18,6 @@ type Row = Parameters<
 >[0]["discoverRows"][number];
 const row = (id: string) => ({ id }) as unknown as Row;
 
-// Feed mode: the selection resolves against the trending feed first, while the split view's
-// master list (and so its auto-preview) leads with the newest release.
 const TRENDING_FIRST = "unsloth/Qwen4-35B-A3B-GGUF";
 const PREVIEWED = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF";
 const feedRows = [row(TRENDING_FIRST), row(PREVIEWED)];
@@ -39,8 +37,7 @@ function detailId(selectionInputId: string | null): string | null {
   return discoverDetailSelectionId(selectionInputId, selectedId);
 }
 
-/** Repos whose detail pane (and so its variant listing fetch) mounts over a render sequence. The
- *  pane reads a deferred id, so each render first shows the previous render's id. */
+/** The pane reads a deferred id, so each render first shows the previous render's id. */
 function listingsFetched(
   renders: { urlModel: string | null; selectionInputId: string | null }[],
 ): string[] {
@@ -60,9 +57,8 @@ function listingsFetched(
 
 test("the Hub landing fetches only the listing of the model it previews", () => {
   const fetched = listingsFetched([
-    // Landing: no ?model yet, the pane is closed.
     { urlModel: null, selectionInputId: null },
-    // The split view's auto-preview wrote ?model; the select sync has not run yet.
+    // Auto-preview wrote ?model; the select sync has not run yet.
     { urlModel: PREVIEWED, selectionInputId: null },
     { urlModel: PREVIEWED, selectionInputId: PREVIEWED },
   ]);

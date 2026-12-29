@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Update banners must not overlap; the rail must stay CSS-anchored. Node tests cannot see either."""
-
 from __future__ import annotations
 
 import json
@@ -12,6 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -28,7 +27,7 @@ from _playwright_robust import (  # noqa: E402
     wait_for_settled,
 )
 
-# page.evaluate takes no timeout, and this suite runs mid-lane on Windows.
+# page.evaluate takes no timeout, hence a wall-clock watchdog.
 WALL_TIMEOUT_S = float(os.environ.get("STUDIO_UI_WALL_TIMEOUT_S", "720"))
 
 BASE = os.environ["BASE_URL"]
@@ -40,14 +39,12 @@ ART.mkdir(parents = True, exist_ok = True)
 PLAYWRIGHT_BROWSER = os.environ.get("STUDIO_PLAYWRIGHT_BROWSER", "chromium").lower()
 PLAYWRIGHT_CHANNEL = os.environ.get("STUDIO_PLAYWRIGHT_CHANNEL") or None
 
-# The web check fires 5s after mount and llama.cpp's after 1s; this is the ceiling.
 SETTLE_MS = int(os.environ.get("STUDIO_UI_BANNER_SETTLE_MS", "9000"))
-# How long a card that must not open is watched after its status answer: the card's own 1s timer
-# (FIRST_CHECK_DELAY_MS in use-llama-update-check.ts), in case that answer was another reader's, plus 2s.
+# Covers the llama card's 1s FIRST_CHECK_DELAY_MS, in case the status answer was another reader's.
 RUNTIME_ABSENT_MS = int(os.environ.get("STUDIO_UI_BANNER_ABSENT_MS", "3000"))
 SETTLED_MS = int(os.environ.get("STUDIO_UI_BANNER_SETTLED_MS", "10000"))
 
-# Must match the name use-web-update-check.ts reads. Short but nonzero so the card still mounts late.
+# Must match the name in use-web-update-check.ts; nonzero so the card still mounts late.
 E2E_DELAY_GLOBAL = "__unslothE2EWebUpdateDelayMs"
 E2E_DELAY_MS = int(os.environ.get("STUDIO_UI_BANNER_UPDATE_DELAY_MS", "150"))
 
@@ -211,7 +208,6 @@ AUDIO_STATUS = dict(
         "skip_reason": None,
     },
 )
-# pending runtimes share one card with one row each.
 BUNDLE_STATUS = dict(
     LLAMA_STATUS,
     whisper = WHISPER_STATUS["whisper"],
@@ -223,7 +219,6 @@ BUNDLE_STATUS = dict(
         "skip_reason": None,
     },
 )
-# a backend switch for llama.cpp bundled with a whisper.cpp update; one skip dismisses both.
 MIGRATION_BUNDLE_STATUS = dict(
     LLAMA_STATUS,
     update_available = False,
@@ -235,19 +230,19 @@ MIGRATION_BUNDLE_STATUS = dict(
     whisper = WHISPER_STATUS["whisper"],
 )
 
-# 921x534 and 768x500 reproduce the issue; taller viewports guard roomy layouts.
+# 921x534 and 768x500 reproduce the issue.
 VIEWPORTS = [
     (1440, 900),
     (1280, 830),
     (921, 534),
     (768, 500),
     (390, 844),
-    # narrow enough to wrap the action row and short enough to hit the card's floor.
+    # Narrow enough to wrap the action row, short enough to hit the card's floor.
     (390, 500),
 ]
 ROUTES = [("new chat", "/"), ("train", "/train"), ("model hub", "/model-hub")]
 
-# Resize one loaded page rather than booting one per size; a resize is what maximise and restore are.
+# Resizing one loaded page is what maximise and restore do.
 RESIZE_SWEEP = [
     (3840, 2160),
     (2560, 1440),
@@ -279,7 +274,7 @@ RESIZE_SETTLE_MS = int(os.environ.get("STUDIO_UI_BANNER_RESIZE_MS", "10000"))
 PHASE_BUDGET_S = step_budget_s(180)
 SWEEP_BUDGET_S = step_budget_s(420)
 
-# Shaped as in playwright_loaded_models_indicator.py; one loaded chat model puts the card in the rail.
+# Shaped as in playwright_loaded_models_indicator.py.
 CHAT_LOADED = {
     "active_model": "unsloth/Qwen3-4B",
     "loaded": ["unsloth/Qwen3-4B"],
@@ -312,10 +307,9 @@ INDICATOR_VIEWPORTS = [(921, 534), (768, 500)]
 
 NO_PREVIEW_VIEWPORTS = [(1440, 900), (921, 534)]
 
-# The rail carries a shadow gutter, so this is the cards' inset; see RAIL_CORNER.
+# The cards' inset, since the rail carries a shadow gutter; see RAIL_CORNER.
 CORNER_INSET_PX = 16
 
-# Nothing on the page may move the rail off its corner.
 RAIL_CORNER = """
 () => {
   const card = document.querySelector('[data-testid="web-update-banner"]');
@@ -375,17 +369,16 @@ RAIL_CORNER = """
 # A ResizeObserver measurement cached in state would survive a park-and-restore.
 RESTORE_CYCLES = [((320, 400), (1920, 1080)), ((320, 400), (900, 600))]
 
-# `spot` is the cut-down pass for Firefox/WebKit, which share a job with little time to spare.
+# `spot` is the cut-down pass for Firefox/WebKit, whose shared job is short on time.
 SCOPE = os.environ.get("STUDIO_UI_BANNER_SCOPE", "full").lower()
 SPOT = SCOPE == "spot"
 
-# At 20px font below 384px the action row wraps; the 320x480 rail cap clipped Copy command.
 FONT_SCALE_VIEWPORTS = [(921, 534), (390, 500), (320, 480)]
 # Mirrors appearance-custom-store.ts; kept in step by test_update_release_notes.py.
 UI_FONT_SIZE_MAX = 20
 UI_FONT_SIZE_DEFAULT = 15
 UI_FONT_SIZE_CSS_BASE = 16
-# Read through a length since the properties are calc()s (--ui-space-scale since #11648).
+# Read through a length since the properties are calc()s.
 UI_SPACE_SCALE_JS = "(() => { const probe = document.createElement('div'); probe.style.cssText = 'position:absolute;visibility:hidden;width:calc(10000px * var(--ui-space-scale, 1))'; document.body.appendChild(probe); const px = parseFloat(getComputedStyle(probe).width); probe.remove(); return String(px / 10000); })()"
 UI_FONT_SCALE_JS = "(() => { const probe = document.createElement('div'); probe.style.cssText = 'position:absolute;visibility:hidden;width:calc(10000px * var(--ui-font-scale, 1))'; document.body.appendChild(probe); const px = parseFloat(getComputedStyle(probe).width); probe.remove(); return String(px / 10000); })()"
 APPEARANCE_STORE_VERSION = 5
@@ -400,7 +393,6 @@ def info(s: str) -> None:
 
 
 def phase(name: str, budget_s: float = PHASE_BUDGET_S) -> None:
-    """Start phase `name`; it may run `budget_s` before the run stops, naming it."""
     info(f"STEP {name}")
     if _watchdog[0] is not None:
         _watchdog[0].begin_step(name, budget_s)
@@ -438,13 +430,12 @@ def api(
 
 
 def read_ui_font_size(token: str) -> int | None:
-    """The Appearance type size this install is on before the suite touches it."""
     current = api("/api/settings/personalization", token = token)
     return current["appearance"]["customization"].get("uiFontSize")
 
 
 def set_ui_font_size(token: str, size: int | None) -> None:
-    """Set the size on the server: seeding localStorage alone leaks into every later run on the install."""
+    """Set on the server: seeding localStorage alone leaks into later runs."""
     current = api("/api/settings/personalization", token = token)
     current["appearance"]["customization"]["uiFontSize"] = size
     api("/api/settings/personalization", current, token = token, method = "PUT")
@@ -604,7 +595,7 @@ MEASURE = """
 """
 
 
-# "Below the fold" is a pass; "cannot be brought into view" is the failure.
+# "Below the fold" passes; "cannot be brought into view" fails.
 REACH = """
 (selectors) => {
   const q = (sel) => document.querySelector(sel);
@@ -699,7 +690,7 @@ def measure(page, label: str) -> dict:
             f"{name}={seen}",
         )
     if facts["cardLayoutWidth"] is not None:
-        # 448px is the card's max width, scaled with the UI since #11648; 2rem is its viewport inset.
+        # 448px is the card's max width, scaled with the UI; 2rem is its viewport inset.
         space = float(page.evaluate("() => " + UI_SPACE_SCALE_JS))
         want = min(448 * space, view["width"] - 32)
         # Measure the layout box: the enter animation (scale .96) shrinks only the painted one.
@@ -713,7 +704,6 @@ def measure(page, label: str) -> dict:
         )
     if facts["railScrolls"] is not None:
         scrolls = facts["railScrolls"]
-        # Click-through in every state; the fold is reached by wheel over a card or by focus.
         check(
             f"{label}: the rail stays click-through",
             facts["railPointerEvents"] == "none",
@@ -725,7 +715,6 @@ def measure(page, label: str) -> dict:
             facts["gutterIsRail"] is False,
             f"scrolls={scrolls} gutterIsRail={facts['gutterIsRail']}",
         )
-    # The rail is bottom-anchored, so one card's dead space lifts the rest.
     cards = facts["railCards"]
     check(
         f"{label}: the rail has cards to judge",
@@ -756,7 +745,6 @@ def measure(page, label: str) -> dict:
             box is not None and box["height"] > 1.0 and box["width"] > 1.0,
             f"{name}={box}",
         )
-    # A control cut down, not just clipped to nothing, also means the card's floor is wrong.
     for name in ("toggle", "snooze", "copy"):
         box, whole = facts[name], facts[f"{name}Whole"]
         check(
@@ -789,7 +777,6 @@ DOWNLOADS = """
 
 
 def check_downloads_absent(page, label: str, expected_cards: int) -> None:
-    """With no transfers, the Downloads overlay must not be in the rail at all."""
     seen = page.evaluate(DOWNLOADS)
     check(
         f"{label}: the rail is reachable by its own handle",
@@ -814,8 +801,6 @@ def check_downloads_absent(page, label: str, expected_cards: int) -> None:
 
 
 def stub(payload: dict):
-    """A route handler that answers with `payload`."""
-
     def handler(route) -> None:
         route.fulfill(
             status = 200,
@@ -842,7 +827,7 @@ def settle_stack(
     tries: int = 24,
     gap_ms: int = 250,
 ) -> None:
-    """Wait for the rail's box to stop moving, not for the assertion's answer; a late card re-places it."""
+    """Wait for the rail's box to stop moving, not for the assertion's answer."""
     seen = None
     stable = 0
     for _ in range(tries):
@@ -855,7 +840,6 @@ def settle_stack(
 
 
 def settle_cards(page, timeout_ms: int = SETTLED_MS) -> None:
-    """Wait for the rail and its cards to stop moving; a stack that never settles is measured anyway."""
     for selector in (
         '[data-testid="overlay-rail"]',
         '[data-testid="web-update-banner"]',
@@ -886,8 +870,7 @@ def boot(
     *,
     runtime_card: bool = True,
 ) -> None:
-    """Load `path` and wait for both cards. runtime_card = False: that card must stay away, so its
-    status answer bounds the wait instead of the full timeout."""
+    """runtime_card=False: that card must stay away, so its status answer bounds the wait."""
     answered: list[str] = []
 
     def on_finished(request) -> None:
@@ -896,7 +879,6 @@ def boot(
 
     page.on("requestfinished", on_finished)
     goto_with_socket_backoff(page, f"{BASE}{path}", wait_until = "domcontentloaded")
-    # The seed script shortens the app card's 5s to E2E_DELAY_MS; llama.cpp keeps its 1s.
     for testid in ("web-update-banner", "llama-update-banner"):
         timeout_ms = SETTLE_MS
         if testid == "llama-update-banner" and not runtime_card:
@@ -917,6 +899,73 @@ def boot(
     landed = page.evaluate("location.pathname")
     if landed.startswith(("/login", "/change-password")):
         raise AssertionError(f"not authenticated: landed on {landed}")
+
+
+CHAT_INPUT_VIEWPORTS = [(390, 844), (1024, 900), (1280, 900), (1400, 900), (1920, 900)]
+CARDS_OVER_CHAT_INPUT = """
+() => {
+  const rail = document.querySelector('[data-testid="overlay-rail"]');
+  const input = document.querySelector('.aui-thread-composer-dock .unsloth-composer-shell');
+  if (!rail || !input) return null;
+  const at = input.getBoundingClientRect();
+  return [...rail.children].filter((card) => {
+    const r = card.getBoundingClientRect();
+    return r.height > 0 && getComputedStyle(card).position !== 'fixed'
+      && r.left < at.right && r.right > at.left && r.top < at.bottom && r.bottom > at.top;
+  }).length;
+}
+"""
+
+
+def seed_chat(token: str) -> str:
+    """A chat with one answer: only then is the input docked at the bottom."""
+    chat, question, now = str(uuid.uuid4()), str(uuid.uuid4()), int(time.time() * 1000)
+    record = {"id": chat, "title": "Corner cards", "modelType": "base", "modelId": ""}
+    api(
+        "/api/chat/threads",
+        record | {"archived": False, "createdAt": now, "updatedAt": now},
+        token,
+    )
+
+    def message(uid: str, parent: str | None, role: str, text: str) -> dict:
+        content = [{"type": "text", "text": text}]
+        return {
+            "id": uid,
+            "threadId": chat,
+            "parentId": parent,
+            "role": role,
+            "content": content,
+            "createdAt": now + (parent is not None),
+        }
+
+    messages = [
+        message(question, None, "user", "What is the capital of France?"),
+        message(str(uuid.uuid4()), question, "assistant", "The capital of France is Paris."),
+    ]
+    api(f"/api/chat/threads/{chat}/messages", {"messages": messages}, token, "PUT")
+    return chat
+
+
+def check_chat_input_is_clear(page, label: str, chat: str) -> None:
+    boot(page, f"/chat?thread={chat}")
+    page.wait_for_selector("text=The capital of France is Paris.", timeout = SETTLED_MS)
+    editor = page.locator(".aui-thread-composer-dock").get_by_role("textbox").first
+    for text in ("one line", "\n".join(f"line {i}" for i in range(9))):
+        editor.fill(text)
+        settle_stack(page)
+        name = f"{label}, {text.count(chr(10)) + 1} line(s) typed"
+        over = page.evaluate(CARDS_OVER_CHAT_INPUT)
+        check(
+            f"{name}: no corner card lies over the chat input", over == 0, f"cards over it: {over}"
+        )
+        try:
+            page.locator(".aui-thread-composer-dock").get_by_role(
+                "button", name = "Send message"
+            ).click(trial = True, timeout = 5_000)
+            blocked = ""
+        except PlaywrightTimeoutError as exc:
+            blocked = str(exc)[-600:]
+        check(f"{name}: Send can be clicked under the update cards", not blocked, blocked)
 
 
 LLAMA_CHANGELOG_GEOMETRY = """
@@ -962,7 +1011,6 @@ LLAMA_CHANGELOG_ROWS_IN_VIEW = """
 
 
 def settle_llama_changelog(page, timeout_s: float = 3.0) -> None:
-    """Return once the open changelog's height has held for three frames in a row."""
     deadline = time.monotonic() + timeout_s
     last, steady = None, 0
     while time.monotonic() < deadline:
@@ -984,7 +1032,6 @@ SKIPPED_NOTICE_WAIT_MS = 6_000 + 1_500
 
 
 def exercise_skip_undo(page, label: str) -> None:
-    """Undo restores a card past its notification-frequency gate, and focus holds the notice open."""
     card = page.locator('[data-testid="llama-update-banner"]')
     notice = page.locator('[data-testid="llama-update-skipped"]')
     toggle = page.locator('[data-testid="llama-update-changelog-toggle"]')
@@ -1041,7 +1088,6 @@ def exercise_skip_undo(page, label: str) -> None:
         toggle.click()
 
 
-# Signs out locally and follows a client-side route change, which keeps the banner mounted.
 LEAVE_FOR_LOGIN = """
 () => {
   localStorage.removeItem('unsloth_auth_token');
@@ -1054,7 +1100,6 @@ LEAVE_FOR_LOGIN = """
 
 
 def exercise_skip_on_auth_route(page, label: str) -> None:
-    """A skip notice must not follow the user onto a route that hides the update cards."""
     card = page.locator('[data-testid="llama-update-banner"]')
     notice = page.locator('[data-testid="llama-update-skipped"]')
     check(f"{label}: the card is up before skipping", card.count() == 1)
@@ -1076,7 +1121,6 @@ def exercise_skip_on_auth_route(page, label: str) -> None:
 
 
 def check_bundled_skip_label(page, label: str) -> None:
-    """A skip dismisses the whole offer, so a bundle with a backend switch names it in the plural."""
     toggle = page.locator('[data-testid="llama-update-changelog-toggle"]')
     check(f"{label}: the card is up", toggle.count() == 1)
     if toggle.count() != 1:
@@ -1104,9 +1148,9 @@ def exercise_llama_changelog(page, label: str) -> None:
         toggle.click()
     listing = page.locator('[data-testid="llama-update-changelog-list"]')
     listing.wait_for(state = "visible", timeout = 10_000)
-    # The open card lays out full height, then shrinks a frame or two later; read the settled one.
+    # The open card lays out full height, then shrinks a frame or two later.
     settle_llama_changelog(page)
-    # textContent, not innerText: WebKit's innerText drops text clipped out of its scroller.
+    # textContent: WebKit's innerText drops text clipped out of its scroller.
     text = listing.text_content() or ""
     check(
         f"{label}: expansion shows only the new carried changes",
@@ -1115,7 +1159,7 @@ def exercise_llama_changelog(page, label: str) -> None:
         and "Add TML Inkling" not in text,
         f"list={text!r}",
     )
-    # Reported, not gated: at 768x500 with both cards up no whole change fits on any engine.
+    # Reported, not gated: at 768x500 with both cards up no whole change fits.
     rows = page.evaluate(LLAMA_CHANGELOG_ROWS_IN_VIEW)
     info(f"{label}: open llama.cpp changelog shows {rows}")
     check(
@@ -1171,15 +1215,12 @@ def main() -> int:
                 raise
     session = api("/api/auth/login", {"username": "unsloth", "password": NEW})
 
-    # add_init_script takes raw source, not a function to call.
     seed_js = (
         "(() => {"
-        # Shortens update timer here only; still a timer, so the late-mount reflow runs.
         f"  window.{E2E_DELAY_GLOBAL} = {E2E_DELAY_MS};"
         f"  localStorage.setItem('unsloth_auth_token', {json.dumps(session['access_token'])});"
         f"  localStorage.setItem('unsloth_refresh_token', {json.dumps(session.get('refresh_token', ''))});"
         "  localStorage.setItem('unsloth_show_llama_update_banner', 'true');"
-        # A dismissal from an earlier run would hide the card under test.
         "  for (const k of Object.keys(localStorage))"
         "    if (k.startsWith('unsloth_web_update_dismissed')) localStorage.removeItem(k);"
         "})();"
@@ -1190,7 +1231,7 @@ def main() -> int:
         return 1
 
     with sync_playwright() as p:
-        # begin_step() restarts the inactivity budget, so the same number is also the whole-run total.
+        # begin_step() restarts the inactivity budget, so this number also caps the whole run.
         _watchdog[0] = install_wall_clock_watchdog(
             WALL_TIMEOUT_S,
             label = "ui-update-banner",
@@ -1253,7 +1294,6 @@ def main() -> int:
                     )
                 measure(page, f"{size} {name} collapsed")
                 if path == "/":
-                    # Indicator is off by default (#8346).
                     check_downloads_absent(page, f"{size} {name}", 2)
                 page.screenshot(path = str(ART / f"{size}-{path.strip('/') or 'new-chat'}.png"))
 
@@ -1276,7 +1316,7 @@ def main() -> int:
                 if path == "/":
                     exercise_llama_changelog(page, f"{size} {name}")
 
-            # whisper.cpp rides along with llama.cpp and audio.cpp: alone it never opens the runtime card.
+            # whisper.cpp alone never opens the runtime card.
             llama_payload[0] = WHISPER_STATUS
             boot(page, "/", runtime_card = False)
             cards = page.locator('[data-testid="llama-update-banner"]').count()
@@ -1310,7 +1350,6 @@ def main() -> int:
             llama_payload[0] = LLAMA_STATUS
             context.close()
 
-        # notes-bearing fixtures omit the compact app card.
         for width, height in NO_PREVIEW_VIEWPORTS[:1] if SPOT else NO_PREVIEW_VIEWPORTS:
             phase(f"app card with no notes preview at {width}x{height}")
             context = browser.new_context(
@@ -1380,7 +1419,6 @@ def main() -> int:
             page.screenshot(path = str(ART / f"{size}-notes-tables.png"))
             context.close()
 
-        # The indicator is the rail's last child, and its arrival used to re-measure and move the stack.
         for width, height in INDICATOR_VIEWPORTS:
             phase(f"loaded models indicator in the rail at {width}x{height}")
             context = browser.new_context(
@@ -1391,7 +1429,6 @@ def main() -> int:
             context.add_init_script(
                 "localStorage.setItem('unsloth_show_loaded_models_indicator', 'true');"
             )
-            # The card only exists when something is loaded.
             for pattern, payload in (
                 ("**/api/studio/update-status*", UPDATE_STATUS),
                 ("**/api/studio/release-notes*", RELEASE_NOTES),
@@ -1400,7 +1437,7 @@ def main() -> int:
                 ("**/api/inference/status", CHAT_LOADED),
                 ("**/api/inference/images/status", NOTHING_DIFFUSION),
                 ("**/api/inference/video/status", NOTHING_VIDEO),
-                ("**/api/inference/audio/stt/status", NOTHING_STT),
+                ("**/api/inference/audio/stt/status*", NOTHING_STT),
             ):
                 context.route(pattern, stub(payload))
             page = context.new_page()
@@ -1432,6 +1469,25 @@ def main() -> int:
             page.screenshot(path = str(ART / f"{width}x{height}-indicator.png"))
             context.close()
 
+        chat = seed_chat(session["access_token"])
+        for width, height in CHAT_INPUT_VIEWPORTS[3:4] if SPOT else CHAT_INPUT_VIEWPORTS:
+            phase(f"chat input under the update cards at {width}x{height}")
+            context = browser.new_context(
+                viewport = {"width": width, "height": height}, reduced_motion = "reduce"
+            )
+            context.add_init_script(seed_js)
+            for pattern, payload in (
+                ("**/api/studio/update-status*", UPDATE_STATUS),
+                ("**/api/studio/release-notes*", RELEASE_NOTES),
+                ("**/api/llama/update-status*", LLAMA_STATUS),
+                ("**/api/llama/update-changelog*", LLAMA_CHANGELOG),
+            ):
+                context.route(pattern, stub(payload))
+            page = context.new_page()
+            check_chat_input_is_clear(page, f"{width}x{height}", chat)
+            page.screenshot(path = str(ART / f"{width}x{height}-chat-input.png"))
+            context.close()
+
         if SPOT:
             info(f"{checks[0]} checks, {len(failures)} failed")
             for failure in failures:
@@ -1440,7 +1496,6 @@ def main() -> int:
             return 1 if failures else 0
 
         phase("resize sweep and restore cycles", SWEEP_BUDGET_S)
-        # Resize one page through every size; this also exercises re-measurement, which a fresh load never does.
         context = browser.new_context(
             viewport = {"width": RESIZE_SWEEP[0][0], "height": RESIZE_SWEEP[0][1]},
             reduced_motion = "reduce",
@@ -1499,7 +1554,7 @@ def main() -> int:
             fresh_context.close()
         context.close()
 
-        # The appearance store syncs to the server, so restore the previous value (not the default) in finally.
+        # The store syncs to the server, so finally restores the previous value, not the default.
         was = read_ui_font_size(session["access_token"])
         set_ui_font_size(session["access_token"], UI_FONT_SIZE_MAX)
         try:
@@ -1519,7 +1574,7 @@ def main() -> int:
                     context.route(pattern, stub(payload))
                 page = context.new_page()
                 boot(page, "/")
-                # Resolve through a length: --ui-font-scale is a calc() and the raw string never equals the default.
+                # --ui-font-scale is a calc(), so resolve it through a length.
                 scale = float(page.evaluate("() => " + UI_FONT_SCALE_JS))
                 check(
                     f"{width}x{height} at {UI_FONT_SIZE_MAX}px: the type is actually scaled",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tunnel on a wildcard bind looks local, so loopback closes but the LAN listener stays open."""
-
 from __future__ import annotations
 
 import secrets
@@ -99,7 +97,6 @@ def test_a_published_tunnel_closes_loopback_and_leaves_the_lan_listener_alone(mo
 
 
 def test_full_scope_ignores_the_lan_listener_whatever_the_tunnel_state():
-    """`full` is loopback-only, so the asymmetry above cannot widen it."""
     set_keyless_api_access("full")
     assert keyless_request_allowed(request_for(LAN)) is False
     assert (

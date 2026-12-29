@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_sentence_transformer_fsdp2_save.py. No unsloth import at module level: a spawned rank must set up the GPU-free harness first."""
+"""No module-level unsloth import: set up the GPU-free harness first."""
 
 from __future__ import annotations
 
@@ -52,7 +52,6 @@ def run_rank(rank, port, checkpoint, out_dir, queue):
             modules = [transformer, Pooling(transformer.get_word_embedding_dimension())],
             device = "cpu",
         )
-        # The fast encoder route from_pretrained takes for BERT-family models.
         model._unsloth_fast_encoder = True
         model._compile_mode = None
         model = FastSentenceTransformer.get_peft_model(
@@ -62,7 +61,6 @@ def run_rank(rank, port, checkpoint, out_dir, queue):
             target_modules = ["query", "key", "value", "dense"],
             use_gradient_checkpointing = False,
         )
-        # Non-zero, rank-independent adapters so the saved bytes are not just the init.
         g = torch.Generator().manual_seed(1)
         with torch.no_grad():
             for name, p in model.named_parameters():
@@ -70,20 +68,19 @@ def run_rank(rank, port, checkpoint, out_dir, queue):
                     p.copy_(torch.randn(p.shape, generator = g) * 0.1)
         reference = os.path.join(out_dir, "one_process")
         if rank == 0:
-            # Not sharded yet: the plain single-process save. ST's first save sets the tokenizer's
-            # truncation (its model card tokenizes), so compare against a second one, as the FSDP2 one is.
+            # ST's first save sets tokenizer truncation, so compare against a second save.
             model.save_pretrained(os.path.join(out_dir, "warm"))
             model.save_pretrained(reference)
         dist.barrier()
         shard_model(model, FSDP2Config(device = "cpu", reshard_after_forward = True))
         n_sharded = sum(type(p).__name__ == "DTensor" for p in model.parameters())
-        # A training-style forward / backward first (no optimizer step: the weights stay the reference's).
+        # No optimizer step, so the weights stay the reference's.
         ids = torch.randint(2, 64, (4, 8), generator = torch.Generator().manual_seed(rank))
         emb = model({"input_ids": ids, "attention_mask": torch.ones_like(ids)})[
             "sentence_embedding"
         ]
         emb.float().pow(2).mean().backward()
-        # The model card's usage snippet (a forward) must be computed again, collectively, by this save.
+        # Cleared so this save must recompute the model card's usage snippet, collectively.
         model.model_card_data.similarities = None
         error = None
         returned = "unset"
@@ -98,8 +95,6 @@ def run_rank(rank, port, checkpoint, out_dir, queue):
             still_sharded = sum(type(p).__name__ == "DTensor" for p in model.parameters()),
         )
         if error is None:
-            # The native FSDP2 Trainer.save_model hook, with a trainer whose _save is
-            # SentenceTransformerTrainer's: model.save_pretrained(output_dir).
             import types
 
             import transformers
@@ -131,7 +126,6 @@ def run_rank(rank, port, checkpoint, out_dir, queue):
 
 
 def run_rank_save_options(rank, port, checkpoint, out_dir, queue):
-    """create_model_card=False must skip the usage snippet; no save may leave eval mode."""
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(port),

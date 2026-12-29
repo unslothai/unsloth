@@ -17,7 +17,7 @@ function samePart(a: unknown, b: unknown): boolean {
   );
 }
 
-/** assistant-ui hands every round new, equal children whenever the reply gains a part. */
+/** assistant-ui remakes equal children mid-stream. */
 export function sameRound(prev: RoundProps, next: RoundProps): boolean {
   if (prev.startIndex !== next.startIndex || prev.endIndex !== next.endIndex) return false;
   const [a, b] = [prev.children, next.children];

@@ -289,3 +289,36 @@ def test_an_unload_does_not_end_an_export_but_the_users_stop_does():
         with pytest.raises(StopRequested):
             check_export_stop()
     check_export_stop()
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("threaded", ["0", "1"])
+@pytest.mark.parametrize("vae", ["AutoencoderKLLTX2Video", "AutoencoderKLMiniMaxH3"])
+def test_the_loudest_sample_of_a_16_bit_soundtrack_keeps_its_sign(
+    monkeypatch, dtype, threaded, vae
+):
+    """LTX's sound decoder runs in 16 bits when the card is nearly full."""
+    import io
+    from types import SimpleNamespace
+
+    from core.inference import video as video_mod
+
+    monkeypatch.setenv(ve.FRAME_THREADS_ENV, threaded)
+    monkeypatch.setattr(video_mod, "nvenc_gpu", lambda logger = None: None)
+    pipe = SimpleNamespace(
+        vae = type(vae, (), {})(),
+        vocoder = SimpleNamespace(config = SimpleNamespace(output_sampling_rate = 48000)),
+    )
+    frames = torch.from_numpy(_clip(frames = 8, height = 64, width = 64))
+    wave = torch.zeros(2, 16000, dtype = dtype)
+    wave[0, 3600:4800] = 1
+    wave[1, 3600:4800] = -1
+
+    def decoded(samples):
+        data = video_mod.VideoBackend._encode_mp4(frames, 24, samples, pipe)
+        with av.open(io.BytesIO(data)) as container:
+            return np.concatenate([f.to_ndarray() for f in container.decode(audio = 0)], axis = 1)
+
+    expected = decoded(wave.float())
+    assert expected[0].max() > 0.8 and expected[1].min() < -0.8
+    np.testing.assert_array_equal(decoded(wave), expected)

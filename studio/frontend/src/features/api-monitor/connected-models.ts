@@ -21,7 +21,7 @@ export function connectedModelRows(
   const published = new Set(
     keys.flatMap((key) => key.models.filter((id) => models[id])),
   );
-  // Keep stale grants visible and removable even if the server is disabled.
+  // Stale grants stay removable with the server off.
   const ids = open ? [...new Set([...Object.keys(models), ...enabled])] : [];
   const filter = query.trim().toLowerCase();
   const visible = ids.filter((id) =>

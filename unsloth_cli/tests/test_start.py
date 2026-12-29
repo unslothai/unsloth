@@ -5011,7 +5011,11 @@ def test_session_flags_ride_in_the_agent_config_on_a_running_server(
     result = CliRunner().invoke(start.start_app, [agent, "--no-launch", *_SESSION_FLAGS])
     assert result.exit_code == 0, result.output
     assert "already running" not in result.output
-    assert _session_request_body(agent, tmp_path, result.output) == _SESSION_BODY
+    body = dict(_SESSION_BODY)
+    if agent == "pi":
+        del body["enable_thinking"]
+        assert "--thinking off" in result.output
+    assert _session_request_body(agent, tmp_path, result.output) == body
 
 
 @pytest.mark.parametrize("agent", ["pi", "hermes", "openclaw", "opencode", "claude"])
@@ -5072,7 +5076,8 @@ def test_pi_subagent_carries_the_session_flags(fake_studio, tmp_path, monkeypatc
     assert result.exit_code == 0, result.output
     assert "already running" not in result.output
     config = json.loads((tmp_path / "agents" / "pi-subagent" / "subagent.json").read_text())
-    assert config["samplingParams"] == _SESSION_BODY
+    assert config["samplingParams"] == {"temperature": 0.3, "top_k": 40}
+    assert config["thinkingLevel"] == "off"
 
 
 def test_codex_carries_reasoning_and_warns_about_sampling(fake_studio, tmp_path, monkeypatch):
@@ -5110,7 +5115,7 @@ def test_agent_too_old_to_send_the_flags_keeps_the_server_pin(
     result = CliRunner().invoke(start.start_app, [agent, mode, *_SESSION_FLAGS])
     assert result.exit_code == 0, result.output
     assert "cannot send --temperature, --top-k itself" in result.output
-    assert "cannot send --reasoning off itself" in result.output
+    assert ("cannot send --reasoning off itself" in result.output) is (agent == "codex")
     if agent == "pi":
         models = tmp_path / "agents" / "pi" / ".pi" / "agent" / "models.json"
         provider = json.loads(models.read_text())["providers"]["unsloth"]
@@ -5846,8 +5851,6 @@ def test_connect_explicit_key_skips_identity_check(fake_studio, monkeypatch):
 
 
 def _serve_identity(proof_for):
-    """Start a localhost HTTP server answering /api/auth/identity with
-    proof_for(nonce_bytes). Returns (base_url, shutdown)."""
     import base64
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -6039,6 +6042,11 @@ def _private_last_start(monkeypatch, tmp_path):
 def _private_opencode_rules(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising = False)
+
+
+@pytest.fixture(autouse = True)
+def _forget_probed_versions():
+    getattr(start, "_probed_versions", {}).clear()
 
 
 @pytest.fixture(autouse = True)
@@ -6311,6 +6319,192 @@ def test_start_studio_server_reads_the_port_the_child_reported_once(monkeypatch)
     assert healthy == [base]
 
 
+def _start_with_scripted_child(
+    monkeypatch,
+    tmp_path,
+    script,
+    healthy = True,
+):
+    clock = SimpleNamespace(now = 0.0)
+    events = SimpleNamespace(clock = clock, polls = [], health = [], exit_code = None)
+    log_path = tmp_path / f"unsloth-start-server-{os.getpid()}.log"
+    pending = sorted(script.items())
+
+    def sleep(seconds):
+        clock.now += seconds
+        while pending and pending[0][0] <= clock.now + 1e-9:
+            _at, event = pending.pop(0)
+            if isinstance(event, int):
+                events.exit_code = event
+            else:
+                with open(log_path, "ab") as log:
+                    log.write(event)
+
+    class FakeProgress:
+        downloaded_bytes = 0
+
+        def __init__(self, _base, key, *_args):
+            events.key = key
+
+        def poll(self):
+            events.polls.append(clock.now)
+
+        def complete(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(start.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        start.subprocess,
+        "Popen",
+        lambda *a, **k: SimpleNamespace(pid = 4242, poll = lambda: events.exit_code),
+    )
+    monkeypatch.setattr(start, "_shutdown_server", lambda _server: None)
+    monkeypatch.setattr(
+        start, "_studio_healthy", lambda _b: events.health.append(clock.now) or healthy
+    )
+    monkeypatch.setattr(start, "_ModelDownloadProgress", FakeProgress)
+    monkeypatch.setattr(
+        start, "time", SimpleNamespace(monotonic = lambda: clock.now, sleep = sleep, time = time.time)
+    )
+    try:
+        start._start_studio_server(BASE, "owner/model", start.LoadOptions())
+    except typer.Exit:
+        events.failed = True
+    return events
+
+
+def test_start_studio_server_returns_as_soon_as_the_model_is_loaded(monkeypatch, tmp_path):
+    events = _start_with_scripted_child(
+        monkeypatch,
+        tmp_path,
+        {
+            2.1: b"UNSLOTH_START_API_KEY: sk-unsloth-ear",
+            2.35: b"ly\n",
+            2.7: b"Loading model...\n" * 1000,
+            11.05: b"  Model loaded: owner/model\n",
+        },
+    )
+    assert events.key == "sk-unsloth-early"
+    assert events.clock.now == pytest.approx(11.1, abs = 0.11)
+    assert len(events.health) == 1
+    gaps = [b - a for a, b in zip(events.polls, events.polls[1:])]
+    assert gaps[:-1] == pytest.approx([2.0] * (len(gaps) - 1), abs = 0.11)
+
+
+def test_start_studio_server_reports_a_dead_child_at_once(monkeypatch, tmp_path, capsys):
+    events = _start_with_scripted_child(
+        monkeypatch, tmp_path, {0.45: b"boom: out of memory\n", 0.5: 1}
+    )
+    assert events.failed
+    assert events.clock.now <= 0.6
+    err = capsys.readouterr().err
+    assert "The Unsloth server stopped before it was ready." in err
+    assert "boom: out of memory" in err
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_start_studio_server_still_gives_up_without_progress(
+    monkeypatch, tmp_path, capsys, healthy
+):
+    script = {1.0: b"UNSLOTH_START_API_KEY: sk-unsloth-early\n"}
+    if not healthy:
+        script[2.0] = b"Model loaded: owner/model\n"
+    events = _start_with_scripted_child(monkeypatch, tmp_path, script, healthy = healthy)
+    assert events.failed
+    assert events.clock.now == pytest.approx(start._SERVER_START_TIMEOUT_S, abs = 2.1)
+    assert "didn't become ready and made no progress for 900s" in capsys.readouterr().err
+
+
+def test_start_log_watch_reads_only_new_bytes_and_bounds_a_progress_line(tmp_path):
+    log = tmp_path / "log"
+    watch = start._StartLogWatch(log)
+    assert not watch._marker_arrived()
+    log.write_bytes(b"\r 10%|#" * 100_000)
+    assert not watch._marker_arrived()
+    assert len(watch._partial) <= 4096
+    with open(log, "ab") as handle:
+        handle.write(b"\nModel load")
+        handle.flush()
+        assert not watch._marker_arrived()
+        handle.write(b"ed: m\n")
+        handle.flush()
+        assert watch._marker_arrived()
+    assert not watch._marker_arrived()
+
+
+@pytest.mark.parametrize(
+    "probe, runner, output",
+    [
+        ("_codex_executable_version", "check_output", "codex-cli 0.150.0"),
+        ("_opencode_version", "check_output", "1.18.2"),
+        ("_claude_version", "run", "2.1.200 (Claude Code)"),
+    ],
+)
+def test_agent_version_is_probed_once_until_the_executable_changes(
+    monkeypatch, tmp_path, probe, runner, output
+):
+    executable = tmp_path / "agent"
+    executable.write_text("one")
+    answers = ["no version here"]
+    spawned = []
+
+    def spawn(command, **_kwargs):
+        spawned.append(command)
+        return SimpleNamespace(stdout = answers[-1]) if runner == "run" else answers[-1]
+
+    monkeypatch.setattr(start.subprocess, runner, spawn)
+    monkeypatch.setattr(start, "_which_with_install_dirs", lambda _name: str(executable))
+    args = () if probe == "_claude_version" else (str(executable),)
+    version = lambda: getattr(start, probe)(*args)
+
+    failed = version()
+    assert failed in (None, (0,)) and version() == failed
+    assert len(spawned) == 2
+    answers.append(output)
+    found = version()
+    assert len(found) == 3 and version() == found
+    assert len(spawned) == 3
+    answers.append("9.9.9")
+    executable.write_text("updated")
+    assert version() == (9, 9, 9)
+    assert len(spawned) == 4
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "symlinks need a privilege on Windows")
+def test_agents_sharing_one_shim_keep_their_own_versions(monkeypatch, tmp_path):
+    shim = tmp_path / "volta-shim"
+    shim.write_text("shim")
+    for name in ("codex", "pi"):
+        (tmp_path / name).symlink_to(shim)
+    monkeypatch.setattr(
+        start.subprocess,
+        "check_output",
+        lambda command, **_k: "0.150.0" if command[0].endswith("codex") else "0.84.0",
+    )
+    for _ in range(2):
+        assert start._codex_executable_version(str(tmp_path / "codex")) == (0, 150, 0)
+        assert start._codex_executable_version(str(tmp_path / "pi")) == (0, 84, 0)
+
+
+def test_installing_an_agent_forgets_probed_versions(monkeypatch, tmp_path):
+    executable = tmp_path / "codex"
+    executable.write_text("shim")
+    answers = ["0.130.0"]
+    monkeypatch.setattr(start.subprocess, "check_output", lambda *a, **k: answers[-1])
+    assert start._codex_executable_version(str(executable)) == (0, 130, 0)
+    answers.append("0.150.0")
+    monkeypatch.setattr(start.sys, "stdin", SimpleNamespace(isatty = lambda: True))
+    monkeypatch.setattr(start.typer, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(start, "_install_command", lambda hint: (["installer"], None))
+    monkeypatch.setattr(start.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode = 0))
+    monkeypatch.setattr(start.shutil, "which", lambda _name: str(executable))
+    assert start._install_agent("codex", "npm install -g @openai/codex", update = True)
+    assert start._codex_executable_version(str(executable)) == (0, 150, 0)
+
+
 def test_load_model_with_progress_uses_selected_gguf_size(monkeypatch, capsys):
     release = start.threading.Event()
     calls = []
@@ -6399,8 +6593,6 @@ def test_http_json_raises_a_deferred_error_as_an_http_error(monkeypatch):
 
 
 def test_http_json_deferred_error_fails_like_an_http_failure(monkeypatch, capsys):
-    """With `error` set, a late failure exits 1 with the server's detail, as an early 507
-    does, via the same _fail path."""
     monkeypatch.setattr(
         start, "urlopen_no_redirect", lambda request, timeout: _padded(_DEFERRED_OOM)
     )
@@ -9163,6 +9355,182 @@ def test_write_pi_config_preserves_and_idempotent(tmp_path):
     assert path.read_text() == before
 
 
+def _serve_reasoning_model(monkeypatch, **status):
+    http_json = start._http_json
+
+    def with_reasoning(method, url, *args, **kwargs):
+        answer = http_json(method, url, *args, **kwargs)
+        if url.split("?")[0].endswith("/api/inference/status"):
+            answer.update({"supports_reasoning": True, **status})
+        return answer
+
+    monkeypatch.setattr(start, "_http_json", with_reasoning)
+
+
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "style, offered, levels",
+    [
+        ("enable_thinking", [], {"off": "none"}),
+        (
+            "enable_thinking_effort",
+            ["low", "high", "max"],
+            {"off": "none", "minimal": None, "medium": None, "max": "max"},
+        ),
+        ("reasoning_effort", [], {"off": None, "minimal": None}),
+        ("reasoning_effort", ["low", "high"], {"off": None, "minimal": None, "medium": None}),
+        ("reasoning_effort", ["none", "minimal", "low", "medium", "high"], {"off": "none"}),
+    ],
+)
+def test_pi_offers_the_levels_a_reasoning_model_has(
+    style, offered, levels, as_subagent, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch, reasoning_style = style, reasoning_effort_levels = offered)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else [])]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    assert model["reasoning"] is True
+    assert model["thinkingLevelMap"] == levels
+    assert "samplingParams" not in model and "thinkingLevel" not in model
+    assert "--thinking" not in result.output
+
+
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "status, flags, server_keeps",
+    [
+        ({}, ["--reasoning", "auto"], "--reasoning auto"),
+        ({}, ["--reasoning-effort", "ultra"], "--reasoning-effort ultra"),
+        ({"reasoning_always_on": True}, [], None),
+        ({"supports_reasoning": False}, [], None),
+    ],
+)
+def test_pi_sends_no_level_that_would_override_the_server(
+    status, flags, server_keeps, as_subagent, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch, **status)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), *flags]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    assert not {"reasoning", "thinkingLevelMap", "thinkingLevel", "samplingParams"} & model.keys()
+    assert "--thinking" not in result.output
+    if server_keeps:
+        assert f"cannot send {server_keeps} itself" in result.output
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("version", [(0, 83, 0), (0, 84, 0)])
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "flags, level",
+    [
+        (["--reasoning", "off"], "off"),
+        (["--reasoning", "off", "--reasoning-effort", "high"], "off"),
+        (["--reasoning-effort", "none"], "off"),
+        (["--reasoning-effort", "low"], "low"),
+        (["--reasoning-effort", "max"], "max"),
+        (["--reasoning", "on"], "high"),
+        (["--reasoning", "on", "--reasoning-effort", "high"], "high"),
+    ],
+)
+def test_pi_reasoning_flags_set_the_thinking_level(
+    flags, level, as_subagent, version, known, fake_studio, tmp_path, monkeypatch
+):
+    if known:
+        _serve_reasoning_model(monkeypatch)
+    monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(start, "_codex_executable_version", lambda executable: version)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), *flags]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    assert "already running" not in result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    assert "samplingParams" not in model
+    assert model["reasoning"] is True
+    assert model["thinkingLevelMap"].get("max") == ("max" if level == "max" else None)
+    if as_subagent:
+        assert model["thinkingLevel"] == level
+    else:
+        command = _launch_command(result.output)
+        assert command[command.index("--thinking") + 1] == level
+
+
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "status", [{"supports_reasoning": False}, {"reasoning_always_on": True}], ids = str
+)
+def test_pi_flags_add_no_levels_to_a_model_that_cannot_change_its_reasoning(
+    status, as_subagent, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch, **status)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), "--reasoning", "off"]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    assert not {"reasoning", "thinkingLevelMap", "thinkingLevel"} & model.keys()
+    assert "--thinking" not in result.output
+    assert model["samplingParams"] == {"enable_thinking": False}
+
+
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "version, offered, flags, extra, level",
+    [
+        ((0, 80, 5), [], ["--reasoning-effort", "max"], {"xhigh": "max"}, "xhigh"),
+        ((0, 80, 5), ["xhigh", "max"], ["--reasoning-effort", "max"], {"xhigh": "max"}, "xhigh"),
+        ((0, 80, 5), ["high", "max"], [], {"xhigh": "max"}, None),
+        ((0, 80, 5), ["xhigh", "max"], [], {"xhigh": "xhigh"}, None),
+        ((0, 80, 6), [], ["--reasoning-effort", "max"], {"max": "max"}, "max"),
+        ((0, 80, 6), ["xhigh", "max"], [], {"xhigh": "xhigh", "max": "max"}, None),
+    ],
+)
+def test_pi_without_a_max_level_sends_max_as_xhigh(
+    version, offered, flags, extra, level, as_subagent, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch, reasoning_effort_levels = offered)
+    monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(start, "_codex_executable_version", lambda executable: version)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), *flags]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    shown = {name: value for name, value in model["thinkingLevelMap"].items() if value}
+    assert shown == {"off": "none", **extra}
+    if as_subagent:
+        assert model.get("thinkingLevel") == level
+    elif level:
+        assert f"--thinking {level}" in result.output
+    else:
+        assert "--thinking" not in result.output
+
+
+@pytest.mark.parametrize("spelling, off", [("no_think", "none"), ("off", "none"), ("low", None)])
+def test_pi_keeps_off_for_a_template_that_spells_it_differently(
+    spelling, off, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(
+        monkeypatch,
+        reasoning_style = "reasoning_effort",
+        reasoning_effort_levels = ["low", "high"],
+        chat_template = f"{{% if reasoning_effort not in ['high', 'low', '{spelling}'] %}}",
+    )
+    result = CliRunner().invoke(start.start_app, ["pi", "--no-launch", "--reasoning", "off"])
+    assert result.exit_code == 0, result.output
+    assert _pi_generated_model(tmp_path, False)["thinkingLevelMap"]["off"] == off
+
+
+def test_pi_users_own_thinking_argument_comes_last(fake_studio, monkeypatch):
+    _serve_reasoning_model(monkeypatch)
+    result = CliRunner().invoke(
+        start.start_app, ["pi", "--no-launch", "--reasoning", "off", "--thinking", "high"]
+    )
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    assert command[-4:] == ["--thinking", "off", "--thinking", "high"]
+
+
 def _pi_user_agent_dir(tmp_path, monkeypatch) -> Path:
     user_home = tmp_path / "user-home"
     agent_dir = user_home / ".pi" / "agent"
@@ -10913,6 +11281,39 @@ def test_antigravity_launch_routes_selected_model_without_editing_user_settings(
     assert env["GOOGLE_GEMINI_BASE_URL"].startswith("http://127.0.0.1:")
     assert env["GEMINI_API_KEY"] and env["GEMINI_API_KEY"] != "sk-unsloth-feedfacefeedface"
     assert "UNSLOTH_API_KEY" not in env
+
+
+def _commands_with_a_temperature():
+    commands = typer.main.get_command(start.start_app).commands
+    return {
+        name: command
+        for name, command in commands.items()
+        if any(param.name == "temperature" for param in command.params)
+    }
+
+
+def test_every_agent_takes_a_temperature():
+    assert {"claude", "codex", "opencode", "openclaw", "vibe"} <= set(
+        _commands_with_a_temperature()
+    )
+
+
+@pytest.mark.parametrize("flag", ["--temperature", "--temp"])
+@pytest.mark.parametrize("agent", sorted(_commands_with_a_temperature()))
+def test_both_temperature_names_stay_with_unsloth(agent, flag):
+    command = _commands_with_a_temperature()[agent]
+    for argv in ([flag, "0.3", "-p", "hi"], [f"{flag}=0.3", "-p", "hi"]):
+        context = command.make_context(agent, argv)
+        assert context.params["temperature"] == 0.3
+        assert context.args == ["-p", "hi"]
+
+
+@pytest.mark.parametrize("flag", ["--temperature", "--temp"])
+def test_claude_launch_does_not_receive_the_temperature_flag(fake_studio, monkeypatch, flag):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    captured = _capture_launch(monkeypatch, ["claude", flag, "0.3", "-p", "hi"])
+    assert flag not in captured["command"] and "0.3" not in captured["command"]
+    assert json.loads(captured["env"]["CLAUDE_CODE_EXTRA_BODY"])["temperature"] == 0.3
 
 
 def test_antigravity_no_launch_prints_replayable_launcher_command(fake_studio):

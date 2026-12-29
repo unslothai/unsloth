@@ -61,12 +61,21 @@ import {
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
   type EditedFile,
-  editsOfMessage,
+  stillChanged,
   unifiedDiff,
 } from "../lib/chat-edits";
-import { commitChoice, gitErrorText } from "../lib/git-actions";
+import {
+  type FolderRead,
+  afterFailedRead,
+  commitChoice,
+  gitErrorText,
+  stillUnticked,
+  untickedPlace,
+} from "../lib/git-actions";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
+import { rereadProject } from "../stores/files-project-store";
+import { reportMovedFiles } from "../utils/moved-files-toast";
 import { splitProjectPath } from "../utils/project-files";
 import { ChatFileIcon } from "./chat-file-icon";
 import {
@@ -81,11 +90,13 @@ import { Counts, MenuIcon, MoreMenu, RowAction } from "./edits";
 import {
   GitConfirm,
   type GitQuestion,
+  LoadFailed,
   useAskedChanges,
   useGitAction,
   useGitState,
   useReplyElsewhere,
   useReplyRunning,
+  useUnticked,
 } from "./git-common";
 import { type CommitChoice, GitDock } from "./git-dock";
 import { GitHistory } from "./git-history";
@@ -121,12 +132,15 @@ const STATUS_CLASS: Partial<Record<ProjectChangeStatus, string>> = {
   conflicted: "text-amber-700 dark:text-amber-400",
 };
 
+const placeOf = ({ edited, path }: ChangedFile) =>
+  edited?.madeIn === undefined ? path : `@${edited.madeIn}/${path}`;
+
 function editedFiles(edits: readonly EditedFile[]): ChangedFile[] {
-  return edits.map((file) => ({
+  return stillChanged(edits).map((file) => ({
     path: file.path,
     name: file.name,
     dir: file.dir,
-    status: file.created ? "added" : "modified",
+    status: file.net?.status === "deleted" ? "deleted" : file.created ? "added" : "modified",
     added: file.added,
     removed: file.removed,
     edited: file,
@@ -145,7 +159,7 @@ function folderFiles(
     status,
     added,
     removed,
-    edited: edits.find((file) => file.path === path),
+    edited: edits.find((file) => file.path === path && file.madeIn === undefined),
   }));
 }
 
@@ -154,30 +168,16 @@ function useFolderChanges(
   scope: ProjectChangeScope,
   refresh: string,
 ) {
-  const [state, setState] = useState<{
-    projectId: string;
-    scope: ProjectChangeScope;
-    data: ProjectChanges;
-  } | null>(null);
+  const [state, setState] = useState<FolderRead | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
     getProjectChanges(projectId, controller.signal, scope).then(
-      (data) => setState({ projectId, scope, data }),
+      (data) => setState({ projectId, scope, refresh, data }),
       () => {
         if (controller.signal.aborted) return;
-        const data = {
-          repo: false,
-          branch: null,
-          changes: [],
-          truncated: false,
-        };
-        setState((last) =>
-          last?.projectId === projectId && last.scope === scope
-            ? last
-            : { projectId, scope, data },
-        );
+        setState((last) => afterFailedRead(last, projectId, scope));
       },
     );
     return () => controller.abort();
@@ -201,12 +201,12 @@ function WhenNear({
 
 const HOLD_MS = 1200;
 
-function holdInView(list: HTMLElement, path: string): void {
+function holdInView(list: HTMLElement, place: string): void {
   const until = performance.now() + HOLD_MS;
   const stop = new AbortController();
   const step = () => {
     if (stop.signal.aborted) return;
-    const row = list.querySelector(`[data-edits-file="${CSS.escape(path)}"]`);
+    const row = list.querySelector(`[data-edits-file="${CSS.escape(place)}"]`);
     if (!row || performance.now() > until) return stop.abort();
     const off =
       row.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -273,7 +273,7 @@ function FileDiff({
   );
   const readSource = () => {
     if (diff === undefined) return;
-    readEditedFile(projectId, useEditsStore.getState().session, path)
+    readEditedFile(projectId, path, file.edited?.madeIn)
       .then((blob) => (blob.size > MAX_SOURCE_BYTES ? "" : blob.text()))
       .catch(() => "")
       .then((text) => setSource({ of: diff, text }));
@@ -307,7 +307,9 @@ function FileDiff({
           : t(
               file.oldPath
                 ? "chatExtras.edits.onlyRenamed"
-                : "chatExtras.edits.noChanges",
+                : known !== undefined && file.edited?.net?.diff === null
+                  ? "chatExtras.edits.noLines"
+                  : "chatExtras.edits.noChanges",
             )}
       </Message>
     );
@@ -347,6 +349,8 @@ const STATUS_LETTER: Partial<Record<ProjectChangeStatus, string>> = {
 };
 
 function FileLabel({ file }: { file: ChangedFile }) {
+  const t = useT();
+  const listsEdits = file.diff !== undefined && !file.edited?.net;
   const letter = STATUS_LETTER[file.status];
   const old = file.oldPath && splitProjectPath(file.oldPath);
   return (
@@ -390,7 +394,10 @@ function FileLabel({ file }: { file: ChangedFile }) {
           </span>
         ) : null}
       </span>
-      <span className="flex shrink-0 items-center gap-1 pb-px text-xs">
+      <span
+        title={listsEdits ? t("chatExtras.edits.note") : undefined}
+        className="flex shrink-0 items-center gap-1 pb-px text-xs"
+      >
         {letter ? (
           <span aria-hidden={true} className={STATUS_CLASS[file.status]}>
             {letter}
@@ -433,7 +440,7 @@ function FileSection({
     );
   };
   return (
-    <li data-edits-file={file.path}>
+    <li data-edits-file={placeOf(file)}>
       <div className="edits-row sticky top-0 z-10 flex h-[calc(30px*var(--ui-space-scale,1))] items-center pe-1.5">
         {tick}
         <button
@@ -622,7 +629,7 @@ function ScopeMenu({
           data-edits-scope={scope}
           title={
             scope === "chat" || scope === "latest"
-              ? t("chatExtras.edits.note")
+              ? t("chatExtras.edits.scopeNote")
               : undefined
           }
           disabled={options.length < 2}
@@ -675,14 +682,14 @@ export function EditsPanel() {
   const projectId = useFilesProjectId();
   const { projects } = useChatProjects();
   const edits = useChatEdits();
+  const latest = useEditsStore((state) => state.latest);
   const turns = useFilesProjectTurns();
   const prefs = useDiffPrefsStore();
   const setPrefs = useDiffPrefsStore.setState;
-  const [reloads, setReloads] = useState(0);
   const [picked, setPicked] = useState<Scope | null>(null);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [commit, setCommit] = useState<GitCommit | null>(null);
-  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [ticked, setTicked] = useState<Record<string, boolean | undefined>>({});
   const workingFolder = projects.find(
     ({ id }) => id === projectId,
   )?.workingFolder;
@@ -698,23 +705,59 @@ export function EditsPanel() {
     useAskedChanges.setState({ scope: null });
   }, [asked]);
 
-  const refresh = `${reloads}:${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`;
+  const refresh = `${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`;
   const wanted = (picked && folderScope(picked)) || "uncommitted";
   const folder = useFolderChanges(projectId, wanted, refresh);
   const changes = folder?.data;
-  const { state: git, refused } = useGitState(projectId, refresh);
+  const {
+    state: git,
+    refused,
+    refresh: gitRefresh,
+  } = useGitState(projectId, refresh);
   const checkout = JSON.stringify([projectId, workingFolder, git?.branch]);
   const [tickedIn, setTickedIn] = useState(checkout);
   if (tickedIn !== checkout) {
     setTickedIn(checkout);
     setTicked({});
   }
+  const place = untickedPlace(projectId, workingFolder);
+  const unticked = useUnticked((all) => all[place]);
+  const listed =
+    folder?.scope === "uncommitted" &&
+    folder.refresh === refresh &&
+    gitRefresh === refresh
+      ? folder.data
+      : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each list read
+  useEffect(() => {
+    if (!unticked || !git || !listed?.repo || listed.truncated) return;
+    useUnticked.setState({
+      [place]: stillUnticked(unticked, git, listed.changes),
+    });
+  }, [listed]);
+  const left = unticked?.paths ?? [];
+  const ticks = {
+    ...ticked,
+    ...Object.fromEntries(left.map((path) => [path, false])),
+  };
+  const tick = (paths: string[], on: boolean) => {
+    if (!git) return;
+    const { branch, head } = unticked ?? git;
+    const others = left.filter((path) => !paths.includes(path));
+    setTicked({
+      ...ticked,
+      ...Object.fromEntries(paths.map((path) => [path, on || undefined])),
+    });
+    useUnticked.setState({
+      [place]: { branch, head, paths: on ? others : [...others, ...paths] },
+    });
+  };
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 
-  const latest = edits[0]?.edits.at(-1)?.messageId;
+  const latestTurn = edits[0]?.edits.at(-1)?.turnId;
   const several = edits.some((file) =>
-    file.edits.some((edit) => edit.messageId !== latest),
+    file.edits.some((edit) => edit.turnId !== latestTurn),
   );
   const offered = (wish: Scope): boolean => {
     if (wish === "chat") return edits.length > 0;
@@ -733,15 +776,13 @@ export function EditsPanel() {
     if (scope === "history") return [];
     if (ofFolder)
       return loading ? [] : folderFiles(changes?.changes ?? [], edits);
-    return editedFiles(
-      scope === "latest" && latest ? editsOfMessage(edits, latest) : edits,
-    );
+    return editedFiles(scope === "latest" ? latest : edits);
   }, [ofFolder, loading, changes, edits, scope, latest]);
 
   const added = files.reduce((sum, file) => sum + file.added, 0);
   const removed = files.reduce((sum, file) => sum + file.removed, 0);
   const startOpen = files.length === 1 || added + removed <= OPEN_UP_TO_LINES;
-  const key = (file: ChangedFile) => `${scope}:${file.path}`;
+  const key = (file: ChangedFile) => `${scope}:${placeOf(file)}`;
   const isOpen = (file: ChangedFile) => toggled[key(file)] ?? startOpen;
   const setAll = (open: boolean) =>
     setToggled({
@@ -768,12 +809,12 @@ export function EditsPanel() {
     if (!list) return;
     setToggled({ ...toggled, [key(file)]: true });
     if (list.offsetParent === null) setPrefs({ fileList: false });
-    holdInView(list, file.path);
+    holdInView(list, placeOf(file));
   };
 
   const committing = scope === "uncommitted" && git !== null && projectId !== null;
   const commits = committing
-    ? commitChoice(git, files, ticked, Boolean(changes?.truncated))
+    ? commitChoice(git, files, ticks, Boolean(changes?.truncated))
     : null;
   const chosen = commits?.chosen ?? [];
   const choice: CommitChoice | null =
@@ -796,13 +837,23 @@ export function EditsPanel() {
             paths,
             head: git.head,
           });
+          const leftOut = left.filter((path) => !paths || paths.includes(path));
           const show = failed.length ? toast.warning : toast.success;
           show(t(`chatExtras.git.${failed.length ? "discardedSome" : "discarded"}`), {
             duration: 15_000,
             description: failed.slice(0, 3).join(", ") || undefined,
             action: {
               label: t("chatExtras.git.undo"),
-              onClick: () => void act(() => gitRestore(projectId, saved)),
+              onClick: () =>
+                void act(async () => {
+                  await gitRestore(projectId, saved);
+                  // A commit made in between has forgotten them.
+                  const now = useUnticked.getState()[place];
+                  if (now)
+                    useUnticked.setState({
+                      [place]: { ...now, paths: [...new Set([...now.paths, ...leftOut])] },
+                    });
+                }),
             },
           });
         }),
@@ -817,8 +868,10 @@ export function EditsPanel() {
       destructive: true,
       run: () =>
         void act(async () => {
-          await gitRemoveWorktree(projectId);
+          const { savedEdits } = await gitRemoveWorktree(projectId);
           toast.success(t("chatExtras.git.worktreeRemoved"));
+          const renamed = Object.fromEntries(Object.entries(savedEdits).filter(([from, to]) => from !== to));
+          reportMovedFiles([{ kept: [], renamed, ownFolder: false }]);
         }),
     });
   const mayDiscard = committing && !running && !busy && !git.operation && git.head;
@@ -826,7 +879,7 @@ export function EditsPanel() {
   if (edits.length === 0 && (!projectId || (changes && !changes.repo)))
     return (
       <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        {t("browser.surfaces.editsEmpty")}
+        {folder?.failed ? <LoadFailed /> : t("browser.surfaces.editsEmpty")}
       </div>
     );
   const project = projects.find(({ id }) => id === projectId);
@@ -844,10 +897,10 @@ export function EditsPanel() {
             aria-label={t("chatExtras.git.includeAll")}
             checked={chosen.length === files.length}
             onCheckedChange={(on) =>
-              setTicked({
-                ...ticked,
-                ...Object.fromEntries(files.map(({ path }) => [path, on === true])),
-              })
+              tick(
+                files.map(({ path }) => path),
+                on === true,
+              )
             }
             className="ms-1.5"
           />
@@ -925,7 +978,7 @@ export function EditsPanel() {
             {t("chatExtras.edits.hideWhitespace")}
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => setReloads(reloads + 1)}>
+          <DropdownMenuItem onSelect={rereadProject}>
             <MenuIcon icon={Refresh01Icon} />
             {t("browser.reload")}
           </DropdownMenuItem>
@@ -977,6 +1030,8 @@ export function EditsPanel() {
         <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
           {loading ? (
             <Spinner className="size-5" />
+          ) : ofFolder && folder?.failed ? (
+            <LoadFailed />
           ) : (
             t("chatExtras.edits.noChanges")
           )}
@@ -1012,9 +1067,7 @@ export function EditsPanel() {
                             : undefined
                       }
                       checked={chosen.includes(file)}
-                      onCheckedChange={(on) =>
-                        setTicked({ ...ticked, [file.path]: on === true })
-                      }
+                      onCheckedChange={(on) => tick([file.path], on === true)}
                       className="ms-3"
                     />
                   ) : undefined

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Duplicate keys in the __INT_TO_FLOAT_MAPPER dict literal silently overwrite earlier entries."""
-
 import ast
 import os
 
@@ -17,7 +15,6 @@ def _duplicate_int_to_float_keys():
         if not isinstance(node, ast.Assign):
             continue
         for target in node.targets:
-            # ast.parse never reaches private-name mangling, so the identifier reads as written.
             if isinstance(target, ast.Name) and target.id == "__INT_TO_FLOAT_MAPPER":
                 if not isinstance(node.value, ast.Dict):
                     continue

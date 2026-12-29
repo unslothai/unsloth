@@ -47,7 +47,6 @@ TWO_QUANTS = {
 }
 ONE_QUANT = {"loaded": [LLM], "serving": [LLM], "serving_checkpoints": [LLM]}
 LOAD = ("POST", "/api/inference/load")
-# A load that finished inside its wait.
 SETTLED = {"status": "loaded", "fraction": None, "job_id": None, "poll_after_s": None}
 STT = "/api/inference/audio/stt"
 STATUS_ROUTE = ("GET", "/api/inference/status")
@@ -75,8 +74,7 @@ def _no_loads_left():
     getattr(loading, "_MEDIA_TOKENS", {}).clear()
 
 
-# tts / audio load through the LLM route but report the kind asked for. STATUS serves LLM
-# before and after, so only the route's own evicted list counts.
+# STATUS serves LLM before and after, so only the route's own evicted list counts.
 @pytest.mark.parametrize("kind", [None, "tts", "audio"])
 def test_load_sends_the_body_and_reports_the_result(monkeypatch, kind):
     args = {"model": LLM, "variant": "Q4_K_M", **({"kind": kind} if kind else {})}
@@ -175,7 +173,7 @@ def test_a_load_takes_saved_settings_for_what_it_leaves_unset(monkeypatch, args,
 
 
 def test_device_gpu_keeps_a_saved_offload_argument(monkeypatch):
-    """Automatic placement keeps a saved -ngl on every load path; MCP's device="gpu" follows that rule."""
+    """Automatic placement keeps a saved -ngl on every load path, and device="gpu" follows that."""
     import routes.inference as inference_route
     from core.inference import local_model_resolver as resolver
     from models.inference import LoadRequest
@@ -264,8 +262,6 @@ def test_download_progress_is_used_before_the_load_starts(monkeypatch, fast_poll
     assert all(c[2].get("x-unsloth-hf-token") is None for c in downloads)
 
 
-# Without a model the serving one is unloaded; a public id maps to its checkpoint. An unload
-# that matched nothing, or left the model resident (STATUS still serves LLM), is not success.
 @pytest.mark.parametrize(
     "args,statuses,model,sent",
     [
@@ -310,14 +306,16 @@ def _media_studio(
     plan = None,
     chat_statuses = None,
     catalog = None,
+    listing = None,
 ):
-    """``progress`` and ``statuses`` are consumed in order; the last one repeats."""
+    """progress and statuses are consumed in order; the last one repeats."""
     prefix = "/api/inference/images" if kind == "image" else "/api/inference/video"
     return fake_studio(
         {
             **({STATUS_ROUTE: sequence(*chat_statuses)} if chat_statuses else {}),
             **({("GET", "/api/inference/media/catalog"): catalog} if catalog is not None else {}),
-            ("GET", "/api/hub/gguf-variants"): {
+            ("GET", "/api/hub/gguf-variants"): listing
+            or {
                 "repo_id": FLUX_GGUF,
                 "default_variant": "Q4_K_S",
                 "variants": [{"filename": f"flux1-schnell-{q}.gguf", "quant": q} for q in QUANTS],
@@ -331,7 +329,6 @@ def _media_studio(
     )
 
 
-# No variant named: the default is used, and the hf_token argument reaches the (gated) lookup.
 @pytest.mark.parametrize(
     "extra,filename,suffix",
     [
@@ -400,7 +397,6 @@ DISK_FULL = [{"phase": "downloading"}, {"phase": "error", "error": "Out of disk 
             "Needs a CUDA GPU",
         ),
         (AB, {"progress": DISK_FULL}, "Out of disk space"),
-        # The previous model in the load answer is not success.
         (
             {**AB, "model": "new/m"},
             {"statuses": [PREVIOUS], "load_answer": PREVIOUS},
@@ -433,7 +429,7 @@ def test_a_previous_model_answer_then_the_new_one_loads(monkeypatch, fast_polls)
     assert result["structuredContent"]["model"] == "new/model"
 
 
-# Image status names the file, video only its quant: either way the old variant is not the new one.
+# Image status names the file, video only its quant.
 @pytest.mark.parametrize(
     "kind,old,new,filename",
     [
@@ -461,7 +457,6 @@ def test_another_variant_of_the_resident_repo_waits_for_its_own_load(
     if filename:
 
         async def pick(*_args):
-            # The variant row, as _gguf_filename returns it here.
             return {"filename": filename}
 
         monkeypatch.setattr(loading, "_gguf_filename", pick)
@@ -477,7 +472,6 @@ def test_another_variant_of_the_resident_repo_waits_for_its_own_load(
         monkeypatch, studio, "load_model", {"model": FLUX_GGUF, "kind": kind, "variant": "Q8_0"}
     )
     assert result["structuredContent"]["loaded"] is True
-    # The old variant and a status naming no variant are both "not loaded yet".
     assert len([c for c in studio.state.calls if c[1].endswith("/load-progress")]) == 3
 
 
@@ -487,7 +481,6 @@ def test_a_media_load_reports_the_chat_model_the_gpu_arbiter_unloaded(
 ):
     studio = _media_studio(
         kind,
-        # The default variant, as the Hub listing names it.
         statuses = [{"loaded": True, "repo_id": model, "gguf_variant": "Q4_K_S"}],
         chat_statuses = [STATUS, EMPTY_STATUS],
     )
@@ -552,7 +545,7 @@ def _stt_studio(
     )
 
 
-# The token rides the download header (never the body), from the header or the argument.
+# The token rides the download header, never the body.
 @pytest.mark.parametrize(
     "headers,extra", [({"X-Unsloth-HF-Token": "hf_h"}, {}), (None, {"hf_token": "hf_h"})]
 )
@@ -614,7 +607,6 @@ def test_a_requested_variant_is_downloaded_even_when_another_is_cached(monkeypat
 
 
 def test_a_catalog_asr_row_downloads_and_loads_on_audiocpp(monkeypatch, fast_polls):
-    # list_models(source="catalog") offers it; no status list names it before the download.
     citrinet = "audio-cpp/audio.cpp-gguf/Citrinet-ASR-GGUF"
     idle = {**stt_state(), "models": []}
     done = {"downloading": False, "completed_download_ids": ["d1"]}
@@ -682,7 +674,6 @@ UNLOADED = {"loaded": False}
 
 
 def _video_over_image(load_answer, *, delay = 0.0):
-    """A video load while an image model is resident; the arbiter unloads the image model."""
     return fake_studio(
         {
             ("POST", "/api/inference/video/download-plan"): {"entries": []},
@@ -738,7 +729,6 @@ def test_a_slow_load_returns_early_and_get_job_returns_its_result(monkeypatch, f
         assert early["loaded"] is False
         assert early["status"] == "loading"
         assert early["poll_after_s"] == loading.POLL_AFTER_S
-        # A repeat load_model follows the load in flight instead of starting another.
         again = call("load_model", {"model": LTX, "kind": "video", "wait_s": 0})[
             "structuredContent"
         ]
@@ -791,9 +781,7 @@ def test_a_chat_load_already_in_flight_is_followed_not_started_again(monkeypatch
     assert progress and "mmap" in progress[0]["message"]
 
 
-# The load answer's evicted_slots come first, else its evicted placed by what was resident; a
-# before/after diff adds what the answer leaves out (here the image model) or, on load routes from
-# before evicted_slots, finds everything.
+# The load answer's evicted_slots come first; a before/after diff adds what the answer leaves out.
 @pytest.mark.parametrize(
     "answer,expected",
     [
@@ -932,7 +920,6 @@ def test_progress_never_drops_back():
 
 
 def test_the_model_a_load_replaced_is_reported_beside_what_the_route_lists(monkeypatch):
-    # The route lists the image model the arbiter unloaded, not the chat model this load replaced.
     answer = {
         **LOADED,
         "evicted": [FLUX_GGUF],
@@ -990,14 +977,7 @@ def test_unloading_stt_stops_a_load_still_downloading(monkeypatch, fast_polls):
 
 
 class _TokenVideo:
-    """The video routes, keeping the load-token contract of core/inference/media_load_ids.py.
-
-    A load registers ``admit_after`` seconds into its POST (the arbiter freeing the GPU) and stays in
-    flight until ``finish()``. An unload naming a token ends that load only while it is the last one
-    admitted, answers ``superseded`` for one admitted earlier, and refuses one not admitted yet. A
-    load sent without a token gets ``studio-N``; status names the last admitted load as ``load_id``.
-    A load posted while another is in flight is refused with a 409, as Studio does.
-    """
+    """Fake video routes keeping the load-token contract of core/inference/media_load_ids.py."""
 
     def __init__(
         self,
@@ -1092,7 +1072,6 @@ class _TokenVideo:
 
 
 async def _video_load(caller):
-    # Returns at once (no wait), leaving the load running in the job store, once its POST is out.
     result = await loading.load_media(
         caller,
         None,
@@ -1119,7 +1098,6 @@ def _tokens_sent(backend):
 
 
 def test_unloading_media_stops_a_load_still_running(monkeypatch, fast_polls):
-    # Nothing is resident yet: the unload names the load, which ends it in flight.
     backend = _TokenVideo()
     studio = backend.app()
     with session(monkeypatch, studio) as call:
@@ -1135,8 +1113,7 @@ def test_unloading_media_stops_a_load_still_running(monkeypatch, fast_polls):
 
 
 def test_a_media_load_post_that_outlasts_the_unload_never_registers(monkeypatch, fast_polls):
-    # The unload reaches Studio before the load POST registers its load: the load is refused on
-    # arrival, and the unload never waits for the POST.
+    # The unload arrives before the POST registers its load, so the load is refused and unload never waits.
     backend = _TokenVideo(admit_after = 0.6)
     caller = make_caller(studio_app = backend.app())
 
@@ -1197,8 +1174,7 @@ def test_a_cancelled_media_unload_still_ends_the_load_it_stopped(monkeypatch, fa
 
 
 def test_a_lost_load_answer_still_lets_the_token_end_the_load(monkeypatch, fast_polls):
-    # The load registered but its answer failed: the job ended, the load runs on, and a later
-    # unload still ends it by its token (nothing is resident yet, so status alone would not).
+    # A load whose answer failed still runs; with nothing resident, only its token can end it.
     backend = _TokenVideo(answer_status = 500)
     studio = backend.app()
     with session(monkeypatch, studio) as call:
@@ -1214,7 +1190,6 @@ def test_a_lost_load_answer_still_lets_the_token_end_the_load(monkeypatch, fast_
 
 
 def test_a_superseded_token_leaves_the_newer_load_alone(monkeypatch, fast_polls):
-    # This caller's load finished, then the UI started another; the old token ends nothing.
     backend = _TokenVideo()
     caller = make_caller(studio_app = backend.app())
 
@@ -1274,8 +1249,7 @@ def test_a_media_load_posts_after_an_unload_already_sent(monkeypatch, fast_polls
 
 
 def test_the_resident_unload_names_the_load_status_showed(monkeypatch, fast_polls):
-    # While this caller's token unload is out, the UI starts another load over the resident one.
-    # The unload of the resident names the load status showed, so it leaves that newer load alone.
+    # The resident unload names the load status showed, so a newer UI load is left alone.
     backend = _TokenVideo(unload_s = 0.2)
     caller = make_caller(studio_app = backend.app())
 
@@ -1285,7 +1259,6 @@ def test_the_resident_unload_names_the_load_status_showed(monkeypatch, fast_poll
         await asyncio.wait({job.post}, timeout = 5)
         backend.finish()
         await asyncio.wait({job.task}, timeout = 5)
-        # The UI's load replaces it and is resident; this caller's token is now stale.
         backend.admit(LTX, None)
         backend.finish()
 
@@ -1380,8 +1353,7 @@ def test_a_stalled_status_read_still_ends_the_stopped_load(monkeypatch, fast_pol
 
 
 def test_a_load_started_during_the_unload_status_read_waits_for_the_unload(monkeypatch, fast_polls):
-    # The status read is slow and this process starts a load of the slot meanwhile: that load posts
-    # only once the unload answered, so status never names it and the unload never ends it.
+    # A load started during the unload's status read posts only after the unload answered.
     backend = _TokenVideo()
     backend.admit(LTX, None)
     backend.finish()
@@ -1465,7 +1437,6 @@ def test_an_stt_load_that_outlasts_the_unload_is_unloaded_once_it_finishes(monke
     ]
 
 
-# The resident-model snapshot and the media Hub and plan reads all run inside the job.
 @pytest.mark.parametrize("slow_route", ["plan", "status"])
 def test_a_slow_read_before_the_load_does_not_hold_the_call_past_wait_s(
     monkeypatch, fast_polls, slow_route
@@ -1598,8 +1569,7 @@ def test_running_chats_block_a_load_with_a_wait_or_cancel_hint(monkeypatch):
 
 
 def _replacement_failed_studio(*, held):
-    # The UI's model (token held) is resident; this caller's replacement t1 was in flight at the status
-    # read and then failed, so its token unload answers superseded and the old model stays loaded.
+    # t1 was in flight at the status read, then failed, so its token unload answers superseded.
     state = {"resident": LTX}
 
     def status(request, body):
@@ -1632,7 +1602,6 @@ def test_an_unload_ends_the_model_a_failed_replacement_left_resident(monkeypatch
 
 
 def test_an_unload_names_no_resident_id_studio_does_not_report(monkeypatch):
-    # An older Studio reports no resident_load_id: only the token unload goes out, as before.
     studio, state = _replacement_failed_studio(held = None)
     caller = make_caller(studio_app = studio)
     loading._remember_media_token(caller, "video", "t1")
@@ -1654,7 +1623,6 @@ def _status_studio(status, answers = None):
 
 
 def test_an_unload_sends_no_unconditional_unload_when_studio_cannot_name_the_load(monkeypatch):
-    # Without a load id, no unconditional unload: it could end a load admitted meanwhile.
     studio = _status_studio(
         {"loaded": True, "repo_id": LTX, "load_id": None, "resident_load_id": None}
     )
@@ -1665,7 +1633,7 @@ def test_an_unload_sends_no_unconditional_unload_when_studio_cannot_name_the_loa
 
 
 def test_an_unload_of_a_model_studio_hides_keeps_the_plain_unload(monkeypatch):
-    # Another account's resident hides its id and status: send the plain unload as before.
+    # Another account's resident hides its id and status.
     studio = _status_studio({"loaded": True, "yours": False})
     caller = make_caller(studio_app = studio)
     asyncio.run(loading.unload_media(caller, "video"))
@@ -1674,8 +1642,7 @@ def test_an_unload_of_a_model_studio_hides_keeps_the_plain_unload(monkeypatch):
 
 
 def test_an_unload_retries_this_callers_resident_after_its_replacement_fails(monkeypatch):
-    # This caller loaded A, then replacement B was in flight at the read: A's unload answers superseded
-    # while B is loading, B fails and its own unload answers superseded, so A is named again after.
+    # A is named again after B fails, since A's first unload answered superseded while B loaded.
     studio = _status_studio(
         {"loaded": True, "repo_id": LTX, "load_id": "B", "resident_load_id": "A"},
         {
@@ -1739,7 +1706,6 @@ def test_a_zero_wait_llm_load_of_a_catalog_image_model_still_never_reaches_the_l
     assert bodies(studio, "/api/inference/load") == []
 
 
-# An explicit llm load of a tts row goes through; a bare name keeps its variant.
 @pytest.mark.parametrize(
     "model, kind, sent",
     [(TTS_ID, "llm", TTS_ID), ("Kokoro-82M:Q4_K_M", "tts", f"{TTS_ID}:Q4_K_M")],

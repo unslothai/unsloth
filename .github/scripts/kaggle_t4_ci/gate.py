@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decide whether this invocation is allowed to spend Kaggle GPU quota.
-
-Each Kaggle account CI may spend has a WEEKLY accelerator budget shared with every other use of that account, and a kernel on every push would drain a week of it in a day. So the default answer is "no" and a job earns "yes" through five checks, in order:
-
-0. Was this event a request at all? The trigger fires on ALL labels and the budget counts none of them, so a ``labeled`` run stands down unless the label that started it is the opt-in one.
-1. Override: ``workflow_dispatch`` with ``force=true``, or a pull request carrying the opt-in label.
-2. Sampling: roughly one invocation in ten, derived from the run id so a re-run gives the same answer (otherwise anyone could reroll until it fires) while different runs stay independent.
-3. Which account. There is more than one, with different weekly allowances, and traffic is split in proportion to them. The weights are READ from each account's own ``quota_view()`` rather than written down here, so a plan changed on Kaggle's side changes the split with nothing to edit. The draw is keyed on the run id ALONE, not the attempt, so a re-run picks the SAME account as the attempt whose kernels may still be in flight. An account that cannot take the run hands over to the other rather than standing the run down; see FALLBACK_ELIGIBLE.
-4. Remaining quota: refuses when what is left would not cover this invocation's worst case plus a reserve. The reserve SCALES with the account, since a flat 20h held back from a 30h account is two thirds of it and one third of a 60h one; see ``scaled_reserve``.
-5. Concurrency: Kaggle caps concurrent batch GPU kernels at 2, per ACCOUNT rather than per workflow. The survey splits kernels this workflow pushed from the rest because they call for opposite answers, and the search is bounded by how long a session may last rather than by a kernel count, which is what makes it exhaustive; see LOOKBACK_HOURS.
-
-Every negative answer is a SKIP, and a skip exits 0: not spending quota is designed behaviour and must never colour a pull request red. The ONE exception is an EXHAUSTED weekly quota, which exits nonzero carrying QUOTA_EXHAUSTED_MESSAGE, because that is the whole account out of accelerator hours until the refresh and a reader who sees nothing at all cannot tell that from a workflow nobody wired up. It is decided before the concurrency survey and before any kernel is pushed, so it costs one API call rather than a Kaggle session. An UNREADABLE quota is still a skip: "unknown" is not "exhausted". A real error in the gate itself is a skip too, and ``--no-soft-fail`` turns that back into a failure.
-
-``--soft-fail`` is a REQUEST, not the default state: passed explicitly it turns the exhausted-quota failure back into a skip, for a caller already approved and only re-asking; passed nowhere, the failure stands.
-
-No credential is ever printed.
-"""
+"""Decides before any kernel is pushed whether to spend quota."""
 
 from __future__ import annotations
 
@@ -33,24 +17,23 @@ from datetime import datetime, timedelta, timezone
 # The Kaggle client has no timeout and Python's default blocks forever.
 SOCKET_TIMEOUT_SEC = 60
 
-# Running out of budget yields complete=False, which stands down rather than reading as idle.
 SURVEY_BUDGET_SEC = 180
 
-# Measured, not documented: Kaggle rejects a third concurrent batch GPU session.
+# Undocumented: Kaggle rejects a third concurrent batch GPU session.
 MAX_CONCURRENT_GPU_KERNELS = 2
 
 # Zero is deliberate: the account is shared with humans and CI must not take their slot.
 ALLOWED_IN_FLIGHT_FOREIGN_KERNELS = 0
 
-# One slot per invocation: all legs queue inside one kernel, leaving the other slot free.
+# All legs queue inside one kernel, leaving the other slot free.
 KERNELS_PER_INVOCATION = 1
 
 BUSY_STATES = {"QUEUED", "RUNNING"}
 
-# Must match launch.py's SLUG_PREFIX; our kernels are reported separately but still block.
+# Must match launch.py's SLUG_PREFIX.
 OWN_KERNEL_PREFIX = "unsloth-t4-ci-"
 
-# Kaggle kills sessions at 12h and the listing is sorted by start time, so this bound is exhaustive.
+# Kaggle kills sessions at 12h and lists by start time, so this bound is exhaustive.
 MAX_SESSION_HOURS = 12.0
 
 CLOCK_SKEW_HOURS = 1.0
@@ -60,7 +43,7 @@ LOOKBACK_HOURS = MAX_SESSION_HOURS + CLOCK_SKEW_HOURS
 KERNELS_PAGE_SIZE = 100
 MAX_KERNEL_PAGES = 5
 
-# 404 means a deleted kernel (gone); any other error is unreadable and stands the job down.
+# 404 means a deleted kernel; any other error is unreadable and stands the job down.
 GONE_MARKERS = ("404", "not found", "notfound", "does not exist")
 
 # Shown to PR authors; keep this sentence intact and append measured numbers.
@@ -71,10 +54,9 @@ QUOTA_EXHAUSTED_MESSAGE = (
 # Env var names are the secret names; the account id is the position.
 DEFAULT_ACCOUNT_ENVS = ("KAGGLE_API_TOKEN", "KAGGLE_API_TOKEN_2")
 
-# The reserve scales as a fraction of the plan; see scaled_reserve.
 DEFAULT_RESERVE_BASIS_HOURS = 60.0
 
-# Account-level answers that hand over to the next account; run-level decisions are excluded.
+# Account-level outcomes that hand over to the next account; run-level ones are excluded.
 FALLBACK_ELIGIBLE = frozenset(
     {
         "credential_absent",
@@ -89,7 +71,6 @@ FALLBACK_ELIGIBLE = frozenset(
 
 
 def _looks_gone(exc: BaseException) -> bool:
-    """Did this status lookup fail because the kernel no longer exists?"""
     text = f"{type(exc).__name__}: {exc}".lower()
     return any(marker in text for marker in GONE_MARKERS)
 
@@ -114,7 +95,6 @@ def _decide(
     reason: str,
     exit_code: int = 0,
 ) -> int:
-    """Publish the answer and return the process exit code. ``exit_code`` defaults to 0 because almost every answer here is a skip; the one caller that passes 1 is the exhausted-quota branch. ``should_run`` is still written first either way, so a step reading the output sees "false" rather than an empty string."""
     _out("should_run", "true" if run else "false")
     _out("reason", reason)
     verdict = "RUN" if run else ("FAIL" if exit_code else "SKIP")
@@ -124,14 +104,13 @@ def _decide(
 
 
 def sampled_in(run_id: str, percent: int) -> tuple[bool, int]:
-    """Stable pseudo-random draw in [0, 100) derived from the run id."""
     digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()
     draw = int(digest[:8], 16) % 100
     return draw < percent, draw
 
 
 def kaggle_client(token: str | None = None):
-    """An authenticated client, optionally for a NAMED account's token. `authenticate()` reads the credential from the environment, so selecting an account means putting that account's token there for the length of the call and putting back whatever was there before. The restore is not tidiness: the launcher further down this job reads `KAGGLE_API_TOKEN` for itself, and a probe that left the last-tried account's token behind would hand the pushing step a different account from the one this gate cleared."""
+    """Client for the given token's account; restores KAGGLE_API_TOKEN since the job's later launcher reads it."""
     from kaggle.api.kaggle_api_extended import KaggleApi
 
     if token is None:
@@ -153,7 +132,7 @@ def kaggle_client(token: str | None = None):
 
 
 def client_username(api) -> str | None:
-    """The account this client authenticated AS, from the client's own record. `_authenticate_with_access_token` introspects the token and stores the name it comes back with, so this is Kaggle's answer rather than ours. A kernel id carries its owner, so the pushing step needs the real username, and a hardcoded one silently belongs to whichever account happened to be first when it was written."""
+    """Ask Kaggle: a hardcoded name could belong to another account."""
     try:
         return api.config_values.get(api.CONFIG_NAME_USER) or None
     except Exception:  # noqa: BLE001
@@ -161,7 +140,6 @@ def client_username(api) -> str | None:
 
 
 def remaining_gpu_hours(api) -> dict:
-    """Exact remaining accelerator hours from Kaggle's own quota API."""
     resp = api.quota_view()
     quota = getattr(resp, "gpu_quota", None)
     if quota is None:
@@ -179,7 +157,7 @@ def remaining_gpu_hours(api) -> dict:
 
 
 def scaled_reserve(reserve_hours: float, total_hours: float, basis_hours: float) -> float:
-    """The reserve this account keeps for humans, in proportion to its size. `--reserve-hours` was calibrated against one account; applied flat to a smaller one it is a much bigger bite (20h out of a 30h plan is two thirds of it against one third of a 60h plan), so the SMALLER account would silently become the stricter one and take even less traffic than its weight already gives it. Scaling keeps "what fraction is kept back" the constant."""
+    """reserve_hours is calibrated for a basis_hours plan, so it scales with total_hours."""
     if basis_hours <= 0 or total_hours <= 0:
         return reserve_hours
     return round(reserve_hours * (total_hours / basis_hours), 3)
@@ -191,7 +169,7 @@ def in_flight_for_commit(
     kind: str,
     slot: str = "1",
 ) -> str | None:
-    """The ref of a busy kernel of ours already running THIS commit, kind and slot, or None. The slot is part of the identity: a slot-1 kernel must not stand a slot-2 dispatch down, while a retry of the slot-2 run itself must be. Asked of every account surveyed, not only the one picked: a handover lands a retry on the other account, whose GPU job collects with only its own token and would see nothing in flight."""
+    """Ask every account: a handover can land a retry on another one."""
     sha = (head_sha or "").strip().lower()
     slot = str(slot or "1").strip()
     if not sha or not kind:
@@ -211,7 +189,7 @@ def in_flight_for_commit(
 
 
 def weighted_pick(key: str, weights: dict[str, float]) -> tuple[str, float]:
-    """Deterministic weighted choice of account, keyed on the COMMIT under test (the run id when no commit is known). The commit rather than the run or the attempt: every run of one commit must land on the account already holding that commit's kernel, or the collector on the other account sees nothing in flight, dispatches a duplicate, and reaps nothing. Salted differently from `sampled_in` so the two draws off one run id are independent; without the salt one account would get a different SHARE of the forced runs than of the sampled ones."""
+    """Keyed on the commit so reruns land on the same account; salted unlike sampled_in."""
     ids = sorted(weights)
     total = sum(max(0.0, weights[i]) for i in ids)
     digest = hashlib.sha256(("account:" + key).encode("utf-8")).hexdigest()
@@ -234,7 +212,6 @@ def probe_account(
     reserve_hours: float,
     reserve_basis_hours: float,
 ) -> tuple[dict, object]:
-    """What this account can tell us before a single kernel is pushed. Returns (record, client): the record is JSON-safe and goes in the log and the job summary, while the client is kept only in memory for the survey that runs on whichever account is chosen. Every unusable answer gets a CODE rather than a sentence, because the fallback branches on it: parsing the human-readable reason would make the wording load bearing, and the wording is written for a person who did not cause the problem and cannot fix it."""
     record: dict = {"account": account_id, "env": env_name, "outcome": "ok"}
     token = os.environ.get(env_name)
     if not token:
@@ -255,7 +232,7 @@ def probe_account(
         record["detail"] = f"could not authenticate to Kaggle: {type(exc).__name__}"
         return record, None
 
-    # Refused rather than defaulted: the owner must come from the authenticated token.
+    # Never default the owner; it must come from the authenticated token.
     username = client_username(api)
     if not username:
         record["outcome"] = "username_unreadable"
@@ -289,7 +266,7 @@ def probe_account(
 
 
 def _as_naive_utc(value):
-    """Kaggle's timestamps, normalised so they can be compared at all."""
+    """Kaggle's naive timestamps are already UTC."""
     if not isinstance(value, datetime):
         return None
     if value.tzinfo is None:
@@ -306,13 +283,7 @@ def survey_kernels(
     budget_sec: float = SURVEY_BUDGET_SEC,
     clock = time.monotonic,
 ) -> dict:
-    """Status-check every kernel that could still be in flight.
-
-    Walks the account's kernels most-recently-run first and stops at the first that started longer ago than any session may last; see LOOKBACK_HOURS for why that is exhaustive. Returns the busy refs split by ownership, plus enough bookkeeping to tell "nothing is running" from "the question could not be answered":
-
-    ``busy``/``own``/``foreign`` are every in-flight kernel and its two disjoint halves, a kernel being ours when its slug carries OWN_KERNEL_PREFIX. ``complete`` says the walk ran off the end of the listing or reached an entry outside the window; False means the page cap or ``budget_sec`` stopped it first. ``out_of_budget`` says it stopped on wall clock, since being killed by the job timeout costs the runner and reports red while giving up inside the deadline reports an incomplete survey, which is a skip. ``surveyed``/``unreadable``/``gone`` count how many in-window kernels were status-checked, how many left their state genuinely unknown, and how many answered 404 (a deleted kernel rather than an unknown one); one unreadable status is not evidence of an idle account, so it is counted apart from the benign kind. See GONE_MARKERS.
-    """
-    # Naive UTC to match Kaggle; utcnow() is deprecated from 3.12.
+    """complete=False means idleness is unknown."""
     now = now or datetime.now(timezone.utc).replace(tzinfo = None)
     cutoff = now - timedelta(hours = lookback_hours)
     busy: list[str] = []
@@ -347,7 +318,6 @@ def survey_kernels(
             try:
                 status = str(getattr(api.kernels_status(ref), "status", ""))
             except Exception as exc:  # noqa: BLE001
-                # 404 frees the slot; any other error leaves the state unknown. See GONE_MARKERS.
                 if _looks_gone(exc):
                     gone += 1
                     print(f"[gate] status 404 for {ref}: already deleted", flush = True)
@@ -391,12 +361,6 @@ def concurrency_verdict(
     kernels_needed: int = KERNELS_PER_INVOCATION,
     allowed_foreign: int = ALLOWED_IN_FLIGHT_FOREIGN_KERNELS,
 ) -> tuple[bool, str]:
-    """Is the account idle enough? Returns (clear_to_launch, why not).
-
-    Two questions, in this order, because conflating them is how a workflow ends up either competing with a human or refusing capacity nobody wants. First, is anyone else using the account: any foreign kernel stands this job down, whatever the slot arithmetic says, which is stricter than Kaggle's cap requires and deliberate (see ALLOWED_IN_FLIGHT_FOREIGN_KERNELS). Second, are there enough free slots: ``kernels_needed`` is pushed against MAX_CONCURRENT_GPU_KERNELS, so its own leftovers count against it exactly as a stranger's would, since a half launch would report half its legs and the control/canary pair would have nothing to compare.
-
-    "No busy kernel was found" is worth acting on only if the search could have found one, so an unanswerable question is a skip.
-    """
     foreign = survey.get("foreign", survey["busy"])
     own = survey.get("own", [])
     if len(foreign) > allowed_foreign:
@@ -519,7 +483,7 @@ def main() -> int:
         "CI yields to it. See "
         "ALLOWED_IN_FLIGHT_FOREIGN_KERNELS before raising it",
     )
-    # Tri-state: None (unset), True (--soft-fail), False (--no-soft-fail). Exhaustion is soft only on True.
+    # Tri-state: None unset, True --soft-fail, False --no-soft-fail; exhaustion is soft only on True.
     ap.add_argument(
         "--soft-fail",
         dest = "soft_fail",
@@ -544,7 +508,7 @@ def main() -> int:
 
     label_name = args.label_name.strip().lower()
 
-    # Only the opt-in label counts as a request: GitHub fires `labeled` for every label.
+    # GitHub fires `labeled` for every label; only the opt-in label counts.
     action = args.event_action.strip().lower()
     if action == "labeled":
         applied = args.event_label.strip().lower()
@@ -594,7 +558,6 @@ def main() -> int:
     # Before any network call: the Kaggle client has no timeout of its own.
     socket.setdefaulttimeout(SOCKET_TIMEOUT_SEC)
 
-    # Quotas are read before the draw, which is weighted by them.
     probes: dict[str, dict] = {}
     clients: dict[str, object] = {}
     for index, env_name in enumerate(account_envs, start = 1):
@@ -657,7 +620,6 @@ def main() -> int:
             )
         return surveys[account_id]
 
-    # Check every account for an in-flight kernel of this commit before choosing one.
     slot = str(args.slot or "1").strip()
     if args.head_sha and args.kind:
         for account_id in order:

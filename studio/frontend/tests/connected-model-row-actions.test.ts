@@ -46,7 +46,6 @@ test("a connected row draws its badges through ModelRow", () => {
 });
 
 test("capabilities are keyed by the provider's own model id", () => {
-  // `model.id` is the external:: address and `model.name` is rewritten by OpenRouter.
   assert.match(
     pickers,
     /parseExternalModelId\(model\.id\)\?\.modelId \?\? model\.name/,
@@ -74,7 +73,6 @@ test("modality comes from the resolvers the app already has", () => {
     marks,
     /imageGen: providerSupportsBuiltinImageGeneration\(\s*providerType,\s*modelId,\s*baseUrl,\s*apiType,\s*\),/,
   );
-  // Audio is withheld: the attachment adapter only knows loaded local models.
   assert.match(marks, /audio: false,/);
   assert.doesNotMatch(marks, /includes\("audio"\)/);
   const audioAdapter = readSrc("features/chat/audio-attachment-adapter.ts");
@@ -106,8 +104,6 @@ test("connected pins are a separate list from the On Device ones", () => {
   assert.doesNotMatch(pickers, /togglePinned\(model\.id\)/);
   assert.doesNotMatch(pickers, /pinKey\(model\.id\)/);
   assert.match(pickers, /onToggle: \(\) => togglePinnedConnected\(model\.id\)/);
-  // Toggles and drag commits rebase on the stored list, since writes replace it whole.
-  // Behaviour is tested in pinned-connected-models-reorder.test.ts.
   assert.match(
     connectedPins,
     /const next = rebaseOnStored\(state\.pinned\);\s*writePinned\(next\);/,
@@ -187,7 +183,6 @@ test("the row menu carries the connected actions", () => {
   for (const label of ["Model info", "Copy model ID"]) {
     assert.match(pickers, new RegExp(`label: "${label}"`));
   }
-  // navigator.clipboard is undefined in the desktop shell and over plain HTTP.
   assert.match(
     pickers,
     /if \(await copyToClipboard\(providerModelId\)\) \{\s*toast\.success/,
@@ -267,7 +262,6 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(settingsDialog, /setRememberedParamsForModel\(checkpointId, \{/);
   assert.doesNotMatch(settingsDialog, /localStorage/);
-  // Patch only touched fields; null means untouched.
   assert.match(settingsDialog, /const systemPrompt = promptDraft \?\? remembered\?\.systemPrompt \?\? "";/);
   assert.match(
     settingsDialog,
@@ -337,6 +331,10 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
     localLoad,
     /const existingReasoningEffort =\s*\(pinHoldsLiveEffort\(\) \? takeEffortDisplacedByPin\(\) : null\) \?\?\s*useChatRuntimeStore\.getState\(\)\.reasoningEffort;/,
   );
+  assert.match(
+    localLoad,
+    /reloadingSameModel\s*\? null\s*: localReasoningEffort\(\s*\[loadPath, modelId\],[\s\S]*?\)\) \?\?\s*reasoningEffortOnLoad\(/,
+  );
   const statusApply = readSrc("features/chat/lib/apply-inference-status-to-store.ts");
   assert.match(
     statusApply,
@@ -344,10 +342,9 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     statusApply,
-    /\? reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
+    /localReasoningEffort\([\s\S]*?\) \?\?\s*reasoningEffortOnLoad\(\s*effortToClamp,\s*reasoningEffortLevels,\s*status\.reasoning_effort_default,\s*hydratingExistingModel &&\s*\(!options\.adoptingExistingServerModel \|\| !reasoningEffortSaved\(\)\),\s*\)\)\s*: clampLocalReasoningEffort\(effortToClamp\);/,
   );
   assert.doesNotMatch(chatPage, /takeEffortDisplacedByPin\(\) : null/);
-  // parseInt stops at "e", so 1e5 read as 1.
   assert.match(
     settingsDialog,
     /const typedCap = Math\.round\(Number\(maxTokens\.trim\(\)\)\);/,
@@ -383,7 +380,6 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(settingsDialog, /"Remember settings per model" is off/);
   assert.doesNotMatch(settingsDialog, /placeholder=/);
-  // Merges are per key, so a blank cap could not clear the stored value.
   assert.match(
     settingsDialog,
     /capDraft \?\? String\(clampCap\(remembered\?\.maxTokens \?\? chatMaxTokens\)\)/,
@@ -433,7 +429,7 @@ test("live effort edits use the shared runtime action", () => {
 test("a row with no heading over it still names its connection", () => {
   assert.match(pickers, /renderConnectedModelRow\(model, true\)/);
   assert.match(pickers, /renderConnectedModelRow\(model, !headed\)/);
-  assert.match(pickers, /<span className="block text-ui-10 mt-1">\s*\{model\.providerName\}/);
+  assert.match(pickers, /<span className="block text-ui-10 mt-1">\s*\{model\.description \?\? model\.providerName\}/);
   assert.doesNotMatch(pickers, /leadingSlot/);
   assert.match(
     pickers,
@@ -456,7 +452,6 @@ test("the store write merges per key and reaches the live params", () => {
     runtime,
     /\/\/ \/api\/chat\/settings request was out\.\s*saveSettingsPatch\(/,
   );
-  // Held as a patch: the wholesale overlay would drop the model's other settings.
   assert.match(
     runtime,
     /if \(!state\.settingsHydrated\) \{\s*modelParamEditsBeforeHydration\.set\(modelId, \{/,
@@ -523,7 +518,7 @@ test("a pinned reasoning effort wins, unless the catalogue withdrew it", () => {
   );
   assert.match(
     chatPage,
-    /\}, \[externalProvidersForChat, inferenceCheckpoint, settingsHydrated\]\);/,
+    /\}, \[externalProviders, inferenceCheckpoint, settingsHydrated\]\);/,
   );
   assert.doesNotMatch(chatPage, /const anthropicTopEffort =/);
 });
@@ -543,7 +538,6 @@ test("the info box is a dialog, so it is wide enough and closable", () => {
 });
 
 test("a row's name starts where its heading's label does", () => {
-  // ml-4 + pl-3.5 must sum to 30px to align with the heading label.
   assert.match(
     pickers,
     /cn\(downloadedRowShellClassName\(isSelected\), "ml-4"\)/,
@@ -576,7 +570,6 @@ test("reasoning is read through the resolver the composer uses", () => {
   const settingsDialog = readSrc(
     "features/model-picker/components/model-selector/connected-model-settings-dialog.tsx",
   );
-  // Not the catalogue directly: `openai_codex` is not a models.dev namespace.
   for (const source of [infoDialog, settingsDialog]) {
     assert.match(
       source,
@@ -633,7 +626,6 @@ test("a served catalogue cannot take away a context window it has no field for",
   } as never);
   assert.equal(resolveModelCatalogEntry("openai", "gpt-4-turbo")?.contextLength, 999_999);
 
-  // A backend payload without context must not erase the bundled window.
   setModelsDevCatalog({
     fetched_at: Date.now(),
     providers: { openai: { "gpt-4-turbo": { input: ["text"] } } },
@@ -648,7 +640,6 @@ test("connection saves write back the live store, not the render snapshot", () =
     providersDialog,
     /onProvidersChange\(\[\s*\.\.\.useExternalProvidersStore\.getState\(\)\.providers\.filter\(/,
   );
-  // Saving and deleting also cover a switched-off row, so they read both lists from one live snapshot.
   assert.match(
     providersDialog,
     /const store = useExternalProvidersStore\.getState\(\);\s*const withEdit =[\s\S]{0,400}?onProvidersChange\(withEdit\(store\.providers\)\);/,

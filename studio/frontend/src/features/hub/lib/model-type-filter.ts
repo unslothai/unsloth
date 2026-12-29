@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Capability filter for the On Device list; shares Discover's detection so both panels match.
-
 import type {
   CachedInventoryRow,
   LocalInventoryRow,
@@ -20,7 +18,6 @@ function rowName(row: CachedInventoryRow | LocalInventoryRow): string {
     : `${row.id} ${row.repoId}`;
 }
 
-/** No picks means every capability. */
 export function matchesInventoryCapabilities(
   row: CachedInventoryRow | LocalInventoryRow,
   picks: readonly HubCapabilityFilter[],
@@ -28,13 +25,12 @@ export function matchesInventoryCapabilities(
   if (picks.length === 0) {
     return true;
   }
-  // Honor the row's own vision flag before falling back to tag detection.
   if (picks.includes("vision") && row.capabilities.supportsVision) {
     return true;
   }
   const tags = row.tags ?? undefined;
   const id = rowName(row);
-  // A diffusion GGUF this host cannot build still makes images or video.
+  // A diffusion GGUF unbuildable here still makes images or video.
   const task =
     row.task === "image-diffusion-unsupported"
       ? isVideoFamilyName(id)

@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""from_pretrained(offload_layers = "auto") under a DDP launch. No GPU needed; extracted with ast."""
 
 import ast
 import importlib.util
@@ -55,8 +43,7 @@ def _extract(
             }
         elif isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in assigns:
             out.append(ast.get_source_segment(src, node))
-    # With `provided` (the names the exec namespace supplies), a module constant or helper the extracted code
-    # reads but these lists leave out fails here by name instead of as a NameError deep in a test.
+    # Fails by name when extracted code reads a module global these lists leave out.
     missing = (
         []
         if provided is None
@@ -100,7 +87,6 @@ class _Plan:
 
 @pytest.fixture
 def resolve(monkeypatch):
-    """resolve_auto_block_swap over a fabricated CUDA, planner and launcher env."""
     for key in (
         "ACCELERATE_USE_FSDP",
         "FSDP_VERSION",
@@ -186,7 +172,6 @@ def resolve(monkeypatch):
 
 
 def test_a_ddp_rank_plans_its_own_card(resolve):
-    """torchrun gives each rank {"": "cuda:LOCAL_RANK"}: plan that card, keep the embedding on it."""
     resolve.distributed = True
     layers, device_map, embedding = resolve.fn({"": "cuda:1"}, offload_embedding = True)
     assert (layers, device_map, embedding) == (6, {"": 1}, False)
@@ -197,7 +182,6 @@ def test_a_ddp_rank_plans_its_own_card(resolve):
 
 @pytest.mark.parametrize("device_map, card", [(1, 1), ("cuda:1", 1)])
 def test_a_ddp_rank_plans_a_bare_card_map(resolve, device_map, card):
-    """device_map = 1 or "cuda:1" (no dict) is the same single-card load as {"": "cuda:1"}."""
     resolve.distributed = True
     layers, out_map, embedding = resolve.fn(device_map)
     assert (layers, out_map, embedding) == (6, {"": card}, False)
@@ -245,7 +229,6 @@ def test_ddp_never_plans_a_multi_gpu_split_or_a_non_cuda_map(resolve, device_map
 
 
 def test_a_single_process_still_offers_the_embedding(resolve):
-    """Unchanged outside a distributed launch."""
     resolve.fn({"": "cuda:0"}, offload_embedding = True)
     assert resolve.calls[0]["offload_embedding"] is True
 
@@ -347,7 +330,6 @@ def test_ignore_list_names_the_frozen_decoder_weights_of_the_wrapped_model(monke
         name for name, p in params.items() if ".layers." in name and not p.requires_grad
     }
     assert set(added) == frozen_layer_params
-    # Embedding, final norm and lm_head stay synced; the rotary entry survives the merge.
     assert not any(
         "embed_tokens" in n or "lm_head" in n or n.endswith("model.norm.weight") for n in added
     )
@@ -358,7 +340,6 @@ def test_ignore_list_names_the_frozen_decoder_weights_of_the_wrapped_model(monke
 
 
 def test_ignore_list_is_the_same_whatever_this_rank_swapped(monkeypatch):
-    """Rank 0 swapped layer 2, rank 1 nothing: both must hand DDP the same list."""
     ns = _ignore_helpers(monkeypatch)
     swapped, resident = _tiny_peft_model(), _tiny_peft_model()
     for p in swapped.base_model.model.model.layers[2].parameters():
@@ -386,7 +367,6 @@ def test_mark_follows_the_loaders_ddp_decision(monkeypatch):
 
 
 def test_ddp_auto_launch_needs_ddp_and_one_card(resolve, monkeypatch):
-    """A launch already showing FSDP / DeepSpeed keeps main's fallback."""
     launch = resolve.ns["ddp_auto_block_swap_launch"]
     assert not launch({"": "cuda:0"})
     resolve.distributed = True
@@ -466,8 +446,7 @@ def test_a_sharded_trainer_refuses_an_auto_swap(monkeypatch, backend):
 
 @pytest.mark.parametrize("backend", ["fsdp", "deepspeed"])
 def test_a_sharded_trainer_refuses_an_explicit_swap(monkeypatch, backend):
-    """offload_layers = N must not reach FSDP / DeepSpeed either: FSDP1 writeback fails on the
-    rebound placeholders ("Cannot writeback when the parameter shape changes")."""
+    """FSDP1 writeback fails on the rebound placeholders."""
     ns = _ignore_helpers(monkeypatch)
     check = ns["_block_swap_for_trainer_backend"]
     with pytest.raises(ValueError, match = r"offload_layers = 2 .*offload_layers = 0"):
@@ -479,7 +458,6 @@ def test_a_sharded_trainer_refuses_an_explicit_swap(monkeypatch, backend):
 
 
 def test_auto_declines_up_front_on_a_launch_that_shows_a_sharded_backend():
-    """A resolver veto or an FSDP / DeepSpeed launch neither swaps nor marks."""
     for name in ("llama.py", "vision.py"):
         src = open(os.path.join(MODELS, name), encoding = "utf-8").read()
         veto = src.index("_ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None")
@@ -554,7 +532,6 @@ def test_ignore_list_is_applied_when_from_pretrained_loads_an_adapter():
 
 
 def test_full_finetuning_never_ignores_a_trainable_weight(monkeypatch):
-    """Trainable decoder weights are refused, never ignored."""
     ns = _ignore_helpers(monkeypatch)
     model = _tiny_peft_model()
     for p in model.parameters():

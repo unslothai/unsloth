@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Under a streamed tier the LTX-2 VAE encoder waits on the host; ``vae.encode`` brings it to the card for the call
-only, and the VRAM floor no longer counts it."""
-
 from __future__ import annotations
 
 import types
@@ -21,8 +18,6 @@ def _env(monkeypatch):
 
 
 class AutoencoderKLLTX2Video(torch.nn.Module):
-    """Stand-in with the LTX-2 VAE's class name: an encoder used only by ``encode``, a decoder by ``decode``."""
-
     def __init__(self):
         super().__init__()
         self.encoder = torch.nn.Linear(256, 256, bias = False)  # 256 KiB fp32
@@ -36,7 +31,7 @@ class AutoencoderKLLTX2Video(torch.nn.Module):
 
 @pytest.fixture
 def card(monkeypatch):
-    """CPU stands in for the card: ``Module.to`` records where each module was sent, ``_module_device`` reads it."""
+    """CPU stands in for the card: Module.to only records the target device."""
     where: dict[int, str] = {}
     real_to = torch.nn.Module.to
 
@@ -70,11 +65,9 @@ def test_streamed_tier_parks_the_encoder_and_encode_brings_it_back_for_the_call(
     expected = x @ vae.encoder.weight.T
     got = vae.encode(x)
     assert torch.equal(got, expected)
-    assert vae.seen == [
-        "cpu"
-    ]  # the stand-in's tensors stay on CPU; the move itself is what is recorded
+    assert vae.seen == ["cpu"]
     assert _encoder_device(vae, card) == "cpu"
-    # a later move back onto the card is undone by the next call (the request guard runs it), wrapper not stacked
+    # The next call undoes a move back to the card, without stacking the wrapper.
     vae.encoder.to("cuda:0")
     wrapped = vae.encode
     assert L.park_ltx2_vae_encoder(pipe, "streaming") == 256 * 256 * 4
@@ -134,10 +127,9 @@ def test_vram_floor_leaves_out_a_parked_encoder(monkeypatch):
             offload_policy = policy, stream_text_encoders = True, stream_transformer = True
         )
 
-    # streaming: decoder only (8) plus the largest streamed unit (12); the decode phase holds the decoder alone
+    # Streaming: decoder (8) plus largest streamed unit (12); the decode phase holds only the decoder.
     assert _video_offload_vram_floor_mib(pipe, plan("streaming")) == 20
     assert _video_offload_vram_floor_mib(pipe, plan("streaming"), phase = "decode") == 8
-    # whole-module offload is unchanged: the largest component, encoder included
     assert _video_offload_vram_floor_mib(pipe, plan("model")) == 14
     monkeypatch.setenv(L.LTX2_PARK_VAE_ENCODER_ENV, "0")
     assert _video_offload_vram_floor_mib(pipe, plan("streaming")) == 26
@@ -145,7 +137,6 @@ def test_vram_floor_leaves_out_a_parked_encoder(monkeypatch):
 
 
 def test_a_failed_onload_sends_the_whole_encoder_back_to_the_host(monkeypatch):
-    """An OOM on the second tensor must not leave the encoder split across host and card."""
     vae = AutoencoderKLLTX2Video()
     vae.encoder = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     where: dict[int, str] = {}
@@ -172,12 +163,10 @@ def test_a_failed_onload_sends_the_whole_encoder_back_to_the_host(monkeypatch):
     assert {where[id(m)] for m in vae.encoder.modules()} == {"cpu"}
     with pytest.raises(torch.OutOfMemoryError):
         vae.encode(torch.randn(1, 4))
-    # the first layer had reached the card: the finally sent the whole encoder back
     assert {where[id(m)] for m in vae.encoder.modules()} == {"cpu"}
 
 
 def test_an_image_conditioned_request_keeps_the_encoder_on_the_card_for_the_request(card):
-    """One move per request, none per call; floor counts the encoder; text-only re-parks it."""
     vae = AutoencoderKLLTX2Video()
     vae.encoder = torch.nn.Module()
     vae.encoder.register_buffer("w", torch.zeros(3 << 19, dtype = torch.bfloat16))  # 3 MiB
@@ -193,16 +182,14 @@ def test_an_image_conditioned_request_keeps_the_encoder_on_the_card_for_the_requ
         L.unpark_ltx2_vae_encoder(pipe, "streaming")
     finally:
         torch.nn.Module.to = real
-    assert trail == []  # already on the card: no move
+    assert trail == []
     L.park_ltx2_vae_encoder(pipe, "streaming")
     assert _encoder_device(vae, card) == "cpu"
-    # tiers that never park: nothing to count
     assert L.unpark_ltx2_vae_encoder(pipe, "none") == 0
 
 
 def test_a_request_wide_onload_that_fails_partway_leaves_the_encoder_whole_on_the_host(monkeypatch):
-    """An OOM on the second child of the image-conditioned request's move: the encoder must not stay split (the encode
-    wrapper would then skip its move and fail on mixed devices); it goes back to the host and moves per call."""
+    """A split encoder would make the encode wrapper skip its move and hit mixed devices."""
     vae = AutoencoderKLLTX2Video()
     vae.encoder = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     where: dict[int, str] = {}
@@ -230,7 +217,6 @@ def test_a_request_wide_onload_that_fails_partway_leaves_the_encoder_whole_on_th
     fail["armed"] = True
     assert L.unpark_ltx2_vae_encoder(pipe, "streaming") == 0  # 2 tiny Linears: under 1 MiB
     assert {where[id(m)] for m in vae.encoder} == {"cpu"}
-    # the per-call wrapper still sees a parked encoder: it moves the whole encoder and sends it back
     fail["armed"] = False
     vae.encode(torch.randn(1, 4))
     assert {where[id(m)] for m in vae.encoder} == {"cpu"}

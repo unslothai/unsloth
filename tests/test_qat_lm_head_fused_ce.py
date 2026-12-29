@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused CE reads lm_head.weight directly, so it must apply the same TorchAO QAT fake quantization as
-lm_head.forward(): the activation fake quantizer on the hidden states and the weight fake quantizer on
-the weight. NVFP4 / MX QAT linears fake-quantize inside forward() and must take the unfused path."""
+"""Fused CE reads lm_head.weight directly, so it must apply lm_head's QAT fake quantization."""
 
 import inspect
 
@@ -67,7 +65,6 @@ def test_fused_inputs_match_lm_head_forward(scheme):
     x = torch.randn(2, 5, DIM)
     hidden_states, weight = llama.fake_quantize_lm_head_inputs(lm_head, x, lm_head.weight)
     expected = lm_head(x)
-    # Without the fake quantizers the plain weight gives different logits, so the check can fail.
     assert not torch.equal(torch.nn.functional.linear(x, lm_head.weight), expected)
     torch.testing.assert_close(
         torch.nn.functional.linear(hidden_states, weight), expected, rtol = 0, atol = 0
@@ -76,7 +73,7 @@ def test_fused_inputs_match_lm_head_forward(scheme):
 
 
 def test_activation_fake_quant_sees_head_dtype():
-    # A trained lm_head is upcast to fp32 while fp16 hidden states arrive; forward() sees them cast.
+    # A trained lm_head is fp32 while fp16 hidden states arrive; forward() sees them cast.
     lm_head = _qat_head("int8-int4")
     x = torch.randn(2, 5, DIM).half()
     hidden_states, weight = llama.fake_quantize_lm_head_inputs(lm_head, x, lm_head.weight)

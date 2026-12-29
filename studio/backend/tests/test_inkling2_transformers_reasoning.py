@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 message protocol on the transformers path; pure string tests, no model."""
-
 import json
 import sys
 from types import SimpleNamespace
@@ -24,7 +22,7 @@ from core.inference.chat_template_helpers import (  # noqa: E402
 )
 from core.inference.native_tool_tokens import reasoning_control_tokens  # noqa: E402
 
-# The assistant branch of the released Inkling 2 chat template, trimmed to what detection reads.
+# The released Inkling 2 template's assistant branch, trimmed to what detection reads.
 INKLING_TEMPLATE = (
     '{%- set role_token = {"user": "<|message_user|>", "assistant": "<|message_model|>"} -%}'
     "{%- for message in messages -%}"
@@ -43,7 +41,7 @@ def _stream(normalizer, chunks):
 
 
 def _token_chunks(text):
-    """One chunk per special token or word, the way the streamer hands them over."""
+    """One chunk per special token or word, as the streamer hands them over."""
     out, i = [], 0
     while i < len(text):
         if text.startswith("<|", i):
@@ -62,7 +60,7 @@ def test_template_selects_the_inkling_markers():
     assert set(MARKERS) <= reasoning_control_tokens(MARKERS)
     assert {"<|message_model|>", "<|content_text|>"} <= reasoning_control_tokens(MARKERS)
     assert isinstance(make_reasoning_normalizer(MARKERS), InklingMessageNormalizer)
-    # The orchestrator has no tokenizer: the forwarded template decides, and only Inkling's does.
+    # The orchestrator has no tokenizer, so the forwarded template decides.
     assert replays_reasoning_content(None, {"chat_template_info": {"template": INKLING_TEMPLATE}})
     assert not replays_reasoning_content(None, {"chat_template_info": {"template": "<think>"}})
     # An override renders, so the cached native Inkling template must not turn the split on.
@@ -140,7 +138,6 @@ def test_answer_ending_in_the_tool_name_keeps_it_after_healing():
     events = heal_openai_message_events({"role": "assistant", "content": text}, {"python"})
     assert events[0] == ("text", "I will check that with python")
     assert events[1][0] == "tool_call" and events[1][1]["function"]["name"] == "python"
-    # Raw streams still lose the echoed name at a message boundary.
     for prefix in ("", "Red<|end_message|>", "Hi<|end_message|><|message_model|>"):
         raw_call = (
             prefix + 'python<|content_invoke_tool_json|>{"name":"python","args":{}}<|end_message|>'
@@ -217,7 +214,6 @@ def test_thought_spans_locate_only_the_channel_thought(raw, thought):
         out = ""
         for i in range(0, len(raw), size):
             out += normalizer.feed(raw[i : i + size])
-            # Each snapshot's spans must already cover all of the thought written so far.
             for at, length in normalizer.thought_spans:
                 assert out[at : at + 7] == "<think>"
                 assert len(out) - at - 7 >= length

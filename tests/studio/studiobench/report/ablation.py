@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Calibration prints first and can end the section; arms are never quoted alone, only differences."""
+"""Calibration prints first and can end the section; arms are quoted only as differences."""
 
 from __future__ import annotations
 
@@ -71,8 +71,6 @@ def render_interactions(result: BatchResult) -> str:
 
 
 def render_arm_verdicts(result: BatchResult) -> str:
-    """Every arm's status, including the ones whose numbers are not usable."""
-
     lines = ["ARM VERDICTS (no arm's absolute cost is quoted; only adjacent differences are)"]
     if not result.outcomes:
         lines.append("  no arms were run")
@@ -98,8 +96,6 @@ def render_arm_verdicts(result: BatchResult) -> str:
 
 
 def render_batch(result: BatchResult, *, include_decision_table: bool = True) -> str:
-    """The whole ablation section for one rung, in the only order it may be read."""
-
     sections: list[str] = []
     title = f"ABLATION at {result.rung_tokens:,} tokens"
     sections.append(title + "\n" + "=" * len(title))
@@ -140,7 +136,7 @@ def render_batch(result: BatchResult, *, include_decision_table: bool = True) ->
 
 
 def render_fix_implications(result: BatchResult, *, top_n: int = 3) -> str:
-    """Steps ranked by size; a bound-only step cannot outrank a point estimate of the same size."""
+    """A bound-only step cannot outrank a point estimate of the same size."""
 
     by_mechanism: dict[str, list[tuple[str, float, bool]]] = {}
     for route in result.routes:
@@ -171,7 +167,7 @@ def render_fix_implications(result: BatchResult, *, top_n: int = 3) -> str:
         bound_only = any(bound for _, _, bound in measurements)
         prefix = "<= " if bound_only else ""
         if len(values) > 1 and max(values) - min(values) > 1e-9:
-            # Print the whole spread, not just the largest: the spread is the interaction term.
+            # Print the whole spread: it is the interaction term.
             spread = ", ".join(
                 f"{route_id} {value:.3f}" for route_id, value, _ in sorted(measurements)
             )

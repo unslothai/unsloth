@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The nearest-family fallback makes newer cards (sm90, sm100, ...) INT8 attention candidates, also as the secondary
-card of a multi-GPU load. A candidate card must never serve the kernel on less evidence than a listed one: every
-card probes before any processor is enabled (a failed probe leaves nothing half-installed), every card that serves
-the kernel under Auto has its own race, the fallback is offered only for an arch the installed NVRTC can target,
-and a listed card reads its device facts once. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -18,7 +12,7 @@ from core.inference import diffusion_int8_attention as I
 from core.inference import diffusion_int8_attention_cuda as C
 from core.inference import diffusion_multigpu as mg
 
-CAPS = {0: (8, 9), 1: (9, 0)}  # an Ada load card and a newly eligible H100 secondary
+CAPS = {0: (8, 9), 1: (9, 0)}
 
 
 @pytest.fixture(autouse = True)
@@ -61,7 +55,6 @@ def _dit(n: int = 2) -> torch.nn.Module:
 
 
 def _mixed_cards(monkeypatch):
-    """cuda:0 sm89 + cuda:1 sm90 in one selection; the real implementation() / fallback decide what serves."""
     from core.inference import rocm_bf16
 
     def cap(
@@ -93,7 +86,7 @@ def _mixed_cards(monkeypatch):
     monkeypatch.setattr(
         mg, "current_selection", lambda: mg.MultiGpuSelection(primary = 0, secondaries = (1,))
     )
-    assert I.implementation(1, 64) == "cuda"  # the fallback makes the H100 a candidate
+    assert I.implementation(1, 64) == "cuda"
 
 
 def _enabled(dit) -> list:
@@ -105,7 +98,6 @@ def _serves(
     card: int,
     tokens: int = 4096,
 ) -> bool:
-    """Whether the processor routes a call of ``tokens`` tokens on ``card`` to the kernel (its own floors)."""
     query = types.SimpleNamespace(shape = (1, tokens, 2, 64), device = torch.device("cuda", card))
     return I.takes_int8(proc, query)
 
@@ -123,11 +115,8 @@ def _fake_qkv(index: int, tokens: int = 4096):
     return shim, shim, shim
 
 
-# ---------------------------------------------------------- 1. a secondary probe out of memory declines that card only
 @pytest.mark.parametrize("auto_floor", [True, False])
 def test_secondary_probe_oom_declines_only_that_card(monkeypatch, auto_floor):
-    """An OOM in the secondary's probe keeps that card on the incumbent; the load card's passing route installs (a
-    nonzero count, so H3 video also installs its exact start)."""
     _mixed_cards(monkeypatch)
 
     def probe(device, dtype, heads, head_dim, *a, **k):
@@ -150,9 +139,7 @@ def test_secondary_probe_oom_declines_only_that_card(monkeypatch, auto_floor):
         assert _serves(m.processor, 0) and not _serves(m.processor, 1)
 
 
-# -------------------------------------------------------------------------- 2. every serving card has its own race
 def _accepting_verdict(device, dtype, heads, hd, *a, **k):
-    """The accuracy check passes on every card (the race is the floor's)."""
     I._VERIFIED.add((torch.device(device).index, int(hd), str(dtype), "cuda"))
     return {"ok": True, "ms": {}, "min_tokens": 0, "impl": "cuda"}
 
@@ -166,7 +153,7 @@ def test_auto_races_the_secondary_and_keeps_it_native_when_it_loses(monkeypatch)
         raced.append(card)
         I._VERIFIED.add((card, int(hd), str(dt), "cuda"))
         found = {"ok": True, "ms": {}, "impl": "cuda", "min_tokens": 0 if card == 0 else None}
-        return found, (1024 if card == 0 else None)  # the H100 loses its race
+        return found, (1024 if card == 0 else None)
 
     monkeypatch.setattr(I, "verdict", _accepting_verdict)
     dit = _dit()
@@ -189,13 +176,12 @@ def test_auto_secondary_keeps_its_own_floor(monkeypatch):
     dit = _dit()
     assert I.install_int8_attention(dit, device = "cuda:0", dtype = torch.bfloat16, floor = floor) == 2
     proc = dit.blocks[0].processor
-    assert not _serves(proc, 1, 4096)  # under the H100's own floor
+    assert not _serves(proc, 1, 4096)
     assert _serves(proc, 1, 8192)
     assert _serves(proc, 0, 4096)
 
 
 def test_forced_install_keeps_the_accuracy_only_secondary_check(monkeypatch):
-    """On (forced): no race anywhere, the op serves every card whose accuracy check passed, as before."""
     _mixed_cards(monkeypatch)
     timed = []
 
@@ -222,8 +208,7 @@ def test_forced_install_keeps_the_accuracy_only_secondary_check(monkeypatch):
 
 
 def test_forced_install_keeps_a_secondary_that_ran_out_of_memory_on_its_incumbent(monkeypatch):
-    """On (forced): a secondary whose probe verified the kernel and then ran out of memory (the long check) declines;
-    the op's verification alone must not serve it."""
+    """The op's verification alone must not serve a secondary whose long check ran out of memory."""
     _mixed_cards(monkeypatch)
 
     def probe(device, dtype, heads, hd, *a, **k):
@@ -241,7 +226,6 @@ def test_forced_install_keeps_a_secondary_that_ran_out_of_memory_on_its_incumben
         assert not _serves(m.processor, 1), "INT8 served on a forced secondary that declined"
 
 
-# --------------------------------------------------------------------------------------- 3. the NVRTC toolchain gate
 _NVRTC_12_6 = {75, 80, 86, 87, 89, 90}
 _NVRTC_13_0 = {75, 80, 86, 87, 89, 90, 100, 103, 110, 120, 121}
 
@@ -285,7 +269,6 @@ def test_unreadable_nvrtc_blocks_only_the_fallback(monkeypatch):
     assert I.nearest_kernel_config((8, 9), 128)[1] == I.KERNEL_CONFIGS[(8, 9)][128]
 
 
-# -------------------------------------------------------------------------- 4. GPU tests see the fallback cards
 def test_cuda_config_helper_follows_the_fallback(monkeypatch):
     import importlib.util
     from pathlib import Path
@@ -311,7 +294,6 @@ def test_cuda_config_helper_follows_the_fallback(monkeypatch):
     assert T._cuda_config(128) == I.KERNEL_CONFIGS[(8, 9)][128]
 
 
-# ------------------------------------------------------------------------------ 5. device facts read once per card
 def test_a_listed_card_reads_its_device_facts_once(monkeypatch):
     from core.inference import rocm_bf16
 
@@ -337,9 +319,7 @@ def test_a_listed_card_reads_its_device_facts_once(monkeypatch):
     assert reads == {"cap": 1, "props": 0}, reads
 
 
-# ------------------------------------------------------- 6. a secondary's race loss gates serving, never validation
 def _losing_secondary_install(monkeypatch, incumbent = None):
-    """Install with the H100 secondary losing its own race; returns the DiT."""
     _mixed_cards(monkeypatch)
 
     def floor(dev, dt, heads, hd, fn, name):
@@ -356,22 +336,18 @@ def _losing_secondary_install(monkeypatch, incumbent = None):
 
 
 def test_a_secondary_race_loss_never_fails_that_cards_kernel_check(monkeypatch):
-    """The probe and the races call int8_attention: a serving floor there would raise inside the accuracy check,
-    and verdict() would record the card's kernel as failed for the process."""
+    """A serving floor in int8_attention would fail the accuracy check and mark the card's kernel failed."""
     dit = _losing_secondary_install(monkeypatch)
     monkeypatch.setattr(I, "_run", lambda *a, **k: "kernel ran")
     monkeypatch.setattr(I, "_fallback_card", lambda *a: False)  # shim operands
-    assert not _serves(dit.blocks[0].processor, 1)  # serving still declines on the losing card
-    assert I.unsupported_reason(*_fake_qkv(1)) is None  # the kernel check itself is never gated
+    assert not _serves(dit.blocks[0].processor, 1)
+    assert I.unsupported_reason(*_fake_qkv(1)) is None
     assert I.int8_attention(*_fake_qkv(1)) == "kernel ran"
     assert (1, 64) not in I._CUDA_FAILED
     assert I.implementation(1, 64) == "cuda"
 
 
-# ----------------------------------------------- 7. a declining secondary keeps its pinned 16-bit incumbent
 def test_a_losing_secondary_keeps_its_processors_own_16_bit_path(monkeypatch):
-    """A card that lost its race never reaches the op: the processor's own check routes the call to its 16-bit path
-    (its pinned backend, the incumbent the card raced against), never torch's unpinned attention inside the op."""
     dit = _losing_secondary_install(monkeypatch)
     for m in dit.blocks:
         assert not _serves(m.processor, 1, 1 << 20)
@@ -379,7 +355,6 @@ def test_a_losing_secondary_keeps_its_processors_own_16_bit_path(monkeypatch):
 
 
 def test_both_strided_processors_route_through_their_own_card_floors():
-    """FLUX.3's and H3's strided processors decide INT8 per call with the processor's own floors on the call's card."""
     import ast
     from pathlib import Path
 
@@ -415,11 +390,10 @@ def test_h3_exact_start_keeps_its_pinned_kernel_when_the_card_declines(monkeypat
     )
     before = dict(h3.EXACT_START_STATS)
     h3.int8_attention_exact_start_impl(*_fake_qkv(1), torch.zeros(1, dtype = torch.int32), 1)
-    assert ran == [1], ran  # the pinned kernel after the boundary, not unrestricted SDPA
+    assert ran == [1], ran
     assert h3.EXACT_START_STATS["int8"] == before["int8"], "a declined call counted as an INT8 call"
 
 
-# ------------------------------------------------- 8. the native fallback keeps V's dtype whatever autocast says
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 def test_native_fallback_dtype_matches_the_fake_under_autocast(dtype):
     q, k, v = (torch.randn(1, 16, 2, 64).to(dtype) for _ in range(3))
@@ -429,14 +403,12 @@ def test_native_fallback_dtype_matches_the_fake_under_autocast(dtype):
     assert eager.dtype == fake.dtype == dtype
 
 
-# ------------------------------------------ 9. a fallback card gives SDPA's output wherever an input is non-finite
 def _fallback_impl(
     monkeypatch,
     card: int = 1,
     capturing: bool = False,
 ):
-    """int8_attention_impl on CPU operands as if ``card`` (1: the H100, served by the fallback) took the call; the
-    kernel returns ones (finite whatever the inputs, as its quantisers make them)."""
+    """The fake kernel returns ones, finite whatever the inputs, as the real quantisers make them."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     _mixed_cards(monkeypatch)
@@ -482,8 +454,6 @@ def _qkv_with(case: str):
     ["-inf k component", "nan k", "nan v", "nan q", "+inf k", "inf v", "all -inf row"],
 )
 def test_a_fallback_card_matches_math_sdpa_on_non_finite_inputs(monkeypatch, case):
-    """Where any input is non-finite, a fallback card returns torch's (math) SDPA output exactly: non-finite where
-    SDPA is, finite where SDPA masks a -inf score. The kernel's quantisers cannot give that."""
     got, want, _ = _fallback_impl(monkeypatch)(*_qkv_with(case))
     assert torch.equal(torch.isfinite(got), torch.isfinite(want)), case
     assert torch.equal(torch.nan_to_num(got), torch.nan_to_num(want)), case
@@ -497,13 +467,12 @@ def test_a_fallback_card_keeps_the_kernel_on_finite_inputs(monkeypatch):
 
 
 def test_a_fallback_card_runs_sdpa_while_a_graph_records(monkeypatch):
-    """The finite check reads a flag on the host, which a CUDA graph cannot record: a recorded call runs SDPA."""
+    """The finite check reads a flag on the host, which a CUDA graph cannot record."""
     got, want, _ = _fallback_impl(monkeypatch, capturing = True)(*_qkv_with("finite"))
     assert torch.equal(got, want)
 
 
 def test_the_unguarded_entry_runs_sdpa_while_a_graph_records_on_a_fallback_card(monkeypatch):
-    """``int8_attention`` on a fallback card never reads the finite check on the host while a CUDA graph records."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     _mixed_cards(monkeypatch)
@@ -525,10 +494,9 @@ def test_the_unguarded_entry_runs_sdpa_while_a_graph_records_on_a_fallback_card(
 
 def test_a_listed_card_output_is_untouched_by_the_non_finite_check(monkeypatch):
     got, _, kernel_out = _fallback_impl(monkeypatch, card = 0)(*_qkv_with("nan k"))
-    assert torch.equal(got, kernel_out)  # sm89 is listed: as before
+    assert torch.equal(got, kernel_out)
 
 
-# ---------------------------------------------------- 10. the two-card GPU tests see newly eligible secondaries
 def test_two_card_gpu_tests_look_up_the_served_config():
     import ast
     from pathlib import Path
@@ -551,15 +519,11 @@ def test_two_card_gpu_tests_look_up_the_served_config():
         assert "device_config(" in seg and "kernel_config(" not in seg, seg[:200]
 
 
-# ------------------------------- 11. a secondary's race result belongs to its processor (route), not to a geometry
 def _named_install(
     monkeypatch,
     names: list,
     oom_on_secondary: bool = False,
 ):
-    """One DiT whose processors pin backends named in ``names``: on cuda:1 a "winner" incumbent loses to the kernel
-    and a "loser" one beats it (same heads, head dim and dtype)."""
-
     def floor(dev, dt, heads, hd, fn, name):
         card = torch.device(dev).index
         I._VERIFIED.add((card, int(hd), str(dt), "cuda"))
@@ -585,7 +549,7 @@ def test_processors_with_opposite_secondary_results_stay_independent(monkeypatch
     for dit in (first, second):
         for m in dit.blocks:
             assert _serves(m.processor, 1) == (m.processor._attention_backend == "winner")
-    # another load's plan reset never re-enables a card whose race lost on a still-installed processor
+    # A plan reset must not re-enable a lost card on a still-installed processor.
     I.forget_plans()
     for dit in (first, second):
         for m in dit.blocks:
@@ -593,8 +557,6 @@ def test_processors_with_opposite_secondary_results_stay_independent(monkeypatch
 
 
 def test_a_secondary_timed_race_oom_keeps_the_primary_installed(monkeypatch):
-    """Two listed cards (sm89 load card, sm80 secondary): an OOM only in the secondary's own timed race declines that
-    card; the load card's route installs, as it did before secondary races existed."""
     monkeypatch.setitem(CAPS, 1, (8, 0))
     _mixed_cards(monkeypatch)
     dit, count = _named_install(monkeypatch, ["winner"], oom_on_secondary = True)
@@ -603,7 +565,6 @@ def test_a_secondary_timed_race_oom_keeps_the_primary_installed(monkeypatch):
     assert proc._unsloth_int8 and _serves(proc, 0) and not _serves(proc, 1)
 
 
-# ------------------------------------------- 12. the sink race times what a fallback card serves (its input check)
 @pytest.mark.parametrize("fallback", [True, False])
 def test_the_sink_race_times_the_serving_check_on_a_fallback_card(monkeypatch, fallback):
     checks = []

@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GPU_INIT = REPO_ROOT / "unsloth" / "_gpu_init.py"
 
 SENTINEL = "UNSLOTH_FORCE_SINGLE_COMPILE_WORKER"
-ORIGINAL_THREADS = 32  # what determine_compile_threads() returns on a 32+ core host
+ORIGINAL_THREADS = 32  # determine_compile_threads() on a 32+ core host
 
 
 @pytest.fixture(scope = "module")
@@ -57,8 +57,7 @@ def test_guard_runs_after_unsloth_zoo_is_imported(gpu_init_source: str):
 
 
 def _install_fake_zoo(monkeypatch) -> dict:
-    """The zoo's post-import state in its real shapes: one shared dict re-exported by
-    several modules, per-model dicts, and a partial closing over the shared one."""
+    """Mimics zoo post-import state: shared dict re-exported, per-model dicts, a partial closing over it."""
     shared = {"epilogue_fusion": True, "compile_threads": ORIGINAL_THREADS}
     fused = {"triton.cudagraphs": True, "compile_threads": ORIGINAL_THREADS}
     no_combo = {"combo_kernels": False, "compile_threads": ORIGINAL_THREADS}

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Saved-layout tensor parallel resume with offloaded optimizer state: moments reach the host loader on the host,
-never all on the GPU first. CPU tests use a meta local shard as the GPU stand-in."""
+"""CPU tests use a meta local shard as the GPU stand-in."""
 
 import os
 import sys

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The temp scan walks one directory at a time, so an unreadable or vanished dir costs only itself."""
-
 from __future__ import annotations
 
 import os
@@ -22,12 +20,11 @@ pytestmark = pytest.mark.skipif(PWSH is None, reason = "needs PowerShell")
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# PowerShell's error formatter gutters wrapped continuation lines with "   | ".
+# PowerShell's error formatter gutters wrapped continuation lines with " | ".
 _GUTTER = re.compile(r"^\s*\|\s?")
 
 
 def _says(proc: subprocess.CompletedProcess, phrase: str) -> bool:
-    """Matches a phrase in PowerShell output after stripping ANSI colour codes, gutter bars and wrapping."""
     text = _ANSI.sub("", proc.stdout + proc.stderr)
     text = "\n".join(_GUTTER.sub("", line) for line in text.splitlines())
     return " ".join(phrase.split()) in " ".join(text.split())
@@ -44,7 +41,6 @@ def _run_pwsh(body: str) -> subprocess.CompletedProcess:
 
 
 def _scan(root: pathlib.Path, patterns: str = "'*.dll','*.cmdline'") -> dict[str, list[str]]:
-    """Runs Get-StudioTempSubtree under CI's preference, returning files and unread directories."""
     proc = _run_pwsh(
         f"$scan = Get-StudioTempSubtree -Root '{root}' -Patterns {patterns}\n"
         'foreach ($f in $scan.Files)  { Write-Output "FILE $f" }\n'
@@ -101,7 +97,6 @@ def test_an_unreadable_directory_costs_only_itself(tmp_path: pathlib.Path) -> No
 
 
 def test_the_scan_refuses_to_report_a_truncated_snapshot(tmp_path: pathlib.Path) -> None:
-    """Past the ceiling the scan must raise: a partial listing would read as a complete snapshot."""
     # The real 200000 ceiling is too big to build, so the test lowers it in the shipped source.
     text = SCRIPT.read_text(encoding = "utf-8")
     assert (
@@ -142,7 +137,6 @@ def test_the_scan_refuses_to_report_a_truncated_snapshot(tmp_path: pathlib.Path)
 
 
 def test_the_artifact_filter_still_selects_by_extension(tmp_path: pathlib.Path) -> None:
-    """Splitting the walk from the filter must not widen what counts as an artifact."""
     (tmp_path / "sub").mkdir()
     for name in ("a.dll", "b.cmdline", "c.rsp", "d.cs", "e.err", "f.out", "g.txt", "h.exe"):
         (tmp_path / "sub" / name).write_text("x")
@@ -166,7 +160,6 @@ def test_the_artifact_filter_still_selects_by_extension(tmp_path: pathlib.Path) 
 
 
 def test_no_recursive_listing_is_left_in_the_script() -> None:
-    """Fails if -Recurse returns to the script: the recursive listing threw when TEMP changed under it."""
     text = SCRIPT.read_text(encoding = "utf-8")
     # Strip comments and help blocks first: their prose names the removed shape.
     body, inside_help = [], False
@@ -193,14 +186,7 @@ def test_no_recursive_listing_is_left_in_the_script() -> None:
     ),
 )
 def test_an_unreadable_directory_is_reported_and_not_just_skipped(tmp_path: pathlib.Path) -> None:
-    """The gap has to reach the caller, because the caller subtracts two of these listings.
-
-    Skipping quietly is what makes the comparison lie: a directory unread at baseline and
-    readable afterwards hands every file already sitting in it to the "new since the action"
-    set, and an installer that compiled nothing is reported as having compiled. This asserts
-    the walk says which directory it could not read, which is what the caller needs to
-    withhold those paths.
-    """
+    """A dir unread only at baseline would make its old files look newly compiled."""
     (tmp_path / "locked").mkdir()
     (tmp_path / "locked" / "hidden.dll").write_text("x")
     (tmp_path / "open").mkdir()
@@ -226,7 +212,6 @@ def test_an_unreadable_directory_is_reported_and_not_just_skipped(tmp_path: path
     reason = "POSIX permissions only; see the walk control above.",
 )
 def test_a_directory_that_vanished_is_not_reported_as_unread(tmp_path: pathlib.Path) -> None:
-    """Vanished directories must not void a run; only present, unreadable ones count as unread."""
     scan = _scan(tmp_path / "never-existed")
     assert scan["files"] == [], scan
     assert scan["unread"] == [], (
@@ -236,7 +221,6 @@ def test_a_directory_that_vanished_is_not_reported_as_unread(tmp_path: pathlib.P
 
 
 def _shipped_left_expression() -> str:
-    """Lifts the $left assignment from the shipped script, so the test cannot pass against a stale copy."""
     text = SCRIPT.read_text(encoding = "utf-8")
     start = text.index("    $left = @(")
     end = text.index("\n    )\n", start) + len("\n    )\n")
@@ -250,7 +234,6 @@ def _shipped_left_expression() -> str:
 
 
 def test_the_unread_directories_are_withheld_from_the_new_artifact_set() -> None:
-    """Unread directories are withheld from new artifacts, or a baseline hole makes old files look new."""
     proc = _run_pwsh(
         "$before = New-Object 'System.Collections.Generic.HashSet[string]' "
         "([string[]]@(), [StringComparer]::OrdinalIgnoreCase)\n"
@@ -269,7 +252,6 @@ def test_the_unread_directories_are_withheld_from_the_new_artifact_set() -> None
 
 
 def test_the_same_comparison_still_reports_a_genuinely_new_file() -> None:
-    """Control: with no unread directories the same comparison must still report genuinely new files."""
     proc = _run_pwsh(
         "$before = New-Object 'System.Collections.Generic.HashSet[string]' "
         "([string[]]@(), [StringComparer]::OrdinalIgnoreCase)\n"
@@ -287,7 +269,6 @@ def test_the_same_comparison_still_reports_a_genuinely_new_file() -> None:
 
 
 def test_the_prefix_test_does_not_match_a_sibling_by_name() -> None:
-    """`C:\\t\\ab` is not under `C:\\t\\a`, and withholding it would hide a real artifact."""
     proc = _run_pwsh(
         r"Write-Output ('under=' + (Test-StudioPathUnder -Path 'C:\t\a\x.dll' -Directory 'C:\t\a'))"
         + "\n"
@@ -315,7 +296,6 @@ def test_the_prefix_test_does_not_match_a_sibling_by_name() -> None:
 
 
 def _shipped_coverage_check() -> str:
-    """Lifts the uncovered-directory loop and its throw from the shipped script, not a copy."""
     body = _measured_action_body()
     loop_start = body.index("    $uncovered = @()")
     loop_end = body.index("    $left = @(", loop_start)
@@ -330,7 +310,6 @@ def _shipped_coverage_check() -> str:
 
 
 def test_an_unreadable_root_with_a_watcher_on_it_does_not_void_the_run() -> None:
-    """An unreadable root that has a watcher on it still counts as covered, so the run is not voided."""
     proc = _run_pwsh(
         r"$unread = @('C:\t')" + "\n"
         r"$watchedRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]@('C:\t'), [StringComparer]::OrdinalIgnoreCase)"
@@ -345,7 +324,6 @@ def test_an_unreadable_root_with_a_watcher_on_it_does_not_void_the_run() -> None
 
 
 def test_an_unreadable_root_with_no_watcher_still_voids_the_run() -> None:
-    """Control: an unreadable root with no watcher must still void the run, or the fix would hide a hole."""
     proc = _run_pwsh(
         r"$unread = @('C:\t')" + "\n"
         "$watchedRoots = New-Object 'System.Collections.Generic.HashSet[string]' "
@@ -362,7 +340,7 @@ def test_an_unreadable_root_with_no_watcher_still_voids_the_run() -> None:
 
 
 def test_the_error_subscription_exists_and_condemns_its_root() -> None:
-    """A watcher that overflowed must not count as covering its root, or a missed compile reads clean."""
+    """An overflowed watcher must not count as covering its root, or a missed compile reads clean."""
     text = SCRIPT.read_text(encoding = "utf-8")
     assert "-EventName Error" in text, (
         "no Error subscription on the watcher, so an overflow is not observable at all and the "
@@ -376,7 +354,6 @@ def test_the_error_subscription_exists_and_condemns_its_root() -> None:
 
 
 def test_a_failed_watcher_root_is_dropped_from_the_coverage_set() -> None:
-    """Driven: the filter that builds $watchedRoots, read out of the shipped file."""
     text = SCRIPT.read_text(encoding = "utf-8")
     start = text.index("    $watchedRoots = New-Object")
     end = text.index("OrdinalIgnoreCase)", start) + len("OrdinalIgnoreCase)")
@@ -400,19 +377,7 @@ def test_a_failed_watcher_root_is_dropped_from_the_coverage_set() -> None:
 def test_an_inaccessible_directory_is_recorded_not_mistaken_for_a_deleted_one(
     tmp_path: pathlib.Path,
 ) -> None:
-    """An ACL denial must not read as "the directory is gone".
-
-    This is why the walk classifies the ERROR instead of probing the path. Measured under pwsh
-    with $ErrorActionPreference = 'Stop':
-
-        missing directory  ->  ItemNotFoundException, Test-Path returns $false
-        denied directory   ->  Test-Path THROWS "Access to the path ... is denied"
-
-    So a Test-Path probe both calls an unreadable directory deleted, dropping it silently out
-    of the comparison, and can raise from inside the catch that was meant to contain the
-    failure. Here the PARENT is denied, so the child cannot be enumerated or probed: the walk
-    must still report the child's parent as unread rather than skipping it.
-    """
+    """Test-Path throws on an ACL-denied directory under 'Stop', so the walk classifies the error."""
     outer = tmp_path / "denied"
     outer.mkdir()
     (outer / "inner").mkdir()
@@ -432,7 +397,6 @@ def test_an_inaccessible_directory_is_recorded_not_mistaken_for_a_deleted_one(
 
 
 def test_the_walk_classifies_the_error_and_never_probes_with_test_path() -> None:
-    """The shape that makes the row above possible, pinned so it cannot regress quietly."""
     text = SCRIPT.read_text(encoding = "utf-8")
     body = text[
         text.index("function Get-StudioTempSubtree") : text.index(
@@ -453,7 +417,6 @@ def test_the_walk_classifies_the_error_and_never_probes_with_test_path() -> None
 
 
 def test_a_missing_directory_is_still_not_recorded_as_unread(tmp_path: pathlib.Path) -> None:
-    """A missing directory must not be recorded as unread, or routine temp deletions void every run."""
     scan = _scan(tmp_path / "never-existed")
     assert scan["files"] == [] and scan["unread"] == [], (
         f"a missing directory was recorded as a gap, which voids runs for ordinary temp "
@@ -462,7 +425,6 @@ def test_a_missing_directory_is_still_not_recorded_as_unread(tmp_path: pathlib.P
 
 
 def test_the_classifier_answers_both_cases() -> None:
-    """Driven against the real helper: missing is gone, denied is not."""
     proc = _run_pwsh(
         "$missing = $null\n"
         "try { Get-ChildItem -LiteralPath '/nonexistent-xyz-123' -Force -ErrorAction Stop | Out-Null }\n"
@@ -482,13 +444,11 @@ def test_the_classifier_answers_both_cases() -> None:
 
 
 def _measured_action_body() -> str:
-    """Invoke-WithCompilerWatch, as shipped."""
     text = SCRIPT.read_text(encoding = "utf-8")
     return text[text.index("function Invoke-WithCompilerWatch") :]
 
 
 def test_the_action_failure_is_persisted_and_rethrown_before_the_scan_is_rejected() -> None:
-    """The action's failure is written and rethrown before the coverage void, so the real error survives."""
     body = _measured_action_body()
     write_error = body.index('"$stem-error.txt"')
     rethrow = body.index("if ($failure) { throw $failure }")
@@ -505,7 +465,6 @@ def test_the_action_failure_is_persisted_and_rethrown_before_the_scan_is_rejecte
 
 
 def test_the_coverage_check_no_longer_throws_from_inside_the_loop() -> None:
-    """The coverage check collects in the loop and throws only after evidence is written."""
     body = _measured_action_body()
     loop_start = body.index("foreach ($dir in $unread) {")
     loop_end = body.index("$left = @(", loop_start)
@@ -518,7 +477,7 @@ def test_the_coverage_check_no_longer_throws_from_inside_the_loop() -> None:
 
 
 def test_an_overflowed_watcher_voids_the_measurement_on_its_own() -> None:
-    """An overflowed watcher voids the measurement alone, since a compile can appear only as live events."""
+    """A compile can appear only as live events, so an overflowed watcher alone voids the run."""
     proc = _run_pwsh(
         "$unread = @()\n"
         "$watchedRoots = New-Object 'System.Collections.Generic.HashSet[string]' "
@@ -538,7 +497,6 @@ def test_an_overflowed_watcher_voids_the_measurement_on_its_own() -> None:
 
 
 def test_a_healthy_watcher_and_a_readable_sweep_still_pass() -> None:
-    """The control: voiding on watcher health must not void every ordinary run."""
     proc = _run_pwsh(
         "$unread = @()\n"
         "$watchedRoots = New-Object 'System.Collections.Generic.HashSet[string]' "
@@ -552,7 +510,6 @@ def test_a_healthy_watcher_and_a_readable_sweep_still_pass() -> None:
 
 
 def test_both_incompleteness_reasons_are_reported_together() -> None:
-    """One throw naming everything wrong, rather than whichever check happened to run first."""
     proc = _run_pwsh(
         r"$unread = @('C:\gap')" + "\n"
         "$watchedRoots = New-Object 'System.Collections.Generic.HashSet[string]' "

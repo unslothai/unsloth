@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Rotated INT8 frozen-base LoRA GEMMs (kernels/int8_lora.py) against fp64 references, on a CUDA GPU."""
-
 import math
 
 import pytest
@@ -60,7 +58,7 @@ def _inputs(
 
 
 def _emulate_fwd(x, wq, ws, H):
-    # The algorithm in fp64: rotated per-token codes of x, the weight's codes and scales, one fp64 GEMM.
+    # fp64 reference: rotated per-token codes of x, weight codes and scales, one GEMM.
     xq, xs = _rowq(_rot(x, H))
     return (xq @ wq.double().t()) * xs[:, None] * ws.double()[None, :]
 
@@ -102,12 +100,11 @@ def test_forward_and_dgrad_match_fp64(M, N, K, dtype):
     emu_dx = _emulate_dgrad(dy, wq, ws, H)
     assert _rel(y, emu_y) < 4e-3, _rel(y, emu_y)
     assert _rel(dx, emu_dx) < 4e-3, _rel(dx, emu_dx)
-    # Against the exact 16-bit linear: the quantization error itself, bounded.
+    # Against the exact linear: bounds the quantization error itself.
     ref_y = x.double() @ w.double().t()
     ref_dx = dy.double() @ w.double()
     assert _rel(y, ref_y) < 0.03, _rel(y, ref_y)
     assert _rel(dx, ref_dx) < 0.03, _rel(dx, ref_dx)
-    # The dequantized weight is the matrix both GEMMs approximate.
     wd = IL.dequantize_weight(wq, ws, torch.float32)
     assert _rel(wd, w.double()) < 0.01
 
@@ -129,19 +126,17 @@ def test_epilogue_delta_is_added_once(dtype):
 
 
 def test_negative_controls_fail():
-    """Flip checks: an unrotated activation, or a dgrad without the epilogue un-rotation, must be caught."""
     M, N, K = 1024, 1024, 2048
     x, w, dy = _inputs(M, N, K, torch.bfloat16, seed = 2)
     H = _h(x.device)
     wq, ws = IL.quantize_weight(w)
     ref_y = x.double() @ w.double().t()
-    xq, xs = _rowq(x.double())  # no rotation of x
+    xq, xs = _rowq(x.double())
     wrong = (xq @ wq.double().t()) * xs[:, None] * ws.double()[None, :]
     assert _rel(wrong, ref_y) > 0.5
     dq, ds = _rowq(dy.double() * ws.double()[None, :])
     wrong_dx = (dq @ wq.double()) * ds[:, None]  # rotated space, never un-rotated
     assert _rel(wrong_dx, dy.double() @ w.double()) > 0.5
-    # and the kernel output differs from those wrong answers by the same margin
     IL.clear_int8_lora_cache()
     assert _rel(IL.int8_lora_fwd(x, wq, ws), wrong) > 0.5
 
@@ -159,7 +154,7 @@ def test_activation_quant_is_shared_and_invalidated():
     c = IL.quantize_x(x.view(-1, K))
     assert IL.INT8_LORA_STATS["x_quant_shared"] == 1
     assert torch.allclose(c[1], a[1] * 2.0, rtol = 1e-6)
-    y = x.view(-1, K).clone()  # equal values, different tensor: requantized, not shared
+    y = x.view(-1, K).clone()
     IL.quantize_x(y)
     assert IL.INT8_LORA_STATS["x_quant_shared"] == 1
     with torch.inference_mode():
@@ -211,7 +206,6 @@ def test_state_routes_and_row_gate(monkeypatch):
     assert IL.INT8_LORA_STATS["fwd"] == 1 and IL.INT8_LORA_STATS["dgrad"] == 1
     ref = x.detach().double() @ lin.weight.double().t()
     assert _rel(y.detach(), ref.view(4, 512, -1)) < 0.03
-    # Below the row floor the 16-bit GEMM runs (kill-switch arm: 0 int8 calls).
     monkeypatch.setattr(IL, "_MIN_ROWS", 10**9)
     IL.reset_int8_lora_stats()
     y2 = lin(x)
@@ -261,7 +255,7 @@ _ARCHS = {"own": None, "sm80": (8, 0), "sm89": (8, 9)}
 
 
 def _use_arch(monkeypatch, name):
-    """Run the launch configuration of another GPU class on this GPU (its kernels and tiles run anywhere)."""
+    """Runs another GPU class's launch configuration on this GPU."""
     cap = _ARCHS[name]
     if cap is not None:
         monkeypatch.setitem(IL._ARCH, torch.cuda.current_device(), IL._arch_for(cap))
@@ -270,7 +264,6 @@ def _use_arch(monkeypatch, name):
 @pytest.mark.parametrize("arch", list(_ARCHS))
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_nan_rows_propagate(monkeypatch, dtype, arch):
-    """A NaN in one row of x / dY makes that output row NaN (as the 16-bit GEMM does) and leaves the others finite."""
     _use_arch(monkeypatch, arch)
     M, N, K = 512, 256, 512
     x, w, dy = _inputs(M, N, K, dtype, seed = 3)
@@ -295,7 +288,7 @@ def _same(a, b):
     "M,N,K", [(2048, 3072, 4096), (1000, 1000, 1024), (512, 20480, 512), (300, 512, 20480)]
 )
 def test_arch_configurations_are_bit_identical(monkeypatch, M, N, K, dtype):
-    """sm_80 / sm_89 configurations match this GPU's bits (N or K = 20480 keeps the two-pass kernels)."""
+    """N or K = 20480 keeps the two-pass kernels."""
     x, w, dy = _inputs(M, N, K, dtype, seed = 5)
     x[5, 9] = float("nan")
     dy[3, 7] = float("nan")
@@ -323,7 +316,6 @@ def test_arch_configurations_are_bit_identical(monkeypatch, M, N, K, dtype):
 
 
 def test_one_pass_kernels_stay_within_two_variants(monkeypatch):
-    """Every Qwen3 / Llama projection width compiles at most 2 variants of each one-pass quantization kernel."""
     if not hasattr(IL._int8_rowq1_kernel, "device_caches"):
         pytest.skip("this Triton keeps no per-device compile cache")
     monkeypatch.setitem(IL._ARCH, torch.cuda.current_device(), IL._arch_for((8, 9)))
@@ -341,8 +333,7 @@ def test_one_pass_kernels_stay_within_two_variants(monkeypatch):
 
 
 def test_cuda_graph_capture_requantizes_the_static_input():
-    """A warm-up call must not let capture reuse its cached quantization: replay with new data in the static
-    input has to give that data's result."""
+    """A warm-up call must not let CUDA graph capture reuse its cached quantization."""
     M, N, K = 2048, 1024, 2048
     x, w, _ = _inputs(M, N, K, torch.bfloat16, seed = 7)
     wq, ws = IL.quantize_weight(w)
@@ -389,7 +380,6 @@ def test_offloaded_small_rows_run_int8_without_rebuilding_the_weight(monkeypatch
     "x_dtype,amp_dtype", [(torch.bfloat16, torch.float16), (torch.float16, torch.bfloat16)]
 )
 def test_large_rows_follow_the_autocast_dtype(x_dtype, amp_dtype):
-    """Under autocast the converted Linear returns what F.linear would: the autocast dtype."""
     lin = torch.nn.Linear(2048, 1024, bias = True, device = "cuda", dtype = x_dtype).requires_grad_(False)
     ref_lin = torch.nn.Linear(2048, 1024, bias = True, device = "cuda", dtype = x_dtype).requires_grad_(
         False
@@ -421,7 +411,6 @@ def test_small_row_fused_forward_is_counted(monkeypatch):
 
 
 def test_each_layer_device_is_gated(monkeypatch):
-    """The recipe gate is applied to the layer's own GPU, not only to the current one."""
     import dataclasses
     from unsloth.precision import recipes as R, gpu_class
 
@@ -575,7 +564,7 @@ def test_fused_lora_negative_view_and_one_binary_per_scale():
     lin.weight.copy_(w)
     state = IL.attach_int8_lora_base(lin, offload = False)
     IL.clear_int8_lora_cache()
-    # A negative-bit view reads +storage through a raw pointer: the fused path must see the logical values.
+    # A negative-bit view reads +storage by raw pointer; the fused path must see logical values.
     neg = torch._neg_view(Bt.t().contiguous().neg()).t()
     assert neg.is_neg() and torch.equal(neg.resolve_neg(), Bt)
     IL.reset_int8_lora_stats()
@@ -648,7 +637,7 @@ def _dgrad_lora_inputs(
         (64, 2.0, 2048),
         (128, 0.5, 2048),
         (384, 2.0, 2048),
-        # a partial last row tile, and rank 1
+        # Partial last row tile, and rank 1.
         (16, 1.0, 2177),
         (1, 2.0, 2050),
     ],
@@ -675,12 +664,12 @@ def test_fused_dgrad_lora_matches_fp64(monkeypatch, dtype, R, alpha, M):
     err_fused = (fused.double() - ref).abs()
     err_split = (split.double() - ref).abs()
     ulp = torch.finfo(dtype).eps * ref.abs().clamp_min(torch.finfo(dtype).tiny)
-    # Half an ulp, plus slack for fp32 cancellation in the 128-wide un-rotation (its terms exceed the result).
+    # Half an ulp, plus slack for fp32 cancellation in the 128-wide un-rotation.
     slack = 2.0**-16 * ref.abs().max()
     bound = ulp * 0.5 + slack
     assert bool((err_fused <= bound).all()), float((err_fused / bound).max())
     assert err_fused.mean() <= err_split.mean() * 1.001, (err_fused.mean(), err_split.mean())
-    # Transposed-storage Rm (as the single projection backward passes it) must give the same bits.
+    # Transposed-storage Rm, as the single projection backward passes it, must match bitwise.
     strided = state.dgrad_lora(dy, lin.weight, L, Rm.t().contiguous().t(), alpha)
     assert torch.equal(strided, fused)
     bad = state.dgrad_lora(dy, lin.weight, L, Rm * (1 + 2**-6), alpha)
@@ -806,7 +795,7 @@ def test_fused_lora_backward_adds_the_lora_dx_in_the_dgrad(monkeypatch, r):
     monkeypatch.setattr(IL, "_FUSED_DGRAD_LORA_MAX_RANK", 0)
     split, stats_off = run()
     assert stats_off["dgrad_fused_lora"] == 0 and stats_off["dgrad"] == stats["dgrad"], stats_off
-    # Bitwise for q/k/v/down/o A/B grads; X, gate and up differ by the dropped 16-bit LoRA rounding.
+    # X, gate and up grads differ by the dropped 16-bit LoRA rounding; the rest are bitwise.
     for i in (1, 2, 3, 4, 5, 6, 11, 12, 13, 14):
         assert torch.equal(fused[i], split[i]), i
     for i in (0, 7, 8, 9, 10):

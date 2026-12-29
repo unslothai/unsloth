@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seam-free tiled decode for Wan-lineage and HunyuanVideo-1.5 VAEs: image-VAE tile floor; stock 256 px tiles seam."""
+"""Stock 256 px tiles seam on these VAEs, so tiles take the image VAEs' floor size."""
 
 from __future__ import annotations
 
@@ -11,21 +11,20 @@ from typing import Any, Optional
 
 SEAMFREE_ENV = "UNSLOTH_VIDEO_VAE_SEAMFREE_TILES"
 COVERED = frozenset({"AutoencoderKLWan", "AutoencoderKLHunyuanVideo15"})
-# (tile, overlap, margin, ramp) latents: the image VAEs' floor. Under sequential offload a 16x VAE keeps diffusers'
-# 256 px tile instead (32 latents there raised the low-VRAM decode peak), at the same pixel overlap and blend.
+# (tile, overlap, margin, ramp) latents; a 16x VAE under sequential offload keeps a 256 px tile to limit memory.
 GEOMETRY_LATENTS = (32, 16, 4, 8)
 LOW_MEMORY_GEOMETRY_PX = (256, 128, 32, 64)
 LOW_MEMORY_ATTR = "_unsloth_video_seamfree_low_memory"
 STATS_ATTR = "_unsloth_video_seamfree_stats"
 # "0": try the HunyuanVideo-1.5 floor tile even when its priced decode cannot fit.
 PRICE_ENV = "UNSLOTH_VIDEO_VAE_SEAMFREE_PRICE"
-# HunyuanVideo-1.5 decodes all frames of a tile at once; its last up block keeps >= 3 full-resolution activations live.
+# HunyuanVideo-1.5's last up block keeps at least 3 full-resolution activations live.
 HV15_LIVE_FULL_RES = 3
-# Smallest batch x latent pixels whose MPS untiled decode ran out of memory: that size and larger take the tiles.
+# Smallest batch x latent pixels whose MPS untiled decode ran out of memory; larger ones are tiled.
 MPS_OOM_ATTR = "_unsloth_video_mps_untiled_oom_px"
-# Apple MPS: a Wan decode whose peak fits runs untiled (seam-free and fastest there); "0" keeps the tiles.
+# 0 keeps the tiles; otherwise a Wan decode whose peak fits runs untiled on MPS.
 MPS_UNTILED_ENV = "UNSLOTH_VIDEO_VAE_MPS_UNTILED"
-# fp32 untiled peak per latent pixel on an M5 Max; the causal decode makes it independent of frame count.
+# fp32 untiled peak per latent pixel; the causal decode makes it independent of frame count.
 _MPS_UNTILED_BYTES_PER_LATENT_PIXEL = {8: 1.5 * 2**20, 16: 6 * 2**20}
 # Headroom x the estimate: torch 2.14's Metal convolutions hold far more outside the allocator than 2.15's.
 _MPS_MARGIN = 1.25
@@ -82,7 +81,7 @@ def tiles(vae: Any, height: int, width: int) -> tuple[int, int, list, list]:
 
 
 def hv15_tile_bytes(vae: Any, z: Any, th: int, tw: int) -> Optional[int]:
-    """Lower bound of HunyuanVideo-1.5's decoder peak for one ``th`` x ``tw``-latent tile of ``z``; None if unreadable."""
+    """Lower bound of the decoder peak for one tile; None if unreadable."""
     try:
         from .video_vae_untiled import _decoder_itemsize
 
@@ -105,7 +104,7 @@ def hv15_tile_bytes(vae: Any, z: Any, th: int, tw: int) -> Optional[int]:
 
 
 def floor_tile_cannot_fit(vae: Any, z: Any) -> bool:
-    """HunyuanVideo-1.5 floor tile larger than the stock tile whose lower-bound peak exceeds free memory (it would OOM)."""
+    """The peak is a lower bound, so exceeding free memory means the tile would OOM."""
     if not _hv15(vae) or not _price_enabled():
         return False
     height, width = int(z.shape[-2]), int(z.shape[-1])
@@ -124,7 +123,6 @@ def floor_tile_cannot_fit(vae: Any, z: Any) -> bool:
 
 
 def _untiled(vae: Any, z: Any) -> Any:
-    """The VAE's own untiled decode of one tile, every frame."""
     prev = vae.use_tiling
     vae.use_tiling = False
     try:
@@ -217,7 +215,6 @@ def tiled_decode(vae: Any, z: Any) -> Any:
 
 
 def _mps_untiled(vae: Any, z: Any, stats: dict) -> Optional[Any]:
-    """Untiled decode on MPS when it fits, else None; an OOM frees the partial decode first."""
     if not _mps_untiled_fits(vae, z):
         return None
     try:

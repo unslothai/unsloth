@@ -23,8 +23,7 @@ _bindings: dict[int, tuple] = {}
 _P = ctypes.c_void_p
 _I = ctypes.c_int32
 
-# Microsoft MXC v1.2.0 C ABI layouts, signatures and constants (unchanged in v1.3.0):
-# https://github.com/microsoft/mxc/tree/v1.2.0/src/ffi/mxc_ffi/src
+# Microsoft MXC v1.2.0 C ABI (unchanged in v1.3.0): https://github.com/microsoft/mxc/tree/v1.2.0/src/ffi/mxc_ffi/src
 _MXC_STATUS_SUCCESS = 0
 _MXC_STATUS_MALFORMED_REQUEST = 1
 _MXC_SPAWN_STDIO_MERGED_PIPES = 2

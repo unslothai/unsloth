@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor / expert parallel checkpoints record their rank set (ranks.json) and a sharded FSDP2 optimizer copy its
-shard inventory, written by the real savers on a gloo CPU world of 2. Studio's resume check then refuses the
-checkpoint once a rank file (the last one included) or a DCP shard is gone, and still accepts it whole."""
-
 import multiprocessing
 import os
 

@@ -394,9 +394,12 @@ function ProjectFiles({
         if (!controller.signal.aborted) setChanges({ status: "ready", data });
       },
       (error) => {
-        if (!controller.signal.aborted) {
-          setChanges({ status: "error", message: errorMessage(error) });
-        }
+        if (controller.signal.aborted) return;
+        setChanges((prev) =>
+          prev.status === "ready"
+            ? prev
+            : { status: "error", message: errorMessage(error) },
+        );
       },
     );
   }, [projectId]);

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A UNet pipeline (SDXL) has no dense quant scheme and no hosted seed, so planning its load must not run the
-transformer-quant scheme probe (a spawned child process, about 3 s of every SDXL load on an L4)."""
-
 from __future__ import annotations
 
 import pytest

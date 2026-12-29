@@ -5,8 +5,7 @@ import { isTauri } from "@/lib/api-base";
 import { create } from "zustand";
 import { useChatPreferencesStore } from "../stores/chat-preferences-store.ts";
 
-// An "Always allow" call still parks until its card answers it in one request; only a call
-// parked longer than this is waiting on the user.
+// "Always allow" parks briefly too; only longer parks wait on the user.
 export const APPROVAL_SETTLE_MS = 1_500;
 
 type PendingConfirmations = Readonly<Record<string, { threadId: string }>>;
@@ -26,7 +25,6 @@ type ConfirmationSource = {
 
 const NONE: ReadonlySet<string> = new Set();
 
-/** Chats with a tool call or browser agent question parked on Allow / Deny for at least APPROVAL_SETTLE_MS. */
 export const useApprovalWaitingStore = create<{
   threadIds: ReadonlySet<string>;
 }>(() => ({ threadIds: NONE }));
@@ -65,7 +63,6 @@ function windowIsInBackground(): boolean {
   );
 }
 
-// null withdraws the request where the platform supports it.
 function setWindowAttention(on: boolean): void {
   if (!isTauri) return;
   void import("@tauri-apps/api/window")
@@ -95,7 +92,7 @@ function publish(now: number): void {
       settled.add(key);
       newlySettled.push(key);
     }
-    // No saved chat yet: no row to mark, but it still asks for attention.
+    // No saved chat yet: still ask for attention.
     if (threadId) threadIds.add(threadId);
   }
   if (nextDue !== Number.POSITIVE_INFINITY) {
@@ -145,7 +142,6 @@ function alertApprovalNeeded(keys: readonly string[]): void {
     .catch(() => undefined);
 }
 
-/** Feed one source's current parked calls; ids that are gone stop counting at once. */
 export function syncApprovalWaiting(
   confirmations: PendingConfirmations,
   now: number = Date.now(),
@@ -167,14 +163,13 @@ export function syncApprovalWaiting(
   for (const [id, { threadId }] of Object.entries(confirmations)) {
     const key = prefix + id;
     const known = parked.get(key);
-    // A first turn's call gains its chat once the run is adopted; it keeps its park time.
+    // An adopted first turn gains its chat but keeps its park time.
     if (known) known.threadId = threadId;
     else parked.set(key, { source, threadId, since: now });
   }
   publish(now);
 }
 
-/** Follow the runtime store's parked calls until the returned function is called. */
 export function watchApprovalWaiting(source: ConfirmationSource): () => void {
   syncApprovalWaiting(source.getState().toolConfirmations);
   const unsubscribe = source.subscribe((state, previous) => {

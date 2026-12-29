@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Grants are single-use and Desktop authFetch replays after network errors; behaviour is driven
-// end to end by tests/studio/playwright_project_folders.py, these pin the shape.
+// Grants are single-use and Desktop authFetch replays after network errors.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -30,7 +29,7 @@ test("every submit reconciles the saved folder with the current choice", () => {
   const clear = TRY.indexOf("await setChatProjectWorkingFolder(project.id, null)");
   const links = TRY.indexOf("await linkStagedFolders(project.id, folders)");
   assert.ok(create > 0 && create < put && put < clear && clear < links);
-  // Outside the `if (!project)` create branch, so a reused project is reconciled too.
+  // Outside the create branch, so reused projects reconcile too.
   assert.match(TRY, /\}\n\s*\/\/[^\n]*\n\s*if \(token && appliedLease\.current !== token\) \{/);
   assert.match(TRY, /\} else if \(!token && project\.workingFolder\) \{/);
   assert.match(TRY, /if \(token && project\.workingFolder\) appliedLease\.current = token;/);
@@ -41,7 +40,7 @@ test("every submit reconciles the saved memory mode with the current choice", ()
   const mode = TRY.indexOf("await updateStoredChatProject(project.id, { memoryMode })");
   const links = TRY.indexOf("await linkStagedFolders(project.id, folders)");
   assert.ok(clear > 0 && clear < mode && mode < links);
-  // After the folder reconcile, outside the create branch: create sets the mode on insert only.
+  // Not in the create branch: create sets mode on insert only.
   assert.match(
     TRY,
     /\}\n\s*\/\/[^\n]*\n\s*if \(\(project\.memoryMode \?\? "default"\) !== memoryMode\) \{\n\s*project = await updateStoredChatProject\(project\.id, \{ memoryMode \}\);\n\s*setCreatedProject\(project\);/,

@@ -3,8 +3,11 @@
 
 """Windows: keeps `import unsloth` alive when Smart App Control refuses a library. Stdlib only; Studio loads it by path."""
 
+import atexit
 import copy
-import importlib
+import hashlib
+import importlib.machinery
+import importlib.util
 import os
 import re
 import sys
@@ -14,7 +17,10 @@ import time
 # Measured with Smart App Control (a load can take 14 s); each try may show a notice, so there are few.
 WAITS = (1.0, 3.0, 8.0, 15.0)
 SECONDS_PER_PROCESS = 30.0
-WAIT_FOR = frozenset("numpy pandas pyarrow regex safetensors tokenizers torch triton".split())
+SECONDS_OF_THE_SAME_ANSWER = 60.0
+WAIT_FOR = frozenset(
+    "numpy pandas pyarrow pydantic_core regex safetensors tokenizers torch triton".split()
+)
 # Triton builds these here; a refused cached one is rebuilt by Triton at once, so only a fresh build waits.
 COMPILED_HERE = frozenset(("cuda_utils", "hip_utils"))
 
@@ -31,11 +37,19 @@ _GO_ON_WITHOUT = {
 }
 _TRANSFORMERS_NAME = {"PIL": "vision"}
 
+# Unsigned files that only make small web tasks faster. Their packages have the same in plain Python.
+_PLAIN_BY_SWITCH = ("AIOHTTP", "FROZENLIST", "MULTIDICT", "PROPCACHE", "YARL")
+_PLAIN_BY_IMPORT_ERROR = frozenset(
+    ("aiohttp._helpers", "aiohttp._http_writer", "markupsafe._speedups", "websockets.speedups")
+)
+
 _spent = 0.0
 _told_to_wait = False
 _still_refused = []
+_torch_refused = None, float("-inf")
 _absent = {}
 _refused_texts = None
+_signed_files = None
 
 
 def _say(text):
@@ -78,6 +92,25 @@ def came_from_refusal(error):
     return False
 
 
+def _signed_copy(file, refused = False):
+    global _signed_files
+    if _signed_files is None:
+        _signed_files = False  # its imports (_hashlib, _socket) come back through this hook
+        if not _smart_app_control_is_on():
+            return False
+        try:
+            path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "_windows_signed_files.py"
+            )
+            spec = importlib.util.spec_from_file_location("_unsloth_windows_signed_files", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _signed_files = module
+        except Exception:
+            pass
+    return bool(_signed_files) and _signed_files.before_load(file, refused)
+
+
 def _try_again(load, error, package, file):
     global _spent, _told_to_wait
     try:
@@ -86,7 +119,9 @@ def _try_again(load, error, package, file):
         changed = None
     refused = package, file, changed
     new = package in COMPILED_HERE and changed is not None and time.time() - changed < 60
-    waits = WAITS if new or package in WAIT_FOR else (0.0,)
+    # Left by an earlier start that waited in vain. Not a hash: each build of the helper can have other bytes.
+    marker = f"{file}.refused"
+    waits = WAITS if (new and not os.path.exists(marker)) or package in WAIT_FOR else (0.0,)
     if refused in _still_refused:
         waits = ()
     start = time.monotonic()
@@ -121,11 +156,23 @@ def _try_again(load, error, package, file):
         _spent += time.monotonic() - start
     if refused not in _still_refused:
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
+        if new and tries > 1:
+            try:
+                open(marker, "wb").close()
+            except OSError:
+                pass
     _still_refused.append(refused)
     text = "msg" if isinstance(error, ImportError) else "strerror"
+    # Measured: torch_cuda.dll 2.14.1+cu130 stays refused on some PCs under Python 3.12; the 3.13 one never was.
+    other = ""
+    if package == "torch" and sys.version_info[:2] == (3, 12):
+        other = (
+            "If it stays blocked, install Unsloth in a new environment with Python 3.13: PyTorch has other files "
+            "for it, and Windows usually allows those. "
+        )
     explained = (
         f"Windows Smart App Control blocked {file} (or a library it loads). This is not a broken install: Windows "
-        f"does not trust this file yet. It may allow it later, so try again in a while. Windows said: "
+        f"does not trust this file yet. It may allow it later, so try again in a while. {other}Windows said: "
         f"{getattr(error, text)}"
     )
     setattr(error, text, explained)
@@ -136,12 +183,21 @@ def _wrap_extension_modules(loader):
     original = loader.create_module
 
     def create_module(self, spec):
+        if spec.name in _PLAIN_BY_IMPORT_ERROR and _smart_app_control_is_on():
+            raise ImportError("not loaded while Smart App Control is on", name = spec.name)
+        _signed_copy(spec.origin)
         try:
             return original(self, spec)
         except ImportError as error:
             if not is_refusal(error):
                 raise
             refused = error
+        if _signed_copy(spec.origin, refused = True):
+            try:
+                return original(self, spec)
+            except ImportError as error:
+                if not is_refusal(error):
+                    raise
         package = spec.name.partition(".")[0]
         try:
             return _try_again(
@@ -166,13 +222,21 @@ def _wrap_ctypes(ctypes):
         *args,
         **kwargs,
     ):
+        file = str(name)
+        if name is not None:
+            _signed_copy(file)
         try:
             return original(self, name, *args, **kwargs)
         except OSError as error:
             if not is_refusal(error):
                 raise
             refused = error
-        file = str(name)
+        if _signed_copy(file, refused = True):
+            try:
+                return original(self, name, *args, **kwargs)
+            except OSError as error:
+                if not is_refusal(error):
+                    raise
         inside = re.split(r"[\\/](?:site|dist)-packages[\\/]", file)[-1]
         package = re.split(r"[\\/]", inside)[0].partition(".")[0]
         _try_again(lambda: original(self, name, *args, **kwargs), refused, package, file)
@@ -222,11 +286,163 @@ def _check_hf_xet(runtime):
     runtime.is_package_available = is_package_available
 
 
+def _signed_helper(name, source):
+    suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    place = importlib.util.find_spec("unsloth_triton_helper")
+    if place is None or not place.origin:
+        return None
+    source = source.encode() if isinstance(source, str) else source
+    source = source.replace(b"\r\n", b"\n")
+    libhip = _LIBHIP.search(source)
+    if libhip:  # Triton writes the path of AMD's library into the source; the signed file asks for it instead
+        os.environ["UNSLOTH_TRITON_LIBHIP"] = libhip[1].decode().replace("\\\\", "\\")
+        source = source.replace(libhip[1], b"/*py_libhip_search_path*/", 1)
+    folder = hashlib.sha256(source).hexdigest()[:16]
+    file = os.path.join(os.path.dirname(place.origin), folder, name + suffix)
+    return file if os.path.isfile(file) else None
+
+
+def _use_signed_triton_helper(build):
+    # Triton 3.8 and later compile through _compile_so; 3.7 through compile_module_from_src.
+    entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
+    original = getattr(build, entry, None)
+    if original is None or getattr(original, _MARK, False):
+        return
+
+    def compile_module(src, *args, **kwargs):
+        name = kwargs.get("name", args[0] if args else None)
+        if name in COMPILED_HERE and kwargs.get("load_module", True):
+            try:
+                file = _signed_helper(name, src)
+                if file is not None:
+                    spec = importlib.util.spec_from_file_location(name, file)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    return module
+            except Exception as error:
+                _say(f"Triton builds its helper here, the signed one does not load: {error}")
+        return original(src, *args, **kwargs)
+
+    setattr(compile_module, _MARK, True)
+    setattr(build, entry, compile_module)
+
+
+def _ask_rocm_sdk_without_its_exe():
+    """Triton expects rocm-sdk to be missing or to fail, never refused: a refusal stops every Triton kernel."""
+    import subprocess
+
+    original = subprocess.check_output
+    if getattr(original, _MARK, False):
+        return
+
+    def check_output(*args, **kwargs):
+        if not args or args[0] != _ROCM_SDK_ROOT:
+            return original(*args, **kwargs)
+        if importlib.util.find_spec("rocm_sdk") is not None:
+            if importlib.util.find_spec("rocm_sdk_devel") is None:
+                raise FileNotFoundError(2, "rocm[devel] is not installed", "rocm-sdk")
+            args = ([sys.executable, "-m", "rocm_sdk", *_ROCM_SDK_ROOT[1:]], *args[1:])
+        try:
+            return original(*args, **kwargs)
+        except OSError as error:
+            if not is_refusal(error):
+                raise
+            raise FileNotFoundError(2, str(error), "rocm-sdk") from error
+
+    setattr(check_output, _MARK, True)
+    subprocess.check_output = check_output
+
+
+def _smart_app_control_is_on():
+    """Keep identical to import_fixes.py, which this file cannot import."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _load_cloud_storage_on_first_use(run, module):
+    """Smart App Control can refuse PyArrow 26+'s cloud storage libraries."""
+    files = {file.partition(".")[0] for file in os.listdir(os.path.dirname(module.__file__))}
+    # A part inside arrow.dll stays: S3 can start there without its module, and then nothing would shut it down.
+    parts = {
+        part: names
+        for part, (library, names) in _CLOUD_STORAGE.items()
+        if part not in sys.modules and files & {library, f"lib{library}"}
+    }
+    sys.modules.update(dict.fromkeys(parts))
+    try:
+        run(module)
+    finally:
+        for part in parts:
+            sys.modules.pop(part, None)
+    if not parts:
+        return
+    original = module.__getattr__
+
+    def __getattr__(name):
+        for part, names in parts.items():
+            if name in names:
+                loaded = importlib.import_module(part)
+                vars(module).update(
+                    {each: getattr(loaded, each) for each in names if hasattr(loaded, each)}
+                )
+                return getattr(loaded, name)
+        return original(name)
+
+    module.__getattr__ = __getattr__
+    if "pyarrow._s3fs" in parts:
+        atexit.register(_shut_s3_down)
+
+
+def _shut_s3_down():
+    """As pyarrow.fs does, or the process crashes at its end. Unpickling loads S3 without pyarrow.fs."""
+    s3 = sys.modules.get("pyarrow._s3fs")
+    if s3 is not None:
+        s3.ensure_s3_finalized()
+
+
+def _sign_torch(module, refused = None):
+    """torch loads its DLLs through kernel32, past the hooks of this file."""
+    try:
+        folder = os.path.join(os.path.dirname(module.__spec__.origin), "lib")
+        if refused is None:
+            for name in sorted(os.listdir(folder)):
+                if name.lower().endswith(".dll"):
+                    _signed_copy(os.path.join(folder, name))
+            return False
+        return _signed_copy(refused, refused = True)
+    except Exception:
+        return False
+
+
+def _run_torch(run, module):
+    """torch 2.15+ allows one start per process; before torch._C loads, a refusal may retry."""
+    if _smart_app_control_is_on() and "torch._C" not in sys.modules:
+        _sign_torch(module)
+    try:
+        run(module)
+    except (ImportError, OSError) as error:
+        if "torch._C" not in sys.modules and came_from_refusal(error):
+            sys._torch_import_started = False
+        raise
+
+
 def _execute(name, run, module):
+    if name == _PYARROW_FS and _smart_app_control_is_on():
+        _load_cloud_storage_on_first_use(run, module)
+        return
+    if name == _TRITON_AMD:
+        _ask_rocm_sdk_without_its_exe()
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
-        run(module)
+        _run_torch(run, module) if name == "torch" else run(module)
     except (ImportError, OSError) as error:
         if not came_from_refusal(error):
             raise
@@ -234,13 +450,28 @@ def _execute(name, run, module):
     else:
         if name == _HUB_RUNTIME:
             _check_hf_xet(module)
+        elif name == _TRITON_BUILD:
+            _use_signed_triton_helper(module)
         return
     if name == "torch":
         if not isinstance(refused, OSError) or not is_refusal(refused):
             raise refused  # an extension module, already tried again
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
-        named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
-        _try_again(lambda: run(module), refused, "torch", named.group(1) if named else "torch")
+        library = re.compile(r'"([^"]+\.(?:dll|pyd))"')
+        named = library.search(str(refused))
+        # torch_cpu.dll and torch_cuda.dll are both too large to fetch before a refusal.
+        while named and _sign_torch(module, named.group(1)):
+            try:
+                _run_torch(run, module)
+                return
+            except OSError as error:
+                if not is_refusal(error):
+                    raise
+                refused = error
+            named = library.search(str(refused))
+        _try_again(
+            lambda: _run_torch(run, module), refused, "torch", named.group(1) if named else "torch"
+        )
         return
     package = _still_refused[-1][0] if _still_refused else None
     if package not in _GO_ON_WITHOUT:
@@ -252,7 +483,46 @@ def _execute(name, run, module):
         raise refused
 
 
+def _execute_torch(run, module):
+    """Unsloth imports torch in many places and a refused start can take 20 s, so one answer serves them all."""
+    global _torch_refused
+    refused, until = _torch_refused
+    if time.monotonic() < until:
+        raise refused.with_traceback(None)
+    try:
+        _execute("torch", run, module)
+    except (ImportError, OSError) as error:
+        if came_from_refusal(error):
+            _torch_refused = error, time.monotonic() + SECONDS_OF_THE_SAME_ANSWER
+        raise
+
+
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
+_TRITON_BUILD = "triton.runtime.build"
+_TRITON_AMD = "triton.backends.amd.driver"
+_ROCM_SDK_ROOT = ["rocm-sdk", "path", "--root"]
+_PYARROW_FS = "pyarrow.fs"
+_RPDS = "rpds"
+_CLOUD_STORAGE = {
+    "pyarrow._azurefs": ("arrow_azure", ("AzureFileSystem",)),
+    "pyarrow._gcsfs": ("arrow_gcs", ("GcsFileSystem",)),
+    "pyarrow._s3fs": (
+        "arrow_s3",
+        (
+            "AwsDefaultS3RetryStrategy",
+            "AwsStandardS3RetryStrategy",
+            "S3FileSystem",
+            "S3LogLevel",
+            "S3RetryStrategy",
+            "ensure_s3_finalized",
+            "ensure_s3_initialized",
+            "finalize_s3",
+            "initialize_s3",
+            "resolve_s3_region",
+        ),
+    ),
+}
+_LIBHIP = re.compile(rb'hipLibSearchPaths\[\] = \{"([^"]*)"\}')
 
 
 class _Loader:
@@ -273,7 +543,8 @@ class _Loader:
             self._spec.loader = self._original
         if getattr(module, "__loader__", None) is self:
             module.__loader__ = self._original
-        _execute(self._name, self._original.exec_module, module)
+        run = self._original.exec_module
+        _execute_torch(run, module) if self._name == "torch" else _execute(self._name, run, module)
 
 
 class _Finder:
@@ -287,9 +558,16 @@ class _Finder:
         target = None,
     ):
         if not (
-            name == "torch" or name == _HUB_RUNTIME or name.startswith(("transformers.", "trl."))
+            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _TRITON_AMD, _PYARROW_FS, _RPDS)
+            or name.startswith(("transformers.", "trl."))
         ):
             return None
+        # Only jsonschema needs rpds, and Windows refuses the library of some new releases.
+        if name == _RPDS:
+            plain = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_plain_rpds.py")
+            if not _smart_app_control_is_on() or not os.path.isfile(plain):
+                return None
+            return importlib.util.spec_from_file_location(name, plain)
         if getattr(self.busy, "name", None) == name:  # asked by another finder that asks them all
             return None
         self.busy.name = name
@@ -310,6 +588,12 @@ class _Finder:
         return spec
 
 
+def _use_plain_web_packages():
+    if _smart_app_control_is_on():
+        for package in _PLAIN_BY_SWITCH:
+            os.environ.setdefault(f"{package}_NO_EXTENSIONS", "1")
+
+
 def _keep_error_boxes_closed(ctypes):
     try:
         kernel32 = ctypes.WinDLL("kernel32")
@@ -328,9 +612,14 @@ def install():
     if getattr(ExtensionFileLoader.create_module, _MARK, False):
         return False
     _keep_error_boxes_closed(ctypes)
+    _use_plain_web_packages()
     _wrap_extension_modules(ExtensionFileLoader)
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:
         _check_hf_xet(sys.modules[_HUB_RUNTIME])
+    if _TRITON_BUILD in sys.modules:
+        _use_signed_triton_helper(sys.modules[_TRITON_BUILD])
+    if _TRITON_AMD in sys.modules:
+        _ask_rocm_sdk_without_its_exe()
     sys.meta_path.insert(0, _Finder())
     return True

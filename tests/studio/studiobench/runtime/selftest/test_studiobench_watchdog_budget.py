@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The watchdog must not kill a --branch run during setup; each install is allowed 45 minutes."""
+"""Each --branch install is allowed 45 minutes, which the watchdog must not cut short."""
 
 from __future__ import annotations
 
@@ -29,8 +29,6 @@ class _FakeWatchdog:
 
 
 def _armed_deadline(monkeypatch, tmp_path, argv):
-    """Run the CLI for real up to the first install, and report the deadline it armed."""
-
     seen: list[float] = []
 
     def _capture(
@@ -66,8 +64,6 @@ def test_a_self_managed_ab_watchdog_covers_both_installs(monkeypatch, tmp_path):
 
 
 def test_an_attached_run_adds_no_install_budget(monkeypatch, tmp_path):
-    """An attached run adds no install budget, so the tier's own deadline still applies."""
-
     deadline = _armed_deadline(
         monkeypatch,
         tmp_path,
@@ -86,14 +82,11 @@ def test_an_attached_run_adds_no_install_budget(monkeypatch, tmp_path):
 
 
 def _planned_film_s(tier: str, rungs: int, reps: int, arms: int) -> float:
-    """The FILM alone, with no allowance for anything around it: the floor the deadline must clear."""
     from studiobench.scene.schedule import SCENES
     return SCENES[tier].duration_ms / 1000.0 * rungs * reps * arms
 
 
 def test_a_standard_ab_at_four_reps_is_not_hard_exited_part_way_through(monkeypatch, tmp_path):
-    """A standard A/B at four reps must not be hard-exited by the watchdog before its cells finish."""
-
     deadline = _armed_deadline(
         monkeypatch,
         tmp_path,
@@ -117,8 +110,6 @@ def test_a_standard_ab_at_four_reps_is_not_hard_exited_part_way_through(monkeypa
 
 
 def test_a_rung_override_the_tier_never_had_is_covered(monkeypatch, tmp_path):
-    """`--rungs` is a ladder the tier does not describe, so the tier budget cannot describe it."""
-
     deadline = _armed_deadline(
         monkeypatch,
         tmp_path,
@@ -141,8 +132,6 @@ def test_a_rung_override_the_tier_never_had_is_covered(monkeypatch, tmp_path):
 
 
 def test_the_scaled_deadline_is_still_capped(monkeypatch, tmp_path):
-    """A deadline that scales without limit is not a deadline."""
-
     deadline = _armed_deadline(
         monkeypatch,
         tmp_path,
@@ -163,8 +152,6 @@ def test_the_scaled_deadline_is_still_capped(monkeypatch, tmp_path):
 
 
 def test_a_single_arm_tier_ladder_keeps_its_documented_budget(monkeypatch, tmp_path):
-    """The deadline may grow only where the caller asked for more work than the tier describes."""
-
     for tier in ("fast", "quick", "standard", "full"):
         deadline = _armed_deadline(
             monkeypatch, tmp_path, ["--tier", tier, "--attach", "http://127.0.0.1:5401"]

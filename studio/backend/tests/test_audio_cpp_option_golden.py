@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each catalog model's Advanced options against a golden written separately from the option table.
-
-``fixtures/audio_cpp_option_golden.json`` was derived from the audio.cpp webui parameter table and
-the C++ runtime defaults, without reading ``audio_cpp_option_table.py``, so a mistake has to be made
-twice to slip through. Per model and workflow it names the options that must be offered (and the
-value each starts from), the ones that may be offered (and then with which value), and the ones
-that must not be. A case id is ``<folder>[/variant]::<workflow>``."""
+"""Golden written without reading audio_cpp_option_table.py: an error must be made twice to pass."""
 
 import json
 import sys
@@ -58,7 +52,6 @@ def _same(got, want):
 
 
 def _pick(by_name, name, spec):
-    """The offered option for a golden entry (one of its accepted names), or None."""
     names = [n for n in spec.get("names", [name]) if n in by_name]
     assert len(names) <= 1, f"{name}: more than one alias offered {names}"
     return by_name[names[0]] if names else None

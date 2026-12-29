@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""log_kernel_info runs after every grouped GEMM launch: with debug logging off it must not
-read or format the compiled kernel's metadata (that cost ~12 us per launch)."""
-
 import logging
 import sys
 from pathlib import Path

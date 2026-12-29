@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load must not race the post-warm worker's diffusers / peft import (half-built modules:
-"cannot import name 'LoraLayer' from partially initialized module 'peft.tuners.lora'")."""
+"""A load must not race the post-warm worker's diffusers / peft import (half-built modules)."""
 
 from __future__ import annotations
 
@@ -31,7 +30,6 @@ class _Log:
 
 @pytest.fixture
 def warm(monkeypatch):
-    """``utils.torch_warmup`` with the dynamo latch set and the media window unclaimed."""
     from utils import torch_warmup
 
     monkeypatch.setattr(torch_warmup, "_dynamo_done", True)
@@ -43,7 +41,6 @@ def warm(monkeypatch):
 
 
 def test_the_load_waits_for_a_background_import_in_flight(warm):
-    """The reported race: the load blocks in close_dynamo_import_window until the import ends."""
     in_window = threading.Event()
     release = threading.Event()
 
@@ -73,7 +70,6 @@ def test_the_load_waits_for_a_background_import_in_flight(warm):
 
 
 def test_background_work_stands_down_once_a_load_claimed_the_window(warm):
-    """The other order: the load got there first, so the background must not import at all."""
     assert warm.close_dynamo_import_window(_Log()) is True
     with warm.background_media_import() as window_open:
         assert window_open is False
@@ -110,7 +106,6 @@ def test_claiming_is_idempotent_and_cheap_once_claimed(warm):
 
 
 def test_the_prewarm_skips_once_a_load_claimed_the_window(warm, monkeypatch):
-    """After a load claimed the window the prewarm must not even consult its gate."""
     called = []
     monkeypatch.setattr(
         warm, "_a_local_model_would_load_through_diffusers", lambda: called.append(1) or True
@@ -122,7 +117,6 @@ def test_the_prewarm_skips_once_a_load_claimed_the_window(warm, monkeypatch):
 
 
 def test_the_prewarm_imports_inside_the_window(warm, monkeypatch):
-    """A load arriving mid-prewarm must wait: the prewarm holds the window while it imports."""
     seen = {}
 
     def _gate():
@@ -181,7 +175,7 @@ def test_close_dynamo_import_window_claims_the_media_window():
     assert "claim_media_import_window(" in src
 
 
-# The background side imports nothing, so diffusers appearing before it lets go means the module did not wait.
+# The background imports nothing, so diffusers appearing before release means no wait.
 _H3_FIRST_IMPORT_PROBE = """
 import sys, threading, time
 from utils import torch_warmup as warm
@@ -211,8 +205,6 @@ print("pipeline base:", h3i.MiniMaxH3ImagePipeline.__mro__[1].__name__)
 
 
 def test_the_h3_image_module_waits_for_a_background_import_before_its_diffusers_import():
-    """A cold-start pick racing the /api/system probe failed with "cannot import name 'MixedModel'
-    from partially initialized module 'peft.tuners'"."""
     pytest.importorskip("diffusers")
     out = subprocess.run(
         [sys.executable, "-c", _H3_FIRST_IMPORT_PROBE],

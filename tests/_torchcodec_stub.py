@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ship torchcodec as a real on-disk distribution; a sys.modules stub breaks find_spec and metadata."""
+"""Stubs break find_spec."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 NAME = "torchcodec"
-# Deliberately below transformers' 0.3.0 torchcodec floor; see the module docstring.
+# Deliberately below transformers' 0.3.0 floor.
 VERSION = "0.0.0"
 
 _METADATA = f"""Metadata-Version: 2.1
@@ -23,7 +23,6 @@ Summary: Placeholder installed by the Unsloth notebooks smoke job; no CPU wheel 
 
 
 def install(target_dir: "str | Path | None" = None) -> "str | None":
-    """Put the placeholder on sys.path unless a real torchcodec is already present; returns None then."""
     if _already_present():
         return None
 
@@ -45,17 +44,14 @@ def install(target_dir: "str | Path | None" = None) -> "str | None":
     (dist_info / "RECORD").write_text("", encoding = "utf-8")
 
     sys.path.insert(0, str(root))
-    # Drop finder caches, or the new path entry stays invisible to find_spec.
     importlib.invalidate_caches()
     return str(root)
 
 
 def _already_present() -> bool:
-    """Whether importing torchcodec would find something without our help."""
     if NAME in sys.modules:
         return True
     try:
         return importlib.util.find_spec(NAME) is not None
     except (ImportError, ValueError):
-        # ValueError is a spec-less sys.modules entry; treat it as present.
         return True

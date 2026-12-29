@@ -32,8 +32,7 @@ class _Entry:
 
 
 class CompoundFile:
-    """Streams of a compound file, addressed by path: ``open("WordDocument")``,
-    ``open("__attach_version1.0_#00000000", "__substg1.0_3707001F")``."""
+    """Streams of a compound file, addressed by path."""
 
     def __init__(self, data: bytes):
         if len(data) < 512 or not data.startswith(SIGNATURE):

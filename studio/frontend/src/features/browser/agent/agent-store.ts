@@ -19,13 +19,9 @@ import {
   ruleFor,
 } from "./permissions";
 
-/** `always`: the bar offers Always allow: kept for this chat, or for a script as its site's Scripts rule.
- *  `thread`: the saved chat whose run asked; for a compare chat, the pane, which its sidebar row matches. */
 export type AgentPrompt = Question & { id: number; always: boolean; thread?: string };
-/** `always`: allowed, and not asked again for this kind of action on this site in this chat. */
 export type Answer = false | "once" | "always";
 
-/** Action in flight for the agent bar; `detail` is a host, query, key, or element ref then name. */
 export type AgentStep = {
   kind:
     | "open"
@@ -50,25 +46,19 @@ export type AgentStep = {
   detail: string;
 };
 
-/** One chat's use of the browser tools; chats run theirs side by side, each in its own tab. */
 export type AgentChat = {
-  /** The tab the agent drives in this chat; the model can't reach any other. */
   tabId: string | null;
   working: boolean;
   step: AgentStep | null;
   question: AgentPrompt | null;
-  /** The chat run the agent is acting for, until it ends; Stop applies to it. */
   runKey: string | null;
-  /** The chat run the user stopped from the agent bar; its actions answer "stopped". */
   stoppedRun: string | null;
-  /** When its last run ended (ms), for downloads that land after it. */
   endedAt: number;
 };
 
 export const IDLE_AGENT: AgentChat = { tabId: null, working: false, step: null, question: null, runKey: null, stoppedRun: null, endedAt: 0 };
 
 type BrowserAgentState = {
-  /** The composer's Browser tool: offer the model the browser tools. */
   enabled: boolean;
   setEnabled: (enabled: boolean) => void;
   permissions: AgentPermissions;
@@ -78,10 +68,8 @@ type BrowserAgentState = {
   setHistoryAccess: (access: HistoryAccess) => void;
   scriptAccess: ScriptAccess;
   setScriptAccess: (access: ScriptAccess) => void;
-  /** Draw a pointer in the page where the agent clicks, types and drags. */
   showCursor: boolean;
   setShowCursor: (show: boolean) => void;
-  /** By chat key (browser store `chat`). */
   chats: Record<string, AgentChat>;
 };
 
@@ -112,7 +100,7 @@ export const useBrowserAgentStore = create<BrowserAgentState>()(
     {
       name: "unsloth_browser_agent",
       version: 2,
-      // Version 1 kept only `enabled`; merge fills the rest in.
+      // Version 1 kept only `enabled`; merge fills the rest.
       migrate: (persisted) => persisted as BrowserAgentState,
       partialize: (state) => ({
         enabled: state.enabled,
@@ -121,7 +109,7 @@ export const useBrowserAgentStore = create<BrowserAgentState>()(
         scriptAccess: state.scriptAccess,
         showCursor: state.showCursor,
       }),
-      // Checked on the way in: storage another build wrote must never read as "allow".
+      // Storage another build wrote must never read as "allow".
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Record<string, unknown>;
         return {
@@ -163,7 +151,7 @@ useBrowserAgentStore.subscribe((state, previous) => {
   }
 });
 
-// A new chat's key -> its saved one, so a run that captured the old key still reaches its chat.
+// New chat key to saved key, so a run holding the old key still reaches its chat.
 const adopted = new Map<string, string>();
 
 export function liveChat(chat: string): string {
@@ -183,7 +171,6 @@ export function patchAgentChat(chat: string, patch: Partial<AgentChat>): void {
   }));
 }
 
-/** A new chat saved under its id keeps its run, tab, pending question and the action in flight. */
 export function adoptAgentChat(from: string, to: string): void {
   if (from === to) return;
   adopted.set(from, to);
@@ -201,7 +188,6 @@ export function adoptAgentChat(from: string, to: string): void {
 const answers = new Map<number, (answer: Answer) => void>();
 let nextQuestion = 1;
 
-/** Ask the user in `chat`'s agent bar; false when they decline or the run ends first. */
 export function askUser(
   chat: string,
   question: Question,
@@ -223,7 +209,7 @@ export function askUser(
       return;
     }
     signal?.addEventListener("abort", onAbort, { once: true });
-    // One at a time per chat: its actions run in order, so an older question can only be a leftover.
+    // A chat's actions run in order, so an older question is a leftover.
     const current = agentChat(chat).question;
     if (current) answers.get(current.id)?.(false);
     answers.set(id, finish);
@@ -242,7 +228,6 @@ export function stricterDownloadRule(a: DownloadsRule | null, b: DownloadsRule |
   return DOWNLOAD_STRICTNESS[a] >= DOWNLOAD_STRICTNESS[b] ? a : b;
 }
 
-/** A blob: URL has no host of its own; the site that made it is its origin. */
 function creator(url: string): string {
   try {
     const parsed = new URL(url);
@@ -252,13 +237,10 @@ function creator(url: string): string {
   }
 }
 
-/** The Downloads permission for a download from `tabId`, or null when that isn't the agent's tab.
- *  The site that started it decides, so a blocked site can't hand its files to an allowed CDN; the
- *  file's own host only when it has a rule of its own, and then the stricter one wins. */
+/** Null if not the agent's tab. The starting site's rule decides, unless the file host's own rule is stricter. */
 export function agentDownloadRule(tabId: string, site: string, fileUrl: string): DownloadsRule | null {
   const state = useBrowserAgentStore.getState();
   const agent = Object.values(state.chats).find((chat) => chat.tabId === tabId);
-  // Between runs the tab is the user's again, under their own download settings.
   if (!agent || (!agent.runKey && Date.now() - agent.endedAt > DOWNLOAD_GRACE_MS)) return null;
   const rule = ruleFor(creator(site || fileUrl), state.permissions).rule.downloads;
   const file = ruleFor(creator(fileUrl), state.permissions);
@@ -273,7 +255,7 @@ export function setActiveAction(chat: string, controller: AbortController | null
   else activeActions.delete(liveChat(chat));
 }
 
-// Grace period: a download can be reported after its run ends, so the rule outlasts the run.
+// A download may report after its run ends.
 const DOWNLOAD_GRACE_MS = 120_000;
 
 const runEndListeners = new Set<(chat: string) => void>();
@@ -291,7 +273,6 @@ export function endBrowserAgentRun(runKey: string): void {
   }
 }
 
-/** The agent bar's Stop: the action running now ends too, not just the ones after it. */
 export function stopBrowserAgent(chat: string): void {
   const { runKey, question } = agentChat(chat);
   patchAgentChat(chat, { stoppedRun: runKey, working: false, step: null });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop inside one denoiser step: it ends before the next block, in every video family, and the next clip is unchanged."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +31,6 @@ saved = ltx.saved
 
 
 def _family(name, monkeypatch):
-    """(backend, render(video id)) of a tiny real pipeline."""
     if name == "wan":
         wan._wan_classes()
         backend = wan._backend(monkeypatch)
@@ -168,7 +165,7 @@ def test_a_device_that_is_never_behind_is_looked_at_less_often_until_it_is():
     assert len(events) < 45
     stop[0] = True
     with pytest.raises(stop_pacing.StopRequested):
-        before()  # a Stop is seen at every call, looked at or not
+        before()
     stop[0], polls[0] = False, 2
     for _ in range(20):
         before()
@@ -202,29 +199,113 @@ def test_other_threads_and_whole_compiled_denoisers_are_left_alone():
     assert type(plain.blocks) is torch.nn.ModuleList
 
 
-def test_a_cut_step_does_not_shorten_the_prefetch_order(monkeypatch):
-    from core.inference import diffusion_offload_prefetch as prefetch
+@pytest.mark.parametrize("error", [stop_pacing.StopRequested, torch.OutOfMemoryError])
+def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
+    """Blocks left on the card count as used when the next clip is checked."""
+    pytest.importorskip("diffusers", minversion = "0.42")
+    import contextlib
+
+    import test_h3_forward as h3
+    from core.inference import diffusion_memory as dm
+    from core.inference.video_minimax_h3_residency import _group_tensors
+    from diffusers.hooks import group_offloading as go
+    from test_h3_te_stop import _FakeBackend, _FakeStream
+
+    denoiser = h3._model()
+    denoiser.transformer_blocks.extend(h3._model().transformer_blocks)
+    denoiser.requires_grad_(False)
+
+    @contextlib.contextmanager
+    def upload(self):
+        yield {param: tensor.clone() for param, tensor in self.cpu_param_dict.items()}
+
+    dm.install_group_offload_buffer_restore()
+    monkeypatch.setattr(go.ModuleGroup, "_pinned_memory_tensors", upload)
+    stream = _FakeStream()
+    monkeypatch.setattr(go, "TorchDeviceBackend", lambda _device: _FakeBackend(stream))
+    go._apply_group_offloading(
+        denoiser,
+        go.GroupOffloadingConfig(
+            onload_device = torch.device("cpu"),
+            offload_device = torch.device("cpu"),
+            offload_type = go.GroupOffloadingType.BLOCK_LEVEL,
+            num_blocks_per_group = 1,
+            non_blocking = True,
+            record_stream = False,
+            low_cpu_mem_usage = True,
+            stream = stream,
+        ),
+    )
+    groups = dm._offload_groups(denoiser)
+
+    def copied(group):
+        return any(
+            tensor.data_ptr() != group.cpu_param_dict[tensor].data_ptr()
+            for tensor in _group_tensors(group)
+            if tensor in group.cpu_param_dict
+        )
+
+    monkeypatch.setattr(stop_pacing, "_on_card", copied)  # This test's "card" is the CPU.
+
+    def on_card():
+        return [group for group in groups if copied(group)]
+
+    # Hooks outside the loop's check make errors come from inside a block.
+    def fail(*_):
+        assert on_card()
+        raise error("no room")
+
+    expected = h3._run(denoiser, h3._enc(), steps = 1)
+    assert not on_card()
+    handle = denoiser.transformer_blocks[1].register_forward_hook(fail)
+    with pytest.raises(error), stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        h3._run(denoiser, h3._enc(), steps = 1)
+    handle.remove()
+    assert not on_card()
+    again = h3._run(denoiser, h3._enc(), steps = 1)
+    h3._assert_same(expected, again)
+
+
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_a_failed_render_only_touches_what_is_on_the_card(monkeypatch, prefetched):
+    """Studio's prefetcher does not drive the top-level group."""
+    from core.inference import diffusion_memory as dm
+
+    class _Group:
+        stream = None
+
+        def __init__(self, module):
+            self.modules, self.offloads = [module], 0
+
+        def offload_(self):
+            self.offloads += 1
 
     denoiser = _Denoiser()
-    order = [id(b) for b in denoiser.blocks]
-    fetcher = types.SimpleNamespace(order = list(order))
-    setattr(denoiser, prefetch.PREFETCHER_ATTR, fetcher)
-    ran = []
+    top, *blocks = groups = [_Group(torch.nn.Linear(1, 1)) for _ in range(3)]
+    if prefetched:
+        for group in blocks:
+            group._unsloth_prefetcher = object()
+    on_card = []
+    monkeypatch.setattr(dm, "_offload_groups", lambda _module: groups)
+    monkeypatch.setattr(stop_pacing, "_on_card", lambda group: group in on_card)
+    with pytest.raises(ValueError), stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        raise ValueError("the text encoder failed")
+    assert [g.offloads for g in groups] == [0, 0, 0]
+    on_card += groups
+    with pytest.raises(ValueError), stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        raise ValueError("a block failed")
+    assert [g.offloads for g in groups] == ([1, 0, 0] if prefetched else [1, 1, 1])
+    with stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        pass
+    assert sum(g.offloads for g in groups) == (1 if prefetched else 3)
 
-    def check():
-        if len(ran) == 2:
-            raise stop_pacing.StopRequested()
 
-    def end(_module, _args, _out):
-        fetcher.order = order[: len(ran)]  # what the prefetcher keeps of a pass: the blocks it saw
-
-    denoiser.register_forward_hook(end, always_call = True)
-    for block in denoiser.blocks:
-        block.register_forward_hook(lambda *_: ran.append(1))
-    with pytest.raises(stop_pacing.StopRequested):
-        with stop_pacing.stop_between_blocks([denoiser], check):
-            denoiser(torch.zeros(1))
-    assert len(ran) == 2 and fetcher.order == order
+def test_on_card_reads_every_tensor_of_a_group():
+    module = torch.nn.Linear(1, 1)
+    group = types.SimpleNamespace(modules = [module], parameters = [], buffers = [])
+    assert not stop_pacing._on_card(group)
+    module.bias = torch.nn.Parameter(torch.empty(1, device = "meta"))
+    assert stop_pacing._on_card(group)
 
 
 def test_a_pipeline_that_replays_cuda_graphs_is_left_alone():

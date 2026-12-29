@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp ``/details`` answers (sample offsets, markers) -> seconds, speakers, clean text."""
-
 from __future__ import annotations
 
 import difflib
@@ -14,7 +12,8 @@ from typing import Any, Optional
 ALWAYS_TIMESTAMPED = frozenset(
     {"moss_transcribe_diarize", "vibevoice_asr", "parakeet_tdt", "kroko_asr"}
 )
-ON_REQUEST_TIMESTAMPS = frozenset({"qwen3_asr"})
+ON_REQUEST_TIMESTAMPS = frozenset({"qwen3_asr", "cohere_asr2"})
+_WHOLE_TEXT_FAMILIES = frozenset({"cohere_asr2"})
 _SUB_WORD_FAMILIES = frozenset({"nemotron_asr"})
 _SPAN_KEYS = ("words", "segments", "speaker_turns")
 # VibeVoice-ASR counts its spans at 24 kHz whatever rate it was fed (and reports the input's rate).
@@ -25,6 +24,7 @@ _MARKER_RE = re.compile(r"\[\d+(?:\.\d+)?\]|\[S\d+\]")
 _SPEAKER_TAG_RE = re.compile(r"<spk:\d+>")
 
 _SEGMENT_GAP_SECONDS = 0.6
+_UNTIMED_SECONDS = 0.35
 _SEGMENT_MAX_SECONDS = 10.0
 _SENTENCE_END = tuple(".?!。？！")
 _CLAUSE_END = tuple(",;:，；：")
@@ -36,7 +36,6 @@ def asks_for_speakers(options: dict) -> bool:
 
 
 def asks_for_spans(options: dict) -> bool:
-    """Whether a caller's own request options ask the runtime for words or speaker turns."""
     timed = str(options.get("return_timestamps")).strip().lower() in _TRUE
     return timed or asks_for_speakers(options)
 
@@ -94,11 +93,14 @@ def _spanned(raw: Any, rate: int):
 
 
 def _words(raw: Any, rate: int) -> list[dict]:
-    return [
-        {"start": start, "end": end, "word": word.strip()}
-        for item, (start, end) in _spanned(raw, rate)
-        if isinstance(word := item.get("word", item.get("text")), str) and word.strip()
-    ]
+    words = []
+    for item, (start, end) in _spanned(raw, rate):
+        if isinstance(word := item.get("word", item.get("text")), str) and word.strip():
+            words.append({"start": start, "end": end, "word": word.strip()})
+            confidence = _number(item.get("confidence"))
+            if confidence is not None and 0 < confidence <= 1:
+                words[-1]["confidence"] = round(confidence, 3)
+    return words
 
 
 def _speaker(item: dict) -> Optional[str]:
@@ -149,8 +151,7 @@ def _pair_speakers(
 def _assign_speakers(
     segments: list[dict], turns: list[tuple[float, float, str, Optional[str]]]
 ) -> None:
-    """For arrays that do not pair up: a turn of the segment's span names its speaker, else overlap does.
-    Overlap alone ties for an interruption the other speaker's turns cover."""
+    """A turn with the segment's exact span names its speaker, as overlap alone can tie on an interruption."""
     for segment in segments:
         if "speaker" in segment:
             continue
@@ -177,13 +178,12 @@ def _letters(text: str) -> str:
 
 
 def _respell(token: str, word: str) -> str:
-    """Keeps ``word``'s case: a chunk can restart mid-sentence with a capital ("Work")."""
+    """A chunk can restart mid-sentence with a capital, so the case of word is kept."""
     letters = iter(ch for ch in word if ch.isalnum())
     return "".join(next(letters, ch) if ch.isalnum() else ch for ch in token)
 
 
 def _split_cjk(token: str) -> list[str]:
-    """``token`` with each CJK character on its own: CJK text has no spaces to split words on."""
     units, run = [], ""
     for ch in token:
         if ch.isalnum() and _is_cjk(ch):
@@ -197,7 +197,7 @@ def _split_cjk(token: str) -> list[str]:
 
 
 def punctuate_words(words: list[dict], text: str) -> list[dict]:
-    """Letters only (text repeats overlaps); a word takes text spelling if all pieces matched."""
+    """A word takes the text's spelling only if all its pieces matched."""
     tokens = [unit for token in text.split() for unit in _split_cjk(token)]
     if not words or not tokens:
         return words
@@ -224,6 +224,48 @@ def punctuate_words(words: list[dict], text: str) -> list[dict]:
         if all(n in shown for n in ns):
             spelled[i]["word"] = "".join(shown[n] for n in ns)
     return spelled
+
+
+def _with_untimed(words: list[dict], text: str) -> list[dict]:
+    tokens = [unit for token in text.split() for unit in _split_cjk(token) if _letters(unit)]
+    units = [(i, unit) for i, word in enumerate(words) for unit in _split_cjk(word["word"])]
+    if len(tokens) <= len(units):
+        return words
+    timed = [_letters(unit) for _, unit in units]
+    said = [_letters(token) for token in tokens]
+
+    def alike(a: int, b: int, count: int) -> float:
+        pair = "".join(timed[a : a + count]), "".join(said[b : b + count])
+        return difflib.SequenceMatcher(None, *pair, autojunk = False).ratio()
+
+    filled: list[dict] = []
+    done = 0
+    matcher = difflib.SequenceMatcher(None, timed, said, autojunk = False)
+    for tag, a, a_end, b, b_end in matcher.get_opcodes():
+        count = a_end - a
+        if tag not in ("insert", "replace") or b_end - b <= count:
+            continue
+        if count and alike(a, b_end - count, count) > alike(a, b, count):
+            missing, before = tokens[b : b_end - count], a
+        else:
+            missing, before = tokens[b + count : b_end], a_end
+        at = units[before][0] if before < len(units) else len(words)
+        if at < done or (0 < before < len(units) and units[before - 1][0] == at):
+            continue
+        filled += words[done:at]
+        done = at
+        start = words[at - 1]["end"] if at else 0.0
+        end = words[at]["start"] if at < len(words) else start + _UNTIMED_SECONDS * len(missing)
+        step = max(0.0, end - start) / len(missing)
+        filled += [
+            {
+                "start": round(start + n * step, 3),
+                "end": round(start + (n + 1) * step, 3),
+                "word": token,
+            }
+            for n, token in enumerate(missing)
+        ]
+    return filled + words[done:]
 
 
 def _last_speaker(words: list[dict]) -> Optional[str]:
@@ -281,8 +323,7 @@ def normalize(
     *,
     requested: bool = False,
 ) -> dict:
-    """``sent_rate`` (the WAV's rate) applies only when the answer names none; ``requested`` keeps
-    the spans of a family Studio does not time by itself, whose text then stays as answered."""
+    """sent_rate is the WAV's rate, used only when the answer names none."""
     payload = payload if isinstance(payload, dict) else {}
     timed = family in ALWAYS_TIMESTAMPED | ON_REQUEST_TIMESTAMPS
     if not timed and not requested:
@@ -313,14 +354,16 @@ def normalize(
     text = raw_text if isinstance(raw_text, str) else ""
     if not segments and words and family not in _SUB_WORD_FAMILIES:
         _assign_speakers(words, turns)
+        if family in _WHOLE_TEXT_FAMILIES:
+            words = _with_untimed(words, text)
         words = punctuate_words(words, _clean_lines(_SPEAKER_TAG_RE.sub(" ", text)))
         segments = group_words(words)
-        if timed:
+        if timed and family not in _WHOLE_TEXT_FAMILIES:
             # Text rebuilt from words: the runtime's punctuated text repeats each chunk's overlap.
             text = _join_words([w["word"] for w in words])
 
     if native_segments and (family in _MARKED_TEXT_FAMILIES or _MARKER_RE.search(text)):
-        text = " ".join(s["text"] for s in segments if s["text"])
+        text = _join_words([s["text"] for s in segments if s["text"]])
     elif _MARKER_RE.search(text):
         text = " ".join(_MARKER_RE.sub(" ", text).split())
     text = _clean_lines(text)

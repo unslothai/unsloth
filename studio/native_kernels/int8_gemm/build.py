@@ -2,14 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Build the prebuilt int8 GEMM library, one nvcc unit per (family, tile), static CUDA runtime.
-
-  python build.py --cutlass /path/to/cutlass --out build/ [--jobs 16] [--families sm80,sm75,sm100]
-
-SASS only (no PTX): other archs keep Studio's other paths instead of a JIT build. Family sm100 (B200, sm_100a SASS)
-also builds ``ui8_rotq``, the fused ConvRot rotation + act quant; every build exports the symbol (it returns
-"no kernel" without that family). sm_100a needs nvcc 12.8 or newer.
-"""
+"""SASS only, no PTX, to avoid a JIT build; sm_100a needs nvcc 12.8 or newer."""
 
 from __future__ import annotations
 
@@ -70,8 +63,7 @@ FAMILIES = {
     },
 }
 
-# B200 (sm_100a SASS: tcgen05, so no other arch loads it). Tiles are (tile M, tile N, tile K, cluster M, cluster N, SMs
-# per MMA, 0, 0); the loader picks one per shape from a static table measured on B200 (diffusion_int8_sm100.py).
+# Tiles are (tile M, tile N, tile K, cluster M, cluster N, SMs per MMA, 0, 0).
 FAMILIES["sm100"] = {
     "kind": "sm100",
     "gencode": ("100a",),
@@ -383,9 +375,7 @@ def main() -> int:
         "-DCUTLASS_ENABLE_TENSOR_CORE_MMA=1",
     ]
     if os.name == "nt":
-        # static MSVC runtime (no DLL dependency), the conforming preprocessor CCCL needs
-        # /Zc:__cplusplus: MSVC otherwise reports 199711L, so CUDA's dim3 is not constexpr and CUTLASS's sm100 headers
-        # (pulled in by gemm_universal_adapter.h) fail with "constexpr function cannot have a nonliteral return type".
+        # /Zc:__cplusplus: otherwise MSVC reports 199711L and CUTLASS's sm100 headers fail to compile.
         common += [
             "-Xcompiler",
             "/MT",

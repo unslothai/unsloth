@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU checks of the FlexAttention prefix-trie mask (TreeSegInfo) against TRL's tree attention definition:
-each segment's queries attend to the K/V of its root-to-segment path, causally at the end."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -35,7 +32,7 @@ def _kernel():
 
 
 def _random_tree(rng, n_segments):
-    # DFS pre-order trie as TRL's TreeRow.pack lays it out: offsets, parents, and the gathered K/V paths.
+    # DFS pre-order trie, laid out as TRL's TreeRow.pack does.
     parents, children = [], {}
     stack = []
     for s in range(n_segments):
@@ -56,7 +53,6 @@ def _random_tree(rng, n_segments):
 
 
 def _trl_reference(q, k, v, offsets, paths):
-    # TRL tree_attention: per segment, varlen causal attention aligned bottom-right over its gathered path.
     out = torch.zeros_like(q)
     for s, path in enumerate(paths):
         index = torch.tensor(path)
@@ -102,7 +98,7 @@ def test_tree_mask_matches_trl_tree_attention(seed):
 
 
 def test_tree_mask_dense_form():
-    # Root [0, 3); its first child [3, 5) with a child [5, 6); its second child [6, 8).
+    # Root [0, 3); child [3, 5) with child [5, 6); second child [6, 8).
     kernel = _kernel()
     seg = kernel.build_tree_seg_info(
         torch.tensor([0, 3, 5, 6, 8]), torch.tensor([-1, 0, 1, 0]), torch.device("cpu")
@@ -112,7 +108,6 @@ def test_tree_mask_dense_form():
     mask_mod = kernel._make_tree_mask_mod(seg.reach_end)
     idx = torch.arange(seg.T_pad)
     dense = mask_mod(0, 0, idx[:, None], idx[None, :])
-    # The second child (6, 7) never sees the first child's subtree (3-5); the grandchild (5) sees 0-5.
     assert dense[7, :8].tolist() == [True, True, True, False, False, False, True, True]
     assert dense[5, :8].tolist() == [True, True, True, True, True, True, False, False]
     assert not dense[8:].any() and not dense[:, 8:].any()
@@ -121,10 +116,10 @@ def test_tree_mask_dense_form():
 @pytest.mark.parametrize(
     "offsets, parents",
     [
-        ([0, 2, 4, 6], [-1, 0, 2]),  # parent after child
-        ([0, 2, 4, 6, 8], [-1, 0, -1, 1]),  # child of a closed subtree
-        ([0, 2, 2], [-1, 0]),  # empty segment
-        ([0, 2], [-1, -1]),  # offsets / parents mismatch
+        ([0, 2, 4, 6], [-1, 0, 2]),
+        ([0, 2, 4, 6, 8], [-1, 0, -1, 1]),
+        ([0, 2, 2], [-1, 0]),
+        ([0, 2], [-1, -1]),
     ],
 )
 def test_tree_seg_info_rejects_non_preorder(offsets, parents):

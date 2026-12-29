@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Pins the runner's Python to the Colab snapshot, and the converted script name to the converter."""
 
 from __future__ import annotations
 
@@ -43,7 +42,6 @@ def _mapping() -> dict:
 
 
 def _freeze_names() -> set[str]:
-    """Lowercased names the Colab freeze pins; checks scoped to these survive a dropped package."""
     return {
         m.group(1).lower()
         for line in FREEZE.read_text(encoding = "utf-8").splitlines()
@@ -75,7 +73,6 @@ def test_the_smoke_job_runs_the_interpreter_the_snapshot_names():
 
 
 def test_the_freeze_resolves_against_the_interpreter_the_snapshot_names():
-    """A pin needing a newer Python than the runner never resolves; audioop-lts requires 3.13+."""
     want = _mapping()["python_version"]
     names = {
         m.group(1).lower()
@@ -99,7 +96,6 @@ def test_every_matrix_notebook_maps_to_one_converted_script(notebook):
 
 
 def test_converted_names_do_not_collide_across_the_matrix():
-    """The job takes 'the one .py in the output directory', so a collision hides a leg."""
     seen: dict[str, list[str]] = {}
     for nb in _notebooks():
         seen.setdefault(converted_filename(Path(nb).name), []).append(nb)
@@ -112,7 +108,6 @@ def test_converted_names_do_not_collide_across_the_matrix():
     [
         ("Gemma3_(4B)-Vision.ipynb", "Gemma3_4B_Vision.py"),
         ("Whisper.ipynb", "Whisper.py"),
-        # A dot survives; the shell copy mapped it to `_`.
         ("Llama3.1_(8B)-GRPO.ipynb", "Llama3.1_8B_GRPO.py"),
         ("gpt-oss-(20B)-Fine-tuning.ipynb", "gpt_oss_20B_Fine_tuning.py"),
     ],
@@ -122,7 +117,6 @@ def test_the_naming_rule_itself(filename, expected):
 
 
 def _shell(job) -> str:
-    """Every run: body of the job with comment lines dropped, so comment prose is not read as code."""
     lines = []
     for step in job["steps"]:
         for line in str(step.get("run", "")).splitlines():
@@ -132,8 +126,6 @@ def _shell(job) -> str:
 
 
 def test_the_workflow_asks_the_converter_instead_of_rebuilding_the_name():
-    """Anti-regression: the checks above read the matrix, not the step body, so
-    only this one can see a reintroduced `tr` pipeline."""
     body = _shell(_job())
     assert "tr -c '[:alnum:]_'" not in body, (
         "the smoke job is rebuilding the converted filename in shell again. Call "
@@ -146,8 +138,6 @@ def test_the_workflow_asks_the_converter_instead_of_rebuilding_the_name():
 
 
 def test_the_seed_install_refuses_source_builds():
-    """Sdist-only pins need system libraries the runner lacks; without --only-binary
-    pip spends 20-90s per package on a doomed build."""
     body = _shell(_job())
     installs = [ln for ln in body.splitlines() if re.search(r"\bpip install\b", ln)]
     offenders = [
@@ -157,10 +147,8 @@ def test_the_seed_install_refuses_source_builds():
 
 
 def test_the_known_unbuildable_pins_are_skipped():
-    """Each failed a source build in the 2026-08-31 run, and one is enough to fail
-    the bulk resolve for the whole set."""
     skip = set(_mapping()["skip"])
-    # name -> the system dependency whose absence killed its build.
+    # name -> the system dependency its source build lacks
     system_bound = {
         "cyipopt": "ipopt",
         "dbus-python": "dbus-1",
@@ -179,7 +167,6 @@ def test_the_known_unbuildable_pins_are_skipped():
 
 
 def _seed_script() -> str:
-    """Lifts the seed step's Python out of the workflow so tests run the production code, not a copy."""
     shell = None
     for step in _job()["steps"]:
         if str(step.get("name", "")).startswith("Seed Colab-shaped venv"):
@@ -192,7 +179,6 @@ def _seed_script() -> str:
 
 
 def _run_seed(tmp_path, freeze_text = None) -> list[str]:
-    """Runs the seed script and returns its pins; python_version is rewritten to the running interpreter."""
     import subprocess
 
     data = tmp_path / "unsloth" / "scripts" / "data"
@@ -204,7 +190,6 @@ def _run_seed(tmp_path, freeze_text = None) -> list[str]:
         freeze_text if freeze_text is not None else FREEZE.read_text(encoding = "utf-8"),
         encoding = "utf-8",
     )
-    # Rewrite the script's two fixed output paths to a private directory.
     script = _seed_script()
     script = script.replace("/tmp/seed_torch.txt", str(tmp_path / "seed_torch.txt"))
     script = script.replace("/tmp/seed_pins.txt", str(tmp_path / "seed_pins.txt"))
@@ -222,7 +207,6 @@ def _run_seed(tmp_path, freeze_text = None) -> list[str]:
 
 
 def test_no_declared_distro_marker_survives_the_seed(tmp_path):
-    """Declared distro_dev_version pins must not survive the seed; a +local suffix on any pin fails."""
     seeded = _run_seed(tmp_path)
     declared = {
         name: rule["from"] for name, rule in _mapping().get("distro_dev_version", {}).items()
@@ -243,7 +227,6 @@ def test_no_declared_distro_marker_survives_the_seed(tmp_path):
 
 
 def test_every_dev_pin_in_the_freeze_has_been_judged():
-    """Each .devN pin in the freeze must be judged: a distro label to rewrite, or a real prerelease."""
     mapping = _mapping()
     rewrites = mapping.get("distro_dev_version", {})
     allowed = {entry.lower() for entry in mapping.get("published_prerelease", [])}
@@ -266,8 +249,6 @@ def test_every_dev_pin_in_the_freeze_has_been_judged():
 
 
 def test_a_rewritten_pin_is_still_installed_at_the_published_version(tmp_path):
-    """The rewrite must not become a skip: the image carries Mako, so the venv this job builds
-    has to carry it too, at the version PyPI publishes."""
     rewrites = _mapping().get("distro_dev_version", {})
     if not rewrites:
         pytest.skip("no distro .devN rewrites are declared")
@@ -278,7 +259,6 @@ def test_a_rewritten_pin_is_still_installed_at_the_published_version(tmp_path):
 
 
 def test_an_undeclared_dev_pin_is_left_alone_rather_than_guessed_at(tmp_path):
-    """Undeclared .devN pins pass through untouched, since stripping them would change a real prerelease."""
     freeze = FREEZE.read_text(encoding = "utf-8") + "\nunsloth-not-a-real-pin==2.0.dev3\n"
     seeded = dict(pin.split("==", 1) for pin in _run_seed(tmp_path, freeze) if "==" in pin)
     assert (
@@ -293,10 +273,7 @@ def _restore_step() -> dict:
 
 
 def test_every_file_the_seed_step_reads_is_a_cache_key_input():
-    """Every repo file the seed step opens must hash into the pip cache key, or a stale entry is
-    restored."""
     files = set(_restore_step()["key-files"].split())
-    # Only checked-in files; /tmp scratch and the converted _smoke.py are outputs.
     opened = set(re.findall(r"""open\(\s*["'](unsloth/[^"']+)["']""", _shell(_job())))
     assert opened, "found no repo files being read by the seed step; the pattern has drifted"
     missing = sorted(opened - files)
@@ -307,14 +284,10 @@ def test_every_file_the_seed_step_reads_is_a_cache_key_input():
 
 
 def test_the_mapping_is_a_cache_key_input():
-    """Named explicitly, so deleting the rule above cannot quietly drop the one file
-    that caused the bug."""
     assert "unsloth/scripts/data/colab_to_cpu_pin.json" in _restore_step()["key-files"].split()
 
 
 def test_the_cache_key_inputs_exist():
-    """A glob that matches nothing makes hashFiles return empty, which pip-cache-restore
-    fails on by design -- but it fails in CI, not here, and only on the next run."""
     for rel in _restore_step()["key-files"].split():
         # key-files resolve from GITHUB_WORKSPACE and this job checks out under `unsloth/`.
         assert rel.startswith("unsloth/"), f"{rel} is not prefixed for this job's checkout layout"
@@ -323,16 +296,13 @@ def test_the_cache_key_inputs_exist():
         ).exists(), f"key-files names {rel}, which does not exist"
 
 
-# CUDA-only wheels by NAME SHAPE, not by a list of names: Colab's CUDA 12 -> 13 rotation renamed the RAPIDS
-# wheels (-cu12 -> -cu13) and dropped the suffix from the nvidia-* runtime wheels, so a fixed list matched none
-# of the new names and passed while the seed installed all of them. nvidia-ml-py is pure Python NVML bindings.
+# Match CUDA wheels by name shape, since Colab renames defeat a list; nvidia-ml-py is pure Python.
 _CUDA_ONLY = re.compile(
     r"(-cu\d+$|^cupy-cuda\d+x$|^jax-cuda\d+-|^nvidia-(?!ml-py$)|^cuda-|^numba-cuda$|^dask-cuda$|^triton$)"
 )
 
 
 def test_the_cuda_only_wheels_are_skipped():
-    """CUDA-only wheels cannot run without a GPU, so caching them only spends the pip cache budget."""
     skip = set(_mapping()["skip"])
     cuda_only = {name for name in _freeze_names() if _CUDA_ONLY.search(name)}
     assert (
@@ -367,12 +337,6 @@ def test_the_cuda_only_name_shapes(name, cuda_only):
 
 
 def test_every_skip_entry_is_a_pin_in_the_freeze():
-    """A skip entry the freeze no longer has means the map was not refreshed with the snapshot.
-
-    The skip list is derived from one freeze (see _skip_closure_comment). When Colab rotates and only the
-    freeze is refreshed, the old entries stop matching and the new names go straight to pip, which is how a
-    -cu12 skip list once sat beside a -cu13 freeze.
-    """
     stale = sorted(set(_mapping()["skip"]) - _freeze_names())
     assert not stale, (
         f"these skip entries are not in colab_pip_freeze.gpu.txt, so the skip list was derived from an older "
@@ -381,7 +345,7 @@ def test_every_skip_entry_is_a_pin_in_the_freeze():
 
 
 def test_the_backends_transformers_detects_stay_installed():
-    """Detected backends stay: transformers imports any installed TF/Flax, which changes import unsloth."""
+    """Do not skip these: transformers imports installed TF/Flax, which changes import unsloth."""
     skip = set(_mapping()["skip"])
     detected = {"tensorflow", "flax", "jax", "jaxlib", "tf-keras"}
     wrongly_skipped = sorted((detected & _freeze_names()) & skip)
@@ -393,19 +357,15 @@ def test_the_backends_transformers_detects_stay_installed():
 
 
 def test_skipped_pins_are_not_also_marked_no_binary():
-    """An entry in both skip and no_binary is dead config: the seed step never passes --no-binary for it."""
     mapping = _mapping()
     both = sorted(set(mapping["skip"]) & set(mapping.get("no_binary", [])))
     assert not both, f"these are in skip and no_binary at once, so no_binary is dead: {both}"
 
 
 def test_the_skip_list_is_closed_under_the_freezes_dependencies():
-    """A skipped package must not be required by any kept pin, or pip re-downloads it unpinned."""
     skip = set(_mapping()["skip"])
     names = _freeze_names()
-    # Requires-Dist edges from PyPI metadata for this freeze (Linux x86_64, CPython 3.13, no extras),
-    # child -> the retained-if-not-skipped parents that require it. torch is absent on purpose: it is
-    # rewritten to the CPU wheel index, whose torch requires none of these.
+    # PyPI Requires-Dist, child -> parents; torch is omitted as its CPU wheel requires none of these.
     edges = {
         "cupy-cuda13x": {
             "cucim-cu13",
@@ -429,7 +389,6 @@ def test_the_skip_list_is_closed_under_the_freezes_dependencies():
         "tbb": {"mkl"},
         "nvidia-nccl-cu13": {"xgboost", "libraft-cu13"},
     }
-    # Edges naming pins this freeze lacks are left over from an older one and check nothing.
     stale = sorted(
         n for child, parents in edges.items() for n in {child} | parents if n not in names
     )
@@ -446,7 +405,6 @@ def test_the_skip_list_is_closed_under_the_freezes_dependencies():
 
 
 def _probe_in_a_venv_without_torchcodec(mode: str) -> str:
-    """Runs transformers' torchcodec probes in a subprocess, since this repo's venv has real torchcodec."""
     import subprocess
     import textwrap
 
@@ -481,7 +439,7 @@ def _probe_in_a_venv_without_torchcodec(mode: str) -> str:
                 print("VERSION_RAISED", type(e).__name__)
         """
     )
-    # -S skips site-packages so an installed torchcodec cannot answer the probes, like the runner.
+    # -S skips site-packages so an installed torchcodec cannot answer the probes.
     out = subprocess.run(
         [sys.executable, "-S", "-c", script, mode, str(REPO / "tests")],
         capture_output = True,
@@ -495,16 +453,14 @@ def _probe_in_a_venv_without_torchcodec(mode: str) -> str:
 @pytest.mark.parametrize(
     "mode, expected",
     [
-        # The shape on main: __spec__ is None and find_spec raises.
         ("bare", "AVAILABLE_RAISED ValueError"),
-        # A hand-made ModuleSpec still fails audio_utils' metadata lookup, hence a real distribution.
+        # A hand-made ModuleSpec still fails audio_utils' metadata lookup.
         ("spec", "VERSION_RAISED PackageNotFoundError"),
         ("dist", "VERSION 0.0.0"),
     ],
     ids = ["bare ModuleType", "ModuleType with a spec", "the placeholder distribution"],
 )
 def test_the_placeholder_survives_both_probes_transformers_makes(mode, expected):
-    """Stub must answer find_spec and the version lookup, or ValueError becomes PackageNotFoundError."""
     printed = _probe_in_a_venv_without_torchcodec(mode)
     assert (
         "AVAILABLE_RAISED ValueError" in printed or "AVAILABLE" in printed
@@ -513,7 +469,7 @@ def test_the_placeholder_survives_both_probes_transformers_makes(mode, expected)
 
 
 def _load_stub_helper():
-    """Loads the stub by path: a sys.path insert of tests/ would shadow studio/backend's utils package."""
+    """Load by path: putting tests/ on sys.path would shadow studio/backend's utils package."""
     import importlib.util
 
     path = REPO / "tests" / "_torchcodec_stub.py"
@@ -524,9 +480,7 @@ def _load_stub_helper():
 
 
 def test_the_placeholder_version_stays_under_the_backend_floor():
-    """load_audio resolves "auto" to torchcodec only at >= 0.3.0, so a placeholder claiming a
-    newer version would be chosen as the decoder and then fail on the first real call. Below
-    the floor it is visible, importable and never selected."""
+    """The version must stay below 0.3.0, or load_audio's "auto" backend selects the placeholder."""
     _torchcodec_stub = _load_stub_helper()
 
     floor = (0, 3, 0)
@@ -538,8 +492,6 @@ def test_the_placeholder_version_stays_under_the_backend_floor():
 
 
 def test_the_placeholder_never_displaces_a_real_torchcodec():
-    """A machine that does have the wheel must keep it: the placeholder is for the CPU runner,
-    and shadowing a genuine install would be the opposite of what it is for."""
     import types
 
     _torchcodec_stub = _load_stub_helper()
@@ -558,8 +510,6 @@ def test_the_placeholder_never_displaces_a_real_torchcodec():
 
 
 def test_both_smoke_steps_stub_torchcodec_through_the_shared_helper():
-    """Two steps stub it, and they used to carry their own copy of the bare-ModuleType form.
-    One fixed copy is how this comes back."""
     shell = _shell(_job())
     assert "_torchcodec_stub" in shell, "the smoke job no longer uses the shared placeholder"
     assert shell.count("import _torchcodec_stub") == 2, (
@@ -573,7 +523,6 @@ def test_both_smoke_steps_stub_torchcodec_through_the_shared_helper():
 
 
 def test_every_helper_the_smoke_steps_import_is_a_path_trigger():
-    """Each helper the smoke steps import must be a workflow path trigger, or it can merge untested."""
     shell = _shell(_job())
     imported = set(re.findall(r"import\s+(_\w+)", shell))
     assert imported, "no helper imports found in the smoke steps; this guard checks nothing"
@@ -586,7 +535,7 @@ def test_every_helper_the_smoke_steps_import_is_a_path_trigger():
     for helper in sorted(imported):
         candidate = REPO / "tests" / f"{helper}.py"
         if not candidate.is_file():
-            continue  # a stdlib or third-party name that merely starts with an underscore
+            continue
         entry = f"tests/{helper}.py"
         assert entry in paths, (
             f"{entry} is imported by a smoke step but is not in the workflow's "
@@ -595,7 +544,6 @@ def test_every_helper_the_smoke_steps_import_is_a_path_trigger():
 
 
 def test_loading_the_stub_helper_leaves_sys_path_alone():
-    """Loading the stub must not change sys.path; pytest's prepend mode already adds tests/ to it."""
     before = list(sys.path)
     _load_stub_helper()
     assert sys.path == before, (
@@ -610,15 +558,7 @@ def test_loading_the_stub_helper_leaves_sys_path_alone():
 
 
 def test_the_install_cell_runs_the_way_colab_does():
-    """The install cell sees what Colab gives it: a COLAB_* key and UV_SYSTEM_PYTHON.
-
-    The notebooks take their Colab branch on any environment key containing "COLAB_", and their
-    `!uv pip install` lines need UV_SYSTEM_PYTHON (Colab sets it) to install into the system
-    interpreter. With neither, Nemotron-3-Nano and Qwen3_5 Vision took the non-Colab branch, uv
-    stopped with "No virtual environment found", and `!unsloth install-kernels` failed as a missing
-    command (2026-10-17 cron). With only UV_SYSTEM_PYTHON, the non-Colab branch left
-    transformers 4.57.6 beside huggingface_hub 1.x and gpt-oss lost triton.
-    """
+    """Without a COLAB_* key and UV_SYSTEM_PYTHON, !uv pip install hits No virtual environment found"""
     steps = [step for step in _job()["steps"] if "_smoke.py" in str(step.get("run", ""))]
     assert steps, "no step runs the converted install cell any more; update this guard"
     for step in steps:

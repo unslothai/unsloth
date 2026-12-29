@@ -17,7 +17,7 @@ test("every locale names the API page and the API Monitor button", async () => {
     const catalog = Object.values(mod)[0] as {
       shell?: { navigation?: { api?: string; apiMonitor?: string } };
     };
-    // English names the page for what it does; the other locales keep the short name.
+    // Only English uses the long name.
     assert.equal(
       catalog.shell?.navigation?.api,
       file === "en.ts" ? "API & Deploy" : "API",

@@ -432,8 +432,7 @@ test("extractListSubjects reads the lead of each listed item", () => {
     ),
     [],
   );
-  // Headings are prose structure, not a shopping list: a conceptual heading
-  // must not be treated as a photographable entity (#23118).
+  // Headings are not entities (#23118).
   assert.deepEqual(
     extractListSubjects(
       "## Honda Civic\nSporty.\n\n## Toyota Corolla\nCalm.\n\n## Choose the Civic if\nyou want fun.",
@@ -970,7 +969,7 @@ test("every export path strips the tokens, not just the clipboard", () => {
   assert.ok(saveSource.length > 0, "saveConversationAsProjectSource moved");
   assert.match(
     saveSource,
-    /stripSearchImageTokens\(messageToMarkdown\(msg\)\)/,
+    /stripSearchImageTokens\(\s*messageToMarkdown\(/,
     "a chat saved as a project source must strip the tokens",
   );
 });

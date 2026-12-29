@@ -1,18 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Event-loop regression test: detect_audio_type must run via asyncio.to_thread so
-# load-progress polling stays responsive. CPU-only with a stdlib fake llama-server.
 
 name: Unsloth load-orchestrator CI
 
-# Per-commit runs live in Lint CI via .github/scripts/lane-load-orchestrator.sh; this
-# stays dispatchable.
+# Per-commit runs happen in Lint CI.
 on:
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # PRs run latest-only; on main a running run is never killed (see studio-backend-ci.yml).
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -29,6 +25,5 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      # Shared with the Lint CI lane.
       - name: Run load-orchestrator tests
         run: bash .github/scripts/lane-load-orchestrator.sh

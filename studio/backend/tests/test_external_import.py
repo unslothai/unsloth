@@ -2303,7 +2303,7 @@ def test_merging_homes_keeps_project_migration_details(tmp_path):
         managed_homes = lambda: [managed],
     )
     assert {p.slug: p for p in source.projects(mine)}["app"].moved_from == {a: "old-slug"}
-    merged = dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    merged = dataclasses.replace(source, locate = lambda machine: mine, home_env = ()).projects()
     got = {p.slug: (p.moved_from, p.legacy_name, p.sessions) for p in merged}
     assert got["app"][:2] == ({a: "old-slug"}, "Codex · -Users-me-app")
     assert got["other"][2] == [b]

@@ -119,23 +119,22 @@ test("companion-only progress names the selected model even when the largest fil
 test("a plan's repo renames the pick toast, and later phases keep it", () => {
   calls.length = 0;
   const pick = createPickToast({
-    describe: (phase, _progress, modelName) => `${phase}:${modelName}`,
+    describe: (phase, modelName) => `${phase}:${modelName}`,
   });
   const id = pick.show(FLUX3);
-  pick.setPhase(id, "downloading", 1, FLUX3_FP8);
-  pick.progress({ downloadedBytes: 1, totalBytes: 2, plan: 1 });
+  pick.setPhase(id, "downloading", FLUX3_FP8);
   pick.setPhase(id, "waiting");
-  const described = (calls as { options?: { description?: unknown } }[]).map((c) => c.options?.description);
-  assert.deepEqual(described, [`preparing:${FLUX3}`, `downloading:${FLUX3_FP8}`, `downloading:${FLUX3_FP8}`, `waiting:${FLUX3_FP8}`]);
+  const described = (calls as { options?: { description?: unknown } }[]).flatMap((c) => c.options?.description ?? []);
+  assert.deepEqual(described, [`preparing:${FLUX3}`, `waiting:${FLUX3_FP8}`]);
 });
 
 test("both pages name the pick toast for the downloaded repo, not the picked id", () => {
   for (const [page, catalog] of [
-    ["features/images/images-page.tsx", "IMAGE_CATALOG"],
-    ["features/video/video-page.tsx", "VIDEO_CATALOG"],
+    ["features/images/images-page.tsx", "image"],
+    ["features/video/video-page.tsx", "video"],
   ]) {
     const src = readSrc(page);
-    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, ${catalog}\\)\\)`), page);
+    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
     assert.doesNotMatch(src, /pickToast\.show\(opts\.displayRepoId \?\? repoId\)/, page);
     const label = page.includes("images/") ? "stagedDownloadLabel" : "stagedDownloadRepoId";
     assert.ok(src.includes(`${label}(entries, opts.displayRepoId ?? repoId)`), page);

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** `config/env.ts` pushes values in from `/api/health`. Imports only zustand so `network.ts`
- * stays testable under bare node. */
+/** Imports only zustand, so `network.ts` stays testable under bare node. */
 
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -16,9 +15,7 @@ type RepoKind = "model" | "dataset";
 
 type ModelScopePages = {
   base: string;
-  /** Lowercased Hugging Face id -> ModelScope id; wins over `orgs`. */
   aliases: Record<RepoKind, Record<string, string>>;
-  /** Lowercased Hugging Face model org -> ModelScope org. */
   orgs: Record<string, string>;
 };
 
@@ -26,10 +23,9 @@ const store = createStore<{
   endpoint: string;
   datasetsServer: string;
   source: HubSource;
-  /** Kept after a switch back: requests already queued for the adapter still go there. */
+  /** Kept on switching back: queued requests use the adapter. */
   modelScopeBase: string | null;
   proxyBases: readonly string[];
-  /** The web origin behind a relayed `endpoint`; ignored once `endpoint` changes. */
   pageBase: { endpoint: string; base: string } | null;
   modelScopePages: ModelScopePages | null;
 }>(() => ({
@@ -42,8 +38,7 @@ const store = createStore<{
   modelScopePages: null,
 }));
 
-/** Only checks it parses as http(s): `utils/hf_endpoint.py` already sanitised it, and a second
- * policy disagreed about IDN and IPv6 hosts. */
+/** utils/hf_endpoint.py sanitised it; a second policy disagreed on IDN/IPv6. */
 function usableEndpoint(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -57,8 +52,6 @@ function usableEndpoint(raw: string | null | undefined): string | null {
   return trimmed.replace(/\/+$/, "");
 }
 
-/** Blank or unparseable keeps the current value, so a mirror-only deployment is not reset.
- * `proxied` marks the backend's relay. */
 export function setHfEndpoints(
   endpoint?: string | null,
   datasetsServer?: string | null,
@@ -101,7 +94,7 @@ export function resetHfEndpoints(): void {
 }
 
 function aliasTable(raw: unknown): Record<string, string> {
-  // No prototype: an org or id named like `constructor` must not read an inherited property.
+  // No prototype: `constructor` must not read an inherited property.
   const table: Record<string, string> = Object.create(null);
   if (raw && typeof raw === "object") {
     for (const [from, to] of Object.entries(raw)) {
@@ -111,8 +104,6 @@ function aliasTable(raw: unknown): Record<string, string> {
   return table;
 }
 
-/** `/api/health`'s web pages for the current `endpoint`: a relayed mirror's own origin, and
- * `modelscope_pages` (`{base, aliases, orgs}`) while ModelScope is the source. */
 export function setHubPageLinks(pageBase?: string | null, modelScope?: unknown): void {
   const ms = modelScope as {
     base?: unknown;
@@ -143,7 +134,6 @@ export function setHubPageBase(endpoint: string, pageBase: string): void {
   }
 }
 
-/** The relayed endpoint whose web origin is still unknown, or null. */
 export function missingHubPageBase(): string | null {
   const { endpoint, source, proxyBases, pageBase } = store.getState();
   return source === "huggingface" &&
@@ -156,8 +146,6 @@ export function missingHubPageBase(): string | null {
 const MODELSCOPE_PAGE_PATH =
   /^\/(datasets\/)?([^/?#]+\/[^/?#]+)(?:\/?|\/resolve\/(?:main|master)\/([^?#]+))([?#].*)?$/;
 
-/** Where a browser should open a URL built on `getHfEndpoint()`: the hub's own web page rather
- * than the backend's mount or relay, which would only redirect there. Other URLs pass through. */
 export function hubWebUrl(url: string): string {
   const { endpoint, source, pageBase, modelScopePages } = store.getState();
   if (url !== endpoint && !url.startsWith(`${endpoint}/`)) return url;
@@ -185,7 +173,6 @@ export function useMissingHubPageBase(): string | null {
   return useStore(store, missingHubPageBase);
 }
 
-/** Browser origin for a Hugging Face repository, including when API requests use a relay. */
 export function getHubWebEndpoint(): string {
   if (getHubSource() === "modelscope" || missingHubPageBase()) return DEFAULT_HF_ENDPOINT;
   return hubWebUrl(getHfEndpoint());
@@ -226,7 +213,7 @@ export function useHubName(): string {
   return useHubSource() === "modelscope" ? "ModelScope" : "Hugging Face";
 }
 
-/** Hugging Face repos only: a ModelScope id would get another dataset's data. */
+/** A ModelScope id would get another dataset's data. */
 export function hasDatasetsServer(): boolean {
   return store.getState().source !== "modelscope";
 }
@@ -235,7 +222,6 @@ export function getHfDatasetsServerBase(): string {
   return store.getState().datasetsServer;
 }
 
-/** Subscribed, so a mirror arriving after the first render re-runs the caller. */
 export function useHfEndpoint(): string {
   return useStore(store, (s) => s.endpoint);
 }

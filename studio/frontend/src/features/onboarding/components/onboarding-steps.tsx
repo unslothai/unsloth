@@ -24,9 +24,12 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion } from "motion/react";
 import { type ReactNode, useRef, useState } from "react";
+import { LIGHT_CARD } from "../lib/card";
 import { greetingName } from "../lib/pages";
+import type { ChatImport } from "../use-chat-import";
 import type { DeviceSummary } from "../use-device-summary";
 import { ConnectAccounts } from "./connect-accounts";
+import { ImportChats } from "./import-chats";
 import { Mascot, Row, Tile } from "./onboarding-ui";
 
 const AVATARS = [
@@ -72,7 +75,10 @@ function AvatarChoice({
   );
 }
 
-export function WelcomeStep({ onSubmit }: { onSubmit: () => void }) {
+export function WelcomeStep({
+  onSubmit,
+  chatImport,
+}: { onSubmit: () => void; chatImport: ChatImport }) {
   const t = useT();
   const displayName = useUserProfileStore((s) => s.displayName);
   const setDisplayName = useUserProfileStore((s) => s.setDisplayName);
@@ -227,6 +233,7 @@ export function WelcomeStep({ onSubmit }: { onSubmit: () => void }) {
           </p>
         ) : null}
       </div>
+      <ImportChats state={chatImport} />
     </div>
   );
 }
@@ -405,7 +412,12 @@ export function DoneStep({
       <div aria-live="polite">
         <AcceleratorRow summary={device} />
       </div>
-      <div className="bg-muted/40 mt-8 flex items-center gap-4 rounded-2xl px-5 py-4">
+      <div
+        className={cn(
+          "mt-8 flex items-center gap-4 rounded-2xl px-5 py-4 dark:bg-muted/40 dark:shadow-none",
+          LIGHT_CARD,
+        )}
+      >
         <HugeiconsIcon
           icon={AssistantIcon}
           className="size-6 shrink-0"
@@ -428,7 +440,12 @@ export function DoneStep({
         </Button>
       </div>
       <ConnectAccounts>
-        <div className="bg-muted/40 flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5">
+        <div
+          className={cn(
+            "flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 dark:bg-muted/40 dark:shadow-none",
+            LIGHT_CARD,
+          )}
+        >
           <HugeiconsIcon
             icon={CursorInfo02Icon}
             className="size-5 shrink-0"
@@ -446,7 +463,12 @@ export function DoneStep({
             {t("onboarding.done.tourAction")}
           </Button>
         </div>
-        <div className="bg-muted/40 flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5">
+        <div
+          className={cn(
+            "flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 dark:bg-muted/40 dark:shadow-none",
+            LIGHT_CARD,
+          )}
+        >
           <HugeiconsIcon
             icon={ImageIcon}
             className="size-5 shrink-0"

@@ -28,6 +28,3 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-
-"""Triton direct / H,W-Winograd conv3d for AMD RDNA (vendored from ROCm/aiter, MIT). Import ``.conv3d`` lazily: it
-needs Triton. Studio routes VAE convs here through ``diffusion_rocm_triton_conv3d``."""

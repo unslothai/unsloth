@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tensor parallel export replica that does not fit the writer's GPU is gathered to the CPU
-(models/tp_replica.py). A merged_16bit export of a 4-bit model then merges each projection with
-save.py _merge_lora, whose dequantizer is CUDA only: every CPU-staged 4-bit weight is dequantized and merged
-on the GPU it came from, one projection at a time, and the merged weight comes back on the CPU, equal to
-the merge of the same weight left on the GPU. Needs a real CUDA GPU (one process, a 1-rank NCCL group)."""
-
 import os
 import sys
 
@@ -46,7 +40,7 @@ def _qlora(nested):
         dense, requires_grad = False, compress_statistics = nested, quant_type = "nf4"
     )
     model.proj = q
-    model = model.cuda()  # quantizes on the GPU
+    model = model.cuda()
     torch.manual_seed(1)
     return get_peft_model(
         model, LoraConfig(r = 8, lora_alpha = 16, target_modules = ["proj"], init_lora_weights = False)
@@ -63,7 +57,7 @@ def test_cpu_staged_4bit_replica_merges_on_its_gpu(nested, triton_nf4, monkeypat
     from unsloth.kernels import utils as kernel_utils
     from unsloth.save import _merge_lora
 
-    # HMM hosts can dequantize CPU tensors correctly, so assert the device directly.
+    # HMM hosts can dequantize CPU tensors correctly, so assert the device.
     real = save.fast_dequantize
     devices = []
 
@@ -79,7 +73,7 @@ def test_cpu_staged_4bit_replica_merges_on_its_gpu(nested, triton_nf4, monkeypat
 
     monkeypatch.setattr(save, "fast_dequantize", cuda_only)
     if not triton_nf4:
-        # Only the bitsandbytes ctypes path fails deterministically without staging (Triton may read via HMM).
+        # Only the ctypes path fails reliably without staging; Triton may read via HMM.
         monkeypatch.setattr(kernel_utils, "_USE_NF4_KERNELS", False)
 
     if not dist.is_initialized():
@@ -90,7 +84,7 @@ def test_cpu_staged_4bit_replica_merges_on_its_gpu(nested, triton_nf4, monkeypat
     model = _qlora(nested)
     proj = model.base_model.model.proj
     base = proj.base_layer
-    want, _ = _merge_lora(proj, "proj")  # the GPU replica's merge
+    want, _ = _merge_lora(proj, "proj")
     want = want.cpu()
     tp_native._shard_params4bit("proj", base, base.weight, tp_native.COLWISE, (192,), 0, 1)
     staged = tp_replica._full_params4bit(base.weight, base, group, torch.device("cpu"), True)

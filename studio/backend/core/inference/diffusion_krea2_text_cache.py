@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 text_fusion / txt_in / rotary_emb run once per prompt, not once per step (none reads timestep or latents).
-
-Entries live for one render (cleared by Studio's generate ``finally``); inputs match on identity / address and the
-version counter where one exists (inference tensors have none). Streamed modules, graph capture and tracing run
-stock. ``UNSLOTH_DIFFUSION_KREA2_TEXT_CACHE=0`` disables.
-"""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +12,7 @@ TEXT_CACHE_ENV = "UNSLOTH_DIFFUSION_KREA2_TEXT_CACHE"
 CLASS_NAME = "Krea2Transformer2DModel"
 MODULES = ("text_fusion", "txt_in", "rotary_emb")
 _INSTALLED_ATTR = "_unsloth_krea2_text_cache"
-# keyed weakly by module, never stored on it: a deepcopy (CFG-parallel replica) holds nothing of the source's
+# Keyed weakly by module, never stored on it: a deepcopy (CFG replica) holds nothing of the source's.
 _MEMOS: Any = weakref.WeakKeyDictionary()
 _STOCK: Any = weakref.WeakKeyDictionary()
 _MEMO_MAX = 4
@@ -52,8 +45,7 @@ def _geometry(t: Any) -> tuple:
 
 
 def _key(t: Any) -> tuple:
-    # the mask is re-sliced each call (new view, no _base under inference_mode); holding the old view keeps its
-    # storage alive, so equal address + geometry means the same memory
+    # The mask is a new view each call; holding the old one keeps storage alive: same address+geometry, same memory.
     return (t, _geometry(t))
 
 
@@ -188,7 +180,7 @@ def clear(transformer: Any) -> None:
 
 
 def end_render(pipe: Any) -> None:
-    """Never raises; inference-mode prompt tensors have no version counter, so entries must not outlive a render."""
+    """Inference-mode prompt tensors have no version counter, so entries must not outlive a render."""
     try:
         transformer = getattr(pipe, "transformer", None)
         if installed(transformer):

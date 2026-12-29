@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CUTLASS race cache key follows what decides a race verdict, not the whole GEMM source file.
-
-The key hashed both module files byte for byte, so every Studio update touching diffusion_int8_gemm.py (install
-routes, SwiGLU fusion, logging) re-raced every int8 shape on the next load: about 20 s per model on an L4. Now an
-edit outside the race code keeps the cached verdicts and an edit to the Triton kernel, its launch, the race or its
-timing re-races. Runs anywhere: the sources are temp copies, the library a temp file, the card faked."""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +22,6 @@ def _new_process():
 
 @pytest.fixture
 def src(tmp_path, monkeypatch):
-    """Editable copies of the three keyed modules, standing in for the installed files."""
     lib = tmp_path / "libunsloth_i8gemm.so"
     lib.write_bytes(b"\x7fELF" + os.urandom(1 << 16))
     paths = {}
@@ -64,7 +56,6 @@ def _edit(path, old, new):
 
 
 def _verdict_after(edit) -> bool:
-    """A verdict cached under today's key, then the edit and a new process: is it read back?"""
     table = {
         g8._cut_cache_key(0): {"(3072, 3072, 'torch.float32', 'torch.bfloat16', True)": {"512": 2}}
     }
@@ -74,7 +65,7 @@ def _verdict_after(edit) -> bool:
     return key in table
 
 
-# Studio edits that move no race result: the next load reads its verdicts back.
+# Edits that move no race result: the cached verdicts are read back.
 _UNRELATED = {
     "a new route in the GEMM module": (
         "gemm",
@@ -131,7 +122,7 @@ _RACE_CHANGING = {
         "stream = torch.cuda.current_stream(a.device).cuda_stream",
         "stream = 0",
     ),
-    # the probe decides which tiles the race times: one that admits more tiles must race them
+    # The probe decides which tiles the race times.
     "the probe's dtype pairs": (
         "cut",
         "(x, w) for x in (torch.bfloat16, torch.float32) for w in (torch.bfloat16, torch.float32)",
@@ -149,7 +140,7 @@ _RACE_CHANGING = {
         "ok = tuple(t for t in range(len(tiles(fam))) if part.get(t))",
         "ok = tuple(t for t in range(1, len(tiles(fam))) if part.get(t))",
     ),
-    # the live race writes its winners into the cached entry a later load reads back
+    # The live race writes winners into the cached entry a later load reads.
     "the live race's force pick": (
         "gemm",
         '        r["live"] = True\n',
@@ -190,7 +181,6 @@ def test_a_new_library_build_invalidates_it(src):
 
 
 def test_todays_tile_on_this_card_is_part_of_the_key(src, monkeypatch):
-    """An arch table, shape rule or unlisted-card race that moves this card's Triton tile re-races; stock stays."""
     stock = g8._cut_cache_key(0)
     g8._DEVICE_CFG[0] = (256, 128, 128, 8, 8, 3)
     monkeypatch.setattr(g8, "_prefetch_fix_key", lambda: True)
@@ -217,7 +207,7 @@ def test_fill_ties_off_does_not_reuse_tie_broken_verdicts(src, monkeypatch):
 
 
 def test_every_keyed_name_is_still_defined():
-    """A renamed race function would drop out of the key silently: it must be renamed here too."""
+    """A renamed race function would silently drop out of the key."""
     for module in (g8, cut, prefetch):
         names = g8._RACE_SOURCES[module.__name__.rsplit(".", 1)[-1]]
         missing = [n for n in names if not hasattr(module, n)]
@@ -236,8 +226,7 @@ def test_the_real_sources_key_is_stable_across_processes(monkeypatch):
 
 
 def _race_call_closure():
-    """Per keyed module: functions that keyed code reaches (same-module names and ``cut.x`` / ``prefetch.x``
-    attributes across the keyed modules, transitively) that are neither keyed nor deliberately unkeyed."""
+    """Finds functions keyed code reaches that are neither keyed nor deliberately unkeyed."""
     import ast
 
     mods = {m.__name__.rsplit(".", 1)[-1]: m for m in (g8, cut, prefetch)}
@@ -285,8 +274,7 @@ def _race_call_closure():
 
 
 def test_every_function_keyed_code_calls_is_keyed():
-    """An edit to a helper the race calls (the activation-scale dtype, the weight payload, ...) must re-race; a helper
-    left out on purpose goes in _RACE_UNKEYED."""
+    """A helper left out of the key on purpose goes in _RACE_UNKEYED."""
     missing = _race_call_closure()
     assert not missing, {f"{m}.{n}": sorted(v) for (m, n), v in sorted(missing.items())}
 

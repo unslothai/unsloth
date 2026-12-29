@@ -373,7 +373,11 @@ def test_run_silent_pins_internal_requests_to_the_bound_address(monkeypatch, tmp
         "_load_model_via_http",
         lambda **kwargs: (
             calls.append(("load", kwargs))
-            or {"model": "unsloth/Qwen3-1.7B-GGUF", "context_length": 4096}
+            or {
+                "model": "unsloth/Qwen3-1.7B-GGUF",
+                "context_length": 4096,
+                "memory_warning": "The PC restarted.",
+            }
         ),
     )
 
@@ -390,6 +394,7 @@ def test_run_silent_pins_internal_requests_to_the_bound_address(monkeypatch, tmp
     )
 
     assert result.exit_code == 0, result.output
+    assert "Warning: The PC restarted." in result.output
     assert ("health", 8888, {"request_host": "127.0.0.1"}) in calls
     assert next(entry[1] for entry in calls if entry[0] == "load")["request_host"] == "127.0.0.1"
     assert all(entry[0] not in {"verify", "print"} for entry in calls)

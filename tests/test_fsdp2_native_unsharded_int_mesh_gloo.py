@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""native_fsdp2_unsharded after an eval forward with int reshard_after_forward used to clear the
-post-forward mesh before unshard() ("Expected mesh_info to be FSDPMeshInfo, got NoneType")."""
+"""An eval forward with int reshard_after_forward must not break a later unshard()."""
 
 import multiprocessing
 import os

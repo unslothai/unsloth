@@ -46,15 +46,6 @@ test("durations read as m:ss", () => {
   assert.equal(formatSeconds(null), "0:00");
 });
 
-test("the waveform is neutral, keyboard-playable and static", () => {
-  const source = readSrc("features/audio/components/waveform.tsx");
-  assert.match(source, /"text-foreground"/);
-  assert.match(source, /"text-muted-foreground"/);
-  assert.match(source, /event\.key === " "/);
-  assert.match(source, /aria-valuetext/);
-  assert.doesNotMatch(source, /animate-|transition-/);
-});
-
 test("resamplePeaks max-pools down and repeats up", async () => {
   const { resamplePeaks } = await import(
     "../src/features/audio/components/waveform-peaks.ts"

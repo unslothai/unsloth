@@ -13,7 +13,7 @@ export function useHiddenEmbeddingModelIds(
     () => new Set(),
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: inventory invalidation must reload backend-resolved embedder ids
+  // biome-ignore lint: a new inventory reloads the ids
   useEffect(() => {
     if (!enabled) {
       return;

@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Train from a pretokenized token file instead of a text dataset.
-
-The input is a flat binary file of token ids (`tokens.bin`, uint32 or uint16,
-native byte order, no header) plus a `document_offsets.npy` index with
-`num_documents + 1` monotonically non-decreasing entries: document `i` is
-`tokens[offsets[i] : offsets[i + 1]]`.
-
-`load_pretokenized_dataset` streams those documents into an on-disk Arrow file
-(one sequential copy, no tokenizer, bounded host memory) and returns a
-memory-mapped `datasets.Dataset` with a single `input_ids` column. That is the
-same shape as a dataset tokenized with `Dataset.map`, so SFTTrainer skips its
-tokenization pass and the usual truncation, `packing = True` and padding-free
-paths run unchanged; their own caches also land on disk next to the Arrow file.
-"""
+"""Train from a flat token file (native byte order, no header) plus num_documents + 1 offsets."""
 
 import hashlib
 import json
@@ -199,23 +186,7 @@ def load_pretokenized_dataset(
     skip_empty_documents = True,
     chunk_tokens = _DEFAULT_CHUNK_TOKENS,
 ):
-    """Load a pretokenized `tokens.bin` + `document_offsets.npy` pair as a `datasets.Dataset`.
-
-    Args:
-        tokens_path: flat binary file of uint32 or uint16 token ids (native byte order, no header).
-        offsets_path: `.npy` file with num_documents + 1 non-decreasing integer offsets ending at the
-            total token count. Defaults to `document_offsets.npy` next to `tokens_path`.
-        dtype: "uint32" or "uint16". `None` infers it from the file size and the last offset.
-        cache_dir: where the converted Arrow file is kept. Defaults to the Hugging Face datasets
-            cache. The conversion is reused while both input files keep their size and mtime.
-        skip_empty_documents: drop zero-length documents, which hold no training signal.
-        chunk_tokens: tokens read per Arrow record batch; bounds the conversion's host memory.
-
-    Returns:
-        A memory-mapped `datasets.Dataset` with one `input_ids` column (int32), one row per
-        document. Pass it to `SFTTrainer(train_dataset = ...)` with `packing = True` or `False`;
-        documents are used as is, so include any BOS / EOS tokens in the file.
-    """
+    """Load a pretokenized token file as a Dataset; include any BOS / EOS tokens in the file."""
     from datasets import Dataset
 
     tokens_path = os.fspath(tokens_path)

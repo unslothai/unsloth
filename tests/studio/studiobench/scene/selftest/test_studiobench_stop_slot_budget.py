@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""stop_generation must fit its slot, or an overrun is charged to the next action's window."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +24,7 @@ from studiobench.scene.actions import (  # noqa: E402
 )
 from studiobench.scene.schedule import FAST, QUICK, STANDARD  # noqa: E402
 
-#: One CDP round trip; the large page-side waits are charged separately below.
+# One CDP round trip; the large page-side waits are charged separately.
 ROUND_TRIP_MS = 4.0
 
 START_MS = 120.0
@@ -37,8 +35,6 @@ CLEANUP_MS = 90.0
 
 
 class _Clock:
-    """The action reads `time.monotonic`; the page's waits and calls are what move it."""
-
     def __init__(self) -> None:
         self.t = 1_000.0
 
@@ -61,15 +57,13 @@ class _Keyboard:
             return
         if not self._page.accepts_send:
             return
-        # Sent, not started: the turn appears now but the reply starts `start_ms` later.
+        # The turn appears at send, but the reply starts only start_ms later.
         self._page.composer = ""
         self._page.messages += 2
         self._page.sent_at_ms = self._page.elapsed_ms
 
 
 class _Page:
-    """Models the composer and thread, not stubs, so a refused send is told apart from an accepted one."""
-
     def __init__(
         self,
         clock: _Clock,
@@ -111,7 +105,6 @@ class _Page:
             self._clock.advance_ms(ms)
 
     def settle(self, ms: float) -> None:
-        """Time passing with nobody driving: what the NEXT action walks into."""
         self._clock.advance_ms(ms)
 
     def _is_running(self) -> bool:
@@ -213,7 +206,6 @@ def _run(
 
 
 def _stop_slot(scene):
-    """The stop slot, and the gap between its deadline and the next slot's start."""
     index = next(i for i, s in enumerate(scene.slots) if s.action == "stop_generation")
     stop, nxt = scene.slots[index], scene.slots[index + 1]
     return stop, nxt, nxt.t_start_ms - (stop.t_start_ms + stop.budget_ms)
@@ -221,8 +213,6 @@ def _stop_slot(scene):
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_reply_that_drains_at_the_end_of_the_slot_does_not_spend_the_next_one(monkeypatch, scene):
-    """A reply draining at the slot's end must still be stopped within the gap before the next slot."""
-
     stop, nxt, slack_ms = _stop_slot(scene)
     late = stop.budget_ms - 100
     result, page = _run(monkeypatch, budget_ms = stop.budget_ms, drain_after_ms = late)
@@ -238,8 +228,6 @@ def test_a_reply_that_drains_at_the_end_of_the_slot_does_not_spend_the_next_one(
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_no_moment_the_reply_can_drain_lets_the_action_spend_the_next_slot(monkeypatch, scene):
-    """Swept in 50 ms steps: whenever the reply drains, the action returns inside its slot plus the gap."""
-
     stop, nxt, slack_ms = _stop_slot(scene)
     for drained_at in range(0, stop.budget_ms, 50):
         result, page = _run(monkeypatch, budget_ms = stop.budget_ms, drain_after_ms = drained_at)
@@ -253,9 +241,7 @@ def test_no_moment_the_reply_can_drain_lets_the_action_spend_the_next_slot(monke
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_cleanup_menu_that_never_opens_still_ends_inside_the_slot(monkeypatch, scene):
-    """The cleanup now opens the reply's More menu before it can select Delete, and that wait was not
-    priced into `OWN_TURN_RESERVE_MS`. It is bounded by what is left of the slot instead, so the
-    worst case, a menu that never mounts, is swept over every drain time like the case above."""
+    """The More menu wait is not in OWN_TURN_RESERVE_MS; only the slot's remainder bounds it."""
 
     stop, nxt, slack_ms = _stop_slot(scene)
     for drained_at in range(0, stop.budget_ms, 50):
@@ -274,8 +260,6 @@ def test_a_cleanup_menu_that_never_opens_still_ends_inside_the_slot(monkeypatch,
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_send_the_app_refused_is_bounded_by_the_slot_and_not_by_eight_seconds(monkeypatch, scene):
-    """A refused send is bounded by the slot, not the turn-start timeout, since nothing was committed."""
-
     stop, nxt, slack_ms = _stop_slot(scene)
     result, page = _run(
         monkeypatch,
@@ -296,7 +280,6 @@ def test_a_send_the_app_refused_is_bounded_by_the_slot_and_not_by_eight_seconds(
 
 
 def _thread_a_measured_turn_leaves(monkeypatch, budget_ms: int) -> int:
-    """Returns the thread message count a measured turn leaves; give-up paths must match it."""
     result, page = _run(monkeypatch, budget_ms = budget_ms, drain_after_ms = 0.0, start_ms = 0.0)
     assert result.ran is True, result.reason
     return page.messages
@@ -307,8 +290,6 @@ def _thread_a_measured_turn_leaves(monkeypatch, budget_ms: int) -> int:
 def test_a_turn_that_starts_after_the_slot_bound_is_not_left_generating(
     monkeypatch, scene, late_by_ms
 ):
-    """A turn that starts after the slot bound must still be stopped and deleted, not left generating."""
-
     stop, _nxt, _slack = _stop_slot(scene)
     settled = _thread_a_measured_turn_leaves(monkeypatch, stop.budget_ms)
     start_ms = stop.budget_ms - 1_000 + late_by_ms
@@ -334,8 +315,6 @@ def test_a_turn_that_starts_after_the_slot_bound_is_not_left_generating(
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_turn_that_never_starts_at_all_is_still_taken_out_of_the_thread(monkeypatch, scene):
-    """A turn that never starts is still taken out of the thread, bounded by TURN_START_TIMEOUT_MS."""
-
     stop, _nxt, _slack = _stop_slot(scene)
     settled = _thread_a_measured_turn_leaves(monkeypatch, stop.budget_ms)
 
@@ -365,8 +344,6 @@ def test_a_turn_that_never_starts_at_all_is_still_taken_out_of_the_thread(monkey
 def test_no_moment_the_turn_can_start_lets_the_action_spend_the_next_slot(
     monkeypatch, scene, stop_ms, cleanup_ms
 ):
-    """A turn starting at the bound must still fit its stop, delete and driver calls inside the slot."""
-
     stop, nxt, slack_ms = _stop_slot(scene)
     settled = _thread_a_measured_turn_leaves(monkeypatch, stop.budget_ms)
     measured = 0
@@ -397,9 +374,6 @@ def test_no_moment_the_turn_can_start_lets_the_action_spend_the_next_slot(
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_reply_that_drains_early_still_gets_its_throwaway_turn(monkeypatch, scene):
-    """The reserve must not refuse a marginally slow drain: this slot opens 400 ms after the
-    worst-case drain, so a reply that finishes 500 ms in must still be stopped and measured."""
-
     stop, _nxt, _slack = _stop_slot(scene)
     result, page = _run(monkeypatch, budget_ms = stop.budget_ms, drain_after_ms = 500)
 
@@ -412,9 +386,6 @@ def test_a_reply_that_drains_early_still_gets_its_throwaway_turn(monkeypatch, sc
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_nothing_running_at_the_slot_still_gets_its_throwaway_turn(monkeypatch, scene):
-    """Second control: unmodified runs skip the drain wait, since the pinned tail has finished; the
-    turn still gets sent, stopped and cleaned up on every film."""
-
     stop, _nxt, _slack = _stop_slot(scene)
     clock = _Clock()
     monkeypatch.setattr(actions_module, "time", clock)
@@ -472,9 +443,6 @@ def test_a_turn_that_does_not_start_in_an_ample_slot_is_not_excused(monkeypatch,
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_every_film_still_leaves_a_real_drain_wait_after_the_reserve(scene):
-    """The reserve comes out of a budget, so a slot too small to hold it would silently turn the
-    wait into an immediate refusal and the axis this guard protects would be unreachable again."""
-
     stop, _nxt, _slack = _stop_slot(scene)
     assert stop.budget_ms - OWN_TURN_RESERVE_MS >= 1_000, (
         f"{scene.name}: a {stop.budget_ms}ms stop slot leaves "
@@ -483,8 +451,6 @@ def test_every_film_still_leaves_a_real_drain_wait_after_the_reserve(scene):
 
 
 def test_the_reserve_is_still_the_whole_of_what_its_two_halves_reserve():
-    """The two halves of the turn reserve must still add up to the whole, or one wait over-reserves."""
-
     assert OWN_TURN_RESERVE_MS == OWN_TURN_FIXED_MS + OWN_TURN_POLL_MS
     assert OWN_TURN_POLL_MS == OWN_TURN_START_POLL_MS + OWN_TURN_STOP_POLL_MS
     assert OWN_TURN_FIXED_MS - OWN_TURN_FIXED_AFTER_SEND_MS == 80
@@ -496,7 +462,7 @@ def test_the_reserve_is_still_the_whole_of_what_its_two_halves_reserve():
 
 
 class _WindowedPage(_Page):
-    """On a windowed mount messageCount stays flat as the thread grows, so read threadTotal instead."""
+    """On a windowed mount messageCount stays flat as the thread grows, unlike threadTotal."""
 
     WINDOW = 2
 
@@ -513,8 +479,6 @@ class _WindowedPage(_Page):
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_turn_given_up_on_is_taken_back_on_an_arm_that_mounts_a_window(monkeypatch, scene):
-    """Cleanup guard must compare threadTotal, not messageCount, or a windowed mount skips cleanup."""
-
     stop, _nxt, _slack = _stop_slot(scene)
     settled = _thread_a_measured_turn_leaves(monkeypatch, stop.budget_ms)
     clock = _Clock()

@@ -535,7 +535,7 @@ def test_a_plain_folder_or_missing_git_is_not_a_repository(tmp_path, monkeypatch
 
 
 @needs_git
-def test_a_broken_repository_or_timeout_is_not_an_error(tmp_path, monkeypatch):
+def test_a_broken_repository_is_not_an_error_and_a_slow_one_is_not_missing(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     assert project_files.git_changes(str(tmp_path)) == none
@@ -546,8 +546,35 @@ def test_a_broken_repository_or_timeout_is_not_an_error(tmp_path, monkeypatch):
     def slow(*args, **kwargs):
         raise subprocess.TimeoutExpired("git", 5)
 
+    monkeypatch.setattr(project_files, "_branch_base", slow)
+    assert project_files.git_changes(str(repo), counts = True)["repo"] is True
     monkeypatch.setattr(project_files.subprocess, "run", slow)
-    assert project_files.git_changes(str(repo)) == none
+    with pytest.raises(subprocess.TimeoutExpired):
+        project_files.git_changes(str(repo))
+
+
+def test_a_repository_too_slow_to_read_is_not_reported_as_none(env, monkeypatch):
+    def slow(*args):
+        raise subprocess.TimeoutExpired("git", 5)
+
+    monkeypatch.setattr(project_files, "git_changes", slow)
+    with _routes() as client:
+        assert client.get("/api/chat/projects/p1/changes").status_code == 503
+
+
+def test_git_reads_at_once_keep_the_account_order_and_first_error():
+    from utils.account_context import AccountContext, current_account_id, run_as
+
+    bob = AccountContext("acct_bob", "bob")
+
+    def fails(text):
+        raise ValueError(text)
+
+    asks = [current_account_id] * 9
+    assert run_as(bob, project_files._together, *asks) == [bob.account_id] * 9
+    assert project_files._together(*(lambda n = n: n for n in range(9))) == list(range(9))
+    with pytest.raises(ValueError, match = "first"):
+        project_files._together(int, lambda: fails("first"), lambda: fails("second"))
 
 
 @needs_git
@@ -910,6 +937,27 @@ def test_route_serves_project_files_as_downloads_up_to_a_size(env, monkeypatch):
             assert get(path).status_code == 404, path
         monkeypatch.setattr(project_files, "FILE_MAX_BYTES", 0)
         assert get("main.py").status_code == 413
+
+
+def test_route_reads_a_deep_file_of_the_folder_the_project_left(env, tmp_path):
+    deep = "src/features/chat/components/app.py"
+    _tree(env.repo, [deep])
+    _use_repo(env)
+    left = studio_db.get_chat_project("p1")["folder"]
+    other = tmp_path / "other"
+    _tree(other, [deep, "only-here.py"])
+    (other / deep).write_bytes(b"other")
+    studio_db.set_chat_project_working_folder("p1", str(other), _identity(other))
+    with _routes() as client:
+
+        def get(path, **folder):
+            params = {"path": path, **folder}
+            return client.get("/api/chat/projects/p1/files/content", params = params)
+
+        assert (get(deep, folder = left).content, get(deep).content) == (b"x", b"other")
+        assert get("only-here.py", folder = left).content == b"x"
+        for path in ("../other/only-here.py", ".git/config"):
+            assert get(path, folder = left).status_code == 404, path
 
 
 def _marker(folder):

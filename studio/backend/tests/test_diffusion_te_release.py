@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text encoders on unified memory (#11792): the int8 ConvRot encoder on Apple Silicon, the load-time refusal it
-lifts, and releasing the encoders between prompts. The release tests run on whatever accelerator the runner has
-(MPS on Apple Silicon runners, CUDA, else CPU), never skipped for the device."""
+"""The release tests run on whatever accelerator the runner has, never skipped for the device."""
 
 from __future__ import annotations
 
@@ -25,7 +23,7 @@ from core.inference.diffusion_memory import (
 
 GIB = 1024
 
-# Qwen-Image-2.1 on a 48 GB M5 Max, from the report: macOS said 27 GB free.
+# Qwen-Image-2.1 on a 48 GB M5 Max, where macOS reported 27 GB free.
 Q21_DIT_Q4_K_M_MIB = 4_199_565_024 >> 20
 Q21_TE_BF16_MIB = 17_534_339_488 >> 20
 Q21_TE_INT8_CONVROT_MIB = 9_349_769_248 >> 20
@@ -121,7 +119,6 @@ def test_mps_budgets_the_int8_encoder_at_its_own_size():
 
 
 def test_int8_convrot_linear_runs_on_this_accelerator():
-    """The int8 ConvRot projection the Apple Silicon path now loads: plain tensors, so it runs on MPS too."""
     from core.inference.video_minimax_h3_te import _int8_convrot_linear_class
 
     device = _device()
@@ -155,7 +152,6 @@ def test_m5_max_accepts_the_int8_convrot_encoder():
 
 
 def test_a_genuinely_oversized_load_is_still_refused():
-    # The dense bf16 Qwen-Image-2.1 transformer with the int8 encoder does not fit 27 GB free either.
     encoders = int(Q21_TE_BF16_MIB * te_prequant.TE_INT8_CONVROT_BUDGET_SCALE)
     weights = (14_230_284_408 >> 20) + encoders + Q21_VAE_MIB
     assert unified_memory_shortfall_message(_plan(M5_MAX, weights, encoders)) is not None
@@ -198,7 +194,7 @@ def test_release_env_forces_either_way(monkeypatch, value, expected):
 
 @pytest.mark.parametrize("device", ["mps", "cuda"])
 def test_a_failed_int8_encoder_on_mps_never_falls_back_to_dense(monkeypatch, device):
-    # The MPS plan priced the int8 file, not the dense shards beside it (#11792).
+    # #11792: the MPS plan priced the int8 file, not the dense shards beside it.
     from core.inference import diffusion_precision, media_locality
 
     monkeypatch.setattr(diffusion_precision, "te_quant_supported", lambda t, m: device == "cuda")
@@ -239,8 +235,6 @@ def _device() -> str:
 
 
 class _Encoder(torch.nn.Module):
-    """A stand-in encoder: a tied embedding / head pair, int8 buffers like the ConvRot encoder, a small norm."""
-
     def __init__(self):
         super().__init__()
         self.embed = torch.nn.Embedding(512, 1024)
@@ -284,7 +278,7 @@ def test_release_frees_and_reload_restores_bit_for_bit(snapshot_root):
     assert releaser.released
     assert pipe.text_encoder.proj.weight.numel() == 0
     assert pipe.text_encoder.codes.numel() == 0
-    # Device and dtype survive, so pipelines that read them before encoding still work.
+    # Pipelines read device and dtype before encoding, so both must survive release.
     assert pipe.text_encoder.proj.weight.device.type == device
     assert pipe.text_encoder.proj.weight.dtype == torch.float32
     assert pipe.text_encoder.rotary.numel() == 16
@@ -292,9 +286,7 @@ def test_release_frees_and_reload_restores_bit_for_bit(snapshot_root):
         after = pipe.text_encoder(ids).cpu()
     assert not releaser.released and releaser.reloads == 1
     assert torch.equal(before, after)
-    # The tie survives: one tensor, released and restored once.
     assert pipe.text_encoder.head.weight is pipe.text_encoder.embed.weight
-    # A second release reuses the snapshot; a submodule called directly also reloads.
     shards = list(snapshot_root.rglob("*.safetensors"))
     assert releaser.release() == total
     assert sorted(snapshot_root.rglob("*.safetensors")) == sorted(shards)
@@ -337,7 +329,6 @@ def _save_source(
     path,
     prefix = "",
 ):
-    """The encoder's weights as a checkpoint file, each tied tensor once."""
     from safetensors.torch import save_file
 
     tensors = {}
@@ -386,10 +377,89 @@ def test_release_reloads_unchanged_weights_from_the_source_file(
     releaser.close()
 
 
+@pytest.mark.parametrize("from_source", [True, False])
+def test_a_reload_through_the_ring_gives_the_same_encoder(
+    snapshot_root, tmp_path, monkeypatch, from_source
+):
+    from core.inference import diffusion_fast_load
+
+    monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
+    copied = []
+
+    def ring(tensors, device):
+        copied.extend(tensors)
+        return [t.clone() for t in tensors]
+
+    monkeypatch.setattr(diffusion_fast_load, "mapped_tensors_to_device", ring)
+    monkeypatch.setattr(te_release, "_on_cuda", lambda device: True)
+    pipe = _pipe("cpu")
+    if from_source:
+        source = _save_source(pipe.text_encoder, tmp_path / "te.safetensors")
+        setattr(pipe.text_encoder, te_release.WEIGHT_FILES_ATTR, (str(source),))
+    ids = torch.arange(8)
+    with torch.no_grad():
+        before = pipe.text_encoder(ids)
+        releaser = te_release.TextEncoderReleaser([("text_encoder", pipe.text_encoder)])
+        assert releaser.release() > 0
+        assert torch.equal(before, pipe.text_encoder(ids))
+    assert bool(releaser._from_source) is from_source and releaser.reloads == 1
+    assert len(copied) == len(releaser._slots)
+    releaser.close()
+
+
+@pytest.mark.parametrize(
+    "platform, shared, reader, backend",
+    [
+        ("linux", True, "", {"backend": "pread"}),
+        ("linux", True, "mmap", {}),
+        ("linux", False, "", {}),
+        ("win32", True, "", {}),
+    ],
+)
+def test_only_a_linux_shared_memory_chip_reads_the_snapshot_into_memory(
+    monkeypatch, platform, shared, reader, backend
+):
+    from core.inference import host_pinning, safetensors_pread
+
+    monkeypatch.setenv(safetensors_pread.PREAD_ENV, reader)
+    monkeypatch.setattr(safetensors_pread.sys, "platform", platform)
+    monkeypatch.setattr(host_pinning, "cuda_is_integrated", lambda device = None: shared)
+    monkeypatch.setattr(safetensors_pread, "_supports_backend", lambda _open: True)
+    assert safetensors_pread.shared_memory_backend() == backend
+
+
+def test_only_a_shared_memory_chip_copies_through_the_ring(monkeypatch):
+    from core.inference import diffusion_fast_load as fast
+
+    calls = []
+    monkeypatch.setattr(
+        fast, "_ring_copy", lambda tensors, device: calls.append(len(tensors)) or tensors
+    )
+    monkeypatch.setattr(fast, "_all_in_page_table", lambda tensors: [False] * len(tensors))
+    monkeypatch.setattr(fast, "_mapped_only_ring", lambda device: False)
+    assert fast.mapped_tensors_to_device([torch.ones(2)], "cuda") is None
+    monkeypatch.setattr(fast, "_mapped_only_ring", lambda device: True)
+    assert len(fast.mapped_tensors_to_device([torch.ones(2)], "cuda")) == 1
+    assert calls == [1]
+
+    def unreadable(_tensors):
+        raise PermissionError("pagemap")
+
+    monkeypatch.setattr(fast.sys, "platform", "linux")
+    monkeypatch.setattr(fast, "_all_in_page_table", unreadable)
+    assert len(fast.mapped_tensors_to_device([torch.ones(2)], "cuda")) == 1
+    assert calls == [1, 1]
+
+    def broken(*_a):
+        raise RuntimeError("no pinned memory")
+
+    monkeypatch.setattr(fast, "_ring_copy", broken)
+    assert fast.mapped_tensors_to_device([torch.ones(2)], "cuda") is None
+
+
 def test_release_snapshots_only_the_tensors_that_differ_from_the_source(
     snapshot_root, tmp_path, monkeypatch
 ):
-    """A merged / cast tensor no longer matches its file: it alone goes to the snapshot, and the reload is exact."""
     monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
     device = _device()
     pipe = _pipe(device)
@@ -450,7 +520,6 @@ def test_release_without_a_known_source_still_snapshots(snapshot_root, tmp_path,
 
 @pytest.mark.allow_network
 def test_tiny_qwen_image_21_pipeline_renders_the_same_with_release(snapshot_root, monkeypatch):
-    """The real QwenImage21Pipeline, tiny: release at denoise entry, reload for a new prompt, same images."""
     diffusers = pytest.importorskip("diffusers")
     pipeline_cls = getattr(diffusers, "QwenImage21Pipeline", None)
     if pipeline_cls is None:
@@ -498,3 +567,26 @@ def test_tiny_qwen_image_21_pipeline_renders_the_same_with_release(snapshot_root
     assert torch.equal(first, reference[0])
     assert torch.equal(second, reference[1])
     releaser.close()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/pagemap"), reason = "Linux only")
+def test_pages_that_this_process_holds_skip_the_ring(tmp_path, monkeypatch):
+    from core.inference import diffusion_fast_load as fast
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    path = tmp_path / "w.safetensors"
+    save_file({"w": torch.arange(1 << 20, dtype = torch.float32)}, str(path))
+    ring = []
+    monkeypatch.setattr(fast, "_mapped_only_ring", lambda device: True)
+    monkeypatch.setattr(fast.sys, "platform", "linux")
+    monkeypatch.setattr(fast, "_ring_copy", lambda ts, device: ring.append(len(ts)) or list(ts))
+    with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+        view = handle.get_tensor("w")
+        assert fast._all_in_page_table([view, torch.empty(0)]) == [False, True]
+        fast.mapped_tensors_to_device([view], "cpu")
+        total = float(view.sum())
+        assert fast._all_in_page_table([view]) == [True]
+        copy = fast.mapped_tensors_to_device([view], "cpu")[0]
+    assert ring == [1, 0]
+    assert float(copy.sum()) == total

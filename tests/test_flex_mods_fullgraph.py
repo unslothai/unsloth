@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Unsloth's own flex_attention mask_mods trace under torch.compile(fullgraph = True).
-
-torch 2.15 (pytorch/pytorch#185738) rejects flex_attention bodies that mutate their inputs or whose mask_mod returns
-an alias of a captured tensor (fullgraph raises; otherwise a graph break into eager dense attention). Checked with
-backend = "aot_eager" (Dynamo's HOP checks, no Inductor codegen) against eager flex_attention. The zoo families are
-covered by unsloth_zoo's tests/test_flex_mods_fullgraph.py."""
+"""torch 2.15 fullgraph bans input mutation, aliased mask returns: pytorch#185738"""
 
 import pytest
 import torch

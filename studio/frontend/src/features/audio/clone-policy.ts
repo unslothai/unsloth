@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No app imports: the node test runner loads this directly.
+// No app imports: node tests load this.
 
 import type { AudioSourceSelection } from "./audio-run-request";
 import type { AudioModelContext, AudioRunPatch } from "./tools/types";
@@ -36,14 +36,6 @@ export const QWEN3_LANGUAGE_NAMES = [
   "Spanish",
   "Italian",
 ] as const;
-
-const SPEAKER_LINE = /^\s*Speaker\s*\d+\s*:/im;
-
-export function formatVibeVoiceScript(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed || SPEAKER_LINE.test(trimmed)) return trimmed;
-  return `Speaker 1: ${trimmed}`;
-}
 
 /** Order matters: it is the runtime's vector order. */
 export const INDEX_TTS2_EMOTIONS = [
@@ -94,16 +86,15 @@ export function cloneBlocker(
   if (input.referenceExpired) {
     return {
       kind: "reference-expired",
-      reason: "This reference expired.",
+      reason: "That recording is no longer kept here.",
     };
   }
   if (input.referenceBusy) {
     return {
       kind: "reference-busy",
-      reason: "Waiting for the reference to finish uploading.",
+      reason: "Waiting for the recording to finish uploading.",
     };
   }
-  // A failed replacement hides the kept clip, so Generate waits until it is dismissed.
   if (input.referenceError) {
     return { kind: "reference-error", reason: input.referenceError };
   }
@@ -126,8 +117,6 @@ export function cloneBlocker(
   return null;
 }
 
-/** Transcribe the reference by itself: only for a model that needs its words, a blank field,
- *  a usable clip, an STT model on disk, and once per reference. */
 export function shouldAutoTranscribeReference(input: {
   mode: ReferenceTextField;
   referenceText: string;
@@ -146,21 +135,4 @@ export function shouldAutoTranscribeReference(input: {
     input.sttReady &&
     input.referenceId !== input.doneFor
   );
-}
-
-const seconds = (value: number) =>
-  `${Number(value.toFixed(1)).toLocaleString("en-US")} s`;
-
-/** The line under a reference clip within the length cap; null when its length is fine. */
-export function referenceLengthHint(
-  durationS: number | null,
-  ideal: readonly [number, number],
-): string | null {
-  if (durationS === null || !Number.isFinite(durationS)) return null;
-  const [low, high] = ideal;
-  if (durationS < low)
-    return `${seconds(durationS)}. ${low} to ${high} s of one clear voice clones best.`;
-  if (durationS > high)
-    return `Longer than needed; ${low} to ${high} s works best.`;
-  return null;
 }

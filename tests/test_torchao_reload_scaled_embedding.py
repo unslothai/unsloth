@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A Gemma model with a torchao-quantized embedding (what an int8-int4 / phone-deployment QAT export holds) must load
-with its embedding scale: transformers 5 left the buffer as uninitialized memory, without an error."""
-
 import pytest
 import torch
 
@@ -36,7 +33,6 @@ def _quantization():
 
 
 def _dirty_allocations(monkeypatch):
-    """Uninitialized memory is often zero in a fresh process; make it visibly wrong."""
     original = torch.empty_like
 
     def empty_like(tensor, *args, **kwargs):

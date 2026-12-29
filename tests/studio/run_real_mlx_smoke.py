@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MLX smoke test on Apple Silicon; loss is checked as bounds, since Metal's reduction order varies."""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +44,6 @@ def _peak_gpu_gb() -> float:
 
     if not mx.metal.is_available():
         return 0.0
-    # Newer MLX moved get_peak_memory to top-level.
     getter = getattr(mx, "get_peak_memory", None) or getattr(mx.metal, "get_peak_memory", None)
     if getter is None:
         return 0.0
@@ -57,7 +54,6 @@ def _peak_gpu_gb() -> float:
 
 
 def _peak_rss_gb() -> float:
-    """Peak RSS for this process (macOS getrusage = bytes, Linux = KB)."""
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if sys.platform == "darwin":
         return float(rss) / (1024**3)
@@ -65,8 +61,6 @@ def _peak_rss_gb() -> float:
 
 
 class Phase:
-    """Wall-clock + memory tracker for a named phase; records into a metrics dict."""
-
     def __init__(self, name: str, metrics: dict):
         self.name = name
         self.metrics = metrics
@@ -96,7 +90,6 @@ class Phase:
 
 
 def _compute_loss_and_grad_norm(model, tokenizer, text: str) -> tuple[float, float]:
-    """One fwd+bwd of next-token CE on `text`. Returns (loss, ||grad||_2)."""
     import mlx.core as mx
     import mlx.nn as nn
     from mlx.utils import tree_flatten
@@ -124,7 +117,6 @@ def _compute_loss_and_grad_norm(model, tokenizer, text: str) -> tuple[float, flo
 
 
 def _teacher_forced_completion_loss(model, tokenizer, prompt: str, completion: str) -> float:
-    """Mean next-token CE on completion given prompt; checks memorisation without flaky greedy decoding."""
     import mlx.core as mx
     import mlx.nn as nn
 
@@ -189,7 +181,7 @@ def cmd_train(args) -> int:
     mx.random.seed(SEED)
 
     with Phase("apply_lora", metrics):
-        # q/k/v/o alone could not memorize the row; the MLP projections add the needed capacity.
+        # q/k/v/o alone could not memorize the row; MLP projections add capacity.
         model = FastMLXModel.get_peft_model(
             model,
             r = 8,
@@ -305,7 +297,6 @@ def cmd_train(args) -> int:
     metrics["post_train_loss"] = round(post_loss, 4)
     metrics["post_train_grad_norm"] = round(post_norm, 4)
     assert post_loss < pre_loss, f"post {post_loss} >= pre {pre_loss}"
-    # Every converging config in the 13-seed sweep reached <= 0.05.
     assert post_loss < 0.1, (
         f"post_train_loss={post_loss:.4f} >= 0.1 -- training did not "
         "memorise the single training row in 30 steps. Trainer "
@@ -334,7 +325,6 @@ def cmd_train(args) -> int:
             flush = True,
         )
 
-    # Hard check: teacher-forced loss bypasses greedy-decode fp16 fragility.
     completion_loss = _teacher_forced_completion_loss(
         model, tokenizer, PROMPT, EXPECT_IN_OUTPUT + "!"
     )
@@ -368,14 +358,14 @@ def cmd_train(args) -> int:
     metrics["merged_dir"] = str(merged_dir)
     assert any(merged_dir.glob("*.safetensors"))
 
-    # Best-effort: llama.cpp's converter asserts on some tokenizers (e.g. gemma-3-270m-it); soft-skip.
+    # Soft-skip: llama.cpp's converter asserts on some tokenizers.
     gguf_dir = workdir / "gguf"
     metrics["gguf_supported"] = False
     metrics["gguf_skip_reason"] = None
     metrics["gguf_dir"] = str(gguf_dir)
     with Phase("save_gguf", metrics):
         try:
-            # q8_0, not bf16: bf16 CPU decode in llama.cpp is too slow on the runner.
+            # q8_0, not bf16: llama.cpp's bf16 CPU decode is too slow on the runner.
             model.save_pretrained_gguf(
                 str(gguf_dir),
                 tokenizer = tokenizer,
@@ -446,7 +436,6 @@ def cmd_reload(args) -> int:
     metrics["generation"] = out
     print(f"  [reload:{args.format}] output: {out!r}", flush = True)
 
-    # Reloaded teacher-forced loss must match in-memory post_train_loss; immune to first-token flips.
     train_metrics_path = save_dir.parent / "train_metrics.json"
     in_mem_loss = None
     in_mem_out = None
@@ -481,7 +470,6 @@ def cmd_reload(args) -> int:
 
 
 def _find_llama_binary(name: str) -> Path | None:
-    """llama.cpp is installed under UNSLOTH_LLAMA_CPP_PATH or ~/.unsloth/llama.cpp, not the CWD."""
     bases: list[Path] = []
     env_dir = os.environ.get("UNSLOTH_LLAMA_CPP_PATH")
     if env_dir:
@@ -596,7 +584,7 @@ def _llama_cli_reply(stdout: str) -> str:
 
 
 def _reload_gguf(save_dir: Path, metrics: dict) -> int:
-    # llama-cli comes last: it wraps the prompt in the chat template, where a raw-trained model may stop at once.
+    # llama-cli is last: its chat template may make a raw-trained model stop at once.
     names = ("llama-server", "llama-completion", "llama-cli")
     tool = next(
         ((name, binary) for name in names if (binary := _find_llama_binary(name)) is not None), None
@@ -613,7 +601,6 @@ def _reload_gguf(save_dir: Path, metrics: dict) -> int:
         raise SystemExit(f"no .gguf files in {save_dir}")
     gguf_path = gguf_files[0]
 
-    # CPU-only, short context and generation keep the q8_0 reload fast; all env-tunable.
     n_predict = os.environ.get("UNSLOTH_GGUF_RELOAD_N", "8")
     n_threads = os.environ.get("UNSLOTH_GGUF_RELOAD_THREADS", str(os.cpu_count() or 4))
     n_ctx = os.environ.get("UNSLOTH_GGUF_RELOAD_CTX", "256")

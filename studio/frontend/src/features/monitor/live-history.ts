@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure, so it runs under `node --test`, which cannot resolve the "@/" alias.
+// Must run under node --test, which cannot resolve the "@/" alias.
 
-import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
+import type {
+  ApiMonitorEntry,
+  ApiMonitorModel,
+  ApiMonitorQueue,
+  ApiMonitorResponse,
+} from "../chat/types/api.ts";
 
 export interface LiveCounters {
   sampled_at: number;
@@ -60,6 +65,7 @@ export interface GpuSample {
 
 export interface MonitorSample {
   t: number;
+  gap?: boolean;
   cpu: number | null;
   cpuTempC: number | null;
   ramUsedGb: number | null;
@@ -70,13 +76,6 @@ export interface MonitorSample {
   diskWrite: number | null;
   netRecv: number | null;
   netSent: number | null;
-}
-
-export function gpuLabel(
-  device: { visible_ordinal?: number; index?: number },
-  position: number,
-): string {
-  return `GPU ${device.visible_ordinal ?? device.index ?? position}`;
 }
 
 export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;
@@ -103,16 +102,12 @@ export function samplesInWindow(
   return samples.filter((sample) => sample.t >= now - windowMs);
 }
 
-/** Steps over 3x the median are a pause or hidden tab: charts break the line there. */
-export function chartGapMs(times: readonly number[]): number {
-  if (times.length < 3) {
-    return Number.POSITIVE_INFINITY;
-  }
-  const steps = times
-    .slice(1)
-    .map((t, index) => t - times[index])
-    .sort((a, b) => a - b);
-  return 3 * steps[Math.floor(steps.length / 2)];
+export function isPollingGap(
+  waitedMs: number,
+  intervalMs: number,
+  previousIntervalMs: number,
+): boolean {
+  return waitedMs > 3 * Math.max(intervalMs, previousIntervalMs);
 }
 
 function maxOf(values: readonly (number | null)[]): number | null {
@@ -140,6 +135,7 @@ export function thinSamples(
     const last = bucket[bucket.length - 1];
     thinned.push({
       ...last,
+      gap: bucket.some((sample) => sample.gap),
       decode: maxOf(bucket.map((sample) => sample.decode)),
       prefill: maxOf(bucket.map((sample) => sample.prefill)),
     });
@@ -208,13 +204,41 @@ export function throughputAt(
     ) {
       continue;
     }
-    // The final rate is the one the engine logs; a poll mid-decode saw only a running average.
+    // tok_per_sec is the engine's final rate; a mid-decode poll saw only a running average.
     decode += entry.tok_per_sec ?? 0;
     if (seen.get(entry.id) == null) {
       prefill += entry.prompt_tok_per_sec ?? 0;
     }
   }
   return { decode, prefill };
+}
+
+export function monitorModels(
+  response: ApiMonitorResponse | null,
+): ApiMonitorModel[] {
+  if (!response) {
+    return [];
+  }
+  const { active_model: model, context_length, queue } = response;
+  return [
+    ...(model ? [{ model, context_length, queue }] : []),
+    ...(response.additional_models ?? []),
+  ];
+}
+
+export function totalQueue(
+  models: readonly ApiMonitorModel[],
+): ApiMonitorQueue | null {
+  const queues = models.flatMap(({ queue }) => (queue ? [queue] : []));
+  if (queues.length === 0) {
+    return null;
+  }
+  return queues.reduce((sum, queue) => ({
+    capacity: sum.capacity + queue.capacity,
+    active: sum.active + queue.active,
+    queued: sum.queued + queue.queued,
+    free: sum.free + queue.free,
+  }));
 }
 
 export type ModelPhase =
@@ -309,7 +333,54 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   ) {
     return { kind: "busy" };
   }
-  return response.active_model ? { kind: "ready" } : { kind: "offline" };
+  return monitorModels(response).length > 0
+    ? { kind: "ready" }
+    : { kind: "offline" };
+}
+
+export interface ModelNow {
+  name: string;
+  phase: ModelPhase;
+  lastRate: number | null;
+  others: string[];
+}
+
+// The loaded model may add its quant (":Q4_K_M"); requests do not.
+function withoutQuant(model: string): string {
+  return model.replace(/:[^/\\:]*$/, "");
+}
+
+function shortName(model: string): string {
+  return withoutQuant(model).split(/[/\\]/).pop() || model;
+}
+
+export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
+  const phase = modelPhase(response);
+  const requests = recentRequests(response, Number.POSITIVE_INFINITY);
+  const running = new Set(
+    requests.filter((entry) => entry.status === "running").map((entry) => entry.model),
+  );
+  const [only] = running.size === 1 ? running : [];
+  const loaded = monitorModels(response).map((entry) => entry.model);
+  const name = phase.kind === "loading" ? phase.label : only || loaded[0];
+  if (!name) {
+    return null;
+  }
+  const model = withoutQuant(name);
+  const short = shortName(name);
+  const self = loaded.findIndex((entry) => shortName(entry) === short);
+  return {
+    name: short,
+    phase,
+    lastRate:
+      requests.find(
+        (entry) =>
+          entry.status === "completed" &&
+          withoutQuant(entry.model) === model &&
+          entry.tok_per_sec != null,
+      )?.tok_per_sec ?? null,
+    others: loaded.filter((_, index) => index !== self),
+  };
 }
 
 export function recentRequests(
@@ -344,7 +415,7 @@ export function contextFill(
     ...requests.filter((entry) => entry.status !== "running"),
   ];
   for (const entry of ordered) {
-    // The response's context is the primary model's; a kept model's request reports its own.
+    // The response's context_length is the primary model's only.
     const primary = !entry.model || entry.model === response?.active_model;
     const contextLength =
       entry.context_length ??
@@ -480,7 +551,7 @@ export interface RequestTotals {
   requests: number;
   finished: number;
   outputTokens: number;
-  /** Generated tokens over decode time, so a long reply weighs more than a short one. */
+  /** Tokens over decode time, so long replies weigh more. */
   outputRate: number | null;
   promptRate: number | null;
   reusedTokens: number;

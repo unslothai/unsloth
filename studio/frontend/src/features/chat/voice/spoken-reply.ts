@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { numberedCitations } from "@/components/assistant-ui/citation-utils";
 import { findCodeBlockRegions } from "@/lib/latex";
 import { useCharacterPreferences } from "@/features/characters/preferences-store";
 import type { Character } from "@/features/characters/types";
@@ -11,8 +12,7 @@ import type { OpenAIChatCompletionsRequest } from "../types/api";
 import { audioPlayerTag } from "../utils/audio-player-tag";
 import { markdownToSpeechText } from "../utils/speech-text";
 
-// The backend runs no tools on a direct spoken reply and refuses one with an image, a video, extra clips or stop strings.
-// Where chat does not hear clips (Transformers), a clip sent any other way is transcribed, not answered.
+// Direct spoken replies refuse images and video; with chatAudio, also tools, stop strings and extra clips.
 export function canSpeakReplyDirectly(
   request: OpenAIChatCompletionsRequest,
   chatAudio: boolean | undefined,
@@ -43,6 +43,7 @@ function replySpeechText(
   const answer = withoutCodeBlocks(stripSearchImageTokens(answerTextFromParts(content)));
   return markdownToSpeechText(
     speaker ? spokenReply(answer, speaker, useCharacterPreferences.getState().narration) : answer,
+    numberedCitations(content).map((citation) => citation.number as number),
   );
 }
 

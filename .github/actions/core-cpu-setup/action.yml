@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Shared CPU install preamble for both Core matrix jobs; one copy keeps their environments identical.
-# Callers keep checkout, setup-python and the pip cache restore/save steps:
-#   - actions/checkout, because `uses: ./.github/actions/...` cannot resolve
-#     before the repository is on disk.
-#   - setup-python, which the pip cache restore needs first.
-#   - the pip cache pair, which tests read off the job's own step list.
+# The pip cache pair stays in callers: tests read it off the job's own step list.
 
 name: Core CPU setup
 description: >-
@@ -34,14 +29,6 @@ inputs:
 runs:
   using: composite
   steps:
-    # Node 22 unblocks tests/studio/test_chat_preset_builtin_invariants.py's
-    # `node --experimental-strip-types` subprocess. Cheap to install; keeps
-    # the consolidated job self-sufficient even if studio-backend-ci.yml
-    # changes its node setup.
-    #
-    # Installed for the zoo job too, which has no node test of its own. A few
-    # seconds against a preamble measured in minutes, and it is what makes
-    # "the two jobs run the same environment" true without qualification.
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22'
@@ -51,7 +38,6 @@ runs:
       run: pip install uv
 
     - name: Resolve matrix specs (handle __from_pyproject__ sentinel)
-      # Resolves the __from_pyproject__ sentinel; RESOLVED_* go to $GITHUB_ENV for later steps.
       shell: bash
       env:
         MATRIX_TRANSFORMERS_SPEC: ${{ inputs.transformers-spec }}
@@ -88,7 +74,7 @@ runs:
         grep RESOLVED_ "$GITHUB_ENV" || true
 
     - name: Install runtime deps (mirrors studio-backend-ci.yml + mlx-ci.yml)
-      # protobuf + sentencepiece: needed by tests/saving. triton: imported at module scope by unsloth.
+      # tests/saving needs protobuf and sentencepiece; unsloth imports triton at module scope.
       shell: bash
       env:
         TORCH_SPEC: ${{ inputs.torch-spec }}
@@ -96,7 +82,7 @@ runs:
         set -euxo pipefail
         python -m pip install --upgrade pip
         pip install -r studio/backend/requirements/studio.txt
-        # CPU torch first, or peft/accelerate/datasets pull the ~2.3 GB CUDA build from PyPI.
+        # CPU torch first, or peft/accelerate/datasets pull the CUDA build from PyPI.
         pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
           "${TORCH_SPEC:-torch>=2.4,<2.15}" 'torchvision<0.30'
         pip install \
@@ -107,12 +93,12 @@ runs:
           psutil packaging tqdm safetensors datasets \
           'peft>=0.18,<0.20' 'accelerate>=0.34,<2' \
           ipython hf_transfer
-        # hf_transfer: declared by unsloth and unsloth_zoo, both installed --no-deps.
-        # -U: peft above already pulled in an older one, as studio.txt holds huggingface-hub below 2.0.
+        # -U because peft above already installed an older transformers.
         pip install -U "$RESOLVED_TRANSFORMERS_SPEC"
         pip install "$RESOLVED_TRL_SPEC"
-        # bitsandbytes: hard import in unsloth/models/_utils.py.
         pip install 'bitsandbytes>=0.45'
+        # Without these two, unsloth_zoo skips its quantized-checkpoint and LoftQ tests.
+        pip install compressed-tensors scipy
         # --no-deps so pip does not replace the CPU torch installed above.
         pip install -e . --no-deps
         echo "::group::Installed transformers + trl + torch + unsloth versions"
@@ -129,8 +115,7 @@ runs:
         UNSLOTH_ZOO_REF: ${{ inputs.unsloth-zoo-ref }}
       run: |
         set -euxo pipefail
-        # Retry for transient github.com 500s. fetch + checkout because the ref may be a commit SHA,
-        # which `clone --branch` rejects.
+        # A commit SHA ref is rejected by `clone --branch`.
         for attempt in 1 2 3; do
           rm -rf "$RUNNER_TEMP/unsloth-zoo"
           if git init -q "$RUNNER_TEMP/unsloth-zoo" \
@@ -151,7 +136,7 @@ runs:
         pip install -e "$RUNNER_TEMP/unsloth-zoo" --no-deps
         pip show unsloth_zoo
 
-        # Warn-only: `|| true` must stay inside the substitution under set -e, and timeout covers a hang.
+        # `|| true` must stay inside the substitution under set -e.
         head="$( { timeout 15 git ls-remote https://github.com/unslothai/unsloth-zoo refs/heads/main 2>/dev/null || true; } | cut -f1 )"
         pinned="$(git -C "$RUNNER_TEMP/unsloth-zoo" rev-parse HEAD)"
         echo "unsloth_zoo revision under test: $pinned"

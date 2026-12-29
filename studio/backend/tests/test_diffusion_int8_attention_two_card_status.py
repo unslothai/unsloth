@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A denoiser split over two cards keeps its attention modules outside the module tree. The INT8 attention status reads
-the routes installed there, so it says "on" while the kernel runs and "off" once the routes are gone (no GPU)."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +22,7 @@ class _Attn(torch.nn.Module):
 
 
 class _Stack(torch.nn.Module):
-    """One card's halves of every block per list; both halves of a block share its processor, as in diffusion_tp2."""
+    """Both halves of a block share its processor, as in diffusion_tp2."""
 
     def __init__(self, processors):
         super().__init__()

@@ -22,7 +22,7 @@ export interface HubModelRunSelection {
   ggufVariant?: string;
   ggufFilename?: string;
   expectedBytes?: number;
-  /** ggufVariant is an MLX precision folder, fetched by the load itself. */
+  /** ggufVariant is an MLX precision folder; the load fetches it. */
   precisionFolder?: boolean;
   downloaded?: boolean;
 }
@@ -156,8 +156,7 @@ function createPrecisionFolderHandoff(
   return { requestId, id, displayName: model.title, meta };
 }
 
-/** The task the Audio handoff runs on: offline, a cached curated audio GGUF carries only the
- *  backend's generic text-generation task, which the picker maps back from the catalog too. */
+/** Offline, cached curated audio GGUFs carry only text-generation. */
 export function hubAudioTask(
   model: SelectedModelView,
   task: string | null,
@@ -173,16 +172,13 @@ export function hubAudioTask(
   });
 }
 
-/** Whether Run opens this model on the Audio page rather than in chat, which refuses audio models.
- *  Judged on the gate the chat picker routes by, so both surfaces send the same models there. */
 export function hubModelRunsOnAudioPage(
   model: SelectedModelView,
   task: string | null,
 ): boolean {
-  // A filesystem row has no Hub id for the Audio handoff, so it keeps its chat Run.
   const id = model.hubRepoId;
   if (!id || !routableToMediaPage(model.kind, model.localSource)) return false;
-  // The shared GGUF audio repo holds many models; the Audio page lists them one by one.
+  // The shared audio.cpp repo's many models are listed on the Audio page.
   if (id.toLowerCase() === AUDIO_CPP_REPO.toLowerCase()) return false;
   task = hubAudioTask(model, task);
   const audioType = model.audioType ?? null;
@@ -192,7 +188,7 @@ export function hubModelRunsOnAudioPage(
     task,
     isGguf: model.isGguf,
     isCurated: artifactForRepoId(id, AUDIO_CATALOG) !== null,
-    // An on-device GGUF is tagged text-to-audio only by the audio runtime's header classifier.
+    // Only the audio runtime's header classifier tags local GGUFs text-to-audio.
     taskFromGgufArch: model.isGguf && model.task === "text-to-audio",
     baseModel: model.baseModel,
     tags: model.tags,
@@ -201,25 +197,19 @@ export function hubModelRunsOnAudioPage(
   });
 }
 
-// Speech, music and separation tasks. ASR is left out: chat keeps its Run for transcription
-// models (MLX Whisper on Mac reaches Audio only from the picker).
+// ASR is left out: chat keeps its Run for transcription models.
 const CHAT_UNLOADABLE_AUDIO_TASKS: ReadonlySet<string> = new Set([
   "text-to-speech",
   "text-to-audio",
   "audio-to-audio",
 ]);
 
-// A speech GGUF from these stacks loads in llama.cpp, and chat reads an Orpheus-style codec
-// vocabulary at load, so a fine-tune named for no family still speaks there. Other libraries (nemo) do not load.
 const LLAMA_CPP_GGUF_LIBRARIES: ReadonlySet<string> = new Set([
   "transformers",
   "gguf",
   "llama.cpp",
 ]);
 
-/** Whether Run must refuse an audio model the Audio page cannot run, instead of handing it to
- *  chat, which cannot load it either and would unload the chat model first. The chat picker
- *  refuses the same picks. */
 export function hubAudioRunRefused(
   model: SelectedModelView,
   task: string | null,

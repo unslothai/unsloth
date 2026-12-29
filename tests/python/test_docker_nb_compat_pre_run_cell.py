@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The pre_run_cell hook must honour a pin installed in the cell about to run, not only the marker."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,12 +30,12 @@ def sidecar_root(tmp_path):
 
 @pytest.fixture()
 def compat(sidecar_root, tmp_path, monkeypatch):
-    """Fresh compat per test; activate() mutates sys.path and PYTHONPATH, so they must be restored after."""
+    """activate() mutates sys.path and PYTHONPATH, so restore them."""
     monkeypatch.setenv("UNSLOTH_TF_SIDECAR_ROOT", str(sidecar_root))
     monkeypatch.delenv("UNSLOTH_TF_SIDECAR_MIN", raising = False)
     monkeypatch.setenv("UNSLOTH_NB_TF_MARKER", str(tmp_path / "marker" / "requested"))
     monkeypatch.setenv("PYTHONPATH", "")
-    # activate() is a no-op once transformers is imported, so drop it from sys.modules.
+    # activate() is a no-op once transformers is imported.
     monkeypatch.delitem(sys.modules, "transformers", raising = False)
     path_before = list(sys.path)
 
@@ -52,7 +50,6 @@ def compat(sidecar_root, tmp_path, monkeypatch):
 
 
 def _fire(compat, source):
-    """Run the hook the way IPython does and report the activated directory."""
     compat._pre_run_cell(SimpleNamespace(raw_cell = source))
     return compat._sidecar_dir if compat._sidecar_dir in sys.path else None
 
@@ -71,7 +68,7 @@ def test_a_combined_install_and_import_cell_gets_its_sidecar(compat):
 
 
 def test_the_marker_only_hook_would_have_missed_it(compat):
-    """Old marker-only hook must not activate here; if it did, this test would prove nothing."""
+    """The marker-only hook must not activate here, or this test proves nothing."""
     v = compat.requested_version()
     assert v is None, "no previous cell has installed anything yet"
     if v and "transformers" not in sys.modules:
@@ -87,7 +84,6 @@ def test_the_marker_is_used_when_the_cell_pins_nothing_itself(compat, tmp_path):
 
 
 def test_the_cell_pin_outranks_a_stale_marker(compat, sidecar_root, tmp_path):
-    """The cell about to run outranks the marker, which may belong to an earlier cell or a recycled pid."""
     marker = Path(os.environ["UNSLOTH_NB_TF_MARKER"])
     marker.parent.mkdir(parents = True, exist_ok = True)
     marker.write_text("5.5.0", encoding = "utf-8")
@@ -111,7 +107,7 @@ def test_the_cell_pin_outranks_a_stale_marker(compat, sidecar_root, tmp_path):
     ],
 )
 def test_a_cell_that_installs_nothing_activates_nothing(compat, cell):
-    """A wrong sidecar is unrecoverable once transformers imports; unsure cases get no sidecar."""
+    """A wrong sidecar is unrecoverable once transformers imports."""
     assert _fire(compat, cell) is None
 
 
@@ -134,12 +130,10 @@ def test_nothing_happens_once_transformers_is_imported(compat, capsys, monkeypat
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(__version__ = "4.57.6"))
     compat._pre_run_cell(SimpleNamespace(raw_cell = COMBINED_CELL))
     assert compat._sidecar_dir not in sys.path
-    # The hook fires on every cell, so it must stay silent.
     assert capsys.readouterr().err == ""
 
 
 def test_a_hook_call_with_no_info_is_harmless(compat):
-    """A bare hook call with no event must not raise, since the event parameter is optional."""
     compat._pre_run_cell()
     compat._pre_run_cell(SimpleNamespace())
 
@@ -171,7 +165,6 @@ def test_the_hook_is_registered_under_pre_run_cell(compat):
 
 
 def test_ipython_really_hands_the_hook_the_cell_source():
-    """Premise pin: the fix reads info.raw_cell, so IPython has to supply it."""
     ipython = pytest.importorskip("IPython.core.interactiveshell")
     seen = []
     shell = ipython.InteractiveShell.instance()
@@ -185,7 +178,6 @@ def test_ipython_really_hands_the_hook_the_cell_source():
 
 
 def test_unsloth_run_scans_with_the_very_same_functions(compat, monkeypatch):
-    """A single scanner keeps unsloth_run and the hook from picking different sidecars."""
     monkeypatch.setitem(sys.modules, "unsloth_nb_compat", compat)
     spec = importlib.util.spec_from_file_location("unsloth_run_same_scanner", RUN_PATH)
     run = importlib.util.module_from_spec(spec)
@@ -194,9 +186,6 @@ def test_unsloth_run_scans_with_the_very_same_functions(compat, monkeypatch):
     for name in ("_PIN_RE", "_INSTALL_RE", "_strip_comment", "_live_source", "_install_lines"):
         assert getattr(run, name) is getattr(compat, name), name
     assert run._pin_from is compat.pin_from
-
-
-# pip accepts every PEP 503 spelling, so the scanner must canonicalise like the shim.
 
 
 @pytest.mark.parametrize(
@@ -216,7 +205,6 @@ def test_every_spelling_the_shim_drops_is_a_pin(compat, spec):
 
 
 def test_the_shim_and_the_scanner_agree_on_the_name(compat):
-    """Shim and scanner must agree on the canonical name; the test uses the shim's function."""
     shim_path = REPO_ROOT / "docker" / "unsloth_pip_shim.py"
     spec = importlib.util.spec_from_file_location("unsloth_pip_shim_names", shim_path)
     shim = importlib.util.module_from_spec(spec)
@@ -240,7 +228,6 @@ def test_the_shim_and_the_scanner_agree_on_the_name(compat):
     ],
 )
 def test_a_different_distribution_is_not_the_pin(compat, spec):
-    """Loose name matching must not read another package's version as the transformers pin."""
     assert compat.pin_in_cell("%pip install " + spec) is None
 
 
@@ -277,7 +264,6 @@ def test_a_false_environment_marker_is_not_a_pin(compat, cell, expected):
 
 
 def test_the_marker_veto_survives_without_packaging(compat, monkeypatch):
-    """Without packaging the marker veto falls back to the old behaviour rather than raising."""
     import builtins
 
     real_import = builtins.__import__

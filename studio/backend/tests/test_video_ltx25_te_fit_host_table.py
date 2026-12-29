@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 encoder worker, 8 GB card, input table that is not a Linux file view (every table on Windows): the fit
-tier keeps the table on the host, as it does for a file view, instead of pricing it on the card and encoding on the
-CPU. Uses the real ``keep_on_host``."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -19,7 +15,7 @@ def _model(
     layers = 4,
     vocab = 4096,
 ):
-    """Gemma 4 layout: an input table larger than a layer (the real one is 1920 MiB against ~200 MiB a layer)."""
+    """Gemma 4 layout: the input table is larger than a layer."""
 
     class StackModel(torch.nn.Module):
         def __init__(self):
@@ -59,7 +55,6 @@ def _model(
 
 @pytest.fixture
 def windows_card(monkeypatch):
-    """A discrete 8 GB card on Windows: ``file_mapped`` is False for every table there."""
     from core.inference import diffusion_te_embed_host as embed_host
     from core.inference import video_ltx25_te_worker as worker
 
@@ -80,7 +75,7 @@ def _room(monkeypatch, free_mib):
 
 
 def _fit_with_table_on_host(worker, model):
-    # The fit price with the 8 MiB table off the card (what Linux gets for its file-view table).
+    # The fit price without the 8 MiB table, as Linux gets for a file-view table.
     return worker._stream_fit_need_mib(worker._stream_parts(model)) - 8
 
 
@@ -92,13 +87,13 @@ def test_a_table_that_is_not_a_file_view_streams_on_the_fit_tier(monkeypatch, wi
     table = model.get_input_embeddings()
     assert not file_mapped(table.weight.data)
     fit = _fit_with_table_on_host(worker, model)
-    _room(monkeypatch, fit)  # room for the encode, not for the table as well
+    _room(monkeypatch, fit)
     config = {"device": "cuda:0", "resident": False}
     device, stream = worker._encode_plan(config, model)
     assert device == "cuda:0" and stream is not None
     assert config["_plan"]["stream_fit"] is True
     assert config["_plan"]["stream_fit_need_mib"] == fit
-    # Hooked, so ``_Onload`` and the own / pin copies skip it: the streamed encode never puts it on the card.
+    # Hooked, so _Onload and the own / pin copies never put it on the card.
     assert config["_embed_host_bytes"] == 8 << 20 and is_host_embedding(table)
 
 
@@ -113,7 +108,6 @@ def test_the_kill_switch_restores_the_file_view_only_rule(monkeypatch, windows_c
 
 
 def test_a_card_that_met_the_conservative_need_is_untouched(monkeypatch, windows_card):
-    """12 GB and larger: no early host-kept table, the run path keeps its Linux-only rule."""
     worker = windows_card
     from core.inference.diffusion_te_embed_host import is_host_embedding, keep_on_host
 
@@ -124,7 +118,7 @@ def test_a_card_that_met_the_conservative_need_is_untouched(monkeypatch, windows
     assert device == "cuda:0" and stream is not None
     assert "_plan" not in config and "_embed_host_bytes" not in config
     assert not is_host_embedding(model.get_input_embeddings())
-    assert keep_on_host(model) == 0  # the default (run path) still needs a Linux file view
+    assert keep_on_host(model) == 0
 
 
 def test_the_host_table_gathers_the_same_rows(monkeypatch, windows_card):
