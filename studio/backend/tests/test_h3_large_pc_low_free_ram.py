@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PC of 40 GB or more whose other programs leave it the free RAM of a 32 GB PC renders like one."""
-
 import os
 import platform
 import sys
@@ -27,8 +25,8 @@ from test_h3_released_host_floor import (  # noqa: E402,F401
 from test_h3_video_carve_out_host_ram import _Admitted, _cuda_torch  # noqa: E402
 from test_h3_video_preload_host_ram import GB, _target  # noqa: E402
 
-TOTAL = 50.5  # a 48 GB PC
-USABLE = {8: 7.6, 12: 11.9, 16: 15.6, 24: 24.4}  # GB a load finds free on the card
+TOTAL = 50.5
+USABLE = {8: 7.6, 12: 11.9, 16: 15.6, 24: 24.4}
 
 
 @pytest.fixture(autouse = True)
@@ -59,7 +57,6 @@ def _denoiser():
 
 
 def _load(monkeypatch, usable_gb):
-    """The real placement of an int8 load, up to its first fit. Returns the clip size it fits the blocks for."""
     from core.inference import diffusion_prequant as prequant
 
     class Residency(small_pc._Residency):
@@ -121,14 +118,13 @@ def test_with_the_ram_free_the_plan_stays(host, fake_runtime, monkeypatch):
     host(total_gb = TOTAL, available_gb = 33.0)
     _load(monkeypatch, USABLE[12])
     assert vmh3.h3_small_host()
-    host(total_gb = TOTAL, available_gb = 45.0)  # the other program ended; this load decides anew
+    host(total_gb = TOTAL, available_gb = 45.0)
     assert _load(monkeypatch, USABLE[12]) == (1024, 1024)
     assert not vmh3.h3_small_host()
     assert vmh3.h3_released_set_gb() == vmh3.H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
 
 
 def test_the_plan_of_a_load_holds_for_its_clips(host, fake_runtime, monkeypatch):
-    """Its pins and blocks were chosen with it, so RAM that comes free later does not switch it."""
     host(total_gb = TOTAL, available_gb = 33.0)
     _load(monkeypatch, USABLE[12])
     host(total_gb = TOTAL, available_gb = 48.0)
@@ -150,7 +146,6 @@ def _settled(
 @pytest.mark.parametrize("total_gb", [25.8, 33.4, 50.5, 67.4, 101.0, 137.4])
 @pytest.mark.parametrize("card_gb", sorted(USABLE))
 def test_only_a_pc_the_usual_plan_refuses_changes(host, monkeypatch, total_gb, card_gb):
-    """Every GB of free RAM: with the usual plan's need free nothing changes; the other plan is taken where it fits."""
     changed = []
     for free_gb in range(16, int(total_gb) + 1):
         host(total_gb = total_gb, available_gb = float(free_gb), held_gb = 0.0)
@@ -230,7 +225,6 @@ def test_a_card_that_keeps_more_than_foreseen_may_load(host, card, free_gb):
 def test_where_only_the_usual_plan_exists_the_refusal_comes_before_the_load(
     host, card, monkeypatch, case, needs, loads_from
 ):
-    """On main these loads took minutes, then every clip was refused."""
     card(16304 if case == "AMD" else 12282)
     if case == "Windows":
         monkeypatch.setattr(platform, "system", lambda: "Windows")
@@ -243,7 +237,7 @@ def test_where_only_the_usual_plan_exists_the_refusal_comes_before_the_load(
     host(total_gb = TOTAL, available_gb = 30.0)
     with pytest.raises(RuntimeError, match = f"needs about {needs} GB of free system RAM.*GGUF"):
         small_pc._gate()
-    host(total_gb = TOTAL, available_gb = loads_from - 0.5 - 0.6)  # 0.5: what the process holds
+    host(total_gb = TOTAL, available_gb = loads_from - 0.5 - 0.6)
     with pytest.raises(RuntimeError, match = "was not downloaded or loaded"):
         small_pc._gate()
     host(total_gb = TOTAL, available_gb = loads_from)

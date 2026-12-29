@@ -273,8 +273,7 @@ def h3_small_plan_exists() -> bool:
     return value not in ("0", "off", "false", "no") and not _is_wsl()
 
 
-# A larger PC whose other programs leave it the free RAM of a small one takes the small PC's plan. Settled when a
-# load places its weights and kept for that model's clips: its pins, blocks and RAM limits belong together.
+# Settled by the load that places its weights, and kept for its clips: pins, blocks and RAM limits belong together.
 _small_plan_by_free_ram = False
 
 
@@ -284,8 +283,6 @@ def h3_settle_small_plan(small: bool) -> None:
 
 
 def h3_released_set_gb(small: Optional[bool] = None) -> float:
-    """What a streamed int8 load needs before the host copies its card gives back are taken off. ``small`` None: this
-    PC's plan."""
     if small is None:
         small = (
             _small_plan_by_free_ram
@@ -301,9 +298,7 @@ def h3_small_plan_wanted(
     released_gb: float,
     adapter_gb: float = 0.0,
 ) -> Optional[bool]:
-    """Whether a PC of 40 GB or more needs the small PC's plan for its clips. None: neither plan has the RAM."""
     whole = h3_released_host_ram_gb(released_gb, 0.0, adapter_gb = adapter_gb, small = False)
-    # A clip finds up to 1 GB less than its load did.
     if capacity_gb >= whole + 0.5 or not h3_small_host(True):
         return False
     need_gb = h3_released_host_ram_gb(
@@ -669,8 +664,7 @@ def h3_diffusers_preload_host_shortfall(
     outgoing_bytes: int = 0,
     large_pc_small_plan: Optional[bool] = None,
 ) -> Optional[str]:
-    """released_gb lowers the floor, but then only free RAM counts: so small a host is killed if others hold the rest.
-    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
+    """``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",

@@ -1654,8 +1654,7 @@ def _h3_kept_at_load_gb(card_gb: float) -> Optional[float]:
 
 
 def _h3_free_ram_decides() -> bool:
-    """Whether free RAM can give a PC of 40 GB or more the small PC's plan. Linux with an NVIDIA card: on the small
-    Radeon PCs the plan starts before the weights are read, too early for this."""
+    """Whether free RAM gives a 40 GB+ PC the small plan. Not on ROCm: its plan starts before the weights are read."""
     import torch
 
     from .diffusion_memory import _torch_is_rocm
@@ -1672,14 +1671,11 @@ def _h3_free_ram_decides() -> bool:
     )
 
 
-# The card gives back more at a clip than a load foresees (the prediction allows for a desktop's own memory).
 _H3_UNFORESEEN_RELEASE_GB = 2.5
-# Windows takes RAM back from idle programs while a model loads. Not measured: a PC in this band still loads.
 _H3_WINDOWS_RECLAIM_GB = 4.0
 
 
 def _h3_large_pc_shortfall(fam: Any, target: Any, **request: Any) -> Optional[str]:
-    """The refusal of a load whose every clip would be refused, on a PC of 40 GB or more."""
     try:
         from .gpu_residency import outgoing_server_host_bytes
         from .video_minimax_h3 import (
@@ -1727,8 +1723,7 @@ def _h3_settle_host_plan(
     adapter_bytes: int = 0,
     pipe: Any = None,
 ) -> None:
-    """Before anything is pinned or kept on the card: whether this load and its clips follow the small PC's plan although
-    the PC has 40 GB or more."""
+    """Whether a 40 GB+ PC's load and clips take the small plan. Call before anything is pinned or kept on the card."""
     from .video_minimax_h3 import (
         h3_host_capacity_bytes,
         h3_host_total_bytes,
@@ -1749,15 +1744,14 @@ def _h3_settle_host_plan(
                 capacity_gb,
                 h3_host_total_bytes() / 1e9,
             )
-    except Exception as exc:  # noqa: BLE001 -- unreadable RAM keeps the PC's own plan
+    except Exception as exc:  # noqa: BLE001
         logger.warning("video.h3_host_plan: %s", exc)
 
 
 def _h3_default_clip_release_gb(
     fam: Any, denoiser: Any, device: Any, te_scheme: Optional[str], pipe: Any
 ) -> float:
-    """Host copies (GB) that the default clip's blocks on the card give back under the larger PC's plan, as
-    ``H3Residency.planned_release_bytes`` will count them: none when the load itself keeps no block there."""
+    """Host GB that the default clip's card blocks give back, as ``H3Residency.planned_release_bytes`` counts."""
     from itertools import accumulate, chain
 
     from .diffusion_prequant import tensor_payload_bytes
@@ -1788,18 +1782,17 @@ def _h3_default_clip_release_gb(
 
 
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
-    """Released GB sized on the card's total (the model loaded now is evicted first); None keeps the whole floor."""
+    """Released GB sized on the card's total: the model loaded now is evicted first."""
     try:
         if not _h3_released_floor_applies(target.torch_device):
             return None
         card_gb = _h3_streamed_load_card_gb(fam, target, **request)
         return None if card_gb is None else _h3_kept_at_load_gb(card_gb)
-    except Exception:  # noqa: BLE001 -- unanswerable keeps the whole floor
+    except Exception:  # noqa: BLE001
         return None
 
 
 def _h3_streamed_load_card_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
-    """Usable GB of a discrete card for a quantised load that streams from RAM; None for any other load."""
     from .diffusion_memory import snapshot_device_memory
     from .video_minimax_h3_te import h3_te_stream_enabled
 
