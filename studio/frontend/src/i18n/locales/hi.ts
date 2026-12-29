@@ -4033,6 +4033,7 @@ export const hi = {
           notInstalled: "कोई प्रबंधित Unsloth optimized llama.cpp इंस्टॉल नहीं मिला, इसलिए बदलने के लिए कोई बैकएंड नहीं है।",
           localLink: "llama.cpp आपकी अपनी लिंक की हुई लोकल डायरेक्टरी है, इसलिए Unsloth उसे नहीं बदलेगा।",
           sourceBuild: "यह llama.cpp सोर्स से बनाया गया है, इसलिए इसका बैकएंड यहाँ से नहीं बदला जा सकता।",
+          portable: "llama.cpp इस पोर्टेबल बिल्ड के साथ आता है, और यही बिल्ड कंप्यूट बैकएंड तय करता है।",
           customPath: "एक कस्टम llama.cpp फ़ोल्डर चुना गया है। उसका बिल्ड कंप्यूट बैकएंड तय करता है।",
           unresolved: "उपलब्ध बैकएंड की जाँच नहीं हो सकी। अपना कनेक्शन देखकर दोबारा कोशिश करें।",
           updateChecksDisabled:
@@ -5292,6 +5293,15 @@ export const hi = {
         repoCheckoutFallback:
           "यदि आपके पास अभी भी रेपो checkout है, तो उससे स्थानीय इंस्टॉलर चलाएं:",
         restartAfterUpdate: "अपडेट करने के बाद Unsloth को पुनः आरंभ करें।",
+        portableIntro: "यह पोर्टेबल बिल्ड है। अपडेट इसी के फ़ोल्डर में रहते हैं, और आपकी चैट, मॉडल और सेटिंग्स बनी रहती हैं।",
+        portableCurrent: "आपके पास सबसे नया वर्शन है।",
+        portableUpdate: "{version} पर अपडेट करें",
+        portableDownloading: "डाउनलोड हो रहा है: {percent}%",
+        portableUnpacking: "अनपैक हो रहा है: {percent}%",
+        portableChecking: "जाँचा जा रहा है कि नया वर्शन शुरू होता है",
+        portableReady: "वर्शन {version} तैयार है। इसे इस्तेमाल करने के लिए Unsloth को पुनः आरंभ करें।",
+        portableRestart: "अभी पुनः आरंभ करें",
+        portableOffline: "अपडेट नहीं खोजा जा सका। इंटरनेट के बिना आप डाउनलोड किए गए आर्काइव से अपडेट कर सकते हैं। Unsloth फ़ोल्डर की README.txt में तरीका बताया गया है।",
         dockerInstallDetected: "Docker इंस्टॉल मिला। ये कमांड होस्ट पर चलाएँ, कंटेनर के अंदर नहीं।",
         dockerUpdateInPlace: "वहीं अपडेट करें, <container> की जगह कंटेनर का नाम या ID लिखकर। Unsloth अपने आप फिर से शुरू होता है, और अपडेट तब तक रहता है जब तक कंटेनर हटाया नहीं जाता:",
         dockerUpdateCommand: "Docker अपडेट कमांड",
@@ -8001,6 +8011,7 @@ export const hi = {
     serverStopped: "सर्वर रुक गया",
     startServer: "सर्वर शुरू करें",
     somethingWrong: "कुछ गलत हो गया",
+    portableGoBack: "{version} पर वापस जाएँ",
     diagnostics: {
       copy: "डायग्नोस्टिक्स कॉपी करें",
       copying: "कॉपी हो रहा है...",

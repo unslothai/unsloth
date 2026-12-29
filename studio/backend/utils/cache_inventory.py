@@ -944,12 +944,20 @@ def _measure_root(
     return ledger.freeable_bytes(), entries
 
 
+def _reaches_outside_portable(definition: CacheDefinition) -> bool:
+    """A custom purge finds its folders itself, so _resolve_roots cannot leave some out."""
+    from utils.portable import is_portable, may_clear
+    return is_portable() and not all(may_clear(Path(root)) for root in definition.resolve())
+
+
 def _resolve_roots(definition: CacheDefinition) -> list[Path]:
     try:
         candidates = definition.resolve()
     except Exception as exc:  # noqa: BLE001 - one broken resolver must not break the report
         logger.debug(f"Could not resolve the {definition.key} cache: {exc}")
         return []
+    from utils.portable import may_clear
+
     roots: list[Path] = []
     seen: set[str] = set()
     for candidate in candidates:
@@ -958,6 +966,9 @@ def _resolve_roots(definition: CacheDefinition) -> list[Path]:
         try:
             path = Path(candidate).expanduser()
             if not path.is_dir():
+                continue
+            # The Hugging Face folders can be ones that were chosen in Settings.
+            if not definition.key.startswith("hf_") and not may_clear(path):
                 continue
         except OSError:
             continue
@@ -1610,6 +1621,8 @@ def purge_cache(key: str) -> dict:
         return _purge_result(definition, PurgeOutcome(errors = [busy]))
     try:
         if definition.custom_purge is not None:
+            if _reaches_outside_portable(definition):
+                return _purge_result(definition, PurgeOutcome())
             outcome = definition.custom_purge()
             return _purge_result(definition, outcome)
         outcome = PurgeOutcome()

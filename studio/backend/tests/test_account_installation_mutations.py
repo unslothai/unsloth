@@ -89,6 +89,16 @@ def test_a_managed_account_cannot_stop_the_shared_server():
     assert solved.index(get_current_subject) < solved.index(policy.require_owner)
 
 
+def test_a_managed_account_cannot_update_a_portable_build():
+    import main
+
+    routes = [r for r in main.app.routes if getattr(r, "path", "") == "/api/studio/portable-update"]
+    assert len(routes) == 2
+    for route in routes:
+        calls = [dependency.call for dependency in route.dependant.dependencies]
+        assert calls.index(get_current_subject) < calls.index(policy.require_owner)
+
+
 def test_a_managed_account_cannot_replace_the_transformers_sidecar(monkeypatch):
     from routes import inference
 

@@ -4261,6 +4261,7 @@ export const uk = {
             "llama.cpp — це локальний каталог, який ви підключили самостійно, тому Unsloth не замінюватиме його.",
           sourceBuild:
             "Цю llama.cpp зібрано з вихідного коду, тому її бекенд не можна змінити звідси.",
+          portable: "llama.cpp входить до цієї портативної збірки, вона й визначає обчислювальний бекенд.",
           customPath:
             "Вибрано власну папку llama.cpp. Обчислювальний бекенд визначає її збірка.",
           unresolved:
@@ -5609,6 +5610,15 @@ export const uk = {
         repoCheckoutFallback:
           "Якщо у вас досі є checkout репозиторію, запустіть із нього локальний інсталятор:",
         restartAfterUpdate: "Після оновлення перезапустіть Unsloth.",
+        portableIntro: "Це портативна збірка. Оновлення залишаються в її папці, а чати, моделі й налаштування зберігаються.",
+        portableCurrent: "У вас найновіша версія.",
+        portableUpdate: "Оновити до {version}",
+        portableDownloading: "Завантаження: {percent}%",
+        portableUnpacking: "Розпакування: {percent}%",
+        portableChecking: "Перевіряється, чи запускається нова версія",
+        portableReady: "Версія {version} готова. Перезапустіть Unsloth, щоб скористатися нею.",
+        portableRestart: "Перезапустити",
+        portableOffline: "Не вдалося перевірити наявність оновлення. Без інтернету можна оновитися із завантаженого архіву. Як це зробити, описано в README.txt у папці Unsloth.",
         dockerInstallDetected: "Виявлено встановлення в Docker. Виконуйте ці команди на хості, а не всередині контейнера.",
         dockerUpdateInPlace: "Оновлення на місці, де <container> замінюється назвою або ID контейнера. Unsloth перезапуститься сам, а оновлення збережеться до видалення контейнера:",
         dockerUpdateCommand: "Команда оновлення в Docker",
@@ -8425,6 +8435,7 @@ export const uk = {
     serverStopped: "Сервер зупинено",
     startServer: "Запустити сервер",
     somethingWrong: "Щось пішло не так",
+    portableGoBack: "Повернутися до {version}",
     diagnostics: {
       copy: "Копіювати діагностику",
       copying: "Копіювання...",

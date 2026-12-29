@@ -3995,6 +3995,7 @@ export const ko = {
           notInstalled: "관리되는 Unsloth optimized llama.cpp 설치를 찾을 수 없어 전환할 백엔드가 없습니다.",
           localLink: "llama.cpp는 직접 연결한 로컬 디렉터리이므로 Unsloth가 교체하지 않습니다.",
           sourceBuild: "이 llama.cpp는 소스에서 빌드되어 여기서 백엔드를 전환할 수 없습니다.",
+          portable: "llama.cpp는 이 포터블 빌드에 포함되어 있으며, 컴퓨팅 백엔드도 이 빌드가 결정합니다.",
           customPath: "사용자 지정 llama.cpp 폴더가 선택되어 있습니다. 해당 빌드가 컴퓨팅 백엔드를 결정합니다.",
           unresolved: "사용 가능한 백엔드를 확인하지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.",
           updateChecksDisabled:
@@ -5244,6 +5245,15 @@ export const ko = {
         repoCheckoutFallback:
           "저장소 체크아웃이 아직 있다면 거기에서 로컬 설치 프로그램을 실행하세요:",
         restartAfterUpdate: "업데이트 후 Unsloth를 다시 시작하세요.",
+        portableIntro: "포터블 빌드입니다. 업데이트는 이 폴더 안에서만 이루어지며 채팅, 모델, 설정은 유지됩니다.",
+        portableCurrent: "최신 버전입니다.",
+        portableUpdate: "{version}(으)로 업데이트",
+        portableDownloading: "다운로드 중: {percent}%",
+        portableUnpacking: "압축 푸는 중: {percent}%",
+        portableChecking: "새 버전이 시작되는지 확인하는 중",
+        portableReady: "버전 {version}이(가) 준비되었습니다. 사용하려면 Unsloth를 다시 시작하세요.",
+        portableRestart: "지금 다시 시작",
+        portableOffline: "업데이트를 확인할 수 없습니다. 인터넷이 없으면 내려받은 압축 파일로 업데이트할 수 있습니다. 방법은 Unsloth 폴더의 README.txt에 있습니다.",
         dockerInstallDetected: "Docker 설치가 감지되었습니다. 이 명령은 컨테이너 안이 아니라 호스트에서 실행하세요.",
         dockerUpdateInPlace: "제자리에서 업데이트합니다. <container>는 컨테이너 이름이나 ID로 바꾸세요. Unsloth는 스스로 다시 시작되며, 업데이트는 컨테이너를 삭제할 때까지 유지됩니다:",
         dockerUpdateCommand: "Docker 업데이트 명령",
@@ -7950,6 +7960,7 @@ export const ko = {
     serverStopped: "서버가 중지됨",
     startServer: "서버 시작",
     somethingWrong: "문제가 발생했습니다",
+    portableGoBack: "{version}(으)로 되돌리기",
     diagnostics: {
       copy: "진단 정보 복사",
       copying: "복사 중...",

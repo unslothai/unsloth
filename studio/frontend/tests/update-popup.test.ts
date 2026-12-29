@@ -278,6 +278,7 @@ function cardOpen(
     src("hooks/tauri-update-context.ts"),
     {
       react: React,
+      "@/lib/api-base": { isPortableDesktop: false },
       "@/hooks/use-notification-frequency": {
         useNotificationGate: (_channel: string, wanted: boolean) =>
           wanted && due,

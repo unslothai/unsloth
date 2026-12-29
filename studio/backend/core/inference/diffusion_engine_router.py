@@ -1173,10 +1173,10 @@ def native_package_refusal(
         f"This {label} GGUF cannot run on this PC: it needs stable-diffusion.cpp, which has no package for "
         f"{native_host_label(accelerator)}."
     )
-    from .torch_free import torch_absent
+    from .torch_free import FULL_INSTALL_ADVICE, torch_absent
 
     if torch_absent():
-        return f"{head} Every other version needs PyTorch, which this install does not have: upgrade to the full install."
+        return f"{head} Every other version needs PyTorch, which this install does not have: {FULL_INSTALL_ADVICE}."
     runs_in_torch = family_pipeline_available(fam) and not pipeline_device_refused(
         fam, getattr(target, "device", None)
     )

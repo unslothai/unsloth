@@ -4067,6 +4067,7 @@ export const fr = {
           notInstalled: "Aucune installation Unsloth optimized llama.cpp gérée n'a été trouvée, il n'y a donc pas de backend à changer.",
           localLink: "llama.cpp est un dossier local que vous avez lié vous-même ; Unsloth ne le remplacera pas.",
           sourceBuild: "Ce llama.cpp a été compilé depuis les sources, son backend ne peut pas être changé ici.",
+          portable: "llama.cpp est fourni avec cette version portable, qui détermine le backend de calcul.",
           customPath: "Un dossier llama.cpp personnalisé est sélectionné. Son build détermine le backend de calcul.",
           unresolved: "Impossible de vérifier les backends disponibles. Vérifiez votre connexion et réessayez.",
           updateChecksDisabled:
@@ -5341,6 +5342,15 @@ export const fr = {
         repoCheckoutFallback:
           "Si vous avez encore le checkout du dépôt, lancez l'installateur local depuis celui-ci :",
         restartAfterUpdate: "Redémarrez Unsloth après la mise à jour.",
+        portableIntro: "Ceci est une version portable. Les mises à jour restent dans son dossier, et vos discussions, modèles et réglages sont conservés.",
+        portableCurrent: "Vous avez la dernière version.",
+        portableUpdate: "Mettre à jour vers {version}",
+        portableDownloading: "Téléchargement : {percent} %",
+        portableUnpacking: "Décompression : {percent} %",
+        portableChecking: "Vérification du démarrage de la nouvelle version",
+        portableReady: "La version {version} est prête. Redémarrez Unsloth pour l'utiliser.",
+        portableRestart: "Redémarrer maintenant",
+        portableOffline: "Impossible de rechercher une mise à jour. Sans internet, vous pouvez mettre à jour depuis une archive téléchargée. README.txt, dans le dossier d'Unsloth, explique comment.",
         dockerInstallDetected: "Installation Docker détectée. Exécutez ces commandes sur l'hôte, pas dans le conteneur.",
         dockerUpdateInPlace: "Mettre à jour sur place, en remplaçant <container> par le nom ou l'ID du conteneur. Unsloth redémarre tout seul, et la mise à jour dure jusqu'à la suppression du conteneur :",
         dockerUpdateCommand: "Commande de mise à jour Docker",
@@ -8084,6 +8094,7 @@ export const fr = {
     serverStopped: "Serveur arrêté",
     startServer: "Démarrer le serveur",
     somethingWrong: "Un problème est survenu",
+    portableGoBack: "Revenir à {version}",
     diagnostics: {
       copy: "Copier les diagnostics",
       copying: "Copie...",

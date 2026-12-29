@@ -896,6 +896,11 @@ def toolchain_path_unparseable(value: str) -> bool:
 
 
 def _toolchain_unsafe(key: str, value: str) -> bool:
+    from utils.portable import is_portable
+
+    # Without torch nothing builds C++ here, and the fallback is outside the portable folder.
+    if is_portable():
+        return False
     return key in _TOOLCHAIN_PATH_KEYS and toolchain_path_unparseable(value)
 
 

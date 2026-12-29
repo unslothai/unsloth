@@ -21,6 +21,7 @@ from typing import Any
 from packaging.version import InvalidVersion, Version
 
 from utils.docker_data import lost_with_container, volume_is_mounted
+from utils.portable import is_portable, portable_build
 
 PACKAGE_NAME = "unsloth"
 PYPI_JSON_URL = "https://pypi.org/pypi/unsloth/json"
@@ -91,6 +92,8 @@ def _install_source_memo_key(dist: Any) -> tuple[Any, ...] | None:
 
 def detect_install_source() -> str:
     """Coarse source, no local paths; PEP 610 local/vcs metadata wins; legacy installs are local only outside site-packages/dist-packages and in a Git checkout."""
+    if is_portable():
+        return "portable"
     if _docker_image():
         return "docker"
     try:
@@ -261,6 +264,9 @@ def get_studio_update_status(current_version: str) -> dict[str, Any]:
             reason = "disabled",
         )
 
+    if install_source == "portable":
+        return _portable_update_status()
+
     if install_source in LOCAL_INSTALL_SOURCES:
         return _status_response(
             current_version = current_version,
@@ -324,6 +330,26 @@ def get_studio_update_status(current_version: str) -> dict[str, Any]:
         install_source = install_source,
         reason = "current_not_older",
         checked_at = latest_result.checked_at,
+    )
+
+
+def _portable_update_status() -> dict[str, Any]:
+    """Compares release tags: a portable build is replaced as a whole, not through PyPI."""
+    from utils.portable_update import is_newer, latest_release
+
+    current = portable_build().version
+    release, error = latest_release()
+    latest = release["version"] if release else None
+    newer = bool(latest) and is_newer(latest, current)
+    return _status_response(
+        current_version = current,
+        latest_version = latest,
+        install_source = "portable",
+        reason = None if newer else "current_not_older" if latest else "offline",
+        error = error,
+        update_available = newer,
+        can_show_web_notification = newer,
+        checked_at = _utc_now_iso(),
     )
 
 

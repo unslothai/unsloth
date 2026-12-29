@@ -4222,6 +4222,7 @@ export const fa = {
             "llama.cpp یک پوشهٔ محلی است که خودتان پیوند داده‌اید، بنابراین Unsloth آن را جایگزین نمی‌کند.",
           sourceBuild:
             "این llama.cpp از کد منبع بیلد شده است، بنابراین بک‌اند آن را نمی‌توان از اینجا تغییر داد.",
+          portable: "llama.cpp همراه این نسخهٔ قابل‌حمل است و همین نسخه بک‌اند محاسباتی را تعیین می‌کند.",
           customPath:
             "یک پوشهٔ سفارشی llama.cpp انتخاب شده است. بیلد آن، بک‌اند محاسباتی را تعیین می‌کند.",
           unresolved:
@@ -5563,6 +5564,15 @@ export const fa = {
           "اگر هنوز checkout مخزن را دارید، نصب‌کنندهٔ محلی را از همان‌جا اجرا کنید:",
         restartAfterUpdate:
           "پس از به‌روزرسانی، Unsloth را دوباره راه‌اندازی کنید.",
+        portableIntro: "این یک نسخهٔ قابل‌حمل است. به‌روزرسانی‌ها در پوشهٔ خودش می‌مانند و گفتگوها، مدل‌ها و تنظیمات شما حفظ می‌شوند.",
+        portableCurrent: "جدیدترین نسخه را دارید.",
+        portableUpdate: "به‌روزرسانی به {version}",
+        portableDownloading: "در حال دانلود: {percent}%",
+        portableUnpacking: "در حال باز کردن: {percent}%",
+        portableChecking: "در حال بررسی اجرای نسخهٔ جدید",
+        portableReady: "نسخهٔ {version} آماده است. برای استفاده از آن Unsloth را دوباره راه‌اندازی کنید.",
+        portableRestart: "راه‌اندازی دوباره",
+        portableOffline: "جست‌وجوی به‌روزرسانی ممکن نشد. بدون اینترنت می‌توانید از یک آرشیو دانلودشده به‌روزرسانی کنید. README.txt در پوشهٔ Unsloth روش آن را توضیح می‌دهد.",
         dockerInstallDetected: "نصب Docker شناسایی شد. این دستورها را روی میزبان اجرا کنید، نه داخل کانتینر.",
         dockerUpdateInPlace: "به‌روزرسانی درجا، با جایگزین کردن <container> با نام یا شناسهٔ کانتینر. Unsloth خودش دوباره راه‌اندازی می‌شود و به‌روزرسانی تا حذف کانتینر باقی می‌ماند:",
         dockerUpdateCommand: "دستور به‌روزرسانی Docker",
@@ -8355,6 +8365,7 @@ export const fa = {
     serverStopped: "سرور متوقف شد",
     startServer: "راه‌اندازی سرور",
     somethingWrong: "مشکلی پیش آمد",
+    portableGoBack: "بازگشت به {version}",
     diagnostics: {
       copy: "کپی اطلاعات عیب‌یابی",
       copying: "در حال کپی...",

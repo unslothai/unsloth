@@ -4075,6 +4075,7 @@ export const zhTW = {
           localLink:
             "llama.cpp 是您自行連結的本機目錄，因此 Unsloth 不會取代它。",
           sourceBuild: "此 llama.cpp 是從原始碼建置，因此無法在此切換其後端。",
+          portable: "llama.cpp 隨此可攜版提供，計算後端由該版本決定。",
           customPath: "已選取自訂 llama.cpp 資料夾。運算後端由其建置版本決定。",
           unresolved: "無法檢查可用的後端。請檢查網路連線後再試一次。",
           updateChecksDisabled:
@@ -5355,6 +5356,15 @@ export const zhTW = {
         repoCheckoutFallback:
           "如果您仍保有存放庫的 checkout，請從中執行本機安裝程式：",
         restartAfterUpdate: "更新後請重新啟動 Unsloth。",
+        portableIntro: "這是可攜版。更新只會在它自己的資料夾內進行，你的對話、模型和設定都會保留。",
+        portableCurrent: "你使用的是最新版本。",
+        portableUpdate: "更新至 {version}",
+        portableDownloading: "正在下載：{percent}%",
+        portableUnpacking: "正在解壓縮：{percent}%",
+        portableChecking: "正在檢查新版本能否啟動",
+        portableReady: "版本 {version} 已就緒。重新啟動 Unsloth 即可使用。",
+        portableRestart: "立即重新啟動",
+        portableOffline: "無法檢查更新。沒有網路時，可以用已下載的壓縮檔更新，方法請見 Unsloth 資料夾中的 README.txt。",
         dockerInstallDetected: "偵測到 Docker 安裝。請在主機上執行這些指令，而不是在容器內。",
         dockerUpdateInPlace: "就地更新，將 <container> 換成容器的名稱或 ID。Unsloth 會自動重新啟動，更新會保留到容器被刪除為止：",
         dockerUpdateCommand: "Docker 更新指令",
@@ -8028,6 +8038,7 @@ export const zhTW = {
     serverStopped: "伺服器已停止",
     startServer: "啟動伺服器",
     somethingWrong: "發生錯誤",
+    portableGoBack: "返回 {version}",
     diagnostics: {
       copy: "複製診斷資訊",
       copying: "正在複製…",

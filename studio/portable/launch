@@ -1,0 +1,21 @@
+#!/bin/sh
+app=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+data=${app%/app/*}/data/desktop
+unset PYTHONPATH PYTHONHOME
+if [ $# -gt 0 ]; then
+    exec "$app/python/bin/python3" -P -s -B -m unsloth_cli "$@"
+fi
+if [ "$(uname)" = Darwin ]; then
+    # Where the web view of macOS keeps its storage. The app gives other programs the real folder back.
+    mkdir -p "$data" && export CFFIXED_USER_HOME="$data"
+    exec "$app/desktop/Unsloth.app/Contents/MacOS/unsloth-studio"
+fi
+if [ -z "$DISPLAY$WAYLAND_DISPLAY" ]; then
+    exec "$app/python/bin/python3" -P -s -B -m unsloth_cli studio
+fi
+# Caches of the window. The app gives other programs the old values back.
+export UNSLOTH_HOST_CACHE="$XDG_CACHE_HOME" UNSLOTH_HOST_DATA="$XDG_DATA_HOME"
+export XDG_CACHE_HOME="$data/cache" XDG_DATA_HOME="$data/share"
+# The app is an unpacked AppImage, and keeps its libraries from other programs when this is set.
+export APPIMAGE="$app/launch"
+exec "$app/desktop/AppRun"

@@ -1988,7 +1988,22 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-  # Only this job gets write access; builds hand off signed files via artifacts.
+  # Nothing waits for these: they start with the builds above and add their archives to the release
+  # once it is out.
+  portable:
+    name: Portable
+    needs: [prepare-version]
+    permissions:
+      contents: write  # its last job adds the archives to the release
+      actions: read
+    uses: ./.github/workflows/release-portable.yml
+    with:
+      tag: ${{ needs.prepare-version.outputs.desktop_release_tag }}
+      pypi_version: ${{ needs.prepare-version.outputs.pypi_version }}
+      publish: ${{ !inputs.draft }}
+    secrets: inherit
+
+  # Builds hand off signed files via artifacts, and only the publishing jobs get write access.
   publish-release:
     name: Publish desktop release
     # Only prepare-version so this queues during the build; "Wait for the build matrix"

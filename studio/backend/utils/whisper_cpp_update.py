@@ -559,6 +559,10 @@ _heal_not_before = 0.0
 
 def heal_missing_install(model: Optional[str] = None) -> bool:
     global _heal_not_before
+    from utils.portable import is_portable
+
+    if is_portable():
+        return False
     try:
         if _find_binary() is not None or time.monotonic() < _heal_not_before:
             return False

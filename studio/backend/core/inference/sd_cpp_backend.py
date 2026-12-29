@@ -8444,9 +8444,9 @@ def _native_hires_status(state: Any) -> dict[str, Any]:
 
 
 def _diffusers_way_out(feature: str) -> str:
-    from .torch_free import torch_absent
+    from .torch_free import FULL_INSTALL_ADVICE, torch_absent
     if torch_absent():
-        return f"{feature} needs PyTorch, which this install does not have: upgrade to the full install"
+        return f"{feature} needs PyTorch, which this install does not have: {FULL_INSTALL_ADVICE}"
     return f"run on a GPU (diffusers) for {feature}"
 
 

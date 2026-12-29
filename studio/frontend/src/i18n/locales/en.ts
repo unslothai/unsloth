@@ -4045,6 +4045,8 @@ export const en = {
           notInstalled: "Unsloth optimized llama.cpp is not installed, so there is no backend to switch.",
           localLink: "llama.cpp is a local directory you linked yourself, so Unsloth will not replace it.",
           sourceBuild: "This llama.cpp was built from source, so its backend cannot be switched from here.",
+          portable:
+            "llama.cpp comes with this portable build, which decides the compute backend.",
           customPath: "A custom llama.cpp folder is selected. Its build decides the compute backend.",
           unresolved: "The available backends could not be checked. Check your connection and try again.",
           updateChecksDisabled:
@@ -5301,6 +5303,17 @@ export const en = {
         repoCheckoutFallback:
           "If you still have the repo checkout, run the local installer from it:",
         restartAfterUpdate: "Restart Unsloth after updating.",
+        portableIntro:
+          "This is a portable build. Updates stay in its folder, and your chats, models and settings are kept.",
+        portableCurrent: "You have the newest version.",
+        portableUpdate: "Update to {version}",
+        portableDownloading: "Downloading: {percent}%",
+        portableUnpacking: "Unpacking: {percent}%",
+        portableChecking: "Checking that the new version starts",
+        portableReady: "Version {version} is ready. Restart Unsloth to use it.",
+        portableRestart: "Restart now",
+        portableOffline:
+          "Could not look for an update. Without internet, you can update from a downloaded archive. README.txt in the Unsloth folder explains how.",
         dockerInstallDetected:
           "Docker install detected. Run these commands on the host, not inside the container.",
         dockerUpdateInPlace:
@@ -8137,6 +8150,7 @@ export const en = {
     serverStopped: "Server stopped",
     startServer: "Start Server",
     somethingWrong: "Something went wrong",
+    portableGoBack: "Go back to {version}",
     diagnostics: {
       copy: "Copy Diagnostics",
       copying: "Copying...",

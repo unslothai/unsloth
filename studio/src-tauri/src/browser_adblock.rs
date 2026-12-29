@@ -3,6 +3,7 @@
 
 //! EasyList whole-host rules, enforced by `browser_proxy` for every page request.
 
+use crate::portable::DesktopPaths;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -144,7 +145,7 @@ fn await_first_list() {
 }
 
 pub fn init(app: &tauri::AppHandle) {
-    if let Ok(dir) = app.path().app_cache_dir() {
+    if let Ok(dir) = app.path().desktop_cache_dir() {
         let _ = CACHE_DIR.set(dir);
     }
 }

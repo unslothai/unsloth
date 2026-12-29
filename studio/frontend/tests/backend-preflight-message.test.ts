@@ -148,6 +148,28 @@ test("the folder to exclude is spelled the way the platform spells it", () => {
   }
 });
 
+test("the repair advice of a portable build never costs the chats on a Mac", () => {
+  const original = globalThis.navigator;
+  const advice = (platform: string) => {
+    Object.defineProperty(globalThis, "navigator", {
+      value: { platform },
+      configurable: true,
+    });
+    return preflightStaleMessage("managed_stale", "portable_incomplete");
+  };
+  try {
+    assert.match(advice("MacIntel"), /replace only its app folder/);
+    assert.doesNotMatch(advice("MacIntel"), /over its folder/);
+    assert.match(advice("Win32"), /over its folder/);
+    assert.match(advice("Linux x86_64"), /over its folder/);
+  } finally {
+    Object.defineProperty(globalThis, "navigator", {
+      value: original,
+      configurable: true,
+    });
+  }
+});
+
 test("a missing navigator does not cost the folder advice", () => {
   const original = globalThis.navigator;
   try {

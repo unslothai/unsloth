@@ -3,6 +3,7 @@
 
 //! Untrusted pages: no IPC, own profile (the app's holds sign-in), traffic goes via `browser_proxy`.
 
+use crate::portable::DesktopPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -1336,7 +1337,7 @@ fn with_page_profile<R: Runtime>(
                 .incognito(true)
                 .data_directory(local.profile.path().to_path_buf()));
         }
-        Ok(match app.path().app_local_data_dir() {
+        Ok(match app.path().desktop_data_dir() {
             Ok(dir) => builder.data_directory(dir.join("browser-profile")),
             Err(_) => builder.incognito(true),
         })

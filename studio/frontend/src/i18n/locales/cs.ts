@@ -4255,6 +4255,7 @@ export const cs = {
             "llama.cpp je místní adresář, který jste sami propojili, takže ho Unsloth nenahradí.",
           sourceBuild:
             "Tato llama.cpp byla sestavena ze zdrojového kódu, takže její backend odsud nelze přepnout.",
+          portable: "llama.cpp je součástí tohoto přenosného sestavení, které určuje výpočetní backend.",
           customPath:
             "Je vybrána vlastní složka llama.cpp. O výpočetním backendu rozhoduje její sestavení.",
           unresolved:
@@ -5596,6 +5597,15 @@ export const cs = {
         repoCheckoutFallback:
           "Pokud stále máte klon repozitáře, spusťte z něj místní instalátor:",
         restartAfterUpdate: "Po aktualizaci Unsloth restartujte.",
+        portableIntro: "Toto je přenosné sestavení. Aktualizace zůstávají v jeho složce a vaše chaty, modely i nastavení se zachovají.",
+        portableCurrent: "Máte nejnovější verzi.",
+        portableUpdate: "Aktualizovat na {version}",
+        portableDownloading: "Stahování: {percent} %",
+        portableUnpacking: "Rozbalování: {percent} %",
+        portableChecking: "Ověřuje se, že se nová verze spustí",
+        portableReady: "Verze {version} je připravena. Restartujte Unsloth, abyste ji použili.",
+        portableRestart: "Restartovat",
+        portableOffline: "Aktualizaci se nepodařilo vyhledat. Bez internetu můžete aktualizovat ze staženého archivu. Postup popisuje README.txt ve složce Unsloth.",
         dockerInstallDetected: "Zjištěna instalace v Dockeru. Spusťte tyto příkazy na hostiteli, ne uvnitř kontejneru.",
         dockerUpdateInPlace: "Aktualizace na místě, s <container> nahrazeným názvem nebo ID kontejneru. Unsloth se sám restartuje a aktualizace vydrží, dokud kontejner neodstraníte:",
         dockerUpdateCommand: "Příkaz pro aktualizaci v Dockeru",
@@ -8406,6 +8416,7 @@ export const cs = {
     serverStopped: "Server je zastaven",
     startServer: "Spustit server",
     somethingWrong: "Něco se pokazilo",
+    portableGoBack: "Vrátit se k verzi {version}",
     diagnostics: {
       copy: "Kopírovat diagnostiku",
       copying: "Kopírování...",

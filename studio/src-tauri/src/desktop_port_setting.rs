@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+use crate::portable::DesktopPaths;
 use crate::desktop_port::{is_allowed, launch_saved_port, read_saved_port, PORT_ENV, SETTING_FILE};
 use serde::Serialize;
 use std::fs;
@@ -48,7 +49,7 @@ fn write_saved_port(config_dir: &Path, port: Option<u16>) -> Result<(), String> 
 
 fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
 }
 

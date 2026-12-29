@@ -54,6 +54,7 @@ mod native_path_policy;
 mod native_vibrancy;
 mod nvidia_video_memory;
 mod preflight;
+mod portable;
 mod process;
 mod process_identity;
 mod renderer_recovery;
@@ -70,6 +71,7 @@ mod windows_error_boxes;
 mod windows_job;
 mod x11_threads;
 
+use crate::portable::DesktopPaths;
 use log::{info, warn};
 use process::new_backend_state;
 use simplelog::{
@@ -171,7 +173,7 @@ fn clear_in_app_relaunch(app: tauri::AppHandle) -> Result<(), String> {
 
 fn in_app_relaunch_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
 }
 
@@ -308,7 +310,7 @@ fn read_tray_icon_visible_preference(config_dir: &Path) -> bool {
 
 fn stored_tray_icon_visible_preference(app: &tauri::AppHandle) -> bool {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map(|dir| read_tray_icon_visible_preference(&dir))
         .unwrap_or_else(|error| {
             warn!("Could not determine app configuration directory: {error}");
@@ -329,7 +331,7 @@ fn hide_dock_icon_with_window(hide_from_dock: bool, tray_icon_visible: bool) -> 
 fn should_hide_dock_icon_with_window(app: &tauri::AppHandle) -> bool {
     let hide_from_dock = app
         .path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map(|dir| read_hide_from_dock_preference(&dir))
         .unwrap_or(false);
     hide_dock_icon_with_window(hide_from_dock, TRAY_ICON_SHOWN.load(Ordering::SeqCst))
@@ -342,7 +344,7 @@ fn get_hide_from_dock(app: tauri::AppHandle) -> Result<Option<bool>, String> {
     }
     let config_dir = app
         .path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
     Ok(Some(read_hide_from_dock_preference(&config_dir)))
 }
@@ -354,7 +356,7 @@ fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, Stri
     }
     let config_dir = app
         .path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
     HIDE_FROM_DOCK_PREFERENCE.write(&config_dir, enabled)?;
     Ok(enabled)
@@ -362,7 +364,7 @@ fn set_hide_from_dock(app: tauri::AppHandle, enabled: bool) -> Result<bool, Stri
 
 /// A failed write must not fail the toggle: the OS entry is already written.
 fn store_launch_at_login_preference(app: &tauri::AppHandle, enabled: bool) {
-    match app.path().app_config_dir() {
+    match app.path().desktop_config_dir() {
         Ok(dir) => {
             if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(&dir, enabled) {
                 warn!("Could not record the launch-at-login preference: {error}");
@@ -374,7 +376,7 @@ fn store_launch_at_login_preference(app: &tauri::AppHandle, enabled: bool) {
 
 fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .ok()
         .and_then(|dir| LAUNCH_AT_LOGIN_PREFERENCE.read(&dir))
 }
@@ -389,7 +391,7 @@ fn initialize_close_to_tray(app: &tauri::AppHandle) {
     }
     let enabled = app
         .path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map(|dir| read_close_to_tray_preference(&dir))
         .unwrap_or_else(|error| {
             warn!("Could not determine app configuration directory: {error}");
@@ -416,7 +418,7 @@ fn set_close_to_tray(
     }
     let config_dir = app
         .path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))?;
     CLOSE_TO_TRAY_PREFERENCE.write(&config_dir, enabled)?;
     state.0.store(enabled, Ordering::SeqCst);
@@ -461,7 +463,7 @@ fn set_tray_icon_visible(app: tauri::AppHandle, enabled: bool) -> Result<bool, S
     }
     let persisted = app
         .path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
         .and_then(|config_dir| TRAY_ICON_VISIBLE_PREFERENCE.write(&config_dir, enabled));
     if let Err(error) = persisted {
@@ -561,6 +563,7 @@ fn enable_autostart_entry(app: &tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
+    portable::refuse_changes()?;
     if enabled {
         enable_autostart_entry(&app)?;
     } else {
@@ -855,7 +858,7 @@ fn reconcile_autostart_entry(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn has_saved_window_state(app: tauri::AppHandle) -> bool {
-    let Ok(dir) = app.path().app_config_dir() else {
+    let Ok(dir) = app.path().desktop_config_dir() else {
         return false;
     };
     dir.join(app.filename()).is_file()
@@ -934,6 +937,9 @@ impl Write for RotatingLogFile {
 }
 
 fn tauri_log_dir() -> Option<PathBuf> {
+    if let Some(portable) = portable::portable() {
+        return Some(portable.studio_root());
+    }
     let home = dirs::home_dir()?;
     Some(
         studio_home::chosen_root_for_home(&home)
@@ -1604,7 +1610,11 @@ fn relaunch_to_apply_gpu_rendering(app: tauri::AppHandle) -> bool {
             warn!("Could not mark the GPU rendering relaunch: {error}");
         }
         info!("Relaunching to apply the GPU rendering setting");
-        app.request_restart();
+        if portable::request_relaunch() {
+            app.exit(0);
+        } else {
+            app.request_restart();
+        }
     })
 }
 
@@ -2031,6 +2041,9 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 // Same call as Tauri's PathResolver for LocalData/<bid>, with passwd/known-folder fallbacks.
 fn webview_profile_root(bundle_id: &str) -> Option<std::path::PathBuf> {
+    if let Some(portable) = portable::portable() {
+        return Some(portable.webview_dir());
+    }
     dirs::data_local_dir().map(|d| d.join(bundle_id))
 }
 
@@ -2292,6 +2305,8 @@ fn main() {
         }
     }
 
+    portable::prepare();
+
     // Must precede any Xlib call; see x11_threads.
     x11_threads::init_x11_threads();
 
@@ -2300,7 +2315,13 @@ fn main() {
     windows_error_boxes::turn_off();
 
     let mut context = tauri::generate_context!();
-    let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
+    if let Some(portable) = portable::portable() {
+        context.config_mut().identifier = portable.identifier();
+        for window in &mut context.config_mut().app.windows {
+            window.create = false;
+        }
+    }
+    let config_dir = portable::config_dir(&context.config().identifier);
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
@@ -2495,13 +2516,21 @@ fn main() {
         info!("GPU rendering: setting=off; WebView2 starts with --disable-gpu");
     }
     let nvidia_launch = nvidia_video_memory::apply_at_launch(config_dir.as_deref());
+    #[cfg(windows)]
+    if let Some(started) = portable::use_browser_without_webview() {
+        if let Err(error) = started {
+            log::error!("Could not start Unsloth for the browser: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     windows_job::initialize();
 
     extend_csp_with_hf_endpoints(&mut context);
     // Restore while hidden, else the 760x560 setup size overwrites the saved layout.
-    let restore_initial_layout = dirs::config_dir().is_some_and(|dir| {
+    let restore_initial_layout = portable::config_dir(&context.config().identifier).is_some_and(|dir| {
         app_layout::should_restore_initial_window_state(
-            &dir.join(&context.config().identifier),
+            &dir,
             tauri_plugin_window_state::DEFAULT_FILENAME,
         )
     });
@@ -2510,6 +2539,11 @@ fn main() {
         .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
     if !restore_initial_layout {
         window_state = window_state.skip_initial_state("main");
+    }
+    if let Some(portable) = portable::portable() {
+        // The plugin joins it to Tauri's folder, which an absolute path replaces.
+        let file = portable.desktop_dir().join(tauri_plugin_window_state::DEFAULT_FILENAME);
+        window_state = window_state.with_filename(file.to_string_lossy());
     }
 
     let builder = tauri::Builder::default();
@@ -2527,7 +2561,7 @@ fn main() {
             Some(AUTOSTART_ARGS.to_vec()),
         ))
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(portable::HostOpener(tauri_plugin_opener::init()))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -2614,6 +2648,8 @@ fn main() {
             app_layout::mark_app_window_layout_initialized,
             app_layout::reset_app_window_layout_initialized,
             app_layout::take_native_layout_restored,
+            portable::portable_previous,
+            portable::portable_restart,
             studio_home::studio_install_location,
             studio_home::choose_studio_install_location,
             studio_home::reset_studio_install_location,
@@ -2715,6 +2751,15 @@ fn main() {
             handler(invoke)
         })
         .setup(|app| {
+            if let Some(error) = portable::folder_error() {
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog()
+                    .message(error)
+                    .title("Unsloth")
+                    .show(|_| std::process::exit(1));
+                return Ok(());
+            }
+            portable::create_window(app)?;
             #[cfg(target_os = "linux")]
             app.manage(std::sync::Mutex::new(linux_speech::Playback::default()));
             // Resolve here, before any window path can ask: this consumes the relaunch marker.
@@ -2750,7 +2795,9 @@ fn main() {
                 #[cfg(debug_assertions)]
                 linux_gpu_supervisor::maybe_simulate_error71();
             }
-            reconcile_autostart_entry(app.handle());
+            if portable::portable().is_none() {
+                reconcile_autostart_entry(app.handle());
+            }
             if let Err(error) = process::with_studio_runtime_launch_guard(|| {
                 staged_update::reconcile_legacy_at_launch(&diagnostics::studio_dir());
                 Ok(())
@@ -2764,7 +2811,7 @@ fn main() {
                 app.handle().clone(),
             ));
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
-            {
+            if portable::portable().is_none() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 if let Err(error) = app.deep_link().register_all() {
                     warn!("Failed to register deep-link handlers: {error}");
@@ -2863,7 +2910,9 @@ fn main() {
                 #[cfg(target_os = "macos")]
                 macos_tray::remove_appearance_observer();
 
+                portable::remove_default_config_dir(app);
                 cleanup_child_processes(app);
+                portable::relaunch_if_requested();
             }
             _ => {}
         });

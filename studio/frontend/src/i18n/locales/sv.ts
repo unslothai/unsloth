@@ -4163,6 +4163,7 @@ export const sv = {
             "llama.cpp är en lokal katalog som du själv har länkat, så Unsloth ersätter den inte.",
           sourceBuild:
             "Denna llama.cpp byggdes från källkod, så dess bakände kan inte bytas härifrån.",
+          portable: "llama.cpp ingår i den här portabla versionen, som avgör beräkningsbackend.",
           customPath:
             "En anpassad llama.cpp-katalog är vald. Dess bygge avgör beräkningsbakänden.",
           unresolved:
@@ -5469,6 +5470,15 @@ export const sv = {
         repoCheckoutFallback:
           "Om du fortfarande har arkivets checkout kör du det lokala installationsprogrammet därifrån:",
         restartAfterUpdate: "Starta om Unsloth efter uppdateringen.",
+        portableIntro: "Det här är en portabel version. Uppdateringar stannar i dess mapp, och dina chattar, modeller och inställningar behålls.",
+        portableCurrent: "Du har den senaste versionen.",
+        portableUpdate: "Uppdatera till {version}",
+        portableDownloading: "Laddar ner: {percent} %",
+        portableUnpacking: "Packar upp: {percent} %",
+        portableChecking: "Kontrollerar att den nya versionen startar",
+        portableReady: "Version {version} är klar. Starta om Unsloth för att använda den.",
+        portableRestart: "Starta om nu",
+        portableOffline: "Det gick inte att söka efter en uppdatering. Utan internet kan du uppdatera från ett nedladdat arkiv. README.txt i Unsloth-mappen förklarar hur.",
         dockerInstallDetected: "Docker-installation upptäckt. Kör de här kommandona på värden, inte i containern.",
         dockerUpdateInPlace: "Uppdatera på plats, med <container> ersatt av containerns namn eller ID. Unsloth startar om av sig själv, och uppdateringen finns kvar tills containern tas bort:",
         dockerUpdateCommand: "Docker-uppdateringskommando",
@@ -8226,6 +8236,7 @@ export const sv = {
     serverStopped: "Servern har stoppats",
     startServer: "Starta server",
     somethingWrong: "Något gick fel",
+    portableGoBack: "Gå tillbaka till {version}",
     diagnostics: {
       copy: "Kopiera diagnostik",
       copying: "Kopierar...",

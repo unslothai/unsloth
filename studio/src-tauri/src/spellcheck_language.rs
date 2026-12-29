@@ -3,6 +3,7 @@
 
 //! WebView2 takes the language only at launch (--lang).
 
+use crate::portable::DesktopPaths;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -127,7 +128,7 @@ fn system_languages() -> Vec<String> {
 
 fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| error.to_string())
 }
 

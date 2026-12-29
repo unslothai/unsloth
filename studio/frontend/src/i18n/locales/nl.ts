@@ -4277,6 +4277,7 @@ export const nl = {
             "llama.cpp is een lokale map die je zelf hebt gekoppeld, dus Unsloth vervangt die niet.",
           sourceBuild:
             "Deze llama.cpp is gebouwd vanuit de broncode, dus de backend kan hier niet worden gewijzigd.",
+          portable: "llama.cpp hoort bij deze draagbare versie, die de compute-backend bepaalt.",
           customPath:
             "Er is een aangepaste llama.cpp-map geselecteerd. De build daarvan bepaalt de rekenbackend.",
           unresolved:
@@ -5625,6 +5626,15 @@ export const nl = {
         repoCheckoutFallback:
           "Als je de repository-checkout nog hebt, voer je daaruit het lokale installatieprogramma uit:",
         restartAfterUpdate: "Start Unsloth opnieuw na het bijwerken.",
+        portableIntro: "Dit is een draagbare versie. Updates blijven in de eigen map, en je chats, modellen en instellingen blijven behouden.",
+        portableCurrent: "Je hebt de nieuwste versie.",
+        portableUpdate: "Bijwerken naar {version}",
+        portableDownloading: "Downloaden: {percent}%",
+        portableUnpacking: "Uitpakken: {percent}%",
+        portableChecking: "Controleren of de nieuwe versie start",
+        portableReady: "Versie {version} is klaar. Start Unsloth opnieuw om deze te gebruiken.",
+        portableRestart: "Nu opnieuw starten",
+        portableOffline: "Kon niet naar een update zoeken. Zonder internet kun je bijwerken vanuit een gedownload archief. README.txt in de Unsloth-map legt uit hoe.",
         dockerInstallDetected: "Docker-installatie gedetecteerd. Voer deze opdrachten uit op de host, niet in de container.",
         dockerUpdateInPlace: "Ter plekke bijwerken, met <container> vervangen door de naam of ID van de container. Unsloth start vanzelf opnieuw, en de update blijft tot de container wordt verwijderd:",
         dockerUpdateCommand: "Docker-updateopdracht",
@@ -8440,6 +8450,7 @@ export const nl = {
     serverStopped: "Server gestopt",
     startServer: "Server starten",
     somethingWrong: "Er is iets misgegaan",
+    portableGoBack: "Terug naar {version}",
     diagnostics: {
       copy: "Diagnostiek kopiëren",
       copying: "Kopiëren...",

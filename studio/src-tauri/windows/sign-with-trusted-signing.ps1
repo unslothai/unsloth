@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 param(
     [Parameter(Mandatory = $true)]
-    [string] $Path
+    [string[]] $Path
 )
 
 $ErrorActionPreference = "Continue"
@@ -17,9 +17,8 @@ $trustedSigningArgs = @(
     "-e",
     "https://eus.codesigning.azure.net",
     "-d",
-    "Unsloth",
-    $Path
-)
+    "Unsloth"
+) + $Path
 
 for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
     $output = & trusted-signing-cli @trustedSigningArgs 2>&1

@@ -3819,6 +3819,7 @@ export const it = {
           notInstalled: "Nessuna installazione di Unsloth optimized llama.cpp gestita da Unsloth, quindi non c'è un backend da cambiare.",
           localLink: "llama.cpp è una cartella locale collegata da te, quindi Unsloth non la sostituirà.",
           sourceBuild: "Questo llama.cpp è stato compilato dai sorgenti, quindi il backend non è modificabile da qui.",
+          portable: "llama.cpp è incluso in questa versione portatile, che determina il backend di calcolo.",
           customPath: "È selezionata una cartella llama.cpp personalizzata. La sua build determina il backend di calcolo.",
           unresolved: "Non è stato possibile controllare i backend disponibili. Verifica la connessione e riprova.",
           updateChecksDisabled:
@@ -5085,6 +5086,15 @@ export const it = {
         repoCheckoutFallback:
           "Se hai ancora il checkout del repository, esegui l'installer locale da lì:",
         restartAfterUpdate: "Riavvia Unsloth dopo l'aggiornamento.",
+        portableIntro: "Questa è una versione portatile. Gli aggiornamenti restano nella sua cartella e le chat, i modelli e le impostazioni vengono mantenuti.",
+        portableCurrent: "Hai la versione più recente.",
+        portableUpdate: "Aggiorna a {version}",
+        portableDownloading: "Download: {percent}%",
+        portableUnpacking: "Estrazione: {percent}%",
+        portableChecking: "Verifica dell'avvio della nuova versione",
+        portableReady: "La versione {version} è pronta. Riavvia Unsloth per usarla.",
+        portableRestart: "Riavvia ora",
+        portableOffline: "Impossibile cercare un aggiornamento. Senza internet puoi aggiornare da un archivio scaricato. README.txt, nella cartella di Unsloth, spiega come.",
         dockerInstallDetected: "Rilevata un'installazione Docker. Esegui questi comandi sull'host, non dentro il container.",
         dockerUpdateInPlace: "Aggiorna sul posto, sostituendo <container> con il nome o l'ID del container. Unsloth si riavvia da solo e l'aggiornamento resta finché il container non viene rimosso:",
         dockerUpdateCommand: "Comando di aggiornamento Docker",
@@ -8063,6 +8073,7 @@ export const it = {
     serverStopped: "Server arrestato",
     startServer: "Avvia server",
     somethingWrong: "Qualcosa è andato storto",
+    portableGoBack: "Torna a {version}",
     diagnostics: {
       copy: "Copia diagnostica",
       copying: "Copia in corso...",

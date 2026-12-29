@@ -24,6 +24,11 @@ os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 _backend_dir = str(_Path(__file__).parent)
 if _backend_dir not in sys.path:
     sys.path.insert(0, _backend_dir)
+
+# Before anything reads a path or cache variable.
+from utils.portable import activate as _activate_portable
+
+_PORTABLE_BUILD = _activate_portable()
 try:
     from utils.desktop_shell_env import import_rocm_env_from_login_shell as _import_rocm_env
     _import_rocm_env()
@@ -438,7 +443,9 @@ if _STUDIO_ROOT_RESOLVED != _LEGACY_STUDIO_ROOT or _MASTER_ROOT is not None:
         os.environ["UNSLOTH_STUDIO_HOME"] = str(_STUDIO_ROOT_RESOLVED)
     # Mark master root, not studio/, or the bundled path looks like an override.
     _MANAGED_ROOT = _MASTER_ROOT or _STUDIO_ROOT_RESOLVED
-    _MANAGED_LLAMA_CPP_PATH = _MANAGED_ROOT / "llama.cpp"
+    from utils.portable import engine_dir as _engine_dir
+
+    _MANAGED_LLAMA_CPP_PATH = _engine_dir(_MANAGED_ROOT)
     if not os.environ.get("UNSLOTH_LLAMA_CPP_PATH"):
         os.environ["UNSLOTH_LLAMA_CPP_PATH"] = str(_MANAGED_LLAMA_CPP_PATH)
     # Launchers may pre-export this path; classify by value to keep it editable.
@@ -1257,12 +1264,14 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
 
-    threading.Thread(
-        target = _claude_desktop,
-        args = ("recover", getattr(app.state, "server_port", None)),
-        name = "claude-desktop-recover",
-        daemon = True,
-    ).start()
+    # Its profile is in the user's home, which a portable build leaves alone.
+    if _PORTABLE_BUILD is None:
+        threading.Thread(
+            target = _claude_desktop,
+            args = ("recover", getattr(app.state, "server_port", None)),
+            name = "claude-desktop-recover",
+            daemon = True,
+        ).start()
 
     # Last, so the warm never fights for the GIL before the socket binds.
     _first_response_sent.clear()
@@ -2842,6 +2851,26 @@ def studio_install_source(
 def studio_update_status(_current_subject: str = Depends(get_current_subject)):
     """Return source-aware manual update status for browser-served Unsloth."""
     return get_studio_update_status(UNSLOTH_VERSION)
+
+
+# The first one binds the account that the second one checks.
+_PORTABLE_UPDATE_AUTH = [Depends(get_current_subject), Depends(auth_policy.require_owner)]
+
+
+@app.get("/api/studio/portable-update", dependencies = _PORTABLE_UPDATE_AUTH)
+def studio_portable_update_status(_current_subject: str = Depends(get_current_subject)):
+    from utils.portable_update import job_status
+    return job_status()
+
+
+@app.post("/api/studio/portable-update", dependencies = _PORTABLE_UPDATE_AUTH)
+def studio_portable_update(_current_subject: str = Depends(get_current_subject)):
+    """Download, unpack and try the newest portable build. It runs from the next start on."""
+    if _PORTABLE_BUILD is None:
+        raise HTTPException(status_code = 404, detail = "This is not a portable build.")
+    from utils.portable_update import start_job
+
+    return start_job()
 
 
 @app.get("/api/studio/release-notes")

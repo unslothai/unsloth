@@ -1,3 +1,4 @@
+use crate::portable::DesktopPaths;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
 use serde::Serialize;
@@ -605,7 +606,7 @@ pub async fn save_native_file(
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
     crate::native_intents::ensure_main_window(&webview)?;
-    let config_dir = app.path().app_config_dir().ok();
+    let config_dir = app.path().desktop_config_dir().ok();
     let start = config_dir.as_deref().and_then(last_save_dir);
     let saved = save_request_with_dialog(&app, &request, start.as_deref()).await?;
     if let (Some(config_dir), Some(path)) = (&config_dir, &saved) {
@@ -670,7 +671,7 @@ pub async fn begin_native_file_save(
     let file_name = default_file_name(&file_name);
     let (filter_name, extensions) = save_filter(&file_name);
     let extension_refs = extensions.iter().map(String::as_str).collect::<Vec<_>>();
-    let config_dir = app.path().app_config_dir().ok();
+    let config_dir = app.path().desktop_config_dir().ok();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -739,7 +740,7 @@ pub async fn finish_native_file_save(
     let name = tokio::task::spawn_blocking(move || finish_native_save(save))
         .await
         .map_err(|error| format!("Failed to finish the native export: {error}"))??;
-    if let Ok(config_dir) = app.path().app_config_dir() {
+    if let Ok(config_dir) = app.path().desktop_config_dir() {
         remember_save_dir(&config_dir, &destination);
     }
     Ok(name)
@@ -832,7 +833,7 @@ pub async fn save_native_file_from_url(
     let file_name = default_file_name(&file_name);
     let (filter_name, extensions) = save_filter(&file_name);
     let extension_refs = extensions.iter().map(String::as_str).collect::<Vec<_>>();
-    let config_dir = app.path().app_config_dir().ok();
+    let config_dir = app.path().desktop_config_dir().ok();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -880,7 +881,7 @@ pub async fn finish_native_file_save_from_url(
     } = own_native_save(save)?;
     let response = open_download_response(&url, DOWNLOAD_READ_TIMEOUT, None).await?;
     stream_download_to_path(response, temporary, &destination, true).await?;
-    if let Ok(config_dir) = app.path().app_config_dir() {
+    if let Ok(config_dir) = app.path().desktop_config_dir() {
         remember_save_dir(&config_dir, &destination);
     }
     Ok(saved_file_name(&destination))
@@ -893,7 +894,7 @@ pub async fn pick_native_download_directory(
     registry: State<'_, NativeSaveRegistry>,
 ) -> Result<Option<String>, String> {
     crate::native_intents::ensure_main_window(&webview)?;
-    let config_dir = app.path().app_config_dir().ok();
+    let config_dir = app.path().desktop_config_dir().ok();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file().set_title("Save Unsloth exports");
     if let Some(dir) = config_dir.as_deref().and_then(last_save_dir) {
@@ -926,7 +927,7 @@ pub async fn save_native_file_in_directory(
     require_loopback_url(&url)?;
     let directory = registry.resolve_directory(&token)?;
     let name = stream_file_to_directory(&url, &file_name, &directory).await?;
-    if let Ok(config_dir) = app.path().app_config_dir() {
+    if let Ok(config_dir) = app.path().desktop_config_dir() {
         remember_save_dir(&config_dir, &directory.join(&name));
     }
     Ok(name)

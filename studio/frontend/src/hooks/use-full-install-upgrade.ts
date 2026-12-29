@@ -3,7 +3,7 @@
 
 import { usePlatformStore } from "@/config/env";
 import { useIsAccountOwner } from "@/features/auth/account-session";
-import { isTauri } from "@/lib/api-base";
+import { isPortableDesktop, isTauri } from "@/lib/api-base";
 import {
   type TauriRepairController,
   canUpgradeForVideo,
@@ -17,17 +17,20 @@ const BY_COMMAND: TauriRepairController = {
   isExternalServer: false,
 };
 
-/** The desktop app upgrades by itself; in the web app the owner of the computer runs a command. */
+/** The desktop app upgrades by itself, except a portable one; in the web app the owner of the computer runs a command. */
 function useUpgradeController(): TauriRepairController | null {
   const repair = useTauriRepairController();
   const isOwner = useIsAccountOwner();
+  if (isPortableDesktop) return null;
   if (isTauri) return repair;
   return isOwner ? BY_COMMAND : null;
 }
 
 export function useFullInstallOffered(): boolean {
   const controller = useUpgradeController();
-  return controller !== null && !controller.isExternalServer;
+  // A hint says why the full install would not help, or that a portable build cannot have it.
+  const refused = usePlatformStore((s) => s.chatOnlyReason === "no_torch" && s.chatOnlyHint !== null);
+  return controller !== null && !controller.isExternalServer && !refused;
 }
 
 export function useFullInstallUpgrade(): TauriRepairController | null {

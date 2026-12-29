@@ -1,0 +1,10 @@
+{
+  "python": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/{file}",
+    "files": {
+      "linux-x64": ["cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz", "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"],
+      "windows-x64": ["cpython-3.13.18+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz", "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"],
+      "macos-arm64": ["cpython-3.13.18+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz", "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"]
+    }
+  }
+}

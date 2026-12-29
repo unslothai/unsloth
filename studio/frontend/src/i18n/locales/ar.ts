@@ -4023,6 +4023,7 @@ export const ar = {
           notInstalled: "لم يُعثر على تثبيت Unsloth optimized llama.cpp مُدار، لذا لا توجد خلفية لتبديلها.",
           localLink: "llama.cpp مجلد محلي ربطته بنفسك، ولن يستبدله Unsloth.",
           sourceBuild: "بُني هذا الإصدار من llama.cpp من الشيفرة المصدرية، لذا لا يمكن تبديل خلفيته من هنا.",
+          portable: "يأتي llama.cpp مع هذه النسخة المحمولة، وهي التي تحدد واجهة الحوسبة.",
           customPath: "تم تحديد مجلد llama.cpp مخصّص. يحدد هذا الإصدار خلفية الحوسبة.",
           unresolved: "تعذّر التحقق من الخلفيات المتاحة. تحقّق من اتصالك وحاول مرة أخرى.",
           updateChecksDisabled:
@@ -5279,6 +5280,15 @@ export const ar = {
         repoCheckoutFallback:
           "إذا كانت لا تزال لديك نسخة المستودع، شغّل المثبّت المحلي منها:",
         restartAfterUpdate: "أعد تشغيل Unsloth بعد التحديث.",
+        portableIntro: "هذه نسخة محمولة. تبقى التحديثات داخل مجلدها، ويُحتفظ بمحادثاتك ونماذجك وإعداداتك.",
+        portableCurrent: "لديك أحدث إصدار.",
+        portableUpdate: "التحديث إلى {version}",
+        portableDownloading: "جارٍ التنزيل: {percent}%",
+        portableUnpacking: "جارٍ فك الضغط: {percent}%",
+        portableChecking: "جارٍ التحقق من أن الإصدار الجديد يعمل",
+        portableReady: "الإصدار {version} جاهز. أعد تشغيل Unsloth لاستخدامه.",
+        portableRestart: "إعادة التشغيل الآن",
+        portableOffline: "تعذّر البحث عن تحديث. من دون إنترنت يمكنك التحديث من أرشيف منزّل، ويشرح ملف README.txt في مجلد Unsloth الطريقة.",
         dockerInstallDetected: "تم اكتشاف تثبيت Docker. شغّل هذه الأوامر على المضيف، لا داخل الحاوية.",
         dockerUpdateInPlace: "حدّث في مكانه، مع استبدال <container> باسم الحاوية أو معرّفها. يُعاد تشغيل Unsloth تلقائيًا، ويبقى التحديث حتى تُحذف الحاوية:",
         dockerUpdateCommand: "أمر تحديث Docker",
@@ -7986,6 +7996,7 @@ export const ar = {
     serverStopped: "توقف الخادم",
     startServer: "تشغيل الخادم",
     somethingWrong: "حدث خطأ ما",
+    portableGoBack: "العودة إلى {version}",
     diagnostics: {
       copy: "نسخ التشخيصات",
       copying: "جارٍ النسخ...",

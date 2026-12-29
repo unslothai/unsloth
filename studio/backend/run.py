@@ -101,6 +101,11 @@ backend_dir = Path(__file__).parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
+# Before anything reads a path or cache variable.
+from utils.portable import activate as _activate_portable
+
+_activate_portable()
+
 # Must precede imports that size OpenMP/BLAS pools.
 from utils.cpu_threads import configure_cpu_threads
 
@@ -1290,7 +1295,9 @@ if _STUDIO_ROOT_RESOLVED != _LEGACY_STUDIO_ROOT or _MASTER_ROOT is not None:
     if not os.environ.get("UNSLOTH_STUDIO_HOME"):
         os.environ["UNSLOTH_STUDIO_HOME"] = str(_STUDIO_ROOT_RESOLVED)
     _MANAGED_ROOT = _MASTER_ROOT or _STUDIO_ROOT_RESOLVED
-    _MANAGED_LLAMA_CPP_PATH = _MANAGED_ROOT / "llama.cpp"
+    from utils.portable import engine_dir as _engine_dir
+
+    _MANAGED_LLAMA_CPP_PATH = _engine_dir(_MANAGED_ROOT)
     if not os.environ.get("UNSLOTH_LLAMA_CPP_PATH"):
         os.environ["UNSLOTH_LLAMA_CPP_PATH"] = str(_MANAGED_LLAMA_CPP_PATH)
     # CLI or launchers may pre-export this path; mark it managed, leaving other env pins explicit.
@@ -2067,7 +2074,11 @@ class _TeeStream:
             pass
         if self._stream is None:
             return len(data)
-        return self._stream.write(data)
+        try:
+            return self._stream.write(data)
+        except OSError:
+            # The reader of the pipe is gone, and the server still has to shut down. The log file has the text.
+            return len(data)
 
     def flush(self):
         try:
@@ -2699,6 +2710,10 @@ def run_server(
             sys.stdout.reconfigure(encoding = "utf-8", errors = "replace")
         except Exception:
             pass
+
+    from utils.portable import prepare_data as _prepare_portable_data
+
+    _prepare_portable_data()
 
     # Set up first so import-time native crashes leave evidence.
     _session_log = _setup_server_disk_logging()

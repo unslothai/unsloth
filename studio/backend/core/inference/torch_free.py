@@ -7,11 +7,21 @@ import importlib.util
 import sys
 from typing import Any
 
+from utils.portable import is_portable, not_in_portable
+
 TORCH_REQUIRED_MSG = "This model needs PyTorch, which this install does not have. Pick a GGUF version, or upgrade to the full install."
 TORCH_REQUIRED_NO_GGUF_MSG = (
     "This model needs PyTorch, which this install does not have. Pick a model with a GGUF version, or upgrade to the "
     "full install."
 )
+FULL_INSTALL_ADVICE = "upgrade to the full install"
+if is_portable():
+    # A portable build cannot become a full install.
+    FULL_INSTALL_ADVICE = "use the normal Unsloth install"
+    TORCH_REQUIRED_MSG, TORCH_REQUIRED_NO_GGUF_MSG = (
+        text.replace("upgrade to the full install", FULL_INSTALL_ADVICE)
+        for text in (TORCH_REQUIRED_MSG, TORCH_REQUIRED_NO_GGUF_MSG)
+    )
 NEEDS_PYTORCH_CODE = "needs_pytorch"
 
 
@@ -34,7 +44,10 @@ def torch_absent() -> bool:
 
 def torch_required_for(feature: str) -> str:
     """The pages look for "needs PyTorch, which this install does not have" to offer the upgrade."""
-    return f"{feature} needs PyTorch, which this install does not have. Upgrade to the full install to add it."
+    return (
+        not_in_portable(feature)
+        or f"{feature} needs PyTorch, which this install does not have. Upgrade to the full install to add it."
+    )
 
 
 def torch_required(has_gguf: bool) -> TorchRequiredError:

@@ -40,7 +40,7 @@ import {
 } from "@/hooks/use-notification-frequency";
 import { useHfTokenValidation } from "@/hooks";
 import { LOCALE_STORAGE_KEY, getLocale, translate, type TranslationKey, useT } from "@/i18n";
-import { isTauri } from "@/lib/api-base";
+import { isPortableDesktop, isTauri } from "@/lib/api-base";
 import {
   SPELLCHECK_STORAGE_KEY,
   setSpellCheck,
@@ -299,7 +299,7 @@ export function GeneralTab() {
   const [revokePreviewOpen, setRevokePreviewOpen] = useState(false);
   const [isRevokingPreview, setIsRevokingPreview] = useState(false);
   const launchAtLoginSetting = useDesktopBooleanSetting({
-    enabled: isTauri,
+    enabled: isTauri && !isPortableDesktop,
     load: loadLaunchAtLogin,
     save: updateLaunchAtLogin,
     loadError: t("settings.general.startup.loadError"),
@@ -473,7 +473,7 @@ export function GeneralTab() {
       </header>
 
       <StudioVersionSection desktopAppVersion={desktopAppVersion}>
-        {isTauri ? (
+        {isTauri && !isPortableDesktop ? (
           <div data-settings-label={t("settings.about.updates")}>
             <DesktopUpdateControl />
           </div>
@@ -624,25 +624,27 @@ export function GeneralTab() {
 
       {isTauri ? (
         <SettingsSection title={t("settings.general.desktopApp.sectionTitle")}>
-          <SettingsRow
-            label={t("settings.general.startup.launchAtLogin")}
-            description={t("settings.general.startup.launchAtLoginDescription")}
-            below={
-              launchAtLoginSetting.error ? (
-                <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                  {launchAtLoginSetting.error}
-                </span>
-              ) : null
-            }
-          >
-            <Switch
-              checked={launchAtLoginSetting.value ?? false}
-              disabled={
-                launchAtLoginSetting.value === null || launchAtLoginSetting.saving
+          {isPortableDesktop ? null : (
+            <SettingsRow
+              label={t("settings.general.startup.launchAtLogin")}
+              description={t("settings.general.startup.launchAtLoginDescription")}
+              below={
+                launchAtLoginSetting.error ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {launchAtLoginSetting.error}
+                  </span>
+                ) : null
               }
-              onCheckedChange={(enabled) => void launchAtLoginSetting.update(enabled)}
-            />
-          </SettingsRow>
+            >
+              <Switch
+                checked={launchAtLoginSetting.value ?? false}
+                disabled={
+                  launchAtLoginSetting.value === null || launchAtLoginSetting.saving
+                }
+                onCheckedChange={(enabled) => void launchAtLoginSetting.update(enabled)}
+              />
+            </SettingsRow>
+          )}
 
           {closeToTraySetting.supported ? (
             <SettingsRow

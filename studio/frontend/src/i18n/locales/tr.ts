@@ -4233,6 +4233,7 @@ export const tr = {
             "llama.cpp sizin bağladığınız yerel bir dizin olduğundan Unsloth onu değiştirmeyecek.",
           sourceBuild:
             "Bu llama.cpp kaynaktan derlendiği için arka ucu buradan değiştirilemez.",
+          portable: "llama.cpp bu taşınabilir sürümle birlikte gelir ve hesaplama arka ucunu bu sürüm belirler.",
           customPath:
             "Özel bir llama.cpp klasörü seçili. Hesaplama arka ucunu onun derlemesi belirler.",
           unresolved:
@@ -5575,6 +5576,15 @@ export const tr = {
         repoCheckoutFallback:
           "Depo checkout'u hâlâ duruyorsa yerel yükleyiciyi oradan çalıştırın:",
         restartAfterUpdate: "Güncellemeden sonra Unsloth'u yeniden başlatın.",
+        portableIntro: "Bu taşınabilir bir sürümdür. Güncellemeler kendi klasöründe kalır; sohbetleriniz, modelleriniz ve ayarlarınız korunur.",
+        portableCurrent: "En yeni sürümü kullanıyorsunuz.",
+        portableUpdate: "{version} sürümüne güncelle",
+        portableDownloading: "İndiriliyor: %{percent}",
+        portableUnpacking: "Açılıyor: %{percent}",
+        portableChecking: "Yeni sürümün başladığı denetleniyor",
+        portableReady: "{version} sürümü hazır. Kullanmak için Unsloth'u yeniden başlatın.",
+        portableRestart: "Şimdi yeniden başlat",
+        portableOffline: "Güncelleme aranamadı. İnternet olmadan, indirilmiş bir arşivden güncelleyebilirsiniz. Unsloth klasöründeki README.txt nasıl yapılacağını açıklar.",
         dockerInstallDetected: "Docker kurulumu algılandı. Bu komutları kapsayıcının içinde değil, ana makinede çalıştırın.",
         dockerUpdateInPlace: "Yerinde güncelleyin; <container> yerine kapsayıcının adını veya kimliğini yazın. Unsloth kendiliğinden yeniden başlar ve güncelleme kapsayıcı silinene kadar kalır:",
         dockerUpdateCommand: "Docker güncelleme komutu",
@@ -8378,6 +8388,7 @@ export const tr = {
     serverStopped: "Sunucu durduruldu",
     startServer: "Sunucuyu Başlat",
     somethingWrong: "Bir sorun oluştu",
+    portableGoBack: "{version} sürümüne dön",
     diagnostics: {
       copy: "Tanılamayı Kopyala",
       copying: "Kopyalanıyor...",

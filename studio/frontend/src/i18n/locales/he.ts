@@ -4077,6 +4077,7 @@ export const he = {
             "llama.cpp היא תיקייה מקומית שקישרת בעצמך, לכן Unsloth לא יחליף אותה.",
           sourceBuild:
             "גרסת llama.cpp זו נבנתה מקוד מקור, ולכן לא ניתן להחליף את סביבת החישוב שלה מכאן.",
+          portable: "llama.cpp מגיע עם הגרסה הניידת הזו, והיא שקובעת את מנוע החישוב.",
           customPath:
             "נבחרה תיקיית llama.cpp מותאמת אישית. הגרסה שלה קובעת את סביבת החישוב.",
           unresolved:
@@ -5355,6 +5356,15 @@ export const he = {
         repoCheckoutFallback:
           "אם עותק המאגר עדיין ברשותך, הרץ מתוכו את תוכנית ההתקנה המקומית:",
         restartAfterUpdate: "הפעל מחדש את Unsloth לאחר העדכון.",
+        portableIntro: "זוהי גרסה ניידת. העדכונים נשארים בתיקייה שלה, והצ'אטים, המודלים וההגדרות שלך נשמרים.",
+        portableCurrent: "הגרסה שלך היא החדשה ביותר.",
+        portableUpdate: "עדכון ל-{version}",
+        portableDownloading: "מוריד: {percent}%",
+        portableUnpacking: "מחלץ: {percent}%",
+        portableChecking: "בודק שהגרסה החדשה עולה",
+        portableReady: "גרסה {version} מוכנה. יש להפעיל מחדש את Unsloth כדי להשתמש בה.",
+        portableRestart: "הפעלה מחדש",
+        portableOffline: "לא ניתן היה לחפש עדכון. ללא אינטרנט אפשר לעדכן מארכיון שהורד. הקובץ README.txt בתיקיית Unsloth מסביר איך.",
         dockerInstallDetected: "זוהתה התקנת Docker. הריצו את הפקודות האלה במארח, לא בתוך הקונטיינר.",
         dockerUpdateInPlace: "עדכון במקום, כאשר <container> מוחלף בשם או במזהה של הקונטיינר. Unsloth מופעל מחדש מעצמו, והעדכון נשמר עד שהקונטיינר נמחק:",
         dockerUpdateCommand: "פקודת עדכון Docker",
@@ -8070,6 +8080,7 @@ export const he = {
     serverStopped: "השרת נעצר",
     startServer: "הפעל את השרת",
     somethingWrong: "משהו השתבש",
+    portableGoBack: "חזרה אל {version}",
     diagnostics: {
       copy: "העתק נתוני אבחון",
       copying: "מעתיק...",

@@ -2116,6 +2116,10 @@ def _no_torch_amd_node_hint() -> Optional[str]:
 
 
 def chat_only_permission_hint(reason: Optional[str], detail: Optional[str]) -> Optional[str]:
+    from utils.portable import not_in_portable
+
+    if portable := not_in_portable("Training"):
+        return portable
     if reason == "no_torch":
         blocker = _no_torch_mac_without_mlx_wheels()
         if blocker:
@@ -2208,9 +2212,11 @@ def export_capability() -> dict:
             "accelerator was found on this host."
         )
     elif verdict[0] == "no_torch":
+        from utils.portable import not_in_portable
+
         reason = "no_torch"
         blocker = _no_torch_mac_without_mlx_wheels()
-        message = (
+        message = not_in_portable("Export") or (
             f"Export on this Mac needs MLX, which requires {blocker}."
             if blocker
             else _torch_required_for("Export")

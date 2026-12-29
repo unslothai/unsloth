@@ -4111,6 +4111,7 @@ export const th = {
           localLink:
             "llama.cpp เป็นไดเรกทอรีภายในเครื่องที่คุณลิงก์ไว้เอง Unsloth จึงจะไม่แทนที่",
           sourceBuild: "llama.cpp นี้บิลด์จากซอร์สโค้ด จึงเปลี่ยนแบ็กเอนด์จากที่นี่ไม่ได้",
+          portable: "llama.cpp มาพร้อมกับรุ่นพกพานี้ ซึ่งเป็นตัวกำหนดแบ็กเอนด์การประมวลผล",
           customPath:
             "เลือกโฟลเดอร์ llama.cpp แบบกำหนดเองไว้ บิลด์ของโฟลเดอร์นั้นเป็นตัวกำหนดแบ็กเอนด์การประมวลผล",
           unresolved:
@@ -5403,6 +5404,15 @@ export const th = {
         repoCheckoutFallback:
           "หากคุณยังมีโฟลเดอร์ checkout ของ repo อยู่ ให้เรียกใช้ตัวติดตั้งภายในเครื่องจากโฟลเดอร์นั้น:",
         restartAfterUpdate: "รีสตาร์ท Unsloth หลังอัปเดต",
+        portableIntro: "นี่คือรุ่นพกพา การอัปเดตจะอยู่ในโฟลเดอร์ของรุ่นนี้ และแชต โมเดล และการตั้งค่าของคุณจะยังอยู่",
+        portableCurrent: "คุณใช้เวอร์ชันล่าสุดแล้ว",
+        portableUpdate: "อัปเดตเป็น {version}",
+        portableDownloading: "กำลังดาวน์โหลด: {percent}%",
+        portableUnpacking: "กำลังแตกไฟล์: {percent}%",
+        portableChecking: "กำลังตรวจสอบว่าเวอร์ชันใหม่เริ่มทำงานได้",
+        portableReady: "เวอร์ชัน {version} พร้อมแล้ว รีสตาร์ท Unsloth เพื่อใช้งาน",
+        portableRestart: "รีสตาร์ททันที",
+        portableOffline: "ค้นหาการอัปเดตไม่ได้ หากไม่มีอินเทอร์เน็ต คุณอัปเดตจากไฟล์เก็บถาวรที่ดาวน์โหลดไว้ได้ README.txt ในโฟลเดอร์ Unsloth อธิบายวิธีทำ",
         dockerInstallDetected: "ตรวจพบการติดตั้งด้วย Docker ให้รันคำสั่งเหล่านี้บนโฮสต์ ไม่ใช่ภายในคอนเทนเนอร์",
         dockerUpdateInPlace: "อัปเดตในที่เดิม โดยแทน <container> ด้วยชื่อหรือ ID ของคอนเทนเนอร์ Unsloth จะรีสตาร์ตเอง และการอัปเดตจะอยู่จนกว่าจะลบคอนเทนเนอร์:",
         dockerUpdateCommand: "คำสั่งอัปเดต Docker",
@@ -8104,6 +8114,7 @@ export const th = {
     serverStopped: "เซิร์ฟเวอร์หยุดทำงานแล้ว",
     startServer: "เริ่มเซิร์ฟเวอร์",
     somethingWrong: "เกิดข้อผิดพลาดบางอย่าง",
+    portableGoBack: "กลับไปใช้ {version}",
     diagnostics: {
       copy: "คัดลอกข้อมูลการวินิจฉัย",
       copying: "กำลังคัดลอก...",

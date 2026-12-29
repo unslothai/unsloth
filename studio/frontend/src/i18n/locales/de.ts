@@ -4067,6 +4067,7 @@ export const de = {
           notInstalled: "Es wurde keine von Unsloth verwaltete Unsloth optimized llama.cpp-Installation gefunden, daher gibt es kein Backend zum Wechseln.",
           localLink: "llama.cpp ist ein selbst verknüpftes lokales Verzeichnis, das Unsloth nicht ersetzt.",
           sourceBuild: "Dieses llama.cpp wurde aus dem Quellcode gebaut; sein Backend lässt sich hier nicht wechseln.",
+          portable: "llama.cpp gehört zu dieser portablen Version, die das Compute-Backend bestimmt.",
           customPath: "Ein benutzerdefinierter llama.cpp-Ordner ist ausgewählt. Dessen Build bestimmt das Compute-Backend.",
           unresolved: "Die verfügbaren Backends konnten nicht geprüft werden. Prüfe deine Verbindung und versuche es erneut.",
           updateChecksDisabled:
@@ -5338,6 +5339,15 @@ export const de = {
         repoCheckoutFallback:
           "Wenn Sie den Repository-Checkout noch haben, führen Sie den lokalen Installer daraus aus:",
         restartAfterUpdate: "Starten Sie Unsloth nach dem Update neu.",
+        portableIntro: "Dies ist eine portable Version. Updates bleiben in ihrem Ordner, und deine Chats, Modelle und Einstellungen bleiben erhalten.",
+        portableCurrent: "Du hast die neueste Version.",
+        portableUpdate: "Auf {version} aktualisieren",
+        portableDownloading: "Wird heruntergeladen: {percent} %",
+        portableUnpacking: "Wird entpackt: {percent} %",
+        portableChecking: "Es wird geprüft, ob die neue Version startet",
+        portableReady: "Version {version} ist bereit. Starte Unsloth neu, um sie zu verwenden.",
+        portableRestart: "Jetzt neu starten",
+        portableOffline: "Es konnte nicht nach einem Update gesucht werden. Ohne Internet kannst du aus einem heruntergeladenen Archiv aktualisieren. README.txt im Unsloth-Ordner erklärt, wie.",
         dockerInstallDetected: "Docker-Installation erkannt. Führen Sie diese Befehle auf dem Host aus, nicht im Container.",
         dockerUpdateInPlace: "Direkt aktualisieren, mit <container> ersetzt durch den Namen oder die ID des Containers. Unsloth startet von selbst neu, und das Update bleibt erhalten, bis der Container entfernt wird:",
         dockerUpdateCommand: "Docker-Update-Befehl",
@@ -8072,6 +8082,7 @@ export const de = {
     serverStopped: "Server gestoppt",
     startServer: "Server starten",
     somethingWrong: "Etwas ist schiefgelaufen",
+    portableGoBack: "Zurück zu {version}",
     diagnostics: {
       copy: "Diagnosedaten kopieren",
       copying: "Wird kopiert...",

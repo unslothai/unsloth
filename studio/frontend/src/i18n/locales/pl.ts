@@ -4275,6 +4275,7 @@ export const pl = {
             "llama.cpp to lokalny katalog połączony przez Ciebie, więc Unsloth go nie zastąpi.",
           sourceBuild:
             "Ta wersja llama.cpp została skompilowana ze źródeł, więc jej backendu nie można tu przełączyć.",
+          portable: "llama.cpp jest częścią tej wersji przenośnej, która określa backend obliczeniowy.",
           customPath:
             "Wybrano własny folder llama.cpp. Backend obliczeniowy zależy od jego kompilacji.",
           unresolved:
@@ -5628,6 +5629,15 @@ export const pl = {
         repoCheckoutFallback:
           "Jeśli nadal masz kopię repozytorium, uruchom z niej lokalny instalator:",
         restartAfterUpdate: "Po aktualizacji uruchom ponownie Unsloth.",
+        portableIntro: "To jest wersja przenośna. Aktualizacje pozostają w jej folderze, a czaty, modele i ustawienia są zachowywane.",
+        portableCurrent: "Masz najnowszą wersję.",
+        portableUpdate: "Zaktualizuj do {version}",
+        portableDownloading: "Pobieranie: {percent}%",
+        portableUnpacking: "Rozpakowywanie: {percent}%",
+        portableChecking: "Sprawdzanie, czy nowa wersja się uruchamia",
+        portableReady: "Wersja {version} jest gotowa. Uruchom ponownie Unsloth, aby jej użyć.",
+        portableRestart: "Uruchom ponownie",
+        portableOffline: "Nie udało się sprawdzić aktualizacji. Bez internetu możesz zaktualizować z pobranego archiwum. README.txt w folderze Unsloth wyjaśnia, jak to zrobić.",
         dockerInstallDetected: "Wykryto instalację w Dockerze. Uruchom te polecenia na hoście, nie wewnątrz kontenera.",
         dockerUpdateInPlace: "Aktualizacja w miejscu, z <container> zastąpionym nazwą lub ID kontenera. Unsloth uruchomi się ponownie sam, a aktualizacja pozostanie do usunięcia kontenera:",
         dockerUpdateCommand: "Polecenie aktualizacji w Dockerze",
@@ -8437,6 +8447,7 @@ export const pl = {
     serverStopped: "Serwer zatrzymany",
     startServer: "Uruchom serwer",
     somethingWrong: "Coś poszło nie tak",
+    portableGoBack: "Wróć do {version}",
     diagnostics: {
       copy: "Kopiuj diagnostykę",
       copying: "Kopiowanie...",

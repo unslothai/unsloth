@@ -4239,6 +4239,7 @@ export const vi = {
             "llama.cpp là một thư mục cục bộ do bạn tự liên kết, nên Unsloth sẽ không thay thế nó.",
           sourceBuild:
             "Bản llama.cpp này được dựng từ mã nguồn, nên không thể chuyển backend của nó từ đây.",
+          portable: "llama.cpp đi kèm bản portable này, và bản này quyết định backend tính toán.",
           customPath:
             "Đã chọn một thư mục llama.cpp tùy chỉnh. Bản dựng của thư mục đó quyết định backend tính toán.",
           unresolved:
@@ -5580,6 +5581,15 @@ export const vi = {
         repoCheckoutFallback:
           "Nếu bạn vẫn còn bản checkout của kho mã, hãy chạy trình cài đặt cục bộ từ đó:",
         restartAfterUpdate: "Khởi động lại Unsloth sau khi cập nhật.",
+        portableIntro: "Đây là bản portable. Các bản cập nhật nằm trong thư mục của nó, còn cuộc trò chuyện, mô hình và cài đặt của bạn được giữ lại.",
+        portableCurrent: "Bạn đang dùng phiên bản mới nhất.",
+        portableUpdate: "Cập nhật lên {version}",
+        portableDownloading: "Đang tải xuống: {percent}%",
+        portableUnpacking: "Đang giải nén: {percent}%",
+        portableChecking: "Đang kiểm tra phiên bản mới có khởi động được không",
+        portableReady: "Phiên bản {version} đã sẵn sàng. Khởi động lại Unsloth để sử dụng.",
+        portableRestart: "Khởi động lại ngay",
+        portableOffline: "Không thể tìm bản cập nhật. Khi không có internet, bạn có thể cập nhật từ tệp nén đã tải xuống. README.txt trong thư mục Unsloth hướng dẫn cách làm.",
         dockerInstallDetected: "Đã phát hiện cài đặt bằng Docker. Hãy chạy các lệnh này trên máy chủ, không phải bên trong container.",
         dockerUpdateInPlace: "Cập nhật tại chỗ, thay <container> bằng tên hoặc ID của container. Unsloth tự khởi động lại, và bản cập nhật được giữ cho đến khi container bị xóa:",
         dockerUpdateCommand: "Lệnh cập nhật Docker",
@@ -8383,6 +8393,7 @@ export const vi = {
     serverStopped: "Máy chủ đã dừng",
     startServer: "Khởi động máy chủ",
     somethingWrong: "Đã xảy ra lỗi",
+    portableGoBack: "Quay lại {version}",
     diagnostics: {
       copy: "Sao chép thông tin chẩn đoán",
       copying: "Đang sao chép...",

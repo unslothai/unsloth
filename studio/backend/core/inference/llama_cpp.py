@@ -28021,8 +28021,12 @@ class LlamaCppBackend:
         if _is_legacy:
             search_roots = [legacy_llama]
         else:
+            from utils.portable import portable_build
+            portable = portable_build()
             # Must match _kill_orphaned_servers, else a spawned server is never cleaned up.
-            search_roots = [_resolved_sr / "llama.cpp"]
+            search_roots = [
+                portable.bundled("llama.cpp") if portable else _resolved_sr / "llama.cpp"
+            ]
         for unsloth_home in search_roots:
             hit, locked = _scan_pinned(_layout_candidates(unsloth_home))
             if locked is not None:
@@ -73464,7 +73468,11 @@ class LlamaCppBackend:
             _resolved_sr, _is_legacy = LlamaCppBackend._resolved_studio_root_and_is_legacy()
             _is_custom_root = not _is_legacy
             if _is_custom_root:
-                install_roots.append(_resolved_sr / "llama.cpp")
+                from utils.portable import portable_build
+                portable = portable_build()
+                install_roots.append(
+                    portable.bundled("llama.cpp") if portable else _resolved_sr / "llama.cpp"
+                )
 
             # Env mode skips this so a custom-root Unsloth can't kill a default install's server.
             if not _is_custom_root:

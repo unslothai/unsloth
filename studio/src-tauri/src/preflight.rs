@@ -38,7 +38,7 @@ use version::{
 };
 
 fn release_auto_repair() -> bool {
-    !cfg!(debug_assertions)
+    !cfg!(debug_assertions) && crate::portable::portable().is_none()
 }
 
 /// Whether repair cannot reach the managed install (missing profile/path, or env held elsewhere).

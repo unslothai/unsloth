@@ -4040,6 +4040,7 @@ export const ru = {
           notInstalled: "Управляемая установка Unsloth optimized llama.cpp не найдена, поэтому менять нечего.",
           localLink: "llama.cpp, это локальный каталог, который вы подключили сами, и Unsloth его не заменяет.",
           sourceBuild: "Этот llama.cpp собран из исходников, его бэкенд нельзя переключить отсюда.",
+          portable: "llama.cpp входит в эту портативную сборку, она и определяет вычислительный бэкенд.",
           customPath: "Выбрана пользовательская папка llama.cpp. Её сборка определяет вычислительный бэкенд.",
           unresolved: "Не удалось проверить доступные бэкенды. Проверьте подключение и повторите попытку.",
           updateChecksDisabled:
@@ -5298,6 +5299,15 @@ export const ru = {
         repoCheckoutFallback:
           "Если рабочая копия репозитория сохранилась, запустите из неё локальный установщик:",
         restartAfterUpdate: "После обновления перезапустите Unsloth.",
+        portableIntro: "Это портативная сборка. Обновления остаются в её папке, а чаты, модели и настройки сохраняются.",
+        portableCurrent: "У вас новейшая версия.",
+        portableUpdate: "Обновить до {version}",
+        portableDownloading: "Загрузка: {percent}%",
+        portableUnpacking: "Распаковка: {percent}%",
+        portableChecking: "Проверяется, что новая версия запускается",
+        portableReady: "Версия {version} готова. Перезапустите Unsloth, чтобы использовать её.",
+        portableRestart: "Перезапустить",
+        portableOffline: "Не удалось проверить наличие обновления. Без интернета можно обновиться из скачанного архива. Как это сделать, описано в README.txt в папке Unsloth.",
         dockerInstallDetected: "Обнаружена установка в Docker. Выполняйте эти команды на хосте, а не внутри контейнера.",
         dockerUpdateInPlace: "Обновление на месте, где <container> заменяется именем или ID контейнера. Unsloth перезапустится сам, а обновление сохранится до удаления контейнера:",
         dockerUpdateCommand: "Команда обновления в Docker",
@@ -8019,6 +8029,7 @@ export const ru = {
     serverStopped: "Сервер остановлен",
     startServer: "Запустить сервер",
     somethingWrong: "Что-то пошло не так",
+    portableGoBack: "Вернуться к {version}",
     diagnostics: {
       copy: "Копировать диагностику",
       copying: "Копирование...",

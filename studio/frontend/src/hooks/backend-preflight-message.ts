@@ -52,6 +52,12 @@ export function preflightStaleMessage(
     const which = setting ? `${setting} points` : "One of Unsloth's folder settings points";
     return `${which} somewhere that cannot be resolved, so Unsloth has nowhere safe to run from. Set it to a full path, such as D:\\unsloth-cache, and try again.`;
   }
+  if (kind === "portable_incomplete") {
+    // Finder replaces a folder instead of adding to it.
+    return typeof navigator !== "undefined" && /Mac/i.test(navigator.platform ?? "")
+      ? "This portable build is missing files. Quit Unsloth and replace only its app folder with the one in the disk image of this version. Do not replace the whole folder: your chats, models and settings are in its data folder."
+      : "This portable build is missing files. Unpack the archive of this version over its folder again. Your chats, models and settings in the data folder are kept.";
+  }
   if (isLlamaRuntimeReason(kind)) {
     return `The Unsloth optimized llama.cpp runtime is missing files, which usually means security software quarantined them. Run \`unsloth studio update\` to reinstall it, and allow the folder it installs into, usually ${llamaRuntimeFolder()}, in your antivirus if it happens again.`;
   }

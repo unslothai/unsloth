@@ -880,6 +880,10 @@ def without_hf_auth():
         Path.home() / ".cache" / "huggingface" / "token",
         Path.home() / ".huggingface" / "token",
     ]
+    from utils.portable import is_portable
+
+    if is_portable():
+        token_locations = []
 
     for token_loc in token_locations:
         if token_loc.exists():

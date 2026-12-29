@@ -4241,6 +4241,7 @@ export const id = {
             "llama.cpp adalah direktori lokal yang Anda tautkan sendiri, jadi Unsloth tidak akan menggantinya.",
           sourceBuild:
             "llama.cpp ini dibuat dari kode sumber, jadi backend-nya tidak dapat dialihkan dari sini.",
+          portable: "llama.cpp disertakan dalam build portabel ini, yang menentukan backend komputasi.",
           customPath:
             "Folder llama.cpp kustom dipilih. Build-nya yang menentukan backend komputasi.",
           unresolved:
@@ -5579,6 +5580,15 @@ export const id = {
         repoCheckoutFallback:
           "Jika Anda masih memiliki checkout repo, jalankan penginstal lokal dari sana:",
         restartAfterUpdate: "Mulai ulang Unsloth setelah memperbarui.",
+        portableIntro: "Ini adalah build portabel. Pembaruan tetap di foldernya, dan chat, model, serta pengaturan Anda dipertahankan.",
+        portableCurrent: "Anda memiliki versi terbaru.",
+        portableUpdate: "Perbarui ke {version}",
+        portableDownloading: "Mengunduh: {percent}%",
+        portableUnpacking: "Mengekstrak: {percent}%",
+        portableChecking: "Memeriksa apakah versi baru dapat dijalankan",
+        portableReady: "Versi {version} siap. Mulai ulang Unsloth untuk menggunakannya.",
+        portableRestart: "Mulai ulang sekarang",
+        portableOffline: "Tidak dapat mencari pembaruan. Tanpa internet, Anda dapat memperbarui dari arsip yang diunduh. README.txt di folder Unsloth menjelaskan caranya.",
         dockerInstallDetected: "Instalasi Docker terdeteksi. Jalankan perintah ini di host, bukan di dalam container.",
         dockerUpdateInPlace: "Perbarui di tempat, dengan <container> diganti nama atau ID container. Unsloth memulai ulang sendiri, dan pembaruan bertahan sampai container dihapus:",
         dockerUpdateCommand: "Perintah pembaruan Docker",
@@ -8386,6 +8396,7 @@ export const id = {
     serverStopped: "Server berhenti",
     startServer: "Mulai Server",
     somethingWrong: "Terjadi kesalahan",
+    portableGoBack: "Kembali ke {version}",
     diagnostics: {
       copy: "Salin Diagnostik",
       copying: "Menyalin...",

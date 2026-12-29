@@ -46,6 +46,7 @@ on:
       - 'studio/backend/utils/docker_data.py'
       - 'studio/backend/utils/personalization_settings.py'
       - 'studio/backend/utils/pid_records.py'
+      - 'studio/backend/utils/portable.py'
       - 'studio/backend/utils/prebuilt/**'
       - 'studio/backend/utils/release_notes.py'
       - 'studio/backend/utils/update_status.py'

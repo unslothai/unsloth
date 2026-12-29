@@ -12855,9 +12855,10 @@ async def _unavailable_model_message(requested_model: str) -> str:
         if await asyncio.to_thread(
             _withheld_without_torch, withheld, await _cached_local_catalog()
         ):
+            from core.inference.torch_free import FULL_INSTALL_ADVICE
             message = (
                 f"The model '{named}' is downloaded, but it needs PyTorch, which this install does not have. "
-                "Use a GGUF version, or upgrade to the full install."
+                f"Use a GGUF version, or {FULL_INSTALL_ADVICE}."
             )
             return f"{message} Available models: {available}." if available else message
         # No 'load it in Studio' hint: model_file checkpoints bypass the consent gate.

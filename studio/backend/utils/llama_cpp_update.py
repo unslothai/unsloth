@@ -345,10 +345,32 @@ def _local_link_status() -> dict:
     return _flow.local_link_status(_job, _job_lock)
 
 
+_PORTABLE_MESSAGE = (
+    "llama.cpp is part of this portable build and is updated with it, from Settings > About."
+)
+
+
+def _bundled_with_portable() -> bool:
+    from utils.portable import is_portable
+    return is_portable()
+
+
+def _portable_status(binary: Optional[str]) -> dict:
+    marker = read_install_marker(binary) or {}
+    return {
+        **_local_link_status(),
+        "local_link": False,
+        "installed_tag": marker.get("release_tag") or marker.get("tag"),
+        "installed_at_utc": marker.get("installed_at_utc"),
+    }
+
+
 def _whisper_chain_status(
     *, force_refresh: bool = False, paired_llama_will_update: bool = False
 ) -> Optional[dict]:
     """Fail-open: whisper must never break the llama status or apply."""
+    if _bundled_with_portable():
+        return None
     try:
         from utils import whisper_cpp_update
         return whisper_cpp_update.chained_phase_plan(
@@ -520,6 +542,8 @@ def _llama_only_status(
     # A --with-llama-cpp-dir link is the user's tree: never replace it; bail before network work.
     if _active_install_is_local_link(binary):
         return _local_link_status()
+    if _bundled_with_portable():
+        return _portable_status(binary)
     marker = read_install_marker(binary)
     checks_disabled = update_checks_disabled()
 
@@ -627,6 +651,8 @@ def _switch_support(binary: Optional[str], marker: Optional[dict]) -> Optional[s
         return "not_installed"
     if _active_install_is_local_link(binary):
         return "local_link"
+    if _bundled_with_portable():
+        return "portable"
     if marker is None:
         return "source_build"
     if _install_dir_for(binary) is None:
@@ -1320,6 +1346,11 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
                     "Unsloth won't replace it. Update your own llama.cpp checkout instead."
                 ),
             },
+        }
+    if _bundled_with_portable():
+        return {
+            "skip_reason": "portable",
+            "refusal": {"started": False, "reason": "portable", "message": _PORTABLE_MESSAGE},
         }
     marker = read_install_marker(binary)
     script = _installer_script()

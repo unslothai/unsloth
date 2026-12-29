@@ -49,7 +49,7 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
 
 def test_virustotal_is_asked_once_per_release_and_the_report_always_shown():
     jobs = _workflow()["jobs"]
-    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job["steps"])]
+    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job.get("steps"))]
     assert asking == ["virustotal-windows"]
     summary = _step(jobs["virustotal-windows"], "Publish the summary")
     assert summary["if"] == "always()" and "$GITHUB_STEP_SUMMARY" in summary["run"]

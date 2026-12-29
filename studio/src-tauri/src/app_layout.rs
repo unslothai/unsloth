@@ -1,3 +1,4 @@
+use crate::portable::DesktopPaths;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,7 +133,7 @@ fn mark_initialized(config_dir: &Path) -> Result<(), String> {
 
 fn app_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_config_dir()
+        .desktop_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))
 }
 
