@@ -85,7 +85,6 @@ export function useChatCreatedModel(
   return read && read.threadId === threadId ? read.model : null;
 }
 
-// Longer than the half second a question waiting for the load takes to see its model selected.
 const AFTER_LOAD_MS = 600;
 
 function useLoadsEnded(): number {

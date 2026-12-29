@@ -411,7 +411,6 @@ test("the automatic switch runs once per chat open", () => {
   step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadsEnded: 1 });
   assert.deepEqual(step.switchTo, modelA);
 
-  // A connected model does not displace the load, but the load takes the selection when it ends.
   const cloud = { modelId: "external::openai::gpt", ggufVariant: null };
   step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), loadedTarget: cloud, modelLoading: true });
   assert.deepEqual(step.switchTo, cloud);
@@ -523,7 +522,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     page,
     /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\| \(isExternalModelId\(value\) && meta\.stillWanted\?\.\(\) === false\)\)\s*\) \{\s*return;\s*\}/,
   );
-  // An automatic switch to a connected model never cancels a load.
   assert.match(page, /const externalIntentId = besideLoad \? null : invalidatePendingModelSelection\(\);/);
   assert.match(page, /if \(isActiveModelLoad && externalIntentId !== null\) \{\s*void cancelLoadingForReplacement\(externalIntentId\)/);
   assert.ok(

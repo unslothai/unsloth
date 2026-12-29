@@ -7,7 +7,6 @@ import { loadParticipants } from "./chat-runtime";
 import { useFailedSpeakerModels } from "./speaker-model";
 import { useCharactersStore } from "./store";
 
-/** Everyone in this chat has a model of their own, so the chat's model is never asked. */
 export async function onlyOwnModelsAnswer(
   threadId: string,
   loadedModels: Parameters<typeof ownAnsweringModel>[1]["loadedModels"],

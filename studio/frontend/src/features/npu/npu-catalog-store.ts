@@ -45,7 +45,6 @@ useNpuCatalogStore.subscribe((state) =>
   reportDownloadsActive("npu", Object.keys(state.progress).length > 0),
 );
 
-/** False while the list is unknown. */
 export function npuModelGone(modelPath: string): boolean {
   const { models } = useNpuCatalogStore.getState();
   return models !== null && !models.some((model) => model.model_path === modelPath && model.downloaded);

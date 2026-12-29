@@ -116,7 +116,7 @@ export function chatModelAutoSwitchTarget(
   return chatModelLoadedTarget(createdModel, loadedModels);
 }
 
-/** Leaves before the lists are read, or a question sent meanwhile goes out; `left` is taken back if the chat's model is gone. */
+/** Leaves before the lists are read, or a question sent meanwhile goes out. */
 export function stepConnectedModelInLocalChat(input: {
   checkpoint: string;
   left: string;
@@ -146,7 +146,6 @@ export function stepChatModelAutoSwitch(
   if (!(input.active && input.threadId)) {
     return { state: { threadId: undefined, settled: false }, switchTo: null };
   }
-  // A load that ends selects its model, whichever chat is open.
   const state =
     previous.threadId === input.threadId && previous.loadsEnded === input.loadsEnded
       ? previous

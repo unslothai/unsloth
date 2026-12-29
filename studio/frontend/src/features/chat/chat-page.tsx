@@ -4611,7 +4611,6 @@ export function ChatPage({
       const currentVariant = store.activeGgufVariant;
       if (!meta?.adoptOnly) userPickCountRef.current += 1;
       if (!value) return;
-      // NPU has no adopt path and always loads.
       if (
         meta?.adoptOnly &&
         (isNpuModelId(value) || (isExternalModelId(value) && meta.stillWanted?.() === false))
@@ -4646,7 +4645,6 @@ export function ChatPage({
         return;
       }
       if (isExternalSelection) {
-        // Opening a chat never stops a load, nor the pick that starts one.
         const besideLoad = meta?.adoptOnly === true && (isActiveModelLoad || localPicksInFlightRef.current > 0);
         const externalIntentId = besideLoad ? null : invalidatePendingModelSelection();
         let externalCapabilityPatch: Partial<ReturnType<typeof useChatRuntimeStore.getState>> | null = null;
@@ -5406,7 +5404,6 @@ export function ChatPage({
     };
   }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, refresh]);
   useEffect(() => {
-    // A model loading here answers from now on.
     if (modelOperationInProgress) leftConnectedModelRef.current = "";
     if (!noticeOpenKey || modelOperationInProgress) return;
     let open = true;
@@ -5424,7 +5421,6 @@ export function ChatPage({
         return;
       }
       const own = resolveChatModelSwitchTarget({ modelId: thread.modelId, ggufVariant: thread.modelGgufVariant });
-      // Loaded: the notice switches to it.
       if (answersElsewhere || chatModelLoadedTarget(own, useChatRuntimeStore.getState().loadedModels)) return;
       leaveConnectedModelRef.current(own);
     })().catch(() => undefined);
