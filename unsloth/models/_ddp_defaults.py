@@ -434,9 +434,9 @@ def _exclude_towers_from_ddp(model):
 
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
     seen = set(ignored)
-    DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(
-        model, ignored + [n for n in names if n not in seen]
-    )
+    added = [n for n in names if n not in seen]
+    DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
+    vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     model._unsloth_ddp_tower_params = params
     if n_towers:
         _note(
@@ -448,19 +448,29 @@ def _exclude_towers_from_ddp(model):
 
 
 def _restore_trainable_ddp_params(model):
-    # A later Trainer can activate a previously frozen adapter. Only undo our frozen exclusions.
-    frozen = vars(model).get("_unsloth_ddp_frozen_names")
-    if not frozen:
-        return
-    active = {n: p for n, p in model.named_parameters() if p.requires_grad and n in frozen}
-    if not active:
+    """A later Trainer can train a weight we left out for an earlier one. Exclusions that are not ours stay."""
+    vars(model).pop("_unsloth_ddp_tower_params", None)
+    ours = vars(model).get("_unsloth_ddp_excluded_names")
+    if not ours:
         return
     ignored = getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ()
-    model._ddp_params_and_buffers_to_ignore = [n for n in ignored if n not in active]
-    frozen.difference_update(active)
-    for p in active.values():
-        if hasattr(p, "_ddp_ignored"):
-            del p._ddp_ignored
+    if not ours.issubset(ignored):  # the user replaced the list
+        ours.clear()
+        return
+    active = {n: p for n, p in model.named_parameters() if p.requires_grad and n in ours}
+    if not active:
+        return
+    ours.difference_update(active)
+    drop, kept = set(active), []
+    for n in ignored:
+        if n in drop:
+            drop.remove(n)  # once: a second entry is the user's
+        else:
+            kept.append(n)
+    model._ddp_params_and_buffers_to_ignore = kept
+    for n in set(active).difference(kept):
+        if hasattr(active[n], "_ddp_ignored"):
+            del active[n]._ddp_ignored
 
 
 def _exclude_frozen_from_ddp(model):
@@ -479,7 +489,7 @@ def _exclude_frozen_from_ddp(model):
     from torch.nn.parallel import DistributedDataParallel
 
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
-    vars(model).setdefault("_unsloth_ddp_frozen_names", set()).update(added)
+    vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     return len(added)
 
 
@@ -675,7 +685,9 @@ def _broadcast_tower_params(params, group = None):
 
 
 def _install_tower_grad_sync(accelerator, ddp_model):
-    _broadcast_tower_params(ddp_model.module._unsloth_ddp_tower_params, ddp_model.process_group)
+    # Kept on the wrapper: a later Trainer replaces the model's list.
+    params = ddp_model._unsloth_ddp_tower_params = ddp_model.module._unsloth_ddp_tower_params
+    _broadcast_tower_params(params, ddp_model.process_group)
     wrapped = getattr(accelerator, "_unsloth_tower_ddp", None)
     if wrapped is None:
         wrapped = accelerator._unsloth_tower_ddp = []
@@ -689,7 +701,7 @@ def _install_tower_grad_sync(accelerator, ddp_model):
         for m in accelerator._unsloth_tower_ddp:
             # Inside no_sync (gradient accumulation) DDP defers its all-reduce; so do the towers.
             if getattr(m, "require_backward_grad_sync", False):
-                _all_reduce_tower_grads(m.module._unsloth_ddp_tower_params, m.process_group)
+                _all_reduce_tower_grads(m._unsloth_ddp_tower_params, m.process_group)
         return out
 
     _backward_tower_sync._unsloth_tower_sync = True
