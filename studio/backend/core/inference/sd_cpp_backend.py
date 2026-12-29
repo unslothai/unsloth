@@ -3966,6 +3966,16 @@ def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
     return row if row is not None and row.get("free_mib") else None
 
 
+def _radeon_of_several_mib(row: Optional[dict]) -> "Optional[tuple[int, Optional[int]]]":
+    """The engine's own Radeon by its PCI address: beside a Ryzen's graphics the kernel lists two AMD chips."""
+    from core.inference.video_minimax_h3 import amdgpu_vram_reading, vulkan_device_is_amd
+
+    if row is None or not row.get("pci_id") or not vulkan_device_is_amd(row.get("name")):
+        return None
+    free, total = amdgpu_vram_reading(row["pci_id"])
+    return None if free is None else (free >> 20, None if total is None else total >> 20)
+
+
 def _igpu_reserved_mib() -> int:
     try:
         if sys.platform == "win32":
@@ -4166,7 +4176,9 @@ def _offload_vae_flags(
         if metal:
             limit = _offload_host_spare_mib(files)
         elif row is None or not row.get("is_igpu"):
-            limit = _offload_card_limit_mib(klass, description, ordinal)
+            limit = _offload_card_limit_mib(
+                klass, description, ordinal, _radeon_of_several_mib(row)
+            )
         # An integrated card reports the little it reserves, but renders from the RAM: read below.
         if limit is None and off_torch_vulkan:
             limit = _offload_card_limit_mib(
