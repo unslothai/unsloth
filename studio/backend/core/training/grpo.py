@@ -214,7 +214,11 @@ def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        return "".join(
+            str(text)
+            for part in content
+            if isinstance(part, dict) and (text := part.get("text")) is not None
+        )
     return "" if content is None else str(content)
 
 
@@ -1042,13 +1046,14 @@ def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
 
     def _batch(batch, indices):
         out = {name: [] for name in features}
+        output_columns = tuple(out.items())
         for index in range(len(indices)):
             try:
                 rows = rows_of(_Row(batch, index))
             except empty:
                 continue
             for row in rows:
-                for name, column in out.items():
+                for name, column in output_columns:
                     column.append(row[name])
         return out
 
