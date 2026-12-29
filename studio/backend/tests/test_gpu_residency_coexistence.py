@@ -81,6 +81,8 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
                 "_companion_cache_bytes",
                 staticmethod(lambda base, *a, **k: 6000 * MIB),
             ),
+            # The real probe runs on the GPU, and its cached memory shifts later tests.
+            patch("core.inference.diffusion._calibrated_activation", return_value = None),
         ]
         for p in self._patches:
             p.start()
@@ -385,6 +387,27 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         self._resident(arb.VIDEO, {0}, _need({0: 5000}, weights = 3000, headroom = 2000))
         _, info = self._check(_need({0: 1000}), owner = arb.VIDEO)
         self.assertEqual(info["free_mib"], {0: FREE_80_20 + 3000})
+
+    def test_own_record_does_not_add_back_a_streamed_text_encoder(self):
+        def module(mib, device):
+            weight = SimpleNamespace(
+                device = SimpleNamespace(type = device), numel = lambda: mib * MIB, element_size = lambda: 1
+            )
+            return SimpleNamespace(parameters = lambda: [weight], buffers = lambda: [])
+
+        need = _need({0: 5000}, weights = 3000, headroom = 2000, kind = "image")
+        need.text_encoder_mib = 1200
+        self._resident(arb.DIFFUSION, {0}, need)
+        for device, on_card in (("cpu", 1800), ("cuda", 3000)):
+            components = {"text_encoder": module(1200, device), "transformer": module(1700, "cuda")}
+            state = SimpleNamespace(pipe = SimpleNamespace(components = components))
+            engine = SimpleNamespace(
+                _state = state, loading_repo_ids = lambda: [], generate_progress = lambda: {}
+            )
+            with self.subTest(device), patch.object(gr, "_media_engine", lambda owner: engine):
+                _, info = self._check(_need({0: 1000}, kind = "other"), owner = arb.DIFFUSION)
+                self.assertEqual(info["free_mib"], {0: FREE_80_20 + on_card})
+                self.assertEqual(gr.media_owner_held_mib(arb.DIFFUSION), on_card)
 
     def test_image_that_would_stream_is_denied(self):
         plan = MagicMock(return_value = "plan")

@@ -143,11 +143,27 @@ def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
     weights = max(0, int(need[gpu]) - int(getattr(need, "headroom_mib", 0)))
     state = getattr(_media_engine(owner), "_state", None)
     if "te=cpu" not in tuple(getattr(state, "offload_flags", None) or ()):
-        return weights
+        return max(0, weights - _streamed_encoder_mib(state, need))
     from core.inference.diffusion_memory import file_size_mib
 
     held = (state.files.diffusion_model, state.files.vae)
     return min(weights, sum(file_size_mib(path) or 0 for path in held if path))
+
+
+def _streamed_encoder_mib(state: Any, need: dict) -> int:
+    """MiB of the priced text encoders that the diffusers loader keeps in RAM."""
+    priced = getattr(need, "text_encoder_mib", None)
+    if not priced:
+        return 0
+    from core.inference.diffusion_memory import _module_host_mib_on_cpu
+
+    components = getattr(getattr(state, "pipe", None), "components", None) or {}
+    in_ram = sum(
+        _module_host_mib_on_cpu(module)
+        for name, module in components.items()
+        if str(name).startswith("text_encoder")
+    )
+    return min(int(priced), in_ram)
 
 
 def media_owner_held_mib(owner: str) -> Optional[int]:
