@@ -7080,8 +7080,11 @@ class MLXInferenceBackend:
             return None
         try:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
+            from core.inference.llama_keepwarm import kept_kv_bytes
+
             free = shutil.disk_usage(directory).free
-            cap = _resume_save_max_bytes(free)
+            # Older saves make way for this one, as in the llama-server path.
+            cap = _resume_save_max_bytes(free + kept_kv_bytes())
             fits = lambda total: total <= cap and free >= total + (1 << 30)
             for held, replays in ((True, True), (True, False), (False, True), (False, False)):
                 kept = [

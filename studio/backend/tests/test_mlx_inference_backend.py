@@ -15588,3 +15588,22 @@ def test_mlx_resume_cap_follows_the_free_disk(monkeypatch, free_gib, cap_gib):
     assert _resume_save_max_bytes(free) == cap_gib << 30
     monkeypatch.setenv("UNSLOTH_SLOT_SAVE_MAX_BYTES", str(3 << 30))
     assert _resume_save_max_bytes(free) == 3 << 30
+
+
+def test_mlx_resume_cap_counts_the_saves_it_may_replace(monkeypatch, tmp_path):
+    from core.inference import llama_keepwarm, mlx_inference
+
+    seen = []
+    monkeypatch.setattr(
+        mlx_inference, "_resume_save_max_bytes", lambda free: seen.append(free) or 0
+    )
+    monkeypatch.setattr(llama_keepwarm, "kept_kv_bytes", lambda: 20 << 30)
+    monkeypatch.setattr(
+        mlx_inference.shutil, "disk_usage", lambda _: SimpleNamespace(free = 20 << 30)
+    )
+    backend = mlx_inference.MLXInferenceBackend()
+    backend.active_model_name = "org/m"
+    backend._prompt_cache_history = None
+    backend._vlm_snapshot_store = None
+    assert backend.save_prompt_cache_for_resume(str(tmp_path)) is None
+    assert seen == [40 << 30]
