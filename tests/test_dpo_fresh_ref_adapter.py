@@ -121,7 +121,81 @@ def test_generated_dpo_init_guards_the_ref_copy():
     from unsloth.models import rl
 
     guarded = rl._guard_ref_adapter_for_tp(source, "DPOTrainer")
-    assert guarded.count("_unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')") == 1
+    assert (
+        guarded.count(
+            "self._unsloth_base_reference = _unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')"
+        )
+        == 1
+    )
+    assert "is_adapter_zero_initialized(" not in guarded
+
+
+_TRL_1_21_INIT = """
+def __init__(self, model, ref_model, peft_config):
+        if (
+            is_peft_model(model)
+            and ref_model is None
+            and (
+                (peft_config is None and not is_adapter_zero_initialized(model))
+                or (isinstance(peft_config, LoraConfig) and peft_config.init_lora_weights == "olora")
+            )
+        ):
+            default_config = model.peft_config["default"]
+            if default_config.target_parameters:
+                pass
+            else:
+                ref_config = default_config
+                if isinstance(default_config, LoraConfig):
+                    # The weights are copied below, so skip the init
+                    ref_config = copy.copy(default_config)
+                    ref_config.init_lora_weights = True
+                model.add_adapter("ref", ref_config)
+                for name, param in model.named_parameters():
+                    if "default" in name.split("."):
+                        ref_param = model.get_parameter(name.replace(".default.", ".ref."))
+                        ref_param.data.copy_(param.data)
+"""
+
+
+@pytest.mark.parametrize("trained", [False, True])
+@pytest.mark.parametrize("kwargs", [{}, {"modules_to_save": ["lm_head"]}])
+def test_trl_1_21_init_asks_unsloth_for_the_reference(trained, kwargs):
+    import copy
+    import types
+
+    import peft
+    from unsloth.models import rl
+
+    guarded = rl._guard_ref_adapter_for_tp(_TRL_1_21_INIT, "DPOTrainer")
+    names = dict(
+        copy = copy,
+        LoraConfig = peft.LoraConfig,
+        is_peft_model = lambda m: isinstance(m, peft.PeftModel),
+        _unsloth_tp_skip_ref_adapter = U._unsloth_tp_skip_ref_adapter,
+    )
+    exec(guarded, names)
+    model, trainer = _tiny(**kwargs), types.SimpleNamespace()
+    if trained:
+        _perturb(model, "lora_B")
+    names["__init__"](trainer, model, None, None)
+    assert trainer._unsloth_base_reference is (not trained)
+    assert ("ref" in model.peft_config) is trained
+
+
+def test_an_unknown_reference_block_is_named(caplog, monkeypatch):
+    from unsloth.models import rl
+
+    monkeypatch.setattr(rl.logger, "propagate", True)
+    source = _trl_dpo_source() or _TRL_1_21_INIT
+    rl._guard_ref_adapter_for_tp(source, "DPOTrainer")
+    assert "builds the reference" not in caplog.text
+    changed = _TRL_1_21_INIT.replace(
+        'add_adapter("ref", ref_config)', 'add_adapter("ref", make(ref_config))'
+    )
+    assert "if not self._unsloth_base_reference:" not in rl._guard_ref_adapter_for_tp(
+        changed, "DPOTrainer"
+    )
+    assert "builds the reference" in caplog.text
 
 
 @pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])

@@ -310,6 +310,19 @@ def _below_float32(model, adapter_name):
     return False
 
 
+def _is_copied_peft_config(peft_config, existing):
+    """The same config, or TRL 1.21's copy.copy of it, which shares its containers."""
+    if peft_config is existing:
+        return True
+    if type(peft_config) is not type(existing):
+        return False
+    for attr in ("rank_pattern", "alpha_pattern", "target_modules"):
+        val = getattr(peft_config, attr, None)
+        if isinstance(val, (dict, set, list)) and val is getattr(existing, attr, None):
+            return True
+    return False
+
+
 def guard_copied_adapter_init():
     """Init a copied config without rewriting the base; a copied "ref" replaces the last copy (PEFT refuses duplicates)."""
     try:
@@ -325,7 +338,7 @@ def guard_copied_adapter_init():
     @functools.wraps(original)
     def add_adapter(self, adapter_name, peft_config, *args, **kwargs):
         configs = getattr(self, "peft_config", None) or {}
-        copied = any(peft_config is existing for existing in configs.values())
+        copied = any(_is_copied_peft_config(peft_config, existing) for existing in configs.values())
         if copied and _rewrites_base(getattr(peft_config, "init_lora_weights", None)):
             peft_config = copy.copy(peft_config)
             peft_config.init_lora_weights = True

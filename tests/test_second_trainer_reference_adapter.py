@@ -3,6 +3,7 @@
 
 """TRL DPO (0.29+) and KTO (1.2+) add a "ref" adapter; a second trainer re-adds it."""
 
+import copy
 import os
 import subprocess
 import sys
@@ -37,8 +38,12 @@ def _train(model):
                 param.copy_(param.float() + 0.1 * torch.randn(param.shape))
 
 
-def _trl_reference(model):
-    model.add_adapter("ref", model.peft_config["default"])
+def _trl_reference(model, copied = False):
+    config = model.peft_config["default"]
+    if copied:  # TRL 1.21
+        config = copy.copy(config)
+        config.init_lora_weights = True
+    model.add_adapter("ref", config)
     for name, param in model.named_parameters():
         if ".default." in name:
             model.get_parameter(name.replace(".default.", ".ref.")).data.copy_(param.data)
@@ -54,15 +59,16 @@ def _outputs(model):
     return now, ref
 
 
+@pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("init", [True, "pissa"])
 @pytest.mark.parametrize("kwargs", [{}, {"use_dora": True}, {"modules_to_save": ["2"]}])
-def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs):
+def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs, copied):
     model = _model(init, **kwargs)
     trainable = [n for n, p in model.named_parameters() if p.requires_grad]
     base = {n: p.clone() for n, p in model.named_parameters() if "base_layer" in n}
     for _ in range(3):
         _train(model)
-        _trl_reference(model)
+        _trl_reference(model, copied)
         now, ref = _outputs(model)
         assert torch.equal(now, ref)
         assert list(model.peft_config) == ["default", "ref"]
