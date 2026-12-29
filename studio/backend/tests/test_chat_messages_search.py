@@ -235,3 +235,16 @@ def test_the_scan_leaves_the_event_loop_free_and_stops_when_the_page_goes_away(c
     assert asyncio.run(leave()) == 499
     assert 0 < len(read) < 50
     assert not set(read) & set(on_loop)
+
+
+def test_a_stopped_search_reads_no_more_messages(client):
+    for i in range(50):
+        _save(f"t{i}", _text("needle"))
+    read = []
+
+    def text(content, attachments):
+        read.append(content)
+        return "needle"
+
+    studio_db.find_terms_in_chats(["needle"], text, "<pasted_text", lambda: bool(read))
+    assert len(read) == 1

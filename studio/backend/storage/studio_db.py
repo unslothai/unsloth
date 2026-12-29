@@ -7181,6 +7181,8 @@ def find_terms_in_chats(
         conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
         patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
         for row in conn.execute(_SEARCH_MESSAGES_SQL, (patterns, _like_pattern(attachment_marker))):
+            if stopped():
+                break
             thread_id = row["thread_id"]
             found = user.setdefault(thread_id, set())
             wanted = [term for term in terms if term not in found]
