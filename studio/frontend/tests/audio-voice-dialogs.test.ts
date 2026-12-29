@@ -91,3 +91,32 @@ test("a press outside or Escape does not throw away a recording for a new voice"
   d.find("SaveVoiceForm")[0].props.onCancel();
   assert.equal(d.closed(), 1);
 });
+
+test("a save that ends late closes only the dialog it was started in", async () => {
+  const { SaveVoiceDialog } = load("components/save-voice-dialog.tsx", {
+    "../records/voice-gender": { genderIn: () => null },
+    "../stores/audio-voices-store": {
+      useAudioVoicesStore: Object.assign(() => false, {
+        getState: () => ({ loaded: true }),
+      }),
+    },
+  });
+  for (const reopened of [false, true]) {
+    let saved = () => {};
+    const d = await dialog(SaveVoiceDialog, {
+      mode: "edit",
+      initial: { name: "Emma", transcript: "", language: "" },
+      onSubmit: () =>
+        new Promise<void>((done) => {
+          saved = done;
+        }),
+    });
+    const content = d.find("DialogContent")[0].props.ref ?? {};
+    content.current = "first";
+    d.find("form")[0].props.onSubmit({ preventDefault() {} });
+    if (reopened) content.current = "second";
+    saved();
+    await d.settle();
+    assert.equal(d.closed(), reopened ? 0 : 1);
+  }
+});

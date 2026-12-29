@@ -92,3 +92,32 @@ test("the story and podcast menu opens its page once the menu is gone", async ()
     assert.deepEqual(opened, [page]);
   }
 });
+
+test("the story and podcast menu closes when a wider box hides its button", async (t) => {
+  const { ResizeObserver: before } = globalThis;
+  t.after(() => {
+    globalThis.ResizeObserver = before;
+  });
+  let resized = () => {};
+  globalThis.ResizeObserver = class {
+    constructor(run: () => void) {
+      resized = run;
+    }
+    observe() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  const view = open(boxes.StartChips, () => ({ hint: null, tight: false }));
+  await view.settle();
+  const menu = () => view.find("DropdownMenu")[0].props;
+  const button = { offsetWidth: 36 };
+  (view.find("button", { "aria-label": "Story or podcast" })[0].props.ref ?? {}).current = button;
+  menu().onOpenChange?.(true);
+  await view.settle();
+  resized();
+  await view.settle();
+  assert.equal(menu().open, true);
+  button.offsetWidth = 0;
+  resized();
+  await view.settle();
+  assert.equal(menu().open, false);
+});

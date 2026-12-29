@@ -44,12 +44,14 @@ export function SaveVoiceDialog({
   onSubmit: (details: VoiceDetails) => Promise<void>;
 }) {
   const typed = useRef(false);
+  const shown = useRef<HTMLDivElement>(null);
   const keep = (event: Event) => {
     if (typed.current) event.preventDefault();
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={shown}
         onOpenAutoFocus={() => {
           typed.current = false;
         }}
@@ -67,8 +69,10 @@ export function SaveVoiceDialog({
           voiceId={voiceId}
           onCancel={() => onOpenChange(false)}
           onSubmit={async (details) => {
+            const saved = shown.current;
             await onSubmit(details);
-            onOpenChange(false);
+            // Closed while saving and opened again: that one is not done.
+            if (shown.current === saved) onOpenChange(false);
           }}
         />
       </DialogContent>
