@@ -462,6 +462,29 @@ def test_prewarm_keeps_all_shards_when_index_matches(monkeypatch, tmp_path):
     assert "model-00002-of-00002.safetensors" in allow
 
 
+@pytest.mark.parametrize("quantized", [False, True])
+def test_prewarm_takes_the_single_file_the_merge_reads(monkeypatch, tmp_path, quantized):
+    # transformers loads model.safetensors before an index that is of another save.
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        base_source = ("ns/both", False, None, quantized, "fp8" if quantized else None),
+        shards = [
+            ("model.safetensors", 10 * 1024**3),
+            ("model-00001-of-00002.safetensors", 10 * 1024**3),
+            ("model-00002-of-00002.safetensors", 10 * 1024**3),
+        ],
+        index_weight_map = {
+            "a.weight": "model-00001-of-00002.safetensors",
+            "b.weight": "model-00002-of-00002.safetensors",
+        },
+    )
+    fn(_FakePeftModel(), save_method = "merged_16bit")
+    allow = stubs.snapshot_download.calls[0][1]["allow_patterns"]
+    shards = {n for n in allow if n.startswith("model-")}
+    assert ("model.safetensors" in allow, len(shards)) == ((False, 2) if quantized else (True, 0))
+
+
 _MXFP4 = (True, "mxfp4")
 
 

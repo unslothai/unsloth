@@ -8805,6 +8805,9 @@ def _prewarm_base_model_hub_cache(
                     }
                 if _indexed and not {n for n, _ in shard_names}.issubset(_indexed):
                     _kept = [x for x in shard_names if x[0] in _indexed]
+                    # transformers and the merge read a single file before an index that leaves it out.
+                    if not base_is_quantized and "model.safetensors" not in _indexed:
+                        _kept = [x for x in shard_names if x[0] == "model.safetensors"] or _kept
                     if _kept:
                         shard_names = _kept
             except Exception:
