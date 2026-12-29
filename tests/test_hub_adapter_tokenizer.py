@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
 from types import SimpleNamespace
 
 import pytest
@@ -8,32 +11,32 @@ REPO, COMMIT = "user/lora", "a" * 40
 WHOLE = ("tokenizer_config.json", "tokenizer.json")
 
 
-@pytest.fixture(params = ["online", "offline"])
+@pytest.fixture(params=["online", "offline"])
 def resolve(request, tmp_path, monkeypatch):
     for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
-        monkeypatch.delenv(name, raising = False)
+        monkeypatch.delenv(name, raising=False)
     online = request.param == "online"
     monkeypatch.setattr(L, "_env_says_offline", lambda: not online)
     monkeypatch.setattr(L, "transformers_version", L.Version("5.0.0"))
 
     def run(
         files,
-        require_processor = False,
-        revision = None,
-        kwargs = None,
+        require_processor=False,
+        revision=None,
+        kwargs=None,
     ):
         files = ("adapter_config.json", "adapter_model.safetensors", *files)
-        listing = SimpleNamespace(siblings = [SimpleNamespace(rfilename = name) for name in files])
+        listing = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name) for name in files])
         monkeypatch.setattr(L, "_load_model_info", lambda *args: listing)
         repo = tmp_path / "models--user--lora"
         snapshot = repo / "snapshots" / COMMIT
-        snapshot.mkdir(parents = True)
+        snapshot.mkdir(parents=True)
         (repo / "refs").mkdir()
         (repo / "refs" / "main").write_text(COMMIT)
         for name in files:
-            (snapshot / name).parent.mkdir(exist_ok = True)
+            (snapshot / name).parent.mkdir(exist_ok=True)
             (snapshot / name).write_text("{}")
-        hub = dict(token = None, revision = revision, cache_dir = str(tmp_path))
+        hub = dict(token=None, revision=revision, cache_dir=str(tmp_path))
         name = L._resolve_checkpoint_tokenizer_name(
             REPO, {} if kwargs is None else kwargs, require_processor, hub
         )
@@ -44,7 +47,13 @@ def resolve(request, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "vocab",
-    [["tokenizer.json"], ["tokenizer.model"], ["vocab.json", "merges.txt"], ["vocab.txt"]],
+    [
+        ["tokenizer.json"],
+        ["tokenizer.model"],
+        ["vocab.json", "merges.txt"],
+        ["vocab.txt"],
+        ["spiece.model"],
+    ],
 )
 def test_a_hub_adapter_keeps_the_tokenizer_it_was_pushed_with(resolve, vocab):
     assert resolve(["tokenizer_config.json", *vocab]) == "adapter"
@@ -65,16 +74,16 @@ def test_a_hub_adapter_without_a_whole_tokenizer_uses_the_base(resolve, files):
 
 
 def test_a_vision_adapter_also_needs_its_processor(resolve):
-    assert resolve(WHOLE, require_processor = True) is None
+    assert resolve(WHOLE, require_processor=True) is None
 
 
 def test_a_vision_adapter_with_a_processor_keeps_it(resolve):
-    assert resolve((*WHOLE, "processor_config.json"), require_processor = True) == "adapter"
+    assert resolve((*WHOLE, "processor_config.json"), require_processor=True) == "adapter"
 
 
 def test_an_explicit_tokenizer_name_wins(resolve):
     kwargs = {"tokenizer_name": "base/repo"}
-    assert resolve(WHOLE, kwargs = kwargs) == "base/repo"
+    assert resolve(WHOLE, kwargs=kwargs) == "base/repo"
     assert not kwargs
 
 
@@ -95,25 +104,33 @@ def test_transformers_4_uses_the_base_for_a_tokenizer_it_cannot_read(
 
 def test_an_offline_load_follows_the_revision(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "transformers_version", L.Version("5.0.0"))
-    hub = dict(cache_dir = str(tmp_path), local_files_only = True)
+    hub = dict(cache_dir=str(tmp_path), local_files_only=True)
     for commit in ("b" * 40, "c" * 40):
         snapshot = tmp_path / "models--user--lora" / "snapshots" / commit
-        snapshot.mkdir(parents = True)
+        snapshot.mkdir(parents=True)
     for name in WHOLE:
         (snapshot / name).write_text("{}")
     found = [
-        L._resolve_checkpoint_tokenizer_name(REPO, {}, False, dict(hub, revision = commit))
+        L._resolve_checkpoint_tokenizer_name(REPO, {}, False, dict(hub, revision=commit))
         for commit in ("b" * 40, "c" * 40)
     ]
     assert found == [None, str(snapshot)]
 
 
-def test_a_failed_listing_falls_back_to_the_cache(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cached", [False, True])
+def test_a_failed_listing_falls_back_to_the_cache(tmp_path, monkeypatch, cached):
     def refuse(*args):
         raise ConnectionError("429")
 
     monkeypatch.setattr(L, "_load_model_info", refuse)
     monkeypatch.setattr(L, "_env_says_offline", lambda: False)
-    assert (
-        L._resolve_checkpoint_tokenizer_name(REPO, {}, False, dict(cache_dir = str(tmp_path))) is None
+    monkeypatch.setattr(L, "transformers_version", L.Version("5.0.0"))
+    snapshot = tmp_path / "models--user--lora" / "snapshots" / COMMIT
+    if cached:
+        snapshot.mkdir(parents=True)
+        for name in WHOLE:
+            (snapshot / name).write_text("{}")
+    hub = dict(cache_dir=str(tmp_path), revision=COMMIT)
+    assert L._resolve_checkpoint_tokenizer_name(REPO, {}, False, hub) == (
+        str(snapshot) if cached else None
     )

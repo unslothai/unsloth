@@ -7968,25 +7968,27 @@ def _offline_aware_load(fn):
     return _wrapper
 
 
-def _has_local_tokenizer_files(path):
+def _has_tokenizer_files(has):
     """BPE vocab.json needs merges.txt; special_tokens_map.json is not required."""
     return (
-        os.path.exists(os.path.join(path, "tokenizer.json"))
-        or os.path.exists(os.path.join(path, "tokenizer.model"))
-        or (
-            os.path.exists(os.path.join(path, "vocab.json"))
-            and os.path.exists(os.path.join(path, "merges.txt"))
-        )
-        or os.path.exists(os.path.join(path, "vocab.txt"))
-        or os.path.exists(os.path.join(path, "spiece.model"))
+        has("tokenizer.json")
+        or has("tokenizer.model")
+        or (has("vocab.json") and has("merges.txt"))
+        or has("vocab.txt")
+        or has("spiece.model")
     )
+
+
+def _has_local_tokenizer_files(path):
+    return _has_tokenizer_files(lambda name: os.path.exists(os.path.join(path, name)))
+
+
+_PROCESSOR_FILES = ("processor_config.json", "preprocessor_config.json")
 
 
 def _has_local_processor_files(path):
     """A VLM needs one of these configs to build AutoProcessor; tokenizer files alone are not enough."""
-    return os.path.exists(os.path.join(path, "processor_config.json")) or os.path.exists(
-        os.path.join(path, "preprocessor_config.json")
-    )
+    return any(os.path.exists(os.path.join(path, name)) for name in _PROCESSOR_FILES)
 
 
 def _resolve_hub_repo_local_dir(
@@ -8128,39 +8130,39 @@ def _hub_adapter_tokenizer_name(
     require_processor = False,
     **hub_kwargs,
 ):
-    """The adapter's repo, or offline its cached folder, if it has all files of a tokenizer; else None."""
     lfo = bool(hub_kwargs.pop("local_files_only", False)) or _env_says_offline()
-    try:
-        if lfo:
-            raise FileNotFoundError(repo_id)
-        info = _load_model_info(repo_id, hub_kwargs.get("revision"), hub_kwargs.get("token"))
-        files = {sibling.rfilename for sibling in info.siblings}
-    except Exception:
-        folder = _resolve_hub_repo_local_dir(
+    files = None
+    if not lfo:
+        try:
+            info = _load_model_info(repo_id, hub_kwargs.get("revision"), hub_kwargs.get("token"))
+            files = {sibling.rfilename for sibling in info.siblings}
+        except Exception:
+            pass
+    if files is None:
+        name = _resolve_hub_repo_local_dir(
             repo_id, filenames = ("tokenizer_config.json",), **hub_kwargs
         )
-        name = folder and _resolve_checkpoint_tokenizer_name(folder, {}, require_processor)
+        if not name or not _has_local_tokenizer_files(name):
+            return None
+        if require_processor and not _has_local_processor_files(name):
+            return None
     else:
-        vocabs = (
-            {"tokenizer.json"},
-            {"tokenizer.model"},
-            {"vocab.json", "merges.txt"},
-            {"vocab.txt"},
-            {"spiece.model"},
-        )
-        processor = {"processor_config.json", "preprocessor_config.json"}
-        whole = "tokenizer_config.json" in files and any(names <= files for names in vocabs)
-        name = repo_id if whole and (not require_processor or files & processor) else None
-    if name is None or transformers_version >= Version("5.0.0"):
+        if "tokenizer_config.json" not in files or not _has_tokenizer_files(files.__contains__):
+            return None
+        if require_processor and files.isdisjoint(_PROCESSOR_FILES):
+            return None
+        name = repo_id
+    if transformers_version >= Version("5.0.0"):
         return name
     try:
         from transformers import AutoTokenizer
-        AutoTokenizer.from_pretrained(name, local_files_only = lfo, **hub_kwargs)
-    except Exception as error:
-        # transformers 4 cannot read every tokenizer that transformers 5 saved.
+        AutoTokenizer.from_pretrained(
+            name, local_files_only = lfo, trust_remote_code = False, **hub_kwargs
+        )
+    except Exception:
         print(
-            f"Unsloth: Using the base model's tokenizer, as transformers {transformers_version} "
-            f"cannot load the one of {repo_id}: {error}"
+            f"Unsloth: Transformers {transformers_version} could not read the tokenizer for "
+            f"{repo_id}. Using the base model's tokenizer."
         )
         return None
     return name

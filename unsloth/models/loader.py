@@ -443,7 +443,7 @@ def _revision_for_tokenizer_repo(
     model_revision,
     is_peft = False,
 ):
-    """An adapter-hosted tokenizer keeps the caller's revision; otherwise it follows the resolved model."""
+    """An adapter-hosted tokenizer follows the adapter, not the base model."""
     repo = str(tokenizer_name if tokenizer_name else model_name).lower()
     if is_peft and repo == str(old_model_name).lower():
         return revision
@@ -3093,7 +3093,7 @@ class FastLanguageModel(FastLlamaModel):
             trust_remote_code = trust_remote_code,
             revision = model_revision,
             tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, revision, model_revision, is_peft
+                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
             ),
             fast_inference = fast_inference,
             gpu_memory_utilization = gpu_memory_utilization,
@@ -4609,7 +4609,7 @@ class FastModel(FastBaseModel):
             trust_remote_code = trust_remote_code,
             revision = model_revision,
             tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, revision, model_revision, is_peft
+                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
             ),
             model_types = model_types,
             tokenizer_name = tokenizer_name,
