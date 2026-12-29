@@ -63,6 +63,7 @@ class _Media:
         self._real, self._engine = real, engine
 
     runs_off_torch_device = False
+    process_up = True
     is_loaded = property(lambda self: self._state is not None)
 
     def __getattr__(self, name):
@@ -78,7 +79,13 @@ class _Media:
         return {"active": False}
 
     def begin_load(self, repo_id, **_k):
-        self._state = SimpleNamespace(repo_id = repo_id, family = None)
+        process = SimpleNamespace(is_alive = lambda: self.process_up)
+        held = (
+            {"pipe": SimpleNamespace(server_slot = process)}
+            if self._engine == "native"
+            else {"mode": "server", "server": process}
+        )
+        self._state = SimpleNamespace(repo_id = repo_id, family = None, **held)
         return self.status()
 
     def unload(self):
@@ -226,7 +233,14 @@ def studio(monkeypatch, tmp_path):
             if up
         }
 
-    return SimpleNamespace(machine = machine, mode = mode, load = load, loaded = loaded, memory = memory)
+    return SimpleNamespace(
+        machine = machine,
+        mode = mode,
+        load = load,
+        loaded = loaded,
+        memory = memory,
+        media = {"image": image, "video": video},
+    )
 
 
 ORDERS = [(a, b) for a in ("chat", "image", "video") for b in ("chat", "image", "video") if a != b]
@@ -274,6 +288,23 @@ def test_on_a_full_card_fit_replaces_and_always_refuses(studio, name, first, sec
     studio.mode("fit")
     assert studio.load(second).status_code == 200
     assert studio.loaded() == {second}
+
+
+@pytest.mark.parametrize("name", ["windows-cuda", "linux-vulkan", "mac-metal"])
+@pytest.mark.parametrize("first, second", [("video", "image"), ("image", "video")])
+def test_a_model_whose_engine_is_not_running_yet_still_needs_its_room(studio, name, first, second):
+    """A video has no process before its first clip: free memory does not show its weights."""
+    studio.machine(name)
+    # A picture model on a card also leaves the planner's reserve free.
+    studio.memory(28_000 if second == "image" and name != "mac-metal" else 24_000)
+    studio.mode("always")
+    assert studio.load(first).status_code == 200
+    studio.media[first].process_up = False
+    assert gpu_residency.media_unallocated_mib() == gpu_residency.media_held_mib() != {}
+    assert studio.load(second).status_code == 409
+    studio.media[first].process_up = True
+    assert studio.load(second).status_code == 200
+    assert studio.loaded() == {first, second}
 
 
 @pytest.mark.parametrize(

@@ -100,6 +100,22 @@ def media_held_mib() -> dict[int, int]:
         return {}
 
 
+def _native_process_down(owner: str) -> bool:
+    """sd.cpp holds nothing on the card before a video's first clip, after its idle stop and between sd-cli runs."""
+    state = getattr(_media_engine(owner), "_state", None)
+    if hasattr(getattr(state, "pipe", None), "server_slot"):
+        process = state.pipe.server_slot
+    elif getattr(state, "mode", None) in ("server", "oneshot"):
+        process = getattr(state, "server", None)
+    else:
+        return False
+    return process is None or not process.is_alive()
+
+
+def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
+    return int(need[gpu] if _native_process_down(owner) else getattr(need, "headroom_mib", 0))
+
+
 def media_owner_held_mib(owner: str) -> Optional[int]:
     """Admitted need less unused generation headroom while idle; None when unpriced or loading."""
     try:
@@ -108,6 +124,8 @@ def media_owner_held_mib(owner: str) -> Optional[int]:
             return None
         loading, generating = _media_busy(owner)
         if loading:
+            return None
+        if not generating and _native_process_down(owner):
             return None
         headroom = 0 if generating else int(getattr(need, "headroom_mib", 0))
         total = sum(max(0, int(mib) - headroom) for mib in need.values())
@@ -127,7 +145,7 @@ def media_unallocated_mib() -> dict[int, int]:
                 if loading:
                     held[gpu] = held.get(gpu, 0) + int(mib)
                 else:
-                    idle[gpu] = idle.get(gpu, 0) + int(getattr(need, "headroom_mib", 0))
+                    idle[gpu] = idle.get(gpu, 0) + _unallocated_when_loaded_mib(owner, need, gpu)
         for gpu, mib in idle.items():
             held[gpu] = held.get(gpu, 0) + mib - idle_cache_credit_mib(gpu, mib)
         return held
@@ -1283,14 +1301,16 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         free -= sum(int(need[gpu]) for name, need in others if name in loading)
         # Idle headroom is unallocated, minus what the allocator caches (counted used in free_mib).
         idle = sum(
-            int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
+            _unallocated_when_loaded_mib(name, need, gpu)
+            for name, need in others
+            if name not in loading
         )
         free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle))
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)
         if own is not None and gpu in own:
-            free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
+            free += max(own[gpu] - _unallocated_when_loaded_mib(owner, own, gpu), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
         short = mib + FIT_MARGIN_MIB - free
         if kind in ("image", "video") and row.get("apu_pool"):
