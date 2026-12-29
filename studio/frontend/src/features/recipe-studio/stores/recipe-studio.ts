@@ -72,6 +72,7 @@ type RecipeStudioState = {
   auxNodePositions: Record<string, XYPosition>;
   llmAuxVisibility: Record<string, boolean>;
   configs: Record<string, NodeConfig>;
+  // Names on screen that are empty or taken; `configs` keeps the last usable name.
   nameDrafts: Record<string, string>;
   nameEdit: NameEdit | null;
   processors: RecipeProcessorConfig[];

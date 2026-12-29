@@ -17,6 +17,7 @@ export function applyBlockNames(
     (id) => base[id] && base[id].name !== names[id],
   );
   const shown = Object.values(withDraftNames(base, names)).filter(
+    // Payloads never carry a source block's name, so it takes none.
     (config) => config.kind !== "seed",
   );
   const uses = new Map<string, number>();

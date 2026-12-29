@@ -35,6 +35,7 @@ export function buildStudioPayload(recipe: StudioRecipe): RecipePayloadResult {
     );
   const result = build(recipe.configs);
   const shown = withDraftNames(recipe.configs, recipe.nameDrafts);
+  // A run still has to be refused for the name on screen.
   return shown === recipe.configs
     ? result
     : { ...result, errors: build(shown).errors };
