@@ -582,8 +582,10 @@ def _lora_state(pipe: Any, skips_denoisers: bool = False) -> Any:
                 )
             )
     try:
-        return _plain(loras)
-    except TypeError:
+        files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
+        stamps = [files.get(entry[1]) for entry in loras] if files else ()
+        return _plain((loras, stamps) if any(stamps) else loras)
+    except (TypeError, IndexError):
         return None
 
 

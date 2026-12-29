@@ -8,6 +8,7 @@ import {
   type CreateTool,
   TRAIN_TOOL,
   useTrainBlocked,
+  useTrainNeedsPyTorch,
   useOverPictures,
   CreateHeader,
   CreateNews,
@@ -497,6 +498,7 @@ export function AudioPage({
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const trainBlocked = useTrainBlocked();
+  const trainNeedsPyTorch = useTrainNeedsPyTorch();
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -2442,6 +2444,7 @@ export function AudioPage({
     apart: {
       ...TRAIN_TOOL,
       blocked: trainBlocked,
+      needsPyTorch: trainNeedsPyTorch,
       onOpen: openTraining,
     },
     value: wallOpen ? "" : tabOf(pageTool),
