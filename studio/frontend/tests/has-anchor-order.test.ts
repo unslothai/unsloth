@@ -79,7 +79,7 @@ test("the plugin rewrites stylesheets only, before the viewport gate", () => {
   assert.ok(!hook.filter.id.test("/app/src/main.tsx"));
   assert.equal(hook.filter.code, ":has(");
   assert.equal(hook.handler(".a:has(.b){}"), null);
-  assert.match(readText("../vite.config.ts"), /childSelectorOrder\(\), hasAnchorOrder\(\), viewportMediaGate\(\)/);
+  assert.match(readText("../vite.config.ts"), /childSelectorOrder\(\), hasAnchorOrder\(\), indexedSelectors\(\), viewportMediaGate\(\)/);
 });
 
 test("hand-written :has() rules keep a class subject or move off :has()", () => {

@@ -9,7 +9,7 @@ import {
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, Fragment, type ReactNode, memo, useEffect, useMemo, useState } from "react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { WallTileMenu } from "@/features/create";
@@ -25,9 +25,13 @@ import {
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { formatActivityTime } from "@/features/library/format";
 import { useLibraryStore } from "@/features/library/store";
+import { useMinuteClock } from "@/hooks/use-minute-clock";
+import { useSteadyActions } from "@/hooks/use-steady-actions";
 import { useLocale, useT } from "@/i18n";
+import { formatDate } from "@/lib/intl-cache";
 import { StopIcon } from "@/lib/media-control-icons";
 import { extended, toggled } from "@/lib/strip-selection";
+import { displayDay, useTimeFormat, useTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
 import type { RecordStep } from "../records/record-page";
@@ -74,6 +78,8 @@ export const members = (item: LibraryItem, items: readonly LibraryItem[]) => {
   const run = runSiblings(items, item).filter(({ archived }) => !archived);
   return run.length > 1 ? run : [item];
 };
+
+const lengthOf = (item: LibraryItem) => item.audio?.durationS ?? item.media?.durationS ?? null;
 
 export const voiceOf = (item: LibraryItem) =>
   (item.audio?.voiceName ? voiceNamed(item.audio.voiceName) : null) ??
@@ -146,13 +152,12 @@ function PlainArt({
 }
 
 export const dayOf = (ts: number) => {
-  const day = new Date(ts);
-  const from = new Date();
-  from.setHours(0, 0, 0, 0);
-  const days = Math.round((from.getTime() - day.setHours(0, 0, 0, 0)) / 864e5);
+  const day = displayDay(ts);
+  const midnight = (date: Date) => new Date(date).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(displayDay(Date.now())) - midnight(day)) / 864e5);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
-  return new Date(ts).toLocaleDateString(undefined, {
+  return formatDate(day, undefined, {
     weekday: days < 7 ? "long" : undefined,
     day: "numeric",
     month: "long",
@@ -204,17 +209,40 @@ export function ClipList({
   const picked = useCreateView((state) => state.picked);
   const setPicked = useCreateView((state) => state.setPicked);
   const words = query.trim();
+  const actions = useSteadyActions({
+    open: onOpen,
+    tick: (id: string, range: boolean) =>
+      setPicked(
+        range
+          ? extended(picked, id, found.map((item) => item.id), null)
+          : toggled(picked, id),
+      ),
+  });
+  const t = useT();
+  const locale = useLocale();
+  const now = useMinuteClock();
+  const clock = useTimeFormat();
+  const zone = useTimeZone();
+  const visible = useMemo(() => found.slice(0, shown), [found, shown]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the dates follow the clock and its settings
+  const dates = useMemo(() => {
+    const days = byDay ? visible.map(({ createdAt }) => dayOf(createdAt)) : [];
+    return visible.map(({ createdAt }, i) => ({
+      heading: days[i] === days[i - 1] ? null : days[i],
+      time: formatActivityTime(createdAt, locale, t),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, byDay, locale, t, now, clock, zone]);
   if (items.length === 0 && waiting.length === 0) return empty;
-  const away = openId !== null && !found.slice(0, shown).some(({ id }) => id === openId);
+  const widest = visible.reduce((width, item) => Math.max(width, formatSeconds(lengthOf(item)).length), 0);
+  const away = openId !== null && !visible.some(({ id }) => id === openId);
   return (
     <div className="grid min-w-0 content-start gap-1">
-      <ul className="grid min-w-0 gap-0.5" aria-label={name}>
+      <ul className="grid min-w-0 gap-0.5" aria-label={name} style={{ "--time": `${widest}ch` } as CSSProperties}>
         {!words && waiting.map((one) => <WaitingRow key={one.id} one={one} />)}
         {away && <li className="my-2">{details}</li>}
-        {found.slice(0, shown).map((item, i) => {
-          const day = byDay ? dayOf(item.createdAt) : null;
-          const heading =
-            i > 0 && dayOf(found[i - 1].createdAt) === day ? null : day;
+        {visible.map((item, i) => {
+          const { heading, time } = dates[i];
           return (
             <Fragment key={item.id}>
               {heading && (
@@ -227,16 +255,10 @@ export function ClipList({
               ) : (
                 <ClipRow
                   item={item}
+                  time={time}
                   steps={steps}
-                  onOpen={() => onOpen(item)}
                   ticked={picked.on ? picked.ids.has(item.id) : null}
-                  onTick={(range) =>
-                    setPicked(
-                      range
-                        ? extended(picked, item.id, found.map(({ id }) => id), null)
-                        : toggled(picked, item.id),
-                    )
-                  }
+                  actions={actions}
                 />
               )}
             </Fragment>
@@ -244,7 +266,8 @@ export function ClipList({
         })}
       </ul>
       {words && found.length === 0 && (
-        <p className="px-2.5 py-6 text-ui-14 text-muted-foreground">
+        // WebKit sizes the column to the unbroken word without min-w-0.
+        <p className="min-w-0 px-2.5 py-6 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
           Nothing called “{words}”.
         </p>
       )}
@@ -296,21 +319,22 @@ function Since({ at }: { at: number }) {
   return <>, {formatSeconds(useElapsed(at))}</>;
 }
 
-function ClipRow({
+const ClipRow = memo(function ClipRow({
   item,
+  time,
   steps,
-  onOpen,
   ticked,
-  onTick,
+  actions,
 }: {
   item: LibraryItem;
+  time: string;
   steps: (item: LibraryItem) => readonly RecordStep[];
-  onOpen: () => void;
   ticked: boolean | null;
-  onTick: (range: boolean) => void;
+  actions: {
+    open: (item: LibraryItem) => void;
+    tick: (id: string, range: boolean) => void;
+  };
 }) {
-  const t = useT();
-  const locale = useLocale();
   const items = useLibraryStore((state) => state.items);
   const favorite = useLibraryFavoritesStore((state) => state.ids.has(item.id));
   const all = useMemo(() => members(item, items), [item, items]);
@@ -323,7 +347,7 @@ function ClipRow({
   const plainArt = usePlainArt();
   const by = toolOf(item);
   const says = plainArt || (by !== null && WITH_ICON.has(by));
-  const length = item.audio?.durationS ?? item.media?.durationS ?? null;
+  const length = lengthOf(item);
   const next = steps(item);
   return (
     <li
@@ -337,10 +361,10 @@ function ClipRow({
         type="button"
         data-open={item.id}
         {...(ticked === null
-          ? { "aria-expanded": false, onClick: onOpen, "aria-label": `Open ${title}` }
+          ? { "aria-expanded": false, onClick: () => actions.open(item), "aria-label": `Open ${title}` }
           : {
               "aria-pressed": ticked,
-              onClick: (event) => onTick(event.shiftKey),
+              onClick: (event) => actions.tick(item.id, event.shiftKey),
               "aria-label": `Select ${title}`,
             })}
         className="absolute inset-0 cursor-pointer rounded-[20px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -360,7 +384,7 @@ function ClipRow({
           {[
             (!item.audio?.voiceName && !isDesigned(item) && item.audio?.style) ||
               recordKind(item, all),
-            formatActivityTime(item.createdAt, locale, t),
+            time,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -379,7 +403,7 @@ function ClipRow({
         says={formatSeconds(length)}
         held={menu}
         off={ticked !== null}
-        className="min-w-10"
+        className="min-w-[max(2.5rem,calc(var(--time)+0.375rem))]"
         quick={
           <SmallButton
             icon={Download01Icon}
@@ -413,7 +437,7 @@ function ClipRow({
       </RowEnd>
     </li>
   );
-}
+});
 
 function RowWave({
   item,

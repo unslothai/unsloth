@@ -25,6 +25,7 @@ _NON_FP8 = {
     "modelopt_nvfp4": _NVFP4,
     "modelopt_nested_nvfp4": {"quant_method": "modelopt", "quantization": {"quant_algo": "NVFP4"}},
     "modelopt_mixed": {"quant_method": "modelopt", "quant_algo": "MIXED_PRECISION"},
+    "modelopt_0_33_nvfp4": {"quant_algo": "NVFP4"},
     "mxfp4": {"quant_method": "mxfp4"},
     "compressed_tensors_nvfp4": {
         "quant_method": "compressed-tensors",
@@ -47,6 +48,7 @@ _FP8 = {
     "fp8_block": {"quant_method": "fp8", "weight_block_size": [128, 128]},
     "fbgemm_fp8": {"quant_method": "fbgemm_fp8"},
     "modelopt_fp8": {"quant_method": "modelopt", "quant_algo": "FP8"},
+    "modelopt_0_33_fp8": {"quant_algo": "FP8"},
     "compressed_tensors_fp8": {
         "quant_method": "compressed-tensors",
         "config_groups": {"group_0": {"weights": {"type": "float", "num_bits": 8}}},

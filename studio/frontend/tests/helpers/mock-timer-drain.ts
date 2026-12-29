@@ -100,6 +100,10 @@ export function enableCountedTimers(t: TestContext): (ms: number) => void {
 
 export type Barrier = () => Promise<unknown>;
 
+export function countedTimersInstalled(): boolean {
+  return countedSetTimeout() !== null;
+}
+
 export function pendingTimerCount(): number {
   return countedSetTimeout() === null || counter === null
     ? 0

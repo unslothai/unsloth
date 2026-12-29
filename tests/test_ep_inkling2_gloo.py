@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
+import io
 import multiprocessing
 import os
 
@@ -371,7 +373,9 @@ def _case_entrypoints(rank, world, tmp, mode):
 
         model = tp_env.tensor_parallel_env_peft(peft)(ink.build(True, lora = False))
         out = os.path.join(tmp, f"direct_{world}")
-        model.save_pretrained(out)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            model.save_pretrained(out, push_to_hub = True)
         try:
             model.push_to_hub("unsloth-ep-test/never-created")
             pushed = None
@@ -383,6 +387,7 @@ def _case_entrypoints(rank, world, tmp, mode):
             "is_ep": ep_native.is_expert_parallel(model),
             "adapter": load_file(os.path.join(out, "adapter_model.safetensors")),
             "pushed": pushed,
+            "said": said.getvalue().count("NOT uploaded"),
         }
     if mode == "best":
         model = tp_env.tensor_parallel_env_peft(peft)(ink.build(True, lora = False))
@@ -473,8 +478,9 @@ def test_ep_direct_save_pretrained_writes_one_gpu_adapter():
     _ok(results)
     assert not ref["is_ep"]
     want = ref["adapter"]
-    for r in results:
+    for rank, r in enumerate(results):
         assert r["is_ep"]
+        assert r["said"] == int(rank == 0)
         assert r["pushed"] is not None and "push_to_hub is not supported" in r["pushed"], r[
             "pushed"
         ]

@@ -214,6 +214,35 @@ export function saveDraftPlaces(files: readonly File[]): void {
   }
 }
 
+const replaced = new WeakMap<File, File>();
+
+export function draftFileNow(file: File): File | undefined {
+  for (let next = replaced.get(file); next; next = replaced.get(file)) file = next;
+  return [...kept].some(([key, files]) => !key.startsWith(QUEUED_FILES_PREFIX) && files.includes(file)) ? file : undefined;
+}
+
+/** Also for a chat not on screen. False: the new file was not stored, and the old one is gone too. */
+export async function replaceDraftFile(file: File, next: File): Promise<boolean> {
+  if (file === next) return true;
+  replaced.set(file, next);
+  replaced.delete(next);
+  let stored = true;
+  for (const [key, saved] of [...kept]) {
+    if (!saved.includes(file)) continue;
+    const files = saved.map((other) => (other === file ? next : other));
+    kept.set(key, files);
+    if (UNSAVED_KEY.test(key)) continue;
+    await queueWrite(async () => {
+      if (kept.get(key) !== files) return;
+      await persistFiles(key, files).catch(() => {
+        stored = false;
+        return persistFiles(key, files.filter((other) => other !== next)).catch(() => drafts().delete(key));
+      });
+    });
+  }
+  return stored;
+}
+
 export async function dropUnusedQueuedFiles(savedBefore: number, usedKeys: () => ReadonlySet<string>): Promise<void> {
   try {
     const keys = await drafts().where("savedAt").below(savedBefore).primaryKeys();

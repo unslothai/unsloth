@@ -353,6 +353,16 @@ def _drop_hf_stdout_callbacks(trainer) -> None:
 _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
+def _reset_english_only_whisper_prefix(processor):
+    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if getattr(tokenizer, "eos_token_id", None) != 50256:
+        return False
+    tokenizer.language = tokenizer.task = None
+    tokenizer.set_prefix_tokens()
+    return True
+
+
 def _audio_vlm_auto_model_kwargs(multimodal: bool) -> dict:
     """No vision tower (LFM3-Audio): the default load builds a backbone with no LM head, so use Chat's class."""
     if not multimodal:
@@ -1076,6 +1086,7 @@ class UnslothTrainer:
                     local_files_only = local_files_only,
                     revision = model_revision,
                 )
+                _reset_english_only_whisper_prefix(self.tokenizer)
             else:
                 self.tokenizer = _load_adapter_aware_tokenizer(
                     lookup_name,
@@ -2157,10 +2168,11 @@ class UnslothTrainer:
                     use_gradient_checkpointing = use_gradient_checkpointing,
                     on_model_resolved = on_model_resolved,
                 )
-                self.model.generation_config.language = "<|en|>"
-                self.model.generation_config.task = "transcribe"
+                if not _reset_english_only_whisper_prefix(self.tokenizer):
+                    self.model.generation_config.language = "<|en|>"
+                    self.model.generation_config.task = "transcribe"
+                    self.model.generation_config.forced_decoder_ids = None
                 self.model.config.suppress_tokens = []
-                self.model.generation_config.forced_decoder_ids = None
                 logger.info("Loaded Whisper audio model (FastModel)")
 
             elif self._audio_type == "snac":
@@ -5204,6 +5216,7 @@ class UnslothTrainer:
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
                 from utils.datasets.data_collators import mask_padding_labels
+                from utils.datasets.training_pictures import training_rgb
 
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
@@ -5265,7 +5278,9 @@ class UnslothTrainer:
                             row = row if isinstance(row, list) else [row]
                             images.append(
                                 [
-                                    i.convert("RGB") if hasattr(i, "convert") else i
+                                    training_rgb(i, getattr(processor, "image_processor", None))
+                                    if hasattr(i, "convert")
+                                    else i
                                     for i in row
                                     if i is not None
                                 ]

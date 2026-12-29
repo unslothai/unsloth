@@ -6,6 +6,7 @@ import {
   consumeNativePathToken,
   type NativeIntent,
 } from "@/features/native-intents";
+import { folderFilePath } from "@/lib/dropped-folders";
 import { toast } from "@/lib/toast";
 import {
   isBackendDownForDesktopUpdate,
@@ -84,12 +85,14 @@ export function sameDocument(a: TrackedDocument, b: TrackedDocument): boolean {
 }
 
 function itemName(item: RagUploadItem): string {
-  return item.kind === "file" ? item.file.name : item.name;
+  return item.kind === "file"
+    ? (folderFilePath(item.file) ?? item.file.name)
+    : item.name;
 }
 
 function itemSignature(item: RagUploadItem): string {
   if (item.kind === "file") {
-    return `${item.file.name}|${item.file.size}|${item.file.lastModified}`;
+    return `${itemName(item)}|${item.file.size}|${item.file.lastModified}`;
   }
   if (item.sizeBytes == null || item.modifiedMs == null) {
     return `${item.name}|native|${item.token}`;
@@ -787,6 +790,10 @@ export function useRagDocuments(
       if (removingProjectId) {
         noteProjectWork(removingProjectId, 1);
       }
+      const removingThreadId = scope?.type === "thread" ? scope.threadId : null;
+      if (removingThreadId) {
+        noteKnowledgeBaseUpload(removingThreadId, 1);
+      }
       try {
         await deleteDocument(
           documentId,
@@ -805,9 +812,22 @@ export function useRagDocuments(
         if (removingProjectId) {
           noteProjectWork(removingProjectId, -1);
         }
+        if (removingThreadId) {
+          noteKnowledgeBaseUpload(removingThreadId, -1);
+        }
       }
     },
     [documents, scope],
+  );
+
+  const removeMany = useCallback(
+    async (documentIds: string[]): Promise<void> => {
+      for (const id of documentIds) {
+        if (!(await remove(id))) break;
+      }
+      await refresh({ quiet: true });
+    },
+    [remove, refresh],
   );
 
   const canRetry = useCallback(
@@ -865,6 +885,7 @@ export function useRagDocuments(
     refresh,
     upload,
     remove,
+    removeMany,
     retry,
     canRetry,
   };

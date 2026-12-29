@@ -352,7 +352,7 @@ def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path)
     assert (got - want).norm() / want.norm() < 1e-12
 
 
-@pytest.mark.parametrize("method", ["merged_16bit", "gguf"])
+@pytest.mark.parametrize("method", ["merged_4bit_forced", "gguf"])
 def test_merged_saves_are_refused_before_anything_is_written(checkpoint, tmp_path, method):
     import unsloth.save as save
 

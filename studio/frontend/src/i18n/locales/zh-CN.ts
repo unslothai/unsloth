@@ -177,6 +177,7 @@ export const zhCN = {
     modelReady: "{model} 已可用于编辑",
     failedModel: "无法准备 {model}",
     moreModels: "使用所有模型和设置编辑",
+    getAnother: "下载其他模型",
     thisComputer: "此电脑",
     connected: "已连接",
     addReference: "添加参考图片",
@@ -1298,6 +1299,7 @@ export const zhCN = {
     cancel: "取消",
     close: "关闭",
     delete: "删除",
+    discard: "放弃",
     done: "完成",
     error: "错误",
     export: "导出",
@@ -3327,19 +3329,20 @@ export const zhCN = {
       fullInstall: {
         label: "安装类型",
         description:
-          "仅聊天 (GGUF)。完整安装会添加训练、导出、视频、safetensors 模型和更多图像生成功能。",
+          "轻量安装 (GGUF)。完整安装会添加训练、导出、视频、safetensors 模型和更多图像生成功能。",
         descriptionMlx:
-          "仅聊天 (GGUF/MLX)。完整安装会添加训练、导出、视频、safetensors 模型和更多图像生成功能。",
+          "轻量安装 (GGUF/MLX)。完整安装会添加训练、导出、视频、safetensors 模型和更多图像生成功能。",
         descriptionCpu:
-          "仅聊天 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
+          "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
         confirmTitle: "要升级到完整安装吗？",
         confirmDescription:
-          "此仅聊天安装运行 GGUF 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+          "此轻量安装运行 GGUF 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
         confirmDescriptionMlx:
-          "此仅聊天安装运行 GGUF/MLX 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+          "此轻量安装运行 GGUF/MLX 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
         confirmDescriptionCpu:
-          "此仅聊天安装运行 GGUF 模型。本机未找到受支持的 GPU，因此完整安装会添加 CPU 版 PyTorch，从而启用 CPU 训练。CPU 训练比 GPU 训练慢得多。它需要至少 5 GB 磁盘空间并会重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+          "此轻量安装运行 GGUF 模型。本机未找到受支持的 GPU，因此完整安装会添加 CPU 版 PyTorch，从而启用 CPU 训练。CPU 训练比 GPU 训练慢得多。它需要至少 5 GB 磁盘空间并会重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+        runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
         confirmAction: "升级",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
@@ -3352,8 +3355,6 @@ export const zhCN = {
         confirmTitle: "要修复此安装吗？",
         confirmDescription:
           "停止服务器并重新运行安装程序，为本机 GPU 重新安装 PyTorch。聊天记录和设置会保留。这可能需要几分钟。",
-        confirmDescriptionChatOnly:
-          "停止服务器并重新运行安装程序。这是仅聊天安装，因此安装程序还会将其升级为包含 PyTorch 的完整安装（共几 GB）。聊天记录和设置会保留。这可能需要几分钟。",
         confirmAction: "立即修复",
         recommendedTorch:
           "建议修复：此安装的 PyTorch {torch} 早于受管理的 {managedTorch}，而 RTX 50 系列 GPU 需要该版本才受支持。",
@@ -4736,7 +4737,7 @@ export const zhCN = {
         sectionTitle: "备份与恢复",
         make: "立即备份",
         makeDescription: "将聊天、上传的文件、文档搜索、资料库和设置保存到一个文件中。",
-        makeHint: "不包括模型、训练输出、项目文件夹、密码和登录信息。",
+        makeHint: "不包括模型、训练输出、项目文件夹、链接的技能、已安装的软件包、密码和登录信息。",
         makeAction: "备份",
         running: "正在备份… {percent}%",
         checking: "正在检查… {percent}%",
@@ -4758,7 +4759,7 @@ export const zhCN = {
         automatic: "自动",
         restore: "恢复",
         restoreTitle: "恢复此备份？",
-        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。",
+        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。这台电脑上更严格的限制（例如批准和网站访问）会保留。",
         pending: "重启 Unsloth 以恢复 {name}。",
         cancelRestore: "取消恢复",
         restored: "已恢复 {name}。您之前的数据位于 {folder}。自定义存储文件夹中的原有文件仍在原处。",
@@ -4892,6 +4893,11 @@ export const zhCN = {
         label: "绝不在此电脑上运行工具",
         description:
           "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
+      },
+      holdMcpTools: {
+        label: "保持 MCP 工具列表不变",
+        description:
+          "将新匹配到的 MCP 工具添加到你的消息之后，这样服务器就不必重新读取整个对话。如果模型漏用工具或调用了错误的工具，请关闭此选项。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",
@@ -6469,6 +6475,11 @@ export const zhCN = {
       knowledgeBaseHint: "新聊天在回答前会检索的文档。",
       noKnowledgeBase: "无",
       missingKnowledgeBase: "已不存在的知识库",
+      folder: "文件夹",
+      folderHint: "新聊天共享此项目的文件、来源和工作文件夹。",
+      noFolder: "无",
+      newFolder: "新建文件夹",
+      missingFolder: "已不存在的文件夹",
       replyLanguage: "回复语言",
       replyLanguageHint: "留空则以每条消息的语言回复。",
       replyLanguagePlaceholder: "例如：西班牙语",
@@ -7756,7 +7767,7 @@ export const zhCN = {
     checking: "正在检查...",
     installPrompt: "要安装 Unsloth，请点击“开始使用”。",
     getStarted: "开始使用",
-    chatOnly: "仅聊天：安装体积更小，不支持训练",
+    includeTraining: "同时安装训练功能（约 5 GB），也可以稍后添加。",
     installLocation: "安装位置：",
     changeLocation: "更改",
     useDefaultLocation: "使用默认位置",
@@ -7796,6 +7807,7 @@ export const zhCN = {
         "正在为这台机器的 GPU 下载 PyTorch 及其库。这可能需要几分钟。",
       wontTakeLong: "很快就好。",
       upgradeFailed: "无法升级到完整安装",
+      keepCurrent: "暂不添加，继续使用 Unsloth",
       updateFailed: "更新失败",
     },
     closing: "正在关闭 Unsloth Desktop...",
@@ -8052,6 +8064,7 @@ export const zhCN = {
       ram: "{size} GB 内存",
       chat: "聊天",
       train: "训练",
+      trainLater: "训练（可稍后添加）",
       image: "图像生成",
       video: "视频生成",
     },
@@ -8184,6 +8197,7 @@ export const zhCN = {
       queueTextAndReadyOnly: "回复生成中或消息队列运行时，只能排队文本消息和已就绪的附件。",
       modelLoading: "模型正在加载",
       modelLoadingDescription: "请等待加载完成，或先取消加载。",
+      changesKept: "你对 {model} 的更改已保留，加载该模型后会恢复。",
       finishDictatingBeforeList: "请先完成听写，再运行列表",
       waitForTranscriptionBeforeList: "请等待转录完成，再运行列表",
       removeAttachmentBeforeList: "请先移除待发送的附件，再运行列表",
@@ -8232,6 +8246,9 @@ export const zhCN = {
       retrySend: "请重新发送。",
       waitingForResponse: "正在等待当前回复完成",
       waitingForImages: "正在等待拖入的图片",
+      waitingForPhoto: "正在准备你的照片…",
+      editedPhotoNotKept:
+        "此浏览器无法保留你编辑过的照片。请在重新加载页面前发送消息，或稍后重新附上照片。",
       waitingForAudio: "正在等待拖入的音频",
       waitingForVideo: "正在等待拖入的视频",
       waitingForSettings: "正在加载此聊天的设置",
@@ -9272,6 +9289,7 @@ export const zhCN = {
       noModels: "没有模型",
       ggufMlxOnly: "此设备仅能运行 GGUF 和 MLX 模型。",
       ggufOnly: "此设备仅能运行 GGUF 模型。",
+      needsFullInstall: "此安装可运行 GGUF 模型。Safetensors 模型需要完整安装。",
     },
     connections: {
       fallbackName: "提供商",
@@ -9495,6 +9513,7 @@ export const zhCN = {
   chatExtras: {
     edits: {
       note: "来自对话的编辑调用，而非从磁盘读取",
+      scopeNote: "此对话编辑过的文件。仅由命令更改的文件不会列出。",
       filesOne: "1 个文件",
       files: "{count} 个文件",
       added: "由此对话创建",
@@ -9520,6 +9539,7 @@ export const zhCN = {
       filter: "筛选文件",
       noMatch: "没有匹配的文件",
       binary: "二进制文件，没有可比较的文本",
+      noLines: "无法逐行显示此更改",
       loadFailed: "无法加载此更改",
       firstFiles: "显示前 {count} 个文件",
       onlyRenamed: "仅重命名，没有其他更改",
@@ -9783,6 +9803,7 @@ export const zhCN = {
         saved: "已为此模型保存",
         unsaved: "未保存的更改",
         willForget: "已保存的设置将被清除",
+        afterLoad: "模型加载完成后将保存",
       },
     },
     browserUse: {

@@ -13,6 +13,7 @@ register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const {
+  awaitPendingQwenDefaultsMigration,
   flushPendingChatSettings,
   noteLoadedModelReasoningMode,
   useChatRuntimeStore,
@@ -47,6 +48,12 @@ const BUILTIN_DEFAULT = {
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The migration loads a module on demand, which can outlast any fixed wait on a busy machine. */
+async function migrationSettled(): Promise<void> {
+  await sleep(50);
+  await awaitPendingQwenDefaultsMigration();
+}
 
 /** Staged GETs are cleared unless keepReads: a leftover answers the next hydration. */
 function seedSettings(
@@ -145,7 +152,7 @@ test("active-model adoption retries a migration deferred during hydration", asyn
     },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 
   const migrated = useChatRuntimeStore.getState();
   assert.equal(migrated.paramsByModel[QWEN38]?.minP, 0);
@@ -227,6 +234,7 @@ test("a confirming read preserves a newer edit from another tab", async () => {
 });
 
 test("atomic migration persistence rejects an edit after confirmation", async () => {
+  await flushPendingChatSettings();
   const legacySettings = {
     ...BUILTIN_DEFAULT,
     inferenceParamsByModel: { [QWEN38]: LEGACY_SNAPSHOT },
@@ -327,7 +335,7 @@ test("returning from a custom preset retries the guarded migration", async () =>
 
   useChatRuntimeStore.getState().setActivePreset("Default");
   useChatRuntimeStore.getState().setActivePresetSource("builtin-default");
-  await sleep(50);
+  await migrationSettled();
 
   const state = useChatRuntimeStore.getState();
   assert.equal(state.params.minP, 0);
@@ -364,7 +372,7 @@ test("restoring the final modified field retries after the parameter edit", asyn
     ...useChatRuntimeStore.getState().params,
     presencePenalty: 0,
   });
-  await sleep(50);
+  await migrationSettled();
 
   const state = useChatRuntimeStore.getState();
   assert.equal(state.params.minP, 0);
@@ -441,7 +449,7 @@ test("resident-model adoption migrates a deferred global-only snapshot", async (
       migrateOwnedGlobalQwenDefaults: true,
     },
   );
-  await sleep(50);
+  await migrationSettled();
 
   const globalPut = settingsHttp.puts.find(
     (put) => put.inferenceParams !== undefined,
@@ -477,7 +485,7 @@ test("resident-model adoption does not claim a global beside model memory", asyn
       migrateOwnedGlobalQwenDefaults: true,
     },
   );
-  await sleep(50);
+  await migrationSettled();
 
   const persisted = settingsHttp.settings as {
     inferenceParams?: { minP?: number; presencePenalty?: number };
@@ -523,7 +531,7 @@ test("a retry cannot overwrite an edit made after its confirming read", async ()
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(persistedRow().presencePenalty, 0.4);
@@ -568,7 +576,7 @@ test("a retry revalidates the checkpoint after its confirming read", async () =>
     reasoningEnabled: false,
   }));
   releaseConfirmation(legacySettings);
-  await sleep(50);
+  await migrationSettled();
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(persistedRow().presencePenalty, 0);
@@ -599,7 +607,7 @@ test("a retry fences reasoning added after a confirming read", async () => {
     { ...state.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(settingsHttp.settings.reasoningEnabled, false);
@@ -637,7 +645,7 @@ test("deferred global ownership cannot follow a later checkpoint", async () => {
     },
     reasoningEnabled: false,
   }));
-  await sleep(50);
+  await migrationSettled();
 
   const persisted = settingsHttp.settings as {
     inferenceParams?: { presencePenalty?: number; minP?: number };
@@ -672,7 +680,7 @@ test("local migration preserves an active thread's sampling override", async () 
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 
   const migrated = useChatRuntimeStore.getState();
   assert.equal(migrated.params.temperature, 0.6);
@@ -793,7 +801,7 @@ test("a normalized migration patch stays within the loaded context", async () =>
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 
   const migrated = useChatRuntimeStore.getState();
   assert.equal(migrated.params.maxTokens, 4096);
@@ -831,7 +839,7 @@ test("deferred adoption migrates the authoritative global when memory is off", a
       migrateOwnedGlobalQwenDefaults: true,
     },
   );
-  await sleep(50);
+  await migrationSettled();
 
   const globalPatch = settingsHttp.puts.find(
     (put) => put.inferenceParams !== undefined,
@@ -880,7 +888,7 @@ test("a retry fences optional global fields added after confirmation", async () 
       migrateOwnedGlobalQwenDefaults: true,
     },
   );
-  await sleep(50);
+  await migrationSettled();
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(
@@ -932,7 +940,7 @@ test("migration follows the reasoning mode established by the loaded model", asy
     },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 
   assert.deepEqual(
     settingsHttp.puts.find(
@@ -1010,7 +1018,7 @@ test("a failed settings write does not strand the migration", async () => {
   }));
 
   useChatRuntimeStore.getState().setActivePresetSource("builtin-default");
-  await sleep(50);
+  await migrationSettled();
 
   // The migration must be the last write, or the requeued patch restores the legacy row.
   const putKeys = settingsHttp.puts.map((put) => Object.keys(put).join(","));
@@ -1028,7 +1036,7 @@ test("a failed settings write does not strand the migration", async () => {
   await flushPendingChatSettings();
   const qwen = useChatRuntimeStore.getState();
   qwen.setParams({ ...qwen.params }, { fromModelDefaults: true });
-  await sleep(50);
+  await migrationSettled();
 
   assert.equal(hasModelPut(), true, "the retry never landed");
 });

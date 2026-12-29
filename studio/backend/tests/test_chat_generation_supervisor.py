@@ -162,6 +162,16 @@ def test_server_routing_fields_are_not_part_of_retry_identity(field):
         assert json.loads(encoded)[field] is value
 
 
+def test_a_saved_request_is_sent_in_the_order_the_page_wrote_it():
+    args = dict(thread_id = "t", user_message_id = "u", assistant_message_id = "a")
+    block = {"type": "server_tool_use", "input": {"path": "a.txt", "command": "view"}}
+    payload = {"model": "claude", "messages": [{"role": "assistant", "content": [block]}]}
+    encoded, identity = runs_db.canonical_request(**args, request_payload = payload)
+    assert json.dumps(json.loads(encoded)) == json.dumps(payload)
+    reordered = dict(reversed(payload.items()))
+    assert runs_db.canonical_request(**args, request_payload = reordered)[1] == identity
+
+
 @pytest.mark.parametrize("field", [runs_db.API_MONITOR_ORIGIN_FIELD, runs_db.CHAT_MODEL_FIELD])
 def test_client_cannot_supply_server_routing_fields(field):
     from fastapi import HTTPException
