@@ -159,7 +159,7 @@ assert_gone "macOS: prefs removed when only a launcher is present"       "$H/Lib
 
 H=$(new_home)
 mkdir -p "$H/.cache/$BID" "$H/.local/share/$BID" "$H/.config/$BID" \
-         "$H/.local/state/$BID" "$H/.cache/other.app" \
+         "$H/.local/state/$BID" "$H/.cache/unsloth-studio" "$H/.cache/other.app" \
          "$H/.local/share/applications" "$H/.nv/nvidia-application-profiles-rc.d"
 : > "$H/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
 : > "$H/.nv/nvidia-application-profiles-rc.d/mine"
@@ -172,6 +172,7 @@ run_uninstall "$H" Linux
 assert_gone "linux: fixture launcher lock removed" \
     "$XDG_RUNTIME_DIR/unsloth-studio-launcher-$(id -u).lock"
 assert_gone "linux: ~/.cache/$BID removed"       "$H/.cache/$BID"
+assert_gone "linux: AppImage plugin list removed" "$H/.cache/unsloth-studio"
 assert_gone "linux: ~/.local/share/$BID removed" "$H/.local/share/$BID"
 assert_gone "linux: ~/.config/$BID removed"      "$H/.config/$BID"
 assert_gone "linux: ~/.local/state/$BID removed" "$H/.local/state/$BID"

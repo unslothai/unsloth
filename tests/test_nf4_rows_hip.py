@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import ctypes
 import importlib
 import os
+import subprocess
 import sys
 import types
 
@@ -158,3 +160,98 @@ def test_a_failed_compile_leaves_todays_path_with_one_line(monkeypatch, capsys):
     printed = capsys.readouterr().out
     assert printed.count("\n") == 1 and "no hiprtc library" in printed
     assert not H.applies(_input(2, 128), _state(64, 128))
+
+
+def test_a_kept_launch_changes_only_input_and_output(monkeypatch):
+    H = _load()
+    kernels = sys.modules[H.__name__.rpartition(".")[0]]
+    cuda = importlib.import_module(f"{kernels.__name__}.nf4_lora_rows_cuda")
+    monkeypatch.setattr(cuda, "_stream", lambda: 7)
+    monkeypatch.setattr(H.H, "arch", lambda index: "gfx1151")
+    monkeypatch.setattr(H.H, "function", lambda *args: "kernel")
+    seen = []
+
+    def launch(function, *sizes, stream, pointers, extra):
+        kinds = H._ARGUMENTS
+        values = [ctypes.cast(p, ctypes.POINTER(k))[0] for p, k in zip(pointers, kinds)]
+        seen.append((function, sizes, stream, values))
+        return 0
+
+    class Library:
+        @staticmethod
+        def hipModuleLaunchKernel(*args):
+            return launch(*args[:8], stream = args[8], pointers = args[9], extra = args[10])
+
+    monkeypatch.setattr(H.H, "library", lambda kind: Library)
+    tensors = [torch.zeros(4) for _ in range(5)]
+    state = types.SimpleNamespace(shape = (1000, 2048))
+    device = torch.device("cuda", 0)
+    plan, rows, _ = H.base_plan(5, state, device, torch.bfloat16, 11, None, tensors)
+    plan(21, 31, 1000, 2048, rows, None)
+    plan(22, 32, 1000, 2048, rows, None)
+    same = [11, *(t.data_ptr() for t in tensors), None]
+    assert [s[3] for s in seen] == [
+        [21, *same, 31, 5, 1000, 2048, 1],
+        [22, *same, 32, 5, 1000, 2048, 1],
+    ]
+    assert seen[0][:3] == ("kernel", (1, 32, 1, 256, 1, 1, 0), 7) and H.STATS["calls"] == 2
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _radeon(), reason = "needs a Radeon of the RDNA 3 family or newer")
+@pytest.mark.parametrize("switch", ["1", "0"])
+def test_the_next_token_repeats_the_launch(switch):
+    code = """
+import os
+import unsloth, torch
+import bitsandbytes as bnb
+from unsloth.kernels import nf4_rows_hip as H, utils as U
+
+on = os.environ["UNSLOTH_SHIM_ROWS"] == "1"
+count = lambda: U.SHIM_ROWS_STATS["one"]
+for dtype in (torch.bfloat16, torch.float16):
+    for biased in (False, True):
+        kind = dict(bias = biased, compute_dtype = dtype, quant_type = "nf4")
+        layer = lambda: bnb.nn.Linear4bit(1152, 1024, **kind).to(dtype).cuda()
+        lin, other = layer(), layer()
+        for M in (2, 4, 8, 9, 100, 512):
+            X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
+            buffer = torch.empty(M, 1, 1024, dtype = dtype, device = "cuda")
+            with torch.inference_mode():
+                state = lin.weight.quant_state
+                want = H.nf4_linear(X[:, 0], lin.weight, state, lin.bias).view(M, 1, 1024)
+                lin(X)
+                start = count()
+                got = [lin(X), U.fast_linear_forward(lin, X), U.fast_linear_forward(lin, X, out = buffer)]
+                got.append(bnb.matmul_4bit(X, lin.weight.t(), state, bias = lin.bias))
+                repeated = count() - start
+                assert repeated == (4 if on else 0), (M, repeated)
+                assert got[2].data_ptr() == buffer.data_ptr()
+                if on or not biased:
+                    assert all(torch.equal(y, want) for y in got), (dtype, biased, M)
+                else:  # the long way adds the bias after rounding
+                    far = max(float((y.float() - want.float()).norm() / want.float().norm()) for y in got)
+                    assert far < 5e-3, (dtype, M, far)
+            with torch.no_grad():
+                short = U.shim_one_launch_again(X, lin.weight, state, lin.bias)
+                assert on == (short is not None)
+                assert U.shim_one_launch_again(X, other.weight, state, lin.bias) is None
+                wrong = U.shim_one_launch_again(X[..., ::2], lin.weight, state, lin.bias)
+                assert wrong is None
+            assert U.shim_one_launch_again(X, lin.weight, state, lin.bias) is None  # gradients on
+        with torch.inference_mode():
+            want = H.nf4_linear(X[:, 0], other.weight, other.weight.quant_state, lin.bias)
+        lin.weight = other.weight
+        with torch.no_grad():
+            assert torch.equal(lin(X).view(want.shape), want)
+            assert torch.equal(lin(X).view(want.shape), want)
+assert not H._FAILED
+"""
+    env = dict(
+        os.environ,
+        UNSLOTH_BNB_SHIM = "1",
+        UNSLOTH_SHIM_ROWS = switch,
+        PYTHONPATH = os.pathsep.join(sys.path),
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, env = env)
+    assert run.returncode == 0, run.stderr[-3000:]
