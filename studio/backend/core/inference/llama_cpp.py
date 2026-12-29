@@ -7819,7 +7819,6 @@ class _WindowsPagefile(NamedTuple):
 
     mode: str
     growth_mib: int
-    # A file whose size or drive could not be read adds nothing to growth_mib.
     partly_unread: bool = False
 
 
@@ -23241,7 +23240,6 @@ _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # CUDA pins the experts where they fit beside the prompt cache the plan gives, not only beside llama-server's 8 GB
 # default. "on": every MoE and Windows, "0": the 8 GB are set aside again.
 _MOE_PIN_SIZED_CACHE_ENV = "UNSLOTH_MOE_PIN_SIZED_CACHE"
-# "0": fit RAM alone, skipping the Windows commit limit (RAM plus page file).
 _WINDOWS_COMMIT_PLAN_ENV = "UNSLOTH_WINDOWS_COMMIT_PLAN"
 # Smallest prompt cache such a pin keeps; with less the experts stay memory-mapped.
 _MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
@@ -36891,7 +36889,6 @@ class LlamaCppBackend:
         growth = pagefile.growth_mib if pagefile is not None else 0
         return int(headroom) + int(growth) - self._other_sized_cache_mib()
 
-    # True while a pin past the commit limit is noted, not refused (`_plan_again_within_commit`).
     _commit_pin_trial = False
     _COMMIT_CARD_TERMS = (
         "model_size",
@@ -36904,7 +36901,6 @@ class LlamaCppBackend:
 
     @staticmethod
     def _fit_vram_bytes(fit_kwargs: Mapping[str, Any]) -> int:
-        """Free VRAM the load may use: each pinned card less its fit margin; a commit-capped card gets its gap back."""
         pinned = fit_kwargs.get("gpu_indices")
         margin = fit_kwargs.get("fit_margin_mib") or 0.0
         gaps = (
@@ -36973,7 +36969,6 @@ class LlamaCppBackend:
             need = min(need - kv_host, card)
             host = max(0, host - max(0, int(file_backed_bytes))) + kv_host
         need += host + max(0, int(expert_extra_bytes))
-        # The server's own part beyond what its growth counts.
         room -= _WINDOWS_SERVER_COMMIT_MIB - _LLAMA_SERVER_HOST_MIB
         room -= self._windows_sched_commit_mib(moe_cache or _moe_cache_on(extra_args or (), env))
         room -= _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(getattr(self, "_architecture", None) or "", 0)
@@ -37376,8 +37371,6 @@ class LlamaCppBackend:
         announce: bool = True,
     ) -> bool:
         """Whether --load-mode none survives post-load growth; a GPU build's pinned host weights cannot be paged out."""
-        # Windows: also within the commit limit. `_commit_growth_bytes`: growth with the smallest prompt cache;
-        # `_commit_extra_bytes`: experts an expert cache keeps in RAM although the card holds them.
         fit_kwargs = dict(fit_kwargs)
         commit_growth_bytes = fit_kwargs.pop("_commit_growth_bytes", None)
         commit_extra_bytes = fit_kwargs.pop("_commit_extra_bytes", None)
@@ -37397,7 +37390,6 @@ class LlamaCppBackend:
             else None
         )
         growth = growth_bytes if commit_growth_bytes is None else commit_growth_bytes
-        # Half of the commit held back for other programs counts as room, as for the smallest prompt cache.
         if spare is not None and (
             getattr(_COMMIT_PLAN, "no_pin", False)
             or (spare + _HOST_RAM_HEADROOM_MIB // 2) * 1024 * 1024 < growth
@@ -62939,7 +62931,6 @@ class LlamaCppBackend:
                         bool(launch_mmproj_path) and not _mmproj_cpu_pinned,
                     )
                     if _within_commit:
-                        # Settled in the pass before, for a load that is not memory-mapped.
                         _spill_edge_plan = _moe_edge_plan = _shared_table_plan = None
                         _spill_edge_hits, _shared_table_hits = [], False
                         _moe_edge_spilled = _moe_edge_early = False
@@ -63089,8 +63080,6 @@ class LlamaCppBackend:
                     and _moe_cache_candidate
                     and _moe_cache_ram_ok
                 ):
-                    # The pin was checked without the expert cache, which keeps every expert in RAM and fills
-                    # the card with copies.
                     _card = self._fit_vram_bytes(_fit_load_mode_kwargs)
                     _cached_spare = self._windows_commit_spare_mib(
                         {
@@ -64980,7 +64969,6 @@ class LlamaCppBackend:
                     and not is_vulkan_backend
                     and not self._llama_server_runs_on_rocm(binary)
                     and _CUDA_REGISTER_HOST_ENV not in env
-                    # Device lookups lock every expert; their commit was checked above.
                     and (
                         not _moe_cache_copy_cuda
                         or _cuda_lookup_off
@@ -65026,7 +65014,6 @@ class LlamaCppBackend:
                         and self._cuda_copies_mapped_experts(binary, False)
                         and _pin_cram > _cram_beside_lock(_pin_experts // (1024 * 1024))
                     ):
-                        # A typed --moe-cache-mib had no check above.
                         env[_MOE_CACHE_DEVICE_ENV] = "0"
                     _pin_cram_room = _cram_beside_lock(_pin_mib)
                     if _pin_cram <= _pin_cram_room:
@@ -65125,7 +65112,6 @@ class LlamaCppBackend:
                         available_mib = self._host_ram_budget_mib(),
                         lib_dir = _llama_lib_dir(binary),
                         host_peak_bytes = self._host_peak_estimate_bytes,
-                        # Timed with the experts in RAM; the commit limit alone does not shorten the context.
                         windows_mapped = _within_commit,
                     )
                     _long_ctx = _plan_long_ctx(cmd)

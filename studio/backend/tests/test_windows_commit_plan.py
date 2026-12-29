@@ -77,7 +77,6 @@ def test_the_price_counts_the_card_and_every_expert_in_ram(monkeypatch):
 def test_a_kv_cache_in_ram_counts_beside_a_mapped_load(monkeypatch):
     backend = _backend(monkeypatch, commit_mib = 40_000)
     spare = backend._windows_commit_spare_mib
-    # Dense: 12,000 of 26,000 MiB fit the card, so 14/26 of the KV stays in RAM.
     on_card = spare(_fit(25_000), mapped = True)
     backend._n_experts = 0
     dense = spare(_fit(25_000), mapped = True)
@@ -245,7 +244,6 @@ def test_a_capped_card_is_charged_what_the_server_uses(monkeypatch):
 
 
 def test_issue_28094_the_page_lock_fits_or_goes(tmp_path):
-    """RTX 3060 Ti 8 GB, 32 GB of RAM, llama.cpp b13729: the locked experts needed a page file 16 GB larger."""
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     base = {
@@ -277,7 +275,6 @@ def test_issue_28094_the_page_lock_fits_or_goes(tmp_path):
 
 
 def test_the_expert_cache_counts_before_the_experts_are_copied_into_ram(tmp_path):
-    """RTX 4060 Ti 16 GB, prompt cache typed as 0: the copied experts beside the expert cache were 4,904 MiB over."""
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     base = {
@@ -400,7 +397,6 @@ def test_typed_cache_settings_do_not_bring_the_page_lock_back(tmp_path, room):
 
 
 def test_the_context_stays_when_the_lock_goes(tmp_path):
-    """Loaded into RAM both launches pass the limit; from the file they keep the context that Auto chose."""
     H.needs_fork()
     commit = {**PC_28094, "commit_mib": (24_000, 36_000)}
     rtx3060 = {
@@ -426,7 +422,7 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
         "cuda-win|qwen36_35b_a3b_q4kxl|v24|g4|r32|auto",
     ]
     off, on = H.plan_variants(tmp_path, [(cells, OFF, RELEASE), (cells, {}, RELEASE)], profiles)
-    kept = KEPT[:-1]  # the last step takes the expert cache
+    kept = KEPT[:-1]
     for cell in cells:
         assert _flags(on[cell], *kept) == _flags(off[cell], *kept), cell
     for cell in cells[:3]:

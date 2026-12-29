@@ -84,7 +84,6 @@ def test_too_little_commit_never_pins_the_experts(tmp_path, commit_gb):
         assert _flags(on[cell], "--moe-cache-mib", "--load-mode") == ["auto", None]
         assert _flags(on[cell], *KEPT) == _flags(off[cell], *KEPT)
         assert on[cell][0]["env_added"]["GGML_CUDA_REGISTER_HOST"] == "0"
-    # Qwen3.6 looks its experts up on the CPU, as GPU lookups would lock them.
     assert on[qwen36][0]["env_added"]["LLAMA_MOE_CACHE_DEVICE"] == "0"
 
 

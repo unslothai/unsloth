@@ -333,7 +333,6 @@ class TestAdviceOnce:
         )
         backend = self._loaded(monkeypatch, (14_950, 600))
         backend._settle_gpu_commit_notices(None, 1234, "llama-server.exe", cmd)
-        # The commit left, the prompt cache still to fill and the reserve; not the 14.6 GiB that are held.
         assert f"raise it by at least {gib} GiB" in logged[0]
         assert backend._last_load_warning == (
             "Windows has only 0.6 GB of memory left to promise (RAM plus page file), so other programs "
