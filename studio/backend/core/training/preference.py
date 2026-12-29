@@ -99,9 +99,11 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
     rejected = _pick(
         columns, settings.get("rejected_column"), REJECTED_COLUMN_CANDIDATES, "rejected"
     )
+    if chosen is not None and rejected is not None:
+        if chosen == rejected:
+            raise PreferenceConfigError("The chosen and rejected columns must differ.")
+        return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
     if method == "kto":
-        if chosen is not None and rejected is not None:
-            return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
         if paired:
             missing = "chosen" if chosen is None else "rejected"
             raise PreferenceConfigError(
@@ -112,14 +114,10 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
             "and preference.label_column), or paired chosen / rejected columns. Columns: "
             + ", ".join(columns)
         )
-    if chosen is None or rejected is None:
-        raise PreferenceConfigError(
-            f"{method_label(method)} needs a chosen and a rejected column; set preference.chosen_column and "
-            "preference.rejected_column. Columns: " + ", ".join(columns)
-        )
-    if chosen == rejected:
-        raise PreferenceConfigError("The chosen and rejected columns must differ.")
-    return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+    raise PreferenceConfigError(
+        f"{method_label(method)} needs a chosen and a rejected column; set preference.chosen_column and "
+        "preference.rejected_column. Columns: " + ", ".join(columns)
+    )
 
 
 def _same_turn(left: dict, right: dict) -> bool:

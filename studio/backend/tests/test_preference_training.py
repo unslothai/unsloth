@@ -1416,6 +1416,12 @@ def test_kto_splits_paired_rows_into_desirable_and_undesirable():
         (
             "kto",
             [{"prompt": "q", "chosen": "win", "answer": "a", "label": True}],
+            {"rejected_column": "chosen"},
+            "must differ",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "answer": "a", "label": True}],
             {"chosen_column": "chosen"},
             "rejected_column",
         ),
