@@ -210,10 +210,14 @@ def test_img_gen_returns_image_bytes_in_index_order(patched):
             ),
         ),
     )
+    assert not s.weights_read
     blobs = s.img_gen({"prompt": "x", "batch_count": 2, "sample_params": {"sample_steps": 4}})
     assert len(blobs) == 2
     first = Image.open(io.BytesIO(blobs[0])).convert("RGB").getpixel((0, 0))
     assert first == (50, 50, 50)
+    assert s.weights_read
+    s.model_dropped = True
+    assert not s.weights_read
 
 
 def test_img_gen_failed_job_raises(patched):
