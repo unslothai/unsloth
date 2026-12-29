@@ -1293,6 +1293,22 @@ test("settings changed before the Compare was read outlive a reload when thinkin
   assert.deepEqual(askSides(reloaded, "unread"), [true, false]);
 });
 
+test("an older thread for the same pane cannot supply or receive its thinking", async () => {
+  const page = withDefault(await start(), true);
+  for (const pane of ["model1", "lora"] as const) {
+    const active = { id: "current", pane, settings: { reasoningEnabled: false } };
+    const older = { id: "older", pane, settings: { reasoningEnabled: true } };
+    for (const { id, settings } of [active, older]) threadRows.rows.set(id, settings);
+    page.compare.adoptCompareSettings(pane, [active, older]);
+    await page.compare.refreshCompareSettings(pane);
+    assert.equal(withComparePaneReasoning(page.newChat(), pane, pane).reasoningEnabled, false);
+    page.compare.setCompareThinking(pane, pane, { effort: "high" });
+    await settle();
+    assert.equal(row("current").reasoningEffort, "high");
+    assert.deepEqual(row("older"), { reasoningEnabled: true });
+  }
+});
+
 test("thinking chosen in another tab arrives here, but not over a newer choice", async () => {
   const page = withDefault(await start(), true);
   openSides(page, "tabs");

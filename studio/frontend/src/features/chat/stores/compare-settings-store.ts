@@ -465,7 +465,18 @@ export function adoptCompareSettings(
 ): void {
   const known = rows.get(pairId) ?? new Map<string, Row>();
   rows.set(pairId, known);
-  for (const { id, modelId, pane, settings } of read) {
+  // Match the pane selector: history is newest first.
+  const active = new Map<ComparePaneKey, string>();
+  const selected = read.filter(({ id, pane }) => {
+    if (!isComparePaneKey(pane)) return true;
+    if (active.has(pane)) return false;
+    active.set(pane, id);
+    return true;
+  });
+  for (const [id, { pane }] of known) {
+    if (pane && active.has(pane) && active.get(pane) !== id) known.delete(id);
+  }
+  for (const { id, modelId, pane, settings } of selected) {
     const row = known.get(id) ?? {};
     if (isComparePaneKey(pane)) row.pane = pane;
     if (row.pane && !useCompareReasoningStore.getState().byPair[pairId]?.[row.pane]) {
@@ -476,7 +487,7 @@ export function adoptCompareSettings(
   }
   const slot = readSlot(pairId);
   if (!useCompareSettingsStore.getState().byPair[pairId]) {
-    const own = fromRows(read.map(({ settings }) => settings)) ?? slot?.own;
+    const own = fromRows(selected.map(({ settings }) => settings)) ?? slot?.own;
     if (own) put("byPair", pairId, own);
   }
   if (slot?.waiting && !useCompareSettingsStore.getState().waiting[pairId]) {
@@ -561,7 +572,8 @@ async function readCompareSettings(pairId: string): Promise<void> {
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((thread) => thread?.settings));
   const here = useCompareSettingsStore.getState().byPair[pairId];
-  if (edits !== before || ids.some((id) => outbox.has(id)) || turn < (appliedReads.get(pairId) ?? 0)) return;
+  if (edits !== before || turn < (appliedReads.get(pairId) ?? 0)) return;
+  if (ids.some((id) => outbox.has(id) || !rows.get(pairId)?.has(id))) return;
   appliedReads.set(pairId, turn);
   const models = { ...here?.models, ...own?.models };
   known.forEach(([id, asked], index) => {
