@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { stripPickShowsOnly, toolTakesStage } from "../src/features/images/lib/tool-source.ts";
+import { offersStagePicture, stripPickShowsOnly, toolTakesStage } from "../src/features/images/lib/tool-source.ts";
 import { upscaledSize } from "../src/features/images/lib/upscale-size.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -48,4 +48,15 @@ test("in Reference a picked strip picture is only shown, other tools work on it"
   const show = page.slice(page.indexOf("const showItem ="), page.indexOf("const pickStripItem ="));
   assert.match(show, /const edit = editRequest\.current;\s*const claimed = \+\+previewRequest\.current;/);
   assert.ok(show.includes("edit === editRequest.current && claimed === previewRequest.current && pickVersion(image)"));
+});
+
+test("the picture on the stage can become the reference while a run is in progress", () => {
+  const at = { hasSource: true, sourceOnStage: false, generating: true } as const;
+  assert.equal(offersStagePicture({ ...at, workflow: "reference" }), true);
+  assert.equal(offersStagePicture({ ...at, workflow: "reference", hasSource: false }), true);
+  assert.equal(offersStagePicture({ ...at, workflow: "reference", sourceOnStage: true }), false);
+  assert.equal(offersStagePicture({ ...at, workflow: "edit" }), false);
+  assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false }), true);
+  assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false, hasSource: false }), false);
+  assert.match(readSrc("features/images/images-page.tsx"), /\{offersStagePicture\(\{ workflow,/);
 });
