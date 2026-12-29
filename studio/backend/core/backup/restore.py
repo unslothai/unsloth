@@ -218,7 +218,6 @@ def _point_projects_here(
         known = here.get(project_id)
         if known and known != folder:
             moved.append((known, project_id))
-        # Where the backup was made, a missing folder can be on a drive that comes back.
         elif not made_here or (not known and _surely_gone(folder, account_id)):
             moved.append((None, project_id))
             names[project_id] = folder.replace("\\", "/").rsplit("/", 1)[-1]

@@ -1668,7 +1668,6 @@ def _with_workspace(project: dict) -> dict:
     try:
         return ensure_chat_project_workspace(project["id"]) or project
     except ProjectWorkspaceUnavailableError as exc:
-        # One folder that cannot be made must not hide every project.
         logger.warning("chat_history.project_workspace_not_created: %s", exc)
         return project
 

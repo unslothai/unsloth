@@ -523,7 +523,6 @@ def test_a_deleted_project_comes_back_with_a_folder(root, tmp_path, documents, c
     assert not folder.exists()
     _restore(made)
     if chosen and alone:
-        # Looks the same as the mount point of an unplugged drive.
         with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
             _folder()
         assert not folder.exists()
