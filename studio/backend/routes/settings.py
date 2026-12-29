@@ -2619,9 +2619,6 @@ PINNED_MODELS_SETTING_KEY = "model_picker_pinned"
 PINNED_CONNECTED_MODELS_SETTING_KEY = "model_picker_pinned_connected"
 # Embedding models pinned to the RAG menu.
 PINNED_EMBEDDING_MODELS_SETTING_KEY = "rag_embedding_pinned"
-# Ids of recent pin edits, so one resent after a lost reply cannot undo a newer edit.
-APPLIED_PIN_EDITS_SETTING_KEY = "model_pin_edits_applied"
-MAX_APPLIED_PIN_EDITS = 2048
 MAX_PINNED_MODELS = 512
 _MAX_PIN_KEY_LEN = MAX_MODEL_OVERRIDE_KEY_LEN + 512
 _PinKey = Annotated[str, StringConstraints(min_length = 1, max_length = _MAX_PIN_KEY_LEN)]
@@ -2637,22 +2634,21 @@ class PinnedModelsPayload(BaseModel):
     embedding: Optional[list[_PinKey]] = Field(default = None, max_length = MAX_PINNED_MODELS)
 
 
-class PinnedModelEdit(BaseModel):
+class PinnedListChange(BaseModel):
+    """pins is a browser's list, base the list it had after its last sync."""
+
     model_config = ConfigDict(extra = "forbid")
 
-    id: Annotated[str, StringConstraints(min_length = 1, max_length = 64)]
-    kind: Literal["add", "remove", "move"]
-    pin: _PinKey
+    base: list[str] = Field(default_factory = list, max_length = 8 * MAX_PINNED_MODELS)
+    pins: list[str] = Field(max_length = 8 * MAX_PINNED_MODELS)
 
 
 class PinnedModelsPatch(BaseModel):
-    """One browser's edits to a list, oldest first. order is its list after them: it places pins, and seeds a list the server lacks."""
+    model_config = ConfigDict(extra = "forbid")
 
-    model_config = ConfigDict(extra = "forbid", populate_by_name = True)
-
-    target: Literal["pinned", "connected", "embedding"] = Field(alias = "list")
-    order: list[_PinKey] = Field(max_length = 2 * MAX_PINNED_MODELS)
-    edits: list[PinnedModelEdit] = Field(max_length = 2 * MAX_PINNED_MODELS)
+    pinned: Optional[PinnedListChange] = None
+    connected: Optional[PinnedListChange] = None
+    embedding: Optional[PinnedListChange] = None
 
 
 class PinnedModelsResponse(BaseModel):
@@ -2662,42 +2658,31 @@ class PinnedModelsResponse(BaseModel):
     embedding: Optional[list[str]] = None
 
 
-def _pin_ids(value: Any) -> Optional[list[str]]:
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else None
-
-
-def _apply_pin_edits(
-    stored: list[str], order: list[str], edits: list[PinnedModelEdit]
-) -> list[str]:
-    """Moves only pins that are still there. Added and moved pins then go after the pin before them in order, all together: order is the list after the last edit, not after each."""
-    pins = dict.fromkeys(stored)
-    placed: set[str] = set()
-    for edit in edits:
-        if edit.kind == "remove":
-            pins.pop(edit.pin, None)
-            placed.discard(edit.pin)
-        elif edit.kind == "move":
-            if edit.pin in pins:
-                placed.add(edit.pin)
-        elif edit.pin not in pins:
-            pins[edit.pin] = None
-            placed.add(edit.pin)
-    # After every edit, since a later removal can make room for an earlier add.
-    for pin in list(pins)[MAX_PINNED_MODELS:]:
-        del pins[pin]
-        placed.discard(pin)
-    order = list(dict.fromkeys(order))
-    unplaced = placed.difference(order)
-    result = [pin for pin in pins if pin in unplaced] + [pin for pin in pins if pin not in placed]
-    for index, pin in enumerate(order):
-        if pin in placed:
-            previous = next((p for p in reversed(order[:index]) if p in result), None)
-            result.insert(0 if previous is None else result.index(previous) + 1, pin)
-    return result
+def _merge_pins(stored: Any, change: PinnedListChange) -> list[str]:
+    """Three-way merge: only what the browser changed since its last sync is applied to the stored list."""
+    pins = [pin for pin in dict.fromkeys(change.pins) if 0 < len(pin) <= _MAX_PIN_KEY_LEN]
+    if not isinstance(stored, list):
+        return pins[:MAX_PINNED_MODELS]
+    mine, base = set(pins), set(change.base)
+    merged = [pin for pin in dict.fromkeys(stored) if pin in mine or pin not in base]
+    if [pin for pin in change.base if pin in mine] != [pin for pin in pins if pin in base]:
+        # Reordered: the browser's order fills the places of the pins both lists have.
+        shared = set(merged) & mine
+        ordered = iter([pin for pin in pins if pin in shared])
+        merged = [next(ordered) if pin in shared else pin for pin in merged]
+    at = 0
+    for pin in pins:
+        if pin in merged:
+            at = merged.index(pin) + 1
+        elif pin not in base and len(merged) < MAX_PINNED_MODELS:
+            merged.insert(at, pin)
+            at += 1
+    return merged
 
 
 def _pinned_models_response() -> PinnedModelsResponse:
     from storage.studio_db import get_app_settings
+
     stored = get_app_settings(
         [
             PINNED_MODELS_SETTING_KEY,
@@ -2706,10 +2691,13 @@ def _pinned_models_response() -> PinnedModelsResponse:
         ]
     )
 
+    def _ids(value: Any) -> Optional[list[str]]:
+        return [v for v in value if isinstance(v, str)] if isinstance(value, list) else None
+
     return PinnedModelsResponse(
-        pinned = _pin_ids(stored.get(PINNED_MODELS_SETTING_KEY)),
-        connected = _pin_ids(stored.get(PINNED_CONNECTED_MODELS_SETTING_KEY)),
-        embedding = _pin_ids(stored.get(PINNED_EMBEDDING_MODELS_SETTING_KEY)),
+        pinned = _ids(stored.get(PINNED_MODELS_SETTING_KEY)),
+        connected = _ids(stored.get(PINNED_CONNECTED_MODELS_SETTING_KEY)),
+        embedding = _ids(stored.get(PINNED_EMBEDDING_MODELS_SETTING_KEY)),
     )
 
 
@@ -2738,35 +2726,21 @@ def update_pinned_models(
 
 
 @_account_settings_router.patch("/pinned-models", response_model = PinnedModelsResponse)
-def edit_pinned_models(
+def merge_pinned_models(
     payload: PinnedModelsPatch, current_subject: str = Depends(get_current_subject)
 ) -> PinnedModelsResponse:
-    """Applies each edit once, so an out-of-date browser cannot drop other devices' pins."""
-    from storage.studio_db import edit_app_settings
+    from storage.studio_db import compare_and_set_app_setting, get_app_setting
 
-    key = {
-        "pinned": PINNED_MODELS_SETTING_KEY,
-        "connected": PINNED_CONNECTED_MODELS_SETTING_KEY,
-        "embedding": PINNED_EMBEDDING_MODELS_SETTING_KEY,
-    }[payload.target]
-
-    def apply(stored: dict[str, Any]) -> dict[str, Any]:
-        applied = stored.get(APPLIED_PIN_EDITS_SETTING_KEY) or []
-        new = [edit for edit in payload.edits if edit.id not in applied]
-        if not new:
-            return {}
-        pins = _pin_ids(stored.get(key))
-        if pins is None:
-            # Never stored or lost, so start from the browser's list or its other pins would vanish.
-            pins = payload.order
-        return {
-            key: _apply_pin_edits(pins, payload.order, new),
-            APPLIED_PIN_EDITS_SETTING_KEY: [*applied, *(edit.id for edit in new)][
-                -MAX_APPLIED_PIN_EDITS:
-            ],
-        }
-
-    edit_app_settings([key, APPLIED_PIN_EDITS_SETTING_KEY], apply)
+    for key, change in (
+        (PINNED_MODELS_SETTING_KEY, payload.pinned),
+        (PINNED_CONNECTED_MODELS_SETTING_KEY, payload.connected),
+        (PINNED_EMBEDDING_MODELS_SETTING_KEY, payload.embedding),
+    ):
+        while change is not None:
+            stored = get_app_setting(key)
+            # False when another browser saved in between, so merge again.
+            if compare_and_set_app_setting(key, stored, _merge_pins(stored, change)):
+                break
     return _pinned_models_response()
 
 

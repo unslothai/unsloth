@@ -7683,35 +7683,6 @@ def upsert_app_settings(settings: dict[str, Any], *, read_back: bool = True) -> 
                 raise
 
 
-def edit_app_settings(keys: list[str], edit: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
-    """Saves what edit returns for the stored values of keys, inside one BEGIN IMMEDIATE so concurrent edits build on each other."""
-    conn = get_connection()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute(
-            f"SELECT key, value_json FROM app_settings WHERE key IN ({', '.join('?' * len(keys))})",
-            keys,
-        ).fetchall()
-        updates = edit({row["key"]: _json_loads(row["value_json"], None) for row in rows})
-        now = datetime.now(timezone.utc).isoformat()
-        conn.executemany(
-            """
-            INSERT INTO app_settings (key, value_json, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET
-                value_json = excluded.value_json,
-                updated_at = excluded.updated_at
-            """,
-            [(key, json.dumps(value), now) for key, value in updates.items()],
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
 def upsert_app_setting_map_entry(
     key: str,
     entry_key: str,

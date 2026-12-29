@@ -6,7 +6,7 @@ import test from "node:test";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const { store: storage } = installLocalStorageFake();
+installLocalStorageFake();
 
 const { pinKey, usePinnedModelsStore } = await import(
   "../src/features/model-picker/components/model-selector/pinned-models.ts"
@@ -38,27 +38,25 @@ const { repinExportedGgufAfterDelete } = loadWithStubs<
 );
 
 const pinned = () => usePinnedModelsStore.getState().pinned;
-const setPinned = (pins: string[]) => {
-  storage.set("unsloth_pinned_models", JSON.stringify(pins));
-  usePinnedModelsStore.setState({ pinned: pins });
-};
 
 test("deleting a favorited exported GGUF quant drops that quant's favorite", async () => {
-  setPinned([`${Q4}::Q8_0`, "other/repo"]);
+  usePinnedModelsStore.setState({ pinned: [`${Q4}::Q8_0`, "other/repo"] });
   onDisk = [Q4];
   await repinExportedGgufAfterDelete(Q4, "q8_0");
   assert.deepEqual(pinned(), ["other/repo"]);
 });
 
 test("the remaining favorites follow the export to its surviving file", async () => {
-  setPinned([Q8, `${Q8}::Q4_K_M`, `${Q8}::Q8_0`, "other/repo"]);
+  usePinnedModelsStore.setState({
+    pinned: [Q8, `${Q8}::Q4_K_M`, `${Q8}::Q8_0`, "other/repo"],
+  });
   onDisk = [Q4];
   await repinExportedGgufAfterDelete(Q8, "Q8_0");
   assert.deepEqual(pinned(), [Q4, `${Q4}::Q4_K_M`, "other/repo"]);
 });
 
 test("deleting the last quant drops every favorite of the export", async () => {
-  setPinned([Q4, `${Q4}::Q8_0`, "other/repo"]);
+  usePinnedModelsStore.setState({ pinned: [Q4, `${Q4}::Q8_0`, "other/repo"] });
   onDisk = ["/exports/run/checkpoint-2/other.Q8_0.gguf"];
   await repinExportedGgufAfterDelete(Q4, "Q4_K_M");
   assert.deepEqual(pinned(), ["other/repo"]);
@@ -67,14 +65,14 @@ test("deleting the last quant drops every favorite of the export", async () => {
 test("a Windows export keeps its surviving favorite", async () => {
   const old = String.raw`C:\exports\run\model.Q8_0.gguf`;
   const next = String.raw`C:\exports\run\model.Q4_K_M.gguf`;
-  setPinned([pinKey(old, "Q4_K_M")]);
+  usePinnedModelsStore.setState({ pinned: [pinKey(old, "Q4_K_M")] });
   onDisk = [next];
   await repinExportedGgufAfterDelete(old, "Q8_0");
   assert.deepEqual(pinned(), [pinKey(next, "Q4_K_M")]);
 });
 
 test("a failed listing drops the export's favorites instead of stranding them", async (t) => {
-  setPinned([`${Q8}::Q4_K_M`, "other/repo"]);
+  usePinnedModelsStore.setState({ pinned: [`${Q8}::Q4_K_M`, "other/repo"] });
   listingFails = true;
   t.after(() => {
     listingFails = false;
