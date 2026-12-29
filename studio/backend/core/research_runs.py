@@ -1640,7 +1640,6 @@ def _fit_document(
     sources: list[dict], text: str, room: int, catalog: str
 ) -> tuple[str, list[dict]]:
     fitted, read = "", []
-    # The second round makes room for the citations of the pages that fit in the first.
     for _ in range(2):
         fitted = _fit_attachments(
             [text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0
@@ -1678,9 +1677,9 @@ def _with_sources(text: str, sources: list[dict]) -> _Passages:
     return part
 
 
-def _without_documents(note: str | tuple[str, ...], document_ids: set[str]) -> Any:
+def _without_document(note: str | tuple[str, ...], doc_id: str) -> str | tuple[str, ...]:
     sources = getattr(note[-1], "sources", ())
-    kept = [source for source in sources if source.get("documentId") not in document_ids]
+    kept = [source for source in sources if source.get("documentId") != doc_id]
     if len(kept) == len(sources):
         return note
     passages = _passages_text([source for source in kept if source.get("kind") != "mcp"])
@@ -3885,7 +3884,6 @@ class ResearchSupervisor:
             document_source_catalog,
             _cut_messages(conversation_context),
             json.dumps(research_state, ensure_ascii = False),
-            _bounded_synthesis_evidence(notes),
         ]
         window = _prompt_char_budget(
             synthesis_max_tokens,
@@ -3907,13 +3905,12 @@ class ResearchSupervisor:
             )
             // 2,
         )
-        attachment_room = 0
+        file_room = note_cost = 0
         if attachments or documents:
-            attachment_room = (
-                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments))
-            )
+            file_room = (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments))
+            note_cost = _prompt_cost(_bounded_synthesis_evidence(notes))
         attachment_text = (
-            _fit_attachments(list(attachments), attachment_room, attachment_floor)
+            _fit_attachments(list(attachments), file_room - note_cost, attachment_floor)
             if attachments
             else ""
         )
@@ -3928,17 +3925,26 @@ class ResearchSupervisor:
         found_notes, found_catalog = notes, document_source_catalog
         texts, read_whole, cut_file = [], [], ()
         if documents:
-            unknown = window is None and _external_provider_run(_run_inference_request(run))
-            document_room = math.inf if unknown else max(attachment_room, attachment_floor)
-            document_room -= _prompt_cost(attachment_text)
+            if window is None and _external_provider_run(_run_inference_request(run)):
+                file_room = math.inf
+            used = _prompt_cost(attachment_text)
+            retrieved = {source.get("documentId") for source in document_sources}
             for text in sorted(documents, key = len):
+                doc_id = documents[text][0]["documentId"]
+                candidate, candidate_cost = notes, note_cost
+                if doc_id in retrieved:
+                    candidate = [_without_document(note, doc_id) for note in notes]
+                    candidate_cost = _prompt_cost(_bounded_synthesis_evidence(candidate))
                 more = _unlisted_citations(documents[text], found_catalog)
-                if (cost := _prompt_cost(text + more)) <= document_room:
-                    document_room -= cost
+                cost = _prompt_cost(text + more)
+                if used + cost <= max(file_room - candidate_cost, attachment_floor):
+                    notes, note_cost = candidate, candidate_cost
+                    used += cost
                     texts.append(text)
                     read_whole += documents[text]
             if documents_are_only_evidence and not texts:
                 shortest = min(documents, key = len)
+                document_room = max(file_room - note_cost, attachment_floor) - used
                 fitted, read_whole = _fit_document(
                     documents[shortest], shortest, int(document_room), found_catalog
                 )
@@ -3953,8 +3959,6 @@ class ResearchSupervisor:
             documents_block = _shield_untrusted(
                 f"\n\n### The user's documents\nKnowledge base:\n{documents_block}"
             )
-            whole_ids = {source["documentId"] for source in read_whole}
-            notes = [_without_documents(note, whole_ids) for note in notes]
 
         made_text = made_block = ""
 
