@@ -187,25 +187,8 @@ def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs
 
 
 def _set_padding_side(tokenizer, side):
-    inner = getattr(tokenizer, "tokenizer", tokenizer)
-    if not getattr(inner, "_unsloth_keep_padding_side", False):
+    if not getattr(getattr(tokenizer, "tokenizer", tokenizer), "_unsloth_keep_padding_side", False):
         tokenizer.padding_side = side
-        # A processor pads by its text tokenizer, which the SFT trainer sets to the right.
-        if hasattr(inner, "padding_side"):
-            inner.padding_side = side
-
-
-def _inner_padding_sides(model):
-    """The text tokenizers inside of saved processors: a generate() between training steps puts their side back."""
-    found, seen = [], set()
-    while model is not None and id(model) not in seen:
-        seen.add(id(model))
-        saved = getattr(model, "__dict__", {}).get("_saved_temp_tokenizer")
-        inner = getattr(saved, "tokenizer", None)
-        if hasattr(inner, "padding_side"):
-            found.append((inner, inner.padding_side))
-        model = getattr(model, "model", None)
-    return found
 
 
 def _generation_padding_side(config):
@@ -274,6 +257,7 @@ from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
@@ -3302,24 +3286,18 @@ def _generate_restoring_training_mode(generate):
             use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
         if not training and not use_gradient_checkpointing:
             attached = fp8_lora_attached(self)
-            sides = _inner_padding_sides(self)
             try:
                 return generate(self, *args, **kwargs)
             finally:
-                for tokenizer, side in sides:
-                    tokenizer.padding_side = side
                 if attached and not fp8_lora_attached(self):
                     reattach_fp8_lora_on_train(self)
         # After an eval callback, model.train() restores .training but not checkpointing or use_cache.
         state = None if training else eval_generate_state(self)
         if state is not None:
-            sides = _inner_padding_sides(self)
             try:
                 with keep_gguf_int8_codes(True):
                     return generate(self, *args, **kwargs)
             finally:
-                for tokenizer, side in sides:
-                    tokenizer.padding_side = side
                 restore_eval_generate_state(self, state, release_decode = False)
                 if _generic_decode_graphs._ATTR in self.__dict__:
                     # Kept decode graphs speed up an eval loop's next generate; free them only when training resumes.
@@ -7166,9 +7144,11 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    _generate_restoring_training_mode(
-                        with_generation_blas(
-                            generate_with_decode_promote(unsloth_base_fast_generate)
+                    keep_processor_padding_side(
+                        _generate_restoring_training_mode(
+                            with_generation_blas(
+                                generate_with_decode_promote(unsloth_base_fast_generate)
+                            )
                         )
                     ),
                     model,
@@ -8172,9 +8152,9 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                _set_padding_side(
-                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
-                )
+                side = _generation_padding_side(getattr(m, "config", None))
+                _set_padding_side(m._saved_temp_tokenizer, side)
+                set_processor_padding_side(m._saved_temp_tokenizer, side)
             m._flag_for_generation = True
 
         m = model
@@ -8231,6 +8211,7 @@ class FastBaseModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 _set_padding_side(m._saved_temp_tokenizer, "right")
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.

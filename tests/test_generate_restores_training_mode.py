@@ -27,7 +27,6 @@ def _lift(
         "FastBaseModel": types.SimpleNamespace(for_training = for_training),
         "generation_checkpointing_mode": _lift_mode(),
         "eval_generate_state": eval_state,
-        "_inner_padding_sides": lambda model: [],
         "restore_eval_generate_state": eval_restore,
         "keep_gguf_int8_codes": _keep_codes,
         "_generic_decode_graphs": types.SimpleNamespace(_ATTR = "_unsloth_generic_decode_graphs"),

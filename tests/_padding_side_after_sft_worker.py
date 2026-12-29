@@ -17,14 +17,22 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 _spoof.apply()
 
 
-@pytest.mark.parametrize("trained_with, checkpointing", [("processor", True), ("tokenizer", False)])
-def test_batches_after_training(tmp_path, trained_with, checkpointing):
+@pytest.mark.parametrize(
+    "loader, trained_with, checkpointing",
+    [
+        ("FastModel", "processor", True),
+        ("FastModel", "tokenizer", False),
+        ("FastLanguageModel", "processor", False),
+    ],
+)
+def test_batches_after_training(tmp_path, loader, trained_with, checkpointing):
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
-    from unsloth import FastModel
+    import unsloth
 
+    loader = getattr(unsloth, loader)
     options = dict(use_gradient_checkpointing = checkpointing)
-    model, processor = FastModel.from_pretrained(
+    model, processor = loader.from_pretrained(
         "trl-internal-testing/tiny-Gemma3ForConditionalGeneration",
         load_in_4bit = False,
         dtype = torch.float32,
@@ -32,7 +40,7 @@ def test_batches_after_training(tmp_path, trained_with, checkpointing):
         device_map = {"": "cpu"},
         **options,
     )
-    model = FastModel.get_peft_model(model, r = 4, finetune_vision_layers = False, **options)
+    model = loader.get_peft_model(model, r = 4, **options)
     tokenizer = processor.tokenizer
     trainer = SFTTrainer(
         model = model,
@@ -58,11 +66,25 @@ def test_batches_after_training(tmp_path, trained_with, checkpointing):
         rows.append(processor(text = prompts, padding = True)["attention_mask"][0])
         return [(row[0], row[-1]) for row in rows]
 
-    FastModel.for_inference(model)
-    assert first_row() == [(0, 1), (0, 1)]
-    FastModel.for_training(model)
-    assert first_row() == [(1, 0), (1, 0)]
-    # generate() inside of training puts the sides back.
-    model.eval()
+    left, right = [(0, 1)] * 2, [(1, 0)] * 2
+    loader.for_inference(model)
+    assert first_row() == left
     model.generate(input_ids = torch.tensor([[2, 5, 6]]), max_new_tokens = 1)
-    assert first_row() == [(1, 0), (1, 0)]
+    assert first_row() == left
+    loader.for_training(model)
+    assert first_row() == right
+
+    # generate() inside of training keeps the side of the batches, whatever it is and also when it fails.
+    for side, expected in (("right", right), ("left", left)):
+        for mode in (True, False):
+            for wrong in ({}, {"num_beams": -3}):
+                loader.for_training(model)
+                model.train(mode)
+                tokenizer.padding_side = side
+                try:
+                    model.generate(input_ids = torch.tensor([[2, 5, 6]]), max_new_tokens = 1, **wrong)
+                except (ValueError, RuntimeError, IndexError):
+                    assert wrong
+                else:
+                    assert not wrong
+                assert first_row() == expected, (side, mode, wrong)

@@ -8,10 +8,54 @@ import os
 import re
 import subprocess
 import sys
+import types
 
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _model(processor, **config):
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Module()
+    model.config = types.SimpleNamespace(**config)
+    model._saved_temp_tokenizer = processor
+    return model
+
+
+def _processor(side, **inner):
+    text = types.SimpleNamespace(padding_side = side, **inner)
+    return types.SimpleNamespace(padding_side = "left", tokenizer = text)
+
+
+@pytest.mark.parametrize("loader", ["FastModel", "FastLanguageModel"])
+def test_modes_switch_the_text_tokenizer(loader):
+    pytest.importorskip("torch")
+    loader = getattr(pytest.importorskip("unsloth"), loader)
+
+    def sides(processor, **config):
+        model, found = _model(processor, **config), []
+        for switch in (loader.for_inference, loader.for_inference, loader.for_training):
+            switch(model)
+            found.append(processor.tokenizer.padding_side)
+        assert "_unsloth_training_padding_side" not in vars(processor.tokenizer)
+        return found
+
+    assert sides(_processor("right")) == ["left", "left", "right"]
+    assert sides(_processor("left")) == ["left", "left", "left"]
+    assert sides(_processor("right"), is_encoder_decoder = True) == ["right"] * 3
+    assert sides(_processor("right", _unsloth_keep_padding_side = True)) == ["right"] * 3
+
+    # A processor without a tokenizer, and one whose tokenizer has no side (tiktoken, mistral-common).
+    for processor in (
+        types.SimpleNamespace(padding_side = "right"),
+        types.SimpleNamespace(padding_side = "right", tokenizer = object()),
+    ):
+        model = _model(processor)
+        loader.for_inference(model)
+        assert processor.padding_side == "left"
+        loader.for_training(model)
+        assert processor.padding_side == "right"
 
 
 def test_prompts_after_sft_are_padded_on_the_left():
