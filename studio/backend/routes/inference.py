@@ -30334,7 +30334,7 @@ async def openai_audio_translations(
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     if not model:
         return None
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve_for_stt
     from core.inference.stt_mtmd_sidecar import is_mtmd_model
 
     # Force only mtmd and audio.cpp ids; Whisper ids also work on Transformers.
@@ -30343,7 +30343,7 @@ def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     if looks_like_audio_cpp(model.strip()):
         return "audiocpp"
     try:
-        audio_cpp_model = resolve(model.strip(), network = False)
+        audio_cpp_model = resolve_for_stt(model.strip())
     except Exception:  # noqa: BLE001 - unreadable from the cache: leave the default
         audio_cpp_model = None
     if audio_cpp_model is not None and audio_cpp_model.transcribes:
