@@ -19334,7 +19334,7 @@ def _qwen4_long_chats_argv(
     free_mib: Optional[Sequence[int]],
     sm: Callable[[], Optional[int]],
 ) -> Optional[list[str]]:
-    """Two long chats on a 16 GB RTX 50: every prompt group takes about 620 MiB for a moment, which left 224 to 226 MiB free."""
+    """Two long chats on a 16 GB RTX 50: each prompt group briefly takes ~620 MiB, leaving 224-226 MiB free."""
     low, high = _KV_LEND_FREE_MIB_16
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     flags = ("--fit-target", "-fitt")
@@ -19356,7 +19356,7 @@ def _qwen4_long_chats_argv(
         or _last_flag_value(cmd, frozenset(flags)) != "992"
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
-        or sm() != 120  # last: it runs nvidia-smi
+        or sm() != 120  # last: runs nvidia-smi
     ):
         return None
     out = list(cmd)
@@ -19924,7 +19924,7 @@ _PROMPT_FREE_FLOORS = (
 # Chosen by the experts, not by the file name: with IQ4_XS among them the upload overlap for prompts skips layers.
 _QWEN4_SPILL_CHAIN_SWITCH = "UNSLOTH_QWEN4_SPILL_CHAIN"
 _QWEN4_SPILL_READERS = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
-# Experts of the embedded drafter included: UD-Q4_K_S has 18.5 GiB, UD-Q4_K_M 19.3 GiB.
+# Includes the embedded drafter's experts: UD-Q4_K_S 18.5 GiB, UD-Q4_K_M 19.3 GiB.
 _QWEN4_SPILL_EXPERT_BYTES = (18 << 30, 20 << 30)
 _QWEN4_SPILL_EXPERT_TYPES = frozenset(
     {_GGML_TYPE_IQ4_XS, _GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K}
