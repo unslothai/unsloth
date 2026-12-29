@@ -238,6 +238,7 @@ import {
   subscribeGenerationRecoveryTriggers,
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
+import { readUntilAnswered } from "./utils/read-until-answered";
 import { createAppliedHistory } from "./utils/applied-history";
 import { copyJson } from "./utils/json-values";
 import {
@@ -2736,6 +2737,13 @@ function useStudioRuntimeAdapters(
   const aui = useAui();
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [appliedHistory] = useState(() =>
     createAppliedHistory(getChatHistoryRevision, () => aui.thread().export().messages),
   );
@@ -3082,25 +3090,37 @@ function useStudioRuntimeAdapters(
         let loaded: Awaited<ReturnType<typeof readStoredChatMessages>> | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
+        const reportFailedLoad = (error: unknown) =>
+          toast.error(translate("chatComposer.toast.loadChatFailed"), {
+            id: `load-chat-${remoteId}`,
+            description: error instanceof Error ? error.message : undefined,
+            duration: 20_000,
+          });
         try {
-          const snapshot = await loadGenerationOverlaySnapshot(
-            remoteId,
-            getActiveChatGenerationRuns,
-            async (threadId) => {
-              loaded = await readStoredChatMessages(threadId);
-              return loaded.messages;
+          // Unread is not empty: a message sent now would hide the whole chat behind it.
+          const snapshot = await readUntilAnswered(
+            () =>
+              loadGenerationOverlaySnapshot(
+                remoteId,
+                getActiveChatGenerationRuns,
+                async (threadId) => {
+                  loaded = await readStoredChatMessages(threadId);
+                  return loaded.messages;
+                },
+              ),
+            () => mountedRef.current && !isChatThreadDeleted(remoteId),
+            (error) => {
+              completeLoad(undefined, remoteId);
+              reportFailedLoad(error);
             },
           );
+          toast.dismiss(`load-chat-${remoteId}`);
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
           if (!isExpectedBackgroundChatStorageError(error)) {
-            toast.error(translate("chatComposer.toast.loadChatFailed"), {
-              id: `load-chat-${remoteId}`,
-              description: error instanceof Error ? error.message : undefined,
-              duration: 20_000,
-            });
+            reportFailedLoad(error);
             throw error;
           }
           msgs = [];
