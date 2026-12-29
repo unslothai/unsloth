@@ -224,7 +224,6 @@ def _install() -> bool:
             _replay_through(client)
             return client
 
-        # Every offline window closes the shared client, also in the middle of a load.
         factory._studio_replay = True
         _http._GLOBAL_CLIENT_FACTORY = factory
     return _replay_through(get_session())
@@ -282,7 +281,6 @@ def _ask_for_files(session: _ChatSession, send: Callable, request: Any, kwargs: 
         raise OfflineModeIsEnabled("Hugging Face did not answer earlier in this load")
     ask = functools.partial(send, request, **kwargs)
     try:
-        # A name lookup keeps to no timeout of the client.
         response = _hub_read_with_deadline(ask, _HASTY_WAIT_SECONDS) if session.hasty else ask()
     except (TimeoutError, *(httpx.TransportError for httpx in httpx_modules())) as exc:
         session.unanswered(_is_timeout_error(exc))
@@ -405,12 +403,11 @@ def _write(session: _Session) -> None:
             and isinstance(session, _ChatSession)
             and not _on_disk(url, answer, repos[repo])
         ):
-            # Its download broke off, and the kept address has lost its signature.
             del answers[key]
             continue
         if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
             continue
-        # paths-info and trees name no commit: pin the one known now, else drop it; no later check could see its update.
+        # Pin unversioned listings so the background check can detect updates.
         on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
         if known := [*commits[asked], *on_disk]:
             answer["commit"] = known[0]
@@ -493,7 +490,7 @@ def replays_chat_load(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awa
         with _joined(opened) as session:
             response = await route(*args, **kwargs)
             if session is not None:
-                # Only a GGUF: the code and pickle checks of other models must ask every time.
+                # Other formats need live code and pickle checks.
                 session.complete = getattr(response, "is_gguf", False) is True
             return response
 
@@ -515,7 +512,6 @@ def _joined(session: Optional[_ChatSession]) -> Iterator[Optional[_ChatSession]]
     finally:
         _mine.reset(token)
         session.ended = True
-        # A load that asked nothing did not fail for an old answer.
         _settle(session, session.complete or not session.asked)
 
 
