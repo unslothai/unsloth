@@ -1281,6 +1281,18 @@ test("thinking chosen before the first question survives a reload, for that Comp
   assert.deepEqual([savedThinking("unasked"), savedThinking("unasked", "temperature")], [[true, false], [0.3, 0.3]]);
 });
 
+test("settings changed before the Compare was read outlive a reload when thinking is chosen after them", async () => {
+  const page = withDefault(await start(), true);
+  page.compare.openCompareSettings("unread");
+  page.type(FRENCH);
+  page.heat(0.3);
+  choose(page, "unread", "model2", false);
+  const reloaded = withDefault(await open(), true);
+  openSides(reloaded, "unread");
+  assert.deepEqual(reloaded.shown(), [FRENCH, 0.3]);
+  assert.deepEqual(askSides(reloaded, "unread"), [true, false]);
+});
+
 test("thinking chosen in another tab arrives here, but not over a newer choice", async () => {
   const page = withDefault(await start(), true);
   openSides(page, "tabs");

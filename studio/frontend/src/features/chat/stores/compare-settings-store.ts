@@ -451,8 +451,8 @@ if (typeof window !== "undefined") {
 function keep(pairId: string, edited = false): void {
   const unasked = !rows.get(pairId)?.size;
   if (unasked || readSlot(pairId)) {
-    const own = useCompareSettingsStore.getState().byPair[pairId];
-    writeSlot({ pairId, own, thinking: useCompareReasoningStore.getState().byPair[pairId] });
+    const { byPair, waiting } = useCompareSettingsStore.getState();
+    writeSlot({ pairId, own: byPair[pairId], waiting: waiting[pairId], thinking: useCompareReasoningStore.getState().byPair[pairId] });
   }
   if (unasked) return;
   clearTimeout(saveTimer);
