@@ -1495,6 +1495,8 @@ def _rtf_text(data: str) -> str:
                 flush()
                 ignorable = False
                 if deleted or hidden:
+                    if note_refs and note_refs[-1][1] == len(notes):
+                        note_refs.pop()
                     skip = True  # A note can reset character formatting with \plain.
                     continue
                 sink = []

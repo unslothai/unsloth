@@ -2296,6 +2296,11 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         (rb"Send to {\v Oldport or }{\v0 Pinehaven}", "Send to Pinehaven"),
         (rb"A\v1 x\'e9\u233?\~\emdash{\v0 B}y\plain C", "ABC"),
         (rb"A{\deleted\v0 x}{\v\deleted0 y{\chftn}{\footnote\plain Draft}}B", "AB"),
+        (
+            rb"A{\chftn}{\footnote First}B{\v{\v0\chftn}{\footnote Secret}}"
+            rb"C{\deleted{\deleted0\chftn}{\*\footnote Gone}}D{\chftn}{\footnote Last}",
+            "A[1]BCD[2]\n\nFootnotes\n[1] First\n[2] Last",
+        ),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
         (
@@ -2310,6 +2315,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         "hidden-run",
         "hidden-nested-reset",
         "hidden-and-deleted",
+        "skipped-footnote-references",
         "index-entries",
         "nested-cells",
         "deleted-footnote",
