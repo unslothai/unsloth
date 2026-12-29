@@ -294,9 +294,7 @@ def _document_here(scope: str, document: dict) -> Optional[str]:
     from core.rag import ingestion, store
     try:
         with closing(ingestion.rag_db.get_connection()) as conn:
-            return store.document_by_hash(
-                conn, scope, document.get("sha256"), document["filename"]
-            )
+            return store.document_by_hash(conn, scope, document.get("sha256"), document["filename"])
     except Exception:
         logger.warning("external_import_document_lookup_failed", exc_info = True)
         return None
