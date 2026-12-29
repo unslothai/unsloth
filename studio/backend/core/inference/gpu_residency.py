@@ -140,6 +140,13 @@ def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
 
 
 def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
+    if getattr(need, "text_encoder_mib", None):
+        with _sizing_lock:
+            return _read_card_weights_mib(owner, need, gpu)
+    return _read_card_weights_mib(owner, need, gpu)
+
+
+def _read_card_weights_mib(owner: str, need: dict, gpu: int) -> int:
     if _weights_place(owner) != "card":
         return 0
     weights = max(0, int(need[gpu]) - int(getattr(need, "headroom_mib", 0)))

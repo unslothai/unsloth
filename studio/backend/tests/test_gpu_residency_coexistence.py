@@ -463,11 +463,18 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         self.assertEqual(info["free_mib"], {0: FREE_80_20 + 3000})
 
     def test_own_record_does_not_add_back_a_streamed_text_encoder(self):
+        fenced = []
+
         def module(mib, device):
             weight = SimpleNamespace(
                 device = SimpleNamespace(type = device), numel = lambda: mib * MIB, element_size = lambda: 1
             )
-            return SimpleNamespace(parameters = lambda: [weight], buffers = lambda: [])
+
+            def parameters():
+                fenced.append(gr._sizing_lock.locked())
+                return [weight]
+
+            return SimpleNamespace(parameters = parameters, buffers = lambda: [])
 
         need = _need({0: 5000}, weights = 3000, headroom = 2000, kind = "image")
         need.text_encoder_mib = 1200
@@ -482,6 +489,7 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
                 _, info = self._check(_need({0: 1000}, kind = "other"), owner = arb.DIFFUSION)
                 self.assertEqual(info["free_mib"], {0: FREE_80_20 + on_card})
                 self.assertEqual(gr.media_owner_held_mib(arb.DIFFUSION), on_card)
+        self.assertTrue(fenced and all(fenced))
 
     def test_image_that_would_stream_is_denied(self):
         plan = MagicMock(return_value = "plan")
