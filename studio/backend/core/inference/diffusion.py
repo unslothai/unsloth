@@ -20408,6 +20408,7 @@ class DiffusionBackend:
         """Shared by the apply path and load-time bake, so the no-op / weight-only comparisons see identical tuples."""
         from core.inference import diffusion_lora
         from .diffusion_prequant import _LOCAL_FILES_ONLY
+        from .peft_names import adapter_names
 
         resolved = diffusion_lora.resolve_specs(
             specs,
@@ -20424,17 +20425,8 @@ class DiffusionBackend:
                 f"({', '.join(bad)}); use a .safetensors adapter, or the native engine."
             )
         # diffusers requires distinct adapter names; sanitized stems can collide.
-        uniq: list[tuple[str, str, float]] = []
-        seen: set[str] = set()
-        for r in resolved:
-            name = r.alias
-            n = 1
-            while name in seen:
-                n += 1
-                name = f"{r.alias}_{n}"
-            seen.add(name)
-            uniq.append((name, r.path, r.weight))
-        return tuple(uniq)
+        names = adapter_names(r.alias for r in resolved)
+        return tuple((name, r.path, r.weight) for name, r in zip(names, resolved))
 
     def _apply_loras_with_tp_view(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
