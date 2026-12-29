@@ -18666,6 +18666,36 @@ def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_INKLING2_GROUPS_SETS = (
+    ("LLAMA_MOE_LAYER_MAJOR_LOOP", "1"),
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    # 2 micro-batches: with 4 or 8 in a graph some replies change
+    ("LLAMA_MOE_LAYER_MAJOR_BATCH", "4096"),
+    ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "320"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+)
+# First build whose prompt loan skips layers moved to the compute buffer; older ones crashed at 24K tokens.
+_PROMPT_LEND_REPAIRED_MARKER = b"LLAMA_MOE_PROMPT_CHAIN_MOVED"
+
+
+def _inkling2_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        Path(last_flag_text(cmd, ("-m", "--model")) or "").name == _INKLING_HIP_W1_MODEL
+        and _extra_args_n_parallel(cmd, env) == 2
+        and not _args_run_a_draft_context(cmd, env)
+        and _lends_kv(env)
+        and _moe_cache_near_compute(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "2048"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _INKLING2_GROUPS_SETS)))
+    )
+
+
 def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # An explicit =on is handled by _cuda_pin_env and _hip_pin_env, not here.
     return (
@@ -20627,6 +20657,22 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({120}),
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
+    ),
+    # Timed for prompts of 12000+ tokens on an RTX 5060 Ti at PCIe 4.0 x8.
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _inkling2_prompt_groups,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "12000",
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = _INKLING2_GROUPS_SETS,
+        markers = (_PROMPT_LEND_REPAIRED_MARKER,),
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        max_link_gbps = 16.0,
     ),
     *(
         _PinOptIn(
