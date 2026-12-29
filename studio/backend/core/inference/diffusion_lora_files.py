@@ -68,7 +68,7 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 
 def read_lora_file(path: str) -> dict:
-    """Copied: an adapter in RAM must not follow a mapped file that the next checkpoint overwrites."""
+    """Not mapped: an adapter in RAM must not follow the file that the next checkpoint overwrites."""
     from safetensors.torch import load_file
 
     from .safetensors_pread import shared_memory_backend
@@ -320,7 +320,7 @@ def _file_read_into_memory(pipe: Any) -> Iterator[None]:
         return
 
     def own(value: Any) -> Any:
-        if isinstance(value, dict):  # the weights, and the alphas some pipelines return beside them
+        if isinstance(value, dict):
             return {k: own(v) for k, v in value.items()}
         return value.clone() if isinstance(value, torch.Tensor) else value
 

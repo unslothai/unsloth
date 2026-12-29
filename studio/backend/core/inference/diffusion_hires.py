@@ -618,7 +618,7 @@ def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
     if entry is None or entry[0] != key:
         return None
     if any(file_stamp(path) != stamp for path, stamp in entry[2].items()):
-        return None  # a LoRA file replaced under the same name: this base has the old one
+        return None
     base = _base_cache_copy(entry[1])
     base["warmup_render"] = False
     return base

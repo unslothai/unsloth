@@ -1555,7 +1555,7 @@ _BAD_HEADER_ERRORS = (
 
 
 def file_stamp(path: Any) -> Optional[tuple[int, int]]:
-    """Size and time: some network drives renumber files, and a new hard link moves ctime."""
+    """Size and mtime, not inode or ctime: network drives renumber inodes, and a new hard link moves ctime."""
     try:
         st = os.stat(path)
     except (OSError, ValueError):
@@ -1564,7 +1564,6 @@ def file_stamp(path: Any) -> Optional[tuple[int, int]]:
 
 
 def replaced_files(read: Optional[dict], paths: Iterable[str]) -> set[str]:
-    """Those of ``paths`` that changed since ``read`` (path -> file_stamp). An incomplete new file is refused."""
     changed = set()
     for path in dict.fromkeys(paths):
         then, now = (read or {}).get(path), file_stamp(path)
@@ -1583,7 +1582,6 @@ def replaced_files(read: Optional[dict], paths: Iterable[str]) -> set[str]:
 
 
 def refuse_rewritten(read: Optional[dict]) -> None:
-    """After a load: a file written meanwhile may have been read half old, half new."""
     for path, then in (read or {}).items():
         if file_stamp(path) not in (None, tuple(then)):
             raise LoraSelectionError(

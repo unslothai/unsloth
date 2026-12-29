@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The next checkpoint of a training under the same name: Generate at the same strength draws with the new file."""
-
 from __future__ import annotations
 
 import os
@@ -37,7 +35,6 @@ def _replace(
     by,
     how = "rename",
 ):
-    """``by`` becomes the new content of ``name``, a second later, by a rename or written over the old file."""
     path = folder / f"{name}.safetensors"
     then = path.stat().st_mtime_ns
     data = (folder / f"{by}.safetensors").read_bytes()
@@ -242,7 +239,6 @@ def test_saved_text_encodings_and_the_measured_room_belong_to_one_file(files):
 
 
 def test_an_adapter_in_ram_does_not_follow_its_file(files):
-    """A bf16 file is not converted: mapped, the live weights would be whatever is written into it."""
     path = files / "one.safetensors"
     for name in ("one", "two"):
         file = files / f"{name}.safetensors"

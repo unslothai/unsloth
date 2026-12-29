@@ -826,7 +826,6 @@ def _negative_prompt_guidance_threshold(family: DiffusionFamily) -> Optional[flo
     return None
 
 
-# ``{path: (size, mtime_ns)}`` of the adapter files a pipe holds, taken before they were read.
 _LORA_FILE_SIGS_ATTR = "_unsloth_lora_file_sigs"
 
 
@@ -842,9 +841,7 @@ def _record_lora_files(pipe: Any, loras: Any) -> None:
 
 
 def _replaced_lora_files(pipe: Any, loras: Any) -> set:
-    """A training may write its next checkpoint under the same name: same path and strength, other weights."""
     from .diffusion_lora import replaced_files
-
     read = getattr(pipe, _LORA_FILE_SIGS_ATTR, None)
     return replaced_files(read, [path for _name, path, _weight in loras])
 

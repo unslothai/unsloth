@@ -46,7 +46,6 @@ def enabled() -> bool:
 
 
 def lora_signature(pipe: Any) -> tuple:
-    # the stamp too: the next checkpoint under the same name can have another rank
     files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
     return tuple(
         sorted(
