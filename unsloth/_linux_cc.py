@@ -309,10 +309,12 @@ def python_headers_present() -> bool:
 
 
 def _use_installer_python_headers() -> None:
-    # Triton (3.2 and newer) only uses this variable as one more include folder for its C helper.
+    # Triton (3.2 and newer) only uses these two as more include folders for its C helper; a container may set one.
     include = python_include_dir()
     if include == _installer_python_headers():
-        os.environ.setdefault("TRITON_CUDART_PATH", include)
+        for name in ("TRITON_CUDART_PATH", "TRITON_CUDACRT_PATH"):
+            if os.environ.setdefault(name, include) == include:
+                break
 
 
 def _clear_triton_compiler_cache() -> None:
