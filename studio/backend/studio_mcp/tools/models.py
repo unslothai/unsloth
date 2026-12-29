@@ -13,6 +13,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from pydantic import Field
 
+from models.inference import ChatFitProfile
+
 from studio_mcp import profile
 from studio_mcp import loading, model_downloads, placement, problems, trained_models
 from studio_mcp.caller import Caller, current_caller
@@ -803,10 +805,14 @@ async def plan_load(
     hf_token: Optional[str] = None,
     gpu_layers: GpuLayers = None,
     kv_cache_type: KvCacheType = None,
+    fit_profiles: Annotated[
+        Optional[list[ChatFitProfile]], Field(min_length = 1, max_length = 12)
+    ] = None,
 ) -> PlanLoadResult:
     """Preview a load_model call (same arguments), or list a GGUF repo's quantizations, without loading or downloading.
     ``variants``: the quantizations, their size and whether each is downloaded. ``download_bytes``: still to download. ``est_gpu_bytes``: GPU memory of a downloaded GGUF chat model.
     ``would_evict``: the loaded models it would unload; an upper bound when ``would_evict_exact`` is false.
+    ``fit_profiles``: up to 12 full-offload GGUF profiles, each with a GPU ordinal, context, slots and cache type. Recommends the first fit when co-residency is enabled.
     ``would_refuse``: the load may be refused because Unsloth Studio is set to unload nothing; unload_model(kind="all"), alongside=true or device="cpu" avoid that."""
     caller = current_caller()
     catalog = _catalog_lookup(caller, model)
@@ -836,6 +842,7 @@ async def plan_load(
             hf_token = hf_token,
             gpu_layers = gpu_layers,
             kv_cache_type = kv_cache_type,
+            fit_profiles = fit_profiles,
         )
 
     try:

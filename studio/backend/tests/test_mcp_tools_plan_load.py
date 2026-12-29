@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import json
 
 import pytest
 from fastapi.responses import JSONResponse
@@ -192,6 +193,26 @@ def test_variants_sizes_and_the_gpu_estimate(monkeypatch):
         monkeypatch, _world("off", []), "plan_load", {"model": QWEN, "variant": "Q2_K"}
     )
     assert missing["isError"] is True and "no GGUF variant Q2_K" in missing["content"][0]["text"]
+
+
+def test_fit_profiles_are_forwarded_to_the_read_only_preview(monkeypatch):
+    profile = {"gpu_id": 1, "n_ctx": 8192, "n_parallel": 2, "cache_type_kv": "q8_0"}
+    world = _world("fit", [KEPT])
+
+    def preview(_request, body):
+        body = json.loads(body)
+        assert body["model_path"] == QWEN
+        assert body["gguf_variant"] == "Q4_K_M"
+        assert body["profiles"] == [profile]
+        return {
+            "multi_model_mode": "fit",
+            "recommended": profile,
+            "candidates": [{"profile": profile, "verdict": "fits", "reason": "fits"}],
+        }
+
+    world[("POST", "/api/inference/fit-preview")] = preview
+    plan = _plan(monkeypatch, world, {"model": QWEN, "fit_profiles": [profile]})
+    assert plan["fit_preview"]["recommended"] == profile
 
 
 def test_another_variant_of_a_resident_repo_is_a_new_load(monkeypatch):
