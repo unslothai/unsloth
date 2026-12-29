@@ -3922,7 +3922,6 @@ def _cached_revisions(
     active = False,
     **revisions,
 ):
-    """Real resolver over org/Vision-GGUF; the last revision is refs/main."""
     repo = tmp_path / "models--org--Vision-GGUF"
     (repo / "blobs").mkdir(parents = True)
     (repo / "refs").mkdir()
@@ -3933,7 +3932,6 @@ def _cached_revisions(
             (snapshot / f"vision-model-{quant}.gguf").write_bytes(b"GGUF weights")
         os.utime(snapshot, (1_000 * age, 1_000 * age))
         (repo / "refs" / "main").write_text(name)
-    # Only a cache that is not the active one is indexed by revision.
     caches = {"hf_cache_dir": tmp_path} if active else {"known_hf_caches": (tmp_path,)}
     _local_sources(monkeypatch, tmp_path, **caches)
     monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [tmp_path])
@@ -3984,7 +3982,6 @@ def test_repo_request_keeps_the_resident_and_a_new_file_reloads_it_unchanged(
     backend, recorder = _resident(monkeypatch, snapshots / "only", "Q8_0", api_loaded = api_loaded)
 
     _run_hook(requested)
-    # The second request takes the fast path, now that the alias is recorded.
     assert backend._openai_advertised_id == "org/Vision-GGUF"
     _run_hook(requested)
     assert recorder.calls == []
@@ -4011,7 +4008,6 @@ def test_bare_id_keeps_a_quant_that_only_an_older_revision_holds(
     _run_hook("org/Vision-GGUF")
     _run_hook("org/Vision-GGUF")
     assert [_launched(call) for call in recorder.calls] == [("old", "Q4_K_M", 8192, "q8_0")]
-    # Naming a quant still switches, without the other quant's launch settings.
     _run_hook("org/Vision-GGUF:Q8_0")
     assert _launched(recorder.calls[-1]) == ("new", "Q8_0", 0, None)
 
@@ -4034,7 +4030,6 @@ def test_a_revision_request_never_loads_another_revision(
         backend.is_loaded = False
         backend.model_identifier = None
     _run_hook(pinned)
-    # Another quant does not take the current one's launch settings.
     assert [_launched(call) for call in recorder.calls] == [(*expected, 0, None)]
 
 
@@ -4042,7 +4037,6 @@ def test_a_native_grant_load_records_no_companion_state(tmp_path):
     _repo, old, _newer = _vision_gguf_cache_repo(tmp_path)
     assert inference_route._load_companion_state(str(old), (), True) == ()
     assert inference_route._load_companion_state(str(tmp_path / "model.gguf"), (), False) == ()
-    # A pinned revision records itself, not its siblings.
     ((path, *_),) = inference_route._load_companion_state(str(old), (), False)
     assert Path(path).parent == old
 
@@ -4867,7 +4861,6 @@ def _index_quants(monkeypatch, load_path, loader_id, *variants):
         ("org/A-GGUF", ("UD-Q4_K_XL", "Q4_K_M"), "Q4_K_M"),
         ("org/A-GGUF:latest", ("UD-Q4_K_XL", "Q4_K_M"), "Q4_K_M"),
         ("org/A-GGUF:UD-Q4_K_XL", ("UD-Q4_K_XL", "Q4_K_M"), "UD-Q4_K_XL"),
-        # The freed quant was deleted meanwhile.
         ("org/A-GGUF", ("UD-Q4_K_XL",), "UD-Q4_K_XL"),
     ],
 )

@@ -10719,12 +10719,10 @@ def _path_load_companion_roots(model_identifier: str, native_grant_backed: bool)
 def _load_companion_state(
     model_identifier: str, roots: tuple[str, ...], native_grant_backed: bool
 ) -> tuple:
-    """A load without roots records its own snapshot, so a repo-id request can recognize it."""
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
         local_gguf_companion_state,
     )
-
     if not roots and model_identifier and not native_grant_backed:
         roots = local_gguf_companion_roots(model_identifier, repo_level = True)[:1]
     return local_gguf_companion_state(roots)
@@ -13087,7 +13085,6 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
 
 
 def _names_no_quant(requested: str) -> bool:
-    """True for a bare id or a non-quant tag such as ':latest'."""
     from core.inference.local_model_resolver import local_gguf_pinned_variant
     from core.inference.openai_auto_download import looks_like_quant, split_model_ref
 
@@ -13099,7 +13096,6 @@ def _names_no_quant(requested: str) -> bool:
 
 
 def _resolve_current_quant(requested: str, resolved: tuple, current) -> tuple:
-    """Keeps a bare id on the quant that is loaded or idle-freed, not the preferred one."""
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
         resolve_local_gguf_for_switch,
@@ -13121,7 +13117,6 @@ def _resolve_current_quant(requested: str, resolved: tuple, current) -> tuple:
         return resolved
     named = f"{split_model_ref(requested)[0]}:{current[1]}"
     found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
-    # The resolver may answer with another quant.
     if found and (found[1] or "").casefold() == current[1].casefold():
         return found
     if resolved[3:] != (True,):  # a request naming a revision must not leave it
@@ -14984,7 +14979,6 @@ async def _maybe_auto_switch_model(
                                 backend.model_identifier, backend.hf_variant, target_id, variant
                             )
                         ):
-                            # A new companion or revision reloads the same model: keep its launch.
                             stashed_intent = launch_to_replay(backend)
                         if stashed_intent is not None and target_is_gguf:
                             replay = _replay_load_kwargs(stashed_intent, override_kwargs)

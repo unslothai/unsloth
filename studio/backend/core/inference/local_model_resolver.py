@@ -957,9 +957,7 @@ def _sibling_revision_entries(raw_id: str, loader_id: str):
 
 
 def snapshot_holding_quant(snapshots, quant: str) -> Optional[tuple[str, str]]:
-    """The first snapshot folder with a complete copy of quant, and the quant as spelled there."""
     from types import SimpleNamespace
-
     for snapshot in snapshots:
         entry = _local_gguf_entry(snapshot, SimpleNamespace(path = snapshot), exact_snapshot = True)
         for variant in entry.variants if entry is not None else ():
