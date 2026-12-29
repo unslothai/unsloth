@@ -978,6 +978,9 @@ def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
             fn_kwargs = {"tokenizer": tokenizer},
             num_proc = num_proc,
             load_from_cache_file = False,
+            # In a cache file the second run would overwrite the first one's: one shard instead of
+            # two, and an error on Windows, where the first result still has the file open.
+            keep_in_memory = True,
         )
 
     with pytest.raises(RuntimeError, match = "constructor"):
@@ -985,6 +988,7 @@ def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
             wrapped = Hasher.hash(tokenizer)
             one, two = render(), render(num_proc = 2)
             raise RuntimeError("constructor")
+    assert two.data.column("text").num_chunks == 2, "one piece from each worker"
     assert one["text"][:] == two["text"][:] == [f"f{{'x': {i}}}" for i in range(4)]
     assert one._fingerprint == two._fingerprint
     # A cache written without the calls is never reused, and the next run hashes the same.

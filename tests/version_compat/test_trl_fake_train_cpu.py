@@ -221,6 +221,12 @@ def _skip_if_unsloth_refuses_grpo():
         pytest.skip(f"unsloth refuses GRPO on trl {trl.__version__} (< 0.20.0)")
 
 
+def _skip_if_rloo_takes_policies():
+    import trl
+    if "num_generations" not in trl.RLOOConfig.__dataclass_fields__:
+        pytest.skip("the RLOOTrainer of this TRL takes policies: no answer groups, no peft_config")
+
+
 def test_grpo_trains_on_cpu(tmp_path):
     _skip_if_unsloth_refuses_grpo()
     from datasets import Dataset
@@ -435,9 +441,7 @@ def test_group_trainers_evaluate_whole_groups(tmp_path, capsys, algo, config, ex
     if algo == "GRPO":
         _skip_if_unsloth_refuses_grpo()
     else:
-        import trl
-        if "num_generations" not in trl.RLOOConfig.__dataclass_fields__:
-            pytest.skip("the RLOOTrainer of this TRL takes policies and has no groups of answers")
+        _skip_if_rloo_takes_policies()
     trainer = _group_trainer(algo, tmp_path, **config)
     assert trainer.args.per_device_eval_batch_size == expected
     assert ("Evaluation compares all" in capsys.readouterr().out) == (expected != 4)
@@ -950,6 +954,10 @@ def _trainer_with_peft_config(
     from datasets import Dataset
     from peft import LoraConfig
 
+    if algo == "GRPO":
+        _skip_if_unsloth_refuses_grpo()
+    elif algo == "RLOO":
+        _skip_if_rloo_takes_policies()
     Config, Trainer = _trainer_classes(algo)
     model, tokenizer = _load_plain()
     turns = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "yes"}]

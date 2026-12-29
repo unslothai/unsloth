@@ -42,7 +42,10 @@ export function RunViewer({
         </output>
       }
     >
-      <span className="create-develop block size-full overflow-hidden">
+      <span
+        data-covered={tile.preview ? "" : undefined}
+        className="create-develop block size-full overflow-hidden"
+      >
         <img
           src={tile.preview ?? blank(tile.ratio)}
           alt=""
