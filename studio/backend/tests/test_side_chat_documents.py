@@ -92,6 +92,20 @@ def test_its_own_file_goes_whole_when_the_main_chats_does_not_fit(rag_conn):
         assert VOUCHER in found
 
 
+@pytest.mark.parametrize("mode", ["lexical", "hybrid", "dense"])
+@pytest.mark.parametrize("question", ["Summarize these files", "Summarize these three files"])
+def test_a_general_question_reaches_every_long_file_of_the_main_chat(rag_conn, mode, question):
+    _add(rag_conn, "side", "s", "gym.txt", GYM)
+    _add(rag_conn, "main", "m1", "handbook.txt", *_long(VOUCHER))
+    scope = {**SCOPE, "mode": mode}
+    found = _found("Summarize these files", scope)
+    assert GYM in found and 'source="handbook.txt"' in found
+    _add(rag_conn, "main", "m2", "rota.txt", *(f"Rota. {text}" for text in _long("Lena")))
+    found = _found(question, scope)
+    assert GYM in found
+    assert 'source="handbook.txt"' in found and 'source="rota.txt"' in found
+
+
 @pytest.mark.parametrize("window", [8_192, 32_768])
 def test_files_too_long_to_send_whole_are_searched(rag_conn, window):
     _add(rag_conn, "main", "m", "handbook.txt", *_long(VOUCHER))

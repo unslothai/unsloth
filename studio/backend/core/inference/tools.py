@@ -17978,12 +17978,14 @@ def _cover_thread_attachments(
     top_k,
     document_opening,
     ranked_thread_lead = None,
+    other_docs = 0,
 ):
     if not thread_docs or not 1 < len(thread_docs) <= top_k:
         return None
     from core.rag.document_query import requested_document_set_size
 
-    if requested_document_set_size(query) not in (0, len(thread_docs)):
+    counts = (0, len(thread_docs), len(thread_docs) + other_docs)
+    if requested_document_set_size(query) not in counts:
         return None
     if ranked_thread_lead is not None:
         lead_id = ranked_thread_lead.get("chunkId")
@@ -18156,16 +18158,32 @@ def _build_rag_autoinject(
                     {"scope_project_id": rag_scope["project_id"], "min_dense_score": floor}
                 )
             for companion in companions:
+                search = functools.partial(
+                    search_for_autoinject,
+                    query = query,
+                    **companion,
+                    top_k = top_k,
+                    context = context,
+                    # A long document may be shortened later by the stored text of its passages.
+                    column_names = not long_document,
+                )
                 try:
-                    proj = search_for_autoinject(
-                        query = query,
-                        **companion,
-                        top_k = top_k,
-                        context = context,
-                        # A long document may be shortened later by the stored text of its passages.
-                        column_names = not long_document,
-                        **_scope_retrieval_kwargs(rag_scope),
-                    )
+                    scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+                    proj = search(**scope_kwargs)
+                    if "scope_thread_id" in companion:
+                        if not proj and scope_kwargs["mode"] == "lexical":
+                            proj = search(mode = "hybrid")
+                        covered = _cover_thread_attachments(
+                            query,
+                            beside_thread_id,
+                            _thread_document_ids(beside_thread_id),
+                            proj[1] if proj else [],
+                            top_k,
+                            document_opening,
+                            other_docs = len({s.get("documentId") for s in sources}),
+                        )
+                        if covered:
+                            proj = (None, covered[0])
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("RAG retrieval beside a whole document failed: %s", exc)
                     proj = None
