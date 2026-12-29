@@ -16696,7 +16696,9 @@ def _present_file_title(raw: object) -> str:
 def _present_file_target(raw: str, workdir: str) -> "str | None":
     """Shares edit_file's resolver; containment always holds because the card's open/download goes
     through the sandbox route, which serves only the workdir, so a file outside it could not show."""
-    target, _reason, _local_copy = _resolve_under_workdir(raw, workdir, strip_habit_prefixes = True, contain = True)
+    target, _reason, _local_copy = _resolve_under_workdir(
+        raw, workdir, strip_habit_prefixes = True, contain = True
+    )
     return target
 
 
