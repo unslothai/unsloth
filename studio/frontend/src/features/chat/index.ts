@@ -101,7 +101,7 @@ export {
   type Preset,
 } from "./chat-settings-sheet";
 export {
-  pickedForModel,
+  latestModelPick,
   syncKeepModelsLoaded,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";

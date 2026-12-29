@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ParamSlider,
-  pickedForModel,
+  latestModelPick,
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
   useChatRuntimeStore,
@@ -85,19 +85,14 @@ export function ModelGenerationDefaults({
   const rememberedEntries = useChatRuntimeStore(
     useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
-  const newest = <K extends keyof PersistedInferenceParams>(key: K, explicitOnly = false) => {
-    let best = explicitOnly ? 0 : -1;
-    let result: PersistedInferenceParams[K] | undefined;
-    for (let i = 0; i < checkpointIds.length; i++) {
-      const value = rememberedEntries[i]?.[key];
-      if (value === undefined) continue;
-      const order = pickedForModel(checkpointIds[i], key);
-      if (order > best) {
-        best = order;
-        result = value;
-      }
+  const pick = (key: keyof PersistedInferenceParams) => latestModelPick(checkpointIds, key);
+  const newest = <K extends keyof PersistedInferenceParams>(key: K) => {
+    const latest = pick(key);
+    if (latest) {
+      const value = rememberedEntries[checkpointIds.indexOf(latest.id)]?.[key];
+      if (value !== undefined) return value;
     }
-    return result;
+    return rememberedEntries.find((entry) => entry?.[key] !== undefined)?.[key];
   };
   const rememberParamsPerModel = useChatRuntimeStore(
     (state) => state.rememberParamsPerModel,
@@ -125,10 +120,10 @@ export function ModelGenerationDefaults({
     () => ({}),
     [],
     () => ({
-      prompt: newest("systemPrompt", true),
-      variables: newest("systemVariables", true),
-      maxTokens: newest("maxTokens", true),
-      seed: newest("seed", true),
+      prompt: pick("systemPrompt")?.serial,
+      variables: pick("systemVariables")?.serial,
+      maxTokens: pick("maxTokens")?.serial,
+      seed: pick("seed")?.serial,
     }),
   );
   const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.values;

@@ -9,12 +9,12 @@ import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
-const { store: localStorageFake } = installLocalStorageFake();
+const { store: localStorageFake, fireWindowEvent } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { pickedForModel, useChatRuntimeStore } = await import(
+const { CROSS_WINDOW_EDIT_KEY, latestModelPick, useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const { mergeBackendRecommendedInference } = await import(
@@ -229,17 +229,48 @@ test("what Chat files for a model it leaves does not count as picked for that mo
   const chat = () => useChatRuntimeStore.getState();
   chat().setCheckpoint(next, null);
   assert.equal(chat().paramsByModel[left].systemPrompt, "for all chats");
-  assert.equal(pickedForModel(left, "systemPrompt"), 0);
+  assert.equal(latestModelPick([left], "systemPrompt"), undefined);
 
   chat().setCheckpoint(left, null);
   chat().setParams({ ...chat().params, systemPrompt: "for this model" });
   assert.equal(chat().paramsByModel[left].systemPrompt, "for this model");
-  assert.ok(pickedForModel(left, "systemPrompt"));
-  assert.equal(pickedForModel(left, "maxTokens"), 0);
+  const prompt = latestModelPick([left], "systemPrompt");
+  assert.ok(prompt);
+  assert.equal(latestModelPick([left], "maxTokens"), undefined);
 
   chat().setRememberParamsPerModel(false);
   chat().setParams({ ...chat().params, maxTokens: 512 });
-  assert.equal(pickedForModel(left, "maxTokens"), 0, "Chat does not write to the model with per-model memory off");
+  assert.equal(latestModelPick([left], "maxTokens"), undefined);
   chat().setRememberedParamsForModel(left, { maxTokens: 512 });
-  assert.ok(pickedForModel(left, "maxTokens") > pickedForModel(left, "systemPrompt"), "the later choice is the newer one");
+  assert.ok(latestModelPick([left], "maxTokens")!.serial > prompt.serial);
+});
+
+test("turning memory back on snapshots the global prompt without a new model pick", () => {
+  const id = "org/remember";
+  reset({ checkpoint: id }, { settingsHydrated: true });
+  const chat = useChatRuntimeStore.getState;
+  chat().setRememberedParamsForModel(id, { systemPrompt: "picked" });
+  const before = latestModelPick([id], "systemPrompt");
+  chat().setRememberParamsPerModel(false);
+  chat().setParams({ ...chat().params, systemPrompt: "global" });
+  chat().setRememberParamsPerModel(true);
+  assert.equal(chat().paramsByModel[id].systemPrompt, "global");
+  assert.equal(latestModelPick([id], "systemPrompt"), before);
+});
+
+test("a delayed snapshot edit cannot outrank a newer repo pick", () => {
+  const repo = "org/repo", snapshot = "/cache/snapshot";
+  reset({ checkpoint: repo }, { settingsHydrated: true });
+  const chat = useChatRuntimeStore.getState;
+  const delayed = JSON.stringify({
+    key: "inferenceParams", checkpoint: snapshot, revision: 100, nonce: 0.3,
+    raw: JSON.stringify({ systemPrompt: "older" }),
+  });
+  localStorageFake.set(CROSS_WINDOW_EDIT_KEY, delayed);
+  chat().setParams({ ...chat().params, systemPrompt: "newer" });
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: delayed });
+  assert.equal(chat().paramsByModel[snapshot].systemPrompt, "older");
+  assert.equal(chat().paramsByModel[repo].systemPrompt, "newer");
+  assert.equal(latestModelPick([repo, snapshot], "systemPrompt")?.id, repo);
+  assert.equal(latestModelPick([snapshot, repo], "systemPrompt")?.id, repo);
 });

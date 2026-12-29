@@ -663,16 +663,25 @@ function acceptEdit(key: string, order: EditOrder | undefined): boolean {
   return true;
 }
 
-const pickedModelKeys = new Map<string, number>();
+type ModelPick = EditOrder & { serial: number; id: string };
+const pickedModelKeys = new Map<string, ModelPick>();
 let picks = 0;
 
-function notePickedForModel(modelId: string | undefined, picked: PersistedInferenceParams): void {
-  for (const key of Object.keys(picked)) pickedModelKeys.set(`${modelId}:${key}`, ++picks);
+function notePickedForModel(id: string | undefined, picked: PersistedInferenceParams, order?: EditOrder): void {
+  if (!id) return;
+  const pick = { ...(order ?? { revision: editClock, nonce: 1 }), id, serial: ++picks };
+  for (const key of Object.keys(picked)) pickedModelKeys.set(`${id}:${key}`, pick);
 }
 
-/** Higher is newer; 0 for settings Chat filed by itself when it left the model. */
-export function pickedForModel(modelId: string, key: PersistedInferenceParamKey): number {
-  return pickedModelKeys.get(`${modelId}:${key}`) ?? 0;
+export function latestModelPick(ids: readonly string[], key: PersistedInferenceParamKey): ModelPick | undefined {
+  let latest: ModelPick | undefined;
+  for (const id of ids) {
+    const pick = pickedModelKeys.get(`${id}:${key}`);
+    if (!pick) continue;
+    if (!latest || (pick.revision - latest.revision || pick.nonce - latest.nonce ||
+        pick.serial - latest.serial) > 0) latest = pick;
+  }
+  return latest;
 }
 
 function observeEditClock(): void {
@@ -1261,6 +1270,7 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
 
   const state = useChatRuntimeStore.getState();
   const nextByModel = { ...state.paramsByModel };
+  observeEditClock();
   let changed = false;
   for (const [id, entry] of Object.entries(nextByModel)) {
     if (entry?.systemPrompt === prompt) {
@@ -4505,7 +4515,13 @@ function broadcastParamEdit(
   const shared = { ...values };
   delete shared.maxSeqLength;
   if (!hasKeys(shared) && !hasKeys(samplingHolds)) return;
-  if (useChatRuntimeStore.getState().rememberParamsPerModel) notePickedForModel(checkpoint, shared);
+  const order = nextEditOrder([
+    ...Object.keys(shared).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
+    ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
+    ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
+    ...(defaults ? ["activePreset"] : []),
+  ]);
+  if (useChatRuntimeStore.getState().rememberParamsPerModel) notePickedForModel(checkpoint, shared, order);
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
@@ -4515,12 +4531,7 @@ function broadcastParamEdit(
       samplingHolds,
       rememberedMaxTokens,
       checkpoint,
-      ...nextEditOrder([
-        ...Object.keys(shared).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
-        ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
-        ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
-        ...(defaults ? ["activePreset"] : []),
-      ]),
+      ...order,
     }),
   );
 }
@@ -7005,9 +7016,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
-      notePickedForModel(modelId, patch);
       // A connected-model save is private: fence only published notifications.
       observeEditClock();
+      notePickedForModel(modelId, patch);
       for (const key of Object.keys(patch)) {
         const barrier = { revision: editClock, nonce: 1 };
         acceptEdit(`model:${modelId}:${key}`, barrier);
@@ -8463,7 +8474,7 @@ function adoptParamsFromAnotherWindow(
         .map((key) => [key, samplingHolds[key]]))
     : undefined;
   if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
-  if (state.rememberParamsPerModel) notePickedForModel(checkpoint, received);
+  if (state.rememberParamsPerModel) notePickedForModel(checkpoint, received, order);
   if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
   const displayCap = windowSize ?? externalDisplayCap(checkpoint);

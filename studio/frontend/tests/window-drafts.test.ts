@@ -46,7 +46,7 @@ function makeWorld() {
   const failures = { portrait: false, sampling: false };
   const sampling: Record<string, Props> = {};
   const server: { writing?: Promise<void> } = {};
-  const picked: string[] = [];
+  const picked: { id: string; key: string }[] = [];
   const personas: string[] = [];
   const names = new Proxy({}, { get: (_t, name) => name });
   const nothing = () => undefined;
@@ -150,7 +150,12 @@ function makeWorld() {
   known["@/features/chat"] = {
     SystemPromptEditorDialog,
     ParamSlider: "ParamSlider",
-    pickedForModel: (id: string, key: string) => picked.lastIndexOf(`${id}:${key}`) + 1,
+    latestModelPick: (ids: string[], key: string) => {
+      for (let i = picked.length - 1; i >= 0; i--) {
+        const item = picked[i];
+        if (item.key === key && ids.includes(item.id)) return { id: item.id, serial: i + 1 };
+      }
+    },
     getPromptVariablesError: (raw: string) => load("features/chat/utils/prompt-variables.ts").getPromptVariablesError(raw),
     refreshContextUsage: async () => {},
     useChatRuntimeStore: chat,
@@ -472,7 +477,7 @@ const changeAll = async (view: View) => {
 };
 const pickInChat = (id: string, patch: Props) => {
   world.chat.setState((state: Props) => ({ paramsByModel: { ...state.paramsByModel, [id]: { ...state.paramsByModel[id], ...patch } } }));
-  for (const key of Object.keys(patch)) world.picked.push(`${id}:${key}`);
+  for (const key of Object.keys(patch)) world.picked.push({ id, key });
 };
 
 test("a model's default config page keeps every change until Save or Discard, for that model only", async () => {
@@ -585,6 +590,9 @@ test("turning per-model memory off or on leaves a change on a model's default co
   for (const rememberParamsPerModel of [false, true]) {
     await changeAll(await defaultsPage());
     world.chat.setState({ rememberParamsPerModel });
+    if (rememberParamsPerModel) {
+      world.chat.setState({ paramsByModel: { a: { systemPrompt: "global", systemVariables: "", maxTokens: 512, seed: null } } });
+    }
     const { prompt, variables, maxTokens, seed } = await shownDefaults(await defaultsPage());
     assert.deepEqual([prompt, variables, maxTokens, seed], [TYPED.prompt, TYPED.variables, TYPED.maxTokens, TYPED.seed]);
   }
