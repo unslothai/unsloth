@@ -1256,6 +1256,7 @@ def _flux3_split_names(key: str) -> list[str]:
 
 
 def _flux3_split_qkv_header(header: dict) -> dict:
+    """The engine has no qkv layer. The three names share A's bytes, which sd.cpp reads and strict safetensors refuses."""
     out: dict = {}
     for key, info in header.items():
         names = _flux3_split_names(key)

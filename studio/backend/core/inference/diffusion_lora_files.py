@@ -1141,14 +1141,14 @@ def _flux2_prefixed(key: str) -> str:
 
 
 def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
-    """Diffusers' names, strength folded in; None if diffusers reads the file. Its converter takes one prefix, no bare names or alphas."""
+    """None when diffusers reads the file: its converter takes one prefix, and neither bare names nor alphas."""
     from .diffusion_lora_changes import FLUX2_FAMILIES
 
     if family not in FLUX2_FAMILIES:
         return None
     keys = _source_keys(path if layers is None else layers)
     if any("lokr_" in k or "hada_" in k for k in keys):
-        return None
+        return None  # those carry their alphas to their own converter
     named = [_flux2_prefixed(k) for k in keys]
     native = [k for k in named if k.startswith("diffusion_model.")]
     if not (
