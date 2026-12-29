@@ -18724,7 +18724,6 @@ def _pinned_create_connection(addresses, origin = None):
             raise OSError(f"{origin} did not resolve here and no proxy took it")
 
         port = address[1]
-        # Room for a second per address in both passes, however many there are.
         dial_budget = max(_SEARCH_CONNECT_TIMEOUT, 2 * _PINNED_DIAL_TIMEOUT * len(addresses))
         expiry = None if timeout is None else time.monotonic() + min(timeout, dial_budget)
         probe_timeout = (
