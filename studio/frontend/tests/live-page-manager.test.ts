@@ -294,11 +294,12 @@ test("enabling the network never starts a page online without Run", async () => 
   assert.equal(a.page.view().frame?.network, false);
 });
 
-test("a remembered network preference and a queued page both wait for Run", async () => {
+test("neither a remembered preference nor a queued offline Run starts an online page", async () => {
   const w = world();
   const a = w.open("a");
-  const b = w.open("b");
+  const b = w.open("b", { startsItself: false });
   await w.pass(10);
+  b.page.run();
   w.allowNetwork();
   const c = w.open("c");
   await w.pass(3 * START_MS);

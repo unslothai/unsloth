@@ -471,8 +471,9 @@ export function createPageManager(deps: PageManagerDeps) {
     tickSoon();
   });
   network.subscribe(() => {
+    // Restarting a frame can immediately dequeue a different page.
+    for (const page of pages) if (!page.python) page.clicked = false;
     for (const page of [...pages]) {
-      if (!page.python && !page.frame) page.clicked = false;
       if (!page.frame || page.python || page.frame.network === network.allowed()) continue;
       putBack(page);
       tryToStart(page);
