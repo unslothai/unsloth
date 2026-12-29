@@ -800,7 +800,7 @@ def _gst_mount(tmp_path, name, **kwargs):
 
 
 def test_every_launch_names_the_media_plugins_the_same_way(tmp_path):
-    """GStreamer loads every plugin again when their path or its list changes, for 10 to 20 s (#27739)."""
+    """GStreamer loads every plugin again when their path or its list changes (#27739)."""
 
     cache = tmp_path / "cache"
     launches = [
@@ -830,6 +830,9 @@ def test_another_bundle_gets_another_media_plugin_list(tmp_path):
     assert before.read_bytes() == b"list"
     other = cache / "unsloth-studio/other.txt"
     other.write_text("kept", encoding = "utf-8")
+
+    # What cannot be deleted must not stop the app from starting.
+    (cache / "unsloth-studio/gstreamer-folder").mkdir()
 
     new = _gst_mount(tmp_path, "mount-new")
     os.utime(new / "usr/lib/libgstreamer-1.0.so.0", (1_800_000_000, 1_800_000_000))

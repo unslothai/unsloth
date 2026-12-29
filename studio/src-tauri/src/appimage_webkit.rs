@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 /// AppRun runs the unbundled binary copy with this to probe the host's WebKitGTK.
 pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
 /// The app runs itself with this to have GStreamer list its plugins ahead of their first use.
-pub const PLUGIN_LIST_FLAG: &str = "--unsloth-gst-plugin-list";
-/// Set by AppRun to a file whose name changes with the bundled GStreamer and the host's libraries.
+#[cfg(target_os = "linux")]
+const PLUGIN_LIST_FLAG: &str = "--unsloth-gst-plugin-list";
+/// Set by AppRun.
 #[cfg(target_os = "linux")]
 const PLUGIN_LIST_ENV: &str = "GST_REGISTRY_1_0";
 /// Set by AppRun to `host` or `bundled`.
@@ -137,7 +138,7 @@ pub fn run_probe() -> Option<i32> {
     Some(0)
 }
 
-/// Loading some 240 plugins takes 10 to 20 s, on the window's main thread if a page asks for media first.
+/// Otherwise the first page that asks for media blocks the window while every plugin loads.
 #[cfg(target_os = "linux")]
 pub fn run_plugin_list() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
@@ -169,17 +170,15 @@ pub fn run_plugin_list() -> Option<i32> {
 
 #[cfg(target_os = "linux")]
 fn missing_plugin_list(env: impl Fn(&str) -> Option<OsString>) -> bool {
-    bundled_runtime(&env)
-        && env(PLUGIN_LIST_ENV).is_some_and(|list| !Path::new(&list).exists())
+    bundled_runtime(&env) && env(PLUGIN_LIST_ENV).is_some_and(|list| !Path::new(&list).exists())
 }
 
-/// After an update of the app or of the host's libraries, make the new list in the background.
 #[cfg(target_os = "linux")]
 pub fn list_plugins_in_background() {
     if !missing_plugin_list(|name| std::env::var_os(name)) {
         return;
     }
-    // The thread outlives its child, whose parent-death signal follows this thread.
+    // The child's parent-death signal follows this thread, so it must wait for the child.
     let _ = std::thread::Builder::new()
         .name("gst-plugin-list".to_string())
         .spawn(|| {
@@ -194,7 +193,9 @@ pub fn list_plugins_in_background() {
                     .status()
             });
             match made {
-                Ok(status) if status.success() => log::info!("Listed the bundled GStreamer plugins"),
+                Ok(status) if status.success() => {
+                    log::info!("Listed the bundled GStreamer plugins")
+                }
                 other => log::warn!("Could not list the bundled GStreamer plugins: {other:?}"),
             }
         });
@@ -357,9 +358,16 @@ mod tests {
         let path = list.to_str().unwrap();
         let bundled = [(APPIMAGE, "/tmp/Unsloth.AppImage"), (PLUGIN_LIST_ENV, path)];
         assert!(missing_plugin_list(env(&bundled)));
-        assert!(!missing_plugin_list(env(&bundled[..1])), "AppRun set no list");
+        assert!(
+            !missing_plugin_list(env(&bundled[..1])),
+            "AppRun set no list"
+        );
         assert!(!missing_plugin_list(env(&bundled[1..])), "not an AppImage");
-        assert!(!missing_plugin_list(env(&[bundled[0], bundled[1], (MODE_ENV, "host")])));
+        assert!(!missing_plugin_list(env(&[
+            bundled[0],
+            bundled[1],
+            (MODE_ENV, "host")
+        ])));
         std::fs::write(&list, b"x").unwrap();
         assert!(!missing_plugin_list(env(&bundled)));
         std::fs::remove_dir_all(&folder).unwrap();

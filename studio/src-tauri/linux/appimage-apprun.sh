@@ -156,17 +156,17 @@ if [ "$unsloth_webkit_mode" = bundled ]; then
       unsloth_stale_mount="$(sed -n 's|^[[:space:]]*<dir>\(.*\)/usr/share/unsloth/fonts</dir>.*|\1|p' \
         "$unsloth_stale" 2>/dev/null | head -1 |
         sed -e 's,&lt;,<,g' -e 's,&gt;,>,g' -e 's,&amp;,\&,g')"
-      [ -n "$unsloth_stale_mount" ] && [ -d "$unsloth_stale_mount" ] || rm -f "$unsloth_stale"
+      [ -n "$unsloth_stale_mount" ] && [ -d "$unsloth_stale_mount" ] || rm -f "$unsloth_stale" 2>/dev/null || :
     done
     unset unsloth_stale unsloth_stale_mount
   fi
   export FONTCONFIG_FILE
   unset unsloth_fonts_appdir unsloth_fonts_template unsloth_fonts_state
 
-  # GStreamer keeps its plugin list by path, and the mount path is new at each launch: it would load
-  # every plugin again, for 10 to 20 s. The app and WebKit's helpers run in $APPDIR/usr (see below).
+  # GStreamer reloads every plugin when its path changes, and each launch has a new mount path.
+  # The app and WebKit's helpers run in $APPDIR/usr (see below).
   unsloth_gst_state="${XDG_CACHE_HOME:-${HOME:-}/.cache}/unsloth-studio"
-  # A plugin that did not load stays off the list, so look again once the system's libraries change.
+  # A plugin that did not load stays off the list until the system's libraries change.
   unsloth_gst_stamp="$(stat -L -c %Y-%s "$APPDIR/usr/lib/libgstreamer-1.0.so.0" /etc/ld.so.cache 2>/dev/null |
     tr '\n' _)"
   if [ -d "$APPDIR/usr/lib/gstreamer-1.0" ] && [ -n "$unsloth_gst_stamp" ] &&
@@ -176,7 +176,7 @@ if [ "$unsloth_webkit_mode" = bundled ]; then
     GST_REGISTRY_1_0="$unsloth_gst_state/gstreamer-$unsloth_gst_stamp.bin"
     export GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_PATH_1_0 GST_REGISTRY_1_0
     for unsloth_stale in "$unsloth_gst_state"/gstreamer-*; do
-      [ "$unsloth_stale" = "$GST_REGISTRY_1_0" ] || rm -f "$unsloth_stale"
+      [ "$unsloth_stale" = "$GST_REGISTRY_1_0" ] || rm -f "$unsloth_stale" 2>/dev/null || :
     done
     unset unsloth_stale
   fi
