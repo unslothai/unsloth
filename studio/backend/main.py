@@ -2759,7 +2759,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
-        # A WAV recording is read without PyAV, whose native files Windows may refuse.
+        # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
         "wav_dictation": smart_app_control_is_on(),
     }
     if snapshot is not None:

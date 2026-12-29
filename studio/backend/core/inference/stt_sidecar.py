@@ -1309,7 +1309,6 @@ def _av_open(av, source, **extra):
 
 
 def plain_wav(audio: bytes) -> Optional[memoryview]:
-    """The samples of a 16 kHz mono 16-bit WAV, which need no PyAV; None for all other audio."""
     try:
         with wave.open(io.BytesIO(audio)) as clip:
             layout = (clip.getnchannels(), clip.getsampwidth(), clip.getframerate())
