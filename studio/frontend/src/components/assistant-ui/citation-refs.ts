@@ -323,6 +323,12 @@ function unknownMarks(marks: string, known: ReadonlySet<number>): string {
   return left === "()" ? "" : left;
 }
 
+function literalRefs(mark: string): string[] {
+  return /^\[\d[\d\s,;]*\]$/.test(mark)
+    ? mark.slice(1, -1).split(/[,;]/).map((n) => `[${Number(n)}]`)
+    : [mark];
+}
+
 function belongsToText(
   before: string,
   after: string,
@@ -338,8 +344,9 @@ function belongsToText(
     if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
     if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
     if (/[\w)\]]\((?:[^()]*,)?[ \t]*$/.test(before)) return true;
-    if (/[\p{L}\p{N}_-]$/u.test(before) && /^[ \t]*[+\-*/%&|^<>?:]{0,3}=/.test(after))
+    if (/[\p{L}\p{N}_-]$/u.test(before) && /^[ \t]*(?:[+\-*/%&|^<>?:]{0,3}=|[+\-*/%&|^<>][ \t]*[\w(])/.test(after))
       return true;
+    if (/[\w)\]][ \t]*[+\-*/%&|^<>=][ \t]*\w+$/.test(before)) return true;
     const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
     if (
       ext &&
@@ -357,7 +364,7 @@ function belongsToText(
     return false;
   if (attached || !inFiles.size) return attached;
   for (const [mark] of marks.matchAll(MARKER))
-    if (inFiles.has(mark)) return true;
+    if (literalRefs(mark).some((ref) => inFiles.has(ref))) return true;
   return false;
 }
 
@@ -372,8 +379,9 @@ export function withoutSourceMarks(
   const indices = new Map<string, Set<string>>();
   for (const { text } of passages) {
     for (const [token, name, suffix] of text.matchAll(FILE_REF)) {
-      if (!name) inFiles.add(token);
-      else {
+      if (!name) {
+        for (const ref of literalRefs(token)) inFiles.add(ref);
+      } else {
         const seen = indices.get(name) ?? new Set<string>();
         seen.add(suffix);
         indices.set(name, seen);
