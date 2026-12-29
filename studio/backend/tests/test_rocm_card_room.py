@@ -40,6 +40,12 @@ class _Card:
         monkeypatch.delenv(R.ROOM_ENV, raising = False)
         monkeypatch.setattr(R, "_LIMITED", {})
         monkeypatch.setattr(R, "_OUTSIDE", {})
+        monkeypatch.setattr(R, "_THREAD", threading.local())
+        self.made = []  # [data type, limit] of each multiplication that makes a handle
+        monkeypatch.setattr(
+            torch, "ones", lambda _shape, device, dtype: SimpleNamespace(dtype = dtype, device = device)
+        )
+        monkeypatch.setattr(torch, "mm", lambda a, _b: self.made.append((a.dtype, self.fraction)))
         self.late, self.now = (
             [],
             0.0,
@@ -274,6 +280,68 @@ def test_the_first_clip_with_a_swapped_lora_leaves_room(card):
     assert [_limited(card, state) for _ in range(3)] == [True, False, False]
 
 
+def test_each_thread_makes_its_library_handles_while_the_card_has_room(card):
+    """rocBLAS asked for 25 MiB in the second picture; a full card did not have them, and the server ended."""
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    for _ in range(R._FIRST_RENDERS + 2):
+        _limited(card, state)
+    assert [dtype for dtype, _ in card.made] == [torch.bfloat16, torch.float64]
+    assert not _limited(card, state)
+    card.fill()
+    worker = threading.Thread(target = lambda: _limited(card, state))
+    worker.start()
+    worker.join()
+    assert len(card.made) == 4 and all(limit < 1.0 for _, limit in card.made)
+    assert card.emptied and card.fraction == 1.0
+
+
+def test_a_handle_that_cannot_be_made_never_stops_a_render(card, monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(torch, "mm", fail)
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    assert _limited(card, state)
+
+
+def _kept_layers(card, monkeypatch, layers):
+    from core.inference import diffusion_memory
+
+    left = [layers]
+
+    def release(
+        pipe,
+        need_mib,
+        logger = None,
+        **_kwargs,
+    ):
+        left[0] = max(0, left[0] - 1)
+
+    monkeypatch.setattr(diffusion_memory, "resident_group_mib", lambda _pipe: 900 * left[0])
+    monkeypatch.setattr(diffusion_memory, "release_resident_groups", release)
+    return left
+
+
+def test_layers_stream_only_after_the_whole_card_was_not_enough(card, monkeypatch):
+    left = _kept_layers(card, monkeypatch, 2)
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    assert not R.stream_more(state)
+    with R.render_room(state):
+        assert not R.stream_more(state) and left == [2]
+        assert R.give_up("cuda") and R.stream_more(state) and left == [1]
+    with R.render_room(state):  # the next picture of this load
+        assert R.stream_more(state) and left == [0] and not R.stream_more(state)
+
+
+def test_a_decode_or_another_card_does_not_stream_layers(card, monkeypatch):
+    left = _kept_layers(card, monkeypatch, 2)
+    state = _second_clip(card)
+    with R.render_room(state):
+        assert R.lift_for_decode(state) and not R.stream_more(state)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
+    assert not R.stream_more(state) and left == [2]
+
+
 def test_a_pass_inside_a_picture_does_not_use_up_the_first_renders(card):
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
     for _ in range(R._FIRST_RENDERS + 1):
@@ -456,6 +524,18 @@ def test_a_picture_that_ran_out_is_rendered_once_more_at_its_size(
     out = backend.generate(prompt = "p", seeds = seeds)
     assert out["seeds"] == seeds and pipe.seeds == [seeds, seeds]
     assert 1 in emptied
+
+
+def test_a_picture_takes_the_whole_card_before_it_streams_layers(
+    fake_runtime, tmp_path, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(R, "give_up", lambda device: asked.append("card") or len(asked) == 1)
+    monkeypatch.setattr(R, "stream_more", lambda state, logger = None: asked.append("layers") or True)
+    backend, pipe = _load_zimage_backend(tmp_path), _FullCardPipe(3)
+    object.__setattr__(backend._state, "pipe", pipe)
+    assert backend.generate(prompt = "p", seed = 7)["seeds"] == [7]
+    assert asked == ["card", "card", "layers", "card", "layers"] and pipe.seeds == [[7]] * 4
 
 
 def test_a_second_out_of_memory_is_the_users_error(fake_runtime, tmp_path, monkeypatch):

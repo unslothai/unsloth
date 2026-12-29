@@ -23435,8 +23435,20 @@ class DiffusionBackend:
                                 and not cancel.is_set()
                                 and q21_host_prefix.give_up_room(state.pipe)
                             )
-                            if less_kept or (
-                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                            whole_card = (
+                                not less_kept
+                                and oom
+                                and not cancel.is_set()
+                                and rocm_card_room.give_up(state.device)
+                            )
+                            if (
+                                less_kept
+                                or whole_card
+                                or (
+                                    oom
+                                    and not cancel.is_set()
+                                    and rocm_card_room.stream_more(state, logger)
+                                )
                             ):
                                 from .image_request_batching import _drop_tracebacks
 
@@ -23463,6 +23475,8 @@ class DiffusionBackend:
                                     "and values in system memory"
                                     if less_kept
                                     else "diffusion.rocm_room: out of memory; once more on the whole card"
+                                    if whole_card
+                                    else "diffusion.rocm_room: out of memory; once more with fewer layers on the card"
                                 )
                                 continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
