@@ -44,6 +44,7 @@ interface PlatformState {
   serverUrl: string | null;
   secure: boolean;
   toolCallsPaused: boolean;
+  wavDictation: boolean;
   lanUrls: string[];
   fetched: boolean;
   verdictStale: boolean;
@@ -81,6 +82,7 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   serverUrl: null,
   secure: false,
   toolCallsPaused: false,
+  wavDictation: false,
   lanUrls: [],
   fetched: false,
   verdictStale: false,
@@ -270,6 +272,7 @@ async function readHealth(
         server_url?: string | null;
         secure?: boolean;
         tool_calls_paused?: boolean;
+        wav_dictation?: boolean;
         hf_endpoint?: string;
         hf_datasets_server?: string;
         hub_source?: string;
@@ -356,6 +359,7 @@ async function readHealth(
         serverUrl: data.server_url ?? null,
         secure: data.secure ?? false,
         toolCallsPaused: data.tool_calls_paused === true,
+        wavDictation: data.wav_dictation === true,
         // A deferred reply stays unfetched so later reads can settle it.
         fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),

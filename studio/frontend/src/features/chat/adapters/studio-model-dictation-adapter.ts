@@ -10,6 +10,7 @@ import {
   type AudioCppRuntimeStatus,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
 import { listGgufVariants } from "@/features/hub/inventory/api";
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -798,7 +799,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         chunks: [],
         startedAt: performance.now(),
         voiced: false,
-        recorder: createAudioRecorder(stream, mimeType),
+        recorder: createAudioRecorder(
+          stream,
+          mimeType,
+          !usesExternalEndpoint && usePlatformStore.getState().wavDictation,
+        ),
       };
       currentSeg = seg;
       silenceMs = 0;

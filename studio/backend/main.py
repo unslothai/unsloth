@@ -2746,6 +2746,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     device_type = platform_map.get(sys.platform, sys.platform)
     # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
+    from utils.code_integrity import smart_app_control_is_on
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2758,6 +2759,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
+        # A WAV recording is read without PyAV, whose native files Windows may refuse.
+        "wav_dictation": smart_app_control_is_on(),
     }
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
