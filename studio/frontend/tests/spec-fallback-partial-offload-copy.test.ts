@@ -3,20 +3,19 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// The helper lives in a .tsx this runner cannot import, so it is read as source.
 const settings = readSrc("features/chat/chat-settings-sheet.tsx");
 
 test("the Hybrid Mamba partial-offload stand-down has its own notice", () => {
   const branch = settings.match(
-    /case "mtp_partial_offload":[\s\S]*?return "([^"]+)";/,
+    /case "mtp_partial_offload":[\s\S]*?return translate\("([^"]+)"\);/,
   );
   assert.ok(branch, "specFallbackMessage has no mtp_partial_offload case");
 
-  // The default case blames the llama.cpp build; Auto hits this on builds that support MTP.
-  const copy = branch[1];
+  const copy = enText(branch[1]);
   assert.doesNotMatch(copy, /llama\.cpp|update/i);
   assert.match(copy, /Settings/);
 
@@ -35,7 +34,6 @@ test("the forced-ngram stand-down reaches the settings notice", () => {
   assert.ok(gate, "showSpecFallback moved");
   assert.match(gate[0], /speculativeType === "ngram"/);
 
-  // ngram-mod opens no drafter, so the requested mode must be tested before spec_drafter_kind.
   const label = settings.match(
     /const speculativeDrafterLabel:[\s\S]*?;\n/,
   );

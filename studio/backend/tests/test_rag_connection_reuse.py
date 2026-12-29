@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""rag_db.reuse_connections(): one connection per thread inside a block, with every caller's commit
-and close keeping its meaning, and linked-folder sync using it without changing what is durable."""
-
 from __future__ import annotations
 
 import os
@@ -220,7 +217,6 @@ def test_folder_sync_reuses_connections_and_commits_each_file(
     monkeypatch.setattr(rag_db.sqlite_gate, "connect", counting_connect)
     assert _run(folder["id"])["status"] == "completed"
     attach_opens = len(opens)
-    # Base opens ~14 per file, head ~3.
     assert attach_opens < 12 * 8
 
     # Metadata-only changes: each file's row must be committed before the next file starts.
@@ -246,12 +242,11 @@ def test_folder_sync_reuses_connections_and_commits_each_file(
     opens.clear()
     assert _run(folder["id"])["status"] == "completed"
     assert durable == [10**18] * 12
-    # Base opens 4 per file, head 3.
     assert len(opens) < 20 + 12 * 4 - 6
 
 
 def test_release_reused_closes_only_an_idle_shared_connection(rag_home):
-    rag_db.release_reused()  # outside a block: nothing to do
+    rag_db.release_reused()
     with rag_db.reuse_connections():
         held = rag_db.get_connection()
         rag_db.release_reused()
@@ -319,7 +314,7 @@ def test_folder_sync_holds_no_handle_while_waiting_statting_or_copying(
             if owner == me and id(conn) not in keepers and not _closed(conn)
         )
 
-    # Probes sit inside the file work (after each helper's release), counting this thread's open handles.
+    # Probes run inside file work, after each helper's release, counting this thread's handles.
     seen = {
         "wait": [],
         "reappeared": [],
@@ -338,7 +333,7 @@ def test_folder_sync_holds_no_handle_while_waiting_statting_or_copying(
 
     probe("wait", folder_sync.wait)
     probe("reappeared", folder_sync.PurePosixPath)
-    # A wrapper around _snapshot runs before the helper's own release, as a slow copy start would.
+    # Wrapping _snapshot runs before the helper's own release, as a slow copy start would.
     probe("snapshot_call", folder_sync._snapshot)
     probe("snapshot", folder_sync._copy_exact)
     probe("identity", folder_sync._root_identity)
@@ -356,5 +351,5 @@ def test_folder_sync_holds_no_handle_while_waiting_statting_or_copying(
     assert len(seen["snapshot_call"]) == 12 and set(seen["snapshot_call"]) == {0}
     assert len(seen["snapshot"]) == 12 and set(seen["snapshot"]) == {0}
     assert len(seen["identity"]) >= 6 + 6 + 3 * 2 and set(seen["identity"]) == {0}
-    # twelve snapshot targets, six touch-pass removals, three removals after _delete_mapping commits
+    # 12 snapshots, 6 touch-pass removals, 3 removals after _delete_mapping commits
     assert len(seen["uploads"]) >= 12 + 6 + 3 and set(seen["uploads"]) == {0}

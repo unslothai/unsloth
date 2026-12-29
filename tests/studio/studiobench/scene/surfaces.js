@@ -1,30 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-// The selector adapter for Unsloth's surfaces OUTSIDE the chat thread: the other routes, the
-// settings dialog's twelve tabs, the sidebar and its menus, the hub, the media pages.
-// Separate from dom.js on purpose: dom.js is the chat thread's adapter that all eighteen film
-// actions read, while this is read only by the surface sweep, so a selector added for a route
-// cannot break an action.
-// THE TRAP THIS FILE EXISTS TO GUARD. ChatPage, ImagesPage, VideoPage and AudioPage are mounted
-// PERSISTENTLY by the root layout so an in-flight generation survives leaving the tab; off-route
-// they are `class="hidden"` and `inert` but still in the document. So on /hub,
-// `document.querySelector(".aui-thread-root")` still returns the chat thread, and a digest taken
-// with parity.js's default root would digest the HIDDEN CHAT THREAD on every route: forty
-// surfaces reporting one identical digest, every one reading as a pass. Every surface therefore
-// names its own root.
-// HOW THE SCOPING IS DONE, and why it is not a second digest implementation: surface digests are
-// only worth taking if they are comparable with the film's action digests, which means the same
-// normalisation and hash, so this calls `window.__sb.parity.capture()` rather than walking the
-// DOM. parity.js reads its root from `window.__sb.dom.threadRoot()`, so the root is moved for one
-// capture and put back. `probeScoping()` checks the move is observed, because a future parity.js
-// that stopped reading threadRoot would silently go back to digesting the thread everywhere.
+// Chat and media pages stay mounted off-route (hidden, inert), so each surface must name its own root.
+// Digests come from `window.__sb.parity.capture()`, so they compare with the film's action digests.
 
 (() => {
   if (window.__sb && window.__sb.surfaces) return;
   window.__sb = window.__sb || {};
 
   const q = (sel) => {
-    // One bad selector must cost only its surface, not the whole sweep.
     try {
       return document.querySelector(sel);
     } catch (err) {
@@ -49,8 +32,7 @@
     return style.display !== "none" && style.visibility !== "hidden";
   };
 
-  // The active route container is the visible sibling of an `inert` one; keyed on `inert`, not the
-  // Tailwind `hidden` class. With nothing inert the inset is the container.
+  // Key the active route on `inert`, not `hidden`.
   const routeContainer = () => {
     const inset = q('[data-slot="sidebar-inset"]');
     if (!inset) return null;
@@ -58,7 +40,6 @@
     if (!inertNode || !inertNode.parentElement) return inset;
     const siblings = Array.from(inertNode.parentElement.children);
     const active = siblings.filter((el) => !el.hasAttribute("inert") && isVisible(el));
-    // Exactly one, or fall back to the inset rather than pick an arbitrary one.
     return active.length === 1 ? active[0] : inset;
   };
 
@@ -71,7 +52,6 @@
   const resolve = (sel) => (SPECIAL[sel] ? SPECIAL[sel]() : q(sel));
 
   const S = {
-    // First present and visible wins; auth routes have no sidebar, so lists end with a fallback.
     resolveRoot(candidates) {
       for (const sel of candidates || []) {
         const el = resolve(sel);
@@ -111,7 +91,7 @@
       return out;
     },
 
-    // An honouring capture of a detached one-text-node root returns a few dozen chars, else the page.
+    // Scoped captures return a few dozen chars, unscoped the whole page.
     probeScoping() {
       const dom = (window.__sb || {}).dom;
       const parity = (window.__sb || {}).parity;

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Sequence tiling (tiled MLP): `unsloth.tile_mlp(model)` / `unsloth.untile_mlp(model)`.
-
-Tensor parallel modules stay untiled (a row-parallel all-reduce would run once per tile) unless UNSLOTH_TILED_MLP_TP=1.
-"""
+"""Tiled MLP. Under TP, UNSLOTH_TILED_MLP_TP=0 disables tiling and =1 also tiles non-tp_native modules."""
 
 import os
 
@@ -78,7 +75,7 @@ def tile_mlp(
 
 
 def untile_mlp(model):
-    """Undo `tile_mlp`; returns the number of modules restored."""
+    """Returns the number of modules restored."""
     _refuse_mlx(model)
     return _registry().uninstall(model)
 

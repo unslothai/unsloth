@@ -26,8 +26,7 @@ interface TrainingParallelState {
   planStatus: ParallelFetchStatus;
   plan: ParallelPlan | null;
   planError: string | null;
-  /** The request `plan` answers, and the request the current inputs need. They differ while a new
-   * plan is debounced or loading, so `plan` then describes the previous selection. */
+  /** Until it equals wantedPlanKey, `plan` is for the old selection. */
   planRequestKey: string | null;
   wantedPlanKey: string | null;
 }
@@ -37,6 +36,7 @@ interface TrainingParallelActions {
   setOverrideMode: (mode: ParallelModeChoice) => void;
   setOverrideGpuIds: (gpuIds: number[] | null) => void;
   setOverrideSpec: (spec: string) => void;
+  setOverrideRowShardedEmbedding: (rowShardedEmbedding: boolean) => void;
   setCapabilities: (
     status: ParallelFetchStatus,
     capabilities: ParallelCapabilities | null,
@@ -56,6 +56,7 @@ export const DEFAULT_PARALLEL_OVERRIDE: ParallelOverride = {
   mode: "auto",
   gpuIds: null,
   spec: "",
+  rowShardedEmbedding: false,
 };
 
 export const useTrainingParallelStore = create<
@@ -79,9 +80,10 @@ export const useTrainingParallelStore = create<
         set((s) => ({ override: { ...s.override, gpuIds } })),
       setOverrideSpec: (spec) =>
         set((s) => ({ override: { ...s.override, spec } })),
+      setOverrideRowShardedEmbedding: (rowShardedEmbedding) =>
+        set((s) => ({ override: { ...s.override, rowShardedEmbedding } })),
       setCapabilities: (capabilitiesStatus, capabilities) =>
         set({ capabilitiesStatus, capabilities }),
-      // Keeps the last plan on screen while the next one loads, so the line does not flicker.
       setPlanLoading: () => set({ planStatus: "loading", planError: null }),
       setPlan: (plan, requestKey = null) =>
         set({
@@ -109,7 +111,7 @@ export const useTrainingParallelStore = create<
     }),
     {
       name: "unsloth_training_parallel_override",
-      // Only the user's choice persists; capabilities and the plan are re-read every visit.
+      // Capabilities and plan are re-read per visit.
       partialize: (s) => ({ override: s.override }),
       merge: (persisted, current) => ({
         ...current,
@@ -125,7 +127,7 @@ export const useTrainingParallelStore = create<
   ),
 );
 
-/** What /start and the API example add for the GPUs section; {} on a 0 or 1 GPU host. */
+/** GPU fields that /start and the API example add; {} on a 0 or 1 GPU host. */
 export function currentParallelRequestFields(): ParallelRequestFields {
   const { override, capabilities } = useTrainingParallelStore.getState();
   return parallelRequestFields(override, capabilities);

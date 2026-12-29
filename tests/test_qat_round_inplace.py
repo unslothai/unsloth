@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""In-place QAT base rounding (_qat_round.py) must be bitwise identical to UNSLOTH_QAT_ROUND_INPLACE=0 and keep storage."""
-
 import pytest
 import torch
 
@@ -97,12 +95,12 @@ def _quantizers_on(model):
 def test_bitwise_and_engaged(scheme, dtype, monkeypatch):
     x = torch.randn(4, DIM, dtype = dtype, requires_grad = True)
     off = _model(scheme, monkeypatch, mode = "0", dtype = dtype)
-    assert _quantizers_on(off) == 2  # kill switch: per-call fake quant as before
+    assert _quantizers_on(off) == 2
     ref = _run(off, x)
     assert _equal(ref, _run(off, x))
 
     on = _model(scheme, monkeypatch, mode = "1", dtype = dtype)
-    assert _quantizers_on(on) == 0  # engaged: both base layers rounded, quantizers off
+    assert _quantizers_on(on) == 0
     assert engaged(on)["qat_round_inplace"]["modules"] == 2
     for _ in range(3):
         assert _equal(ref, _run(on, x))
@@ -119,11 +117,9 @@ def test_storage_kept_and_idempotent(monkeypatch):
     )
     ptrs = [m.weight.data_ptr() for n, m in model.named_modules() if n.endswith("base_layer")]
     model = _prepare_model_for_qat(model, "int4")
-    assert [
-        m.weight.data_ptr() for m in _bases(model)
-    ] == ptrs  # same storage: a vLLM view sees the rounding
+    assert [m.weight.data_ptr() for m in _bases(model)] == ptrs  # A vLLM view shares this storage.
     snapshot = [m.weight.clone() for m in _bases(model)]
-    assert qr.round_frozen_qat_weights(model) == 0  # already rounded: not rounded twice
+    assert qr.round_frozen_qat_weights(model) == 0
     assert all(torch.equal(a, m.weight) for a, m in zip(snapshot, _bases(model)))
 
 

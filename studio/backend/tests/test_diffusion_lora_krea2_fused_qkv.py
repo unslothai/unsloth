@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea-2 adapters trained on a fused ``attn.to_qkv`` (SimpleTuner): LoRA, DoRA and LoKR land on to_q / to_k / to_v."""
-
 from __future__ import annotations
 
 import logging
@@ -15,15 +13,14 @@ diffusers = pytest.importorskip("diffusers")
 try:
     from diffusers import Krea2Transformer2DModel
     from diffusers.loaders.lora_pipeline import Krea2LoraLoaderMixin
-except ImportError:  # an older diffusers without Krea-2
+except ImportError:
     pytest.skip("this diffusers has no Krea-2 transformer", allow_module_level = True)
 
 from safetensors.torch import save_file  # noqa: E402
 
 from core.inference import diffusion_lora_files as lf  # noqa: E402
 
-# krea/Krea-2-Raw transformer/config.json shrunk with its ratios kept: 48 query heads over 12 key/value heads in the
-# image blocks (q is 4x as wide as k and v), 20 over 20 in the text fusion blocks (equal thirds).
+# Krea-2-Raw config shrunk, ratios kept: q is 4x k / v in image blocks, equal thirds in text fusion.
 CONFIG = dict(
     in_channels = 4,
     num_layers = 2,
@@ -61,7 +58,7 @@ class _Pipe(Krea2LoraLoaderMixin):
 
 
 def _ints(*shape, seed):
-    # Small integers: every product and sum below is exact in fp32, so equality checks the row mapping, not BLAS.
+    # Small integers are exact in fp32, so equality checks the row mapping, not BLAS.
     return torch.randint(-3, 4, shape, generator = torch.Generator().manual_seed(seed)).float()
 
 
@@ -126,7 +123,7 @@ def test_fused_qkv_lora_splits_into_exact_per_projection_deltas(tmp_path, diffus
     fused = _fused_lora_file(path, dora = dora)
     pipe = _Pipe()
     lf.load_adapter(pipe, str(path), "a", "krea-2")
-    assert not [m for m in diffusers_log if "unexpected keys" in m]  # every key landed on a layer
+    assert not [m for m in diffusers_log if "unexpected keys" in m]
     t = pipe.transformer
     for attn, *_ in ATTNS:
         layers = [t.get_submodule(attn + n) for n in ("to_q", "to_k", "to_v")]
@@ -167,7 +164,6 @@ def test_fused_qkv_lora_alpha_scales_every_split_projection(tmp_path):
 
 
 def test_fused_qkv_lokr_targets_carry_row_offsets(tmp_path):
-    # LyCORIS on the diffusers model: ``lycoris_`` plus the diffusers path with its dots as underscores.
     attn, width, q, kv = ATTNS[0]
     rows = q + 2 * kv
     w1, w2 = _ints(6, 4, seed = 3), _ints(rows // 6, width // 4, seed = 4)
@@ -192,9 +188,7 @@ def test_fused_qkv_lokr_targets_carry_row_offsets(tmp_path):
     deltas, spans = [], []
     for name in ("to_q", "to_k", "to_v"):
         wrapper = t.get_submodule(attn + name)
-        assert (
-            isinstance(wrapper, kron) and len(wrapper.slots) == 1
-        )  # the untrained sibling was dropped
+        assert isinstance(wrapper, kron) and len(wrapper.slots) == 1
         prefix, span = wrapper.slots[0]
         spans.append(span)
         deltas.append(
@@ -227,7 +221,6 @@ def test_a_trained_projection_beside_a_fused_one_is_refused(tmp_path):
 
 @pytest.mark.parametrize("extra", ["bias", "magnitude"])
 def test_a_zero_delta_sibling_with_a_trained_bias_or_magnitude_is_refused(tmp_path, extra):
-    # B @ A is zero, but a bias still adds an output and a trained DoRA magnitude still rescales the base weight.
     attn, width, q, kv = ATTNS[0]
     path = tmp_path / "zero_delta.safetensors"
     state = {
@@ -259,7 +252,7 @@ def test_a_zero_delta_sibling_with_a_zero_bias_is_dropped():
 
 
 def test_a_fused_qkv_dora_scale_is_refused_not_loaded_as_plain_lora(tmp_path):
-    # diffusers filters dora_scale out of a Krea-2 file, so splitting it would silently drop the trained magnitudes.
+    # diffusers filters dora_scale from Krea-2 files, so splitting would drop the magnitudes.
     attn, width, q, kv = ATTNS[0]
     path = tmp_path / "dora_scale.safetensors"
     save_file(
@@ -275,7 +268,7 @@ def test_a_fused_qkv_dora_scale_is_refused_not_loaded_as_plain_lora(tmp_path):
 
 
 def test_a_fused_qkv_lokr_with_the_wrong_rows_is_refused(tmp_path):
-    # 192 rows against this model's 96 (64 + 16 + 16): each slice alone would pass the per-target width check.
+    # 192 rows vs 96: each slice alone would pass the per-target width check.
     attn, width, q, kv = ATTNS[0]
     lyco = "lycoris_transformer_blocks_0_attn_"
     state = {

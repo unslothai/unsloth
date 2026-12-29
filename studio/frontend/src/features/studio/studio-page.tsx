@@ -156,8 +156,7 @@ export function StudioPage(): ReactElement {
     t,
   });
 
-  // The root guard lets /studio through while the hardware verdict is out, so wait here.
-  // AppSidebar re-reads /api/health into this store, so no second poll is needed.
+  // /studio can open before the hardware verdict is in.
   const showTrainingHydrating =
     capabilitiesUnknown || (!hasHydratedRuntime && isHydratingRuntime);
   const reloadReadySent = useRef(false);
@@ -186,10 +185,10 @@ export function StudioPage(): ReactElement {
         onValueChange={(value) => handleTabChange(value as TrainSubTab)}
         className="contents"
       >
-        <div className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 px-5 pb-20 pt-8 max-sm:px-4 sm:px-9">
+        <div className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 page-top px-5 pb-20 max-sm:px-4 sm:px-9">
           <header className="font-heading flex flex-col gap-5">
             <div className="flex flex-col gap-0.5">
-              <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+              <h1 className="page-title">
                 {t("studio.routeTitle")}
               </h1>
               <p className="text-sm text-muted-foreground">{subtitle}</p>

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# ── What `overlay` decides ────────────────────────────────────────────────────
-# Proves Unsloth installs on a machine with no developer toolchain. Hosted runners simulate
-# absence (see .github/scripts/clean-machine-env.sh); Linux containers are genuinely clean.
-# overlay: true legs editable-install this ref over the PyPI wheel via UNSLOTH_CI_SOURCE_OVERLAY
-# so this ref's setup scripts are under test; non-overlay legs test the released package.
-# The overlay is a --no-deps editable install, not install.sh --local, which needs git.
+# Legs with overlay: true test this ref's setup scripts; the others test the released package.
 
 name: Clean machine install
 
@@ -100,9 +95,7 @@ on:
 concurrency:
   # event_name keeps a scheduled run and a push to main from replacing each other as pending.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -117,7 +110,6 @@ env:
 jobs:
   select:
     name: select legs
-    # arm64 queues much faster, and this job fronts every leg.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -149,7 +141,6 @@ jobs:
           python3 .github/scripts/select_install_matrix.py \
             --file "$MATRIX_FILE" --event "$EVENT_NAME" | tee -a "$GITHUB_OUTPUT"
 
-  # ── macOS: the reported failure ────────────────────────────────────────────
   macos:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: mac ${{ matrix.os }} / ${{ matrix.mode }} / ${{ matrix.delivery }}${{ matrix.flags && format(' {0}', matrix.flags) || '' }}
@@ -212,7 +203,6 @@ jobs:
       - name: Verify the trace actually records
         if: matrix.mode == 'trace'
         run: |
-          # Prove the wrapper records before trusting an empty trace file.
           set -a; . ./clean-machine.env; set +a
           [ -n "$UNSLOTH_TOOL_TRACE" ] || { echo "::error::trace mode set no UNSLOTH_TOOL_TRACE"; exit 1; }
           git --version >/dev/null 2>&1 || true
@@ -247,7 +237,6 @@ jobs:
             case "$v" in CI|GITHUB_*|RUNNER_*) CLEAN_ENV="$CLEAN_ENV -u $v" ;; esac
           done
           echo "unset for the installer:$CLEAN_ENV"
-          # Resolve the script once for every delivery so `published` is honoured everywhere.
           SCRIPT=install.sh
           if [ "${{ inputs.installer_source }}" = "published" ]; then
             curl -fsSL https://unsloth.ai/install.sh -o published-install.sh
@@ -301,7 +290,6 @@ jobs:
         run: |
           set -a; . ./clean-machine.env; set +a
           checks="nobuild"
-          # Re-run absent after the install, not only before.
           [ "${{ matrix.mode }}" = "mask" ] && checks="$checks absent nodylibtool"
           [ "${{ matrix.mode }}" = "trace" ] && checks="$checks notools dylibpatch"
           # Allow git only for the pinned git+ remotes, read from the installed package, not the checkout.
@@ -361,7 +349,6 @@ jobs:
           [ -x "$PY" ] || { echo "::error::installer left no managed Python at $PY"; exit 1; }
           if [ "$skip_torch" = 1 ]; then
             "$PY" -c "import numpy, safetensors, tokenizers; print('native wheels loaded', numpy.__version__)"
-            # A skipped torch must be genuinely absent, to catch half-installed x86_64 wheels.
             if "$PY" -c "import torch" 2>/dev/null; then
               echo "::error::torch is importable on a leg where install.sh skips it"
               exit 1
@@ -387,7 +374,6 @@ jobs:
 
       - name: Restore the runner
         if: always()
-        # The file exists only once the strip ran; skip explicitly when absent rather than || true.
         run: |
           if [ -f .clean-machine/restore.sh ]; then
             bash .clean-machine/restore.sh
@@ -409,7 +395,6 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # ── Linux: genuinely clean, via containers ────────────────────────────────
   linux:
     name: linux ${{ matrix.label }}
     needs: select
@@ -447,12 +432,11 @@ jobs:
             dnf install -y -q $pkgs
           fi
 
-      # No actions/checkout: it needs git. Fetch the installer from this ref instead.
+      # No actions/checkout: it needs git.
       - name: Fetch installer + assert script for this ref
         run: |
           mkdir -p logs .github/scripts
           raw="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}"
-          # Use whichever transport this row provisioned, same preference order as install.sh.
           dl() {
             if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
             else wget -q -O "$2" "$1"; fi
@@ -467,7 +451,6 @@ jobs:
           fi
           wc -l install.sh
 
-      # codeload serves this commit as a tarball, so no git client is needed.
       - name: Fetch this ref's source tree for the overlay
         if: matrix.overlay && inputs.installer_source != 'published'
         run: |
@@ -482,7 +465,6 @@ jobs:
           [ -f ci-source/pyproject.toml ] || { echo "::error::source tarball for ${GITHUB_SHA} unpacked without a pyproject.toml"; ls -la ci-source; exit 1; }
           echo "overlay source: $(pwd)/ci-source"
 
-      # Remove the transport after fetching install.sh so the installer can download nothing.
       - name: Take the transport away again
         if: matrix.no_transport
         run: |
@@ -499,8 +481,7 @@ jobs:
         if: matrix.nonroot
         run: |
           useradd -m tester
-          # Switching user without a login shell keeps UNSLOTH_STUDIO_HOME, which install.sh validates
-          # early, so it must be writable by tester.
+          # Switching user without a login shell keeps UNSLOTH_STUDIO_HOME, so tester must be able to write it.
           mkdir -p "$UNSLOTH_STUDIO_HOME"
           chown -R tester logs install.sh "$UNSLOTH_STUDIO_HOME"
           # The editable overlay writes .egg-info into the source tree, so tester must own it.
@@ -515,7 +496,6 @@ jobs:
             echo "::error::tester resolved to uid 0, so this leg is not unprivileged"
             exit 1
           fi
-          # Check disk, not PATH: install.sh probes with command -v.
           for p in /usr/bin/sudo /bin/sudo /usr/local/bin/sudo /usr/sbin/sudo /sbin/sudo; do
             if [ -e "$p" ]; then
               echo "::error::$p exists, so this image is not sudo-free"
@@ -549,7 +529,6 @@ jobs:
               exit 1
             fi
           done
-          # Check the package too, so a dependency reinstalling curl is caught.
           if dpkg-query -W -f='${Status}' curl 2>/dev/null | grep -q 'install ok installed'; then
             echo "::error::the curl package is installed; the wget-only premise does not hold"
             exit 1
@@ -626,7 +605,6 @@ jobs:
           fi
           echo "::notice::known outcome: no transport and no way to elevate, refused with an actionable message"
 
-      # The install step is tolerated; this pin ensures only a known outcome passes.
       - name: Assert the Fedora outcome is a known one
         if: always() && matrix.label == 'fedora41'
         run: |
@@ -659,7 +637,6 @@ jobs:
           }
           echo "overlay applied; this leg exercised this ref's Python"
 
-      # nobuild only reads the log, so check the install produced something runnable.
       - name: Assert the install is actually usable
         if: steps.install_root.outcome == 'success' || steps.install_nonroot.outcome == 'success'
         run: |
@@ -667,7 +644,6 @@ jobs:
           [ -x "$VENV/bin/python" ] || { echo "::error::installer exited 0 but left no managed Python at $VENV/bin/python"; ls -la "$UNSLOTH_STUDIO_HOME" || true; exit 1; }
           "$VENV/bin/python" -V
           [ -x "$VENV/bin/unsloth" ] || { echo "::error::installer exited 0 but left no unsloth CLI at $VENV/bin/unsloth"; exit 1; }
-          # The Unix installer never runs the console script, so exercise it here.
           "$VENV/bin/unsloth" --version || {
             echo "::error::the unsloth CLI is on disk but does not run"
             exit 1
@@ -727,7 +703,6 @@ jobs:
             echo "::error::curl resolves after the install, so the run did not stay wget-only"
             exit 1
           fi
-          # install.sh reports a missing transport only when curl and wget are both absent.
           if grep -q "missing: curl" logs/install.log; then
             echo "::error::install.sh reported the transport as missing on a box that has wget, so it does not accept wget as one"
             exit 1
@@ -754,8 +729,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # ── WSL ───────────────────────────────────────────────────────────────────
-  # WSL branch of install.sh, catching interop truncating piped scripts; off PRs for cost.
+  # WSL branch of install.sh; off PRs for cost.
   wsl:
     name: wsl ubuntu-24.04
     if: github.event_name != 'pull_request'
@@ -827,7 +801,6 @@ jobs:
         shell: pwsh
         run: |
           wsl -d unsloth-ci -u root -- sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl' 2>&1 | Tee-Object -FilePath logs/wsl-bootstrap.log
-          # Honour installer_source=published; empty on pull_request/push.
           if ('${{ inputs.installer_source }}' -eq 'published') {
             Write-Host 'installer: published (unsloth.ai)'
             wsl -d unsloth-ci -u root -- sh -c 'curl -fsSL https://unsloth.ai/install.sh -o /root/install.sh'
@@ -938,8 +911,7 @@ jobs:
             }
           }
 
-          # A .cmdline or .rsp in %TEMP% means csc.exe ran. Plant a positive control first; match it
-          # by a filename nonce, since %TEMP% may be an 8.3 short path.
+          # Match the control by a filename nonce, since %TEMP% may be an 8.3 short path.
           $controlStamp = [guid]::NewGuid().ToString('N').Substring(0, 8)
           $controlDir = Join-Path $env:TEMP ('unsloth-compiler-control-' + $controlStamp)
           New-Item -ItemType Directory -Path $controlDir -Force | Out-Null
@@ -993,7 +965,6 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # ── Windows ───────────────────────────────────────────────────────────────
   windows:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: win ${{ matrix.os }} / winget=${{ matrix.winget }}
@@ -1016,12 +987,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path logs | Out-Null
-          # Drop preinstalled toolchains from PATH; a full VS uninstall is not feasible in CI.
           $drop = @('hostedtoolcache\windows\Python', 'WindowsApps', '\Git\',
                     'CMake', 'Microsoft Visual Studio', 'BuildTools', 'LLVM',
                     'MSYS', 'mingw', 'Strawberry')
-          # winget is a WindowsApps alias, so resolve it before the scrub and shim it back on the
-          # visible leg. windows-11-arm images have no winget.
+          # winget is a WindowsApps alias, so resolve it before the scrub.
           $wantWinget = ('${{ matrix.winget }}' -ne 'masked') -and ('${{ matrix.os }}' -eq 'windows-latest')
           $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
           $scrub = {
@@ -1125,7 +1094,6 @@ jobs:
           UNSLOTH_CI_SOURCE_OVERLAY: ${{ matrix.overlay && inputs.installer_source != 'published' && github.workspace || '' }}
         run: |
           $ErrorActionPreference = 'Continue'
-          # Honour installer_source=published; empty on pull_request/push.
           $script = './install.ps1'
           if ('${{ inputs.installer_source }}' -eq 'published') {
             Invoke-WebRequest -Uri https://unsloth.ai/install.ps1 `
@@ -1142,7 +1110,6 @@ jobs:
           Write-Host "installer exit code: $rc"
           exit $rc
 
-      # nobuild only reads the log, so check the install produced something runnable.
       - name: Assert the install is actually usable
         shell: pwsh
         run: |
@@ -1160,7 +1127,6 @@ jobs:
             Write-Host "::error::installer exited 0 but left no unsloth CLI at $cli"
             exit 1
           }
-          # The console script imports the whole command tree, so this catches missing deps.
           & $cli --version
           if ($LASTEXITCODE -ne 0) {
             Write-Host '::error::the unsloth CLI is on disk but does not run'
@@ -1168,7 +1134,6 @@ jobs:
           }
 
       # Some deps have no win_arm64 wheels, so ARM64 hosts must use an emulated x64 interpreter.
-      # Ask sysconfig; PROCESSOR_ARCHITECTURE describes the shell.
       - name: Assert the ARM64 host installed against an x64 interpreter
         if: matrix.os == 'windows-11-arm'
         shell: pwsh
@@ -1199,7 +1164,6 @@ jobs:
             Write-Host '::error::setup.ps1 stopped at the git gate; only --local and llama.cpp source-build installs may need git, so that has regressed'
             exit 1
           }
-          # 12971 limits winget to clones: a consumer install trying it is a regression.
           if ($log -match 'Git not found -- attempting install via winget') {
             Write-Host '::error::setup.ps1 tried to install git on a consumer install, which #12971 limited to --local and llama.cpp source builds'
             exit 1
@@ -1209,7 +1173,6 @@ jobs:
             Write-Host '::error::setup.ps1 never reported git as missing, so the scrub leaked it back and this row never exercised the no-git path'
             exit 1
           }
-          # The non-fatal branch: git absent, nothing on the consumer path needs it, install continues.
           if (-not ($log -match 'so git is not needed')) {
             Write-Host '::error::setup.ps1 never reported git as absent-but-not-required; the relaxed gate did not run'
             exit 1
@@ -1230,7 +1193,6 @@ jobs:
         if: always() && steps.install.outcome != 'skipped'
         shell: pwsh
         run: |
-          # Fail if setup.ps1 committed to a llama.cpp source build and installed CMake or VS Build Tools.
           $bad = @()
           if (-not (Test-Path logs/install.log)) {
             Write-Host '::error::no install log, so nothing proves the install stayed toolchain-free'
@@ -1273,7 +1235,6 @@ jobs:
           # The image always ships the VC++ runtime, so import torch here cannot prove a clean machine has it.
           $sys32 = Join-Path $env:WINDIR 'System32\vcruntime140_1.dll'
           Write-Host "preinstalled System32 vcruntime140_1.dll: $(Test-Path $sys32)"
-          # Use the managed interpreter only; no fallback to whatever python resolves to.
           $py = Join-Path $env:UNSLOTH_STUDIO_HOME 'unsloth_studio\Scripts\python.exe'
           & $py -c "import ctypes.util, sys; print('VCRUNTIME140:', ctypes.util.find_library('vcruntime140'))"
           & $py -c "import torch; print('torch', torch.__version__)"
@@ -1295,13 +1256,10 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # ── Windows, genuinely virgin: the same install inside a Windows container ────
-  # A servercore container has no VC++ runtime or Store; drive docker from steps (container: is
-  # Linux-only); windows-2022 alone pre-caches ltsc2022 (process isolation needs matching builds).
+  # Drive docker from steps: `container:` is Linux-only, and windows-2022 alone pre-caches ltsc2022.
   windows_container_probe:
     name: virgin win container / probe
     needs: select
-    # Only a gate for the install rows: skipped with them when none is selected.
     if: (needs.select.outputs.windows_container_install_count != '0') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: windows-2022
     timeout-minutes: 30
@@ -1334,7 +1292,7 @@ jobs:
       - name: Start the container
         shell: pwsh
         run: |
-          # Use the pre-cached image only: a pulled image newer than the host build breaks isolation.
+          # Prefer the pre-cached image: a pulled image newer than the host build breaks isolation.
           if ((docker images --format '{{.Repository}}:{{.Tag}}') -contains $env:IMAGE) {
             Write-Host "using the runner's pre-cached $env:IMAGE (no pull)"
           } else {
@@ -1464,7 +1422,6 @@ jobs:
             Write-Host '::error::the overlay row never overlaid the checkout, so it only tested the released package'
             exit 1
           }
-          # No Store, winget or git here; only the relaxed git gate lets setup.ps1 pass.
           if ($log -match 'Git is required (but could not be installed automatically|for --local)') {
             Write-Host '::error::studio/setup.ps1 stopped at the unconditional git gate; the relax to --local and llama.cpp source-build installs has regressed'
             exit 1

@@ -85,6 +85,10 @@ def run_rank(rank, port, queue, cases):
                 trainer = types.SimpleNamespace(
                     accelerator = accelerator, args = types.SimpleNamespace(**args)
                 )
+                if name.startswith("grpo"):
+                    trainer.training_step = types.SimpleNamespace(
+                        _unsloth_grpo_ddp_sync_wrapped = True
+                    )
                 installed = defaults.install_unsloth_ddp_comm_defaults(trainer)
                 model = build(kind)
                 ddp = accelerator.prepare_model(model)

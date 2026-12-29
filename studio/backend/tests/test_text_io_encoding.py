@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text I/O must pass encoding explicitly, since Windows falls back to the ANSI codepage, not UTF-8."""
-
 from __future__ import annotations
 
 import sys
@@ -26,14 +24,13 @@ def _shared_setup_1(__file__):
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 
-# Not runtime source. Shipped plugins under plugins/*/src are, so only builds are skipped.
+# Shipped plugins under plugins/*/src are runtime source, so only builds are skipped.
 _SKIPPED_DIRS = ("node_modules", "build", "tests", "__pycache__")
 
 # Vendored packages are byte-identical to their wheel and get UTF-8 open via their loader.
 _UTF8_BY_LOADER = {"vendor/laya": "core/systemone/laya_runtime.py"}
 
-# Path.open()'s signature is what tells it apart from other libraries' open(),
-# e.g. fitz.open(stream=...) and av.open(..., metadata_errors=...).
+# Path.open()'s signature tells it apart from other libraries' open(), like fitz.open or av.open.
 _FILE_MODE_CHARS = set("rwxabt+")
 _PATH_OPEN_ARGS = ("mode", "buffering", "encoding", "errors", "newline")
 _PATH_OPEN_KWARGS = set(_PATH_OPEN_ARGS)
@@ -75,7 +72,6 @@ def _mode_is_binary(node: ast.Call) -> bool:
 
 
 def _open_has_encoding(node: ast.Call) -> bool:
-    """open()/os.fdopen() also take encoding positionally: open(p, "w", 1, "utf-8")."""
     return _has_keyword(node, "encoding") or len(node.args) > _OPEN_ENCODING_ARG
 
 
@@ -93,7 +89,6 @@ def _path_open_mode(node: ast.Call) -> str | None:
 
 
 def _is_path_open(node: ast.Call) -> bool:
-    """True only for calls matching ``Path.open``'s signature."""
     if len(node.args) > len(_PATH_OPEN_ARGS):
         return False
     if any(k.arg not in _PATH_OPEN_KWARGS for k in node.keywords):
@@ -105,7 +100,6 @@ def _is_path_open(node: ast.Call) -> bool:
 
 
 def _path_open_has_encoding(node: ast.Call) -> bool:
-    """Path.open() also takes encoding positionally: open("w", 1, "utf-8")."""
     return _has_keyword(node, "encoding") or len(node.args) > _PATH_OPEN_ENCODING_ARG
 
 
@@ -119,8 +113,6 @@ def _call_name(node: ast.Call) -> str | None:
 
 
 def _statements(tree: ast.AST):
-    """Yields the statement nodes of a tree, pruning expressions (they never contain statements);
-    same result as ast.walk, with far fewer nodes visited."""
     stack = [tree]
     while stack:
         node = stack.pop()
@@ -129,7 +121,6 @@ def _statements(tree: ast.AST):
 
 
 def _subprocess_names(tree: ast.AST) -> set[str]:
-    """Names subprocess is reachable under here, e.g. `import subprocess as _sp`."""
     names = set()
     for node in _statements(tree):
         if isinstance(node, ast.Import):
@@ -140,7 +131,7 @@ def _subprocess_names(tree: ast.AST) -> set[str]:
 
 
 def _subprocess_aliases(tree: ast.AST, names: set[str]) -> set[str]:
-    """Bare names bound to subprocess callables count too, e.g. install_wheel(run = subprocess.run)."""
+    """Bare names bound to subprocess callables count too, e.g. run = subprocess.run."""
 
     def _is_bound(value: ast.expr | None) -> bool:
         return (
@@ -188,7 +179,6 @@ def _text_mode_subprocess(node: ast.Call) -> bool:
 
 
 def _text_mode_dict(node: ast.Dict) -> bool:
-    """A ``{"text": True, ...}`` literal with no "encoding" key."""
     keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
     if "encoding" in keys:
         return False
@@ -204,7 +194,6 @@ def _text_mode_dict(node: ast.Dict) -> bool:
 
 
 def _splatted_names(tree: ast.AST) -> set[str]:
-    """Names handed to a call as ``**name``."""
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -215,7 +204,6 @@ def _splatted_names(tree: ast.AST) -> set[str]:
 
 
 def _encoding_assigned_later(tree: ast.AST, name: str) -> bool:
-    """``name["encoding"] = ...`` somewhere, so the literal need not carry it."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Subscript) or not isinstance(node.ctx, ast.Store):
             continue
@@ -227,7 +215,7 @@ def _encoding_assigned_later(tree: ast.AST, name: str) -> bool:
 
 
 def _splatted_kwargs_offenders(tree: ast.AST) -> list[ast.Dict]:
-    """Only kwargs dicts splatted into a call are judged; a payload that merely holds text: True is not."""
+    """Only kwargs dicts splatted into a call are judged, not any payload holding text: True."""
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -265,13 +253,7 @@ _PATH_CLASSES = {"Path", "PosixPath", "PurePath", "WindowsPath"}
 
 
 def _path_class_names(tree: ast.AST) -> set[str]:
-    """The pathlib classes and every name they are imported under in this module.
-
-    `from pathlib import Path as P` still puts the path in front of an unbound `P.read_text(p)`,
-    as tests/test_source_read_encoding.py's `_is_path_class` already accounts for. Names bound by
-    assignment, defaults or subclassing are not followed: those need the binding visible at each
-    call site, and a module-wide guess flags valid calls on an instance that happens to share the
-    name in another scope."""
+    """Assigned or subclassed Path aliases are not followed: a module-wide guess would flag valid calls."""
     names = set(_PATH_CLASSES)
     for node in _statements(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "pathlib":
@@ -282,7 +264,7 @@ def _path_class_names(tree: ast.AST) -> set[str]:
 
 
 def _path_text_names_encoding(node: ast.Call, name: str, path_classes: set[str]) -> bool:
-    """Encoding may be a keyword or positional; unbound Path.read_text(p) shifts it by one."""
+    """Unbound Path.read_text(p) shifts the positional encoding by one."""
     for kw in node.keywords:
         if kw.arg == "encoding":
             return not _is_locale_default(kw.value)
@@ -326,7 +308,6 @@ def _offenders(path: Path) -> list[str]:
             found.append(f"{path.name}:{node.lineno}: open() without encoding")
             continue
 
-        # os.fdopen is open() on a descriptor; mode defaults to text.
         if name == "fdopen":
             if _mode_is_binary(node) or _open_has_encoding(node):
                 continue
@@ -374,7 +355,6 @@ _STATE_STORE = (
 
 
 def _load_state_store(codepage: str):
-    """Load state_store with the writing machine's codepage pinned."""
     spec = importlib.util.spec_from_file_location(f"state_store_{codepage}", _STATE_STORE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -391,7 +371,6 @@ def _load_state_store(codepage: str):
 def test_resuming_a_legacy_jsonl_keeps_one_encoding(
     tmp_path: Path, codepage: str, name: str
 ) -> None:
-    """A scrape written before UTF-8 was explicit must resume, not duplicate."""
     path = tmp_path / "out.jsonl"
     records = [{"id": 1, "author": name}, {"id": 2, "author": name}]
     body = "".join(json.dumps(r, ensure_ascii = False) + "\n" for r in records)
@@ -418,7 +397,7 @@ def test_a_coincidentally_utf8_legacy_line_is_left_alone(tmp_path: Path) -> None
     """cp1251 `Р°` is D0 B0, which is also UTF-8 `а`, and nothing can tell them apart."""
     path = tmp_path / "out.jsonl"
     ambiguous = "Р°"
-    assert ambiguous.encode("cp1251").decode("utf-8") == "а"  # the trap
+    assert ambiguous.encode("cp1251").decode("utf-8") == "а"
     authors = ["Привет", "Здравствуйте", "Москва", ambiguous]
     path.write_bytes(
         b"".join(
@@ -441,7 +420,6 @@ def test_a_coincidentally_utf8_legacy_line_is_left_alone(tmp_path: Path) -> None
 def test_a_moved_shard_is_not_rewritten_by_guesswork(
     tmp_path: Path, codepage: str, word: str
 ) -> None:
-    """Off the writing machine there is no codepage to attribute the file to."""
     path = tmp_path / "out.jsonl"
     # Two records: a lone non-UTF-8 line would count as damage, not legacy.
     path.write_bytes(
@@ -468,9 +446,8 @@ def test_a_moved_shard_is_not_rewritten_by_guesswork(
 
 
 def test_an_all_ambiguous_shard_still_gets_ascii_appends(tmp_path: Path) -> None:
-    """Every line valid under both readings still means the append must not pick one."""
     path = tmp_path / "out.jsonl"
-    ambiguous = "Р°"  # cp1251 D0 B0, also valid UTF-8 for "а"
+    ambiguous = "Р°"
     path.write_bytes(
         b"".join(
             json.dumps({"id": i, "a": ambiguous}, ensure_ascii = False).encode("cp1251") + b"\n"
@@ -494,7 +471,6 @@ def test_an_all_ambiguous_shard_still_gets_ascii_appends(tmp_path: Path) -> None
 
 
 def test_a_damaged_line_in_an_ascii_shard_does_not_block_its_retry(tmp_path: Path) -> None:
-    """With no non-ASCII records to outvote it, one damaged line is still damage."""
     path = tmp_path / "out.jsonl"
     path.write_bytes(
         b'{"id": 1, "author": "alice"}\n'
@@ -512,7 +488,6 @@ def test_a_damaged_line_in_an_ascii_shard_does_not_block_its_retry(tmp_path: Pat
 
 
 def test_a_damaged_line_does_not_block_its_own_retry(tmp_path: Path) -> None:
-    """Its key comes from the codepage reading, which a UTF-8 shard did not pick."""
     path = tmp_path / "out.jsonl"
     path.write_bytes(
         json.dumps({"id": 1, "author": "Jürgen"}, ensure_ascii = False).encode()
@@ -530,7 +505,6 @@ def test_a_damaged_line_does_not_block_its_own_retry(tmp_path: Path) -> None:
 
 
 def test_one_damaged_byte_does_not_relabel_a_utf8_shard(tmp_path: Path) -> None:
-    """A complete JSON line with a stray 0x96 parses as cp1252, but is only one vote."""
     path = tmp_path / "out.jsonl"
     healthy = ["Jürgen", "Grüße", "Björn"]
     path.write_bytes(
@@ -557,10 +531,9 @@ def test_one_damaged_byte_does_not_relabel_a_utf8_shard(tmp_path: Path) -> None:
 
 
 def test_a_torn_line_does_not_relabel_a_utf8_shard(tmp_path: Path) -> None:
-    """One interrupted append must not get the whole shard read as cp1252."""
     path = tmp_path / "out.jsonl"
     good = [{"id": 1, "author": "Jürgen"}, {"id": 3, "author": "Grüße"}]
-    torn = '{"id": 2, "author": "Jürgen"}'.encode()[:-6]  # cut mid-character
+    torn = '{"id": 2, "author": "Jürgen"}'.encode()[:-6]
     path.write_bytes(
         json.dumps(good[0], ensure_ascii = False).encode()
         + b"\n"
@@ -585,7 +558,6 @@ def test_a_torn_line_does_not_relabel_a_utf8_shard(tmp_path: Path) -> None:
 
 
 def test_an_undecodable_transport_marker_reads_as_unknown(tmp_path: Path) -> None:
-    """An undecodable marker must read as unknown; a raised UnicodeDecodeError would abort the transfer."""
     _shared_setup_1(__file__)
     from hub.utils import download_registry as registry
 
@@ -597,7 +569,6 @@ def test_an_undecodable_transport_marker_reads_as_unknown(tmp_path: Path) -> Non
 
 
 def test_a_torn_cache_ref_reads_as_not_cached(tmp_path: Path, monkeypatch) -> None:
-    """A refs/main with undecodable bytes must read as not cached, since a raise would turn into a 500."""
     _shared_setup_1(__file__)
     from utils import utils as backend_utils
 
@@ -635,7 +606,6 @@ def test_a_corrupt_pid_file_does_not_abort_shutdown(tmp_path: Path, monkeypatch)
 
 
 def test_the_legacy_pid_record_is_handed_to_a_live_sibling(tmp_path: Path, monkeypatch) -> None:
-    """Deleting studio.pid under a live sibling leaves older CLIs unable to stop that sibling."""
     _shared_setup_1(__file__)
     import run as studio_run
 
@@ -650,7 +620,6 @@ def test_the_legacy_pid_record_is_handed_to_a_live_sibling(tmp_path: Path, monke
 
 
 def test_the_kwargs_guard_only_judges_dicts_that_reach_a_call(tmp_path: Path) -> None:
-    """Only a dict splatted into a call is subprocess config; an unrelated payload with text=True is not."""
     cases = {
         "offender.py": 'kw = {"text": True}\nrun(cmd, **kw)\n',
         "annotated.py": 'kw: dict = {"universal_newlines": True}\nrun(cmd, **kw)\n',
@@ -669,9 +638,6 @@ def test_the_kwargs_guard_only_judges_dicts_that_reach_a_call(tmp_path: Path) ->
 
 
 def test_the_guard_follows_subprocess_through_an_alias(tmp_path: Path) -> None:
-    """install_wheel() takes ``run = subprocess.run`` and calls it as a bare
-    name, so an attribute-only match let both of its installer calls drop their
-    encoding unnoticed. A name bound to something else is still not subprocess."""
     cases = {
         "param_default.py": (
             "import subprocess\n"
@@ -698,10 +664,9 @@ def test_the_guard_follows_subprocess_through_an_alias(tmp_path: Path) -> None:
 
 
 def test_the_guard_sees_os_fdopen(tmp_path: Path) -> None:
-    """os.fdopen shares open()'s locale default; missing it let a lock file write in the codepage."""
     cases = {
         "text.py": 'import os\nos.fdopen(fd, "w")\n',
-        "default_mode.py": "import os\nos.fdopen(fd)\n",  # defaults to "r", still text
+        "default_mode.py": "import os\nos.fdopen(fd)\n",
         "binary.py": 'import os\nos.fdopen(fd, "wb")\n',
         "keyword.py": 'import os\nos.fdopen(fd, "w", encoding = "utf-8")\n',
         "positional.py": 'import os\nos.fdopen(fd, "w", 1, "utf-8")\n',
@@ -716,8 +681,6 @@ def test_the_guard_sees_os_fdopen(tmp_path: Path) -> None:
 
 
 def test_the_guard_reads_a_positional_path_text_encoding(tmp_path: Path) -> None:
-    """Path.read_text(encoding, errors) and Path.write_text(data, encoding, ...) take the
-    encoding positionally too. #13565's read_text("utf-8") is not a locale-default read."""
     cases = {
         "read_none.py": "p.read_text()\n",
         "read_kw.py": 'p.read_text(encoding = "utf-8")\n',
@@ -725,23 +688,18 @@ def test_the_guard_reads_a_positional_path_text_encoding(tmp_path: Path) -> None
         "write_none.py": 'p.write_text("x")\n',
         "write_kw.py": 'p.write_text("x", encoding = "utf-8")\n',
         "write_pos.py": 'p.write_text("x", "utf-8")\n',
-        # The locale default spelled out is still the locale default.
         "read_none_pos.py": "p.read_text(None)\n",
         "read_locale_pos.py": 'p.read_text("locale")\n',
         "read_locale_kw.py": 'p.read_text(encoding = "locale")\n',
         "write_none_pos.py": 'p.write_text("x", None)\n',
-        # Unbound calls carry the path first, so the encoding sits one slot later.
         "unbound_read.py": "Path.read_text(p)\n",
         "unbound_read_pos.py": 'Path.read_text(p, "utf-8")\n',
         "unbound_write.py": 'pathlib.Path.write_text(p, "x")\n',
         "unbound_write_pos.py": 'pathlib.Path.write_text(p, "x", "utf-8")\n',
-        # Under an alias, or a concrete pathlib class.
         "unbound_alias.py": "from pathlib import Path as P\nP.read_text(p)\n",
         "unbound_alias_pos.py": 'from pathlib import Path as P\nP.read_text(p, "utf-8")\n',
         "unbound_posix.py": 'PosixPath.write_text(p, "x")\n',
-        # A same-named instance elsewhere is not an alias: no module-wide assignment guessing.
         "instance_named_p.py": 'def a():\n    P = Path\n\ndef b(P):\n    P.read_text("utf-8")\n',
-        # A starred argument hides the runtime position: only a keyword encoding counts.
         "starred_empty.py": "p.read_text(*())\n",
         "unbound_starred.py": "Path.read_text(p, *())\n",
         "starred_kw.py": 'p.read_text(*args, encoding = "utf-8")\n',
@@ -771,7 +729,6 @@ def test_the_guard_reads_a_positional_path_text_encoding(tmp_path: Path) -> None
 def test_an_undecodable_bootstrap_password_does_not_stop_startup(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Lifespan calls _load_bootstrap_password with no handler; unusable files must not raise."""
     _shared_setup_1(__file__)
     from auth import storage
 
@@ -785,7 +742,6 @@ def test_an_undecodable_bootstrap_password_does_not_stop_startup(
 
 
 def test_a_damaged_checkpoint_resets_instead_of_resuming_on_a_broken_cursor(tmp_path: Path) -> None:
-    """A mojibaked cursor makes GitHub report the stream done; reset the checkpoint, don't resume it."""
     module = _load_state_store("cp1252")
     cursor = "Y3Vyc29yOnYyOpK0MjAxMi0wMi0xNlQwNjo1Mzo0MVrOADGL_A=="
     healthy = json.dumps({"issues_cursor": cursor, "issues_done": False}, indent = 2)
@@ -794,7 +750,6 @@ def test_a_damaged_checkpoint_resets_instead_of_resuming_on_a_broken_cursor(tmp_
     path.write_text(healthy, encoding = "utf-8")
     assert module.StateStore(path).get("issues_cursor") == cursor
 
-    # Written in the operator's codepage by a pre-UTF-8 release.
     path.write_bytes(healthy.encode("cp1252"))
     assert module.StateStore(path).get("issues_cursor") == cursor
 
@@ -809,8 +764,6 @@ def test_a_damaged_checkpoint_resets_instead_of_resuming_on_a_broken_cursor(tmp_
 
 
 def test_a_utf8_record_is_not_parsed_a_second_time(tmp_path: Path) -> None:
-    """Shards reach gigabytes and every resume reads all of one, so UTF-8 records must not be parsed
-    again under the codepage; legacy reading only recovers keys UTF-8 could not."""
     module = _load_state_store("cp1252")
     calls: list[str] = []
     real_parse = module._parse
@@ -850,7 +803,6 @@ def _too_deeply_nested_json() -> str:
 
 
 def test_an_unparseably_nested_document_is_discarded_not_raised(tmp_path: Path) -> None:
-    """RecursionError is neither ValueError nor UnicodeDecodeError, so catch it or startup aborts."""
     module = _load_state_store("cp1252")
     nested = _too_deeply_nested_json()
 
@@ -871,7 +823,6 @@ def test_an_unparseably_nested_document_is_discarded_not_raised(tmp_path: Path) 
 
 
 def test_vendored_laya_reads_utf8_config_under_a_non_utf8_locale(tmp_path):
-    """Under a non-UTF-8 locale bare open() misdecodes, so vendored laya must read its config as UTF-8."""
     config = tmp_path / "tokenizer" / "tokenizer_config.json"
     config.parent.mkdir()
     config.write_text(

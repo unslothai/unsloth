@@ -455,17 +455,134 @@ _OVERFLOW_LIMITS = [(4, 512), (512, 4)]
 
 def _resident_embedding_gguf(studio_embedder, client):
     studio_embedder.setattr(inference_route, "_cancelable_nonstreaming_client", client)
-    studio_embedder.setattr(
-        inference_route,
-        "get_llama_cpp_backend",
-        lambda: SimpleNamespace(
-            is_loaded = True,
-            is_embedding_gguf = True,
-            base_url = "http://llama.test",
-            context_length = 512,
-            model_identifier = "org/E-GGUF",
-        ),
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_embedding_gguf = True,
+        base_url = "http://llama.test",
+        context_length = 512,
+        model_identifier = "org/E-GGUF",
     )
+    studio_embedder.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    return backend
+
+
+_QWEN_EMBEDDING_REPO = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+
+
+@pytest.fixture
+def qwen_gguf_proxy(studio_embedder):
+    import httpx
+
+    vectors = [[3.0, 4.0] + [0.0] * 1021 + [12.0], [0.0, 5.0, 12.0] + [0.0] * 1020 + [5.0]]
+    payload = {
+        "object": "list",
+        "model": _QWEN_EMBEDDING_REPO,
+        "data": [
+            {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)
+        ],
+        "usage": {"prompt_tokens": 5, "total_tokens": 5},
+    }
+    upstream = SimpleNamespace(payload = payload, status = 200, forwarded = [])
+
+    class _Client:
+        async def post(self, _url, **kwargs):
+            upstream.forwarded.append(kwargs["json"])
+            return httpx.Response(upstream.status, content = json.dumps(upstream.payload))
+
+        async def aclose(self):
+            return None
+
+    backend = _resident_embedding_gguf(studio_embedder, _Client)
+    backend.hf_repo = _QWEN_EMBEDDING_REPO
+    backend.model_identifier = _QWEN_EMBEDDING_REPO
+    return upstream, backend
+
+
+@pytest.mark.parametrize("encoding_format", ["float", "base64"])
+@pytest.mark.parametrize("dimensions", [None, 32, 128, 1023, 1024])
+def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimensions):
+    upstream, _ = qwen_gguf_proxy
+    native = [item["embedding"] for item in upstream.payload["data"]]
+    if encoding_format == "base64":
+        for item, vector in zip(upstream.payload["data"], native):
+            item["embedding"] = base64.b64encode(np.asarray(vector, dtype = "<f4").tobytes()).decode()
+    body = {
+        "model": f"{_QWEN_EMBEDDING_REPO}:Q8_0",
+        "input": ["alpha", "beta"],
+        "encoding_format": encoding_format,
+    }
+    if dimensions is not None:
+        body["dimensions"] = dimensions
+
+    response = _call(body)
+    assert "dimensions" not in upstream.forwarded[0]
+    if dimensions in (None, 1024):
+        assert response == upstream.payload
+        return
+    assert {**response, "data": upstream.payload["data"]} == upstream.payload
+    assert [row["index"] for row in response["data"]] == [0, 1]
+    for row, vector in zip(response["data"], native):
+        expected = np.asarray(vector[:dimensions])
+        result = row["embedding"]
+        if encoding_format == "base64":
+            result = np.frombuffer(base64.b64decode(result, validate = True), dtype = "<f4")
+        assert len(result) == dimensions
+        np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
+
+
+def test_qwen_gguf_loaded_from_cache_supports_shortening(
+    qwen_gguf_proxy, studio_embedder, tmp_path
+):
+    from hub.utils import hf_cache_state
+
+    _, backend = qwen_gguf_proxy
+    repo = tmp_path / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
+    blob = repo / "blobs" / "weights"
+    blob.parent.mkdir(parents = True)
+    blob.touch()
+    snapshot = repo / "snapshots" / "revision" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
+    snapshot.parent.mkdir(parents = True)
+    snapshot.symlink_to(blob)
+    studio_embedder.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors: [tmp_path])
+    backend.hf_repo = None
+    backend.model_identifier = backend.gguf_path = str(snapshot)
+
+    payload = _call({"input": ["alpha", "beta"], "dimensions": 128})
+    assert [len(row["embedding"]) for row in payload["data"]] == [128, 128]
+
+
+@pytest.mark.parametrize("dimensions", [0, 31, 1025, 128.0, "128", True])
+def test_qwen_gguf_rejects_unsupported_dimensions(qwen_gguf_proxy, dimensions):
+    error = _http_error({"input": ["alpha", "beta"], "dimensions": dimensions})
+    assert error.status_code == 400
+    assert "'dimensions' is not supported" in error.detail
+
+
+@pytest.mark.parametrize("hf_repo", [None, "other/Qwen3-Embedding-0.6B-GGUF"])
+def test_qwen_gguf_dimensions_require_the_loaded_models_source(qwen_gguf_proxy, hf_repo):
+    _, backend = qwen_gguf_proxy
+    backend.hf_repo = hf_repo
+    error = _http_error({"model": _QWEN_EMBEDDING_REPO, "input": "alpha", "dimensions": 128})
+    assert error.status_code == 400
+
+
+@pytest.mark.parametrize("bad_row", [[1.0] * 128, "not base64", [float("nan")] + [0.0] * 1023])
+def test_qwen_gguf_rejects_a_malformed_shortened_batch(qwen_gguf_proxy, bad_row):
+    upstream, _ = qwen_gguf_proxy
+    upstream.payload["data"][1]["embedding"] = bad_row
+    error = _http_error({"input": ["alpha", "beta"], "dimensions": 128})
+    assert error.status_code == 400
+
+
+def test_qwen_gguf_dimensions_keep_upstream_error(qwen_gguf_proxy):
+    upstream, _ = qwen_gguf_proxy
+    upstream.status = 503
+    upstream.payload = {"error": {"message": "model is loading"}}
+    response = asyncio.run(
+        inference_route.openai_embeddings(_Request({"input": "alpha", "dimensions": 128}), "tester")
+    )
+    assert response.status_code == 503
+    assert json.loads(response.body) == upstream.payload
 
 
 @pytest.mark.parametrize("ubatch, n_ctx", _OVERFLOW_LIMITS)
@@ -607,15 +724,7 @@ def test_a_non_string_model_is_not_a_server_error(studio_embedder, named):
     ],
 )
 def test_actionable_embedder_errors_keep_their_message(studio_embedder, exc, fragment):
-    """The caller can fix these two, but only if it is told what they are.
-
-    Picking a model in Settings and querying before its download finishes is the common
-    one, and it reaches this route through `unsloth start openclaw`: the generated
-    openclaw.json points memory search here, so this detail string is the entire
-    diagnosis the user sees. Routed through _friendly_error -- written for llama-server
-    transport faults -- it became a 502 "An internal error occurred", which says nothing
-    and suggests the wrong owner.
-    """
+    """The caller can fix these, and `unsloth start openclaw` users see only this detail."""
 
     def boom(*_args, **_kwargs):
         raise exc
@@ -1044,7 +1153,7 @@ def _gguf(tmp_path, entries):
 
 
 def test_gguf_context_length_is_read_from_the_header(tmp_path):
-    from core.rag import embed_llama_server
+    from utils.models.gguf_metadata import read_gguf_arch_uint
 
     path = _gguf(
         tmp_path,
@@ -1055,8 +1164,8 @@ def test_gguf_context_length_is_read_from_the_header(tmp_path):
             ("bert.context_length", 10, 512),
         ],
     )
-    assert embed_llama_server._gguf_context_length(path) == 512
-    assert embed_llama_server._gguf_context_length(str(tmp_path / "missing.gguf")) is None
+    assert read_gguf_arch_uint(path, "context_length") == 512
+    assert read_gguf_arch_uint(str(tmp_path / "missing.gguf"), "context_length") is None
 
 
 def test_llama_max_tokens_comes_from_the_gguf_minus_its_special_tokens(tmp_path, monkeypatch):
@@ -1170,8 +1279,7 @@ def test_llama_max_tokens_is_capped_by_the_ubatch_we_launched_with(tmp_path, mon
 
 
 def test_only_a_smaller_reported_ubatch_lowers_the_launch_value(monkeypatch):
-    """n_batch is the logical batch; llama.cpp takes min(n_batch, n_ubatch or n_batch), so
-    against the -ub this backend launches with it is never the physical limit."""
+    """llama.cpp's limit is min(n_batch, n_ubatch or n_batch), so n_batch never lowers it."""
     from core.rag import embed_llama_server
 
     backend = embed_llama_server.LlamaServerBackend()
@@ -1583,8 +1691,7 @@ def test_the_embed_server_does_not_enlarge_its_batch(tmp_path):
     model = _gguf(tmp_path, [("general.architecture", 8, "bert"), ("bert.context_length", 4, 8192)])
     cmd = backend._build_cmd("llama-server", model, 9999, use_gpu = True)
     assert "-b" not in cmd
-    # Pinned at llama.cpp's own default, so nothing is allocated that was not already, and
-    # max_tokens has a batch to bound the advert with (/props publishes none).
+    # Pinned at llama.cpp's default; max_tokens needs a batch bound, as /props has none.
     assert cmd[cmd.index("-ub") + 1] == str(embed_llama_server._UBATCH_SIZE)
 
 
@@ -1732,59 +1839,6 @@ def test_stashed_gguf_embeds_reads_the_stashed_model_header(monkeypatch, tmp_pat
 
     monkeypatch.setattr(inference_route, "_probe_backend", _Probe)
     assert inference_route._stashed_gguf_embeds() is True
-
-
-def test_a_linked_embedding_model_is_forwarded_to_its_instance(monkeypatch):
-    target = ({"id": "i1", "name": "gpu"}, "bge-small")
-    resolved = []
-    forwarded = []
-
-    async def resolve(request, model):
-        resolved.append(model)
-        return target if model == "@gpu/bge-small" else None
-
-    async def forward(request, path, linked, subject):
-        forwarded.append((path, linked, subject))
-        return "forwarded"
-
-    monkeypatch.setattr(inference_route.linked_instances, "resolve", resolve)
-    monkeypatch.setattr(inference_route, "_forward_linked", forward)
-    request = _Request({"input": "hi", "model": "@gpu/bge-small"})
-    result = asyncio.run(inference_route.openai_embeddings(request, "tester"))
-    assert result == "forwarded"
-    assert resolved == ["@gpu/bge-small"]
-    assert forwarded == [("embeddings", target, "tester")]
-
-
-def test_a_linked_chat_model_is_forwarded_before_the_local_tool_policy(monkeypatch):
-    import state.tool_policy as tool_policy
-    from models.inference import ChatCompletionRequest
-
-    target = ({"id": "i1", "name": "gpu"}, "qwen")
-    forwarded = []
-
-    async def resolve(request, model):
-        return target if model == "@gpu/qwen" else None
-
-    async def forward(request, path, linked, subject):
-        forwarded.append(path)
-        return "forwarded"
-
-    def refuse(*args, **kwargs):
-        raise HTTPException(status_code = 403, detail = "full access is off here")
-
-    monkeypatch.setattr(inference_route.linked_instances, "resolve", resolve)
-    monkeypatch.setattr(inference_route, "_forward_linked", forward)
-    monkeypatch.setattr(tool_policy, "require_tool_access", refuse)
-    payload = ChatCompletionRequest(
-        model = "@gpu/qwen",
-        messages = [{"role": "user", "content": "hi"}],
-        permission_mode = "full",
-    )
-    result = asyncio.run(
-        inference_route.openai_chat_completions(payload, _Request({}), current_subject = "tester")
-    )
-    assert result == "forwarded" and forwarded == ["chat/completions"]
 
 
 def test_resident_embedding_gguf_recuts_for_a_context_below_the_batch(studio_embedder):

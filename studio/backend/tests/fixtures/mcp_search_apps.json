@@ -1,0 +1,279 @@
+{
+  "_comment": [
+    "Tool names and descriptions of two connected apps, for MCP tool search tests.",
+    "github: the default toolset of github/github-mcp-server (pkg/github/__toolsnaps__).",
+    "atlassian: the primary tools of the Atlassian Rovo MCP server (support.atlassian.com/atlassian-rovo-mcp-server/docs/supported-tools)."
+  ],
+  "github": [
+    {
+      "name": "add_comment_to_pending_review",
+      "description": "Add review comment to the requester's latest pending pull request review. A pending review needs to already exist to call this (check with the user if not sure)."
+    },
+    {
+      "name": "add_issue_comment",
+      "description": "Add a comment and/or reaction to a specific issue or issue comment in a GitHub repository. Use this tool with pull requests as well (in this case pass pull request number as issue_number), but only if user is not asking specifically to add or react to review comments. At least one of body or reaction is required."
+    },
+    {
+      "name": "add_issue_comment_reaction",
+      "description": "Add a reaction to an issue or pull request comment."
+    },
+    {
+      "name": "add_issue_reaction",
+      "description": "Add a reaction to an issue or pull request."
+    },
+    {
+      "name": "add_reply_to_pull_request_comment",
+      "description": "Add a reply and/or reaction to an existing pull request comment. This can create a new comment linked as a reply to the specified comment, add an emoji reaction to the specified comment, or do both. At least one of body or reaction is required."
+    },
+    {
+      "name": "create_branch",
+      "description": "Create a new branch in a GitHub repository"
+    },
+    {
+      "name": "create_issue",
+      "description": "Create a new issue in a GitHub repository with a title and optional body."
+    },
+    {
+      "name": "create_or_update_file",
+      "description": "Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n"
+    },
+    {
+      "name": "create_pull_request",
+      "description": "Create a new pull request in a GitHub repository."
+    },
+    {
+      "name": "create_repository",
+      "description": "Create a new GitHub repository in your account or specified organization"
+    },
+    {
+      "name": "delete_file",
+      "description": "Delete a file from a GitHub repository"
+    },
+    {
+      "name": "enable_pull_request_auto_merge",
+      "description": "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. Returns an error if auto-merge is not enabled for the repository."
+    },
+    {
+      "name": "fork_repository",
+      "description": "Fork a GitHub repository to your account or specified organization"
+    },
+    {
+      "name": "get_commit",
+      "description": "Get details for a commit from a GitHub repository. Changed files are paginated: when has_more_files is true, call again with page set to next_files_page to get the rest."
+    },
+    {
+      "name": "get_file_blame",
+      "description": "Get git blame information for a file, showing the commit that last modified each line. Ranges share commit metadata via the top-level 'commits' map keyed by SHA. Use 'start_line'/'end_line' to restrict the result to a window of the file, and 'perPage'/'after' to cursor-page through returned ranges. Matching ranges are capped at 1000; when the cap is hit 'truncated' is set to true and 'total_ranges' reports the pre-cap match count."
+    },
+    {
+      "name": "get_file_contents",
+      "description": "Get the contents of a file or directory from a GitHub repository"
+    },
+    {
+      "name": "get_label",
+      "description": "Get a specific label from a repository."
+    },
+    {
+      "name": "get_latest_release",
+      "description": "Get the latest release in a GitHub repository"
+    },
+    {
+      "name": "get_me",
+      "description": "Get details of the authenticated GitHub user. Use this when a request is about the user's own profile for GitHub. Or when information is missing to build other tool calls."
+    },
+    {
+      "name": "get_release_by_tag",
+      "description": "Get a specific release by its tag name in a GitHub repository"
+    },
+    {
+      "name": "get_tag",
+      "description": "Get details about a specific git tag in a GitHub repository"
+    },
+    {
+      "name": "issue_read",
+      "description": "Get information about a specific issue in a GitHub repository."
+    },
+    {
+      "name": "issue_write",
+      "description": "Create a new or update an existing issue in a GitHub repository."
+    },
+    {
+      "name": "list_issues",
+      "description": "List issues in a GitHub repository. For pagination, use the 'endCursor' from the previous response's 'pageInfo' in the 'after' parameter."
+    },
+    {
+      "name": "list_repository_collaborators",
+      "description": "List collaborators of a GitHub repository. Results are paginated; the response includes `nextPage`, `prevPage`, `firstPage`, and `lastPage` fields. To get the next page, use the `nextPage` value as the `page` parameter."
+    },
+    {
+      "name": "merge_pull_request",
+      "description": "Merge a pull request in a GitHub repository."
+    },
+    {
+      "name": "pull_request_read",
+      "description": "Get information on a specific pull request in GitHub repository."
+    },
+    {
+      "name": "pull_request_review_write",
+      "description": "Create and/or submit, delete review of a pull request.\n\nAvailable methods:\n- create: Create a new review of a pull request. If \"event\" parameter is provided, the review is submitted. If \"event\" is omitted, a pending review is created.\n- submit_pending: Submit an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request. The \"body\" and \"event\" parameters are used when submitting the review.\n- delete_pending: Delete an existing pending review of a pull request. This requires that a pending review exists for the current user on the specified pull request.\n- resolve_thread: Resolve a review thread. Requires only \"threadId\" parameter with the thread's node ID (e.g., PRRT_kwDOxxx). The owner, repo, and pullNumber parameters are not used for this method. Resolving an already-resolved thread is a no-op.\n- unresolve_thread: Unresolve a previously resolved review thread. Requires only \"threadId\" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.\n"
+    },
+    {
+      "name": "push_files",
+      "description": "Push multiple files to a GitHub repository in a single commit"
+    },
+    {
+      "name": "remove_issue_comment_reaction",
+      "description": "Remove a reaction from an issue or pull request comment."
+    },
+    {
+      "name": "remove_issue_reaction",
+      "description": "Remove a reaction from an issue or pull request."
+    },
+    {
+      "name": "search_code",
+      "description": "Fast and precise code search across ALL GitHub repositories using GitHub's native search engine. Best for finding exact symbols, functions, classes, or specific code patterns."
+    },
+    {
+      "name": "search_commits",
+      "description": "Search for commits across GitHub repositories using GitHub's commit search syntax. Useful for finding specific changes, authors, or messages across one or many repositories. Searches the default branch only."
+    },
+    {
+      "name": "search_issues",
+      "description": "Search issues using natural-language semantic matching. Best for conceptual or paraphrased queries (e.g. \"login fails after password reset\"). Already scoped to is:issue. Filter by planning status with the status: qualifier, for example status:\"In progress\". Statuses: Draft, Backlog, Todo, In progress, In review, Done, Not planned, Duplicate."
+    },
+    {
+      "name": "search_pull_requests",
+      "description": "Search for pull requests in GitHub repositories using issues search syntax already scoped to is:pr"
+    },
+    {
+      "name": "search_repositories",
+      "description": "Find GitHub repositories by name, description, readme, topics, or other metadata. Perfect for discovering projects, finding examples, or locating specific repositories across GitHub."
+    },
+    {
+      "name": "search_users",
+      "description": "Find GitHub users by username, real name, or other profile information. Useful for locating developers, contributors, or team members."
+    },
+    {
+      "name": "set_issue_fields",
+      "description": "Set issue field values for an issue. Fields are organization-level custom fields (text, number, date, or single select). Use this to create or update field values on an issue."
+    },
+    {
+      "name": "sub_issue_write",
+      "description": "Add a sub-issue to a parent issue in a GitHub repository."
+    },
+    {
+      "name": "update_issue_assignees",
+      "description": "Update the assignees of an existing issue. This replaces the current assignees with the provided list. When setting values, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the choice."
+    },
+    {
+      "name": "update_issue_comment",
+      "description": "Update the body of an existing issue or pull request conversation comment. This tool cannot update pull request review comments."
+    },
+    {
+      "name": "update_issue_labels",
+      "description": "Update the labels of an existing issue. This replaces the current labels with the provided list. When setting values, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the choice."
+    },
+    {
+      "name": "update_issue_state",
+      "description": "Update the state of an existing issue (open or closed), with an optional state reason. When closing, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the decision. Use is_suggestion to propose the change without applying it directly."
+    },
+    {
+      "name": "update_issue_status",
+      "description": "Set an issue's planning status (not a GitHub Projects Status field). Read it with issue_read (method: get). Done, Not planned, and Duplicate close the issue; other statuses keep it open or reopen it. For Duplicate, set duplicate_of to the canonical issue number in the same repository. Status cannot be cleared."
+    },
+    {
+      "name": "update_issue_type",
+      "description": "Set or remove the type of an existing issue. Pass null to remove the current type. When setting a value, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the choice."
+    },
+    {
+      "name": "update_pull_request",
+      "description": "Update an existing pull request in a GitHub repository."
+    },
+    {
+      "name": "update_pull_request_branch",
+      "description": "Update the branch of a pull request with the latest changes from the base branch."
+    }
+  ],
+  "atlassian": [
+    {
+      "name": "atlassianUserInfo",
+      "description": "Get the current authenticated user's account information."
+    },
+    {
+      "name": "getAccessibleAtlassianResources",
+      "description": "List all Atlassian sites and apps accessible to the authenticated user, including their cloudId values. Required first call for any tool because every tool call needs a cloudId."
+    },
+    {
+      "name": "discover",
+      "description": "Natural-language search over the deferred tool catalog. Returns a list of potentially related tools, their toolSchema and operations for running on execute."
+    },
+    {
+      "name": "getJiraIssue",
+      "description": "Get a Jira work item by ID or key."
+    },
+    {
+      "name": "createJiraIssue",
+      "description": "Create a new Jira work item."
+    },
+    {
+      "name": "editJiraIssue",
+      "description": "Edit an existing work item; only fields editable on that work item can be set."
+    },
+    {
+      "name": "transitionJiraIssue",
+      "description": "Transition an work item to a new status, and/or assign it to a sprint or backlog."
+    },
+    {
+      "name": "addOrEditJiraIssueComment",
+      "description": "Add a comment, or edit an existing one."
+    },
+    {
+      "name": "searchJiraIssuesUsingJql",
+      "description": "Search Jira work items using JQL."
+    },
+    {
+      "name": "getConfluenceContent",
+      "description": "Read any Confluence content such as page, blog, live doc, comment, whiteboard, embed, database, or folder."
+    },
+    {
+      "name": "createConfluenceContent",
+      "description": "Create a page, blog post, live doc, whiteboard, database, embed, smart link, or folder."
+    },
+    {
+      "name": "updateConfluenceContent",
+      "description": "Update docs, whiteboards, or databases, via full-body replacement or granular edits."
+    },
+    {
+      "name": "searchConfluence",
+      "description": "Search Confluence content with CQL."
+    },
+    {
+      "name": "getTeamworkGraphContext",
+      "description": "Enriched. Retrieves connected context from Teamwork Graph for any Atlassian entity. Returns all relationships and linked objects in one traversal,  including cross-app and third-party connections. Use when the answer requires connections between entities, not just a single entity's fields.Supported entry points:Jira: work items, spaces, sprints, versions, commentsConfluence: pages, blogposts, whiteboards, databases, spacesGoals, Projects, Focus Areas, tags and updatesPeople: users, teams, organizationsDevOps: pull requests, repositories, deployments, services, builds, designsLoom: videos, meetingsCompass: componentsIncidents, conversations, calendar events, external documentsAssets: ObjectsNote: This is an enriched Teamwork Graph tool. A typical call uses 1 to 10 Rovo credits."
+    },
+    {
+      "name": "getTeamworkGraphObject",
+      "description": "Fetches all available data for one or more objects (Atlassian or third-party) using their ARIs or URLs. Use for the objects fetched from the getTeamworkGraphContext tool."
+    },
+    {
+      "name": "getWorkPortfolio",
+      "description": "Enriched. Returns native and inferred projects, owned goals, and focus areas for one or more people, including their immediate reports by default. Includes project ownership and contribution relationships, status, and updates.Note: This is an enriched Teamwork Graph tool. A typical call uses 1 to 10 Rovo credits."
+    },
+    {
+      "name": "getWorkActivity",
+      "description": "Enriched. Returns authored or explicitly selected activities for one or more people across supported work sources. Defaults to the last seven days, with counts and bounded item previews; supports activity, source, and date filters.Note: This is an enriched Teamwork Graph tool. A typical call uses 1 to 10 Rovo credits."
+    },
+    {
+      "name": "getCollaborators",
+      "description": "Enriched. Returns a person\u2019s strongest collaborators, ranked by collaboration score.Note: This is an enriched Teamwork Graph tool. A typical call uses 1 to 10 Rovo credits."
+    },
+    {
+      "name": "addTeamworkGraphContext",
+      "description": "Adds a relationship between two objects in the Teamwork Graph."
+    },
+    {
+      "name": "search",
+      "description": "Enriched. Semantic search across Jira, Confluence, and connected apps using natural language, through Rovo.Note: This is an enriched Teamwork Graph tool. A typical call uses 1 to 10 Rovo credits."
+    }
+  ]
+}

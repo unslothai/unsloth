@@ -1393,6 +1393,28 @@ def test_pending_current_hub_pins_are_not_treated_as_attested(tmp_path):
     assert resource_provenance_allows_resume(config) is False
 
 
+@pytest.mark.parametrize("exact", [True, False])
+def test_a_resume_that_dies_while_loading_can_be_resumed_again(tmp_path, exact):
+    from core.training.provenance import initialize_resource_provenance
+
+    config = {
+        "model_name": "org/model",
+        "actual_model_repo_id": "org/model",
+        "model_snapshot_path": str(_model_snapshot(tmp_path, "org/model", "model-commit")),
+        "hf_dataset": "org/dataset",
+        "dataset_snapshot_path": str(_dataset_snapshot(tmp_path, "org/dataset", "dataset-commit")),
+        "load_in_4bit": False,
+        "resume_from_checkpoint": "/outputs/run/checkpoint-4",
+        "resume_model_load_mode": "unquantized",
+        "require_exact_model_resource": exact,
+        "require_exact_dataset_resource": exact,
+    }
+
+    initialize_resource_provenance(config)
+
+    assert resource_provenance_allows_resume(config) is exact
+
+
 def test_stop_and_save_before_attestation_allows_resume(monkeypatch):
     """Regression for #8150: Resume hidden after Stop and Save on hub models."""
     from core.training import resume

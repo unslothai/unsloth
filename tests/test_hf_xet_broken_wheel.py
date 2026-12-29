@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""``fix_broken_hf_xet_wheel``: the host platform, wheel metadata and extension headers are all
-faked, so this runs on every OS and Linux CI exercises the Windows on ARM paths."""
-
 from __future__ import annotations
 
 import importlib
@@ -21,8 +18,7 @@ import pytest
 
 
 def _load_import_fixes():
-    """`import unsloth` needs torch and an accelerator, so importing the package would make every
-    test here an ImportError on a stock runner. This module needs only stdlib and packaging."""
+    """Load the module by path: `import unsloth` needs torch and an accelerator."""
     path = Path(__file__).resolve().parents[1] / "unsloth" / "import_fixes.py"
     spec = importlib.util.spec_from_file_location("unsloth_import_fixes_under_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -39,7 +35,7 @@ def _fake_host(
     sysconfig_platform,
     machine = "unknown-cpu",
 ):
-    """The machine default is unmappable, so only sysconfig.get_platform() decides the result."""
+    """The unmappable machine default leaves the result to sysconfig.get_platform() alone."""
     monkeypatch.setattr(sysconfig, "get_platform", lambda: sysconfig_platform)
     monkeypatch.setattr(platform, "machine", lambda: machine)
 
@@ -77,7 +73,6 @@ def test_cpu_family_from_platform_tag(platform_tag, expected):
         ("linux-x86_64", ("manylinux2014_x86_64", "manylinux_2_17_x86_64"), False),
         ("macosx-11.0-arm64", ("macosx_11_0_arm64",), False),
         ("macosx-11.0-arm64", ("macosx_10_12_x86_64",), True),
-        # Anything unreadable on either side is "cannot tell", never a mismatch.
         ("macosx-11.0-arm64", ("macosx_10_9_universal2",), None),
         ("linux-riscv64", ("manylinux_2_28_aarch64",), None),
         ("win-arm64", (), None),
@@ -99,7 +94,7 @@ def test_architecture_mismatch_verdicts(monkeypatch, host_platform, tags, expect
         ("linux-aarch64", "aarch64", "arm64"),
         ("macosx-11.0-arm64", "arm64", "arm64"),
         ("macosx-10.12-x86_64", "x86_64", "x86_64"),
-        # sysconfig cannot name one CPU for universal2, so platform.machine() is right there only.
+        # sysconfig cannot name one CPU for universal2, so platform.machine() is right there.
         ("macosx-10.9-universal2", "arm64", "arm64"),
         ("something-unparseable", "x86_64", "x86_64"),
         ("something-unparseable", "sparc64", None),
@@ -112,8 +107,7 @@ def test_host_cpu_family_prefers_sysconfig(monkeypatch, host_platform, machine, 
 
 
 def test_host_cpu_family_ignores_the_physical_cpu_on_windows(monkeypatch):
-    """Regression: Windows platform.machine() asks WMI for the physical CPU, so emulated win-amd64
-    on Windows ARM says ARM64; an unloadable win_arm64 wheel read as healthy."""
+    """Windows platform.machine() reports the physical CPU, so emulated win-amd64 on ARM says ARM64."""
     monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
     monkeypatch.setattr(platform, "machine", lambda: "ARM64")
 
@@ -132,8 +126,7 @@ def _install_fake_environment(
     import_error,
     distribution_installed = None,
 ):
-    """`distribution_installed` is what importlib.metadata would say, a SEPARATE question from
-    what the import system says, and the only one is_xet_available() asks."""
+    """`distribution_installed` is importlib.metadata's answer, separate from the import system's."""
     monkeypatch.delitem(IF.sys.modules, "hf_xet", raising = False)
     real_find_spec = importlib.util.find_spec
     if distribution_installed is None:
@@ -195,7 +188,6 @@ def test_fires_on_a_wrong_architecture_wheel(monkeypatch, caplog):
 
 
 def test_does_not_fire_when_hf_xet_imports(monkeypatch):
-    """The metadata only raises a suspicion; a successful import overrules it."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     _fake_host(monkeypatch, "win-arm64")
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ("win_amd64",))
@@ -216,7 +208,6 @@ def test_does_not_fire_on_a_healthy_wheel(monkeypatch):
 
 
 def test_does_not_fire_when_hf_xet_is_absent(monkeypatch):
-    """huggingface_hub already downgrades to HTTP by itself when hf_xet is not installed."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     _install_fake_environment(monkeypatch, hf_xet_present = False, import_error = None)
 
@@ -225,9 +216,6 @@ def test_does_not_fire_when_hf_xet_is_absent(monkeypatch):
 
 
 def test_absence_is_decided_by_real_metadata_not_by_a_stub(monkeypatch):
-    """REGRESSION. Every other no-fire test stubs `_hf_xet_distribution_is_installed`, so one that
-    answered True for an uninstalled package would keep them green while a user with no hf_xet got
-    the warning and HF_HUB_DISABLE_XET=1. Here the real helper is used."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     monkeypatch.delitem(IF.sys.modules, "hf_xet", raising = False)
     monkeypatch.setattr(IF, "importlib_version", _raise_package_not_found, raising = False)
@@ -249,9 +237,7 @@ def test_absence_is_decided_by_real_metadata_not_by_a_stub(monkeypatch):
 
 
 def test_an_imported_hf_xet_short_circuits_before_any_lookup(monkeypatch):
-    """REGRESSION. Removing that early return changes no other assertion, and raising from
-    find_spec would not show it either since the lookup sits inside an `except Exception: return`.
-    So the lookups are recorded and the assertion is that there were none."""
+    """Lookups are recorded because a raising find_spec would be swallowed by `except Exception: return`."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     working = types.ModuleType("hf_xet")
     working.__file__ = "/site-packages/hf_xet/__init__.py"  # a bare ModuleType is a shell
@@ -274,14 +260,13 @@ def test_an_imported_hf_xet_short_circuits_before_any_lookup(monkeypatch):
 
 
 def test_fires_when_hf_xet_is_only_an_empty_namespace_package(monkeypatch, caplog, tmp_path):
-    """An hf_xet namespace package imports cleanly but lacks symbols, so a bare import proves nothing."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     monkeypatch.delitem(IF.sys.modules, "hf_xet", raising = False)
     monkeypatch.setattr(IF, "_hf_xet_distribution_is_installed", lambda: True)
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ())
 
     package = tmp_path / "hf_xet"
-    package.mkdir()  # no __init__.py, no extension: exactly what makes it a namespace package
+    package.mkdir()
     spec = importlib.machinery.ModuleSpec("hf_xet", None, is_package = True)
     spec.submodule_search_locations = [str(package)]
 
@@ -295,7 +280,7 @@ def test_fires_when_hf_xet_is_only_an_empty_namespace_package(monkeypatch, caplo
         return real_find_spec(name, package)
 
     namespace_module = types.ModuleType("hf_xet")
-    namespace_module.__file__ = None  # what CPython gives a namespace package
+    namespace_module.__file__ = None
 
     def fake_import_module(name, package = None):
         if name == "hf_xet":
@@ -319,7 +304,6 @@ def test_fires_when_hf_xet_is_only_an_empty_namespace_package(monkeypatch, caplo
 
 
 def test_fires_when_the_hub_already_cached_the_namespace_shell(monkeypatch, caplog, tmp_path):
-    """A cached hf_xet module is no proof of a working one: the hub caches the empty shell too."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     monkeypatch.setattr(IF, "_hf_xet_distribution_is_installed", lambda: True)
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ())
@@ -359,14 +343,13 @@ def test_fires_when_the_hub_already_cached_the_namespace_shell(monkeypatch, capl
 
 
 def test_fires_when_only_the_distribution_metadata_survives(monkeypatch, caplog):
-    """REGRESSION. find_spec says "not installed", but is_xet_available() asks
-    importlib.metadata, which still succeeds, so every download still goes down the Xet branch."""
+    """find_spec says absent, but is_xet_available() asks importlib.metadata, which still succeeds."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     _install_fake_environment(
         monkeypatch,
-        hf_xet_present = False,  # find_spec -> None
+        hf_xet_present = False,
         import_error = ModuleNotFoundError("No module named 'hf_xet'"),
-        distribution_installed = True,  # ...but importlib.metadata still sees it
+        distribution_installed = True,
     )
 
     with caplog.at_level("WARNING", logger = IF.logger.name):
@@ -377,7 +360,6 @@ def test_fires_when_only_the_distribution_metadata_survives(monkeypatch, caplog)
 
 
 def _compiled_object(kind, machine):
-    """Smallest ELF / PE / Mach-O header that carries a machine id."""
     if kind == "elf":
         return b"\x7fELF\x02\x01" + b"\0" * 12 + struct.pack("<H", machine) + b"\0" * 40
     if kind == "pe":
@@ -421,8 +403,6 @@ def test_cpu_family_from_compiled_object_survives_garbage(tmp_path):
 
 
 def test_extension_header_decides_when_wheel_metadata_is_unreadable(monkeypatch, tmp_path):
-    """REGRESSION. WHEEL metadata gone but the wrong-architecture extension still there.
-    huggingface_hub still routes to Xet, so giving up at "no readable tags" left it broken."""
     package = tmp_path / "hf_xet"
     package.mkdir()
     extension = package / ("hf_xet" + importlib.machinery.EXTENSION_SUFFIXES[0])
@@ -468,8 +448,6 @@ def test_never_overrides_an_explicit_setting(monkeypatch, user_value):
 def test_an_explicit_disable_set_after_the_hub_was_imported_is_carried_through(
     monkeypatch, user_value
 ):
-    """Setting HF_HUB_DISABLE_XET after the hub import must still take effect, matched case-
-    insensitively."""
     monkeypatch.setenv("HF_HUB_DISABLE_XET", user_value)
     modules = _fake_hub_modules(monkeypatch, {"": _UNBOUND, "constants": False})
 
@@ -481,7 +459,6 @@ def test_an_explicit_disable_set_after_the_hub_was_imported_is_carried_through(
 
 @pytest.mark.parametrize("user_value", ("0", "false", "no", "off"))
 def test_an_explicit_enable_is_never_carried_through(monkeypatch, user_value):
-    """The opposite direction must still win: a user who asked for Xet keeps it."""
     monkeypatch.setenv("HF_HUB_DISABLE_XET", user_value)
     _fake_host(monkeypatch, "win-arm64")
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ("win_amd64",))
@@ -495,8 +472,6 @@ def test_an_explicit_enable_is_never_carried_through(monkeypatch, user_value):
 
 
 def _fake_hub_modules(monkeypatch, bindings):
-    """`bindings` maps a module suffix ("" is the package) to its starting HF_HUB_DISABLE_XET, or
-    to `_UNBOUND` for a module that does not define the flag (every module before 0.34)."""
     modules = {}
     for suffix, value in bindings.items():
         name = "huggingface_hub" + (f".{suffix}" if suffix else "")
@@ -512,8 +487,7 @@ _UNBOUND = object()
 
 
 def test_patches_the_frozen_constant_when_the_hub_is_already_imported(monkeypatch):
-    """REGRESSION. huggingface_hub >= 0.34 evaluates HF_HUB_DISABLE_XET once, at import time, so
-    for a user whose script starts with `import transformers` the variable alone fixes nothing."""
+    """huggingface_hub >= 0.34 reads HF_HUB_DISABLE_XET once, at import time."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     _fake_host(monkeypatch, "win-arm64")
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ("win_amd64",))
@@ -529,7 +503,7 @@ def test_patches_the_frozen_constant_when_the_hub_is_already_imported(monkeypatc
 
 
 def test_patches_every_module_that_binds_the_flag(monkeypatch):
-    """Patch every module binding the flag, not just constants.py: a from-import keeps its own copy."""
+    """A from-import keeps its own copy of the flag."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     _fake_host(monkeypatch, "win-arm64")
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ("win_amd64",))
@@ -539,8 +513,8 @@ def test_patches_every_module_that_binds_the_flag(monkeypatch):
         {
             "": _UNBOUND,
             "constants": False,
-            "file_download": False,  # a hypothetical `from .constants import ...` copy
-            "utils._xet": False,  # ditto
+            "file_download": False,
+            "utils._xet": False,
             "utils._runtime": _UNBOUND,  # reads constants.X, holds no copy: must stay unbound
         },
     )
@@ -558,8 +532,7 @@ def test_patches_every_module_that_binds_the_flag(monkeypatch):
 
 
 def test_does_not_invent_the_flag_on_hub_versions_that_never_had_it(monkeypatch):
-    """Hub versions before 0.34 read os.environ per call, so HF_HUB_DISABLE_XET alone is the fix;
-    setting the attribute would invent a flag upstream never had."""
+    """Hub versions before 0.34 read os.environ per call and never had this flag."""
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     _fake_host(monkeypatch, "win-arm64")
     monkeypatch.setattr(IF, "_hf_xet_wheel_platform_tags", lambda: ("win_amd64",))
@@ -573,7 +546,6 @@ def test_does_not_invent_the_flag_on_hub_versions_that_never_had_it(monkeypatch)
 
 
 def test_does_not_import_huggingface_hub_just_to_patch_it(monkeypatch):
-    """Nothing is frozen yet; importing the Hub here would cost every unsloth import."""
     monkeypatch.delitem(sys.modules, "huggingface_hub", raising = False)
     for name in [n for n in sys.modules if n.startswith("huggingface_hub.")]:
         monkeypatch.delitem(sys.modules, name, raising = False)
@@ -614,7 +586,6 @@ def test_patching_is_idempotent_and_reports_only_real_changes(monkeypatch):
 
 
 def test_patching_survives_hostile_modules(monkeypatch):
-    """Raising __getattr__, None entries or refused setattr must not block patching."""
     modules = _fake_hub_modules(monkeypatch, {"": _UNBOUND, "constants": False})
 
     class Exploding(types.ModuleType):
@@ -652,8 +623,7 @@ def test_runs_before_anything_imports_huggingface_hub():
 
 
 def test_is_the_very_first_import_fix_called():
-    """Survives refactoring, unlike the pairwise check above: a fix added later could freeze
-    HF_HUB_DISABLE_XET before we set it with no failure anywhere to say so."""
+    """A fix called earlier could freeze HF_HUB_DISABLE_XET before we set it."""
     gpu_init = Path(__file__).resolve().parent.parent / "unsloth" / "_gpu_init.py"
     source = gpu_init.read_text(encoding = "utf-8")
 

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
-import { useLocale, useT } from "@/i18n";
-import { formatMessageDate } from "@/lib/format-message-date";
-import { messageTimestamp } from "@/lib/message-timestamp";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useLocale, useT } from "@/i18n";
+import {
+  formatFullMessageDate,
+  formatMessageDate,
+} from "@/lib/format-message-date";
+import { messageTimestamp } from "@/lib/message-timestamp";
+import { useTimeFormat } from "@/lib/time-format";
 import { useAuiState } from "@assistant-ui/react";
 import type { FC } from "react";
 
@@ -22,12 +25,8 @@ export const UserMessageTime: FC = () => {
     return null;
   }
   const date = new Date(createdAt);
-  const fullDate = date.toLocaleString(
-    locale,
-    withTimeFormat({ dateStyle: "full", timeStyle: "short" }, locale),
-  );
-  // A button only so the keyboard reaches the tooltip; clicks do nothing, so the cursor stays an
-  // arrow even with pointer cursors on; the spacer confines the tooltip to the time.
+  const fullDate = formatFullMessageDate(createdAt, locale);
+  // A button for keyboard tooltip access; the spacer confines the tooltip to the time.
   return (
     <div className="mr-2 flex min-w-8 flex-1 justify-end self-center">
       <Tooltip>

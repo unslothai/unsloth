@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-block U-Net compile (SDXL) and the background compile that a render pauses between blocks instead of waiting
-for the whole compile. CPU only: ``Module.compile`` is lazy, and the "compiled" block calls below are stand-ins
-that take time like a block graph's first compile."""
+"""Module.compile is lazy; the "compiled" block calls here are timed stand-ins."""
 
 from __future__ import annotations
 
@@ -45,7 +43,6 @@ def test_unet_regional_switch(monkeypatch, raw, on):
     assert ds.unet_compiles_regionally(unet) is on
     assert ds.unet_compiles_regionally(unet, max_autotune = True) is False
     assert ds.unet_compiles_regionally(None) is False
-    # nothing to compile per block (not a torch module, or no repeated block): the whole-module compile
     assert ds.unet_compiles_regionally(object()) is False
     assert ds.unet_compiles_regionally(torch.nn.Linear(2, 2)) is False
 
@@ -116,14 +113,12 @@ def test_unet_compiles_its_repeated_blocks_not_the_whole_module(
     assert getattr(unet, "_compiled_call_impl", None) is None
     names = {type(m).__name__ for m in _compiled_blocks(unet)}
     assert names == set(targets.UNET_REGIONAL_BLOCKS)
-    # every compiled block sits behind the compile guard (fallback to eager, background-compile gating)
     assert all(
         getattr(m._compiled_call_impl, "_unsloth_compile_guard", None)
         for m in _compiled_blocks(unet)
     )
     assert unet._unsloth_bg_yield is True
     assert unet._unsloth_regional_compile_kwargs == {"fullgraph": True, "dynamic": False}
-    # the guard is found like a DiT's, so a compile failure is reported
     assert unet in ds._guarded_dits(pipe)
     assert ds.compile_fallback_error(pipe) is None
     unet._unsloth_compile_guard.error = "InductorError: boom"
@@ -135,7 +130,7 @@ def test_unet_kill_switch_keeps_the_whole_module_compile(monkeypatch, _restore_d
     unet = _tiny_unet()
     assert ds._compile_repeated_blocks(SimpleNamespace(unet = unet), LOG) is True
     assert getattr(unet, "_compiled_call_impl", None) is not None
-    assert _compiled_blocks(unet) == []  # no block compiled on its own
+    assert _compiled_blocks(unet) == []
     assert not getattr(unet, "_unsloth_bg_yield", False)
 
 
@@ -156,14 +151,11 @@ def test_compile_cache_key_names_the_block_graphs(monkeypatch):
     assert plan.compile_cache_kwargs(pipe, **kw)["unet_graph"] == "blocks"
     monkeypatch.setenv(targets.UNET_REGIONAL_ENV, "0")
     assert "unet_graph" not in plan.compile_cache_kwargs(pipe, **kw)
-    # a DiT pipe's key is unchanged
     monkeypatch.delenv(targets.UNET_REGIONAL_ENV, raising = False)
     assert "unet_graph" not in plan.compile_cache_kwargs(SimpleNamespace(vae = None), **kw)
 
 
 class _Blocks(torch.nn.Module):
-    """A denoiser of N guarded blocks whose first compiled call takes ``compile_s`` (a block graph compile)."""
-
     def __init__(
         self,
         n: int = 6,
@@ -226,10 +218,9 @@ def test_a_render_pauses_the_compile_between_blocks_and_it_resumes(monkeypatch):
     assert waited < 0.15 + 0.5  # at most the block graph in flight
     done_at_pause = len(net.compiled_blocks)
     assert done_at_pause < 6
-    time.sleep(0.5)  # parked: no progress while the render runs
+    time.sleep(0.5)
     assert len(net.compiled_blocks) == done_at_pause
     assert job.compiling()
-    # the render runs eager beside the parked compile
     with torch.no_grad(), bg.force_eager():
         calls = net.compiled_calls
         net(torch.randn(2, 4))
@@ -247,7 +238,7 @@ def test_a_compile_that_ends_inside_the_slice_is_not_paused(monkeypatch):
     net = _Blocks(n = 4, compile_s = 0.3)
     job = _armed(net)
     job.kick()
-    _wait_for(lambda: job.graph_s is not None)  # one block graph timed
+    _wait_for(lambda: job.graph_s is not None)
     assert job.graph_s == pytest.approx(0.3, abs = 0.15)
     waited, paused = job.pause(budget_s = 5.0)
     assert not paused and job.state == "done"
@@ -264,7 +255,7 @@ def test_the_pause_is_asked_one_block_graph_before_the_slice_ends(monkeypatch):
     _wait_for(lambda: job.graph_s is not None)
     waited, paused = job.pause(budget_s = 1.0)
     assert paused
-    # asked at ~0.6 s, the graph in flight ends by ~1.0 s (+ its own jitter); never slice + a whole graph
+    # Never wait the slice plus a whole block graph.
     assert 0.5 <= waited < 1.0 + 0.3
     job.resume()
     _wait_for(lambda: job.state == "done")
@@ -278,12 +269,12 @@ def test_back_to_back_renders_cannot_starve_the_compile(monkeypatch):
     job.kick()
     renders = 0
     while job.compiling() and renders < 50:
-        _, paused = job.pause(budget_s = 0.0)  # every render asks at once
+        _, paused = job.pause(budget_s = 0.0)
         if paused:
             job.resume()
         renders += 1
     _wait_for(lambda: job.state == "done")
-    # each resume owes one block graph before the next park: at most one render per graph (+ the first)
+    # Each resume owes one block graph before the next park: at most one render per graph, plus one.
     assert renders <= 5 + 1
     assert len(net.compiled_blocks) == 5
 
@@ -333,13 +324,13 @@ def test_without_yield_a_pause_waits_for_the_whole_compile(monkeypatch, env, fla
     job.kick()
     _wait_for(lambda: len(net.compiled_blocks) >= 1)
     _, paused = job.pause(budget_s = 0.0)
-    # no yield point is armed: the thread never parks, the pause returns when the compile ends
+    # No yield point is armed, so the pause returns only when the compile ends.
     assert job.state == "done" and len(net.compiled_blocks) == 4
     job.resume()
 
 
 def test_yield_point_is_a_no_op_off_the_compile_thread():
-    bg.yield_point()  # no active compile on this thread
+    bg.yield_point()
 
 
 class _FakeBg:
@@ -414,9 +405,9 @@ def test_note_eager_render_keeps_the_fastest_eager_render():
     d._note_eager_render(state, True, 10.1)
     assert state.pipe._unsloth_eager_render_s == pytest.approx(2.8)
     compiled = SimpleNamespace(pipe = state.pipe, speed_optims = ("compiled",))
-    d._note_eager_render(compiled, False, 1.0)  # a compiled render is not an eager one
+    d._note_eager_render(compiled, False, 1.0)
     assert state.pipe._unsloth_eager_render_s == pytest.approx(2.8)
-    d._note_eager_render(compiled, True, 2.0)  # eager beside a pending compile
+    d._note_eager_render(compiled, True, 2.0)
     assert state.pipe._unsloth_eager_render_s == pytest.approx(2.0)
 
 

@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable, Iterator, Optional
 logger = logging.getLogger(__name__)
 
 MAX_HEADER_BYTES = 256 * 1024 * 1024
-# Float bits per element; sub-byte types are packed, so parameters = bytes * 8 / bits (loaded at 2 bytes each).
+# Float bits per element; sub-byte types are packed, so parameters = bytes * 8 / bits.
 FLOAT_BITS = {
     "F64": 64,
     "F32": 32,
@@ -42,7 +42,6 @@ ReadRange = Callable[[int, int], bytes]
 def parse_safetensors_header(
     read: Callable[[int], bytes], *, max_bytes: int = MAX_HEADER_BYTES
 ) -> dict:
-    """Raises ValueError on a non-safetensors file or implausible header length."""
     raw = read(8)
     if len(raw) != 8:
         raise ValueError("not a safetensors file")
@@ -59,7 +58,6 @@ def parse_safetensors_header(
 
 
 def read_safetensors_header(path: Any, *, max_bytes: int = MAX_HEADER_BYTES) -> Optional[dict]:
-    """None when unreadable. Never raises."""
     try:
         with open(path, "rb") as fh:
             return parse_safetensors_header(fh.read, max_bytes = max_bytes)
@@ -93,7 +91,7 @@ class ComponentSize:
     nonfloat_bytes: int
     bytes_by_dtype: tuple[tuple[str, int], ...] = field(default_factory = tuple)
     files: tuple[str, ...] = field(default_factory = tuple)
-    # LTX connector tensors bundled in a denoiser folder; the loader splits them off (video_ltx2._checkpoint_group).
+    # LTX connector tensors bundled in a denoiser folder; the loader splits them off.
     bundled_connector_float_params: int = 0
     bundled_connector_nonfloat_bytes: int = 0
 
@@ -102,7 +100,6 @@ class ComponentSize:
         return self.float_params
 
     def resident_bytes(self, itemsize: int = 2) -> int:
-        """Bytes on device after every float tensor is cast to ``itemsize`` bytes (non-float tensors as stored)."""
         return self.float_params * int(itemsize) + self.nonfloat_bytes
 
     def resident_bytes_without_bundled_connectors(self, itemsize: int = 2) -> int:
@@ -193,7 +190,7 @@ def _accumulate(
 
 
 def _connector_key_matcher() -> Optional[Callable[[str], bool]]:
-    """Whether a tensor key is a connector tensor, by the LTX loader's own grouping; None if it cannot load."""
+    """Uses the LTX loader's own grouping; None if it cannot load."""
     try:
         from .video_ltx2 import _checkpoint_group
         return lambda key: _checkpoint_group(key)[0] == "connectors"
@@ -215,9 +212,8 @@ _TRANSFORMERS_FOLDER_RE = re.compile(r"^(?:text_encoder|image_encoder|prompt_enh
 
 
 def _stem_order(folder: str) -> tuple[str, ...]:
-    """LTX-2's text_encoder/ ships both stems; only the preferred one loads. ``pytorch_model`` is the legacy stem."""
+    """LTX-2's text_encoder/ ships both stems; only the preferred one loads."""
     if _TRANSFORMERS_FOLDER_RE.match(folder or ""):
-        # transformers reads model.safetensors / its index, else pytorch_model.bin (unknown here)
         return ("model",)
     return ("diffusion_pytorch_model", "model", "pytorch_model")
 
@@ -233,7 +229,7 @@ def select_weight_files(
         listed = sorted(set(index_files))
         if all(n in names for n in listed):
             return listed
-        return []  # an index naming a file not present: incomplete, unknown
+        return []
     # Shards without an index are unknown, never the sum of whatever is present.
     for stem in _stem_order(folder):
         if f"{stem}.safetensors" in names:
@@ -286,9 +282,8 @@ def _pick_files(
     read_text: Callable[[str], str],
     folder: str = "",
 ) -> list[str]:
-    """Only the PREFERRED index counts; an unreadable or missing shard makes the size unknown."""
     names = list(names)
-    # Loader order: transformers takes unsharded model.safetensors before the index; diffusers the index first.
+    # transformers takes unsharded model.safetensors before the index; diffusers the index first.
     unsharded_first = bool(_TRANSFORMERS_FOLDER_RE.match(folder or ""))
     for stem in _stem_order(folder):
         index = f"{stem}.safetensors.index.json"
@@ -314,7 +309,6 @@ def _pick_files(
 def local_component_sizes(
     root: Any, components: Optional[Iterable[str]] = None
 ) -> Optional[ComponentSizes]:
-    """None when unreadable or weightless. Never raises."""
     try:
         base = Path(root)
         if not base.is_dir():
@@ -356,8 +350,6 @@ def local_component_sizes(
 
 
 def manifest_entry_loaded(name: Any, spec: Any) -> bool:
-    """Whether a ``model_index.json`` entry is a component the pipeline loads: a public name whose spec is a
-    ``[library, class]`` or modular ``[library, class, {spec}]`` with string names; shared by sizing and loading."""
     return (
         not str(name).startswith("_")
         and isinstance(spec, (list, tuple))
@@ -378,7 +370,6 @@ def _manifest_from_text(text: str) -> Optional[frozenset]:
 
 
 def _manifest_names(root: Path) -> Optional[frozenset]:
-    """Components ``model_index.json`` loads (an entry set to null is not loaded)."""
     try:
         path = root / "model_index.json"
         if not path.is_file() or path.stat().st_size > MAX_MANIFEST_BYTES:
@@ -483,9 +474,7 @@ HUB_HEADER_WORKERS = 4
 def _iter_headers(
     repo_id: str, wanted: list, revision: Optional[str], token: Any, deadline: float
 ) -> Iterator[Optional[dict]]:
-    """``_hub_header`` per ``(filename, size)``, yielded in order, at most ``HUB_HEADER_WORKERS`` reads in flight and a
-    2x window parsed ahead (bounded host memory). Yields None and stops on any failure or the shared ``deadline``:
-    all-or-nothing."""
+    """All-or-nothing: yields None and stops on any failure or the shared deadline."""
     import time
 
     workers = max(1, min(int(HUB_HEADER_WORKERS), len(wanted)))
@@ -554,13 +543,7 @@ def _fetch_capped_text(
     deadline: float,
     cap: int = MAX_INDEX_BYTES,
 ) -> str:
-    """Refuses past ``cap`` while streaming, so an oversized (or lying) index is never buffered whole. Works on
-    both clients huggingface_hub ships: httpx (1.x, ``Client.stream``, redirects followed to the CDN) and requests
-    (0.x, ``stream=True``); see ``diffusion_compat._ranged_stream``.
-
-    The whole fetch (connect, headers, body) runs on a worker behind the same watchdog as the ranged-header reader
-    (``prequant_header_probe._hub_range_reader``): past ``deadline`` the read is interrupted with
-    ``diffusion_compat._interrupt_read`` and abandoned, so a peer trickling bytes cannot outlive the deadline."""
+    """Runs on a watchdogged worker so a peer trickling bytes cannot outlive the deadline."""
     import time
 
     from .diffusion_compat import _interrupt_read, _iter_body
@@ -622,9 +605,6 @@ def resolve_ref(
     token: Any = None,
     timeout_seconds: float = HUB_TIMEOUT_SECONDS,
 ) -> Optional[str]:
-    """The commit sha ``revision`` (default ``main``) points at now, from one metadata call cached for
-    ``HUB_REFRESH_SECONDS`` (a failure for ``HUB_RETRY_SECONDS``). A pinned sha is returned as is. None when the Hub
-    is off or does not answer. Never raises."""
     if revision and _SHA_RE.match(str(revision)):
         return str(revision)
     if hub_disabled():
@@ -665,7 +645,6 @@ def hub_component_sizes(
     token: Any = None,
     timeout_seconds: float = HUB_TIMEOUT_SECONDS,
 ) -> Optional[ComponentSizes]:
-    """Ranged header reads with the load's ``token``, cached per resolved commit. Never raises."""
     if hub_disabled():
         return None
     import time
@@ -685,7 +664,7 @@ def hub_component_sizes(
             if hit is not None and (immutable or age < HUB_REFRESH_SECONDS):
                 return hit
             if hit is None and age < HUB_RETRY_SECONDS:
-                return None  # never a stall per load
+                return None
     result = _hub_component_sizes(repo_id, wanted, revision, token, float(timeout_seconds))
     with _HUB_LOCK:
         _HUB_CACHE[key] = (result, time.monotonic())
@@ -707,7 +686,7 @@ def _hub_component_sizes(
         return None
     commit = getattr(info, "sha", None) or revision
     if getattr(info, "sha", None):
-        _note_ref(repo_id, revision, token, info.sha)  # the same resolve resolve_ref would make
+        _note_ref(repo_id, revision, token, info.sha)
     sha_key = (
         repo_id,
         commit,
@@ -716,7 +695,7 @@ def _hub_component_sizes(
     )
     with _HUB_LOCK:
         if commit and sha_key in _HUB_SHA_CACHE:
-            return _HUB_SHA_CACHE[sha_key]  # the ref still points at a commit already read
+            return _HUB_SHA_CACHE[sha_key]
     result = _read_hub_sizes(repo_id, info, commit, wanted, token, deadline, timeout_seconds)
     if result is not None and commit:
         with _HUB_LOCK:
@@ -746,7 +725,7 @@ def _read_hub_sizes(
         if wanted is not None and parts[0] not in wanted:
             continue
         by_folder.setdefault(parts[0], {})[parts[1]] = int(getattr(sib, "size", 0) or 0)
-    # The manifest first: a folder model_index.json omits or sets to null is not loaded, so its failure is not ours.
+    # Read first: a folder the manifest omits or nulls is not loaded, so its failure is ignored.
     manifest = None
     if any(str(getattr(s, "rfilename", "")) == "model_index.json" for s in info.siblings or ()):
         try:
@@ -790,7 +769,7 @@ def _read_hub_sizes(
             picked = _pick_files(list(files), _read_index, folder)
             if not picked:
                 if any(n.endswith(".safetensors") or _INDEX_RE.match(n) for n in files):
-                    return None  # safetensors weights this read cannot select (index unreadable / incomplete)
+                    return None
                 if _holds_weights(files):
                     unknown.add(
                         folder
@@ -843,8 +822,7 @@ def component_sizes(
     required: Any = None,
     token: Any = None,
 ) -> Optional[ComponentSizes]:
-    """Local headers, then Hub; required is the folders a complete local answer must hold (or a
-    callable of local sizes returning them), and others never send a cached model to the Hub."""
+    """required: folders a complete local answer must hold, or a callable of local sizes returning them."""
     if repo_or_dir is None:
         return None
     path = Path(str(repo_or_dir)).expanduser()
@@ -862,7 +840,7 @@ def component_sizes(
     if local is not None and all(c in local.components for c in need):
         if not allow_hub or snap is None or hub_disabled():
             return local
-        # online: the snapshot answers only while the ref still points at it; unresolved -> probe the Hub first
+        # The snapshot answers only while the ref still points at it.
         head = resolve_ref(str(repo_or_dir), token = token)
         if head is not None and head == snap.name:
             return local
@@ -878,14 +856,14 @@ VIDEO_ROLE_DENOISER = ("transformer", "transformer_2")
 VIDEO_ROLE_TEXT = ("text_encoder", "text_encoder_2", "text_encoder_3")
 VIDEO_ROLE_VAE = ("vae", "audio_vae", "vocoder", "connectors")
 VIDEO_EXTRA_VAE_ROLE: dict[str, tuple[str, ...]] = {"ltx-2.5": ("latent_upsampler",)}
-# Studio attaches these itself, so model_index.json never names them (LTX-2.5's latent_upsampler/).
+# Studio attaches these itself, so model_index.json never names them.
 _LOADED_OUTSIDE_MANIFEST = frozenset(f for roles in VIDEO_EXTRA_VAE_ROLE.values() for f in roles)
 # A present companion counts only by family rule or model_index.json (leftover folders are not loaded).
 VIDEO_COMPANION_RULES: dict[str, Callable[[Any], bool]] = {
     "audio_vae": lambda fam: bool(getattr(fam, "has_audio", False)),
     "vocoder": lambda fam: bool(getattr(fam, "has_audio", False)),
     "connectors": lambda fam: str(getattr(fam, "name", "") or "").startswith("ltx"),
-    # HunyuanVideo-1.5 loads its ByT5 glyph encoder as text_encoder_2; any other extra encoder needs the manifest.
+    # HunyuanVideo-1.5 loads its ByT5 glyph encoder as text_encoder_2.
     "text_encoder_2": lambda fam: str(getattr(fam, "name", "") or "").startswith("hunyuanvideo"),
     "text_encoder_3": lambda fam: False,
 }
@@ -901,15 +879,13 @@ def table_mismatches() -> dict:
 
 
 def _role_loaded(fam: Any, manifest: Optional[frozenset], name: str) -> bool:
-    """Whether a load of ``fam`` uses folder ``name``: a family rule, or model_index.json naming it (Studio-attached
-    extras are decided by ``attached_extras``)."""
     rule = VIDEO_COMPANION_RULES.get(name)
     if rule is not None and rule(fam):
         return True
     return manifest is not None and name in manifest
 
 
-# When Studio attaches each extra: LTX-2.5's latent upsampler only on the two-stage distilled recipe.
+# Studio attaches LTX-2.5's latent upsampler only on the two-stage distilled recipe.
 def _upsampler_attached(dev: bool) -> bool:
     try:
         from .video_ltx25 import ltx25_uses_upsampler
@@ -922,7 +898,6 @@ VIDEO_EXTRA_ATTACHED: dict[str, Callable[[bool], bool]] = {"latent_upsampler": _
 
 
 def attached_extras(fam: Any, dev: bool = False) -> tuple[str, ...]:
-    """The Studio-attached extras this load actually holds (``dev``: an LTX-2.5 dev / single-stage load)."""
     return tuple(
         n
         for n in VIDEO_EXTRA_VAE_ROLE.get(str(getattr(fam, "name", "") or ""), ())
@@ -931,8 +906,6 @@ def attached_extras(fam: Any, dev: bool = False) -> tuple[str, ...]:
 
 
 def _second_expert_loaded(fam: Any, sizes: Optional[ComponentSizes]) -> bool:
-    """video._transformer_names: an MoE's second expert loads only when the checkpoint ships it (present, or named
-    by model_index.json); a first-expert-only checkpoint is a complete single denoiser."""
     if not bool(getattr(fam, "is_moe", False)) or sizes is None:
         return False
     if sizes.manifest is not None:
@@ -947,7 +920,6 @@ def video_loaded_roles(
     sizes: Optional[ComponentSizes] = None,
     dev: bool = False,
 ) -> tuple[str, ...]:
-    """Every folder this load reads; a cached snapshot missing any of them is incomplete."""
     manifest = sizes.manifest if sizes is not None else None
     roles = list(video_required_roles(fam))
     if _second_expert_loaded(fam, sizes):
@@ -967,7 +939,7 @@ def video_family_has_no_text_encoder(fam: Any) -> bool:
 
 
 def video_required_roles(fam: Any) -> tuple[str, ...]:
-    """Connectors, vocoder, upsampler, a second text encoder are optional: never a reason to go to the Hub."""
+    """Connectors, vocoder, upsampler and a second text encoder are optional: never a reason to go to the Hub."""
     denoiser = getattr(fam, "denoiser_attr", None) or "transformer"
     roles = [denoiser]
     roles += ["vae"] if video_family_has_no_text_encoder(fam) else ["text_encoder", "vae"]
@@ -981,9 +953,7 @@ def video_header_parts(
     sizes: Optional[ComponentSizes],
     dev: bool = False,
 ) -> tuple[tuple[Optional[float], bool], ...]:
-    """Per term ``(known_sum, complete)``: the bf16-resident GB of every loaded folder whose size is known, and
-    whether every folder the load reads is among them. An incomplete term's sum is a LOWER bound (a .bin vocoder,
-    an absent loaded role): never a reason to discard what did read. ``known_sum`` is None when nothing read."""
+    """An incomplete term's sum is a lower bound; known_sum is None when nothing was read."""
     if sizes is None:
         return ((None, False),) * 3
     name = str(getattr(fam, "name", "") or "")
@@ -1003,7 +973,7 @@ def video_header_parts(
         for n in known:
             size = sizes.components[n]
             if ltx and n in VIDEO_ROLE_DENOISER:
-                # LTX: connector tensors bundled into transformer/ are split off by the loader, priced as connectors/
+                # The loader splits off connector tensors bundled into transformer/; they are priced as connectors/.
                 total += size.resident_bytes_without_bundled_connectors(itemsize_of(n))
             else:
                 total += size.resident_bytes(itemsize_of(n))
@@ -1026,7 +996,6 @@ def video_header_missing(
     sizes: Optional[ComponentSizes],
     dev: bool = False,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Per term, the folders the load reads whose size is not known (unreadable or absent)."""
     loaded = set(video_loaded_roles(fam, sizes, dev))
     primary = getattr(fam, "denoiser_attr", None) or "transformer"
 
@@ -1050,9 +1019,7 @@ def _term_lower_bound(
     sizes: Optional[ComponentSizes],
     table_term: Optional[float],
 ) -> Optional[float]:
-    """An incomplete term: the known part plus an allowance per unknown loaded folder, its stored file bytes when
-    readable (an upper bound at bf16), else its own table constant (a Studio-attached extra); folders with neither
-    share ONE whole table term between them. Never a smaller total than what is loaded; None without a table."""
+    """Folders with neither file bytes nor a table constant share one whole table term."""
     if table_term is None or sizes is None:
         return None
     on_disk = dict(sizes.unknown_bytes)
@@ -1075,7 +1042,6 @@ def video_header_terms(
     sizes: Optional[ComponentSizes],
     dev: bool = False,
 ) -> tuple[Optional[float], Optional[float], Optional[float]]:
-    """Each term when every folder it loads is known, else None (see ``video_header_parts`` for the lower bound)."""
     return tuple(v if complete else None for v, complete in video_header_parts(fam, sizes, dev))  # type: ignore[return-value]
 
 
@@ -1092,7 +1058,7 @@ IMAGE_ROLE_DENOISER = ("transformer", "transformer_2", "unconditional_transforme
 def image_header_components_gb(
     sizes: Optional[ComponentSizes],
 ) -> Optional[tuple[float, float, float]]:
-    """``_FAMILY_BF16_GB`` layout; None unless denoiser, text encoder and VAE are all present."""
+    """_FAMILY_BF16_GB layout; None unless denoiser, text encoder and VAE are all present."""
     if sizes is None:
         return None
     denoisers = [n for n in IMAGE_ROLE_DENOISER if sizes.get(n) is not None]
@@ -1115,9 +1081,7 @@ def reconcile_with_table(
     key: Any = None,
     lower: Optional[tuple] = None,
 ) -> Optional[tuple[float, float, float]]:
-    """Base repo: the table wins (disagreements recorded, never applied). Other repo: per-term max of the two.
-    An unknown header term takes the table; without a table every term must be known. ``lower``: per-term lower
-    bounds (the known part of an incomplete term); no term is ever returned below its bound."""
+    """Base repo: table wins; other repos: per-term max of header and table. No term goes below its lower bound."""
     out = _reconcile(header, table, is_base = is_base, key = key)
     if out is None or not lower:
         return out
@@ -1168,10 +1132,7 @@ def video_components_gb(
     details: Optional[dict] = None,
     dev: bool = False,
 ) -> Optional[tuple[float, float, float]]:
-    """Header sizes reconciled with ``fam.bf16_components_gb``. Never raises; None when neither answers.
-    ``details`` (filled when given): ``sizes`` (the snapshot the answer came from) and ``sources``, per term
-    "header" or "table", so a caller pricing a part of a term reads it from the same answer. ``dev``: an LTX-2.5 dev
-    (single-stage) load, which attaches no latent upsampler."""
+    """details receives sizes and per-term sources; dev marks an LTX-2.5 single-stage load without upsampler."""
     table = getattr(fam, "bf16_components_gb", None)
     if details is not None:
         details.update(sizes = None, sources = ("table",) * 3)
@@ -1237,9 +1198,7 @@ def _extra_table_gb(name: str) -> float:
 
 
 def _table_for_load(fam: Any, table: Optional[tuple], dev: bool) -> Optional[tuple]:
-    """The family table for THIS load: an extra the table's companion term includes but the load does not attach
-    (LTX-2.5's latent upsampler on a dev / single-stage load) comes out, so header and table terms compare like for
-    like and no caller subtracts it again."""
+    """Removes table extras this load does not attach, so callers must not subtract them again."""
     if table is None:
         return None
     detached = [
@@ -1257,10 +1216,7 @@ _SNAPSHOT_RE = re.compile(r"(?:^|/)snapshots/([0-9a-f]{40})(?:/|$)")
 
 
 def checkpoint_fingerprint(repo_or_path: Any, filename: Optional[str] = None) -> Optional[str]:
-    """What identifies the exact weights a load read, for keys that must not outlive an update: the HF cache
-    snapshot commit for a repo id (of ``filename`` when given, e.g. the picked GGUF, else ``model_index.json``), a
-    digest of ``model_index.json`` + ``transformer/config.json`` for a local folder, size + mtime for a local file.
-    None when it cannot tell. Local reads only; never raises."""
+    """Identifies the exact weights read, for keys that must not outlive an update; None when it cannot tell."""
     try:
         import hashlib
 

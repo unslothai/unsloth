@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 
 test("gallery delete accepts an externally removed image but still reports real failures", async () => {
@@ -25,7 +25,6 @@ test("gallery delete accepts an externally removed image but still reports real 
         return new Response(null, { status });
       },
       readFastApiError: async () => `HTTP ${status}`,
-      at: (_machine: string | null, path: string) => path,
     };
     runInNewContext(code, context);
     const deletion = context.exports.deleteGalleryImage("missing-png");

@@ -3,7 +3,7 @@
 
 "use client";
 
-import { ArtifactCard } from "@/features/chat";
+import { ArtifactCard, isHeldRenderHtmlToolPart } from "@/features/chat";
 import { appSessionStartedAt } from "@/lib/app-session-start";
 import {
   type ToolCallMessagePartComponent,
@@ -13,7 +13,12 @@ import {
 import { BrowserIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo } from "react";
-import { isToolCallRunning } from "./tool-arg-text";
+import {
+  approvalOutcomeOf,
+  isToolCallCancelled,
+  isToolCallRunning,
+  toolFallbackLabel,
+} from "./tool-arg-text";
 
 type RenderHtmlArgs = Record<string, unknown> & {
   code?: string;
@@ -49,6 +54,8 @@ const RenderHtmlToolUIImpl: ToolCallMessagePartComponent = ({
     message.createdAt instanceof Date ? message.createdAt.getTime() : null,
   );
   const isThreadRunning = useAuiState(({ thread }) => thread.isRunning);
+  const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
+  const held = useAuiState(({ part }) => isHeldRenderHtmlToolPart(part));
   const isLiveGeneratingArtifact =
     isThreadRunning && isMessageRunning && (isRunning || codeIsStreaming);
   const isStaleGeneratingArtifact =
@@ -60,7 +67,13 @@ const RenderHtmlToolUIImpl: ToolCallMessagePartComponent = ({
     (isLiveGeneratingArtifact && (hasCode || isRunning || codeIsStreaming)) ||
     (hasCode && messageCreatedThisSession);
 
-  if (hasCode || (isLiveGeneratingArtifact && !errorText)) {
+  const notRun = held && !isLiveGeneratingArtifact;
+  const notRunLabel =
+    approvalOutcome || isToolCallCancelled(status)
+      ? toolFallbackLabel(status, approvalOutcome)
+      : "Not run";
+
+  if (!notRun && (hasCode || (isLiveGeneratingArtifact && !errorText))) {
     return (
       <ArtifactCard
         code={code}
@@ -83,14 +96,18 @@ const RenderHtmlToolUIImpl: ToolCallMessagePartComponent = ({
         />
         <span className="grid min-w-0 flex-1 gap-1">
           <span className="truncate text-sm font-medium leading-tight text-foreground">
-            {errorText
-              ? "HTML preview error"
-              : isStaleGeneratingArtifact
-                ? "HTML preview interrupted"
-                : "HTML preview unavailable"}
+            {notRun
+              ? `${notRunLabel}: HTML preview`
+              : errorText
+                ? "HTML preview error"
+                : isStaleGeneratingArtifact
+                  ? "HTML preview interrupted"
+                  : "HTML preview unavailable"}
           </span>
           <span className="truncate text-ui-11 leading-none text-muted-foreground">
-            {errorText ??
+            {notRun
+              ? title
+              : errorText ??
               (isStaleGeneratingArtifact
                 ? "Refresh stopped this preview"
                 : "HTML preview")}

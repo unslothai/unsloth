@@ -1,22 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Fast supply-chain audit of checked-in npm/cargo lockfiles (scripts/lockfile_supply_chain_audit.py).
-# Blocks IOC strings, known-bad pins, broken lockfiles and provenance/integrity failures; --strict blocks warnings.
 
 name: Lockfile supply-chain audit
 
-# Per-commit runs live in the Lint CI lane (same lane-lockfile-audit.sh). The nightly stays: it re-audits
-# unchanged lockfiles against newly published advisories.
+# Nightly re-audits unchanged lockfiles against new advisories.
 on:
   schedule:
     - cron: '37 5 * * *'
   workflow_dispatch:
 
 concurrency:
-  # Event name in group keeps a scheduled run and a push to main from coalescing (both resolve to
-  # refs/heads/main); queue: single keeps one pending run; a merge burst would drop the nightly.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # PR: latest run only. Main: never kill a running run; a newer push replaces the pending one.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:

@@ -15,6 +15,9 @@ import {
   rememberRecentFolder,
   resolveTypedPath,
   splitBreadcrumb,
+  completeTyped,
+  namedEntry,
+  typedLookup,
   splitTypedPath,
 } from "../src/features/model-picker/components/model-selector/folder-browser-path.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -100,6 +103,10 @@ test("breadcrumbs cover POSIX and drive paths", () => {
     splitBreadcrumb("C:\\Users\\me").map((crumb) => crumb.value),
     ["C:/", "C:/Users", "C:/Users/me"],
   );
+  assert.deepEqual(splitBreadcrumb("\\\\nas\\code\\app"), [
+    { label: "\\\\nas\\code", value: "\\\\nas\\code\\" },
+    { label: "app", value: "\\\\nas\\code\\app" },
+  ]);
   assert.deepEqual(splitBreadcrumb(""), []);
 });
 
@@ -160,7 +167,7 @@ test("a navigation during New folder wins over the create response", () => {
   const source = readSrc(
     "features/model-picker/components/model-selector/folder-browser.tsx",
   );
-  const create = source.slice(source.indexOf("async function createFolder()"));
+  const create = source.slice(source.indexOf("async function createFolder("));
   const claim = create.indexOf("abortRef.current = ctrl;");
   const request = create.indexOf("await createBrowseFolder(");
   const guard = create.indexOf("if (ctrl.signal.aborted) return;");
@@ -191,4 +198,24 @@ test("the browser's Enter shortcuts never reach a parent dialog's save", () => {
   const enter = keys.slice(keys.indexOf('if (event.key === "Enter") {'));
   assert.ok(enter.indexOf("event.stopPropagation();") < enter.indexOf("handleConfirm();"));
   assert.match(source, /onKeyDown=\{\(event\) => \{\n\s*if \(event\.key === "Enter"\) event\.stopPropagation\(\);/);
+});
+
+test("a path lists its parent folder while its last name is typed", () => {
+  for (const [current, text, parent, leaf] of [
+    ["/home/me", "~/pro", "~", "pro"],
+    ["/home/me", "..", "/home/me/..", ""],
+    ["/home/me", "src/ap", "/home/me/src", "ap"],
+    ["C:\\Users", "D:\\Co", "D:\\", "Co"],
+    ["C:\\Users", "C:", "C:", ""],
+    ["C:\\Users", "\\\\nas\\code\\ap", "\\\\nas\\code", "ap"],
+  ])
+    assert.deepEqual(typedLookup(current, text), { parent, leaf }, text);
+});
+
+test("Tab completes as far as the matches agree, and a full name opens the folder of exactly that name", () => {
+  const names = ["Projects", "prototypes", "music"];
+  for (const [text, completed] of [["~/mu", "~/music/"], ["~/p", "~/Pro"], ["~/zz", "~/zz"], ["~/", "~/"]]) assert.equal(completeTyped(text, names), completed);
+  assert.equal(completeTyped("C:\\mu", names, true), "C:\\music\\");
+  const entries = [{ name: "App" }, { name: "app" }, { name: "docs" }];
+  assert.deepEqual(["app", "DOCS", "do"].map((name) => namedEntry(entries, name)?.name), ["app", "docs", undefined]);
 });

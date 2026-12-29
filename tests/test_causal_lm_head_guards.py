@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Llama / Mistral CausalLM head routing: logits_to_keep with labels, shift-only labels on the fused
-loss, and a biased lm_head on the single-token matvec decode."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -97,7 +94,6 @@ def test_shift_only_labels_take_fused_loss(monkeypatch, module_name):
     ids = torch.zeros(1, SEQ, dtype = torch.long, device = DEVICE)
     stub, hidden = _stub()
     out = _forward(module_name)(stub, input_ids = ids, shift_labels = shift_labels)
-    # Fused CE never builds the logits.
     assert out.logits is llama_module.EMPTY_LOGITS
     assert stub.model._has_no_labels is False
     logits = stub.lm_head(hidden.detach()).double()

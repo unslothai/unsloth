@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which Audio pages a family lands on, from the FAMILIES table or its spec's tasks, and which of
-its GGUFs is the default."""
-
 from __future__ import annotations
 
 import re

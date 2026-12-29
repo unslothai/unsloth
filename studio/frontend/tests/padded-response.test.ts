@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Padded load/unload commit a 200 early; a killed tunnel yields a 200 with an empty body,
- * which `catch(() => null)` would read as success.
- */
+/** A killed tunnel gives an empty 200 that catch(() => null) reads as success. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -21,7 +18,6 @@ test("a real payload passes through", () => {
 });
 
 test("a body the proxy truncated is rejected, not accepted as success", () => {
-  // An empty body, a pad-only body and a half payload all decode to null.
   for (const body of [null, undefined, {}, [], "", "loaded", 0]) {
     assert.throws(
       () => assertCompletedPaddedBody(body, "Model load"),
@@ -45,7 +41,6 @@ test("the message names the operation and points at the model's status", () => {
 });
 
 test("only the two padded routes require a payload", () => {
-  // Scoped: parseJsonOrThrow serves ~30 endpoints, some legitimately with no body.
   const labelled = [
     ...chatApi.matchAll(/parseJsonOrThrow<[^>]*>\(\s*response,\s*"([^"]+)"/g),
   ].map((match) => match[1]);

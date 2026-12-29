@@ -8,7 +8,6 @@ import { register } from "node:module";
 import type { ResidentAdoptionState } from "../../src/features/hub/lib/adopt-inference-status.ts";
 import type { ResidentStatusRefreshTargets } from "../../src/features/hub/lib/resident-status-refresh.ts";
 
-/** A `src` module read as text, path relative to `src`. */
 export function readSrc(relative: string): string {
   return readFileSync(new URL(`../../src/${relative}`, import.meta.url), "utf8");
 }
@@ -16,12 +15,10 @@ export function readSrc(relative: string): string {
 const UI_SPACE_SCALE =
   /calc\(\s*(-?[\d.]+(?:px|rem|em))\s*\*\s*var\(--ui-space-scale\s*,\s*1\)\s*\)/g;
 
-/** Source with --ui-space-scale collapsed to its default-font-size length. */
 export function atDefaultUiScale(source: string): string {
   return source.replace(UI_SPACE_SCALE, "$1");
 }
 
-/** A repo file read as text, relative to `studio/frontend/tests`. */
 export function readText(relative: string): string {
   return readFileSync(new URL(`../${relative}`, import.meta.url), "utf8");
 }
@@ -30,7 +27,7 @@ export function readSrcAsync(relative: string): Promise<string> {
   return readFile(new URL(`../../src/${relative}`, import.meta.url), "utf8");
 }
 
-/** Register vite/tsconfig "bundler" resolution. Call before importing such src modules. */
+/** Call before importing src modules that need bundler resolution. */
 export function registerBundlerResolver(): void {
   register("../bundler-resolver.mjs", import.meta.url);
 }
@@ -45,7 +42,6 @@ export type StorageFake = {
   removeItem: (key: string) => void;
 };
 
-/** In-memory localStorage plus a window whose listeners `fireWindowEvent` can drive. */
 export function installLocalStorageFake(): {
   store: Map<string, string>;
   storage: StorageFake & Pick<Storage, "length" | "key">;

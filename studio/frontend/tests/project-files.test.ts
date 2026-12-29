@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CHANGE_STATUS_LABELS,
+  CHANGE_STATUS_LETTERS,
   type DirState,
   addToChatText,
   changeStatusTone,
@@ -30,15 +30,8 @@ test("paths split into a dimmed folder and an emphasised name", () => {
   assert.equal(addToChatText("src/app/main.py"), "File: src/app/main.py");
 });
 
-test("every change status has a label and a tone", () => {
-  assert.deepEqual(Object.values(CHANGE_STATUS_LABELS), [
-    "Modified",
-    "Added",
-    "Deleted",
-    "Renamed",
-    "Untracked",
-    "Conflicted",
-  ]);
+test("every change status has a letter and a tone", () => {
+  assert.equal(Object.values(CHANGE_STATUS_LETTERS).join(""), "MADRUC");
   assert.equal(changeStatusTone("modified"), "amber");
   assert.equal(changeStatusTone("added"), "green");
   assert.equal(changeStatusTone("untracked"), "green");
@@ -154,19 +147,21 @@ test("the tree flattens depth first with status rows under open folders", () => 
   ]);
 });
 
-test("the Files tab is a third project tab that loads its panel lazily", () => {
+test("the Files and Settings tabs load their panels lazily", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /useState<"chats" \| "sources" \| "files">/);
+  assert.match(page, /useState<"chats" \| "sources" \| "files" \| "settings">/);
   assert.match(page, /onClick=\{\(\) => setProjectTab\("files"\)\}/);
   assert.match(page, /const ProjectFilesPanel = lazy\(/);
+  assert.match(page, /onClick=\{\(\) => setProjectTab\("settings"\)\}/);
+  assert.match(page, /const ProjectSettingsPanel = lazy\(/);
   assert.match(page, /<ProjectFilesPanel\n\s*key=\{`\$\{currentProject\?\.workingFolder \?\? \"\"\}\|\$\{currentProject\?\.workingFolderStatus \?\? \"\"\}`\}\n\s*projectId=\{projectId\}\n\s*\/>/);
 });
 
 test("Add to chat stages the path in the project composer through the staged-prompt store", () => {
   const panel = readSrc("features/chat/components/project-files-panel.tsx");
   assert.match(panel, /stageFixPrompt\(addToChatText\(path\)\)/);
-  assert.match(panel, /toast\.success\("Added to the message"\)/);
-  assert.match(panel, /toast\.success\("Path copied"\)/);
+  assert.match(panel, /toast\.success\(t\("chatExtras\.projectFiles\.addedToMessage"\)\)/);
+  assert.match(panel, /toast\.success\(t\("linkMenu\.pathCopied"\)\)/);
   assert.match(panel, /aria-expanded=\{row\.open\}/);
   assert.match(panel, /controller\.abort\(\)/);
   assert.doesNotMatch(panel, /setProjectTab/);
@@ -187,6 +182,6 @@ test("Open Folder sends the lease as the working folder and asks to reuse a proj
   const dialog = readSrc("features/chat/components/new-project-dialog.tsx");
   assert.match(
     dialog,
-    /createChatProject\(trimmed, token \?\? undefined, projectId\.current\)/,
+    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*\}\)/,
   );
 });

@@ -29,11 +29,11 @@ logger = get_logger(__name__)
 MAX_EXPORT_HTML_CHARS = 64 * 1024 * 1024
 RENDER_TIMEOUT_S = 300
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
-# A thread semaphore, taken in the worker thread: an asyncio one binds to a single event loop.
+# Thread semaphore: an asyncio one binds to a single event loop.
 _render_slots = threading.BoundedSemaphore(2)
-# Own pool: queued exports wait here instead of holding the shared default executor other routes use.
+# Own pool so queued exports don't hold the shared default executor.
 _render_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "chat-pdf")
-# Each queued export holds its HTML (up to MAX_EXPORT_HTML_CHARS); a person has one or two pending.
+# Bounds memory: each queued export holds its HTML.
 MAX_PENDING_EXPORTS = 16
 _pending_exports = 0
 
@@ -53,7 +53,7 @@ def render_chat_pdf_in_child(
     body_html: str,
     model: str | None = None,
 ) -> bytes:
-    """PyMuPDF must not run on server threads (it can crash the process); a crash here only loses this export."""
+    """PyMuPDF on server threads can crash the process, so render in a child."""
     with _render_slots:
         result = subprocess.run(
             [sys.executable, "-m", "core.chat_pdf"],

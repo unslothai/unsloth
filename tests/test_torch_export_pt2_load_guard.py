@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forces weights_only=True on torch.load in the two .pt2 export loader modules (CVE-2026-4538)."""
 
 import importlib
 import importlib.util
@@ -44,7 +43,6 @@ def _payload(obj):
 
 
 def _load_from(module_name):
-    """torch.load(weights_only=False) issued from inside `module_name`."""
     namespace = dict(vars(importlib.import_module(module_name)))
     namespace.update(torch = torch, io = io)
     code = (lambda raw: torch.load(io.BytesIO(raw), weights_only = False)).__code__
@@ -121,7 +119,7 @@ def test_opaque_pickle_loads_blocked(guarded):
     if package is None or not hasattr(package, "pickle"):
         pytest.skip("this torch has no pt2_archive._package pickle use")
     assert package.pickle.dumps({"a": 1})
-    with pytest.raises(pickle.UnpicklingError, match = "CVE-2026-4538"):
+    with pytest.raises(pickle.UnpicklingError, match = "Unpickling it can run arbitrary code"):
         package.pickle.loads(pickle.dumps({"a": 1}))
 
 
@@ -136,7 +134,6 @@ def _rng_style_wrapper(inner, flag):
 
 
 def test_rng_guard_composes_in_either_order(guarded):
-    # The rng guard (CVE-2026-1839) keys its idempotency on markers on torch.load.
     flag = object()
     guarded_load = torch.load
     torch.load = _rng_style_wrapper(guarded_load, flag)

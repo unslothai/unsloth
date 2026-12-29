@@ -3,6 +3,7 @@
 
 import { useT } from "@/i18n";
 import { useEffect, useRef } from "react";
+import { CorsOriginsSection } from "../components/cors-origins-section";
 import { KeylessApiAccessSection } from "../components/keyless-api-access-section";
 import { LanAccessSection } from "../components/lan-access-section";
 import { RemoteAccessSection } from "../components/remote-access-section";
@@ -12,20 +13,37 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 export function RemoteLanTab() {
   const t = useT();
   const keylessRef = useRef<HTMLDivElement>(null);
+  const corsRef = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore((s) => s.consumeScrollTarget);
 
-  // Again once the sections above have loaded: their rows arrive late and push it back down.
+  // Scroll again after the late-loading rows above push the target down.
   useEffect(() => {
     if (scrollTarget !== "remote-lan-keyless") return;
     const land = () => {
       if (keylessRef.current) scrollIntoPane(keylessRef.current);
     };
     const frame = window.requestAnimationFrame(land);
-    // Consumed here, not on the first frame: clearing the target re-runs this effect and its cleanup.
+    // Consume late: clearing the target runs this cleanup.
     const settle = window.setTimeout(() => {
       land();
       consumeScrollTarget("remote-lan-keyless");
+    }, 600);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
+    };
+  }, [consumeScrollTarget, scrollTarget]);
+
+  useEffect(() => {
+    if (scrollTarget !== "remote-lan-cors") return;
+    const land = () => {
+      if (corsRef.current) scrollIntoPane(corsRef.current);
+    };
+    const frame = window.requestAnimationFrame(land);
+    const settle = window.setTimeout(() => {
+      land();
+      consumeScrollTarget("remote-lan-cors");
     }, 600);
     return () => {
       window.cancelAnimationFrame(frame);
@@ -56,6 +74,10 @@ export function RemoteLanTab() {
 
       <div ref={keylessRef}>
         <KeylessApiAccessSection />
+      </div>
+
+      <div ref={corsRef}>
+        <CorsOriginsSection />
       </div>
     </div>
   );

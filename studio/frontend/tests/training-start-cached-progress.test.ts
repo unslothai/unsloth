@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The backend caps progress at 0.99 until verifying against `expected_bytes`, which counts every
-// repo file while training fetches a subset, so settling has to be decided here.
+// expected_bytes counts every repo file and training fetches a subset, so settle here.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -51,7 +50,6 @@ test("a verified snapshot settles on the first reading", () => {
 });
 
 test("a subset fetch settles once its bytes stop moving", () => {
-  // expected counts README/LICENSE/.gitattributes the trainer never fetches.
   const reading: DownloadProgressReading = {
     downloaded_bytes: 1_769_897_109,
     completed_bytes: 1_769_897_109,
@@ -81,7 +79,6 @@ test("a settled subset fetch reports the bytes it actually holds", () => {
 });
 
 test("one quiet reading is not enough, because blobs finalize between files", () => {
-  // Between files downloaded == completed for a single tick.
   const betweenFiles = downloadStateFromProgress({
     downloaded_bytes: 5 * GB,
     completed_bytes: 5 * GB,
@@ -130,7 +127,7 @@ test("a growing download never settles", () => {
 });
 
 test("a transfer that stalled and resumed stops reading as settled", () => {
-  // A slow multi-file download can go quiet for two polls, so settlement must not latch.
+  // A slow download can go quiet for two polls, so settlement must not latch.
   const reading: DownloadProgressReading = {
     downloaded_bytes: 5 * GB,
     completed_bytes: 5 * GB,
@@ -174,7 +171,6 @@ test("a cached entry of unknown size still settles instead of hanging", () => {
 });
 
 test("a response without complete_on_disk never settles on verification alone", () => {
-  // Older backend: a missing field must not read as truthy and settle an unverified row.
   const legacy = {
     downloaded_bytes: 400 * MB,
     completed_bytes: 200 * MB,
@@ -189,8 +185,7 @@ test("a response without complete_on_disk never settles on verification alone", 
 });
 
 test("a stale reading cannot become the baseline the next poll settles against", () => {
-  // The poll is an interval, so a slow request can resolve after a newer one; a stale pair
-  // looks exactly like a quiet one.
+  // A slow request can resolve after a newer one, and a stale pair looks quiet.
   const fresh: DownloadProgressReading = {
     downloaded_bytes: 12 * GB,
     completed_bytes: 12 * GB,
@@ -209,8 +204,7 @@ test("a stale reading cannot become the baseline the next poll settles against",
 });
 
 test("an orphaned .incomplete blob stops the transfer without ever settling", () => {
-  // A stray `.incomplete` blob in the raw hub cache means the row never settles, so preparation
-  // must not be gated on `!settled`.
+  // A stray `.incomplete` blob never settles, so do not gate preparation on `!settled`.
   const stuck: DownloadProgressReading = {
     downloaded_bytes: 14.1 * MB,
     completed_bytes: 13.4 * MB,
@@ -249,7 +243,6 @@ test("a live transfer keeps reporting movement", () => {
 });
 
 test("a verified snapshot is never reported as moving", () => {
-  // `complete_on_disk` stops the poll, so a `moving: true` on that reading would freeze forever.
   const verified = downloadStateFromProgress({
     downloaded_bytes: 1.51 * GB,
     completed_bytes: 1.51 * GB,

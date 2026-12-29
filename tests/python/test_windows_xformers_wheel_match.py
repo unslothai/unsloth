@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""xformers/_C.pyd is linked to one exact torch/CUDA pair; a mismatch only warns and drops kernels."""
-
 from __future__ import annotations
 
 import re
@@ -17,7 +15,7 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 WHEEL_INDEX_BASE = "https://download.pytorch.org/whl"
 
-# (CUDA family, torch) -> xFormers version; sync with wheel_utils and install.ps1 (enforced).
+# (CUDA family, torch) -> xFormers version; sync with wheel_utils and install.ps1.
 XFORMERS_WHEEL_MATRIX: dict[tuple[str, str], str] = {
     ("cu126", "290"): "0.0.33.post1",
     ("cu128", "290"): "0.0.33.post1",
@@ -47,7 +45,6 @@ def _extras() -> dict[str, list[str]]:
 
 
 def _windows_xformers(deps: list[str]) -> list[str]:
-    """Every xformers dep in ``deps``, URL or version pin, whose marker holds on Win x64."""
     markers = pytest.importorskip("packaging.markers")
     env = {
         "sys_platform": "win32",
@@ -73,8 +70,6 @@ def _windows_xformers(deps: list[str]) -> list[str]:
 
 @pytest.mark.parametrize(("family", "torch_tag"), sorted(XFORMERS_WHEEL_MATRIX))
 def test_windows_resolves_a_cuda_matched_wheel(family: str, torch_tag: str):
-    """`unsloth[cu128-torch2100]` / `unsloth[cu130-torch2100]` and friends must land on
-    a win_amd64 wheel served by their OWN CUDA index -- never PyPI, never a neighbour's."""
     version = XFORMERS_WHEEL_MATRIX[(family, torch_tag)]
     extra = f"{family}onlytorch{torch_tag}"
     specs = _windows_xformers(_extras()[extra])
@@ -87,7 +82,7 @@ def test_windows_resolves_a_cuda_matched_wheel(family: str, torch_tag: str):
         url = spec.split("@", 1)[1].strip()
         assert url == f"{WHEEL_INDEX_BASE}/{family}/xformers-{version}-cp39-abi3-win_amd64.whl"
     else:
-        # Index is the install-time --index-url; the pin must be the version it publishes for this torch.
+        # The index comes from install-time --index-url; only the version is pinned.
         assert (
             spec == f"xformers=={version}"
         ), f"{extra} must pin the {family} wheel version for torch {torch_tag}, got {spec!r}"
@@ -95,9 +90,6 @@ def test_windows_resolves_a_cuda_matched_wheel(family: str, torch_tag: str):
 
 @pytest.mark.parametrize(("family", "torch_tag"), sorted(XFORMERS_WHEEL_MATRIX))
 def test_aggregate_extra_pulls_in_the_matched_wheel(family: str, torch_tag: str):
-    """The user-facing `cuXXX-torchYYY` extra must reference the `only` extra that
-    carries the win_amd64 row, else the Windows route documented in pyproject.toml
-    silently degrades to whatever `unsloth[huggingface]` drags in."""
     aggregate = _extras()[f"{family}-torch{torch_tag}"]
     assert f"unsloth[{family}onlytorch{torch_tag}]" in aggregate
 
@@ -105,7 +97,6 @@ def test_aggregate_extra_pulls_in_the_matched_wheel(family: str, torch_tag: str)
 @pytest.mark.parametrize("torch_tag", TORCH_RELEASES_WITHOUT_XFORMERS_WHEELS)
 def test_no_extras_invented_for_torch_without_xformers_wheels(torch_tag: str):
     extras = _extras()
-    # CUDA extras only; the XPU extras carry no xformers row.
     pattern = re.compile(rf"^cu\d+(?:only)?-?torch{torch_tag}$")
     offenders = [n for n in extras if pattern.match(n)]
     assert offenders == [], (
@@ -115,7 +106,7 @@ def test_no_extras_invented_for_torch_without_xformers_wheels(torch_tag: str):
 
 
 def test_windows_extra_xformers_spec_is_a_version_range():
-    """The windows extra is deliberately uncapped, since a cap would strand torch 2.10.1 users."""
+    """Deliberately uncapped: a cap would strand torch 2.10.1 users."""
     deps = _extras()["windows"]
     specs = [d for d in deps if d.split(";")[0].strip().startswith("xformers")]
     assert len(specs) == 1, f"expected one xformers spec in the windows extra, got {specs}"
@@ -127,9 +118,6 @@ def test_windows_extra_xformers_spec_is_a_version_range():
 
 
 def test_windows_extra_documents_the_cuda_matched_route():
-    """The comment block is load bearing: it is the only place a Windows user is told
-    that `unsloth[windows]` cannot pick a CUDA-matched wheel and `unsloth[cu130-torch2100]`
-    can. Losing it is how this regressed the first time."""
     text = PYPROJECT.read_text(encoding = "utf-8")
     header = text.split("\nwindows = [", 1)[0]
     assert "unsloth[cu130-torch2100]" in header
@@ -137,7 +125,6 @@ def test_windows_extra_documents_the_cuda_matched_route():
 
 
 def test_xformers_matrix_agrees_with_wheel_utils():
-    """One matrix, three consumers (pyproject, wheel_utils, install.ps1); drift is the bug."""
     source = (REPO_ROOT / "studio" / "backend" / "utils" / "wheel_utils.py").read_text(
         encoding = "utf-8"
     )
@@ -146,7 +133,7 @@ def test_xformers_matrix_agrees_with_wheel_utils():
     )
     assert body, "could not find _XFORMERS_WHEEL_VERSIONS in wheel_utils.py"
     for (family, torch_tag), version in XFORMERS_WHEEL_MATRIX.items():
-        release = f"{torch_tag[0]}.{torch_tag[1:-1]}.{torch_tag[-1]}"  # "2100" -> "2.10.0"
+        release = f"{torch_tag[0]}.{torch_tag[1:-1]}.{torch_tag[-1]}"
         row = re.search(rf'^\s*"{re.escape(release)}":\s*\{{(.*?)\}}', body.group(1), re.MULTILINE)
         assert row, f"wheel_utils has no row for torch {release}"
         assert f'"{family}": "{version}"' in row.group(1), (

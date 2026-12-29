@@ -3,9 +3,6 @@
 
 import { useCallback, useLayoutEffect, useState } from "react";
 
-/**
- * undefined: all labels; first: iconify only the leading permission pill; true: iconify all pills.
- */
 export type PillCompact = undefined | "first" | "true";
 
 const STAGES: PillCompact[] = [undefined, "first", "true"];
@@ -18,10 +15,8 @@ function applyStage(row: HTMLElement, stage: PillCompact) {
   }
 }
 
-/** Not wrapped, and nothing after it (dictate/send) pushed underneath. */
 function fitsOnOneLine(row: HTMLElement) {
   const rect = row.getBoundingClientRect();
-  // Measured, not a constant, so the UI font-scale setting cannot break the check.
   let lineHeight = 0;
   for (const child of Array.from(row.children)) {
     lineHeight = Math.max(lineHeight, child.getBoundingClientRect().height);
@@ -38,7 +33,6 @@ function fitsOnOneLine(row: HTMLElement) {
     sibling = sibling.nextElementSibling
   ) {
     const siblingRect = sibling.getBoundingClientRect();
-    // Skips hidden file inputs and the textarea that flex `order` moves above in single chat.
     if (siblingRect.width === 0) {
       continue;
     }
@@ -49,7 +43,6 @@ function fitsOnOneLine(row: HTMLElement) {
   return true;
 }
 
-/** `forceCompact` skips measuring. Exported for the unit test. */
 export function measurePillCompact(
   row: HTMLElement,
   forceCompact: boolean,
@@ -61,7 +54,6 @@ export function measurePillCompact(
   let fitted: PillCompact = "true";
   for (const stage of STAGES) {
     applyStage(row, stage);
-    // Reading geometry after the write forces the needed reflow.
     if (fitsOnOneLine(row)) {
       fitted = stage;
       break;
@@ -71,7 +63,12 @@ export function measurePillCompact(
   return fitted;
 }
 
-/** `forceCompact` counts pills but cannot see label widths, so measure the laid-out row. */
+function isTypedText({ target }: MutationRecord) {
+  return (
+    target.nodeName === "TEXTAREA" || target.parentNode?.nodeName === "TEXTAREA"
+  );
+}
+
 export function useComposerPillFit(forceCompact: boolean) {
   const [row, setRow] = useState<HTMLElement | null>(null);
   const [compact, setCompact] = useState<PillCompact>(
@@ -90,7 +87,6 @@ export function useComposerPillFit(forceCompact: boolean) {
     if (!row) {
       return;
     }
-    // One measurement per frame: observers also fire for the escalation loop's own sizes.
     let frame = 0;
     const schedule = () => {
       if (frame) {
@@ -101,14 +97,13 @@ export function useComposerPillFit(forceCompact: boolean) {
         measure(row);
       });
     };
-    // Before paint, so the row never flashes wrapped.
     measure(row);
     const resize = new ResizeObserver(schedule);
     resize.observe(row);
     if (row.parentElement) {
       resize.observe(row.parentElement);
     }
-    // The chip after the row can widen (logo, reasoning label) without resizing either: watch it.
+    // A later sibling can widen without resizing the row or parent.
     for (
       let sibling = row.nextElementSibling;
       sibling;
@@ -116,9 +111,15 @@ export function useComposerPillFit(forceCompact: boolean) {
     ) {
       resize.observe(sibling);
     }
-    // A capability toggle can add a pill without resizing anything observed.
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(row, { childList: true });
+    // MutationObserver measures before paint; schedule would show a wrapped row.
+    const mutations = new MutationObserver((records) => {
+      if (!records.every(isTypedText)) measure(row);
+    });
+    mutations.observe(row.parentElement ?? row, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
     return () => {
       if (frame) {
         cancelAnimationFrame(frame);

@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The volume holding downloaded models, when it is not the system disk (#9259)."""
-
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -14,6 +13,42 @@ from typing import Optional
 _SAME_POOL_SLACK = 1 << 30
 _TTL_S = 30.0
 _FIRST_WAIT_S = 0.5
+
+
+def _readonly_linux_root(root: str) -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return bool(os.statvfs(root).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
+def _writable_volume(root: str) -> str:
+    for candidate in (os.path.expanduser("~"), "/var/home", "/var"):
+        if not os.path.isdir(candidate):
+            continue
+        try:
+            cand_st = os.statvfs(candidate)
+        except OSError:
+            continue
+        if not (cand_st.f_flag & os.ST_RDONLY) and cand_st.f_blocks > 0:
+            return candidate
+    return root
+
+
+def system_disk_path() -> str:
+    root = os.path.abspath(os.sep)
+    return _writable_volume(root) if _readonly_linux_root(root) else root
+
+
+def system_disk_usage():
+    import psutil
+
+    root = os.path.abspath(os.sep)
+    if not _readonly_linux_root(root):
+        return psutil.disk_usage(root)
+    return _cached_usage(None, lambda: psutil.disk_usage(_writable_volume(root)))
 
 
 def _hub_cache() -> Optional[Path]:
@@ -29,14 +64,13 @@ def _device(path: Path) -> int:
 
 
 def _locate(path: Path) -> tuple[Path, int]:
-    """Nearest existing ancestor, its device; climbs only past missing paths, not unreadable."""
     for candidate in (path, *path.parents):
         try:
             return candidate, _device(candidate)
         except NotADirectoryError:
             continue
         except FileNotFoundError:
-            # Windows reports an untraversable parent as FileNotFoundError too.
+            # Windows raises this for untraversable parents too.
             from utils.hf_cache_settings import _absence_is_real
             if not _absence_is_real(candidate):
                 raise
@@ -44,23 +78,21 @@ def _locate(path: Path) -> tuple[Path, int]:
 
 
 def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
-    """Resolve symlinks first: a missing cache behind a symlink would climb the target's parents."""
     cache = _hub_cache() if cache is None else cache
     if cache is None:
         return None
     try:
         target, device = _locate(Path(os.path.realpath(cache)))
-        root = Path(os.path.abspath(os.sep))
+        root = Path(system_disk_path())
         if device == _device(root):
             return None
         usage = shutil.disk_usage(target)
         system = shutil.disk_usage(root)
     except (OSError, ValueError):
         return None
-    # APFS Data volumes (macOS) and btrfs subvolumes (Fedora /home) have their own st_dev but share `/`'s pool.
+    # APFS/btrfs volumes can differ in st_dev yet share /'s pool.
     if usage.total == system.total and abs(usage.free - system.free) < _SAME_POOL_SLACK:
         return None
-    # psutil's percent formula, matching the system disk reading.
     seen = usage.used + usage.free
     return {
         "total_gb": round(usage.total / 1e9, 2),
@@ -70,8 +102,8 @@ def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
 
 
 _lock = threading.Lock()
-_readings: dict = {}  # cache path -> (monotonic time, reading)
-_probes: dict = {}  # cache path -> in-flight thread
+_readings: dict = {}
+_probes: dict = {}
 
 
 def _cache_key() -> str:
@@ -82,24 +114,35 @@ def _cache_key() -> str:
         return "default"
 
 
-def _probe(key: str) -> None:
-    # Resolving the configured path can block on the same dead mount, so it happens here.
-    reading = models_disk_usage()
+def _probe(key, read) -> None:
+    try:
+        reading = read()
+        with _lock:
+            _readings[key] = (time.monotonic(), reading)
+    except (OSError, ValueError):
+        pass
+    finally:
+        with _lock:
+            _probes.pop(key, None)
+
+
+def expire_models_disk_reading() -> None:
     with _lock:
-        _probes.pop(key, None)
-        _readings[key] = (time.monotonic(), reading)
+        for key, (_at, reading) in list(_readings.items()):
+            _readings[key] = (None, reading)
 
 
 def cached_models_disk_usage() -> Optional[dict]:
-    """models_disk_usage for the 3 s /api/system poll: statvfs on a hung NFS/SMB cache blocks, so
-    the probe runs off the request thread, at most one per cache path, refreshed every _TTL_S.
-    """
-    key = _cache_key()
+    return _cached_usage(_cache_key(), models_disk_usage)
+
+
+def _cached_usage(key, read):
+    """Probe off-thread: NFS/SMB statvfs can hang."""
     with _lock:
         at, reading = _readings.get(key, (None, None))
         if key in _probes or (at is not None and time.monotonic() - at < _TTL_S):
             return reading
-        probe = threading.Thread(target = _probe, args = (key,), daemon = True)
+        probe = threading.Thread(target = _probe, args = (key, read), daemon = True)
         _probes[key] = probe
     probe.start()
     probe.join(_FIRST_WAIT_S)

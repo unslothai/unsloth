@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import type { SystemGpuDevice } from "../src/hooks/gpu-selection.ts";
 import { aggregateVramReserveDeficitGb } from "../src/hooks/gpu-vram.ts";
 import {
@@ -32,7 +33,7 @@ const capacity: MemoryFitCapacity = {
 };
 
 test("reload credit preserves pressure thresholds and physical limits", () => {
-  assert.equal(resolveMemoryFit(estimate(25), capacity).freeGpuFit, "exceeds");
+  assert.equal(resolveMemoryFit(estimate(25), capacity, enText).freeGpuFit, "exceeds");
   for (const singleMemoryPool of [false, true]) {
     const available = {
       ...capacity,
@@ -49,11 +50,11 @@ test("reload credit preserves pressure thresholds and physical limits", () => {
       const footprint = singleMemoryPool
         ? estimate(wanted, wanted / 2)
         : estimate(wanted * 2, wanted);
-      const fit = resolveMemoryFit(footprint, available);
+      const fit = resolveMemoryFit(footprint, available, enText);
       assert.equal(fit.freeGpuFit, verdict);
       assert.equal(fit.usableHostFit, verdict);
     }
-    const oversized = resolveMemoryFit(estimate(120, 70), available);
+    const oversized = resolveMemoryFit(estimate(120, 70), available, enText);
     assert.equal(oversized.rawGpuFit, "exceeds");
     assert.equal(oversized.totalFit, "exceeds");
   }
@@ -69,7 +70,7 @@ test("resident credit cannot turn an unknown probe into a known one", () => {
       freeGpuCapacityKnown: known,
       usableSystemRamKnown: known,
       reclaimableTotalBytes: 10 * GiB,
-    });
+    }, enText);
     assert.equal(fit.freeGpuFit, known ? "tight" : "unknown");
     assert.equal(fit.usableHostFit, known ? "tight" : "unknown");
   }
@@ -91,7 +92,7 @@ test("credit fills unmet reserves without consuming already usable memory", () =
     systemRamReserveDeficitGb: 2,
     reclaimableTotalBytes: 40 * GiB,
     reclaimableGpuBytes: 20 * GiB,
-  });
+  }, enText);
   assert.equal(fit.freeGpuFit, "tight");
   assert.equal(fit.usableHostFit, "tight");
   assert.equal(
@@ -101,7 +102,7 @@ test("credit fills unmet reserves without consuming already usable memory", () =
       freeGpuReserveDeficitGb: deficit,
       reclaimableTotalBytes: GiB,
       reclaimableGpuBytes: GiB,
-    }).freeGpuFit,
+    }, enText).freeGpuFit,
     "fits",
   );
 });

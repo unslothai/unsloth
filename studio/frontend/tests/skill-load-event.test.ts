@@ -42,7 +42,7 @@ test("Ask reuses the real scoped confirmation channel", () => {
 test("legacy and durable streams normalize preload, and history omits UI evidence", () => {
   const legacy = readSrc("features/chat/api/chat-api.ts");
   const durable = readSrc("features/chat/api/chat-generation-api.ts");
-  assert.match(legacy, /parsed.type === "skill_load"/);
+  assert.match(legacy, /normalizeChatGenerationChunkPayload\(parsed\)/);
   assert.match(durable, /frameType === "skill_load"/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
@@ -55,8 +55,8 @@ test("legacy and durable streams normalize preload, and history omits UI evidenc
   );
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /studio_load_skill: ReadSkillToolUIConfirmable/);
-  // read_skill remains available without Code, so the popover depends only on tool support.
-  assert.match(thread, /<SkillMentionPopover[\s\S]*?enabled=\{supportsTools && skillsSwitchOn\}/);
+  // read_skill remains available without Code, so @ matches depend only on tool support.
+  assert.match(thread, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,\s*search\.pasting,\s*\)/);
   const ui = readSrc("components/assistant-ui/tool-ui-read-skill.tsx");
   assert.match(ui, /Skill not loaded/);
   assert.match(ui, /Loaded \$\{name\}/);

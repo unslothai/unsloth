@@ -11,12 +11,14 @@ export {
 } from "./constants";
 export {
   addScanFolder,
+  checkCheckpointUpdate,
   listCachedDatasets,
   listCachedGguf,
   listCachedModels,
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteEngramTable,
   deleteLocalModel,
   deleteUploadedDataset,
   revealLocalModel,
@@ -24,6 +26,7 @@ export {
   fetchOrphanCompanions,
   invalidateGgufVariantsCache,
   listGgufVariants,
+  listLocalGgufVariants,
   listLocalDatasets,
   listLocalModels,
   listScanFolders,
@@ -32,6 +35,7 @@ export {
   type CachedGgufRepo,
   type CachedModelRepo,
   type BaseModelSource,
+  type CachedCopyInfo,
   type CompanionAssetInfo,
   type DeleteImpact,
   type EngramTableDetail,
@@ -42,7 +46,6 @@ export {
   type LocalModelListResponse,
   type ModelInventoryFormat,
   type ModelInventoryRuntime,
-  type OrphanCompanion,
   type ScanFolderInfo,
 } from "./api";
 export {
@@ -94,3 +97,4 @@ export type {
   LocalInventoryRow,
   ModelInventoryCapabilities,
 } from "./types";
+export { rereadPendingExtras } from "./pending-extras";

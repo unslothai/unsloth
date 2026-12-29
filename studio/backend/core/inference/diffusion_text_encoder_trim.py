@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drops unused lm_head of Qwen3-VL text encoder (bit-identical); vision tower must stay, since edit
-requests run model.visual; kill UNSLOTH_TE_KEEP_LM_HEAD=1"""
+"""Drops the unused text encoder lm_head."""
 
 from __future__ import annotations
 
@@ -19,16 +18,11 @@ _HIDDEN_STATE_ONLY_CLASSES = frozenset(
         "Qwen3ForCausalLM",
         "Qwen2_5_VLForConditionalGeneration",
         "Mistral3ForConditionalGeneration",
-        # HiDream's text_encoder_4: the pipeline stacks its hidden states and never reads logits
         "LlamaForCausalLM",
     }
 )
 
-# Every image pipeline below reads encoder hidden states and never logits (diffusers prompt encoders: FLUX.2 klein
-# stacks hidden_states (9, 18, 27), FLUX.2-dev (10, 20, 30), Qwen-Image and its edit / layered releases [-1],
-# HunyuanImage-2.1 [-3], Z-Image and Lumina-2 [-2], Krea-2 a config-driven stack, FLUX.1 T5's last state), which is
-# also what lets their int8 ConvRot files leave the head out. A tied head (klein 4B, Z-Image) is kept by the trim and
-# costs nothing; the headless classes (T5EncoderModel, Qwen3Model, Qwen3VLModel, Gemma2Model) have none to drop.
+# These pipelines never read logits, which also lets their int8 ConvRot files omit the head.
 _HIDDEN_STATE_ONLY_FAMILIES = frozenset(
     {
         "qwen-image-2.1",
@@ -43,11 +37,9 @@ _HIDDEN_STATE_ONLY_FAMILIES = frozenset(
         "lumina-2",
         "flux.1",
         "flux.1-kontext",
-        # text_encoder_4 (Llama-3.1-8B): all hidden states stacked, no logits
         "hidream-i1",
-        # Qwen3VLModel, headless; a hidden-state stack (0, 3, ..., 35)
         "ideogram-4",
-        # FLUX.3 Klein stacks hidden_states[4..32] (diffusers Flux3TextEncoderStep)
+        "ideogram-4.6",
         "flux.3-klein",
         "flux.3-klein-base",
         "moss-image",
@@ -84,8 +76,6 @@ def _no_logits_head_class() -> Any:
     from torch import nn
 
     class NoLogitsHead(nn.Module):
-        """Stand-in for an unused ``lm_head``: no weight, returns an empty logits view."""
-
         def __init__(self, in_features: int, out_features: int) -> None:
             super().__init__()
             self.in_features = in_features
@@ -106,7 +96,6 @@ def is_trimmed(text_encoder: Any) -> bool:
 
 
 def trim_text_encoder(text_encoder: Any, *, family: Optional[str] = None) -> dict:
-    """Replace ``text_encoder.lm_head`` in place; returns ``{"lm_head": "dropped", "params": N}`` or why it was kept."""
     if text_encoder is None:
         return {"lm_head": "kept", "reason": "no encoder"}
     if not trim_enabled():

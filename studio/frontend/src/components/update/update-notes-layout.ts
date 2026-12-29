@@ -8,7 +8,7 @@ export const UPDATE_NOTES_SURFACE_CLASS =
   "flex min-h-0 flex-col rounded-xl bg-muted/40 px-3 py-1 dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
 
 export const UPDATE_NOTES_EXPANDED_SCROLL_CLASS =
-  "hover-scrollbar max-h-64 min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 pr-1";
+  "hover-scrollbar max-h-80 min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 pr-1";
 
 export const UPDATE_NOTES_ITEM_CLASS =
   "flex gap-1.5 text-ui-11 leading-snug text-muted-foreground";

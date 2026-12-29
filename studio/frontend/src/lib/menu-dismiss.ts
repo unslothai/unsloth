@@ -3,24 +3,18 @@
 
 import { type RefObject, useEffect } from "react";
 
-/**
- * Swallow the outside click that dismisses a non-modal menu before it activates another control.
- * Capture on `document` precedes React and Radix; state survives content unmount until the click.
- */
+/** Document capture precedes React and Radix when swallowing a menu's dismiss click. */
 
 const MENU_SURFACE =
   '[role="menu"],[role="menuitem"],[data-radix-popper-content-wrapper]';
 
-/** Module-level so it survives menu-content unmount during dismissal. */
 let armed = false;
 let graceTimer: number | undefined;
 /** Radix defers touch dismissal until the resulting click. */
 let armedByTouch = false;
 let pointerIsDown = false;
 let armedPointerId: number | undefined;
-/** Space activates on keyup; Enter activates on keydown. */
 let activationKeyIsDown = false;
-/** The pointer click was handled; a held Space keyup still owes one click. */
 let keyboardOnly = false;
 let armedPressTarget: Node | undefined;
 let focusBeforePress: Element | null = null;
@@ -90,11 +84,9 @@ function startGrace(event: PointerEvent): void {
   graceTimer = window.setTimeout(disarmAndReleaseFocus, CLICK_GRACE_MS);
 }
 
-/** Dismissing a menu by clicking into a text field must leave the caret there. */
 const TEXT_ENTRY = "input,textarea,select";
 
 function releaseFocusTakenByTheGuardedPress(): void {
-  // Move focus off the control this press focused, so a later Space cannot activate it.
   const active = document.activeElement;
   if (!(active instanceof HTMLElement)) return;
   if (active === focusBeforePress) return;
@@ -154,7 +146,7 @@ function swallowClick(event: Event): void {
   releaseFocusTakenByTheGuardedPress();
   disarm();
   if (!touch) return;
-  // Radix closes touch menus on a document click. Re-raise a non-bubbling one after removing the guard.
+  // Radix closes touch menus on a document click, so re-raise one after removing the guard.
   document.dispatchEvent(new MouseEvent("click", { bubbles: false }));
 }
 

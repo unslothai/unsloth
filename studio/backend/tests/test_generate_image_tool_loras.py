@@ -342,3 +342,150 @@ def test_images_page_requests_still_resolve_online(engine, keepwarm, monkeypatch
     assert seam.calls == [False]
     assert diffusion_lora.resolve_specs([(_HUB_LORA, 1.0)], family = "krea-2")
     assert seam.calls == [False, False]
+
+
+def _install_adapter(stem: str, keys) -> None:
+    from safetensors.torch import save_file
+
+    import torch
+
+    path = _install(stem)
+    save_file({k: torch.zeros(2, 2) for k in keys}, str(path))
+
+
+TP_INT8 = {**LORA_STATUS, "transformer_quant": "int8", "tp_lora": True}
+_PLAIN = (
+    "transformer.blocks.0.attn.to_q.lora_A.weight",
+    "transformer.blocks.0.attn.to_q.lora_B.weight",
+)
+
+
+def test_a_tp_int8_load_offers_side_branch_adapters_without_a_reload(engine):
+    _install_adapter("plain", _PLAIN)
+    _install_adapter(
+        "kron", ("transformer.blocks.0.attn.to_q.lokr_w1", "transformer.blocks.0.attn.to_q.lokr_w2")
+    )
+    _install_adapter("dora", (*_PLAIN, "transformer.blocks.0.attn.to_q.lora_magnitude_vector"))
+    _install_adapter("biased", (*_PLAIN, "transformer.blocks.0.attn.to_q.lora_B.bias"))
+    _install("broken")
+    assert _props(TP_INT8)["loras"]["items"]["properties"]["id"]["enum"] == ["plain"]
+    assert "loras" not in _props({**TP_INT8, "tp_lora": False})
+    request = tool._build_request({"loras": [{"id": "plain", "weight": 0.5}]}, "p", TP_INT8)
+    assert [(s.id, s.weight) for s in request.loras] == [("plain", 0.5)]
+    with pytest.raises(
+        ValueError, match = "cannot run on this two-card tensor-parallel load: it is a LoKR adapter"
+    ):
+        tool._build_request({"loras": [{"id": "kron"}]}, "p", TP_INT8)
+
+
+def test_a_tp_load_with_only_unfit_adapters_says_why(engine):
+    _install_adapter("dora", (*_PLAIN, "transformer.blocks.0.attn.to_q.dora_scale"))
+    assert "loras" not in _props(TP_INT8)
+    with pytest.raises(ValueError, match = "tensor-parallel load: it is a DoRA adapter"):
+        tool._build_request({"loras": [{"id": "dora"}]}, "p", TP_INT8)
+
+
+@pytest.fixture
+def swapped(monkeypatch, engine):
+    from core.inference import chat_media_swap, media_chat_tools, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    box = {
+        "pick": MediaModelPick("Tongyi-MAI/Z-Image-Turbo", "/models/z", None, "pipeline"),
+        "engine": "diffusers",
+        "missing": False,
+    }
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
+    monkeypatch.setattr(chat_media_swap, "chat_can_swap", lambda: True)
+    monkeypatch.setattr(chat_media_swap, "swap_enabled", lambda **k: True)
+    monkeypatch.setattr(chat_media_swap, "default_image_model", lambda: "z")
+    monkeypatch.setattr(chat_media_swap, "resolve_swap_pick", lambda name: box["pick"])
+    monkeypatch.setattr(media_locality, "denoiser_missing", lambda pick: box["missing"])
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: box["engine"])
+    return box
+
+
+def _offered_ids() -> list:
+    from core.inference.media_chat_tools import offered_media_chat_tools
+
+    (offered,) = offered_media_chat_tools({"generate_image"})
+    loras = offered["function"]["parameters"]["properties"].get("loras")
+    return loras["items"]["properties"]["id"]["enum"] if loras else []
+
+
+def test_a_swapped_out_generator_still_offers_its_loras(swapped):
+    assert _offered_ids() == []
+    _install("home-renovator", trigger = "hmrnv style")
+    _install("flux-only", families = ("flux.1",))
+    _install("gguf-style", ext = ".gguf")
+    assert _offered_ids() == ["home-renovator"]
+    swapped["engine"] = "sd_cpp"
+    assert set(_offered_ids()) == {"home-renovator", "gguf-style"}
+
+
+def test_a_swap_that_cannot_load_a_lora_offers_none(swapped, monkeypatch):
+    from core.inference import media_locality
+
+    _install("home-renovator", families = ())
+    swapped["missing"] = True
+    assert _offered_ids() == []
+    swapped.update(missing = False, pick = None)
+    assert _offered_ids() == []
+
+    def refuse(*_a, **_k):
+        raise ValueError("no engine applies LoRAs")
+
+    swapped["pick"] = SimpleNamespace()
+    monkeypatch.setattr(media_locality, "normalized_pick", lambda pick: pick)
+    monkeypatch.setattr(
+        media_locality, "detected_image_family", lambda pick: SimpleNamespace(name = "z-image")
+    )
+    monkeypatch.setattr(media_locality, "predicted_engine", refuse)
+    assert _offered_ids() == []
+
+
+@pytest.mark.parametrize(
+    "raw, loaded_with",
+    [
+        ([{"id": "home-renovator"}], [{"id": "home-renovator", "weight": 0.8}]),
+        ([{"id": "home-renovator", "weight": 0}], None),
+        ([], None),
+        (None, None),
+    ],
+)
+def test_the_swap_loads_the_image_model_with_the_picks(
+    swapped, monkeypatch, tmp_path, server_loop, raw, loaded_with
+):
+    from core.inference import chat_media_swap
+
+    _install("home-renovator", weight_default = 0.8)
+    seen = {}
+    monkeypatch.setattr(
+        chat_media_swap, "run_in_tool", lambda **kwargs: seen.update(kwargs) or "rendered"
+    )
+    assert "rendered" in _run({"prompt": "a", "loras": raw}, monkeypatch, tmp_path)
+    assert seen.get("loras") == loaded_with
+
+
+def test_a_bad_pick_is_refused_before_the_swap(swapped, monkeypatch, tmp_path, server_loop):
+    from core.inference import chat_media_swap
+
+    _install("home-renovator")
+    monkeypatch.setattr(chat_media_swap, "run_in_tool", lambda **k: pytest.fail("swapped"))
+    out = _run({"prompt": "a", "loras": [{"id": "org/repo"}]}, monkeypatch, tmp_path)
+    assert "unknown LoRA 'org/repo'" in out and "home-renovator" in out
+
+
+def test_denoiser_missing_reads_the_snapshot(tmp_path):
+    from core.inference.media_locality import denoiser_missing
+    from core.inference.media_model_index import MediaModelPick
+
+    (tmp_path / "model_index.json").write_text(
+        json.dumps({"_class_name": "ZImagePipeline", "transformer": ["diffusers", "X"]})
+    )
+    pick = MediaModelPick("org/z", str(tmp_path), None, "pipeline")
+    assert denoiser_missing(pick)
+    weights = tmp_path / "transformer" / "diffusion_pytorch_model.safetensors"
+    weights.parent.mkdir()
+    weights.write_bytes(b"\0" * 16)
+    assert not denoiser_missing(pick)

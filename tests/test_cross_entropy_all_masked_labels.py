@@ -4,13 +4,13 @@
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 
 pytestmark = pytest.mark.gpu
 
 
-# A batch whose labels are all -100 (truncation cut every response away) used to return 0 / 0 = NaN.
+# All -100 labels used to return 0 / 0 = NaN.
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA Triton kernels required")
 @pytest.mark.parametrize("n_items", [None, 0, "tensor"])
 def test_fast_cross_entropy_all_masked_labels(n_items):

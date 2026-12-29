@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Per-head RMSNorm (Qwen3 q_norm / k_norm) followed by RoPE, as one forward and one backward
-# launch for Q and K together. Outputs are always fresh tensors.
-
 import os
 import triton
 import triton.language as tl
@@ -33,8 +30,7 @@ __all__ = [
 
 
 def _qk_norm_rope_default():
-    # UNSLOTH_FUSED_QKNORM_ROPE=0 keeps the unfused path, =1 forces the fused one. Unset: on for
-    # NVIDIA CUDA; ROCm keeps the unfused training path until its backward is measured there.
+    # ROCm keeps the unfused path by default until its backward is measured there.
     flag = os.environ.get("UNSLOTH_FUSED_QKNORM_ROPE", "").strip().lower()
     if flag in ("0", "false", "no", "off"):
         return False
@@ -65,6 +61,7 @@ def _norm_rope_fwd_block(
     HAS_ROPE_INDICES: tl.constexpr,  # explicit rope position ids
 ):
     HALF = HEAD_DIM // 2
+    RESCALE: tl.constexpr = 2.0**-70
     hmask = heads < n_heads
     mask = hmask[:, None]
     x_ptr = X + row * X_row_stride + heads[:, None].to(tl.int64) * X_head_stride + cols[None, :]
@@ -72,13 +69,16 @@ def _norm_rope_fwd_block(
     x1 = tl.load(x_ptr + HALF, mask = mask, other = 0).to(tl.float32)
     var = (tl.sum(x0 * x0, axis = 1) + tl.sum(x1 * x1, axis = 1)) / HEAD_DIM
     inv = tl.math.rsqrt(var + tl.full((), eps, tl.float32))
+    # Squares overflowed: redo the sum scaled (eps vanishes). Branched: normal rows keep their exact rounding.
+    if tl.max(var, axis = 0) == float("inf"):
+        s0 = x0 * RESCALE
+        s1 = x1 * RESCALE
+        var_s = (tl.sum(s0 * s0, axis = 1) + tl.sum(s1 * s1, axis = 1)) / HEAD_DIM
+        inv = tl.where(var == float("inf"), tl.math.rsqrt(var_s) * RESCALE, inv)
     tl.store(r + row * n_heads + heads, inv, mask = hmask)
     w0 = tl.load(W + cols)
     w1 = tl.load(W + HALF + cols)
-    # Same roundings as fast_rms_layernorm then the RoPE kernel: normed in W's dtype, the norm output
-    # in Y's dtype. The rotation matches the RoPE kernel it replaces: the indexed one multiplies the
-    # norm output by cos / sin with type promotion (fp32 activations stay fp32 for bf16 tables), the
-    # plain one casts to cos's dtype first. A no-op when the dtypes already match.
+    # Roundings match the unfused kernels: indexed RoPE promotes types, plain RoPE casts to cos's dtype first.
     y0 = ((x0 * inv[:, None]).to(w0.dtype) * w0[None, :]).to(Y.dtype.element_ty)
     y1 = ((x1 * inv[:, None]).to(w1.dtype) * w1[None, :]).to(Y.dtype.element_ty)
     if not HAS_ROPE_INDICES:
@@ -193,8 +193,7 @@ def _norm_rope_bwd_block(
     rowsum = tl.sum(g0 * n0, axis = 1) + tl.sum(g1 * n1, axis = 1)
     scale = (inv / HEAD_DIM)[:, None]
     dx_ptr = dX + (row * n_heads + hoff) * HEAD_DIM + cols[None, :]
-    # HEAD_DIM * g - n * rowsum with the contraction pinned (HEAD_DIM * g is exact): left to the backend
-    # the eager and the Inductor build contract it differently on ROCm, and fp16 dX lands 1 ulp apart.
+    # fma pinned: eager and Inductor builds contract differently on ROCm, and fp16 dX lands 1 ulp apart.
     tl.store(dx_ptr, scale * tl.fma(-n0, rowsum[:, None], HEAD_DIM * g0), mask = mask)
     tl.store(dx_ptr + HALF, scale * tl.fma(-n1, rowsum[:, None], HEAD_DIM * g1), mask = mask)
 
@@ -429,10 +428,7 @@ def fast_qk_norm_rope(
     sin,
     position_ids = None,
 ):
-    """RMSNorm each head of Q [batch, seq_len, n_heads, head_dim] and K with q_norm / k_norm, then
-    rotate both. Returns Q, K as [batch, n_heads, seq_len, head_dim] like fast_rope_embedding.
-    Falls back to fast_rms_layernorm + fast_rope_embedding where the fused kernel does not apply
-    (trainable norm weights, non-CUDA, odd head_dim, cos / sin not a [positions, head_dim] table)."""
+    """Q, K are [batch, seq_len, n_heads, head_dim]; returns [batch, n_heads, seq_len, head_dim]."""
     Wq, Wk = q_norm.weight, k_norm.weight
     batch, seq_len, _, head_dim = Q.shape
     cos2, sin2 = cos.squeeze(), sin.squeeze()
@@ -477,8 +473,7 @@ def fast_qk_norm_rope(
 
 
 def decode_qk_norm_rope(q_norm, k_norm, Q, K, cos, sin, position_ids):
-    """Decode q/k norm + RoPE in one launch; returns new [bsz, n_heads, 1, head_dim] Q, K or None.
-    UNSLOTH_DECODE_FUSED_ROPE=0 disables it."""
+    """Returns new [bsz, n_heads, 1, head_dim] Q, K, or None if not applicable."""
     if not DECODE_FUSED_ROPE or torch.compiler.is_compiling():
         return None
     Wq, Wk = q_norm.weight, k_norm.weight

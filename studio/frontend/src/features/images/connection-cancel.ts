@@ -3,17 +3,16 @@
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
-import { ip } from "./api";
 
-/** Cancel this account's connection runs; no retry, abortable. Not in api.ts (startup bundle). */
 export async function cancelConnectionImageGeneration(
   signal?: AbortSignal,
-): Promise<{ cancelled: boolean }> {
+  sequence?: string,
+): Promise<{ cancelled: boolean; ordered?: number }> {
   const response = await authFetch(
-    ip("/api/inference/images/generate/cancel?target=connection"),
-    { method: "POST", signal },
+    "/api/inference/images/generate/cancel?target=connection",
+    { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
     { retryNetworkErrors: false },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
-  return (await response.json()) as { cancelled: boolean };
+  return (await response.json()) as { cancelled: boolean; ordered?: number };
 }

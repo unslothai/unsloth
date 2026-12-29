@@ -89,7 +89,7 @@ test("underscore-sharded root safetensors still skip the bin copy", async () => 
 });
 
 test("a bin-only dtype variant is still counted", async () => {
-  // model.safetensors cannot serve a variant="fp16" load, so the fp16 bin is not a duplicate.
+  // A variant="fp16" load cannot use model.safetensors, so the fp16 bin is not a duplicate.
   stubSiblings({
     "config.json": 2,
     "model.safetensors": 500,
@@ -118,7 +118,6 @@ test("an indexless variant does not authorise dropping its bins", async () => {
 });
 
 test("both variant shard layouts are recognised", async () => {
-  // transformers writes model-00001-of-00002.fp16.safetensors (counter first).
   stubSiblings({
     "config.json": 2,
     "model.safetensors": 500,

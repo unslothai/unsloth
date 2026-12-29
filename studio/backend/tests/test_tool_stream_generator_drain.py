@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Closing a tool stream while its next() still runs raises ValueError and skips cleanup."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,12 +29,11 @@ def test_drain_before_close_avoids_generator_already_executing():
         next_task = asyncio.create_task(asyncio.to_thread(next, gen, object()))
         await asyncio.to_thread(entered.wait)
 
-        # Closing mid-next races and raises, leaving the finally unrun.
         with pytest.raises(ValueError):
             gen.close()
         assert not finally_ran.is_set()
 
-        # Drain sets the cancel flag so the worker returns and the generator's finally runs.
+        # Drain sets the cancel flag so the worker returns and the finally can run.
         await _drain_pending_worker(next_task, cancel_event)
         gen.close()
         return

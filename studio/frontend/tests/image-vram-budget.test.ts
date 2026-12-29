@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 function setup() {
@@ -50,8 +51,7 @@ function setup() {
         ) => run(),
       },
       "@/lib/format-fastapi-error": {},
-      "@/lib/api-base": { isStudioUrl: () => true },
-      "@/features/model-picker/linked/linked-id": { linkedProxyPath: (_id: string, path: string) => path },
+      "@/lib/padded-reply": paddedReply,
       "@/lib/multi-model-refusal": {
         parseLoadJson: (response: Response) => response.json(),
       },

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stock 16x VAE tiling leaves a 4-latent sliver that draws seam lines; this geometry avoids it."""
-
 from __future__ import annotations
 
 import ast
@@ -84,7 +82,7 @@ def test_axis_weights_partition_unity_and_skip_shared_edges(length):
 
 
 def test_axis_weights_keep_float64_off_a_device_without_it(monkeypatch):
-    # MPS has no float64: the tiled encode on Apple Silicon raised before the first step (#12935).
+    # MPS has no float64 (#12935).
     from torch.utils._python_dispatch import TorchDispatchMode
 
     asked, made = [], []
@@ -127,7 +125,7 @@ def test_every_ui_size_tiles_without_slivers(width, height):
 
 @pytest.fixture(autouse = True)
 def _fixed_decode_tiles(monkeypatch):
-    """CPU decodes use 32x32 tiles anyway; pin it so a CUDA box runs the same geometry."""
+    """Pins the tile size CPU decodes use, so a CUDA box runs the same geometry."""
     monkeypatch.setenv(vt.MAX_TILE_ENV, str(vt.TILE_LATENTS))
 
 
@@ -155,7 +153,7 @@ def _diffusers_vae():
 
 
 def _line_error(x, ref):
-    """Worst full-height column / full-width row mean |x - ref|: what a seam line looks like."""
+    """A seam line shows as a high mean error along a full column or row."""
     d = (x - ref).abs().mean(1)[0, 0]
     return max(float(d.mean(0).max()), float(d.mean(1).max()))
 
@@ -271,8 +269,7 @@ def test_kill_switch_at_load_skips_the_install(monkeypatch):
 
 @pytest.mark.parametrize("width, height", UI_SIZES)
 def test_per_call_guard_budgets_one_wide_tile_at_every_ui_size(width, height):
-    """The tiled-decode estimate charges one 512 px tile whatever the canvas, and that covers the measured
-    worst case of one wide tile (1,697 MiB unfused bf16 on top of the weights)."""
+    """The one-tile estimate must cover the worst wide tile: 1,697 MiB unfused bf16 plus weights."""
     vae = _diffusers_vae()
     assert vt.install(vae)
     side = dm.vae_tile_side(vae)
@@ -293,8 +290,7 @@ _MEASURED_ENCODE_TILE_MIB = {512: 590, 1024: 2_322, 2048: 2_322}
 
 @pytest.mark.parametrize("width, height", UI_SIZES)
 def test_per_call_guard_covers_the_encode_tile_at_every_reference_size(width, height):
-    """Qwen-Image-2.1 only encodes edit inputs, at the reference resolution, and the guard charges those as weighted
-    condition pixels. The tiled estimate must still cover one 64-latent encode tile at every output size."""
+    """Only edit inputs are encoded, yet the tiled estimate must cover a 64-latent encode tile."""
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("Qwen/Qwen-Image-2.1")
@@ -408,7 +404,6 @@ def test_repeat_tiled_encode_reuses_its_blend_weights(monkeypatch):
     )
     cached = [v for k, v in vae.__dict__["_unsloth_wide_weights"].items() if k[2] == 68]
     assert len(cached) == 1 and all(torch.equal(a, b) for a, b in zip(cached[0], fresh))
-    # Decode blend over the same tiles: own entry (narrower margin / ramp).
     ws = vt.tile_starts(68, vt.ENCODE_TILE_LATENTS, vt.ENCODE_OVERLAP_LATENTS)
     decode = vt._cached_axis_weights(vae, ws, vt.ENCODE_TILE_LATENTS, 68, 1, torch, x.device)
     want = real(ws, vt.ENCODE_TILE_LATENTS, 68, 1, torch, x.device)

@@ -181,31 +181,50 @@ def test_full_access_request_requires_allow_and_the_exact_session():
             ToolConfirmRequest(permission_mode = "full", **patch)
 
 
-def _run_two_calls(loop, monkeypatch, execute, answer):
+def _run_two_calls(
+    loop,
+    monkeypatch,
+    execute,
+    answer,
+    *,
+    name = "python",
+    mode = "ask",
+    starts = None,
+):
     from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop
-    from test_api_key_tool_confirm import _tool_call_markup
 
     session = "chat-a"
-    tool = {"type": "function", "function": {"name": "python"}}
+    calls = [
+        {"code": f"print({n})"} if name == "python" else {"prompt": f"fox {n}"} for n in (1, 2)
+    ]
+    markup = [
+        f"<tool_call>{json.dumps({'name': name, 'arguments': arguments})}</tool_call>"
+        for arguments in calls
+    ]
+    note = (
+        lambda event: starts is not None
+        and event.get("type") == "tool_start"
+        and starts.append(event)
+    )  # noqa: E731
+    tool = {"type": "function", "function": {"name": name}}
     if loop == "safetensors":
         monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", answer)
-        turns = iter([_tool_call_markup("print(1)"), _tool_call_markup("print(2)"), "done"])
+        turns = iter([*markup, "done"])
 
         def turn(_messages):
             yield next(turns)
 
-        list(
-            safetensors_agentic.run_safetensors_tool_loop(
-                single_turn = turn,
-                messages = [{"role": "user", "content": "hi"}],
-                tools = [tool],
-                execute_tool = execute,
-                session_id = session,
-                confirm_tool_calls = True,
-                permission_mode = "ask",
-                max_tool_iterations = 3,
-            )
-        )
+        for event in safetensors_agentic.run_safetensors_tool_loop(
+            single_turn = turn,
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [tool],
+            execute_tool = execute,
+            session_id = session,
+            confirm_tool_calls = mode != "off",
+            permission_mode = mode,
+            max_tool_iterations = 3,
+        ):
+            note(event)
         return
     if loop == "llama_cpp":
         from test_llama_cpp_tool_loop import (
@@ -221,21 +240,22 @@ def _run_two_calls(loop, monkeypatch, execute, answer):
         backend, _ = _backend_and_payloads(
             monkeypatch,
             [
-                _streamed_structured_tool_call("python", {"code": "print(1)"}, "call_1"),
-                _streamed_structured_tool_call("python", {"code": "print(2)"}, "call_2"),
+                _streamed_structured_tool_call(name, calls[0], "call_1"),
+                _streamed_structured_tool_call(name, calls[1], "call_2"),
                 [_sse({"content": "Done."}), _done()],
             ],
         )
         monkeypatch.setattr(backend, "count_chat_tokens", lambda *args, **kwargs: 20)
-        _run_tool_loop(
+        for event in _run_tool_loop(
             backend,
             [{"role": "user", "content": "hi"}],
             [tool],
             max_tool_iterations = 3,
-            confirm_tool_calls = True,
-            permission_mode = "ask",
+            confirm_tool_calls = mode != "off",
+            permission_mode = mode,
             session_id = session,
-        )
+        ):
+            note(event)
         return
     from test_studio_tool_loop import FakeTransport, _sse, _DONE
 
@@ -243,17 +263,17 @@ def _run_two_calls(loop, monkeypatch, execute, answer):
     monkeypatch.setattr(studio_tool_loop, "execute_tool", execute)
     monkeypatch.setattr(studio_tool_loop, "build_rag_autoinject", lambda *a, **k: None)
     turns = []
-    for index in (1, 2):
+    for index, arguments in enumerate(calls, start = 1):
         call = {
             "index": 0,
             "id": f"c{index}",
-            "function": {"name": "python", "arguments": json.dumps({"code": f"print({index})"})},
+            "function": {"name": name, "arguments": json.dumps(arguments)},
         }
         turns.append([_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE])
     turns.append([_sse({"content": "ok"}), _sse(finish = "stop"), _DONE])
 
     async def collect():
-        async for _ in studio_tool_loop.stream_with_studio_tools(
+        async for line in studio_tool_loop.stream_with_studio_tools(
             FakeTransport(turns),
             run = studio_tool_loop.ToolLoopRun(
                 messages = [{"role": "user", "content": "hi"}], session_id = session
@@ -262,14 +282,15 @@ def _run_two_calls(loop, monkeypatch, execute, answer):
                 tools = [tool],
                 max_calls = 3,
                 timeout = 300,
-                permission_mode = "ask",
-                confirm_calls = True,
+                permission_mode = mode,
+                confirm_calls = mode != "off",
                 bypass_permissions = False,
                 rag_scope = None,
             ),
             cancel_event = threading.Event(),
         ):
-            pass
+            if '"tool_start"' in line:
+                note(json.loads(line.partition("data:")[2]))
 
     asyncio.run(collect())
 
@@ -309,6 +330,84 @@ def test_current_and_later_calls_use_confirmed_live_permissions(monkeypatch, loo
     assert [call["disable_sandbox"] for call in executions] == [upgrade, upgrade]
     if upgrade:
         assert all(call.get("tool_execution_mode") != "required" for call in executions)
+
+
+@pytest.mark.parametrize("loop", ["safetensors", "llama_cpp", "studio"])
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+@pytest.mark.parametrize("tool", ["generate_image", "edit_picture"])
+def test_paid_pictures_ask_once_per_reply_in_every_permission_mode(
+    monkeypatch, loop, decision, tool
+):
+    from core.inference import chat_media_swap, hosted_images
+    from storage import providers_db
+
+    row = {"provider_type": "openai", "display_name": "OpenAI", "base_url": None}
+    monkeypatch.setattr(providers_db, "get_provider", lambda _id: row)
+    asks, made, starts = [], [], []
+
+    def answer(slot, approval_id, *args, **kwargs):
+        asks.append(approval_id)
+        assert "permission_upgrade" not in slot
+        assert approvals.resolve_tool_decision(approval_id, decision, session_id = "chat-a")
+        return approvals.wait_tool_decision(slot, approval_id, timeout = 0.1)
+
+    question = hosted_images.PaidQuestion("external::p1::gpt-image-2.6-flare")
+    token = chat_media_swap.paid_question.set(question)
+    try:
+        _run_two_calls(
+            loop,
+            monkeypatch,
+            lambda name, arguments, **_kwargs: made.append(name) or "Generated",
+            answer,
+            name = tool,
+            mode = "off",
+            starts = starts,
+        )
+    finally:
+        chat_media_swap.paid_question.reset(token)
+    card = {"model": "GPT Image 2.6 Flare", "provider": "OpenAI", "limit": 10}
+    assert starts[0]["awaiting_confirmation"] is True and starts[0]["paid_picture"] == card
+    if decision == "allow":
+        assert len(asks) == 1 and len(made) == 2
+        assert starts[1]["awaiting_confirmation"] is False and "paid_picture" not in starts[1]
+    else:
+        assert made == []
+
+
+def test_only_a_provider_that_charges_is_asked_about(monkeypatch):
+    from core.inference import chat_media_swap, hosted_images
+    from storage import providers_db
+
+    rows = {
+        "cloud": ("custom", "https://api.example.com/v1"),
+        "lan": ("custom", "http://192.168.1.5:7860/v1"),
+        "name": ("custom", "http://sd-box.local/v1"),
+        "here": ("custom", "http://localhost:1234/v1"),
+        "own": ("unsloth_studio", "https://my-pc.example.net/v1"),
+    }
+    fields = ("provider_type", "base_url")
+    monkeypatch.setattr(
+        providers_db,
+        "get_provider",
+        lambda pid: {**dict(zip(fields, rows[pid])), "display_name": pid} if pid in rows else None,
+    )
+    asked = {}
+    for provider in (*rows, "gone"):
+        question = hosted_images.PaidQuestion(f"external::{provider}::flux")
+        token = chat_media_swap.paid_question.set(question)
+        asked[provider] = chat_media_swap.ask_before_paid("generate_image") is not None
+        assert (chat_media_swap.ask_before_paid("edit_picture") is not None) is asked[provider]
+        assert chat_media_swap.ask_before_paid("python") is None
+        chat_media_swap.paid_question.reset(token)
+    assert asked == {
+        "cloud": True,
+        "lan": False,
+        "name": False,
+        "here": False,
+        "own": False,
+        "gone": False,
+    }
+    assert chat_media_swap.ask_before_paid("generate_image") is None
 
 
 def test_skill_preload_upgrade_uses_the_same_live_policy_for_later_mentions(monkeypatch):

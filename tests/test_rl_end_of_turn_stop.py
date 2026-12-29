@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO rollouts stop on the chat template's end-of-turn token on TRL <= 1.19.
-
-A Qwen base checkpoint stops only on <|endoftext|> while ChatML ends turns with <|im_end|>, so without the
-end-of-turn stop every rollout decodes to max_completion_length. CPU only; the helpers are lifted from
-unsloth/models/rl_replacements.py via ast so no GPU import is needed.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -54,13 +47,13 @@ def tiny_tokenizer():
     from transformers import AutoTokenizer
     try:
         tokenizer = AutoTokenizer.from_pretrained(TINY)
-    except Exception as exc:  # offline runner without the tiny repo cached
+    except Exception as exc:
         pytest.skip(f"tiny tokenizer unavailable: {exc}")
     return tokenizer
 
 
 def _qwen_base_tokenizer(tokenizer):
-    """The upstream Qwen base layout: EOS <|endoftext|>, ChatML turns ending in <|im_end|>."""
+    """Qwen base: EOS <|endoftext|>, but ChatML turns end in <|im_end|>."""
     import copy
 
     tokenizer = copy.deepcopy(tokenizer)
@@ -96,7 +89,7 @@ def _fake_trl(
     file = "grpo_trainer",
     name = "GRPOTrainer",
 ):
-    """A trl.trainer.<file> module backed by a real file, so inspect.getsource works on it."""
+    """A real file, so inspect.getsource works."""
     import importlib.util
 
     path = tmp_path / f"fake_{file}_{kind}.py"
@@ -104,7 +97,7 @@ def _fake_trl(
     spec = importlib.util.spec_from_file_location(f"trl.trainer.{file}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # Unsloth rebinds the module's trainer class to its own subclass; detection must not depend on it.
+    # Unsloth rebinds the trainer class; detection must not depend on it.
     setattr(module, name, type(name, (), {}))
     monkeypatch.setitem(sys.modules, f"trl.trainer.{file}", module)
 
@@ -140,7 +133,6 @@ def test_end_of_turn_id_matches_template(helpers, tiny_tokenizer):
 
 
 def _trl_hf_stops(model, tokenizer):
-    """TRL 1.15 - 1.19 GRPO / RLOO: HF stop set = tokenizer EOS + model.generation_config EOS ids."""
     eos = model.generation_config.eos_token_id
     eos = [] if eos is None else ([eos] if isinstance(eos, int) else list(eos))
     return eos if tokenizer.eos_token_id in eos else [tokenizer.eos_token_id, *eos]
@@ -151,7 +143,6 @@ def _decoded_tokens(
     eot,
     max_new_tokens = 24,
 ):
-    """Greedy decode with a tiny Qwen2 whose head always picks the end-of-turn token."""
     from transformers import AutoModelForCausalLM
 
     try:
@@ -182,14 +173,13 @@ def test_hf_rollout_stops_on_end_of_turn(helpers, tiny_tokenizer, monkeypatch, t
     _fake_trl(monkeypatch, tmp_path, "aware")
     model = _model(eos)
     before = _decoded_tokens(_trl_hf_stops(model, tokenizer), eot)
-    assert before == 24  # keeps decoding past <|im_end|> to the cap
+    assert before == 24
     args = _args()
     added = helpers["_unsloth_rl_end_of_turn_stop"]("grpo_trainer", model, tokenizer, CONV, args)
     assert added == eot
     assert model.generation_config.eos_token_id == [eos, eot]
-    assert args.generation_kwargs is None  # HF path: no vLLM-only kwargs leak into GenerationConfig
+    assert args.generation_kwargs is None
     assert _decoded_tokens(_trl_hf_stops(model, tokenizer), eot) == 1
-    # Idempotent: a second trainer on the same model adds nothing.
     assert (
         helpers["_unsloth_rl_end_of_turn_stop"]("grpo_trainer", model, tokenizer, CONV, args)
         is None
@@ -207,7 +197,7 @@ def test_vllm_stop_token_ids_merge_user_stops(helpers, tiny_tokenizer, monkeypat
     user_kwargs = args.generation_kwargs
     helpers["_unsloth_rl_end_of_turn_stop"]("rloo_trainer", model, tokenizer, CONV, args)
     assert args.generation_kwargs == {"stop_token_ids": [7, eot], "top_k": 5}
-    assert user_kwargs == {"stop_token_ids": [7], "top_k": 5}  # caller's dict untouched
+    assert user_kwargs == {"stop_token_ids": [7], "top_k": 5}
 
 
 @pytest.mark.parametrize(
@@ -230,9 +220,9 @@ def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
     eos = tokenizer.eos_token_id
     data = CONV
     gen_eos = eos
-    if case == "native":  # a TRL that already adds it itself
+    if case == "native":
         _fake_trl(monkeypatch, tmp_path, "native")
-    elif case == "old":  # TRL < 1.15 stops on tokenizer.eos_token_id alone
+    elif case == "old":
         _fake_trl(monkeypatch, tmp_path, "old")
     else:
         _fake_trl(monkeypatch, tmp_path, "aware")
@@ -244,10 +234,10 @@ def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
         tokenizer.chat_template = None
     if case == "already":
         gen_eos = [eos, eot]
-    if case == "tokenizer_eos":  # get_chat_template(map_eos_token = True): TRL already stops on it
+    if case == "tokenizer_eos":  # map_eos_token = True: TRL already stops on it
         tokenizer.eos_token = "<|im_end|>"
     model = _model(gen_eos)
-    # HF path for these two: TRL already stops on the id there (vLLM is covered below).
+    # TRL already stops on the id on the HF path for these two cases.
     args = _args(use_vllm = case not in ("already", "tokenizer_eos"))
     if case == "ignore_eos_kwargs":
         args.generation_kwargs = {"ignore_eos": True}
@@ -266,7 +256,7 @@ def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
 def test_vllm_stops_even_when_in_memory_config_has_it(
     helpers, tiny_tokenizer, monkeypatch, tmp_path, case
 ):
-    """vLLM reads the checkpoint's generation_config.json, not the in-memory one TRL masks with."""
+    """vLLM reads the checkpoint's generation_config.json, not the in-memory one."""
     tokenizer = _qwen_base_tokenizer(tiny_tokenizer)
     eot = tokenizer.convert_tokens_to_ids("<|im_end|>")
     eos = tokenizer.eos_token_id
@@ -281,7 +271,6 @@ def test_vllm_stops_even_when_in_memory_config_has_it(
     )
     assert model.generation_config.eos_token_id == gen_eos
     assert args.generation_kwargs == {"stop_token_ids": [eot]}
-    # A user stop list that already has it is left alone.
     args = _args(use_vllm = True, generation_kwargs = {"stop_token_ids": [eot]})
     assert (
         helpers["_unsloth_rl_end_of_turn_stop"]("grpo_trainer", model, tokenizer, CONV, args)

@@ -33,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -306,7 +307,7 @@ export function ArchivedChatsView() {
                     variant="ghost"
                     size="icon"
                     disabled={busy}
-                    onClick={() => requestDelete([item])}
+                    onClick={onceOnDoubleClick(() => requestDelete([item]))}
                     aria-label={t("settings.data.library.deleteItem", {
                       title: item.title,
                     })}

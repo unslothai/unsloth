@@ -1,17 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Length-sorted scoring for GRPO / RLOO model-based rewards.
-
-TRL scores every completion of a generation batch with one right-padded forward of the reward model
-(``reward_func(**reward_inputs).logits[:, 0]`` under ``torch.inference_mode``), so a batch padded to its longest
-prompt + completion spends most of the forward on padding. The wrapper sorts the rows by length and runs them in
-micro-batches of at most ``UNSLOTH_REWARD_MODEL_BATCH_TOKENS`` padded tokens (default 8192; 0 turns it off), each
-trimmed to its own longest row, then puts the scores back in the original order. Right padding means the trimmed
-columns are padding only, so every row keeps all of its tokens and positions.
-"""
+"""Scores reward model rows in length-sorted micro-batches; UNSLOTH_REWARD_MODEL_BATCH_TOKENS=0 turns it off."""
 
 import functools
+import inspect
 import os
 
 import torch
@@ -20,7 +13,6 @@ __all__ = ["wrap_reward_models", "length_sorted_forward"]
 
 _WRAPPED_ATTR = "_unsloth_length_sorted_forward"
 _DEFAULT_BUDGET = 8192
-# Scored batches and micro-batches, for tests and logs.
 COUNTS = {"batches": 0, "chunks": 0}
 
 
@@ -30,6 +22,13 @@ def _token_budget():
         return int(value)
     except ValueError:
         return _DEFAULT_BUDGET
+
+
+def _token_budget_is_set():
+    try:
+        return int(os.environ.get("UNSLOTH_REWARD_MODEL_BATCH_TOKENS", "")) > 0
+    except ValueError:
+        return False
 
 
 def _right_padded_lengths(attention_mask):
@@ -44,9 +43,7 @@ def _right_padded_lengths(attention_mask):
 
 
 def _forwards_are_collective(module):
-    # FSDP / ZeRO-3 / expert / tensor parallel forwards run collectives, and each rank picks its micro-batches
-    # from its own lengths, so ranks would run different numbers of forwards and hang. Read live per call: ZeRO-3
-    # can go live after the trainer is built. Distributed with no way to tell: assume collective.
+    # Collective forwards would hang when ranks run different counts; read live, as ZeRO-3 can start late.
     import torch.distributed as dist
 
     if (
@@ -66,7 +63,7 @@ def _forwards_are_collective(module):
 
 
 def _chunks(lengths, budget):
-    # Greedy over rows sorted longest first: a chunk's padded size is its row count times its first row's length.
+    # A chunk's padded size is its row count times its first (longest) row's length.
     order = sorted(range(len(lengths)), key = lambda i: -lengths[i])
     chunk = []
     for i in order:
@@ -78,14 +75,31 @@ def _chunks(lengths, budget):
         yield chunk
 
 
+def _accepts_use_cache(forward):
+    try:
+        return "use_cache" in inspect.signature(forward).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def length_sorted_forward(
     forward,
     budget = None,
     module = None,
 ):
+    accepts_use_cache = _accepts_use_cache(forward)
+
     @functools.wraps(forward)
     def wrapped(*args, **kwargs):
         limit = _token_budget() if budget is None else budget
+        if (
+            not args
+            and limit > 0
+            and not torch.is_grad_enabled()
+            and accepts_use_cache
+            and "use_cache" not in kwargs
+        ):
+            kwargs["use_cache"] = False
         input_ids = kwargs.get("input_ids")
         attention_mask = kwargs.get("attention_mask")
         if (
@@ -99,9 +113,11 @@ def length_sorted_forward(
         ):
             return forward(*args, **kwargs)
         batch, width = input_ids.shape
-        # Every other argument must be a [batch, width] tensor sliced alongside (token_type_ids), else pass through.
+        # Every other argument must be a [batch, width] tensor to slice alongside, else pass through.
         for key, value in kwargs.items():
             if key in ("input_ids", "attention_mask"):
+                continue
+            if key == "use_cache" and value is False:
                 continue
             if not (torch.is_tensor(value) and tuple(value.shape[:2]) == (batch, width)):
                 return forward(*args, **kwargs)
@@ -109,31 +125,37 @@ def length_sorted_forward(
         if lengths is None:
             return forward(*args, **kwargs)
         lengths = lengths.tolist()
-        if min(lengths) == width:
+        if min(lengths) == width and budget is None and not _token_budget_is_set():
             return forward(*args, **kwargs)
-        outputs, logits = None, None
+        output_type, logits = None, None
         for chunk in _chunks(lengths, limit):
             index = torch.tensor(chunk, device = input_ids.device)
             length = max(max(lengths[i] for i in chunk), 1)
-            out = forward(**{key: value[index, :length] for key, value in kwargs.items()})
+            out = forward(
+                **{
+                    key: (value[index, :length] if torch.is_tensor(value) else value)
+                    for key, value in kwargs.items()
+                }
+            )
             COUNTS["chunks"] += 1
             chunk_logits = getattr(out, "logits", None)
             if not torch.is_tensor(chunk_logits) or chunk_logits.dim() != 2:
                 # Not a pooled [rows, labels] head (a token-level model): score the batch as TRL would.
+                out = chunk_logits = None
                 return forward(*args, **kwargs)
             if logits is None:
-                outputs = out
+                output_type = type(out)
                 logits = chunk_logits.new_empty((batch, chunk_logits.shape[1]))
             logits[index] = chunk_logits
+            out = chunk_logits = None
         COUNTS["batches"] += 1
-        return type(outputs)(logits = logits)
+        return output_type(logits = logits)
 
     setattr(wrapped, _WRAPPED_ATTR, True)
     return wrapped
 
 
 def wrap_reward_models(trainer):
-    """Wrap the forward of each sequence-classification reward model of a GRPO / RLOO trainer (once)."""
     if _token_budget() <= 0:
         return 0
     wrapped = 0

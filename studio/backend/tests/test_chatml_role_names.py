@@ -48,7 +48,13 @@ def _render(rows, column, format_type):
 @pytest.mark.parametrize("column", ["messages", "conversations"])
 @pytest.mark.parametrize("format_type", ["auto", "chatml"])
 @pytest.mark.parametrize(
-    "roles", [("System", "User", "Assistant"), (" system ", "USER ", " Assistant")]
+    "roles",
+    [
+        ("System", "User", "Assistant"),
+        (" system ", "USER ", " Assistant"),
+        ("system", "human", "gpt"),
+        ("System", "Human", "Assistant"),
+    ],
 )
 def test_chatml_role_names_reach_the_template_in_lowercase(column, format_type, roles):
     expected = _render([_conversation("system", "user", "assistant")], column, format_type)
@@ -79,6 +85,7 @@ def test_mapped_message_columns_reach_the_template_in_lowercase(mapping):
 
     expected = render("user", "assistant")
     assert render("User", " Assistant ") == expected
+    assert render("human", "gpt") == expected
     assert "<|im_start|>assistant\n4" in expected[0]
 
 
@@ -91,5 +98,41 @@ def test_lowercase_roles_skip_the_extra_pass():
     assert [m["role"] for m in normalize_chatml_roles(upper, "messages")["messages"][0]] == [
         "system",
         "user",
+        "assistant",
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_only_human_and_gpt_are_renamed(streaming):
+    from utils.datasets.format_conversion import normalize_chatml_roles
+
+    def roles_after(roles):
+        turns = [{"role": role, "content": str(i), "name": "n"} for i, role in enumerate(roles)]
+        dataset = Dataset.from_dict({"messages": [turns], "id": [7]})
+        if streaming:
+            dataset = dataset.to_iterable_dataset()
+        (row,) = normalize_chatml_roles(dataset, "messages")
+        renamed = [message["role"] for message in row["messages"]]
+        assert row == {
+            "messages": [{**turn, "role": role} for turn, role in zip(turns, renamed)],
+            "id": 7,
+        }
+        return renamed
+
+    as_written = [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "Narrator",
+        "developer",
+        "observation",
+        None,
+    ]
+    assert roles_after(as_written) == as_written
+    assert roles_after(["Narrator", "human", "tool", "GPT "]) == [
+        "Narrator",
+        "user",
+        "tool",
         "assistant",
     ]

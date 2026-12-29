@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth#3551: Unsloth's adamw_8bit default under FSDP2. The generated configs used to switch it to
-adamw_torch_fused; FSDP2 (native and accelerate's) now steps bitsandbytes Adam / AdamW on each rank's
-local shard, so the configs keep it (tests/test_fsdp2_bnb_optim_kept.py)."""
-
 from __future__ import annotations
 
 import json
@@ -76,7 +72,6 @@ def test_without_fsdp2_the_default_is_unchanged(probe):
 
 @pytest.mark.parametrize("case", ["grpo_fsdp2", "sft_fsdp2", "grpo_fsdp2_args", "grpo_fsdp2_json"])
 def test_fsdp2_keeps_adamw_8bit(probe, case):
-    # Stepped on the local shards (fsdp2_bnb_optim), not silently switched to torch's AdamW.
     assert probe[case] == "adamw_8bit"
 
 

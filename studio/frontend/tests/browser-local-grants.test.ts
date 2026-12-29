@@ -2,12 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/browser-local-resolver.mjs", import.meta.url);
-const { grantLocalOrigin, localOriginGranted } = await import("../src/features/browser/native-support.ts");
+const { grantLocalOrigin, localOriginGranted, reopenClosedTab, reopenedTabReady } = await import("../src/features/browser/native-support.ts");
 const { currentEntry, setNativeWebHistory, useBrowserStore } = await import("../src/features/browser/store.ts");
 const globals = globalThis as Record<string, unknown>;
 // Native calls wait on a lazy import, so a fixed tick can pass before they're made.
@@ -109,4 +110,35 @@ test("a generated page a native tab showed is not kept as its history across a l
   } finally {
     setNativeWebHistory(false);
   }
+});
+
+test("a reopened tab may open the local address it was closed on, before its page opens, and no other", async () => {
+  const granted: unknown[] = [];
+  globals.__localInvoke = async (command: string, args: Record<string, unknown>) => {
+    if (command === "browser_view_grant") granted.push(args.url);
+  };
+  const store = useBrowserStore.getState();
+  const [allowed, refused] = ["http://192.168.1.9:7860/", "http://192.168.1.9:9999/"];
+  const reopen = (id: string) => {
+    store.closeTab(id);
+    reopenClosedTab();
+    return useBrowserStore.getState().activeTabId ?? "";
+  };
+  const plain = reopen(store.openTabIn(store.chat, refused)!);
+  assert.equal(reopenedTabReady(plain), undefined);
+  store.closeTab(plain, true);
+  const local = store.openTabIn(store.chat, allowed)!;
+  await grantLocalOrigin(local, allowed);
+  const again = reopen(local);
+  await reopenedTabReady(again);
+  assert.deepEqual(granted, [allowed, allowed]);
+  assert.deepEqual([allowed, refused].map((url) => localOriginGranted(again, url)), [true, false]);
+  store.closeTab(again, true);
+});
+
+test("every way to reopen a closed tab restores its local permission", () => {
+  const dir = new URL("../src/features/browser/", import.meta.url);
+  const direct = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((name) => /\.tsx?$/.test(name) && readFileSync(new URL(name, dir), "utf8").includes(".reopenTab("));
+  assert.deepEqual(direct, []);
 });

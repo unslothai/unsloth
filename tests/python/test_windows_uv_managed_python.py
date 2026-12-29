@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows prefers uv-managed CPython and preserves the requested version and architecture.
-A system 3.12 must never silently replace a requested 3.13 (the cu130 torch route).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,18 +26,25 @@ needs_pwsh = pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavail
 X64 = "cpython-3.13-windows-x86_64-none"
 ARM = "cpython-3.13-windows-aarch64-none"
 
-# Records every call; `find` answers with the fake interpreter only for keys in FAKE_UV_FACTS,
-# after writing the facts that interpreter will report.
+# Fake uv: `find` succeeds only for keys in FAKE_UV_FACTS; FAKE_UV_* variables inject failures.
 FAKE_UV = r"""
 Add-Content -LiteralPath $env:FAKE_UV_LOG -Value ($args -join ' ')
 $facts = if ($env:FAKE_UV_FACTS) { $env:FAKE_UV_FACTS | ConvertFrom-Json } else { $null }
 $key = $args[-1]
-if ($args[0] -eq 'python' -and $args[1] -eq 'install') { exit [int]$env:FAKE_UV_INSTALL_EXIT }
+if ($args[0] -eq 'python' -and $args[1] -eq 'install') {
+    if ($args[2] -eq '--reinstall' -and @("$env:FAKE_UV_REINSTALL_FAILS" -split ' ') -contains $key) { exit 1 }
+    exit [int]$env:FAKE_UV_INSTALL_EXIT
+}
 if ($args[0] -eq 'python' -and $args[1] -eq 'find') {
+    if ($env:FAKE_UV_FIND_ERROR -and -not (Select-String -LiteralPath $env:FAKE_UV_LOG -Pattern "--reinstall --no-bin --no-registry $env:FAKE_UV_FIXED_BY" -SimpleMatch -Quiet)) {
+        # Single quotes: Windows PowerShell 5.1 drops embedded double quotes from native arguments.
+        & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ[''FAKE_UV_FIND_ERROR''], file=sys.stderr)'
+        exit 2
+    }
     if ($facts -and $facts.PSObject.Properties.Name -contains $key) {
         Set-Content -LiteralPath $env:FAKE_PY_FACTS_FILE -Value $facts.$key
         Write-Output $env:FAKE_PY
-        if ($env:FAKE_UV_STDERR) { & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ["FAKE_UV_STDERR"], file=sys.stderr)' }
+        if ($env:FAKE_UV_STDERR) { & $env:PROBE_PYTHON -c 'import os, sys; print(os.environ[''FAKE_UV_STDERR''], file=sys.stderr)' }
         exit 0
     }
     exit 2
@@ -124,6 +127,10 @@ def _resolve(
     stderr: str = "",
     py_stderr: str | None = None,
     py_exit: int = 0,
+    find_error: str = "",
+    store: Path | None = None,
+    store_text: str | None = None,
+    env: dict[str, str] | None = None,
 ):
     (tmp_path / "uv.ps1").write_text(FAKE_UV, encoding = "utf-8")
     log = tmp_path / "uv.log"
@@ -134,17 +141,21 @@ $ErrorActionPreference = "Stop"
 function Invoke-InstallCommand {{
     param([ScriptBlock]$Command, [string]$Label, [switch]$NoMirror)
     $global:LASTEXITCODE = 0
+    # Stands in for a mirror retry that took the spare and switched to the mirror.
+    if ($Label -like 'reinstall *') {{ $env:_UNSLOTH_MIRROR_SPARE = ''; $env:M = 'mirror' }}
     & $Command | Out-Null
     return [int]$LASTEXITCODE
 }}
 $PythonSkip = @({skip_list})
 $script:UvExe = $env:FAKE_UV_EXE
 function Write-StudioLine {{ param([string]$Message, [string]$ForegroundColor) }}
+function substep {{ param([string]$Message, [string]$Color) }}
 {_function("Test-ApplicationControlBlock")}
 {_function("Invoke-PythonSelectionProbe")}
 function Redact-InstallOutput {{ param($Text) $Text }}
 {_function("Resolve-UvManagedPython")}
 $r = Resolve-UvManagedPython -Minor "3.13" -Patch "{patch}" -Arch "{arch}"
+if ($env:FAKE_SHOW_SPARE) {{ Add-Content -LiteralPath $env:FAKE_UV_LOG -Value "spare=$env:_UNSLOTH_MIRROR_SPARE M=$(if (Test-Path Env:M) {{ "'$env:M'" }} else {{ 'unset' }})" }}
 if ($r) {{ $r | ConvertTo-Json -Compress }} else {{ 'null' }}
 """
     out = _pwsh(
@@ -160,6 +171,9 @@ if ($r) {{ $r | ConvertTo-Json -Compress }} else {{ 'null' }}
             "FAKE_UV_STDERR": stderr,
             "FAKE_PY_STDERR": stderr if py_stderr is None else py_stderr,
             "FAKE_PY_EXIT": str(py_exit),
+            "FAKE_UV_FIND_ERROR": find_error or None,
+            "FAKE_UV_DIR": store_text or (str(store) if store else None),
+            **(env or {}),
             "PROBE_PYTHON": sys.executable,
         },
     )
@@ -197,6 +211,132 @@ def test_a_failed_download_still_finds_a_runtime_uv_installed_earlier(shell, tmp
 def test_nothing_managed_is_nothing(shell, tmp_path):
     result, _, _ = _resolve(shell, tmp_path, facts = {}, install_exit = 1)
     assert result is None
+
+
+MISSING_EXE = f"error: Failed to inspect Python interpreter from managed installations\n  cause: Python interpreter not found at `{X64}\\python.exe`"
+INCOMPLETE = "cpython-3.13.17-windows-x86_64-none"
+STORE = {
+    INCOMPLETE: False,
+    "cpython-3.13.12-windows-x86_64-none": True,  # healthy, so not replaced
+    "cpython-3.13.17+freethreaded-windows-x86_64-none": False,  # a variant build is not what the installer asks for
+    "cpython-3.13.17-windows-aarch64-none": False,  # another architecture
+    "cpython-3.12.12-windows-x86_64-none": False,  # another minor
+}
+POLICY = "uv trampoline failed (os error 4551)"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize(
+    "install_exit, find_error, builds, patch, reinstalled",
+    [
+        (0, MISSING_EXE, STORE, "", [INCOMPLETE]),  # uv says "already installed" without python.exe
+        (1, MISSING_EXE, STORE, "", []),  # a failed download: a reinstall could not download either
+        (0, POLICY, STORE, "", []),  # policy blocks go to the signed runtime
+        (0, MISSING_EXE, {INCOMPLETE: True}, "", []),  # nothing in the store is incomplete
+        # uv runs install\\python.exe whenever install\\ exists.
+        (0, MISSING_EXE, {INCOMPLETE: ("install/python.exe",)}, "", []),
+        (0, MISSING_EXE, {INCOMPLETE: ("install/", "python.exe")}, "", [INCOMPLETE]),
+        # Each incomplete build gets its own reinstall; a failed one moves on to the next.
+        (
+            0,
+            MISSING_EXE,
+            {**STORE, "cpython-3.13.1-windows-x86_64-none": False},
+            "",
+            ["cpython-3.13.1-windows-x86_64-none", INCOMPLETE],
+        ),
+        # A patch request touches only its own build, not another incomplete patch.
+        (
+            0,
+            MISSING_EXE,
+            {**STORE, "cpython-3.13.9-windows-x86_64-none": False},
+            "3.13.9",
+            ["cpython-3.13.9-windows-x86_64-none"],
+        ),
+    ],
+)
+def test_only_an_installed_build_without_its_interpreter_is_reinstalled(
+    shell, tmp_path, install_exit, find_error, builds, patch, reinstalled
+):
+    store = tmp_path / "store"
+    # A build maps to whether it has python.exe, or to the paths it holds (a trailing / is a directory).
+    for name, paths in builds.items():
+        (store / name).mkdir(parents = True)
+        for path in ("python.exe",) if paths is True else paths or ():
+            if path.endswith("/"):
+                (store / name / path).mkdir()
+            else:
+                (store / name / path).parent.mkdir(parents = True, exist_ok = True)
+                (store / name / path).write_text("")
+    key = f"cpython-{patch}-windows-x86_64-none" if patch else X64
+    result, calls, _ = _resolve(
+        shell,
+        tmp_path,
+        facts = {key: f"{patch or '3.13.12'} win-amd64 0"},
+        install_exit = install_exit,
+        find_error = find_error,
+        store = store,
+        patch = patch,
+        env = {
+            "FAKE_UV_FIXED_BY": reinstalled[-1] if reinstalled else "",
+            "FAKE_UV_REINSTALL_FAILS": "cpython-3.13.1-windows-x86_64-none",
+        },
+    )
+    reinstalls = [c for c in calls if "--reinstall" in c]
+    assert reinstalls == [
+        f"python install --reinstall --no-bin --no-registry {k}" for k in reinstalled
+    ]
+    if reinstalled:
+        assert result["Full"] == (patch or "3.13.12")
+        find = f"python find --system --managed-python {key}"
+        assert calls == [
+            f"python install --no-bin --no-registry {key}",
+            find,
+            "python dir",
+            *reinstalls,
+            find,
+        ]
+    else:
+        assert result is None
+
+
+@needs_pwsh
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize("fails", [INCOMPLETE, ""])
+def test_a_repair_leaves_the_mirror_state_as_it_found_it(shell, tmp_path, fails):
+    store = tmp_path / "store"
+    (store / INCOMPLETE).mkdir(parents = True)
+    _, calls, _ = _resolve(
+        shell,
+        tmp_path,
+        facts = {X64: "3.13.17 win-amd64 0"},
+        find_error = MISSING_EXE,
+        store = store,
+        env = {
+            "FAKE_UV_FIXED_BY": INCOMPLETE,
+            "FAKE_UV_REINSTALL_FAILS": fails,
+            "FAKE_SHOW_SPARE": "1",
+            "_UNSLOTH_MIRROR_SPARE": "python|M=1",
+        },
+    )
+    assert calls[-1] == "spare=python|M=1 M=unset"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize("variable", ["UV_WORKING_DIR", "UV_WORKING_DIRECTORY"])
+def test_a_relative_store_is_read_from_uvs_working_directory(shell, tmp_path, variable):
+    store = tmp_path / "work" / "python"
+    (store / INCOMPLETE).mkdir(parents = True)
+    _, calls, _ = _resolve(
+        shell,
+        tmp_path,
+        facts = {X64: "3.13.17 win-amd64 0"},
+        find_error = MISSING_EXE,
+        store_text = "python",
+        env = {variable: str(tmp_path / "work"), "FAKE_UV_FIXED_BY": INCOMPLETE},
+    )
+    assert f"python install --reinstall --no-bin --no-registry {INCOMPLETE}" in calls
 
 
 @needs_pwsh
@@ -415,10 +555,11 @@ def test_the_choice(shell, tmp_path, kwargs, expected):
 
 # ── Resolution after uv: a failed native ARM64 build degrades to x64, anything else stops ──
 
-RESOLVE_SITE = _between(
-    "    $DetectedPython = Resolve-UvManagedPython -Minor $PythonVersion",
+SMART_APP_CONTROL_SITE = _between(
+    "    # uv's Python is unsigned: Smart App Control refuses it",
     "    # -- Create the venv;",
 )
+RESOLVE_SITE = "function Test-SmartAppControlOn { return $false }\n" + SMART_APP_CONTROL_SITE
 
 
 def _site(
@@ -649,6 +790,53 @@ $r = Run
         assert "Application Control blocked" in r["Messages"]
         assert "mirror" not in r["Messages"]
         assert "existing environment was not changed" in r["Messages"]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize(
+    "state, signed, expected, calls",
+    [
+        ("1", True, "signed-managed", "signed"),
+        ("1", False, "managed", "signed uv"),  # offline, or another Python version was asked for
+        ("0", True, "managed", "uv"),
+        ("2", True, "managed", "uv"),  # evaluation mode blocks nothing
+        (None, True, "managed", "uv"),  # Windows without Smart App Control
+    ],
+)
+def test_smart_app_control_starts_on_the_signed_python(shell, state, signed, expected, calls):
+    policy = (
+        "$null"
+        if state is None
+        else f"[pscustomobject]@{{ VerifiedAndReputablePolicyState = {state} }}"
+    )
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$script:Calls = @()
+function step {{ param($Name, $Message) }}
+function substep {{ param($Message, $Color) }}
+function Get-ItemProperty {{ param($LiteralPath, $ErrorAction) return {policy} }}
+function Resolve-UvManagedPython {{
+    param($Minor, $Patch, $Arch)
+    $script:Calls += 'uv'
+    return @{{ Full = '3.13.17'; Arch = $Arch; Source = 'managed' }}
+}}
+function Resolve-SignedManagedPython {{
+    param($Minor, $Patch, $Arch, [switch]$CacheOnly)
+    if ($CacheOnly) {{ throw 'Smart App Control may download it' }}
+    $script:Calls += 'signed'
+    if (${str(signed).lower()}) {{ return @{{ Full = '3.13.17'; Arch = $Arch; Source = 'signed-managed' }} }}
+}}
+{_function('Test-SmartAppControlOn')}
+function Run {{
+    $PythonVersion = '3.13'; $PythonPatchRequest = ''; $PythonRequestLabel = '3.13'; $PythonArch = 'x86_64'
+{SMART_APP_CONTROL_SITE}
+    return $DetectedPython
+}}
+$r = Run
+"$($r.Source)|$($script:Calls -join ' ')"
+"""
+    assert _pwsh(shell, script, {}).splitlines()[-1] == f"{expected}|{calls}"
 
 
 @needs_pwsh

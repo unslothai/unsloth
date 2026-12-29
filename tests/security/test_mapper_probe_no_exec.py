@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_get_new_mapper must literal_eval the fetched __INT_TO_FLOAT_MAPPER dict, never exec the body."""
-
 import builtins
 import pathlib
 import re
@@ -22,8 +20,7 @@ REAL_MAPPER = open(
 
 
 class _Response:
-    """The streaming half of `requests.Response`: a fake offering only `.text` would
-    let the byte cap and the by-hand redirect following regress silently."""
+    """The fake streams like requests.Response so the byte cap and manual redirects stay tested."""
 
     def __init__(
         self,
@@ -61,7 +58,6 @@ class _Response:
 
 @contextmanager
 def _serving(body, monkeypatch):
-    """Makes the probe's `requests.get` return `body`."""
     import requests
 
     monkeypatch.setattr(requests, "get", lambda *a, **k: _Response(body))
@@ -72,8 +68,7 @@ def _serving(body, monkeypatch):
 
 @pytest.fixture
 def no_dynamic_execution(monkeypatch):
-    """Records any exec/eval reached during the probe. RECORDS rather than raises,
-    since the probe's bare except would swallow an AssertionError."""
+    """Record rather than only raise, since the probe's bare except would swallow an AssertionError."""
     calls = []
 
     def _forbidden(name):
@@ -115,8 +110,7 @@ def test_payload_in_the_response_is_never_executed(payload, monkeypatch, tmp_pat
 
 
 def test_probe_does_not_call_exec_or_eval(no_dynamic_execution, monkeypatch):
-    """Stronger than the marker: asserting only the returned shape would also hold
-    for the old implementation, whose bare except ate the fixture's AssertionError."""
+    """A result-shape check alone would pass an exec-based probe whose bare except ate the AssertionError."""
     with _serving(REAL_MAPPER, monkeypatch):
         result = loader_utils._get_new_mapper()
     assert no_dynamic_execution == [], f"the probe reached {no_dynamic_execution}"
@@ -136,15 +130,13 @@ def test_a_body_without_the_source_table_returns_nothing(monkeypatch):
 
 
 def test_a_deeply_nested_body_is_survivable(monkeypatch):
-    """`ast.parse` builds the whole tree first, so deep nesting raises RecursionError,
-    which is not a ValueError. This pins that the bare except keeps catching it."""
+    """Deep nesting makes ast.parse raise RecursionError, not ValueError; the bare except must catch it."""
     body = "__INT_TO_FLOAT_MAPPER = " + "[" * 20000 + "]" * 20000
     with _serving(body, monkeypatch):
         assert loader_utils._get_new_mapper() == ({}, {}, {}, {}, {})
 
 
 def _byte_cap():
-    """The cap as the probe actually spells it, so lowering it cannot desync this."""
     source = pathlib.Path(loader_utils.__file__).read_text(encoding = "utf-8")
     match = re.search(r"^\s*byte_cap = ([0-9_]+)$", source, re.MULTILINE)
     assert match is not None, "the mapper probe no longer has a byte cap"
@@ -152,7 +144,7 @@ def _byte_cap():
 
 
 def test_an_oversized_body_is_not_parsed_at_all(monkeypatch):
-    """The size cap: `requests`' timeout is per-read, so a body can be any size."""
+    """The requests timeout is per-read, so it does not bound the body size."""
     cap = _byte_cap()
     body = "__INT_TO_FLOAT_MAPPER = {'a' : ('b',)}\n" + ("# padding\n" * (cap // 10 + 1))
     assert len(body) > cap
@@ -161,8 +153,7 @@ def test_an_oversized_body_is_not_parsed_at_all(monkeypatch):
 
 
 def test_the_cap_bounds_parse_cost_not_just_download_size():
-    """Short statements are the dense case: several AST nodes each, so the cap is set
-    from what the PARSE can afford rather than what the network can."""
+    """The cap is set by ast.parse memory cost on many short statements, not by download size."""
     cap = _byte_cap()
     assert cap <= 2_000_000, (
         f"a {cap} byte cap admits roughly {cap // 4} short statements, which is a "
@@ -175,7 +166,6 @@ def test_the_real_mapper_is_far_below_the_cap():
 
 
 def test_real_mapper_body_reproduces_the_installed_tables(monkeypatch):
-    """Serving the installed mapper.py back must reproduce the installed tables."""
     with _serving(REAL_MAPPER, monkeypatch):
         result = loader_utils._get_new_mapper()
 
@@ -193,7 +183,6 @@ def test_real_mapper_body_reproduces_the_installed_tables(monkeypatch):
 
 
 def test_a_newer_table_is_picked_up(monkeypatch):
-    """The probe's actual job: report a mapping the installed tables do not have."""
     body = (
         "__INT_TO_FLOAT_MAPPER = {\n"
         "    'unsloth/some-new-model-bnb-4bit': ('unsloth/some-new-model',),\n"
@@ -207,8 +196,6 @@ def test_a_newer_table_is_picked_up(monkeypatch):
 
 
 def test_an_annotated_source_table_is_still_read(monkeypatch):
-    """A harmless `__INT_TO_FLOAT_MAPPER: dict = {...}` upstream would otherwise
-    return five empty tables with nothing looking broken."""
     plain = REAL_MAPPER
     annotated = plain.replace(
         "__INT_TO_FLOAT_MAPPER = ",
@@ -227,8 +214,7 @@ def test_an_annotated_source_table_is_still_read(monkeypatch):
 
 
 def test_a_mutation_that_never_runs_is_not_read(monkeypatch):
-    """The probe reads what the fetched module INSTALLS, not what it contains: a
-    fabricated mapping raises the upgrade notice for a name that does not exist."""
+    """The probe reads what the fetched module installs, not everything it contains."""
     dead = REAL_MAPPER + (
         "\n"
         "if False:\n"
@@ -253,8 +239,6 @@ def test_a_mutation_that_never_runs_is_not_read(monkeypatch):
 
 
 def test_a_deferred_lambda_body_is_not_read(monkeypatch):
-    """A `lambda` is an expression, so the one attached to an assignment SEEDED the
-    walk even though the walk refuses to descend into one it meets as a child."""
     dead = REAL_MAPPER + (
         "\n"
         "unused = lambda: FLOAT_TO_FP8_ROW_MAPPER.update("
@@ -275,8 +259,6 @@ def test_a_deferred_lambda_body_is_not_read(monkeypatch):
 
 
 def test_an_alias_added_inside_the_builder_is_read(monkeypatch):
-    """build_mappers is called at import, so its body runs: aliases not derivable from the source
-    table live there, and the installed builder cannot know ones a newer mapper.py adds."""
     lines = REAL_MAPPER.splitlines(True)
     for index, line in enumerate(lines):
         if line.startswith("def build_mappers("):
@@ -297,8 +279,6 @@ def test_an_alias_added_inside_the_builder_is_read(monkeypatch):
 
 
 def test_a_table_cleared_after_the_builder_stays_cleared(monkeypatch):
-    """Installed where the call RUNS: a rebind written after it leaves the table
-    empty, and reapplying the aliases at the end reported support that is not there."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers(")) + 1
     added = (
@@ -316,7 +296,6 @@ def test_a_table_cleared_after_the_builder_stays_cleared(monkeypatch):
 
 
 def test_a_builder_that_is_never_called_is_not_read(monkeypatch):
-    """A `def` that nothing calls runs nothing, which is the rule everywhere here."""
     uncalled = REAL_MAPPER.replace(
         "= build_mappers(__INT_TO_FLOAT_MAPPER)", "= ({}, {}, {}, {}, {})"
     )
@@ -335,7 +314,6 @@ def test_a_builder_that_is_never_called_is_not_read(monkeypatch):
 
 
 def test_a_branch_that_does_run_is_still_read(monkeypatch):
-    """The exclusion is about DEAD code, not about conditionals in general."""
     live = REAL_MAPPER + (
         "\n"
         "if True:\n"
@@ -349,7 +327,7 @@ def test_a_branch_that_does_run_is_still_read(monkeypatch):
 
 
 def test_a_builder_called_only_in_dead_code_adds_nothing(monkeypatch):
-    """`if False: build_mappers(...)` installs nothing, so neither does the probe. The call was located by a raw walk, which sees unreachable and deferred code, and the builder's aliases were then applied by the fallback at the end even though the execution-order walk had correctly left the call out. That fabricated support the fetched mapper does not have, and a lookup for such a name raises the upgrade-only `NotImplementedError`."""
+    """A raw walk for the build_mappers call would also find dead or deferred calls."""
     dead = REAL_MAPPER.replace("= build_mappers(__INT_TO_FLOAT_MAPPER)", "= ({}, {}, {}, {}, {})")
     assert "= build_mappers(" not in dead
     lines = dead.splitlines(True)
@@ -367,7 +345,6 @@ def test_a_builder_called_only_in_dead_code_adds_nothing(monkeypatch):
 
 
 def test_a_mutation_below_an_unconditional_continue_is_not_installed(monkeypatch):
-    """`continue` ends the suite exactly as `break` does."""
     unreachable = REAL_MAPPER + (
         "\n"
         "while True:\n"
@@ -381,7 +358,6 @@ def test_a_mutation_below_an_unconditional_continue_is_not_installed(monkeypatch
 
 
 def test_a_helper_call_spelled_with_keywords_is_read(monkeypatch):
-    """`_add_with_lower(mapper = ..., key = ..., value = ...)` adds the same alias. Requiring three positional arguments dropped it, so the probe answered "no newer support" for a model the newer mapper really does map."""
     keyworded = REAL_MAPPER + (
         "\n"
         '_add_with_lower(mapper = MAP_TO_UNSLOTH_16bit, key = "vendor/kw", '
@@ -395,7 +371,6 @@ def test_a_helper_call_spelled_with_keywords_is_read(monkeypatch):
 
 
 def test_a_helper_call_that_binds_one_parameter_twice_is_skipped(monkeypatch):
-    """It raises rather than adding anything, so the probe adds nothing either."""
     doubled = REAL_MAPPER + (
         "\n"
         '_add_with_lower(MAP_TO_UNSLOTH_16bit, "vendor/twice", mapper = MAP_TO_UNSLOTH_16bit)\n'
@@ -407,8 +382,6 @@ def test_a_helper_call_that_binds_one_parameter_twice_is_skipped(monkeypatch):
 
 
 def test_a_builder_call_inside_a_lambda_does_not_run_the_builder(monkeypatch):
-    """A deferred call to `build_mappers` is not a call: walking the parent statement
-    descended back into the deferred children the yield had excluded."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers(")) + 1
     deferred = (
@@ -429,7 +402,6 @@ def test_a_builder_call_inside_a_lambda_does_not_run_the_builder(monkeypatch):
 
 
 def test_the_source_table_is_read_where_the_builder_runs(monkeypatch):
-    """A source table rebound AFTER the builder ran is not what the module exports."""
     rebound = REAL_MAPPER + (
         '\n__INT_TO_FLOAT_MAPPER = {"vendor/rebound-bnb-4bit": ("vendor/rebound",)}\n'
     )
@@ -446,7 +418,6 @@ def test_the_source_table_is_read_where_the_builder_runs(monkeypatch):
 
 
 def test_a_source_table_rebound_before_the_builder_is_the_one_read(monkeypatch):
-    """The other half: the last binding BEFORE the call still wins. `__INT_TO_FLOAT_MAPPER = {}` followed by the real table is the shape this rule was written for, and it has to keep reading the real one."""
     lines = REAL_MAPPER.splitlines(True)
     start = next(i for i, line in enumerate(lines) if line.startswith("__INT_TO_FLOAT_MAPPER"))
     emptied = "".join(lines[:start] + ["__INT_TO_FLOAT_MAPPER = {}\n"] + lines[start:])
@@ -461,8 +432,6 @@ def test_a_source_table_rebound_before_the_builder_is_the_one_read(monkeypatch):
 
 
 def test_a_source_table_extended_before_the_builder_is_read(monkeypatch):
-    """`.update({...})` is an ordinary way to extend the table before it is handed
-    over, and the entries have to reach `build_mappers`."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers("))
     extended = "".join(
@@ -481,7 +450,6 @@ def test_a_source_table_extended_before_the_builder_is_read(monkeypatch):
 
 
 def test_a_source_mutation_after_the_builder_is_not_read(monkeypatch):
-    """The other direction: the builder was handed what existed when it ran."""
     late = REAL_MAPPER + (
         '\n__INT_TO_FLOAT_MAPPER.update({"vendor/late-bnb-4bit": ("vendor/late",)})\n'
     )
@@ -494,8 +462,7 @@ def test_a_source_mutation_after_the_builder_is_not_read(monkeypatch):
 
 
 def test_a_direct_entry_survives_an_empty_source_table(monkeypatch):
-    """A row-only FP8 entry cannot be expressed through the source table at all, so
-    returning early on an empty one left every direct mutation unread."""
+    """Row-only FP8 entries bypass the source table, so an empty one must not return early."""
     emptied = REAL_MAPPER.replace(
         "= build_mappers(__INT_TO_FLOAT_MAPPER)", "= build_mappers({})"
     ) + ('\nFLOAT_TO_FP8_ROW_MAPPER["vendor/only-fp8"] = "unsloth/only-fp8-row"\n')
@@ -509,15 +476,12 @@ def test_a_direct_entry_survives_an_empty_source_table(monkeypatch):
 
 
 def test_a_body_that_installs_nothing_still_reports_nothing(monkeypatch):
-    """And the guard the early return used to give is kept, decided from the result."""
     for body in ("", "x = 1\n", "__INT_TO_FLOAT_MAPPER = {}\n"):
         with _serving(body, monkeypatch):
             assert loader_utils._get_new_mapper() == ({}, {}, {}, {}, {}), body
 
 
 def test_a_source_entry_deleted_before_the_builder_is_gone(monkeypatch):
-    """`del __INT_TO_FLOAT_MAPPER[...]` removes it from what the builder is handed,
-    so replaying only the additions reported a model the newer mapper had dropped."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers("))
     with _serving(REAL_MAPPER, monkeypatch):
@@ -535,7 +499,6 @@ def test_a_source_entry_deleted_before_the_builder_is_gone(monkeypatch):
 
 
 def test_deleting_the_whole_source_table_leaves_nothing_to_read(monkeypatch):
-    """`del __INT_TO_FLOAT_MAPPER` unbinds it, so the builder is handed nothing."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers("))
     removed = "".join(lines[:insert] + ["del __INT_TO_FLOAT_MAPPER\n"] + lines[insert:])
@@ -544,7 +507,6 @@ def test_deleting_the_whole_source_table_leaves_nothing_to_read(monkeypatch):
 
 
 def test_an_exported_entry_deleted_by_the_fetched_mapper_is_gone(monkeypatch):
-    """`del FLOAT_TO_INT_MAPPER["vendor/base"]` removes the alias on import."""
     with _serving(REAL_MAPPER, monkeypatch):
         expected = loader_utils._get_new_mapper()
     victim = next(iter(expected[1]))
@@ -556,7 +518,6 @@ def test_an_exported_entry_deleted_by_the_fetched_mapper_is_gone(monkeypatch):
 
 
 def test_an_addition_below_a_return_in_the_builder_is_not_read(monkeypatch):
-    """Nothing after an unconditional `return` in that suite runs."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers(")) + 1
     dead = "".join(
@@ -574,7 +535,6 @@ def test_an_addition_below_a_return_in_the_builder_is_not_read(monkeypatch):
 
 
 def test_the_builder_call_that_binds_the_exports_is_the_one_read(monkeypatch):
-    """A validation call over a dummy table before the real one is not the source."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(
         i
@@ -604,7 +564,6 @@ def test_the_builder_call_that_binds_the_exports_is_the_one_read(monkeypatch):
 
 
 def test_the_last_export_producing_call_is_the_one_read(monkeypatch):
-    """Rebuilding the exports twice leaves the SECOND result installed. Reading the first invented support the second build removed and dropped what it added, either way through the upgrade-only NotImplementedError."""
     lines = REAL_MAPPER.splitlines(True)
     insert = (
         next(
@@ -636,7 +595,6 @@ def test_the_last_export_producing_call_is_the_one_read(monkeypatch):
 
 
 def test_an_addition_after_a_returning_loop_is_not_read(monkeypatch):
-    """`while True: return` ends the function, so nothing written below it runs."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers(")) + 1
     dead = "".join(
@@ -654,7 +612,6 @@ def test_an_addition_after_a_returning_loop_is_not_read(monkeypatch):
 
 
 def test_an_addition_after_a_breaking_loop_is_still_read(monkeypatch):
-    """The other direction: `break` leaves the LOOP, and the rest of the body runs."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers(")) + 1
     live = "".join(
@@ -675,8 +632,6 @@ def test_an_addition_after_a_breaking_loop_is_still_read(monkeypatch):
 
 
 def test_a_mutation_between_two_builder_calls_is_replayed(monkeypatch):
-    """Up to the SELECTED call: a validation call above a mutation of the source
-    table made the probe stop early and build the exports from stale data."""
     lines = REAL_MAPPER.splitlines(True)
     insert = next(
         i
@@ -701,8 +656,6 @@ def test_a_mutation_between_two_builder_calls_is_replayed(monkeypatch):
 
 
 def test_builder_aliases_land_at_the_export_producing_call(monkeypatch):
-    """Where the exports are BUILT: applying them at the first builder call put them
-    above a rebind written between the two, which wiped them."""
     lines = REAL_MAPPER.splitlines(True)
     body = next(i for i, line in enumerate(lines) if line.startswith("def build_mappers(")) + 1
     added = (
@@ -746,7 +699,6 @@ _EXPORT_BUILD = (
 
 
 def _above_the_builder(lines):
-    """The index of the line that opens the export-producing assignment."""
     insert = next(
         i
         for i, line in enumerate(lines)
@@ -758,7 +710,6 @@ def _above_the_builder(lines):
 
 
 def test_a_rebuild_drops_a_mutation_made_before_it(monkeypatch):
-    """The second build REPLACES the tables, so an entry added between the two goes."""
     lines = REAL_MAPPER.splitlines(True)
     insert = _above_the_builder(lines)
     staged = "".join(
@@ -777,7 +728,6 @@ def test_a_rebuild_drops_a_mutation_made_before_it(monkeypatch):
 
 
 def test_a_mutation_above_a_class_shadow_still_counts(monkeypatch):
-    """The shadow starts where the class binds the name, not at the suite's first line."""
     lines = REAL_MAPPER.splitlines(True)
     staged = "".join(
         lines
@@ -796,7 +746,7 @@ def test_a_mutation_above_a_class_shadow_still_counts(monkeypatch):
     ), "an entry installed before the class bound the name was dropped"
 
 
-# mapper.py before `build_mappers`: exports start empty and are filled by a module-scope loop.
+# A mapper.py without build_mappers: exports start empty and a module-scope loop fills them.
 _NO_BUILDER_MAPPER = (
     '__INT_TO_FLOAT_MAPPER = {"vendor/x-bnb-4bit": ("vendor/x",)}\n'
     "INT_TO_FLOAT_MAPPER  = {}\n"
@@ -810,8 +760,7 @@ _NO_BUILDER_MAPPER = (
 
 
 def test_a_mapper_without_a_builder_still_reports_its_models(monkeypatch):
-    """The empty initialisers above a fill loop are not the module clearing the
-    tables: reading them as clears emptied all five and the upgrade notice died."""
+    """Empty initialisers above a fill loop must not be read as clearing the tables."""
     with _serving(_NO_BUILDER_MAPPER, monkeypatch):
         tables = loader_utils._get_new_mapper()
     assert any(table for table in tables), "the probe reported no models at all"
@@ -824,7 +773,6 @@ def test_a_mapper_without_a_builder_still_reports_its_models(monkeypatch):
 
 
 def test_a_nonempty_rebind_still_replaces_the_table(monkeypatch):
-    """Only the EMPTY literal is an initialiser; a real one still replaces."""
     staged = _NO_BUILDER_MAPPER + 'INT_TO_FLOAT_MAPPER = {"vendor/only": "unsloth/only"}\n'
     with _serving(staged, monkeypatch):
         tables = loader_utils._get_new_mapper()
@@ -832,7 +780,6 @@ def test_a_nonempty_rebind_still_replaces_the_table(monkeypatch):
 
 
 def test_the_upgrade_notice_fires_for_a_model_only_the_newer_mapper_knows(monkeypatch):
-    """End to end: an unmapped name plus a newer mapper that maps it must raise."""
     staged = REAL_MAPPER.replace(
         "__INT_TO_FLOAT_MAPPER = \\\n{\n",
         "__INT_TO_FLOAT_MAPPER = \\\n{\n"

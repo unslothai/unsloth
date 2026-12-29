@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# One lane of the Windows Chat UI Tests job: boot Unsloth on its own port and home,
-# rotate the bootstrap password, drive its Playwright suites, stop the server.
-# Usage:  run-studio-ui-lane.sh chat|extra
 # Each lane needs its own port, UNSLOTH_STUDIO_HOME, health tmp and log paths, or they race.
-# The lane home links the installed venv, and UNSLOTH_LLAMA_CPP_PATH is set explicitly because
-# a custom home would otherwise point llama.cpp at $UNSLOTH_STUDIO_HOME/llama.cpp.
 
 set -euo pipefail
 
@@ -51,7 +46,7 @@ mkdir -p logs
 
 boot() {
   local port="$1" log="$2"
-  # `env -u GITHUB_ENV` so concurrent lanes do not both append LANE_PID to the shared file.
+  # `env -u GITHUB_ENV`: concurrent lanes must not both append LANE_PID to that file.
   env -u GITHUB_ENV bash .github/scripts/boot-studio-api-only.sh \
     --port "$port" --log "$log" --pid-var "LANE_PID" > "logs/boot-$LANE.out" 2>&1
   LANE_PID="$(sed -n 's/^LANE_PID=//p' "logs/boot-$LANE.out" | tail -1)"
@@ -91,7 +86,6 @@ if [ "$LANE" = "chat" ]; then
     python tests/studio/playwright_chat_ui.py
   stop
 
-  # Real Edge, the same engine as the desktop app's WebView2.
   bash .github/scripts/run-studio-indicator-browser.sh 18899 chromium msedge
 else
   boot "$PORT" "$server_log"

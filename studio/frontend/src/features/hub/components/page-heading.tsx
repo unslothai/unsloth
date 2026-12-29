@@ -12,8 +12,7 @@ type PageHeadingProps = {
   onTitleClick?: () => void;
 };
 
-const TITLE_CLASS =
-  "text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34";
+const TITLE_CLASS = "page-title";
 
 export function PageHeading({
   title,

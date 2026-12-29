@@ -1,6 +1,7 @@
-"""Regression coverage for the FlashAttention generation fallback."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
+import copy
 import inspect
 import os
 from contextlib import nullcontext
@@ -13,17 +14,20 @@ from packaging.version import Version
 
 VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
 
-# packaging/importlib.metadata instead of unsloth_zoo: importing zoo pulls in bitsandbytes and
-# CUDA, which is why this file rebuilds the function from source.
+# Importing unsloth_zoo pulls in bitsandbytes and CUDA, so the function is rebuilt from source.
 TRANSFORMERS_VERSION = installed_version("transformers")
 
 
-def _load_function(name, namespace):
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+def _load_function(
+    name,
+    namespace,
+    path = VISION_PATH,
+):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
     function = next(
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    exec(compile(ast.Module(body = [function], type_ignores = []), str(VISION_PATH), "exec"), namespace)
+    exec(compile(ast.Module(body = [function], type_ignores = []), str(path), "exec"), namespace)
     return namespace[name]
 
 
@@ -41,6 +45,9 @@ uses_flash_attention = _load_function(
     },
 )
 clear_generation_caches = _load_function("_clear_generation_caches", {})
+set_generate_param = _load_function(
+    "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+)
 
 
 def test_top_level_flash_attention_is_detected():
@@ -218,6 +225,8 @@ def test_wrapper_dispatch_preserves_normalization_and_selects_expected_path():
         "transformers_version": TRANSFORMERS_VERSION,
         "_uses_flash_attention_for_generation": uses_flash_attention,
         "_clear_generation_caches": clear_generation_caches,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
+        "_set_generate_param": set_generate_param,
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
@@ -306,6 +315,8 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
         "transformers_version": TRANSFORMERS_VERSION,
         "_uses_flash_attention_for_generation": uses_flash_attention,
         "_clear_generation_caches": clear_generation_caches,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
+        "_set_generate_param": set_generate_param,
         "_is_text_seq2seq_config": lambda config: False,
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
@@ -335,10 +346,12 @@ def test_flash_attention_fallback_pins_a_dynamic_cache():
     fast_generate(Model(), input_ids = input_ids)
     assert captured["cache_implementation"] == "dynamic"
 
-    # The kwarg wins over a supplied generation_config, since update() applies it last.
+    # On a copy of the caller's config, never beside it (transformers warns).
     generation_config = SimpleNamespace(cache_implementation = "static")
     fast_generate(Model(), input_ids = input_ids, generation_config = generation_config)
-    assert captured["cache_implementation"] == "dynamic"
+    assert captured["generation_config"].cache_implementation == "dynamic"
+    assert generation_config.cache_implementation == "static"
+    assert "cache_implementation" not in captured
 
     fast_generate(Model(), input_ids = input_ids, cache_implementation = "static")
     assert captured["cache_implementation"] == "dynamic"

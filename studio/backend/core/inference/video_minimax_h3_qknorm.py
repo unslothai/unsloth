@@ -1,31 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused per-head q/k RMSNorm + partial RoPE, bit-identical to the stock eager chain. Off with ``UNSLOTH_H3_QK_ROPE=0``.
-
-Forms (NVIDIA CUDA, each engaged only after a per-device bit-exact check that also races it vs stock):
-``fused`` reproduces torch's ``_fused_rms_norm`` row-kernel reduction order; ``rope`` keeps ``F.rms_norm`` and
-fuses only the rotation. ``UNSLOTH_H3_QK_ROPE_MODE=fused|rope`` forces one. Unchecked shapes / alignments and a
-first call during CUDA graph capture take the stock math.
-
-Rotation rounding: ``eager`` is diffusers' chain (each product and the sum rounded to the activation dtype);
-``once`` is the MiniMax-H3 reference kernel's (the normed values and the rotation table in the activation dtype,
-the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video denoiser takes ``once``
-(``UNSLOTH_H3_QK_ROPE_ROUNDING=eager`` restores the diffusers chain); every other caller keeps ``eager``.
-"""
+"""Fused per-head q/k RMSNorm + partial RoPE; NVIDIA must be bit-exact, ROCm within a float64-oracle bound."""
 
 from __future__ import annotations
 
+import copy
 import os
 import threading
 from functools import lru_cache
 from typing import Any, Optional
 
+from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_probe_cache import (
+    TRITON_KERNEL_ENVS,
+    CardStore,
+    RaceRecheck,
+    race_clear,
+    race_recheck_enabled,
+)
 
 QK_ROPE_ENV = "UNSLOTH_H3_QK_ROPE"
 QK_ROPE_MODE_ENV = "UNSLOTH_H3_QK_ROPE_MODE"
+QK_ROPE_BATCHED_ENV = "UNSLOTH_H3_QK_ROPE_BATCHED"
+QK_ROPE_ROCM_ENV = "UNSLOTH_H3_QK_ROPE_ROCM"
 _OP = "unsloth_h3::qk_norm_rope"
 MODES = ("fused", "rope")
 ROUNDING_EAGER = "eager"
@@ -36,15 +36,62 @@ _OP_ONCE = "unsloth_h3::qk_norm_rope_once"
 
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
+_RECHECK = RaceRecheck()
+_BATCH_VERDICTS: dict = {}
 STATS = {"fused": 0, "rope": 0, "stock": 0, "once_fused": 0, "once_rope": 0, "once_stock": 0}
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = (
+    "video_minimax_h3_qknorm.py",
+    "diffusion_flux2_rope.py",
+    "rocm_bf16.py",
+    "triton_closure_globals.py",
+)
+_CHECK_ERRORS = [0]  # launch / JIT / timing failure in _check: the verdict is never stored
+_FUSED_SLACK = 1.05
+# Race timings are noisy: a rope win inside this factor waits for the re-timed races.
+_NEAR_TIE = 1.25
 
 
 def qk_rope_enabled() -> bool:
     return (os.environ.get(QK_ROPE_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
 
 
+def rocm_refused(torch: Any) -> bool:
+    return is_rocm_torch(torch) and (os.environ.get(QK_ROPE_ROCM_ENV) or "1").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def rocm_qk_rope_enabled() -> bool:
+    try:
+        import torch
+        import triton
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        qk_rope_enabled()
+        and is_rocm_torch(torch)
+        and not rocm_refused(torch)
+        and callable(getattr(triton, "jit", None))
+    )
+
+
+def qk_rope_batched_enabled() -> bool:
+    """One launch for a B > 1 batch where its own device check passed; 0 keeps one launch per row."""
+    return (os.environ.get(QK_ROPE_BATCHED_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def video_qk_rope_rounding() -> str:
-    """The rotation rounding the video denoiser installs: the reference kernel's unless overridden."""
+    """The rotation rounding of the video denoiser: the reference kernel's unless overridden."""
     value = (os.environ.get(QK_ROPE_ROUNDING_ENV) or ROUNDING_ONCE).strip().lower()
     return value if value in ROUNDINGS else ROUNDING_ONCE
 
@@ -63,9 +110,7 @@ def reference_qk_norm_rope(
     rounding: str = ROUNDING_EAGER,
     exact: bool = False,
 ) -> Any:
-    """The unfused math, contiguous: RMSNorm, then diffusers' ``_apply_rotary_emb`` (``eager``) or the reference
-    kernel's single-rounding rotation (``once``; ``exact`` emulates its fma bit for bit, which the device check
-    compares against, while the runtime fallback stays in float32)."""
+    """The unfused math; with rounding once, exact emulates the kernel's fma bit for bit, for the device check."""
     import torch.nn.functional as F
 
     normed = F.rms_norm(x, (x.shape[-1],), weight, eps)
@@ -94,10 +139,7 @@ def _reference_rope_once(
     sin: Any,
     exact: bool = False,
 ) -> Any:
-    """Split-half rotation as the reference CUDA kernel computes it: table and inputs in ``x.dtype``, then per pair
-    ``y0 = fma(x1, -sin, x0 * cos)`` and ``y1 = fma(x1, cos, x0 * sin)`` in float32, rounded once to ``x.dtype``.
-    ``exact``: the fma through float64 (a float32 product fits in 48 bits). Otherwise ``addcmul`` in float32: the
-    fallback where the kernel does not run, which can differ from the fma in the last float32 bit."""
+    """y0 = fma(x1, -sin, x0 * cos), y1 = fma(x1, cos, x0 * sin); without exact the last fp32 bit can differ."""
     import torch
 
     rotary_dim = cos.shape[-1]
@@ -117,7 +159,7 @@ def _reference_rope_once(
 
 @lru_cache(maxsize = None)
 @publishes_closure_globals
-def _kernel() -> Any:
+def _kernels() -> Any:
     import triton
     import triton.language as tl
 
@@ -128,11 +170,20 @@ def _kernel() -> Any:
 
     # torch's row kernel: ::rsqrtf (MUFU), an IEEE division by N, an fp32 add of eps
     _rsqrt = libdevice.rsqrt
-    _div = libdevice.div_rn
-    _add = libdevice.add_rn
+    if exact_rounding_ptx():
+        _div = libdevice.div_rn
+        _add = libdevice.add_rn
+    else:
+        # ROCm's libdevice lacks div_rn / add_rn; a plain fp32 add already rounds to nearest.
+        @triton.jit
+        def _div(a, b):
+            return tl.math.div_rn(a, b)
 
-    # Explicit-rounding PTX: plain ops get contracted into one bf16 FMA (skips eager's per-product rounding),
-    # and libdevice *_rn flushes subnormals.
+        @triton.jit
+        def _add(a, b):
+            return a + b
+
+    # Explicit PTX: plain ops contract into an FMA that skips a rounding; libdevice *_rn flushes subnormals.
     @triton.jit
     def _mul_rn(a, b):
         return tl.inline_asm_elementwise(
@@ -164,6 +215,8 @@ def _kernel() -> Any:
         NORM: tl.constexpr,  # False: x is already normed (the stock norm ran), rotate only
         G: tl.constexpr,  # warps of torch's row kernel that hold data: max(1, D // 128)
         ONCE: tl.constexpr,  # True: the reference kernel's float32 fma rotation, one rounding
+        TREE: tl.constexpr,
+        RN: tl.constexpr,
     ):
         odt = out_ptr.dtype.element_ty
         pid = tl.program_id(0).to(tl.int64)
@@ -180,8 +233,7 @@ def _kernel() -> Any:
             tl.float32
         )
         if NORM:
-            # torch's order: lane l of warp g sums elements 4(32g+l)..+3 with explicit adds (tl.sum may
-            # reassociate), tl.sum folds the 32 lanes, then warps in order. The device check proves the layout.
+            # torch's order: lane l of warp g sums elements 4(32g+l)..+3 with explicit adds, as tl.sum may reassociate.
             lane = tl.arange(0, 32)
             for g in tl.static_range(G):
                 vec = 32 * g + lane
@@ -193,10 +245,27 @@ def _kernel() -> Any:
                     acc = (
                         acc + v * v
                     )  # a bf16 / fp16 square is exact in fp32: fma or not, the same sum
-                if g == 0:
-                    total = tl.sum(acc, axis = 1)
+                if TREE:
+                    # torch's warp shuffle tree: lane l adds lane l + 16, then l + 8, 4, 2, 1
+                    lo, hi = tl.split(tl.permute(tl.reshape(acc, [ROWS, 2, 16]), [0, 2, 1]))
+                    part = lo + hi
+                    lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 8]), [0, 2, 1]))
+                    part = lo + hi
+                    lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 4]), [0, 2, 1]))
+                    part = lo + hi
+                    lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 2]), [0, 2, 1]))
+                    part = lo + hi
+                    lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 1]), [0, 2, 1]))
+                    part = tl.reshape(lo + hi, [ROWS])
+                    if g == 0:
+                        total = part
+                    else:
+                        total = total + part
                 else:
-                    total = total + tl.sum(acc, axis = 1)
+                    if g == 0:
+                        total = tl.sum(acc, axis = 1)
+                    else:
+                        total = total + tl.sum(acc, axis = 1)
             rstd = _rsqrt(_add(_div(total, D * 1.0), eps))
             w = tl.load(w_ptr + cols).to(tl.float32)
             wpart = tl.load(w_ptr + partner).to(tl.float32)
@@ -216,26 +285,88 @@ def _kernel() -> Any:
             lo = (cols < HALF)[None, :]
             xf = xn.to(tl.float32)
             pf = pn.to(tl.float32)
-            first = tl.where(lo, _mul_rn(xf, c), _mul_rn(pf, sn))
+            if RN:
+                first = tl.where(lo, _mul_rn(xf, c), _mul_rn(pf, sn))
+            else:
+                first = tl.where(lo, xf * c, pf * sn)
             roped = tl.fma(tl.where(lo, pf, xf), tl.where(lo, -sn, c), first).to(odt)
         else:
             sign = tl.where(cols < HALF, -1.0, 1.0)
-            # eager: x * cos and rot * sin each rounded to the activation dtype, then their sum rounded
-            a = _mul_rn(xn.to(tl.float32), c).to(odt).to(tl.float32)
-            b = _mul_rn(pn.to(tl.float32) * sign[None, :], sn).to(odt).to(tl.float32)
-            roped = _add_rn(a, b).to(odt)
+            if RN:
+                a = _mul_rn(xn.to(tl.float32), c).to(odt).to(tl.float32)
+                b = _mul_rn(pn.to(tl.float32) * sign[None, :], sn).to(odt).to(tl.float32)
+                roped = _add_rn(a, b).to(odt)
+            else:
+                a = (xn.to(tl.float32) * c).to(odt).to(tl.float32)
+                b = ((pn.to(tl.float32) * sign[None, :]) * sn).to(odt).to(tl.float32)
+                roped = (a + b).to(odt)
         y = tl.where(rot_cols[None, :], roped, xn)
         tl.store(out_ptr + rows[:, None] * D + cols[None, :], y, mask = mask)
 
-    return _qk_norm_rope_kernel
+    @triton.jit(do_not_specialize = ["n_rows", "n_heads"])
+    def _qk_norm_rope_batched_kernel(
+        x_ptr,
+        w_ptr,
+        cos_ptr,
+        sin_ptr,
+        out_ptr,
+        n_rows,
+        n_heads,
+        stride_s,
+        stride_h,
+        cos_stride,
+        eps,
+        stride_b,
+        D: tl.constexpr,
+        HALF: tl.constexpr,
+        ROWS: tl.constexpr,
+        NORM: tl.constexpr,
+        G: tl.constexpr,
+        ONCE: tl.constexpr,
+        TREE: tl.constexpr,
+        RN: tl.constexpr,
+    ):
+        # grid axis 1 is the batch row: the batch-1 kernel's (token, head) row math on that row's input and output
+        bid = tl.program_id(1).to(tl.int64)
+        _qk_norm_rope_kernel(
+            x_ptr + bid * stride_b,
+            w_ptr,
+            cos_ptr,
+            sin_ptr,
+            out_ptr + bid * n_rows * D,
+            n_rows,
+            n_heads,
+            stride_s,
+            stride_h,
+            cos_stride,
+            eps,
+            D,
+            HALF,
+            ROWS,
+            NORM,
+            G,
+            ONCE,
+            TREE,
+            RN,
+        )
+
+    return _qk_norm_rope_kernel, _qk_norm_rope_batched_kernel
 
 
 def _triton_ok(x: Any) -> bool:
     try:
         import torch
-        if not (x.is_cuda and not is_rocm_torch(torch)):
+
+        if not x.is_cuda or rocm_refused(torch):
             return False
-        import triton  # noqa: F401
+        import triton
+
+        # A triton stub without jit (e.g. some Windows ROCm installs) is not Triton.
+        if not callable(getattr(triton, "jit", None)):
+            return False
+        # ROCm is bf16 only: on gfx1151 fp16 conversions fuse into v_fma_mix* and miss the stock double rounding.
+        if x.dtype != torch.bfloat16 and is_rocm_torch(torch):
+            return False
     except Exception:  # noqa: BLE001
         return False
     return (
@@ -251,6 +382,14 @@ _ROWS = 16
 _WARPS = 4
 
 
+def _build_args() -> dict:
+    """NVIDIA: inline PTX rounding and tl.sum. ROCm and the interpreter: plain ops without FMA contraction."""
+    rn = exact_rounding_ptx()
+    if rn:
+        return {"TREE": False, "RN": True}
+    return {"TREE": True, "RN": False, "enable_fp_fusion": False}
+
+
 def _launch(
     x: Any,
     weight: Any,
@@ -262,19 +401,43 @@ def _launch(
     norm: bool = True,
     rounding: str = ROUNDING_EAGER,
 ) -> Any:
-    """One launch: ``norm=True`` the fused form on raw ``x``, ``norm=False`` the rotation of an already-normed ``x``."""
+    """norm=True runs the fused form on raw x; norm=False only rotates an already-normed x."""
     import torch
 
-    _, seq, heads, dim = x.shape
+    batch, seq, heads, dim = x.shape
     half = cos.shape[-1] // 2
-    out = torch.empty((1, seq, heads, dim), device = x.device, dtype = x.dtype)
+    out = torch.empty((batch, seq, heads, dim), device = x.device, dtype = x.dtype)
     cos = cos.contiguous()
     sin = sin.contiguous()
     rows = seq * heads
     block = int(rows_per_program or _ROWS)
-    grid = (triton_cdiv(rows, block),)
     with torch.cuda.device(x.device):
-        _kernel()[grid](
+        if batch > 1:
+            # Grid axis 1 is the batch row; x moves by its batch stride.
+            _kernels()[1][(triton_cdiv(rows, block), batch)](
+                x,
+                weight.contiguous() if norm else x,
+                cos,
+                sin,
+                out,
+                rows,
+                heads,
+                x.stride(1),
+                x.stride(2),
+                cos.stride(0),
+                float(eps),
+                x.stride(0),
+                D = dim,
+                HALF = half,
+                ROWS = block,
+                NORM = bool(norm),
+                G = max(1, dim // 128),
+                ONCE = rounding == ROUNDING_ONCE,
+                num_warps = int(warps or _WARPS),
+                **_build_args(),
+            )
+            return out
+        _kernels()[0][(triton_cdiv(rows, block),)](
             x,
             weight.contiguous() if norm else x,
             cos,
@@ -293,6 +456,7 @@ def _launch(
             G = max(1, dim // 128),
             ONCE = rounding == ROUNDING_ONCE,
             num_warps = int(warps or _WARPS),
+            **_build_args(),
         )
     return out
 
@@ -313,7 +477,7 @@ def _supported_layout(x: Any, weight: Any, cos: Any) -> bool:
 
 
 def torch_fused_rms_norm_on_cuda() -> bool:
-    """``F.rms_norm`` on CUDA runs ``_fused_rms_norm`` (the row kernel ``fused`` reproduces) on this torch."""
+    """Whether F.rms_norm on CUDA runs _fused_rms_norm, the row kernel the fused form reproduces."""
     try:
         import torch
         return bool(torch._C._dispatch_has_kernel_for_dispatch_key("aten::_fused_rms_norm", "CUDA"))
@@ -322,7 +486,7 @@ def torch_fused_rms_norm_on_cuda() -> bool:
 
 
 def _fused_row_path(x: Any, weight: Any) -> bool:
-    """Inputs hit torch's vectorized row kernel and the 16-byte-aligned specialization the device check proved."""
+    """Inputs hit torch's vectorized row kernel and the 16-byte alignment the device check proved."""
     align = 4 * x.element_size()
     if weight.dtype != x.dtype or weight.data_ptr() % align or not weight.is_contiguous():
         return False
@@ -342,11 +506,11 @@ def _probe_inputs(device: Any, dtype: Any, dim: int, rot: int, seed: int) -> lis
             base = qkv[..., : heads * dim].unflatten(-1, (heads, dim))
         else:
             base = torch.randn(1, seq, heads, dim, generator = g)
-        # per-row scales from 1e-3 to 1e3, DC offsets, a few outliers: every rounding branch of the sum
+        # Row scales from 1e-3 to 1e3, DC offsets and outliers reach every rounding branch of the sum.
         scale = 10.0 ** torch.randint(-3, 4, (1, seq, heads, 1), generator = g).float()
         base.mul_(scale).add_(torch.randn(1, seq, heads, 1, generator = g) * scale * 0.5)
         base[..., :3] *= 40
-        # Keep fp16 probes finite (row scale 1e3 x outlier 40 passes 65504): an inf input makes NaN on both sides.
+        # Keep fp16 probes finite: an inf input makes NaN on both sides.
         cap = torch.finfo(dtype).max / 8
         base.clamp_(-cap, cap)
         if strided:
@@ -406,6 +570,43 @@ def _race_ms(
     return sorted(times)[len(times) // 2]
 
 
+def oracle_qk_norm_rope(x: Any, weight: Any, cos: Any, sin: Any, eps: float) -> Any:
+    """The float64 math both roundings approximate; the table is rounded to x.dtype as both chains read it."""
+    import torch
+
+    xd = x.double()
+    normed = xd * torch.rsqrt(xd.pow(2).mean(-1, keepdim = True) + eps) * weight.double()
+    rotary_dim = cos.shape[-1]
+    half = rotary_dim // 2
+    c = cos.to(x.dtype).double()[None, :, None, :]
+    s = sin.to(x.dtype).double()[None, :, None, :]
+    x0 = normed[..., :half]
+    x1 = normed[..., half:rotary_dim]
+    lo = x0 * c[..., :half] - x1 * s[..., :half]
+    hi = x1 * c[..., half:] + x0 * s[..., half:]
+    return torch.cat((lo, hi, normed[..., rotary_dim:]), dim = -1)
+
+
+def _oracle_errors(got: Any, ref: Any, x: Any, w: Any, cos: Any, sin: Any, eps: float) -> tuple:
+    """Worst (kernel, stock) error per element, in x.dtype steps at max(element, row RMS); inf if got is not finite."""
+    import torch
+
+    oracle = oracle_qk_norm_rope(x, w, cos, sin, eps)
+    rms = oracle.pow(2).mean(-1, keepdim = True).sqrt()
+    step = torch.finfo(x.dtype).eps * torch.maximum(oracle.abs(), rms).clamp_min(
+        torch.finfo(x.dtype).tiny
+    )
+    err_ref = ((ref.double() - oracle).abs() / step).max().item()
+    if not bool(torch.isfinite(got).all().item()):
+        return float("inf"), err_ref
+    return ((got.double() - oracle).abs() / step).max().item(), err_ref
+
+
+def within_oracle(err_got: float, err_ref: float) -> bool:
+    """ROCm's acceptance, with errors in rounding steps of the activation dtype."""
+    return err_got <= err_ref * 1.5 + 1.0
+
+
 def _check(
     device: Any,
     dtype: Any,
@@ -413,11 +614,12 @@ def _check(
     rot: int,
     rounding: str = ROUNDING_EAGER,
 ) -> dict:
-    """``{form: matched the eager chain bit for bit on every probe}`` plus ``order``: the passing forms that beat
-    the stock chain by more than 2% on a timed probe, fastest first (the stock chain is kept on a tie)."""
     import torch
 
+    tolerant = is_rocm_torch(torch)
     passed = {m: True for m in MODES}
+    exact = {m: True for m in MODES}
+    oracle = {m: [0.0, 0.0] for m in MODES}
     for seed in (11, 12, 13):
         for x, w, cos, sin, eps in _probe_inputs(device, dtype, dim, rot, seed):
             ref = reference_qk_norm_rope(x, w, cos, sin, eps, rounding, exact = True)
@@ -427,7 +629,7 @@ def _check(
                 if form == "fused" and not (
                     _fused_row_path(x, w) and torch_fused_rms_norm_on_cuda()
                 ):
-                    passed[form] = False
+                    passed[form] = exact[form] = False
                     continue
                 try:
                     got = _run_form(form, x, w, cos, sin, eps, rounding)
@@ -435,7 +637,20 @@ def _check(
                     raise
                 except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
                     got = None
-                passed[form] = got is not None and torch.equal(got, ref)
+                    _CHECK_ERRORS[0] += 1
+                if got is None:
+                    passed[form] = exact[form] = False
+                elif not torch.equal(got, ref):
+                    exact[form] = False
+                    if tolerant:
+                        err_got, err_ref = _oracle_errors(got, ref, x, w, cos, sin, eps)
+                        oracle[form] = [
+                            max(oracle[form][0], err_got),
+                            max(oracle[form][1], err_ref),
+                        ]
+                        passed[form] = within_oracle(err_got, err_ref)
+                    else:
+                        passed[form] = False
     ms = {}
     if any(passed.values()):
         g = torch.Generator(device = "cpu").manual_seed(29)
@@ -450,10 +665,135 @@ def _check(
                 raise
             except Exception:  # noqa: BLE001
                 ms[form] = float("inf")
+                _CHECK_ERRORS[0] += 1
+    found = {**passed, "order": _pick_order(passed, ms), "ms": ms}
+    if tolerant:
+        found.update(exact = exact, oracle = oracle)
+    return found
+
+
+def _pick_order(passed: dict, ms: dict) -> list:
     order = sorted(
         (m for m in MODES if passed[m] and ms.get(m, float("inf")) < 0.98 * ms["stock"]), key = ms.get
     )
-    return {**passed, "order": order, "ms": ms}
+    # fused does less work (rope adds an rms_norm launch), so only a clear rope win outranks it.
+    if "fused" in order and ms["fused"] <= _FUSED_SLACK * ms[order[0]]:
+        order.remove("fused")
+        order.insert(0, "fused")
+    return order
+
+
+def _persist_extra() -> dict:
+    envs = (
+        QK_ROPE_ENV,
+        QK_ROPE_MODE_ENV,
+        QK_ROPE_BATCHED_ENV,
+        QK_ROPE_ROCM_ENV,
+        QK_ROPE_ROUNDING_ENV,
+        *TRITON_KERNEL_ENVS,
+    )
+    return {"version": _PERSIST_VERSION, "env": {k: os.environ.get(k) for k in envs}}
+
+
+_STORE = CardStore("h3_qknorm", PERSIST_SOURCES, extra = _persist_extra)
+
+
+def _race_settled(found: dict) -> bool:
+    """Each race the pick read is clear: each form against stock, fused against rope x ``_FUSED_SLACK``."""
+    ms = found.get("ms")
+    passed = [m for m in MODES if found.get(m)]
+    if not passed:
+        return True
+    if not isinstance(ms, dict) or not all(race_clear(ms.get(m), ms.get("stock")) for m in passed):
+        return False
+    order = found.get("order")
+    if not isinstance(order, list):
+        return False
+    if "fused" in order and "rope" in order:
+        return race_clear(ms["fused"], _FUSED_SLACK * ms["rope"])
+    return True
+
+
+def _stored(index: int, slot: str) -> Optional[dict]:
+    got = _STORE.get(index, slot)
+    if not isinstance(got, dict) or not all(isinstance(got.get(m), bool) for m in MODES):
+        return None
+    if not _race_settled(got):
+        return None
+    ms = got.get("ms")
+    want = _pick_order(got, ms) if any(got[m] for m in MODES) else []
+    if got.get("order") != want:
+        return None
+    return copy.deepcopy(got)
+
+
+def _persisted_check(
+    index: int, device: Any, dtype: Any, dim: int, rot: int, rounding: str
+) -> dict:
+    slot = f"{dtype}|{int(dim)}|{int(rot)}|{rounding}"
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
+    if found is None:
+        errors = _CHECK_ERRORS[0]
+        found = _check(device, dtype, dim, rot, rounding)
+        if _CHECK_ERRORS[0] == errors and isinstance(found, dict):
+            if _lost_exact(found) and race_recheck_enabled():
+                return {**found, "order": _optimistic_order(found), "recheck": True}
+            if _race_settled(found):
+                _STORE.put(index, slot, found)
+    return found
+
+
+def _lost_exact(found: Any) -> bool:
+    if not isinstance(found, dict):
+        return False
+    return _optimistic_order(found) != list(found.get("order") or [])
+
+
+def _optimistic_order(found: dict) -> list:
+    ms = found.get("ms")
+    if not isinstance(ms, dict):
+        return []
+    order = _pick_order({m: bool(found.get(m)) for m in MODES}, {**ms, "stock": float("inf")})
+    if order == ["rope", "fused"] and ms["fused"] <= _NEAR_TIE * ms["rope"]:
+        order.reverse()
+    return order
+
+
+def _recheck(key: tuple, x: Any, found: dict) -> dict:
+    import torch
+    if not _RECHECK.due(key):
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return found
+        with _LOCK:
+            found = _VERDICTS.get(key, found)
+            if not (found.get("recheck") and _RECHECK.due(key)):
+                return found
+            index, dtype, dim, rot, rounding = key
+            errors = _CHECK_ERRORS[0]
+            try:
+                again = _check(x.device, dtype, dim, rot, rounding)
+            except torch.OutOfMemoryError:
+                # an optional re-probe must not fail the render: keep the first race's order, never stored
+                _RECHECK.clear(key)
+                again = {k: v for k, v in found.items() if k != "recheck"}
+                again["order"] = _pick_order(again, again["ms"])
+                _VERDICTS[key] = again
+                return again
+            if _CHECK_ERRORS[0] != errors:
+                _RECHECK.clear(key)
+            elif _lost_exact(again) and _RECHECK.lost_again(key):
+                again = {**again, "order": _optimistic_order(again), "recheck": True}
+            else:
+                _RECHECK.clear(key)
+                if _race_settled(again):
+                    _STORE.put(index, f"{dtype}|{int(dim)}|{int(rot)}|{rounding}", again)
+            _VERDICTS[key] = again
+            return again
 
 
 def verdict(
@@ -461,14 +801,15 @@ def verdict(
     rot: int,
     rounding: str = ROUNDING_EAGER,
 ) -> Optional[dict]:
-    """``_check`` cached per (device, dtype, head dim, rotary dim, rounding); None while capturing a CUDA graph before
-    it ran."""
+    """Cached _check verdict; None while capturing a CUDA graph before the check ran."""
     import torch
 
     index = x.device.index if x.device.index is not None else torch.cuda.current_device()
     key = (index, x.dtype, int(x.shape[-1]), int(rot), rounding)
     found = _VERDICTS.get(key)
     if found is not None:
+        if _RECHECK and found.get("recheck"):
+            return _recheck(key, x, found)
         return found
     # capture query reads the current device: ask on the operand's card
     with torch.cuda.device(x.device):
@@ -477,8 +818,128 @@ def verdict(
     with _LOCK:
         if key not in _VERDICTS:
             with torch.cuda.device(x.device):
-                _VERDICTS[key] = _check(x.device, x.dtype, int(x.shape[-1]), int(rot), rounding)
+                found = _persisted_check(
+                    index, x.device, x.dtype, int(x.shape[-1]), int(rot), rounding
+                )
+            if found.get("recheck") and not _RECHECK.arm(key):
+                found = {k: v for k, v in found.items() if k != "recheck"}
+                found["order"] = _pick_order(found, found["ms"])
+            _VERDICTS[key] = found
     return _VERDICTS[key]
+
+
+def _batch_probe_inputs(device: Any, dtype: Any, dim: int, rot: int, seed: int) -> list:
+    """_probe_inputs stacked three rows deep, strided and contiguous, with rows scaled apart."""
+    import torch
+
+    out = []
+    for x, w, cos, sin, eps in _probe_inputs("cpu", torch.float32, dim, rot, seed):
+        seq, heads = int(x.shape[1]), int(x.shape[2])
+        rows = torch.cat((x, x.flip(1) * 1e-2, -x * 7))
+        cap = torch.finfo(dtype).max / 8
+        rows.clamp_(-cap, cap)
+        if x.is_contiguous():
+            xb = rows.to(dtype).to(device)
+        else:
+            qkv = torch.randn(
+                3, seq, 3 * heads * dim, generator = torch.Generator().manual_seed(seed)
+            )
+            qkv[..., : heads * dim] = rows.flatten(-2)
+            xb = qkv.to(dtype).to(device)[..., : heads * dim].unflatten(-1, (heads, dim))
+        out.append((xb, w.to(dtype).to(device), cos.to(device), sin.to(device), eps))
+    return out
+
+
+def _check_batch(device: Any, dtype: Any, dim: int, rot: int, form: str, rounding: str) -> bool:
+    """Whether one batched launch of form equals its per-row launches byte for byte."""
+    import torch
+
+    ran = 0
+    try:
+        for seed in (31, 32):
+            for x, w, cos, sin, eps in _batch_probe_inputs(device, dtype, dim, rot, seed):
+                if form == "fused" and not (x.stride(0) % 16 == 0 and _fused_row_path(x[:1], w)):
+                    continue
+                rows = torch.cat(
+                    [
+                        _run_form(form, x[i : i + 1], w, cos, sin, eps, rounding)
+                        for i in range(x.shape[0])
+                    ]
+                )
+                got = _run_form(form, x, w, cos, sin, eps, rounding)
+                # bytes, not values: torch.equal takes -0.0 for +0.0
+                if (
+                    got.shape != rows.shape
+                    or got.dtype != rows.dtype
+                    or not torch.equal(got.view(torch.uint8), rows.view(torch.uint8))
+                ):
+                    return False
+                ran += 1
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the per-row launches
+        return False
+    return ran > 0
+
+
+def _batch_key(x: Any, rot: int, form: str, rounding: str) -> tuple:
+    import torch
+
+    index = x.device.index
+    if index is None:
+        index = torch.cuda.current_device() if x.device.type == "cuda" else -1
+    return (index, x.dtype, int(x.shape[-1]), int(rot), rounding, form)
+
+
+def batch_verdict(
+    x: Any,
+    rot: int,
+    form: str,
+    rounding: str = ROUNDING_EAGER,
+) -> Optional[bool]:
+    """Cached _check_batch: the batch-1 verdict proves only batch-1. None in CUDA graph capture before it ran."""
+    import torch
+
+    if getattr(x.device, "type", None) != "cuda":
+        return None
+    key = _batch_key(x, rot, form, rounding)
+    found = _BATCH_VERDICTS.get(key)
+    if found is not None:
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return None
+    with _LOCK:
+        if key not in _BATCH_VERDICTS:
+            with torch.cuda.device(x.device):
+                _BATCH_VERDICTS[key] = _check_batch(
+                    x.device, x.dtype, int(x.shape[-1]), int(rot), form, rounding
+                )
+    return _BATCH_VERDICTS[key]
+
+
+def _batch_mode(
+    x: Any,
+    weight: Any,
+    cos: Any,
+    rounding: str = ROUNDING_EAGER,
+) -> Optional[str]:
+    """The batched form, else None; rows must be 16-byte aligned since F.rms_norm's reduction depends on it."""
+    if not qk_rope_batched_enabled() or x.dim() != 4 or x.stride(0) % 16 or x.data_ptr() % 16:
+        return None
+    mode = _mode(x[:1], weight, cos, rounding)
+    if mode is None:
+        return None
+    if _BATCH_VERDICTS.get(_batch_key(x, int(cos.shape[-1]), mode, rounding)) is False:
+        return None
+    try:
+        proven = batch_verdict(x, int(cos.shape[-1]), mode, rounding)
+    except Exception as exc:  # noqa: BLE001 -- the check cannot run here: per-row launches
+        import torch
+        if isinstance(exc, torch.OutOfMemoryError):
+            raise
+        return None
+    return mode if proven else None
 
 
 def _mode(
@@ -493,12 +954,36 @@ def _mode(
     if not passed:
         return None
     allowed = allowed_modes()
-    # a forced form (UNSLOTH_H3_QK_ROPE_MODE) runs whenever it is exact; otherwise the race order decides
+    # A forced form (UNSLOTH_H3_QK_ROPE_MODE) runs whenever it passed; otherwise the race order decides.
     candidates = allowed if len(allowed) == 1 else passed.get("order", ())
     for form in candidates:
         if passed.get(form) and (form != "fused" or _fused_row_path(x, weight)):
             return form
     return None
+
+
+def _launch_form(
+    mode: str, x: Any, weight: Any, cos: Any, sin: Any, eps: float, rounding: str
+) -> Any:
+    """mode's launch on x; None when it fails, so the caller keeps the slower path."""
+    import torch
+    try:
+        if mode == "fused":
+            return _launch(x, weight, cos, sin, eps, rounding = rounding)
+        import torch.nn.functional as F
+        return _launch(
+            F.rms_norm(x, (x.shape[-1],), weight, eps),
+            weight,
+            cos,
+            sin,
+            eps,
+            norm = False,
+            rounding = rounding,
+        )
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def qk_norm_rope_impl(
@@ -509,9 +994,25 @@ def qk_norm_rope_impl(
     eps: float,
     rounding: str = ROUNDING_EAGER,
 ) -> Any:
-    """The exact Triton form the device check passed, the unfused math elsewhere."""
     import torch
 
+    if x.dim() == 4 and x.shape[0] > 1:
+        mode = _batch_mode(x, weight, cos, rounding)
+        if mode is not None:
+            out = _launch_form(mode, x, weight, cos, sin, eps, rounding)
+            if out is not None:
+                STATS[("once_" if rounding == ROUNDING_ONCE else "") + mode] += int(x.shape[0])
+                return out
+            # latch the key off on a non-OOM failure, else every later q / k call retries the failing launch
+            with _LOCK:
+                _BATCH_VERDICTS[_batch_key(x, int(cos.shape[-1]), mode, rounding)] = False
+        if _mode(x[:1], weight, cos, rounding) is not None:
+            return torch.cat(
+                [
+                    qk_norm_rope_impl(x[i : i + 1], weight, cos, sin, eps, rounding)
+                    for i in range(x.shape[0])
+                ]
+            )
     mode = _mode(x, weight, cos, rounding)
     try:
         if mode == "fused":
@@ -539,7 +1040,6 @@ def qk_norm_rope_impl(
 
 @lru_cache(maxsize = None)
 def qk_norm_rope_op() -> Any:
-    """Registered once per process."""
     import torch
 
     # explicit schema: the annotations here are strings
@@ -571,7 +1071,7 @@ def qk_norm_rope_op() -> Any:
 
 
 def qk_norm_rope(x: Any, weight: Any, cos: Any, sin: Any, eps: float) -> Any:
-    """Eager only: compiled code calls ``torch.ops.unsloth_h3.qk_norm_rope`` (dynamo graph-breaks in here)."""
+    """Eager only: compiled code calls torch.ops.unsloth_h3.qk_norm_rope, as dynamo graph-breaks in here."""
     import torch
 
     qk_norm_rope_op()

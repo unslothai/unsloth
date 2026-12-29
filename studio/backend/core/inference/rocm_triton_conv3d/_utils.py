@@ -3,7 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/_utils.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: Conv3D helpers only (Conv2D helpers dropped).
+# Changes: Conv3D helpers only; launch_extents / check_launch (the int32 guard) are local, not upstream.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -34,6 +34,12 @@ import torch
 import triton
 
 BLOCK_K = 64
+# Kernels index with int32 element offsets: past this a tensor wraps and faults (gfx1151: HIP 700).
+INT32_MAX = 2**31 - 1
+
+
+class Conv3dIndexRangeError(ValueError):
+    """Raised before anything is allocated or launched."""
 
 
 _PADDING_MODES = ("zeros", "reflect", "replicate", "circular")
@@ -66,10 +72,7 @@ def _validate_conv_devices(
 
 
 def _prep_bias(bias):
-    """Return a unit-stride bias without launching a dtype-conversion kernel.
-
-    The Triton epilogues promote fp16/bf16 bias values to fp32 while loading.
-    """
+    """Triton epilogues promote fp16/bf16 bias to fp32."""
     if bias is None:
         return None
     return bias if bias.stride(0) == 1 else bias.contiguous()
@@ -208,7 +211,7 @@ def _is_winograd_hw_3d_eligible(
     dilation,
     C = None,
 ):
-    if not _is_3x3x3_conv(T, R, S):
+    if T not in (1, 3) or (R, S) != (3, 3):
         return False
     if stride != (1, 1, 1) or dilation != (1, 1, 1):
         return False
@@ -219,7 +222,7 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
     """Raise if a shape cannot use Conv3D's H/W-only Winograd F(4,3)."""
     if not _is_winograd_hw_3d_eligible(T, R, S, stride, dilation, C):
         raise ValueError(
-            f"{name} requires a 3x3x3 kernel with stride=1, dilation=1, "
+            f"{name} requires a 3x3x3 or 1x3x3 kernel with stride=1, dilation=1, "
             f"and C >= 4, got {T}x{R}x{S} stride={stride} "
             f"dilation={dilation} C={C}"
         )
@@ -228,3 +231,75 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
 def _winograd_transform_storage_dtype(dtype: torch.dtype) -> torch.dtype:
     """Use fp16 Winograd operands for bf16 input to reduce transform error."""
     return torch.float16 if dtype == torch.bfloat16 else dtype
+
+
+# V and M of one strip of tile rows: on a Radeon 8060S sd.cpp's Winograd took 1.4x as long with 512 MiB as with 64.
+WINOGRAD_STRIP_BYTES = 64 << 20
+
+
+def winograd_strip_rows(C_pad, D, OD, K_out, tile_H, tile_W) -> int:
+    row = 36 * tile_W * (D * C_pad + OD * K_out) * 2
+    strips = -(-tile_H // max(1, WINOGRAD_STRIP_BYTES // row))
+    return -(-tile_H // strips)
+
+
+def launch_extents(
+    route,
+    N,
+    C,
+    D,
+    H,
+    W,
+    K_out,
+    T,
+    R,
+    S,
+    OD,
+    P,
+    Q,
+    block_k = BLOCK_K,
+) -> dict:
+    c_pad = -(-C // block_k) * block_k
+    ext = {"input": N * C * D * H * W, "output": N * K_out * OD * P * Q}
+    if route == "ONE_X_ONE_X_ONE":
+        ext["weight"] = K_out * C
+    elif route == "GENERAL":
+        ext["weight pack"] = K_out * (-(-(C * T * R * S) // block_k) * block_k)
+    elif route in ("CBLOCKED_NCDHW", "NDHWC_3X3X3"):
+        ext["weight pack"] = K_out * 27 * c_pad
+        if route == "CBLOCKED_NCDHW":
+            ext["NCDHWc input pack"] = N * c_pad * D * H * W
+    elif route == "WINOGRAD_HW":
+        tile_h, tile_w = (P + 3) // 4, (Q + 3) // 4
+        tiles = winograd_strip_rows(c_pad, D, OD, K_out, tile_h, tile_w) * tile_w
+        ext["Winograd V"] = 36 * D * tiles * c_pad
+        ext["Winograd M"] = 36 * OD * tiles * K_out
+        ext["Winograd filter"] = T * 36 * K_out * c_pad
+    else:
+        raise ValueError(f"unknown conv3d route {route!r}")
+    return ext
+
+
+def check_launch(
+    route,
+    N,
+    C,
+    D,
+    H,
+    W,
+    K_out,
+    T,
+    R,
+    S,
+    OD,
+    P,
+    Q,
+    block_k = BLOCK_K,
+) -> None:
+    ext = launch_extents(route, N, C, D, H, W, K_out, T, R, S, OD, P, Q, block_k)
+    over = {k: v for k, v in ext.items() if v > INT32_MAX}
+    if over:
+        raise Conv3dIndexRangeError(
+            f"conv3d {route}: {', '.join(f'{k} {v:,}' for k, v in over.items())} elements exceed the kernels' "
+            f"int32 offsets ({INT32_MAX:,}) for input {(N, C, D, H, W)}, weight {(K_out, C, T, R, S)}"
+        )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float16 all-gather (fsdp2_half_gather) is bitwise equal to FSDP2's float32 gather, on two gloo ranks."""
-
 from __future__ import annotations
 
 import datetime
@@ -60,7 +58,7 @@ class _Norm(torch.nn.Module):
 
 
 class _Block(torch.nn.Module):
-    # odd_b's 13 x 25 shard rows leave the next float32 input at an unaligned byte offset: keep the shape.
+    # odd_b leaves the next float32 input at an unaligned byte offset: keep the shape.
     def __init__(self, d):
         super().__init__()
         self.input_layernorm = _Norm(d)
@@ -78,7 +76,7 @@ class _Block(torch.nn.Module):
 
 
 class _PlainBlock(torch.nn.Module):
-    # frozen16's leading float16 param makes the unit a byte buffer: widened weights land 2 bytes off alignment.
+    # frozen16's float16 param makes widened weights land 2 bytes off alignment.
     def __init__(
         self,
         d,
@@ -141,13 +139,12 @@ _MARKED = 14
 
 def _worker(rank, world, queue, cfg):
     if sys.platform == "darwin":
-        # Else gloo binds the hostname's interface on macOS runners and the rendezvous hangs.
+        # On macOS, gloo otherwise binds the hostname's interface and the rendezvous hangs.
         os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0")
     if cfg["enabled"]:
         os.environ.pop(_ENV, None)
     else:
         os.environ[_ENV] = "0"
-    # File rendezvous: no TCP port to race for between picking and binding.
     dist.init_process_group(
         "gloo",
         init_method = "file://" + cfg["store"],
@@ -161,6 +158,10 @@ def _worker(rank, world, queue, cfg):
 
         half = _half_module()
         half._SKIP_DEVICE_TYPES = ()
+        if not cfg["direct"]:
+            half._direct_ok = (
+                lambda result, fsdp_params: False
+            )  # FSDP2's own copy-out after widening
         torch.manual_seed(0)
         model = _Model(checkpoint = cfg["checkpoint"], frozen16 = cfg["frozen16"])
         mp = MixedPrecisionPolicy(param_dtype = None, reduce_dtype = torch.float32)
@@ -230,7 +231,6 @@ def _worker(rank, world, queue, cfg):
             opt.step()
             opt.zero_grad()
             out["params"].append([p.to_local().detach().clone() for p in model.parameters()])
-        # A float32 forward after a no-grad float16 forward must still see the float32 masters.
         with torch.no_grad():
             with torch.autocast("cpu", dtype = torch.float16):
                 nograd = model(torch.arange(7).view(1, 7))
@@ -267,6 +267,7 @@ def _run(tmp_path, **cfg):
         fused = False,
         autocast = "float16",
         frozen16 = False,
+        direct = True,
     )
     base.update(cfg)
     world = base.pop("world", 2)
@@ -324,10 +325,11 @@ def test_half_gather_bitwise_vs_float32_gather(tmp_path, offload, reshard, check
         assert on[rank]["marked"] == _MARKED
         assert off[rank]["marked"] == 0
         stats = on[rank]["stats"]
-        # Forward + backward re-gather per micro step if resharded, else forward only; +1 for the no-grad eval.
+        # Forward and backward re-gather if resharded, else forward only; +1 for the no-grad eval.
         gathers = 2 if reshard else 1
         assert stats["half_gathers"] == _MARKED * (gathers * 3 * 2 + 1)
         assert stats["widened_groups"] == 3 * (gathers * 3 * 2 + 1)
+        assert stats["direct_widened_groups"] == stats["widened_groups"]
         assert stats["rounded_resharded"] == (0 if reshard else 3)
         assert stats["lazy_refreshes"] == 0
         assert (stats["shadow_bytes"] > 0) == offload
@@ -336,7 +338,7 @@ def test_half_gather_bitwise_vs_float32_gather(tmp_path, offload, reshard, check
         assert off[rank]["stats"]["half_gathers"] == 0
         assert on[rank]["wire"]["ag_bytes"] < 0.8 * off[rank]["wire"]["ag_bytes"]
         assert "torch.float16" in on[rank]["wire"]["ag_dtypes"]
-        assert "torch.uint8" in on[rank]["wire"]["ag_dtypes"]  # mixed float16 / float32 units
+        assert "torch.uint8" in on[rank]["wire"]["ag_dtypes"]
         assert off[rank]["wire"]["ag_dtypes"] == ["torch.float32"]
         assert on[rank]["wire"]["rs_dtypes"] == off[rank]["wire"]["rs_dtypes"] == ["torch.float32"]
 
@@ -347,12 +349,11 @@ def test_half_gather_dcp_resume(tmp_path, offload):
     off = _run(tmp_path, enabled = False, offload = offload, dcp_at = 2, steps = 4)
     for rank in (0, 1):
         _bitwise(on[rank], off[rank])
-        # Reloaded shards moved after the last refresh: the next gather re-rounds them.
         assert on[rank]["stats"]["lazy_refreshes"] == (_MARKED if offload else 0)
 
 
 def test_half_gather_stays_float32_outside_float16_autocast(tmp_path):
-    # bfloat16 would re-round float16-rounded weights, so only the trailing float16 eval forward gathers float16.
+    # bfloat16 would re-round float16-rounded weights; only the float16 eval forward gathers float16.
     for offload in (True, False):
         on = _run(tmp_path, enabled = True, offload = offload, autocast = "bfloat16", steps = 2)
         off = _run(tmp_path, enabled = False, offload = offload, autocast = "bfloat16", steps = 2)
@@ -399,3 +400,39 @@ def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
         _bitwise(on[rank], off[rank])
         assert on[rank]["marked"] == _MARKED
         assert on[rank]["stats"]["half_gathers"] > 0
+        assert on[rank]["stats"]["direct_widened_groups"] == on[rank]["stats"]["widened_groups"] > 0
+
+
+@pytest.mark.parametrize("checkpoint", [False, "reentrant"])
+def test_half_gather_fallback_copy_out_bitwise(tmp_path, checkpoint):
+    kw = dict(offload = False, frozen16 = True, steps = 2, checkpoint = checkpoint)
+    on = _run(tmp_path, enabled = True, direct = False, **kw)
+    off = _run(tmp_path, enabled = False, **kw)
+    for rank in (0, 1):
+        _bitwise(on[rank], off[rank])
+        assert on[rank]["stats"]["widened_groups"] > 0
+        assert on[rank]["stats"]["direct_widened_groups"] == 0
+
+
+def test_offload_shadow_freshness_is_not_keyed_on_version_or_pointer():
+    import types
+
+    half = _half_module()
+    data = torch.full((8,), 0.5)
+    fp = types.SimpleNamespace(
+        _sharded_param_data = data,
+        sharded_param = torch.nn.Parameter(data.clone()),
+        offload_to_cpu = True,
+        device = torch.device("cpu"),
+    )
+    lazy = half._STATS["lazy_refreshes"]
+    assert torch.equal(half._half_input(fp)[0], data.half())
+    data.mul_(1.0)
+    data.set_(data.clone())
+    fp._sharded_param_data = data
+    half._half_input(fp)
+    assert half._STATS["lazy_refreshes"] == lazy
+    data.fill_(0.25)
+    getattr(half, "invalidate_offload_half_shadows", lambda: None)()
+    assert torch.equal(half._half_input(fp)[0], data.half())
+    assert half._STATS["lazy_refreshes"] == lazy + 1

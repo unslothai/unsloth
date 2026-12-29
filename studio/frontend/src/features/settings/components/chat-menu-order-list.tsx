@@ -1,73 +1,121 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { type PlusMenuItemId, keepSavedSlot, usePlusMenuPrefsStore } from "@/features/chat";
+import {
+  type PlusMenuEntry,
+  type PlusMenuHeadingId,
+  type PlusMenuItemId,
+  isPlusMenuHeading,
+  plusHeadingLabel,
+  usePlusMenuPrefsStore,
+} from "@/features/chat";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
+import { cn } from "@/lib/utils";
+import {
+  PLUS_MENU_HEADING_MAX,
+  PLUS_MENU_SECTIONS,
+  PLUS_MENU_WIDTH,
+} from "@/features/chat/stores/plus-menu-prefs-store";
+import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
 import { useT } from "@/i18n";
 import {
   Attachment01Icon,
+  Cancel01Icon,
   CodeIcon,
   DragDropVerticalIcon,
   InternetIcon,
-  MoreHorizontalIcon,
+  LibrariesIcon,
+  PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Reorder, useDragControls } from "motion/react";
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import {
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  useRef,
+  useState,
+} from "react";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+import { useShortcutLabel } from "../hooks/use-shortcut";
+import { SettingsRow } from "./settings-row";
 
 type ItemMeta = { label: string; icon: ReactNode };
 
-// Same row as the Profile menu customizer (sidebar-menu-customizer.tsx).
-function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
+const fixedIcon = (icon: IconSvgElement) => (
+  <HugeiconsIcon icon={icon} strokeWidth={1.75} />
+);
+
+function DragHandle({
+  index,
+  entries,
+  onPointerDown,
+}: {
+  index: number;
+  entries: PlusMenuEntry[];
+  onPointerDown: (e: PointerEvent) => void;
+}) {
+  const t = useT();
+  const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
   return (
-    <div className="flex h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground/70">
-      <span className="size-4" aria-hidden="true" />
-      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
-      <span className="text-ui-13">{label}</span>
-    </div>
+    <button
+      type="button"
+      aria-label={t("settings.appearance.sidebarMenu.dragToReorder")}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        onPointerDown(e);
+      }}
+      // Arrow keys move the row too, since a pointer drag has no keyboard path.
+      onKeyDown={(e) => {
+        const to =
+          index + (e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0);
+        if (to === index || to < 0 || to >= entries.length) {
+          return;
+        }
+        e.preventDefault();
+        const next = [...entries];
+        next.splice(to, 0, ...next.splice(index, 1));
+        setOrder(next);
+      }}
+      className="flex size-4 shrink-0 cursor-grab touch-none items-center justify-center text-muted-foreground active:cursor-grabbing"
+    >
+      <HugeiconsIcon
+        icon={DragDropVerticalIcon}
+        strokeWidth={1.75}
+        className="size-4"
+      />
+    </button>
   );
 }
 
-function ToggleRow({ id, meta }: { id: PlusMenuItemId; meta: ItemMeta }) {
-  const pinned = usePlusMenuPrefsStore((s) => s.pins[id]);
-  const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
-  return (
-    <div data-menu-item={id} className="flex h-9 items-center gap-2.5 rounded-md px-2">
-      <span className="size-4 shrink-0" aria-hidden="true" />
-      <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
-        {meta.icon}
-      </span>
-      <span className="text-ui-13 text-foreground">{meta.label}</span>
-      <Switch className="ml-auto" aria-label={meta.label} checked={pinned} onCheckedChange={() => togglePin(id)} />
-    </div>
-  );
-}
+const DRAGGING = {
+  backgroundColor: "var(--popover)",
+  boxShadow: "0 4px 16px rgb(0 0 0 / 0.18)",
+  zIndex: 10,
+};
 
-const FIXED_TOGGLE: PlusMenuItemId = "deepResearch";
-// The stored order keeps every id; only the draggable ones are shown and moved here.
-const withFixed = (ids: PlusMenuItemId[]): PlusMenuItemId[] =>
-  keepSavedSlot(ids, usePlusMenuPrefsStore.getState().order, FIXED_TOGGLE);
-
-function MovableRow({
+function ItemRow({
   id,
   meta,
   index,
-  order,
+  entries,
   bounds,
   onDrop,
 }: {
   id: PlusMenuItemId;
   meta: ItemMeta;
   index: number;
-  order: PlusMenuItemId[];
+  entries: PlusMenuEntry[];
   bounds: RefObject<HTMLUListElement | null>;
   onDrop: () => void;
 }) {
-  const t = useT();
   const controls = useDragControls();
-  const pinned = usePlusMenuPrefsStore((s) => s.pins[id]);
+  // Connected apps and the skill list are sections in the menu, so they read as headings here.
+  const section = PLUS_MENU_SECTIONS.has(id);
+  const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
   const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
-  const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
   return (
     <Reorder.Item
       value={id}
@@ -79,113 +127,286 @@ function MovableRow({
       dragConstraints={bounds}
       dragElastic={0}
       onDragEnd={onDrop}
-      whileDrag={{
-        backgroundColor: "var(--popover)",
-        boxShadow: "0 4px 16px rgb(0 0 0 / 0.18)",
-        zIndex: 10,
-      }}
-      className="relative flex h-9 items-center gap-2.5 rounded-md px-2"
+      whileDrag={DRAGGING}
+      className={cn("relative flex h-9 items-center gap-2.5 rounded-md px-2", section && "not-first:mt-1")}
     >
-      <button
-        type="button"
-        aria-label={t("settings.appearance.sidebarMenu.dragToReorder")}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          controls.start(e);
-        }}
-        // Arrow keys move the row too, since a pointer drag has no keyboard path.
-        onKeyDown={(e) => {
-          const to =
-            index + (e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0);
-          if (to === index || to < 0 || to >= order.length) {
-            return;
-          }
-          e.preventDefault();
-          const next = [...order];
-          next.splice(to, 0, ...next.splice(index, 1));
-          setOrder(withFixed(next));
-        }}
-        className="flex size-4 shrink-0 cursor-grab touch-none items-center justify-center text-muted-foreground active:cursor-grabbing"
-      >
-        <HugeiconsIcon
-          icon={DragDropVerticalIcon}
-          strokeWidth={1.75}
-          className="size-4"
-        />
-      </button>
-      <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
-        {meta.icon}
+      <DragHandle
+        index={index}
+        entries={entries}
+        onPointerDown={(e) => controls.start(e)}
+      />
+      {section ? null : (
+        <span className="ml-2 flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
+          {meta.icon}
+        </span>
+      )}
+      <span className={section ? "ml-2 font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
+        {meta.label}
       </span>
-      <span className="text-ui-13 text-foreground">{meta.label}</span>
       <Switch
         className="ml-auto"
         aria-label={meta.label}
-        checked={pinned}
+        checked={shown}
         onCheckedChange={() => togglePin(id)}
       />
     </Reorder.Item>
   );
 }
 
-/** The "+" menu's movable items between its fixed ones, laid out as the menu shows them. */
+function HeadingRow({
+  id,
+  index,
+  entries,
+  bounds,
+  onDrop,
+}: {
+  id: PlusMenuHeadingId;
+  index: number;
+  entries: PlusMenuEntry[];
+  bounds: RefObject<HTMLUListElement | null>;
+  onDrop: () => void;
+}) {
+  const t = useT();
+  const controls = useDragControls();
+  const label = usePlusMenuPrefsStore((s) =>
+    plusHeadingLabel(id, s.headingLabels),
+  );
+  const renameHeading = usePlusMenuPrefsStore((s) => s.renameHeading);
+  const removeHeading = usePlusMenuPrefsStore((s) => s.removeHeading);
+  // Typed text stays local until the field is left, so a cleared field can be retyped.
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <Reorder.Item
+      value={id}
+      data-menu-heading={id}
+      dragListener={false}
+      dragControls={controls}
+      layout="position"
+      dragConstraints={bounds}
+      dragElastic={0}
+      onDragEnd={onDrop}
+      whileDrag={DRAGGING}
+      className="group/heading relative flex h-9 items-center gap-2.5 rounded-md px-2 not-first:mt-1"
+    >
+      <DragHandle
+        index={index}
+        entries={entries}
+        onPointerDown={(e) => controls.start(e)}
+      />
+      <input
+        value={draft ?? label}
+        maxLength={PLUS_MENU_HEADING_MAX}
+        aria-label={t("settings.chat.menu.headingName")}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          if (draft !== null) {
+            renameHeading(id, draft);
+          }
+          setDraft(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.currentTarget.blur();
+          }
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setDraft(null);
+            requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
+          }
+        }}
+        className="-ml-1 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+      />
+      <button
+        type="button"
+        aria-label={t("settings.chat.menu.removeHeading")}
+        title={t("settings.chat.menu.removeHeading")}
+        onClick={onceOnDoubleClick(() => removeHeading(id))}
+        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/heading:opacity-100 pointer-coarse:opacity-100 group-focus-within/heading:opacity-100"
+      >
+        <HugeiconsIcon
+          icon={Cancel01Icon}
+          strokeWidth={2}
+          className="size-3.5"
+        />
+      </button>
+    </Reorder.Item>
+  );
+}
+
 export function ChatMenuOrderList({
   items,
-}: { items: Record<PlusMenuItemId, ItemMeta> }) {
+}: { items: Partial<Record<PlusMenuItemId, ItemMeta>> }) {
   const t = useT();
   const order = usePlusMenuPrefsStore((s) => s.order);
   const setOrder = usePlusMenuPrefsStore((s) => s.setOrder);
+  const addHeading = usePlusMenuPrefsStore((s) => s.addHeading);
   const listRef = useRef<HTMLUListElement>(null);
   // Swaps stay local while dragging; the store (persisted, read by both + menus) takes the drop.
-  const [draft, setDraftState] = useState<PlusMenuItemId[] | null>(null);
+  const [draft, setDraftState] = useState<PlusMenuEntry[] | null>(null);
   // Read on drop: the last swap and the release can land before a re-render.
-  const draftRef = useRef<PlusMenuItemId[] | null>(null);
-  const setDraft = (ids: PlusMenuItemId[] | null) => {
-    draftRef.current = ids;
-    setDraftState(ids);
+  const draftRef = useRef<PlusMenuEntry[] | null>(null);
+  const setDraft = (entries: PlusMenuEntry[] | null) => {
+    draftRef.current = entries;
+    setDraftState(entries);
   };
-  const shown = (draft ?? order).filter((id) => id !== FIXED_TOGGLE);
+  const shown = draft ?? order;
   const drop = () => {
     if (draftRef.current) {
-      setOrder(withFixed(draftRef.current));
+      setOrder(draftRef.current);
     }
     setDraft(null);
   };
+  const metas: Partial<Record<PlusMenuItemId, ItemMeta>> = {
+    addFiles: {
+      label: t("settings.chat.menu.addFiles"),
+      icon: fixedIcon(Attachment01Icon),
+    },
+    library: {
+      label: t("settings.chat.menu.library"),
+      icon: fixedIcon(LibrariesIcon),
+    },
+    webSearch: {
+      label: t("settings.chat.menu.webSearch"),
+      icon: fixedIcon(InternetIcon),
+    },
+    tools: { label: t("settings.chat.menu.tools"), icon: fixedIcon(CodeIcon) },
+    ...items,
+  };
   return (
+    <>
+    <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-lg border border-border/70 p-1"
+      className="flex flex-col rounded-[22px] border border-border/70 p-2.5"
     >
-      <FixedRow
-        icon={Attachment01Icon}
-        label={t("settings.chat.menu.addFiles")}
-      />
-      <FixedRow icon={InternetIcon} label={t("settings.chat.menu.webSearch")} />
-      <FixedRow icon={CodeIcon} label={t("settings.chat.menu.tools")} />
-      <ToggleRow id={FIXED_TOGGLE} meta={items[FIXED_TOGGLE]} />
-      <div className="mx-2 my-1 border-t border-border/70" />
+      <button
+        type="button"
+        onClick={addHeading}
+        className="mb-1 flex h-9 items-center gap-2.5 rounded-full px-3 text-muted-foreground text-ui-13 transition-colors hover:bg-muted hover:text-foreground"
+      >
+        <HugeiconsIcon
+          icon={PlusSignIcon}
+          strokeWidth={1.75}
+          className="size-4"
+        />
+        {t("settings.chat.menu.addHeading")}
+      </button>
       <Reorder.Group
         ref={listRef}
         axis="y"
         values={shown}
-        onReorder={(ids: PlusMenuItemId[]) => setDraft(ids)}
+        onReorder={setDraft}
         className="flex flex-col"
       >
-        {shown.map((id, index) => (
-          <MovableRow
-            key={id}
-            id={id}
-            meta={items[id]}
-            index={index}
-            order={shown}
-            bounds={listRef}
-            onDrop={drop}
-          />
-        ))}
+        {shown.map((entry, index) => {
+          if (isPlusMenuHeading(entry)) {
+            return (
+              <HeadingRow
+                key={entry}
+                id={entry}
+                index={index}
+                entries={shown}
+                bounds={listRef}
+                onDrop={drop}
+              />
+            );
+          }
+          const meta = metas[entry];
+          return meta ? (
+            <ItemRow
+              key={entry}
+              id={entry}
+              meta={meta}
+              index={index}
+              entries={shown}
+              bounds={listRef}
+              onDrop={drop}
+            />
+          ) : null;
+        })}
       </Reorder.Group>
-      <FixedRow
-        icon={MoreHorizontalIcon}
-        label={t("settings.chat.menu.more")}
-      />
     </div>
+    </>
+  );
+}
+
+function PlusMenuKeyHints() {
+  const t = useT();
+  const openChord = useShortcutLabel("openComposerMenu");
+  const K = "settings.chat.menu.keys";
+  const hints: { keys: string[]; label: string }[] = [
+    { keys: openChord ? [openChord, "@"] : ["@"], label: t(`${K}.open`) },
+    { keys: ["▲▼"], label: t(`${K}.select`) },
+    { keys: ["→"], label: t(`${K}.submenu`) },
+    { keys: ["Tab", "↩"], label: t(`${K}.choose`) },
+    { keys: ["Esc"], label: t(`${K}.close`) },
+  ];
+  return (
+    <div className="mb-3 flex flex-col gap-3.5 rounded-[22px] border border-border/70 px-6 py-5">
+      <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
+      <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
+        {hints.map(({ keys, label }) => (
+          <li key={label} className="flex items-center gap-1.5">
+            {keys.map((key, index) => (
+              <span key={key} className="flex items-center gap-1.5">
+                {index > 0 ? <span aria-hidden="true">/</span> : null}
+                <ShortcutKbd>{key}</ShortcutKbd>
+              </span>
+            ))}
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function PlusMenuLookRows() {
+  const t = useT();
+  const showDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
+  const setShowDescriptions = usePlusMenuPrefsStore(
+    (s) => s.setShowDescriptions,
+  );
+  const width = usePlusMenuPrefsStore((s) => s.widthPercent);
+  const setWidth = usePlusMenuPrefsStore((s) => s.setWidthPercent);
+  return (
+    <>
+      <SettingsRow
+        label={t("settings.chat.menu.descriptions")}
+        description={t("settings.chat.menu.descriptionsDescription")}
+      >
+        <Switch
+          aria-label={t("settings.chat.menu.descriptions")}
+          checked={showDescriptions}
+          onCheckedChange={setShowDescriptions}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label={t("settings.chat.menu.width")}
+        description={t("settings.chat.menu.widthDescription")}
+      >
+        <div className="flex w-64 items-center gap-3">
+          <Slider
+            value={[width]}
+            min={PLUS_MENU_WIDTH.min}
+            max={PLUS_MENU_WIDTH.max}
+            step={1}
+            onValueChange={(values: number[]) => setWidth(values[0])}
+            aria-label={t("settings.chat.menu.width")}
+          />
+          <NumericValueInput
+            value={width}
+            min={PLUS_MENU_WIDTH.min}
+            max={PLUS_MENU_WIDTH.max}
+            step={1}
+            onChange={setWidth}
+            ariaLabel={t("settings.chat.menu.width")}
+            className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+            fixedWidth={true}
+            size={4}
+          />
+        </div>
+      </SettingsRow>
+    </>
   );
 }

@@ -8,7 +8,9 @@ import * as zustandMiddleware from "zustand/middleware";
 
 import * as audioCppCatalog from "../src/features/audio/audio-cpp-catalog.ts";
 import * as sttContext from "../src/features/settings/stores/stt-context.ts";
+import * as sttVocabulary from "../src/features/settings/stores/stt-vocabulary.ts";
 import * as sttModelCatalog from "../src/features/settings/stores/stt-model-catalog.ts";
+import * as openAIModelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -26,7 +28,9 @@ const { useVoiceSettingsStore } = loadWithStubs<
     "zustand/middleware": zustandMiddleware,
     "./stt-model-catalog": sttModelCatalog,
     "./stt-context": sttContext,
+    "./stt-vocabulary": sttVocabulary,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },
+    "../api/openai-model-catalog": openAIModelCatalog,
   },
 );
 
@@ -60,4 +64,11 @@ test("writes to other keys leave the settings alone", () => {
   const before = useVoiceSettingsStore.getState().dictionary;
   fireWindowEvent("storage", { key: "unsloth_theme" });
   assert.equal(useVoiceSettingsStore.getState().dictionary, before);
+});
+
+test("picking a built-in speaker remembers its model for a reload after an idle unload", () => {
+  useVoiceSettingsStore.getState().setTtsStudioLastModel("org/other-tts");
+  useVoiceSettingsStore.getState().setTtsStudioBuiltinVoice("org/Qwen3-TTS-GGUF:Q8_0", "ryan");
+  assert.equal(saved().ttsStudioLastModel, "org/Qwen3-TTS-GGUF:Q8_0");
+  assert.deepEqual(saved().ttsStudioBuiltinVoices, { "org/qwen3-tts-gguf": "ryan" });
 });

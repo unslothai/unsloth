@@ -22,6 +22,7 @@ const LABELS: Readonly<Record<string, string>> = {
   "hunyuanimage-2.1": "HunyuanImage 2.1",
   "hidream-i1": "HiDream-I1",
   "ideogram-4": "Ideogram 4",
+  "ideogram-4.6": "Ideogram 4.6",
   "moss-image": "MOSS-Image",
   "minimax-h3-image": "MiniMax-H3-Image",
   chroma: "Chroma",
@@ -53,7 +54,7 @@ export function explicitFamily(value: unknown): string | undefined {
   return family && family.toLowerCase() !== "auto" ? family : undefined;
 }
 
-/** A family choice admits only a structurally valid row whose task is unknown; dual roots satisfy either loader. */
+/** A family choice admits only a valid row of unknown task; dual-pipeline roots satisfy either loader. */
 export function taskOpaqueArtifactSupportsFamilyOverride(
   task: string | null | undefined,
   artifactKind: string | null | undefined,
@@ -66,7 +67,7 @@ export function taskOpaqueArtifactSupportsFamilyOverride(
   );
 }
 
-/** Restore the selector from the canonical family that engaged, not a request alias. */
+/** Restore from the family that engaged, not a request alias. */
 export function resolvedFamilyOverrideSelection(
   control: { source?: "auto" | "explicit"; value?: unknown; requested?: unknown } | null | undefined,
 ): string | undefined {
@@ -88,7 +89,6 @@ export function familyOverrideArtifactKind(
     : "diffusers_pipeline";
 }
 
-/** A pinned snapshot is labelled by its logical id in the selector. */
 export function useFamilyOverride(
   status: { loaded: boolean; repo_id: string | null; display_repo_id?: string | null; modular_families?: string[] } | null,
   supportedFamilies?: readonly string[],

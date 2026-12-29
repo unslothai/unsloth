@@ -7,6 +7,7 @@ import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
   CreateResearchRunInput,
   ResearchEvent,
+  ResearchInferenceRequest,
   ResearchPlan,
   ResearchRun,
   ResearchWebsitePolicy,
@@ -64,13 +65,23 @@ async function json<T>(response: Response): Promise<T> {
 export async function createResearchRun(
   input: CreateResearchRunInput,
 ): Promise<ResearchRun> {
-  return json<ResearchRun>(
-    await authFetch("/api/chat/research-runs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  const response = await authFetch("/api/chat/research-runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (response.status === 409 && input.assistantMessageId && !input.recoveredGenerationId) {
+    const state = await getResearchThreadState(input.threadId).catch(() => null);
+    const run = state?.activeRun;
+    if (
+      run?.threadId === input.threadId &&
+      run.userMessageId === input.userMessageId &&
+      run.assistantMessageId === input.assistantMessageId
+    ) {
+      return run;
+    }
+  }
+  return json<ResearchRun>(response);
 }
 
 export async function getResearchRun(
@@ -120,12 +131,17 @@ export const approveResearchRun = (
   planRevision: number,
   planHash: string,
 ) => mutate(id, "approve", { planRevision, planHash });
-export const cancelResearchRun = (id: string) => mutate(id, "cancel");
+export const cancelResearchRun = (id: string, expectedAttempt?: number) =>
+  mutate(id, expectedAttempt === undefined ? "cancel" : `cancel?expected_attempt=${expectedAttempt}`);
+// An early Stop predates the create response, which could be an adopted retry.
+export const cancelResearchHandoff = (id: string, attempt: number) =>
+  mutate(id, `cancel?expected_attempt=${attempt}&original_attempt_only=true`);
 export const retryResearchRun = (
   id: string,
   settings?: {
     modelTimeoutSeconds: number;
     websitePolicy: ResearchWebsitePolicy;
+    inferenceRequest?: ResearchInferenceRequest;
   },
 ) =>
   mutate(
@@ -138,6 +154,9 @@ export const retryResearchRun = (
             allowedDomains: [...settings.websitePolicy.allowedDomains],
             blockedDomains: [...settings.websitePolicy.blockedDomains],
           },
+          ...(settings.inferenceRequest
+            ? { inferenceRequest: settings.inferenceRequest }
+            : {}),
         }
       : undefined,
   );
@@ -163,7 +182,7 @@ export async function* streamResearchEvents(
   signal?: AbortSignal,
   silenceTimeoutMs?: number,
 ): AsyncGenerator<StreamResearchEvent> {
-  // POST, not GET: proxies hold a streamed GET until it closes. The route accepts both.
+  // POST, not GET: proxies hold a streamed GET until it closes.
   const response = await authFetch(
     `/api/chat/research-runs/${id}/events?after=${Math.max(0, after)}`,
     { method: "POST", headers: { accept: "text/event-stream" }, signal },
@@ -183,7 +202,6 @@ export async function* streamResearchEvents(
       const { done, value } = await reader.read();
       silence.touch();
       buffer += decoder.decode(value, { stream: !done });
-      // Normalize on the whole buffer so a CRLF split across chunks still frames.
       buffer = buffer.replace(/\r\n/g, "\n");
       let boundary = buffer.indexOf("\n\n");
       while (boundary >= 0) {
@@ -233,7 +251,7 @@ export interface ResearchRunUpdate {
   source: "snapshot" | "event";
 }
 
-function isPermanentResearchError(error: unknown): boolean {
+export function isPermanentResearchError(error: unknown): boolean {
   return (
     error instanceof ResearchApiError &&
     error.status >= 400 &&
@@ -310,7 +328,7 @@ export async function* followResearchRun(
         options.silenceTimeoutMs,
       )) {
         cursor = Math.max(cursor, event.id);
-        // Delta-only events carry no run; reuse ours so ~12 deltas/s do not re-render every subscriber.
+        // Delta events carry no run; reusing ours avoids re-renders.
         const eventRun: ResearchRun = event.run ?? currentRun;
         const hydratedEvent: ResearchEvent = {
           ...event,

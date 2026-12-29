@@ -3,6 +3,8 @@
 
 """Registry refuses tp for models tp_native cannot shard, with its reason, before weights load. CPU, meta models."""
 
+import importlib.metadata
+import re
 import types
 
 import pytest
@@ -19,6 +21,10 @@ def clean_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
 
 
+STACKED_EXPERTS = pytest.mark.skipif(
+    int(importlib.metadata.version("transformers").split(".")[0]) < 5,
+    reason = "tensor parallel shards this family from transformers 5.0",
+)
 _SMALL = dict(
     vocab_size = 128,
     hidden_size = 64,
@@ -56,6 +62,13 @@ def _meta(family):
     return model.requires_grad_(False)
 
 
+def _blocked(family, name):
+    model = _meta(family)
+    for layer in model.model.layers:
+        setattr(layer.self_attn, name, torch.nn.Linear(4, 4, device = "meta"))
+    return model.requires_grad_(False)
+
+
 def _check(model, tp = 2):
     caps.check_layout(
         ParallelLayout(fsdp2 = False, tp = tp, dp = 1, world = tp),
@@ -66,26 +79,34 @@ def _check(model, tp = 2):
 
 
 @pytest.mark.parametrize(
-    "family, reason",
+    "family, name",
     [
-        ("olmoe", "normalizes 64 features, not one head"),
-        ("deepseek_v3", "multi-head latent attention"),
+        ("olmoe", "gate_proj"),
+        pytest.param("deepseek_v3", "q_gate_proj", marks = STACKED_EXPERTS),
+        ("qwen3_moe", "kv_b_proj"),
     ],
 )
-def test_models_tp_native_cannot_shard_are_refused_by_the_registry(family, reason):
+def test_models_tp_native_cannot_shard_are_refused_by_the_registry(family, name):
     from unsloth.models import tp_native
 
-    model = _meta(family)
+    model = _blocked(family, name)
+    reason = "latent attention layout" if name == "kv_b_proj" else f"no rule for .*{name}"
     with pytest.raises(ValueError, match = reason):
         tp_native.derive_tp_plan(model, 2)
     query = caps.query_from(ParallelLayout(fsdp2 = False, tp = 2, dp = 1, world = 2), None, model)
-    assert reason in query.tp_blocker, query
+    assert re.search(reason, query.tp_blocker), query
     with pytest.raises(NotImplementedError) as info:
         _check(model)
     message = str(info.value)
     assert message.startswith("Unsloth: tp x model: "), message
-    assert reason in message and "Instead: drop tp" in message, message
+    assert re.search(reason, message) and "Instead: drop tp" in message, message
     assert all(p.is_meta for p in model.parameters())  # nothing loaded or moved
+
+
+@STACKED_EXPERTS
+@pytest.mark.parametrize("family", ["olmoe", "deepseek_v3"])
+def test_layouts_tp_native_learned_are_not_refused(family):
+    _check(_meta(family))
 
 
 def test_a_model_tp_native_shards_is_not_refused_and_no_tp_asks_nothing():
@@ -95,26 +116,19 @@ def test_a_model_tp_native_shards_is_not_refused_and_no_tp_asks_nothing():
         caps.query_from(ParallelLayout(fsdp2 = False, tp = 2, dp = 1, world = 2), None, model).tp_blocker
         == ""
     )
-    olmoe = _meta("olmoe")
+    olmoe = _blocked("olmoe", "gate_proj")
     assert (
         caps.query_from(ParallelLayout(fsdp2 = False, tp = 1, dp = 2, world = 2), None, olmoe).tp_blocker
         == ""
     )
 
 
-def test_cells_table_marks_olmoe_and_deepseek_v3_tp_refused():
-    for family, why in (("olmoe", "not one head"), ("deepseek_v3", "MLA")):
-        rows = [
-            c
-            for c in caps.CELLS
-            if c.name.startswith(f"MoE {family} x ") and c.name.endswith(" x tp")
-        ]
-        assert rows, family
-        for c in rows:
-            assert c.missing() and "refused by the tp x model rule" in c.note and why in c.note, (
-                c.name,
-                c.note,
-            )
+def test_cells_table_has_olmoe_and_deepseek_v3_tp_evidence():
+    for family in ("olmoe", "deepseek_v3"):
+        for precision in ("lora", "full"):
+            name = f"MoE {family} x {precision} x aux off x tp"
+            (row,) = [c for c in caps.CELLS if c.name == name]
+            assert not row.missing(), row
 
 
 def test_zoo_moe_matrix_families_are_registry_moe_families():

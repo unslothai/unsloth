@@ -17,15 +17,17 @@ after(() => {
 });
 
 const bodies: Record<string, unknown>[] = [];
-globalThis.fetch = (async (_input: string, init?: RequestInit) => {
-  bodies.push(JSON.parse(String(init?.body)));
+const paths: string[] = [];
+globalThis.fetch = (async (input: string, init?: RequestInit) => {
+  paths.push(input);
+  if (init?.body) bodies.push(JSON.parse(String(init.body)));
   return new Response(JSON.stringify({ job_key: "k", state: "running" }), {
     status: 202,
     headers: { "Content-Type": "application/json" },
   });
 }) as typeof fetch;
 
-const { apiStart } =
+const { apiStart, apiTransportStatusWithRetry } =
   await import("../src/features/hub/download-manager/download-api-adapter.ts");
 const { DOWNLOAD_DIR_STORAGE_KEY } =
   await import("../src/features/hub/download-manager/download-location.ts");
@@ -102,4 +104,140 @@ test("Resume after a cancel keeps the folder; a failed start takes the new choic
     error: "The parent folder does not exist.",
   });
   assert.equal(withDownloadDir(model).downloadDir, "/mnt/b/Models");
+});
+
+
+test("a GGUF update and its preflight keep the selected copy on retry", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { retryRequestFor } =
+    await import("../src/features/hub/download-manager/retry-download.ts");
+  const updateCachePath = "cache:installed-copy";
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  bodies.length = 0;
+
+  const retry = withDownloadDir(
+    retryRequestFor({ ...model, state: "error", updateCachePath }),
+  );
+  assert.equal(retry.downloadDir, undefined);
+  await apiTransportStatusWithRetry(retry);
+  const preflight = new URL(paths.at(-1) ?? "", "http://localhost");
+  assert.equal(preflight.searchParams.get("update_cache_path"), updateCachePath);
+
+  await apiStart(retry, false, null);
+  assert.equal(bodies[0].update_cache_path, updateCachePath);
+  assert.equal("download_dir" in bodies[0], false);
+});
+
+test("Resume from the card after a cancelled GGUF update keeps the selected copy", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { putJob, jobKeyOf } =
+    await import("../src/features/hub/download-manager/download-manager-state.ts");
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  const updateCachePath = "cache:installed-copy";
+  putJob({
+    key: jobKeyOf("model", model.repoId, model.variant),
+    kind: "model",
+    repoId: model.repoId,
+    variant: model.variant,
+    downloadedBytes: 0,
+    completedBytes: 0,
+    completeOnDisk: false,
+    expectedBytes: 0,
+    fraction: 0,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    error: null,
+    startedAt: 1,
+    state: "cancelled",
+    updateCachePath,
+  });
+  const resumed = withDownloadDir(model);
+  assert.equal(resumed.updateCachePath, updateCachePath);
+  assert.equal(resumed.downloadDir, undefined);
+  bodies.length = 0;
+  await apiStart(resumed, false, null);
+  assert.equal(bodies[0].update_cache_path, updateCachePath);
+  assert.equal("download_dir" in bodies[0], false);
+});
+
+test("Resume after a cancelled GGUF update's row expired keeps the selected copy", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { finalize } = await import("../src/features/hub/download-manager/poll-loop.ts");
+  const { putJob, jobKeyOf, getState, removeJob, discardDeletedModelInventoryHints } =
+    await import("../src/features/hub/download-manager/download-manager-state.ts");
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  const updateCachePath = "cache:expired-row";
+  const key = jobKeyOf("model", model.repoId, model.variant);
+  putJob({
+    key,
+    kind: "model",
+    repoId: model.repoId,
+    variant: model.variant,
+    downloadedBytes: 0,
+    completedBytes: 0,
+    completeOnDisk: false,
+    expectedBytes: 0,
+    fraction: 0,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    error: null,
+    startedAt: 1,
+    state: "running",
+    updateCachePath,
+  });
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  const saved = { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout };
+  Object.assign(win, { setTimeout: () => 0, clearTimeout: () => {} });
+  try {
+    finalize(key, "cancelled");
+    removeJob(key);
+  } finally {
+    Object.assign(win, saved);
+  }
+  assert.equal(getState().jobs[key], undefined);
+  assert.equal(withDownloadDir(model).updateCachePath, updateCachePath);
+  assert.equal(withDownloadDir(model).updateCachePath, updateCachePath);
+  discardDeletedModelInventoryHints(model.repoId, model.variant);
+  assert.equal(withDownloadDir(model).updateCachePath, undefined);
+  assert.equal(withDownloadDir(model).downloadDir, "/mnt/other/Models");
+});
+
+test("Resume from the card after a failed GGUF update keeps the selected copy", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { putJob, jobKeyOf, removeJob, discardDeletedModelInventoryHints } =
+    await import("../src/features/hub/download-manager/download-manager-state.ts");
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  const key = jobKeyOf("model", model.repoId, model.variant);
+  putJob({
+    key,
+    kind: "model",
+    repoId: model.repoId,
+    variant: model.variant,
+    downloadedBytes: 0,
+    completedBytes: 0,
+    completeOnDisk: false,
+    expectedBytes: 0,
+    fraction: 0,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    error: "network",
+    startedAt: 1,
+    state: "error",
+    updateCachePath: "cache:failed-update",
+  });
+  assert.equal(withDownloadDir(model).updateCachePath, "cache:failed-update");
+  discardDeletedModelInventoryHints(model.repoId);
+  assert.equal(withDownloadDir(model).updateCachePath, undefined);
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  const saved = { clearTimeout: win.clearTimeout };
+  Object.assign(win, { clearTimeout: () => {} });
+  try {
+    removeJob(key);
+  } finally {
+    Object.assign(win, saved);
+  }
 });

@@ -12,7 +12,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-const { cancelDiffusionGeneration, generateDiffusionImage, GenerateResponseLostError, setImagesMachine } = await import(
+const { cancelDiffusionGeneration, generateDiffusionImage, GenerateResponseLostError } = await import(
   "../src/features/images/api.ts"
 );
 
@@ -60,30 +60,40 @@ test("Stop on a connection run targets the connection, a local Stop does not", a
     "/api/inference/images/generate/cancel?target=connection",
     "/api/inference/images/generate/cancel",
   ]);
-  // On a linked machine both go there, never to this machine's runs.
-  urls.length = 0;
-  setImagesMachine("m1");
-  try {
-    await cancelConnectionImageGeneration();
-    await cancelDiffusionGeneration();
-  } finally {
-    setImagesMachine(null);
-  }
-  assert.deepEqual(urls, [
-    "/api/linked-instances/m1/proxy/api/inference/images/generate/cancel?target=connection",
-    "/api/linked-instances/m1/proxy/api/inference/images/generate/cancel",
-  ]);
+});
+
+test("Stop on a connection run names the order of this page", async () => {
+  const sent: (string | null)[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    sent.push(new Headers(init?.headers).get("X-Unsloth-Run-Sequence"));
+    return new Response(JSON.stringify({ cancelled: true, images: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  const { cancelConnectionImageGeneration } = await import(
+    "../src/features/images/connection-cancel.ts"
+  );
+  await generateDiffusionImage({ prompt: "a sloth" }, { id: "tab-1", more: false });
+  await cancelConnectionImageGeneration(undefined, "tab-1");
+  await cancelConnectionImageGeneration();
+  assert.deepEqual(sent, ["tab-1", "tab-1", null]);
+
+  const { readSrc } = await import("./helpers/kit.ts");
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /connectionRun\.current = external \? \{ sequence: sequenceId \} : null;/);
+  assert.match(page, /cancelConnectionImageGeneration\(abort\.signal, connectionRun\.current\.sequence\)/);
 });
 
 test("a connected pick retires a staged local pick and skips the hidden seed", async () => {
   const { readSrc } = await import("./helpers/kit.ts");
   const page = readSrc("features/images/images-page.tsx");
   const branch = page.slice(page.indexOf('if (meta.source === "external") {'));
-  const body = branch.slice(0, branch.indexOf("setExternalModelId(id);"));
+  const body = branch.slice(0, branch.indexOf("pickExternal(id);"));
   assert.doesNotMatch(body, /downloadOnlyPick/);
   assert.match(body, /pickGuard\.cancel\(\);/);
   assert.match(body, /beginPick\(\);/);
-  assert.match(page, /if \(seed\.trim\(\) && !external\) \{/);
+  assert.match(page, /if \(seed\.trim\(\) && !cloud\) \{/);
 });
 
 test("any local load takes the page back from a connection", async () => {
@@ -105,5 +115,5 @@ test("a connected pick hides ControlNet without clearing the local setup", async
   const page = readSrc("features/images/images-page.tsx");
   const effect = page.slice(page.indexOf("setAvailableControlNets([]);") - 120);
   assert.match(effect.slice(0, 160), /if \(!controlnetSupported\) \{/);
-  assert.match(page, /\}, \[controlnetSupported, status\?\.family, imagesMachine\]\);/);
+  assert.match(page, /\}, \[controlnetSupported, status\?\.family\]\);/);
 });

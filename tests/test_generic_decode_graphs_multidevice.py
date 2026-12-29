@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel decode CUDA graphs for a model split over cards (device_map / Unsloth's layer split):
-one graph holds every card's kernels. On the host through the stand-in backend of
-test_generic_decode_graphs with the parameter devices faked as two cards; the real two-card capture
-is the gpu-marked test."""
-
 import contextlib
 import os
 import sys
@@ -32,8 +27,6 @@ class _Stream(T._FakeStream):
 
 
 class _TwoCards(T._Host):
-    """Host stand-in for a model split over cards 0 and 1 (this thread on card 0)."""
-
     others_recorded = []
     supported = True
     log = []
@@ -77,7 +70,6 @@ def two_cards(monkeypatch):
         {"graphs": [], "others_recorded": [], "log": [], "supported": True},
     )
     monkeypatch.setattr(GG, "_BACKEND", backend)
-    # Parameters on "card 0" and "card 1" (host tensors: the stand-in backend runs on the CPU).
     monkeypatch.setattr(
         GG, "_param_devices", lambda model: {torch.device("cpu", 0), torch.device("cpu", 1)}
     )
@@ -93,15 +85,12 @@ def llama():
 
 def test_split_model_is_graphed_as_one_multi_card_graph(two_cards, llama):
     hooks = pytest.importorskip("accelerate.hooks")
-    # As dispatch_model leaves a split model: an AlignDevicesHook on every decoder layer.
     for layer in llama.model.layers:
         hooks.add_hook_to_module(layer, hooks.AlignDevicesHook(execution_device = "cpu"))
     s = T._both(llama, *T._ids(llama, 2, pad = 1))
     assert s["captures"] == 1 and s["replays"] == 8 and s["refusals"] == {}, s
-    # Card 1 joined with its own MemPool, and on its side stream for the warm-up.
     assert two_cards.others_recorded == [((1,), [1])]
     assert ("on_streams", (1,)) in two_cards.log
-    # Every replay waits on card 1's stream first, and card 1 waits on the replay after.
     assert ("card0", "waits", "card1") in two_cards.log
     assert ("card1", "waits", "card0") in two_cards.log
 
@@ -109,9 +98,7 @@ def test_split_model_is_graphed_as_one_multi_card_graph(two_cards, llama):
 def test_failed_split_capture_resets_the_rng_only_on_cards_it_began_on(
     two_cards, llama, monkeypatch
 ):
-    # A capture that dies on card 0 never began on card 1: resetting card 1 runs a needless capture
-    # there (and, on torch 2.10 / 2.11, marks its shared RNG as capturing meanwhile). The reset holds
-    # the recording lock, so no split recording on another thread overlaps it.
+    # Reset RNG capture only on cards the capture began on, while holding the recording lock.
     hooks = pytest.importorskip("accelerate.hooks")
     for layer in llama.model.layers:
         hooks.add_hook_to_module(layer, hooks.AlignDevicesHook(execution_device = "cpu"))
@@ -138,7 +125,7 @@ def test_failed_split_capture_resets_the_rng_only_on_cards_it_began_on(
     "setup, reason",
     [
         ("kill", "multi-device (UNSLOTH_DECODE_MULTIDEVICE_GRAPHS=0)"),
-        ("old_torch", "multi-device capture needs a newer torch"),
+        ("old_torch", "multi-device capture is not supported here"),
         ("offload", "multi-device with offload or non-align hooks"),
         ("other_hook", "multi-device with offload or non-align hooks"),
     ],
@@ -165,7 +152,6 @@ def test_single_card_model_records_without_other_cards(two_cards, llama, monkeyp
     monkeypatch.setattr(GG, "_param_devices", lambda model: {torch.device("cpu", 0)})
     s = T._both(llama, *T._ids(llama, 1))
     assert s["captures"] == 1 and s["refusals"] == {}, s
-    # The single-card record call is unchanged (no other cards, no MemPools).
     assert two_cards.others_recorded == [((), [])]
     assert not any("card1" in entry for entry in two_cards.log), two_cards.log
 
@@ -175,7 +161,6 @@ def test_single_card_model_records_without_other_cards(two_cards, llama, monkeyp
     not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two CUDA GPUs"
 )
 def test_real_two_card_capture_matches_eager():
-    """Tiny Llama split over two cards: one multi-card graph, tokens and logits match eager."""
     from accelerate import dispatch_model
 
     torch.manual_seed(0)
@@ -203,7 +188,7 @@ class _Seg:
 
 
 class _HostCards:
-    """Two host "cards" for the segment recorder: card 0 = cpu, card 1 = meta (copies cpu -> meta work)."""
+    """card 0 = cpu, card 1 = meta (copies cpu -> meta work)"""
 
     device_type = "cpu"
 
@@ -262,7 +247,7 @@ def test_segment_recorder_cuts_at_the_card_boundary_and_moves_shared_inputs_once
     for block in (second, third):
         hooks.add_hook_to_module(block, hooks.AlignDevicesHook(execution_device = "meta"))
     x = torch.randn(2, 4)
-    extra = torch.randn(2, 4)  # a layer-invariant input on card 0 (rotary cos / sin, a mask)
+    extra = torch.randn(2, 4)
 
     def step():
         h = first(x, extra = extra)
@@ -280,8 +265,7 @@ def test_segment_recorder_cuts_at_the_card_boundary_and_moves_shared_inputs_once
         (p[0], p[2] if p[0] == "graph" else (p[2].device.type, p[1].device.type))
         for p in segments.parts
     ]
-    # Card 0's segment, the hidden state and the shared input cross once, then one card-1 segment
-    # for both card-1 blocks (the second block's inputs are already there: no new cut).
+    # The second card-1 block's inputs are already on card 1, so there is no new cut.
     assert kinds == [
         ("graph", 0),
         ("copy", ("cpu", "meta")),
@@ -323,7 +307,7 @@ def test_segments_replay_graphs_and_hand_offs_in_capture_order(monkeypatch):
 
 
 def test_segment_recorder_leaves_movable_objects_to_accelerate(monkeypatch):
-    # A non-tensor with .to (BatchEncoding, ...) goes through accelerate's own send_to_device, as eager.
+    # A non-tensor with .to goes through accelerate's own send_to_device, as eager.
     cards = _HostCards()
     monkeypatch.setattr(GG, "_BACKEND", cards)
     seen = []
@@ -345,8 +329,7 @@ def test_segment_recorder_leaves_movable_objects_to_accelerate(monkeypatch):
 
 
 def test_split_model_root_hook_on_the_first_blocks_card_is_plain(monkeypatch):
-    # 16-bit models with tied embeddings: Unsloth's split puts the tied embedding / lm_head (the first
-    # parameter, so model.device) on cuda:1 while the root hook moves inputs to cuda:0.
+    # Tied 16-bit models: model.device can be cuda:1 while the root hook moves inputs to cuda:0.
     from accelerate.hooks import AlignDevicesHook
 
     class Root:
@@ -363,7 +346,6 @@ def test_split_model_root_hook_on_the_first_blocks_card_is_plain(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DECODE_MULTIDEVICE_GRAPHS", "0")
     assert not GG._single_device_hook(root)
     monkeypatch.setenv("UNSLOTH_DECODE_MULTIDEVICE_GRAPHS", "1")
-    # A card the model is not on stays refused; a model on one card keeps the exact-device rule.
     root.__dict__["_hf_hook"] = AlignDevicesHook(execution_device = torch.device("cuda", 2))
     assert not GG._single_device_hook(root)
     monkeypatch.setattr(GG, "_param_devices", lambda model: {torch.device("cuda", 1)})
@@ -372,8 +354,6 @@ def test_split_model_root_hook_on_the_first_blocks_card_is_plain(monkeypatch):
 
 
 def _graph_block_mask(device = "cpu"):
-    # A BlockMask publishing the graph contract as zoo's gpt-oss flex mask does: mask_mod reads an offset
-    # and padding rows through `rebuild`, and the builder's own per-device rebuild sits on the mask.
     from torch.nn.attention.flex_attention import BlockMask
 
     offset = torch.full((), 3, dtype = torch.int64, device = device)
@@ -403,8 +383,7 @@ def _graph_block_mask(device = "cpu"):
 
 
 def test_graph_block_mask_moves_its_closure_tensors_to_the_layer_card(monkeypatch):
-    # Split model, flex decode: the static BlockMask is built on card 0 and BlockMask.to leaves
-    # mask_mod's tensors there (gpt-oss device mismatch), so warm-up and recording move them.
+    # BlockMask.to leaves mask_mod's tensors on card 0, so warm-up and recording move them.
     pytest.importorskip("torch.nn.attention.flex_attention")
     cards = _HostCards()
     monkeypatch.setattr(GG, "_BACKEND", cards)
@@ -416,22 +395,18 @@ def test_graph_block_mask_moves_its_closure_tensors_to_the_layer_card(monkeypatc
     closure = built._unsloth_graph_closure[0]
     assert built.mask_mod.reads == closure and all(any(t is s for s in static) for t in closure)
 
-    # Eager warm-up: accelerate's .to (zoo's patched BlockMask.to calls _unsloth_on_device).
     on_device = built.__dict__.get("_unsloth_on_device")
     assert on_device is not None
     moved = on_device("meta")
     assert all(t.device.type == "meta" for t in moved.mask_mod.reads)
     assert moved.kv_num_blocks.device.type == "meta"
-    # Same card (the root hook, the first card's layers): the mask itself, which keeps its per-device move,
-    # so the next card's hook still moves mask_mod's tensors (Kaggle T4x2: the root hook's same-card move
-    # dropped it and the cuda:1 layers read the cuda:0 offsets).
+    # A same-card move must keep the mask's per-device move for the next card's hook.
     here = on_device("cpu")
     assert here is built
     later = here.__dict__["_unsloth_on_device"]("meta")
     assert all(t.device.type == "meta" for t in later.mask_mod.reads)
     assert moved.__dict__["_unsloth_on_device"]("meta") is moved
 
-    # Recording: the fields and closure tensors cross as hand-offs (refilled every replay), once per card.
     recorder = GG._SegmentRecorder(cards, {0: "pool0", 1: "pool1"}, 0)
     recorder.original = _send_to_device
     out = recorder.send(recorder.original, {"attention_mask": built}, "meta")["attention_mask"]
@@ -447,8 +422,7 @@ def test_graph_block_mask_moves_its_closure_tensors_to_the_layer_card(monkeypatc
 
 
 def test_overlapping_recordings_from_two_threads_restore_accelerates_hooks():
-    # accelerate's hooks are process-global: overlapping recordings used to restore each other's replacements and
-    # leave a finished recorder's send_to_device installed.
+    # accelerate's hooks are process-global: overlapping recordings must not restore each other's patches.
     import threading
     import time
 

@@ -175,7 +175,7 @@ def _route(monkeypatch, tmp_path, available):
     from core.inference.diffusion import DiffusionBackend
 
     enc, _path = _mmap_encoder(tmp_path)
-    monkeypatch.setattr(d, "host_ram_mib", lambda: (KAGGLE_TOTAL, available))
+    monkeypatch.setattr(d, "host_ram_mib", lambda keep_mib = 0: (KAGGLE_TOTAL, available))
     monkeypatch.setattr(d, "host_commit_mib", lambda: None)
     monkeypatch.setattr(
         dm, "_loaded_component_mib", lambda pipe: {"text_encoder_2": (1, "text_encoder")}
