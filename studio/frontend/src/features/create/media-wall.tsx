@@ -1110,6 +1110,14 @@ export function MediaWall({
       page.current.onExample?.(example, use),
     [],
   );
+  const pickOne = useCallback(
+    (id: string) => setSubject(one, id),
+    [setSubject, one],
+  );
+  const leaveOne = useCallback(
+    () => useCreateView.getState().setSingle(one, false),
+    [one],
+  );
   const toolLabel = toolStart?.label;
   const toolIcon = toolStart?.icon;
   const tileTool = useMemo(
@@ -1358,9 +1366,9 @@ export function MediaWall({
           (item && wallMedia(item.id) === "image" ? item.media?.width : undefined) ??
           undefined
         }
-        onPick={(id) => setSubject(one, id)}
-        onExample={onExample}
-        onLeave={() => useCreateView.getState().setSingle(one, false)}
+        onPick={pickOne}
+        onExample={onExample && takeExample}
+        onLeave={leaveOne}
         onRemove={() => {
           if (example) void removeExample(example.id);
           else if (item) void deleteFromWall(tileMembers(item, all));

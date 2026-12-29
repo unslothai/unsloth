@@ -6,6 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
   type ReactNode,
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -156,7 +157,7 @@ function StripButton({
   );
 }
 
-function StripItem({
+const StripItem = memo(function StripItem({
   item,
   current,
   onPick,
@@ -187,7 +188,7 @@ function StripItem({
       </StripButton>
     </ItemStripTile>
   );
-}
+});
 
 const PAGE = 40;
 const FOLDED: SingleEntries = { pending: [], stacks: [], examples: [] };
@@ -195,7 +196,8 @@ const FOLDED: SingleEntries = { pending: [], stacks: [], examples: [] };
 const STRIP_BUTTON =
   "flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
-function Strip({
+/** Remembered: the page redraws on every key typed in its prompt box. */
+const Strip = memo(function Strip({
   entries,
   subject,
   noun,
@@ -353,7 +355,7 @@ function Strip({
       </div>
     </div>
   );
-}
+});
 
 export function SingleStage({
   active,
