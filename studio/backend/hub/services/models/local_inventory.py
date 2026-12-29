@@ -1722,8 +1722,8 @@ def _split_folders_of_several_models(
             if file.model_format == "gguf" and file.path != row.path
         ]
         new = [file for file in files if file.path not in listed]
-        # new also counts the folder's own subfolders.
-        if not files or len(new) > room:
+        # The entry limit can cut the scan short; new also counts the folder's own subfolders.
+        if {str(file) for file in ggufs} - {file.path for file in files} or len(new) > room:
             out.append(row)
             continue
         total += len(new)

@@ -4673,6 +4673,16 @@ def test_a_mixed_folder_whose_subfolders_pass_the_cap_stays_one_row(tmp_path, mo
     assert [Path(row.path) for row in inventory._scan_custom_folder(tmp_path)] == [folder]
 
 
+def test_a_mixed_folder_past_the_entry_limit_stays_one_row(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory as inventory
+
+    folder = tmp_path / "publisher" / "mix"
+    for name, arch in ((_KLEIN, "flux"), (_WAN, "wan"), ("z-image-turbo-Q8_0.gguf", "lumina2")):
+        _arch_gguf(folder / name, arch)
+    monkeypatch.setattr(inventory, "_MAX_CUSTOM_FOLDER_ENTRIES", 2)
+    assert [Path(row.path) for row in inventory._scan_custom_folder(tmp_path)] == [folder]
+
+
 @pytest.mark.parametrize("native", ["lm_dirs", "omlx_dirs"])
 @pytest.mark.parametrize(
     "files",
