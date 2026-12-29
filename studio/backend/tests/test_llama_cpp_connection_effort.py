@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from core.inference import external_provider as ep_mod  # noqa: E402
 from core.inference.external_provider import (  # noqa: E402
     ExternalProviderClient,
+    efforts_beyond_template,
     llama_cpp_template_controls,
     llama_server_effort,
 )
@@ -414,3 +415,48 @@ def test_the_reported_default_is_one_the_model_offers(listed, template, default)
     row = {**BASALT_ROW, "reasoning": reasoning}
     [entry], _ = _capabilities([row], {row["id"]: template})
     assert entry["reasoning"]["default_effort"] == default
+
+
+@pytest.mark.parametrize("statuses,sent", [((503, 200), "high"), ((200, 503), "max")])
+def test_the_dated_prompt_and_the_request_use_one_reading_of_the_list(statuses, sent):
+    """The proxy route renders the date turn first, then sends the request with the same client."""
+    template, answers = EFFORT_ONLY_TEMPLATE, list(statuses)
+
+    class Handler(_Handler):
+        def do_GET(self) -> None:  # noqa: N802
+            listing = urlsplit(self.path).path == "/v1/models"
+            status = answers.pop(0) if listing else 200
+            payload = {"data": [BASALT_ROW]} if listing else {"chat_template": template}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ep_mod._served_templates.clear()
+    ep_mod._published_efforts.clear()
+    model, shown = BASALT_ROW["id"], {}
+    with _Server(handler = Handler) as server:
+        base_url = server.base_url.removesuffix("/v1") + "/v1"
+
+        async def go() -> None:
+            client = ExternalProviderClient("llama_cpp", base_url, "")
+            published = await efforts_beyond_template(client, "xhigh", template, model)
+            shown.update(
+                llama_cpp_template_controls(
+                    True, "xhigh", None, served_template = template, model = model, published = published
+                )
+            )
+            # The shared one-minute copy can also run out between the two.
+            ep_mod._published_efforts.clear()
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = model,
+                enable_thinking = True,
+                reasoning_effort = "xhigh",
+            ):
+                pass
+
+        _run(go)
+        assert server.bodies[-1]["reasoning_effort"] == shown["reasoning_effort"] == sent
+    assert len(answers) == 1

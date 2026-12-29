@@ -2274,6 +2274,7 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
+        self._listed_efforts: dict[str, list[str]] = {}
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
         self._answers_ahead: list[asyncio.Future] = []
@@ -8574,6 +8575,12 @@ class ExternalProviderClient:
 
     async def published_efforts(self, model: str) -> list[str]:
         """The effort levels the server lists for ``model`` in /models, without none."""
+        # One answer per client, even a failed read: the dated system prompt states the effort the body sends.
+        if model not in self._listed_efforts:
+            self._listed_efforts[model] = await self._read_published_efforts(model)
+        return self._listed_efforts[model]
+
+    async def _read_published_efforts(self, model: str) -> list[str]:
         now = time.monotonic()
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _published_efforts.get(key)
