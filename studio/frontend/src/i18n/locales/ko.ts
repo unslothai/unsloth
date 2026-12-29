@@ -9269,6 +9269,7 @@ export const ko = {
       descending: "내림차순",
       ascending: "오름차순",
       ariaLabel: "정렬 및 필터: {sort} {direction}, {format}",
+      ariaLabelUpdates: "정렬 및 필터: {sort} {direction}, {format}, 업데이트가 있는 모델만",
     },
     filter: {
       format: "형식",
@@ -9276,6 +9277,7 @@ export const ko = {
       ariaLabelFit: "필터: {format}, 맞는 모델만",
       fitOnly: "맞는 모델만 표시",
       fitOnlyHint: "이 기기의 메모리 예산보다 큰 모델을 숨깁니다. 다운로드한 모델은 계속 표시됩니다.",
+      updatesOnly: "업데이트가 있는 모델만 표시",
     },
     search: {
       discover: "다운로드할 모델 검색",
@@ -9377,6 +9379,8 @@ export const ko = {
       noFavoritesHint: "모델에 별표를 표시하면 여기에 보관됩니다.",
       noDevice: "이 기기에 모델이 없습니다",
       noDeviceHint: "모델 허브에서 모델을 다운로드하세요",
+      noUpdates: "업데이트를 찾을 수 없습니다",
+      noUpdatesHint: "다운로드한 모델은 온라인 상태일 때 백그라운드에서 확인됩니다.",
       noModels: "모델 없음",
       ggufMlxOnly: "이 기기에서는 GGUF 및 MLX 모델만 실행할 수 있습니다.",
       ggufOnly: "이 기기에서는 GGUF 모델만 실행할 수 있습니다.",

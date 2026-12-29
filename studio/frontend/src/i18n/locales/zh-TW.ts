@@ -9337,6 +9337,7 @@ export const zhTW = {
       descending: "遞減",
       ascending: "遞增",
       ariaLabel: "排序與篩選：{sort} {direction}，{format}",
+      ariaLabelUpdates: "排序與篩選：{sort} {direction}，{format}，僅有更新的模型",
     },
     filter: {
       format: "格式",
@@ -9344,6 +9345,7 @@ export const zhTW = {
       ariaLabelFit: "篩選：{format}，僅放得下的模型",
       fitOnly: "僅顯示放得下的模型",
       fitOnlyHint: "隱藏超出此裝置記憶體預算的模型。已下載的模型仍會顯示。",
+      updatesOnly: "僅顯示有更新的模型",
     },
     search: {
       discover: "搜尋要下載的模型",
@@ -9445,6 +9447,8 @@ export const zhTW = {
       noFavoritesHint: "為模型加上星號，即可將其保留在這裡。",
       noDevice: "此裝置上沒有模型",
       noDeviceHint: "從模型中心下載模型",
+      noUpdates: "找不到更新",
+      noUpdatesHint: "連線時會在背景檢查已下載的模型。",
       noModels: "沒有模型",
       ggufMlxOnly: "此裝置只能執行 GGUF 和 MLX 模型。",
       ggufOnly: "此裝置只能執行 GGUF 模型。",

@@ -9377,6 +9377,7 @@ export const ptBR = {
       descending: "decrescente",
       ascending: "crescente",
       ariaLabel: "Ordenar e filtrar: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Ordenar e filtrar: {sort} {direction}, {format}, só modelos com atualizações",
     },
     filter: {
       format: "Formato",
@@ -9384,6 +9385,7 @@ export const ptBR = {
       ariaLabelFit: "Filtro: {format}, só modelos que cabem",
       fitOnly: "Mostrar só modelos que cabem",
       fitOnlyHint: "Oculta modelos maiores que o orçamento de memória deste dispositivo. Modelos baixados continuam visíveis.",
+      updatesOnly: "Mostrar só modelos com atualizações",
     },
     search: {
       discover: "Buscar modelos para baixar",
@@ -9485,6 +9487,8 @@ export const ptBR = {
       noFavoritesHint: "Marque um modelo com estrela para mantê-lo aqui.",
       noDevice: "Nenhum modelo neste dispositivo",
       noDeviceHint: "Baixe modelos no Hub de modelos",
+      noUpdates: "Nenhuma atualização encontrada",
+      noUpdatesHint: "Os modelos baixados são verificados em segundo plano enquanto você está online.",
       noModels: "Nenhum modelo",
       ggufMlxOnly: "Este dispositivo executa apenas modelos GGUF e MLX.",
       ggufOnly: "Este dispositivo executa apenas modelos GGUF.",

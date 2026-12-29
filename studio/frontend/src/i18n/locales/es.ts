@@ -9421,6 +9421,7 @@ export const es = {
       descending: "descendente",
       ascending: "ascendente",
       ariaLabel: "Ordenar y filtrar: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Ordenar y filtrar: {sort} {direction}, {format}, solo modelos con actualizaciones",
     },
     filter: {
       format: "Formato",
@@ -9428,6 +9429,7 @@ export const es = {
       ariaLabelFit: "Filtro: {format}, solo modelos que caben",
       fitOnly: "Mostrar solo los modelos que caben",
       fitOnlyHint: "Oculta los modelos más grandes que el presupuesto de memoria de este dispositivo. Los modelos descargados siguen visibles.",
+      updatesOnly: "Mostrar solo los modelos con actualizaciones",
     },
     search: {
       discover: "Buscar modelos para descargar",
@@ -9529,6 +9531,8 @@ export const es = {
       noFavoritesHint: "Marca un modelo con una estrella para tenerlo aquí.",
       noDevice: "No hay modelos en este dispositivo",
       noDeviceHint: "Descarga modelos desde el Centro de modelos",
+      noUpdates: "No se han encontrado actualizaciones",
+      noUpdatesHint: "Los modelos descargados se comprueban en segundo plano mientras tienes conexión.",
       noModels: "No hay modelos",
       ggufMlxOnly: "Este dispositivo solo ejecuta modelos GGUF y MLX.",
       ggufOnly: "Este dispositivo solo ejecuta modelos GGUF.",

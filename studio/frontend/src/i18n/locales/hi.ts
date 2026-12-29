@@ -9347,6 +9347,7 @@ export const hi = {
       descending: "घटते क्रम में",
       ascending: "बढ़ते क्रम में",
       ariaLabel: "क्रम और फ़िल्टर: {sort} {direction}, {format}",
+      ariaLabelUpdates: "क्रम और फ़िल्टर: {sort} {direction}, {format}, केवल अपडेट वाले मॉडल",
     },
     filter: {
       format: "फ़ॉर्मैट",
@@ -9354,6 +9355,7 @@ export const hi = {
       ariaLabelFit: "फ़िल्टर: {format}, केवल समाने वाले मॉडल",
       fitOnly: "केवल समाने वाले मॉडल दिखाएँ",
       fitOnlyHint: "इस डिवाइस के मेमोरी बजट से बड़े मॉडल छिपाता है। डाउनलोड किए गए मॉडल दिखते रहते हैं।",
+      updatesOnly: "केवल अपडेट वाले मॉडल दिखाएँ",
     },
     search: {
       discover: "डाउनलोड के लिए मॉडल खोजें",
@@ -9455,6 +9457,8 @@ export const hi = {
       noFavoritesHint: "किसी मॉडल को यहाँ रखने के लिए उस पर स्टार लगाएँ।",
       noDevice: "इस डिवाइस पर कोई मॉडल नहीं",
       noDeviceHint: "मॉडल हब से मॉडल डाउनलोड करें",
+      noUpdates: "कोई अपडेट नहीं मिला",
+      noUpdatesHint: "आपके ऑनलाइन रहने पर डाउनलोड किए गए मॉडल बैकग्राउंड में जाँचे जाते हैं।",
       noModels: "कोई मॉडल नहीं",
       ggufMlxOnly: "यह डिवाइस केवल GGUF और MLX मॉडल चलाता है।",
       ggufOnly: "यह डिवाइस केवल GGUF मॉडल चलाता है।",

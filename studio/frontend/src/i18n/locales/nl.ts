@@ -9808,6 +9808,7 @@ export const nl = {
       descending: "aflopend",
       ascending: "oplopend",
       ariaLabel: "Sorteren en filteren: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Sorteren en filteren: {sort} {direction}, {format}, alleen modellen met updates",
     },
     filter: {
       format: "Formaat",
@@ -9815,6 +9816,7 @@ export const nl = {
       ariaLabelFit: "Filter: {format}, alleen modellen die passen",
       fitOnly: "Alleen modellen tonen die passen",
       fitOnlyHint: "Verbergt modellen die groter zijn dan het geheugenbudget van dit apparaat. Gedownloade modellen blijven zichtbaar.",
+      updatesOnly: "Alleen modellen met updates tonen",
     },
     search: {
       discover: "Modellen zoeken om te downloaden",
@@ -9916,6 +9918,8 @@ export const nl = {
       noFavoritesHint: "Geef een model een ster om het hier te bewaren.",
       noDevice: "Geen modellen op dit apparaat",
       noDeviceHint: "Download modellen via de Modelhub",
+      noUpdates: "Geen updates gevonden",
+      noUpdatesHint: "Gedownloade modellen worden op de achtergrond gecontroleerd terwijl je online bent.",
       noModels: "Geen modellen",
       ggufMlxOnly: "Dit apparaat draait alleen GGUF- en MLX-modellen.",
       ggufOnly: "Dit apparaat draait alleen GGUF-modellen.",

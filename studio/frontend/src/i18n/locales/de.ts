@@ -9439,6 +9439,7 @@ export const de = {
       descending: "absteigend",
       ascending: "aufsteigend",
       ariaLabel: "Sortieren und filtern: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Sortieren und filtern: {sort} {direction}, {format}, nur Modelle mit Updates",
     },
     filter: {
       format: "Format",
@@ -9446,6 +9447,7 @@ export const de = {
       ariaLabelFit: "Filter: {format}, nur passende Modelle",
       fitOnly: "Nur passende Modelle anzeigen",
       fitOnlyHint: "Blendet Modelle aus, die das Speicherbudget dieses Geräts übersteigen. Heruntergeladene Modelle bleiben sichtbar.",
+      updatesOnly: "Nur Modelle mit Updates anzeigen",
     },
     search: {
       discover: "Modelle zum Herunterladen suchen",
@@ -9547,6 +9549,8 @@ export const de = {
       noFavoritesHint: "Markiere ein Modell mit einem Stern, um es hier zu behalten.",
       noDevice: "Keine Modelle auf diesem Gerät",
       noDeviceHint: "Lade Modelle aus dem Modell-Hub herunter",
+      noUpdates: "Keine Updates gefunden",
+      noUpdatesHint: "Heruntergeladene Modelle werden im Hintergrund geprüft, solange du online bist.",
       noModels: "Keine Modelle",
       ggufMlxOnly: "Dieses Gerät führt nur GGUF- und MLX-Modelle aus.",
       ggufOnly: "Dieses Gerät führt nur GGUF-Modelle aus.",

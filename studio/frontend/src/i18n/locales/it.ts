@@ -9423,6 +9423,7 @@ export const it = {
       descending: "decrescente",
       ascending: "crescente",
       ariaLabel: "Ordina e filtra: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Ordina e filtra: {sort} {direction}, {format}, solo modelli con aggiornamenti",
     },
     filter: {
       format: "Formato",
@@ -9430,6 +9431,7 @@ export const it = {
       ariaLabelFit: "Filtro: {format}, solo i modelli che entrano",
       fitOnly: "Mostra solo i modelli che entrano",
       fitOnlyHint: "Nasconde i modelli più grandi del budget di memoria di questo dispositivo. I modelli scaricati restano visibili.",
+      updatesOnly: "Mostra solo i modelli con aggiornamenti",
     },
     search: {
       discover: "Cerca modelli da scaricare",
@@ -9531,6 +9533,8 @@ export const it = {
       noFavoritesHint: "Aggiungi una stella a un modello per tenerlo qui.",
       noDevice: "Nessun modello su questo dispositivo",
       noDeviceHint: "Scarica modelli dall'Hub dei modelli",
+      noUpdates: "Nessun aggiornamento trovato",
+      noUpdatesHint: "I modelli scaricati vengono controllati in background quando sei online.",
       noModels: "Nessun modello",
       ggufMlxOnly: "Questo dispositivo esegue solo modelli GGUF e MLX.",
       ggufOnly: "Questo dispositivo esegue solo modelli GGUF.",

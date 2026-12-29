@@ -9740,6 +9740,7 @@ export const id = {
       descending: "menurun",
       ascending: "menaik",
       ariaLabel: "Urutkan dan filter: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Urutkan dan filter: {sort} {direction}, {format}, hanya model yang memiliki pembaruan",
     },
     filter: {
       format: "Format",
@@ -9747,6 +9748,7 @@ export const id = {
       ariaLabelFit: "Filter: {format}, hanya model yang muat",
       fitOnly: "Hanya tampilkan model yang muat",
       fitOnlyHint: "Menyembunyikan model yang lebih besar dari anggaran memori perangkat ini. Model yang sudah diunduh tetap terlihat.",
+      updatesOnly: "Hanya tampilkan model yang memiliki pembaruan",
     },
     search: {
       discover: "Cari model untuk diunduh",
@@ -9848,6 +9850,8 @@ export const id = {
       noFavoritesHint: "Beri bintang pada model untuk menyimpannya di sini.",
       noDevice: "Tidak ada model di perangkat ini",
       noDeviceHint: "Unduh model dari Hub model",
+      noUpdates: "Tidak ada pembaruan ditemukan",
+      noUpdatesHint: "Model yang diunduh diperiksa di latar belakang saat Anda online.",
       noModels: "Tidak ada model",
       ggufMlxOnly: "Perangkat ini hanya menjalankan model GGUF dan MLX.",
       ggufOnly: "Perangkat ini hanya menjalankan model GGUF.",

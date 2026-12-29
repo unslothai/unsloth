@@ -9729,6 +9729,7 @@ export const tr = {
       descending: "azalan",
       ascending: "artan",
       ariaLabel: "Sırala ve filtrele: {sort} {direction}, {format}",
+      ariaLabelUpdates: "Sırala ve filtrele: {sort} {direction}, {format}, yalnızca güncellemesi olan modeller",
     },
     filter: {
       format: "Biçim",
@@ -9736,6 +9737,7 @@ export const tr = {
       ariaLabelFit: "Filtre: {format}, yalnızca sığan modeller",
       fitOnly: "Yalnızca sığan modelleri göster",
       fitOnlyHint: "Bu cihazın bellek bütçesinden büyük modelleri gizler. İndirilen modeller görünür kalır.",
+      updatesOnly: "Yalnızca güncellemesi olan modelleri göster",
     },
     search: {
       discover: "İndirilecek modelleri ara",
@@ -9837,6 +9839,8 @@ export const tr = {
       noFavoritesHint: "Burada tutmak için bir modeli yıldızlayın.",
       noDevice: "Bu cihazda model yok",
       noDeviceHint: "Model merkezinden model indirin",
+      noUpdates: "Güncelleme bulunamadı",
+      noUpdatesHint: "İndirilen modeller, çevrimiçi olduğunuzda arka planda denetlenir.",
       noModels: "Model yok",
       ggufMlxOnly: "Bu cihaz yalnızca GGUF ve MLX modellerini çalıştırır.",
       ggufOnly: "Bu cihaz yalnızca GGUF modellerini çalıştırır.",
