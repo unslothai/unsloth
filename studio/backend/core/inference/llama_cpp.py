@@ -14756,6 +14756,7 @@ _MOE_GROUPS_ENV = "UNSLOTH_MOE_GROUPS"
 _LM_BATCH_ENV = "LLAMA_MOE_LAYER_MAJOR_BATCH"
 _LM_UNION_ENV = "LLAMA_MOE_LAYER_MAJOR_UNION"
 _LM_GROW_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
+_LM_WHOLE_MAX_ENV = "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"
 _LM_LIB_DEFAULT_BATCH = 4096
 _LM_GROUP_TOKENS = 8192
 _LM_GROUP_MAX_UBATCHES = 10
@@ -14785,6 +14786,8 @@ _GEMMA_HIP_AUTO_SWITCH = "UNSLOTH_GEMMA_HIP_AUTO"
 _GEMMA_HIP_AUTO_FREE_MIB = 624
 # 16 GB class only: 12 GB and 20/24 GB cards were not measured.
 _GEMMA_HIP_AUTO_VRAM_MIB = (15872, 16896)
+# With a desktop on the card Studio plans 8-bit K/V; without these settings that left 16 MiB free.
+_GEMMA_HIP_AUTO_DESKTOP_FREE_MIB = 13 * 1024
 _GEMMA_HIP_AUTO_UBATCH = 2048
 _GEMMA_HIP_AUTO_GROUP = 4
 # Prompt groups briefly add a second compute allocation; this budgets it at the context below.
@@ -14896,6 +14899,9 @@ def _gemma_hip_auto_launch(
     ):
         return None
     trial = list(cmd)
+    if value("--cache-type-k") == "q8_0":
+        # Measured with 179,200 tokens: 1200 leaves 326 MiB, and more only slows writing.
+        n_ctx = min(n_ctx, _GEMMA_HIP_AUTO_TRANSIENT_CTX)
     trial[trial.index("--fit-target") + 1] = str(_gemma_hip_auto_margin_mib(n_ctx))
     return trial, {**env, **_GEMMA_HIP_AUTO_ENV}
 
@@ -17236,6 +17242,9 @@ def _rocm_lend_fit_target_argv(
 
 _GEMMA_ROCM_FIT_TARGET_MIB = 768
 _GEMMA_ROCM_12GB_FIT_TARGET_MIB = 880
+_GEMMA_ROCM_12GB_FREE_MIB = (11 * 1024, 13 * 1024)
+# Every other size: with a desktop on a 12 GB card 880 left 231 MiB.
+_GEMMA_ROCM_ANY_FIT_TARGET_MIB = 944
 
 
 def _gemma_rocm_mtp_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -17253,14 +17262,12 @@ def _gemma_rocm_fit_target_argv(
     hidden_mib: int = 0,
     free_mib: Optional[Sequence[int]] = None,
 ) -> Optional[list[str]]:
-    card12 = (
-        bool(free_mib)
-        and _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]
-        and _x86_64_linux()
-    )
-    target = hidden_mib + (
-        _GEMMA_ROCM_12GB_FIT_TARGET_MIB if card12 else _GEMMA_ROCM_FIT_TARGET_MIB
-    )
+    target = _GEMMA_ROCM_FIT_TARGET_MIB
+    if free_mib and _x86_64_linux():
+        low, high = _GEMMA_ROCM_12GB_FREE_MIB
+        card12 = low < free_mib[0] <= high
+        target = _GEMMA_ROCM_12GB_FIT_TARGET_MIB if card12 else _GEMMA_ROCM_ANY_FIT_TARGET_MIB
+    target += hidden_mib
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -17654,6 +17661,9 @@ class _PromptFreeFloor(NamedTuple):
     draft_min_link_gbps: Optional[float] = None
     switch: Optional[str] = None
     min_link_gbps: Optional[float] = None
+    kv: Optional[str] = None
+    small_ubatch: bool = False
+    sets: tuple = ()
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -17700,6 +17710,10 @@ def _prompt_free_floor_launch(
         return False
     if row.no_drafter and _args_run_a_draft_context(cmd, env):
         return False
+    if row.kv and _effective_main_cache_types(cmd, env) != (row.kv, row.kv):
+        return False
+    if row.small_ubatch and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in (None, "512"):
+        return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
         drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
@@ -17713,6 +17727,9 @@ def _prompt_free_floor_launch(
             or _LM_GROW_FLOOR_ENV in env
         ):
             return False
+    if row.hip_archs and row.launch is None and str(env.get("LLAMA_KV_LEND") or "0") != "0":
+        # A launch that lends K/V has its own room (_QWEN4_ROCM_LEND_FIT_TARGET).
+        return False
     if row.fit_target:
         if not _fit_target_in_row(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})), row):
             return False
@@ -19691,31 +19708,31 @@ _PROMPT_FREE_FLOORS = (
             ((11 * 1024, _KV_LEND_FREE_MIB[1]), 1536, 928, None),
         )
     ),
+    # Last: any other launch with the expert cache, so that no size of free memory is left without room.
+    # Before, 9 to 81 MiB of a 10 or 12 GB card stayed free with a desktop on it. No staging copies: with
+    # them a first 30K prompt took 386 MiB more.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
-            quant,
-            free,
+            "qwen4-35b-a3b-",
+            (0, 1 << 20),
+            floor,
             416,
-            416,
-            launch = (ctx, ubatch, kv, None),
-            fit_target = 864,
+            fit_target = target,
             hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+            kv = kv,
+            small_ubatch = small,
+            sets = ((_LM_WHOLE_MAX_ENV, "0"), *grow),
         )
-        for quant, free, ctx, ubatch, kv in (
-            (_QWEN4_LONG_CTX_QUANTS[1], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16"),
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16"),
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, 32768, 1024, "f16"),
-            # llama.cpp's own micro-batch. 39 -> 315 MiB, prompts 1.0 to 1.14x, writing 0.95x.
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, (78000, 98500), None, "q8_0"),
-            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, (100000, 122000), 1024, "q8_0"),
-            (
-                _QWEN4_LONG_CTX_QUANTS[0],
-                (11 * 1024, _KV_LEND_FREE_MIB[1]),
-                (130000, 145000),
-                1024,
-                "q8_0",
-            ),
+        for kv, small, target, floor, grow in (
+            # 32K context: the groups need 150 to 290 MiB more buffer, the limit below would turn them off.
+            # The first group takes 140 MiB more once, with a micro-batch of 1024 a later one 102 MiB again:
+            # there 960 with a floor of 320 left 213 MiB.
+            ("f16", True, 960, 320, ()),
+            ("f16", False, 1024, 384, ()),
+            # Long context: a higher floor halves the prompt speed after a picture or a full context.
+            # With room for under 2 tokens of experts per layer llama.cpp looks them up on the CPU (0.68x).
+            (None, False, 912, 240, ((_LM_GROW_ENV, "32"), (_MOE_CACHE_DEVICE_ENV, "1"))),
         )
     ),
 )
@@ -20360,7 +20377,8 @@ _PIN_OPT_INS = (
                     (_LM_RESERVE_ENV, row.mapped_cache_reserve_mib),
                 )
                 if mib
-            ),
+            )
+            + row.sets,
             cuda_sms = row.cuda_sms,
             min_link_gbps = row.min_link_gbps,
             markers = (row.beside.encode(),) if row.beside else (),
@@ -21417,7 +21435,6 @@ _PIN_OPT_INS = (
         when = _gemma_rocm_mtp_cache,
         host = _x86_64_linux,
         value = "32",
-        free_mib = _KV_LEND_FREE_MIB,
     ),
     # The expert types keep out the dense Gemma 4 sizes, which were not measured.
     _PinOptIn(
@@ -66323,7 +66340,11 @@ class LlamaCppBackend:
                             and len(_pin_gpu_ids) == 1
                             and self._architecture == "gemma4"
                             and self._n_experts == 128
-                            and _scratch_cache_type_kv == "f16"
+                            and (
+                                _scratch_cache_type_kv == "f16"
+                                or _scratch_cache_type_kv == "q8_0"
+                                and _detected_gpus[0][1] > _GEMMA_HIP_AUTO_DESKTOP_FREE_MIB
+                            )
                             and self._mtp_draft_gpu_backend(binary) == "rocm"
                             and (
                                 _hip_auto := _gemma_hip_auto_launch(
