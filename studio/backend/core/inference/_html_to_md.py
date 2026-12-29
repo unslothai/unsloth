@@ -99,11 +99,9 @@ _NUMBER = re.compile(r"\d+(?:[.,]\d+|[\s'’]\d{3}(?!\d))*")
 
 
 def _numbers(text: str) -> set[str]:
-    # 1 299,00 and 1299 are one price
     return {re.sub(r"[.,]00$|\D", "", number) for number in _NUMBER.findall(text)}
 
 
-# Some shops hide the price they draw from screen readers and say it in an aria-label instead.
 class _NumberLabel:
     __slots__ = ("at", "cell", "text", "numbers", "read", "visible", "hidden", "link", "passed")
 
@@ -1660,7 +1658,6 @@ class _MarkdownRenderer(HTMLParser):
                 label.read |= label.numbers
             label.hidden.clear()
             self._label_beside = label
-        # One wrapper may close first: <div><a aria-label="Pan, $9"></a></div><div aria-hidden="true">$9</div>
         if self._label_beside is not None and (
             self._label_beside.at > index + 1
             or (self._label_beside.at > index and self._open_tags[index] not in _LABEL_WRAPPERS)
@@ -2616,7 +2613,6 @@ class _MarkdownRenderer(HTMLParser):
         label = self._labels[-1]
         if not self._in_cell or label.cell == self._cell_seq:
             return label
-        # A row's label is shared, but equal amounts in different cells are not duplicates.
         if self._cell_label is None:
             self._cell_label = _NumberLabel(
                 label.at, self._cell_seq, label.text, label.numbers, False
@@ -2733,7 +2729,6 @@ class _MarkdownRenderer(HTMLParser):
             if self._math_tex_at >= 0:
                 self._math[self._math_tex_at].clear()
             self._close_math(0)
-        # The depth is negative once a closed paragraph took its open link along.
         starts = [self._link_depth] if self._in_link and self._link_depth >= 0 else []
         starts += self._open_at.get("table", [])[:1] + [at for at, _ in self._aria_table_at[:1]]
         if starts and min(starts) < len(self._open_tags):

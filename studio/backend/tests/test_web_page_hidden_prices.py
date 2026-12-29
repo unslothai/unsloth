@@ -232,5 +232,4 @@ def test_thousands_of_labels_take_no_longer_than_the_same_text(start, card):
         assert "£7.50" in html_to_markdown(html, main_content = True)
         return time.process_time() - start
 
-    # one good pair is enough, so a busy machine cannot fail it
     assert any(seconds(labels) < 5 * seconds(text) for _ in range(3))
