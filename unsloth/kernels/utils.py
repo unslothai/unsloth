@@ -2895,11 +2895,14 @@ def fast_linear_forward(
         and not _is_compiling()
     ):
         # Only where the one launch is ready: a recording must not build its kernel.
-        unpack = (
-            _UNPACK_SMALL is not None
-            and _UNPACK_SMALL == threading.get_ident()
-            and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
-            and in_dim * W_quant.shape[0] <= 1 << 22
+        unpack = bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING) and (
+            (
+                _UNPACK_SMALL is not None
+                and _UNPACK_SMALL == threading.get_ident()
+                and in_dim * W_quant.shape[0] <= 1 << 22
+            )
+            # One row beside bitsandbytes: a plain step waits for Python, and fast_gemv needs less of it.
+            or (bsz == 1 and not _SHIM_ROWS and not torch.cuda.is_current_stream_capturing())
         )
         rows = None if unpack else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
