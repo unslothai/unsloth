@@ -199,6 +199,17 @@ def test_notes_in_a_png_stay_here():
     assert b"SECRET" not in after and _open(after).tobytes() == _scene().tobytes()
 
 
+def test_gif_comments_and_xmp_stay_here():
+    frames = [_scene(), Image.new("RGB", (96, 64), "red")]
+    options = dict(save_all = True, append_images = frames[1:], duration = [80, 100], loop = 2)
+    plain = _file(frames[0], "GIF", **options)
+    tagged = _file(frames[0], "GIF", comment = b"SECRET" * 60, **options)
+    xmp = b"!\xff\x0bXMP DataXMP" + XMP + b"\x01" + bytes(reversed(range(256))) + b"\0"
+    photo = tagged[:-1] + xmp + b";"
+    assert _open(photo).n_frames == 2 and b"SECRET" in photo
+    assert _raw(_sent(_url(photo, "image/gif"), provider_type = "custom")) == plain
+
+
 @pytest.mark.parametrize("turn", range(2, 9))
 def test_a_turned_photo_arrives_upright_and_looks_the_same(turn):
     before = _file(turn = turn, icc_profile = ICC, quality = 93)

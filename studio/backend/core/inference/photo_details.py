@@ -108,6 +108,40 @@ def _png(raw: bytes) -> bytes:
     return b"".join(out)
 
 
+def _gif(raw: bytes) -> bytes:
+    def palette_size(flags: int) -> int:
+        return 6 << (flags & 7) if flags & 0x80 else 0
+
+    at = 13 + palette_size(raw[10])
+    out = [raw[:at]]
+    while at < len(raw):
+        start, kind = at, raw[at]
+        if kind == 0x3B:
+            return b"".join(out) + b";"
+        if kind == 0:
+            at += 1
+            continue
+        if kind == 0x2C:
+            # Image descriptor, optional local palette and LZW code size.
+            at += 11 + palette_size(raw[at + 9])
+            keep = True
+        elif kind == 0x21:
+            label = raw[at + 1]
+            at += 2
+            keep = label in (0x01, 0xF9) or (
+                label == 0xFF
+                and raw[at + 1 : at + 12] in (b"NETSCAPE2.0", b"ANIMEXTS1.0", b"ICCRGBG1012")
+            )
+        else:
+            return raw
+        while raw[at]:
+            at += 1 + raw[at]
+        at += 1
+        if keep:
+            out.append(raw[start:at])
+    return b"".join(out)
+
+
 def _webp(raw: bytes) -> bytes:
     out, at, turned = [], 12, 0
     while at + 8 <= len(raw):
@@ -219,6 +253,8 @@ def _clean(raw: bytes) -> bytes:
         return _jpeg(raw)
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return _png(raw)
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return _gif(raw)
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return _webp(raw)
     if raw[4:8] in _CLIP_STARTS:
