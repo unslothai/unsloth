@@ -36,6 +36,7 @@ def _offload(
     model,
     module,
     folder = None,
+    preload = None,
 ):
     # What a load with a device_map leaves behind, so that the Trainer does not move the model.
     model.hf_device_map = {"": "cpu", "offloaded": "cpu" if folder is None else "disk"}
@@ -47,7 +48,11 @@ def _offload(
     else:
         weights = OffloadedWeightsLoader(state_dict = state)
     hooks.attach_align_device_hook(
-        module, execution_device = "cpu", offload = True, weights_map = weights
+        module,
+        execution_device = "cpu",
+        offload = True,
+        weights_map = weights,
+        preload_module_classes = preload,
     )
     assert all(p.is_meta for p in module.parameters())
 
@@ -154,6 +159,15 @@ def test_ppo_with_its_own_train_is_refused(tmp_path):
     _offload(trainer.model, trainer.model.model.layers[1])
     with pytest.raises(ValueError, match = "device_map keeps"):
         type(trainer).train(trainer)
+
+
+def test_one_hook_for_a_whole_layer_is_refused(tmp_path):
+    model = _tiny()
+    layer = model.model.layers[1]
+    _offload(model, layer, preload = [type(layer).__name__])
+    assert layer._hf_hook.place_submodules
+    with pytest.raises(ValueError, match = r"model\.layers\.1\..* and \d+ more"):
+        _trainer(model, tmp_path).train()
 
 
 def test_the_switch_turns_it_off(tmp_path, monkeypatch):

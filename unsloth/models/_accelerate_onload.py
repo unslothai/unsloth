@@ -82,7 +82,7 @@ def refuse_training_offloaded_weights(model, optimizer = None):
         f"{name}.{key}" if name else key
         for name, module in model.named_modules()
         for hook in filter(_is_offloading, _hooks_of(module))
-        for key, weight in module.named_parameters(recurse = False)
+        for key, weight in module.named_parameters(recurse = hook.place_submodules)
         if weight.requires_grad and not _runs_on_its_tied_half(hook, key, weight)
     ]
     if not names:
