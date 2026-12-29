@@ -85,6 +85,7 @@ export function onPinsRestored(list: PinList, restore: () => void): void {
 
 export function mirrorPins(list: PinList, pins: readonly string[]): boolean {
   const saved = save(STORAGE_KEYS[list], pins);
+  if (!saved) unsaved.set(baseKey(list), read(baseKey(list)) ?? []);
   if (started) void syncPins();
   return saved;
 }

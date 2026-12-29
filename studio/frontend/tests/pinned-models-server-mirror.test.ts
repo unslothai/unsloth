@@ -304,6 +304,23 @@ test("edits reach the server while the browser storage refuses writes", async (t
   assert.deepEqual(server.pinned, ["remote", "a"]);
 });
 
+test("a retry after a failed write keeps a pin synced by another tab", async (t) => {
+  reset();
+  serve({ pinned: ["a"] });
+  await syncPins();
+  goOffline();
+  const acceptWrites = refuseStorageWrites(t);
+  toggle("org/long-model-name");
+  await syncPins();
+  acceptWrites();
+  const { server } = serve({ pinned: ["c", "a"] });
+  for (const key of [PINNED, "unsloth_pins_synced:pinned"])
+    store.set(key, JSON.stringify(server.pinned));
+  await syncPins();
+  assert.deepEqual(server.pinned, ["org/long-model-name", "c", "a"]);
+  assert.deepEqual(pinned(), server.pinned);
+});
+
 test("a pin added while storage refused writes survives a reload once it accepts them", async (t) => {
   reset();
   const { server } = serve({ pinned: ["a"] });
