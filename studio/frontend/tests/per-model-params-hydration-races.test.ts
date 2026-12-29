@@ -229,17 +229,17 @@ test("what Chat files for a model it leaves does not count as picked for that mo
   const chat = () => useChatRuntimeStore.getState();
   chat().setCheckpoint(next, null);
   assert.equal(chat().paramsByModel[left].systemPrompt, "for all chats");
-  assert.equal(pickedForModel(left, "systemPrompt"), false);
+  assert.equal(pickedForModel(left, "systemPrompt"), 0);
 
   chat().setCheckpoint(left, null);
   chat().setParams({ ...chat().params, systemPrompt: "for this model" });
   assert.equal(chat().paramsByModel[left].systemPrompt, "for this model");
-  assert.equal(pickedForModel(left, "systemPrompt"), true);
-  assert.equal(pickedForModel(left, "maxTokens"), false);
+  assert.ok(pickedForModel(left, "systemPrompt"));
+  assert.equal(pickedForModel(left, "maxTokens"), 0);
 
   chat().setRememberParamsPerModel(false);
   chat().setParams({ ...chat().params, maxTokens: 512 });
-  assert.equal(pickedForModel(left, "maxTokens"), false, "Chat does not write to the model with per-model memory off");
+  assert.equal(pickedForModel(left, "maxTokens"), 0, "Chat does not write to the model with per-model memory off");
   chat().setRememberedParamsForModel(left, { maxTokens: 512 });
-  assert.equal(pickedForModel(left, "maxTokens"), true);
+  assert.ok(pickedForModel(left, "maxTokens") > pickedForModel(left, "systemPrompt"), "the later choice is the newer one");
 });

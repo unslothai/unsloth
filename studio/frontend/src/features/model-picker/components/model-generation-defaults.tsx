@@ -44,7 +44,7 @@ import { useT } from "@/i18n";
 import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
 import { dropFromWindowDraft, setWindowDraft, useWindowDraft, useWindowForm } from "@/stores/window-drafts";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
@@ -86,13 +86,13 @@ export function ModelGenerationDefaults({
   const rememberedEntries = useChatRuntimeStore(
     useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
-  // Merged per field, first id winning, so a partial entry cannot hide an alias's fields.
-  const remembered = useMemo(() => {
-    const present = rememberedEntries.filter((entry) => entry !== undefined);
-    return present.length > 0
-      ? (Object.assign({}, ...[...present].reverse()) as PersistedInferenceParams)
-      : undefined;
-  }, [rememberedEntries]);
+  // Per field, so a partial entry cannot hide an alias's fields: the newest pick, else the first id.
+  const newest = <K extends keyof PersistedInferenceParams>(key: K) =>
+    checkpointIds
+      .map((id, i) => ({ value: rememberedEntries[i]?.[key], picked: pickedForModel(id, key) }))
+      .filter(({ value }) => value !== undefined)
+      .sort((a, b) => b.picked - a.picked)
+      .at(0);
   const rememberParamsPerModel = useChatRuntimeStore(
     (state) => state.rememberParamsPerModel,
   );
@@ -115,8 +115,10 @@ export function ModelGenerationDefaults({
   const { minPMode = null, ...sampling } = samplingEdits.values;
   const setMinPMode = samplingEdits.field("minPMode")[1];
   // What Chat files by itself is no newer than an edit here.
-  const picked = (key: keyof PersistedInferenceParams) =>
-    checkpointIds.some((id) => pickedForModel(id, key)) ? remembered?.[key] : undefined;
+  const picked = (key: keyof PersistedInferenceParams) => {
+    const latest = newest(key);
+    return latest?.picked ? latest.value : undefined;
+  };
   const otherEdits = useWindowForm<OtherEdits>(waiting ? null : `model-defaults:${modelId}`, () => ({}), [], () => ({
     prompt: picked("systemPrompt"),
     variables: picked("systemVariables"),
@@ -190,12 +192,12 @@ export function ModelGenerationDefaults({
     ? minPMode === "custom"
     : sampling.minP !== undefined || saved?.minP !== undefined;
 
-  const shownPrompt = prompt ?? remembered?.systemPrompt ?? "";
-  const shownVariables = variables ?? remembered?.systemVariables ?? "";
+  const shownPrompt = prompt ?? newest("systemPrompt")?.value ?? "";
+  const shownVariables = variables ?? newest("systemVariables")?.value ?? "";
   const rememberedCap =
-    remembered?.maxTokens ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
+    newest("maxTokens")?.value ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
   const shownCap = Math.min(maxTokens ?? rememberedCap, MAX_TOKENS_SLIDER_MAX);
-  const rememberedSeed = remembered?.seed ?? null;
+  const rememberedSeed = newest("seed")?.value ?? null;
   const shownSeed =
     seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
   const typedSeed = parseSeed(shownSeed);
@@ -208,7 +210,7 @@ export function ModelGenerationDefaults({
     maxTokens !== null ||
     seed !== null ||
     minPMode !== null;
-  const hasSaved = Boolean(saved) || remembered !== undefined;
+  const hasSaved = Boolean(saved) || rememberedEntries.some((entry) => entry !== undefined);
 
   const discard = () => {
     samplingEdits.clear();

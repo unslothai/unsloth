@@ -663,15 +663,16 @@ function acceptEdit(key: string, order: EditOrder | undefined): boolean {
   return true;
 }
 
-const pickedModelKeys = new Set<string>();
+const pickedModelKeys = new Map<string, number>();
+let picks = 0;
 
 function notePickedForModel(modelId: string | undefined, picked: PersistedInferenceParams): void {
-  for (const key of Object.keys(picked)) pickedModelKeys.add(`${modelId}:${key}`);
+  for (const key of Object.keys(picked)) pickedModelKeys.set(`${modelId}:${key}`, ++picks);
 }
 
-/** False for settings Chat filed by itself when it left the model. */
-export function pickedForModel(modelId: string, key: PersistedInferenceParamKey): boolean {
-  return pickedModelKeys.has(`${modelId}:${key}`);
+/** Higher is newer; 0 for settings Chat filed by itself when it left the model. */
+export function pickedForModel(modelId: string, key: PersistedInferenceParamKey): number {
+  return pickedModelKeys.get(`${modelId}:${key}`) ?? 0;
 }
 
 function observeEditClock(): void {

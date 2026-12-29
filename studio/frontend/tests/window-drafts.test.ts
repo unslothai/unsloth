@@ -46,7 +46,7 @@ function makeWorld() {
   const failures = { portrait: false, sampling: false };
   const sampling: Record<string, Props> = {};
   const server: { writing?: Promise<void> } = {};
-  const picked = new Set<string>();
+  const picked: string[] = [];
   const personas: string[] = [];
   const names = new Proxy({}, { get: (_t, name) => name });
   const nothing = () => undefined;
@@ -150,7 +150,7 @@ function makeWorld() {
   known["@/features/chat"] = {
     SystemPromptEditorDialog,
     ParamSlider: "ParamSlider",
-    pickedForModel: (id: string, key: string) => picked.has(`${id}:${key}`),
+    pickedForModel: (id: string, key: string) => picked.lastIndexOf(`${id}:${key}`) + 1,
     getPromptVariablesError: (raw: string) => load("features/chat/utils/prompt-variables.ts").getPromptVariablesError(raw),
     refreshContextUsage: async () => {},
     useChatRuntimeStore: chat,
@@ -258,7 +258,7 @@ const CASES: Record<string, Case> = {
   "chat template": { ids: ["a", "b"], original: "saved", save: "save",
     show: (id) => show(world.ChatTemplateEditorDialog, (close) => ({ open: true, modelKey: id, value: "saved", defaultTemplate: "", onOpenChange: close, onSave: (template: string) => writes.push({ id, template }) }), "save") },
 };
-const MODEL_IDS: Record<string, string[]> = { a: ["a"], b: ["b"] };
+const MODEL_IDS: Record<string, string[]> = { a: ["a"], b: ["b"], org: ["org/repo", "/cache/snapshot"] };
 const name = async (view: View) => {
   view.find("Input", { id: "persona-name" })[0]?.props.onChange({ target: { value: "Ann" } });
   await view.settle();
@@ -472,7 +472,7 @@ const changeAll = async (view: View) => {
 };
 const pickInChat = (id: string, patch: Props) => {
   world.chat.setState((state: Props) => ({ paramsByModel: { ...state.paramsByModel, [id]: { ...state.paramsByModel[id], ...patch } } }));
-  for (const key of Object.keys(patch)) world.picked.add(`${id}:${key}`);
+  for (const key of Object.keys(patch)) world.picked.push(`${id}:${key}`);
 };
 
 test("a model's default config page keeps every change until Save or Discard, for that model only", async () => {
@@ -545,6 +545,31 @@ test("a model's default saved in Chat since shows instead of an older change on 
   const shown = await shownDefaults(await defaultsPage());
   assert.deepEqual([shown.maxTokens, shown.variables, shown.prompt], [300, '{"env":"newer"}', "typed"]);
 });
+
+test("a default config page combines what is stored under a model's two ids, the first one winning", async () => {
+  const [repo, snapshot] = MODEL_IDS.org;
+  world.chat.setState({ paramsByModel: { [repo]: { systemPrompt: "repo" }, [snapshot]: { systemPrompt: "snapshot", seed: 7, maxTokens: 300 } } });
+  const { prompt, seed, maxTokens } = await shownDefaults(await defaultsPage("org"));
+  assert.deepEqual([prompt, seed, maxTokens], ["repo", "7", 300]);
+});
+
+for (const chosen of MODEL_IDS.org) {
+  test(`a default chosen in Chat for a model loaded as ${chosen} shows instead of an older change on its default config page`, async () => {
+    world.chat.setState({ setRememberedParamsForModel: pickInChat });
+    let view = await defaultsPage("org");
+    await changeAll(view);
+    await view.save();
+    await view.type("typed over it");
+    slider(view, "topK").onChange(6);
+    await view.settle();
+    pickInChat(chosen, { systemPrompt: "newer", maxTokens: 300, seed: 7, systemVariables: "{}" });
+    view = await defaultsPage("org");
+    const { prompt, maxTokens, seed, variables, topK } = await shownDefaults(view);
+    assert.deepEqual([prompt, maxTokens, seed, variables, topK], ["newer", 300, "7", "{}", 6]);
+    await view.save();
+    assert.equal(world.chat.getState().paramsByModel[chosen].systemPrompt, "newer");
+  });
+}
 
 test("settings Chat files by itself for a model leave a change on its default config page alone", async () => {
   world.chat.setState({ paramsByModel: {} });
