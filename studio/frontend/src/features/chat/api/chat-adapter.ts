@@ -416,6 +416,7 @@ import {
   flushPendingChatSettings,
   codeToolsOn,
   withChatOwnedSettings,
+  loadedModelParams,
   withDeepResearchSpent,
   withLoadedModelOverrides,
   withModelMemory,
@@ -3178,6 +3179,7 @@ type QueuedResolvedModelRuntime = {
   sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
   samplingThreadId?: string | null;
   samplingReasoningEnabled: boolean;
+  modelParams?: InferenceParams;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -3383,6 +3385,7 @@ function queuedResolvedModelFromStore(
       ) ?? undefined,
     samplingThreadId: state.activeThreadId,
     samplingReasoningEnabled: state.reasoningAlwaysOn || state.reasoningEnabled,
+    modelParams: loadedModelParams(state.params),
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -5889,7 +5892,7 @@ export function createOpenAIStreamAdapter(
             ...runtimeAtSend,
             ...found,
             reasoningEnabled: found.samplingReasoningEnabled,
-            params: { ...runtimeAtSend.params, ...found.sampling, checkpoint: found.checkpoint },
+            params: found.modelParams ?? { ...runtimeAtSend.params, checkpoint: found.checkpoint },
             models: mergeQueuedModelCapabilities(runtimeAtSend.models, found.checkpoint, found.modelCapabilities),
           }
         : pick && runtimeForPick(pick);

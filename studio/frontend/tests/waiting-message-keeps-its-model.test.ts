@@ -60,7 +60,7 @@ return async function send(send = {}) {
   const runModelIntentAtStart = persistChatModelSelection.intent();
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
 ${cut("          store.clearPendingImageEditReference();\n        }\n      };\n", "      if (\n        options.pairId &&\n        (options.modelType").replace(/^.*\n.*\n.*\n/, "")}
-  if (send.thinking) return [params.checkpoint, runtime.reasoningEnabled];
+  if (send.thinking) return [params.checkpoint, runtime.reasoningEnabled, params.temperature, params.topP];
   return send.sampling ? [params.checkpoint, params.temperature, params.topP] : params.checkpoint;
 };`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
@@ -215,18 +215,32 @@ test("a message sent with no model selected stays on the model that was loaded f
   assert.equal(await autoLoad, OLD);
 });
 
-test("a background auto-load keeps the Think setting captured with its sampling", async () => {
+test("a background auto-load restores the model defaults under another chat's edits", async () => {
+  const policy = await import("../src/features/chat/presets/preset-policy.ts");
+  const scope = { ...storeModule, ...policy };
+  const capture = new Function(...Object.keys(scope), ts.transpileModule(
+    `${cut("function queuedResolvedModelFromStore(", "type AutoLoadOptions")}return queuedResolvedModelFromStore;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
+  ).outputText)(...Object.values(scope));
+  const apply = store.getState().applyThreadScopedSettings as (id: string | null, settings: object | null) => void;
+  const setParams = store.getState().setParams as (params: object, options: object) => void;
   store.getState().setCheckpoint("");
-  store.setState({ localPick: null, modelLoading: false, reasoningEnabled: true });
+  store.setState({ settingsHydrated: true, localPick: null, modelLoading: false, reasoningEnabled: true });
+  apply("chat-a", { topP: 0.7 });
   search = async () => {
     store.setState({ activeThreadId: "chat-b" });
+    apply("chat-b", { temperature: 1.1 });
+    setParams({ ...store.getState().params, checkpoint: NEW, temperature: 0.31, topP: 0.41 }, { fromModelDefaults: true });
+    store.setState({ supportsReasoning: true, reasoningEnabled: false, reasoningAlwaysOn: false });
+    const modelRuntime = capture(store.getState());
     store.getState().setCheckpoint(CLOUD);
-    return { loaded: true, modelRuntime: { checkpoint: NEW, supportsReasoning: true, samplingReasoningEnabled: false } };
+    return { loaded: true, modelRuntime };
   };
   try {
-    assert.deepEqual(await send({ thinking: true }), [NEW, false]);
+    assert.deepEqual(await send({ thinking: true }), [NEW, false, 0.31, 0.7]);
   } finally {
     search = null;
+    apply(null, null);
   }
 });
 
