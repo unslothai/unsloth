@@ -9539,6 +9539,11 @@ export const ko = {
       deleting: "삭제하는 중…",
       updating: "업데이트하는 중…",
     },
+    sharedAssets: {
+      label: "공유 자산",
+      usedBy: "공유 자산 · {models}에서 사용",
+      alsoUsedBy: "공유 자산 · {models}에서도 사용",
+    },
     deleteImpact: {
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",

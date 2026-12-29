@@ -9693,6 +9693,11 @@ export const it = {
       deleting: "Eliminazione…",
       updating: "Aggiornamento…",
     },
+    sharedAssets: {
+      label: "Risorse condivise",
+      usedBy: "Risorse condivise · usate da {models}",
+      alsoUsedBy: "Risorse condivise · usate anche da {models}",
+    },
     deleteImpact: {
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",

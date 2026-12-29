@@ -10024,6 +10024,11 @@ export const cs = {
       deleting: "Mazání…",
       updating: "Aktualizace…",
     },
+    sharedAssets: {
+      label: "Sdílené prostředky",
+      usedBy: "Sdílené prostředky · používá {models}",
+      alsoUsedBy: "Sdílené prostředky · používá také {models}",
+    },
     deleteImpact: {
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",

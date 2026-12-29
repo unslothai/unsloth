@@ -9607,6 +9607,11 @@ export const zhTW = {
       deleting: "正在刪除…",
       updating: "正在更新…",
     },
+    sharedAssets: {
+      label: "共用資源",
+      usedBy: "共用資源 · 由 {models} 使用",
+      alsoUsedBy: "共用資源 · 也由 {models} 使用",
+    },
     deleteImpact: {
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",

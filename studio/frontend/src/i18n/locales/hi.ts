@@ -9617,6 +9617,11 @@ export const hi = {
       deleting: "हटाया जा रहा है…",
       updating: "अपडेट हो रहा है…",
     },
+    sharedAssets: {
+      label: "साझा एसेट",
+      usedBy: "साझा एसेट · {models} द्वारा उपयोग किए जाते हैं",
+      alsoUsedBy: "साझा एसेट · {models} द्वारा भी उपयोग किए जाते हैं",
+    },
     deleteImpact: {
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",

@@ -9647,6 +9647,11 @@ export const ptBR = {
       deleting: "Excluindo…",
       updating: "Atualizando…",
     },
+    sharedAssets: {
+      label: "Recursos compartilhados",
+      usedBy: "Recursos compartilhados · usados por {models}",
+      alsoUsedBy: "Recursos compartilhados · também usados por {models}",
+    },
     deleteImpact: {
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",

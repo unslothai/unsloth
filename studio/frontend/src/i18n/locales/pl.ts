@@ -10062,6 +10062,11 @@ export const pl = {
       deleting: "Usuwanie…",
       updating: "Aktualizowanie…",
     },
+    sharedAssets: {
+      label: "Zasoby współdzielone",
+      usedBy: "Zasoby współdzielone · używane przez {models}",
+      alsoUsedBy: "Zasoby współdzielone · używane także przez {models}",
+    },
     deleteImpact: {
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",

@@ -10010,6 +10010,11 @@ export const id = {
       deleting: "Menghapus…",
       updating: "Memperbarui…",
     },
+    sharedAssets: {
+      label: "Aset bersama",
+      usedBy: "Aset bersama · digunakan oleh {models}",
+      alsoUsedBy: "Aset bersama · juga digunakan oleh {models}",
+    },
     deleteImpact: {
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",

@@ -9708,6 +9708,11 @@ export const th = {
       deleting: "กำลังลบ…",
       updating: "กำลังอัปเดต…",
     },
+    sharedAssets: {
+      label: "ไฟล์ที่ใช้ร่วมกัน",
+      usedBy: "ไฟล์ที่ใช้ร่วมกัน · ใช้โดย {models}",
+      alsoUsedBy: "ไฟล์ที่ใช้ร่วมกัน · ใช้โดย {models} ด้วย",
+    },
     deleteImpact: {
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",

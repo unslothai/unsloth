@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Optional
@@ -154,6 +155,45 @@ def companion_dependents(
     return sorted(required.get((base_repo_id or "").strip().lower(), set()))
 
 
+# (scans, links, index): the cached and local listings both label rows from one cache state, so they share it.
+_shared_by_last: Optional[tuple[list[tuple], dict, dict[str, list[str]]]] = None
+_shared_by_lock = threading.Lock()
+
+
+def shared_by_index(cache_scans = None) -> dict[str, list[str]]:
+    """``{repo_id_lower: installed models that need it}``, the same dependents the delete guard checks."""
+    global _shared_by_last
+    try:
+        scans = cache_scans if cache_scans is not None else _account_scans()
+        links = companion_assets.read_companion_links()
+        with _shared_by_lock:
+            last = _shared_by_last
+        # Scan objects are reused until the cache changes, so identity says the cache is the same.
+        if (
+            last is not None
+            and len(last[0]) == len(scans)
+            and all(
+                a is b and repos is getattr(b, "repos", None)
+                for (a, repos), b in zip(last[0], scans)
+            )
+            and last[1] == links
+        ):
+            return last[2]
+        required = companion_assets.required_companion_bases(scans)
+    except Exception as exc:  # noqa: BLE001 -- the label is a hint, never a reason to fail the listing
+        logger.debug(f"Could not resolve shared-asset dependents: {exc}")
+        return {}
+    index = {key: sorted(holders) for key, holders in required.items() if holders}
+    with _shared_by_lock:
+        _shared_by_last = ([(scan, getattr(scan, "repos", None)) for scan in scans], links, index)
+    return index
+
+
+def shared_by_for(index: dict[str, list[str]], repo_id: Optional[str]) -> list[str]:
+    key = (repo_id or "").strip().lower()
+    return [h for h in index.get(key, []) if h.strip().lower() != key]
+
+
 def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     from hub.services.models.deletion import _variant_is_a_required_companion_asset as _impl
     return _impl(repo_id, variant)
@@ -223,8 +263,13 @@ def _delete_impact_blocking(
 ) -> dict:
     scans = _account_scans()
     by_id = _repos_by_id(scans)
-    key = repo_id.strip().lower()
-    all_copies = by_id.get(key, [])
+    # A base listed from its artifact mirror's copy is that copy, not a second model using it.
+    mirror_id = (
+        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
+    )
+    target_ids = [repo_id, mirror_id or repo_id]
+    stored_id = target_ids[-1]
+    all_copies = by_id.get(stored_id.strip().lower(), [])
     from hub.utils.gguf_sources import cached_gguf_action_path
 
     cache_path = cached_gguf_action_path(repo_id, variant, cache_path, preferred_path)
@@ -235,7 +280,7 @@ def _delete_impact_blocking(
 
         root = resolve_delete_target_root(
             "model",
-            repo_id,
+            stored_id,
             cache_path,
             {Path(repo.repo_path).parent.resolve() for repo in all_copies},
         )
@@ -264,7 +309,8 @@ def _delete_impact_blocking(
                 removes_last_checkpoint = False
                 break
 
-    ignore = [repo_id] if removes_last_checkpoint else []
+    # Only the stored copy goes: an upstream install beside a mirror still needs its companions.
+    ignore = [stored_id] if removes_last_checkpoint else []
     required_after = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore)
 
     own_bases = companion_assets.required_companion_bases(
@@ -288,11 +334,6 @@ def _delete_impact_blocking(
             freeable.append(entry)
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
-    # A base listed from its artifact mirror's copy is that copy, not a second user of it.
-    mirror_id = (
-        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
-    )
-    target_ids = [repo_id, mirror_id or repo_id]
     blocked_by = (
         companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
         if companion_assets.is_companion_base(repo_id)

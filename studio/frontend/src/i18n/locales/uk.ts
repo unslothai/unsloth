@@ -10051,6 +10051,11 @@ export const uk = {
       deleting: "Видалення…",
       updating: "Оновлення…",
     },
+    sharedAssets: {
+      label: "Спільні ресурси",
+      usedBy: "Спільні ресурси · використовуються в {models}",
+      alsoUsedBy: "Спільні ресурси · використовуються також у {models}",
+    },
     deleteImpact: {
       namesPair: "{first} і {second}",
       namesMore: "{first}, {second} і ще {count}",

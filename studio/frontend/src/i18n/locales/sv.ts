@@ -9850,6 +9850,11 @@ export const sv = {
       deleting: "Tar bort…",
       updating: "Uppdaterar…",
     },
+    sharedAssets: {
+      label: "Delade resurser",
+      usedBy: "Delade resurser · används av {models}",
+      alsoUsedBy: "Delade resurser · används även av {models}",
+    },
     deleteImpact: {
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",

@@ -33,6 +33,8 @@ import {
   pinCoversId,
   usePinnedModelsStore,
 } from "@/features/model-picker";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
@@ -63,6 +65,7 @@ import type {
   DiscoverRow,
   LocalInventoryRow,
 } from "../types";
+import { joinNames } from "./delete-impact";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
 import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
@@ -253,7 +256,9 @@ function CatalogRow({
   label,
   children,
   variant = "flat",
+  indented = false,
 }: {
+  indented?: boolean;
   selected: boolean;
   tooltip?: ReactNode;
   onClick: () => void;
@@ -285,7 +290,9 @@ function CatalogRow({
       onPointerEnter={arm}
       onFocusCapture={armFromFocus}
       className={cn(
-        "group/row relative w-full select-none overflow-hidden text-left",
+        "group/row relative select-none overflow-hidden text-left",
+        // A child row steps in as a whole card, so it reads as part of the row above.
+        indented ? "ml-6 w-[calc(100%-1.5rem)]" : "w-full",
         card
           ? "hub-result-row flex h-full items-center rounded-2xl px-4"
           : "catalog-row block rounded-md pl-3 pr-2.5 py-2.5",
@@ -388,6 +395,7 @@ export function buildRowStatusTooltip({
   isAdapter,
   isAvailableOnDevice,
   isSharedAsset,
+  sharedBy = [],
   partialRepoId,
   downloading = false,
   unsupported,
@@ -398,6 +406,7 @@ export function buildRowStatusTooltip({
   isAdapter?: boolean;
   isAvailableOnDevice?: boolean;
   isSharedAsset?: boolean;
+  sharedBy?: readonly string[];
   partialRepoId?: string;
   downloading?: boolean;
   unsupported?: boolean;
@@ -438,7 +447,14 @@ export function buildRowStatusTooltip({
   } else if (isSharedAsset) {
     lines.push(
       <TooltipLegendRow key="asset" toneClass="bg-status-asset">
-        Shared assets. Supporting files used by compatible models.
+        {sharedBy.length > 0 ? (
+          <>
+            Shared assets. Supporting files used by{" "}
+            <span className="font-medium">{joinNames([...sharedBy])}</span>.
+          </>
+        ) : (
+          "Shared assets. Supporting files used by compatible models."
+        )}
       </TooltipLegendRow>,
     );
   } else if (isAvailableOnDevice) {
@@ -603,11 +619,14 @@ export const InventoryRow = memo(function InventoryRow({
   onSelect,
   onChange,
   onConfigure,
+  nestedUnder = null,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
   isDataset: boolean;
   dimmed: boolean;
+  /** Repo id of the row this one sits under, when shown as its child. */
+  nestedUnder?: string | null;
   deviceType: string | null;
   compact?: boolean;
   showFormatDot?: boolean;
@@ -646,14 +665,34 @@ export const InventoryRow = memo(function InventoryRow({
     vllmAvailable,
     vllmPlatform,
   ]);
+  const t = useT();
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const title = row.kind === "cache" ? row.repo : row.title;
 
-  const subLabel = row.owner;
+  const sharedBy = row.companionPrefetch ? (row.sharedBy ?? []) : [];
+  const nested = Boolean(nestedUnder);
+  // The model above is already named by its own row, so a nested label names only the others.
+  const otherUsers = sharedBy.filter(
+    (id) => id.toLowerCase() !== nestedUnder?.toLowerCase(),
+  );
+  const subLabel =
+    sharedBy.length === 0
+      ? row.owner
+      : otherUsers.length === 0
+        ? t("composerModelPicker.sharedAssets.label")
+        : t(
+            nested
+              ? "composerModelPicker.sharedAssets.alsoUsedBy"
+              : "composerModelPicker.sharedAssets.usedBy",
+            { models: joinNames(otherUsers.map((id) => id.slice(id.indexOf("/") + 1))) },
+          );
+  // Shared assets show their size like the cached rows beside them, since size is why they get deleted.
   const trailing =
-    row.kind === "local" && row.updatedAt
-      ? formatLocalUpdated(row.updatedAt)
-      : null;
+    row.kind === "local" && row.companionPrefetch && row.bytes
+      ? formatBytes(row.bytes)
+      : row.kind === "local" && row.updatedAt
+        ? formatLocalUpdated(row.updatedAt)
+        : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -680,21 +719,28 @@ export const InventoryRow = memo(function InventoryRow({
     isAdapter: showFormatDot && row.modelFormat === "adapter",
     isAvailableOnDevice: !row.partial,
     isSharedAsset: row.companionPrefetch,
+    sharedBy,
     partialRepoId,
     downloading,
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
   });
+  // Shared assets are parts of another model, not a format a user picks.
   const formatLabel =
-    row.modelFormat === "gguf"
+    row.companionPrefetch
+      ? null
+      : row.modelFormat === "gguf"
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
         : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
           ? "Safetensors"
           : null;
-  const paramLabel = useMemo(() => paramLabelFromId(title), [title]);
-  const quantLabel = row.formatVariant?.trim() || null;
+  const paramLabel = useMemo(
+    () => (row.companionPrefetch ? null : paramLabelFromId(title)),
+    [row.companionPrefetch, title],
+  );
+  const quantLabel = row.companionPrefetch ? null : row.formatVariant?.trim() || null;
 
   const metaChips =
     !isDataset && (formatLabel || paramLabel || quantLabel) ? (
@@ -822,7 +868,14 @@ export const InventoryRow = memo(function InventoryRow({
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",
           // Datasets have no companion base repo, so only models get a preview.
-          impact: isDataset ? undefined : { repoId: deletableRepoId },
+          impact: isDataset
+            ? undefined
+            : {
+                repoId: deletableRepoId,
+                // Same scope as onConfirm below, so the preview counts this copy only.
+                cachePath:
+                  row.kind === "cache" ? (row.cachePath ?? undefined) : undefined,
+              },
           description: (
             <>
               This will remove{" "}
@@ -927,6 +980,7 @@ export const InventoryRow = memo(function InventoryRow({
         tooltip={tooltip}
         label={title}
         onClick={handleClick}
+        indented={nested}
       >
         <div
           className={cn(
@@ -996,6 +1050,7 @@ export const InventoryRow = memo(function InventoryRow({
       tooltip={tooltip}
       label={title}
       onClick={handleClick}
+      indented={nested}
     >
       <div
         className={cn(

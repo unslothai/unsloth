@@ -9436,6 +9436,11 @@ export const zhCN = {
       deleting: "正在删除…",
       updating: "正在更新…",
     },
+    sharedAssets: {
+      label: "共享资源",
+      usedBy: "共享资源 · 由 {models} 使用",
+      alsoUsedBy: "共享资源 · 也由 {models} 使用",
+    },
     deleteImpact: {
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",

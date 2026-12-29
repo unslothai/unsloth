@@ -9972,6 +9972,11 @@ export const fa = {
       deleting: "در حال حذف…",
       updating: "در حال به‌روزرسانی…",
     },
+    sharedAssets: {
+      label: "دارایی‌های مشترک",
+      usedBy: "دارایی‌های مشترک · مورد استفادهٔ {models}",
+      alsoUsedBy: "دارایی‌های مشترک · همچنین مورد استفادهٔ {models}",
+    },
     deleteImpact: {
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",

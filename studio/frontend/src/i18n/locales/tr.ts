@@ -9999,6 +9999,11 @@ export const tr = {
       deleting: "Siliniyor…",
       updating: "Güncelleniyor…",
     },
+    sharedAssets: {
+      label: "Paylaşılan varlıklar",
+      usedBy: "Paylaşılan varlıklar · {models} tarafından kullanılıyor",
+      alsoUsedBy: "Paylaşılan varlıklar · {models} tarafından da kullanılıyor",
+    },
     deleteImpact: {
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",

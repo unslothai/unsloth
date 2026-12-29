@@ -10003,6 +10003,11 @@ export const vi = {
       deleting: "Đang xóa…",
       updating: "Đang cập nhật…",
     },
+    sharedAssets: {
+      label: "Tài nguyên dùng chung",
+      usedBy: "Tài nguyên dùng chung · được {models} sử dụng",
+      alsoUsedBy: "Tài nguyên dùng chung · cũng được {models} sử dụng",
+    },
     deleteImpact: {
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",

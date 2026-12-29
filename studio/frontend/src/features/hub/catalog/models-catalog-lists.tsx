@@ -49,6 +49,11 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
+  type NestableInventoryItem,
+  splitPinnedWithSharedAssets,
+  withListedUserNames,
+} from "./shared-assets";
+import {
   CATALOG_COLUMN_GAP_PX,
   InventoryRow,
   VirtualRows,
@@ -305,10 +310,10 @@ export function DownloadedList({
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
   const inventoryItems = useMemo<InventoryItem[]>(() => {
-    const merged: InventoryItem[] = [
+    const merged = withListedUserNames([
       ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
       ...localRows.map((row) => ({ variant: "local" as const, row })),
-    ];
+    ]);
     // Pinned rows order by pin recency, not the active sort.
     const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);
     const pinRank = (item: InventoryItem) => {
@@ -368,7 +373,17 @@ export function DownloadedList({
       }).length,
     [inventoryItems, pinnedIds, isDataset],
   );
-  const pinnedItems = inventoryItems.slice(0, pinnedCount);
+  const { pinned: pinnedItems, unpinned: unpinnedItems } = useMemo(
+    () =>
+      // A search ranks matches first, so a matching row never moves under a dimmed model.
+      inventoryTokens.length > 0
+        ? {
+            pinned: inventoryItems.slice(0, pinnedCount),
+            unpinned: inventoryItems.slice(pinnedCount),
+          }
+        : splitPinnedWithSharedAssets(inventoryItems, pinnedCount),
+    [inventoryItems, pinnedCount, inventoryTokens],
+  );
   // By cell: formats of a repo share a pin id; no datasets, as pin keys lack repo type.
   const pinIdByRow = new Map<string, string>();
   for (const item of pinnedItems) {
@@ -388,7 +403,6 @@ export function DownloadedList({
       usePinnedModelsStore.getState().moveRepoPinned(from, target, drop.edge);
     },
   });
-  const unpinnedItems = inventoryItems.slice(pinnedCount);
   const [virtualRowsWrapper, setVirtualRowsWrapper] =
     useState<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
@@ -419,8 +433,10 @@ export function DownloadedList({
   const pinnedRowHeightPx = Math.round(rowHeightPx * pinnedScale);
   const pinnedCellHeightPx = Math.round(cellHeightPx * pinnedScale);
   const pinnedColumnGapPx = Math.round(CATALOG_COLUMN_GAP_PX * pinnedScale);
-  const renderInventoryRow = (item: InventoryItem) => (
+  const renderInventoryRow = (item: NestableInventoryItem) => (
     <InventoryRow
+      // Two columns can place the row beside its model rather than under it.
+      nestedUnder={columns === 1 ? (item.nestedUnder ?? null) : null}
       row={item.row}
       selected={selectedId === item.row.id}
       isDataset={isDataset}

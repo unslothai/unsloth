@@ -38,7 +38,7 @@ export function useDeleteImpact(
   return impact;
 }
 
-function joinNames(names: string[]): string {
+export function joinNames(names: string[]): string {
   if (names.length < 2) return names.join("");
   if (names.length === 2) {
     return translate("composerModelPicker.deleteImpact.namesPair", { first: names[0], second: names[1] });
