@@ -207,6 +207,7 @@ import {
   localCompactionTrigger,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
+import { requestHoldsPaste } from "../utils/pasted-text";
 import {
   chatAutoCompactPercent,
   localAutoCompactPercent,
@@ -5066,6 +5067,7 @@ async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
   characterRun: Pick<CharacterRun, "assistant" | "researchSystem"> | null,
+  messages: Parameters<typeof userTexts>[0],
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
@@ -5185,6 +5187,7 @@ async function deepResearchRunSettings(
       blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
     },
     ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
+    ...(requestHoldsPaste(userTexts(messages)) ? { pastedText: true } : {}),
   };
 }
 
@@ -5506,6 +5509,7 @@ export function createOpenAIStreamAdapter(
           runtime,
           resolvedThreadId,
           characterRun,
+          messages,
           readThreadRecord,
         );
         if (transitionSignal.aborted) return;
@@ -8195,7 +8199,7 @@ export function createOpenAIStreamAdapter(
                         requestPayload,
                         ...(deepResearchArmed
                           ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, characterRun, readThreadRecord,
+                              runtime, resolvedThreadId!, characterRun, survivingMessages, readThreadRecord,
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),

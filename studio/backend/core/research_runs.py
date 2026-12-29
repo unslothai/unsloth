@@ -80,7 +80,13 @@ from core.research.citations import (
     _trim_url_tail,
     _validate_report,
 )
-from core.research.language import names_english, own_words
+from core.research.language import (
+    is_all_english,
+    names_english,
+    own_request,
+    own_words,
+    request_turns,
+)
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
@@ -89,12 +95,14 @@ from core.research.prompts import (
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
     _NO_REPLY_PROMPT,
+    _OWN_REQUEST_PROMPT,
     _PAGE_PART_LABEL,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _WISHES_PROMPT,
     _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
@@ -440,15 +448,38 @@ def _research_question_context(
     return question, json.dumps(turns, ensure_ascii = False), user_text
 
 
-def _language_prompt(run: dict, question: str, output: str) -> str:
+def _language_prompt(
+    run: dict,
+    question: str,
+    output: str,
+    *,
+    report: bool = False,
+) -> str:
     # A small model ignores "answer in English" when it plans a request in another language.
-    if names_english(str(run["config"].get("instructions") or "")):
+    english = names_english(str(run["config"].get("instructions") or ""))
+    wishes = report and not run["config"].get("pastedText")
+    if english and not wishes:
         return ""
-    _, earlier, typed = _research_question_context(
+    _, context, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
-    words = own_words(typed, question, json.loads(earlier)) if typed else ""
-    return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+    if not typed:
+        return ""
+    earlier = json.loads(context)
+    words = "" if english else own_words(typed, question, earlier)
+    prompt = _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+    if not wishes:
+        return prompt
+    turns = request_turns(typed, [] if "?" in typed else earlier, _asks_back)
+    asked = [own_request(turn) for turn in turns]
+    if not all(asked):
+        return prompt
+    if words or typed == question:
+        return prompt + _WISHES_PROMPT if asked == turns else prompt
+    said = "\n".join(asked)
+    if not is_all_english(said, question):
+        return ""
+    return _OWN_REQUEST_PROMPT.format(words = _shield_untrusted(said)) + _WISHES_PROMPT
 
 
 def _cut_messages(context: str) -> str:
@@ -4287,7 +4318,7 @@ class ResearchSupervisor:
             except (ValueError, json.JSONDecodeError):
                 continue
         language_prompt = await asyncio.to_thread(
-            _language_prompt, run, question, "the whole report"
+            _language_prompt, run, question, "the whole report", report = True
         )
         report_scaffold = (
             report_system

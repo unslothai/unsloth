@@ -92,6 +92,7 @@ class CreateResearchRun(BaseModel):
     recoveredGenerationId: str | None = None
     # Cancel the run once no tab has followed it for a while; stored in config to survive retry and restart.
     stopWhenUnattended: bool = False
+    pastedText: bool = False
 
     @field_validator("budgets", mode = "before")
     @classmethod
@@ -544,6 +545,7 @@ def _sanitize_config(
         "budgets": budgets,
         "websitePolicy": website_policy,
         "instructions": (payload.instructions or "").strip(),
+        **({"pastedText": True} if payload.pastedText else {}),
         # Stamped once so a run keeps its starting date past midnight or a settings change.
         "currentDate": current_date_prompt_line(request = http_request),
         "question": (payload.question or "").strip(),
