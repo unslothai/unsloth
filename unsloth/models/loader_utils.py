@@ -2379,6 +2379,7 @@ _LOAD_PROBE_MEMO = contextvars.ContextVar("_unsloth_load_probe_memo", default = 
 
 class _LoadMemo(dict):
     owner = None
+    runs_repo_code = False
 
 
 def _load_memo():
@@ -2396,6 +2397,7 @@ def _load_probe_memo_scope(fn):
             return fn(*args, **kwargs)
         memo = _LoadMemo()
         memo.owner = _threading.get_ident()
+        memo.runs_repo_code = bool(kwargs.get("trust_remote_code"))
         scope = _LOAD_PROBE_MEMO.set(memo)
         try:
             return fn(*args, **kwargs)
@@ -2460,6 +2462,75 @@ except ImportError:
     _ResolvedRevision = None
 
 
+def _cached_ref(model_name, revision, cache_dir):
+    """The commit each cache folder of a load holds for the ref, else None."""
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import repo_folder_name
+    from transformers.utils import hub
+
+    folders = {cache_dir}
+    if cache_dir is None:
+        # transformers 4 may read another folder (TRANSFORMERS_CACHE) than the download step.
+        folders = {
+            constants.HF_HUB_CACHE,
+            getattr(hub, "TRANSFORMERS_CACHE", constants.HF_HUB_CACHE),
+        }
+    commits = set()
+    for folder in folders:
+        repo = repo_folder_name(repo_id = model_name, repo_type = "model")
+        ref = os.path.join(os.path.expanduser(folder), repo, "refs", revision or "main")
+        with open(ref, encoding = "utf-8") as file:
+            commits.add(file.read().strip())
+    return commits.pop() if len(commits) == 1 else None
+
+
+def _older_resolved_revision(memo, model_name, revision, token, local_files_only, cache_dir):
+    """transformers < 5.18: the commit the Hub names, once the cache has it for the ref.
+
+    Until then a file is read by the branch: that read writes refs/ for later offline loads, and falls back to the
+    older cached commit if the Hub refuses the newer files.
+    """
+    if (
+        local_files_only
+        or _env_says_offline()
+        or not isinstance(model_name, str)
+        or not model_name
+        or _pinned_commit(revision) is not None
+        or os.path.exists(model_name)
+    ):
+        return revision
+    try:
+        commit = _pinned_commit(_cached_ref(model_name, revision, cache_dir))
+        unanswered = ("no_model_info", model_name, revision, token)
+        if commit is None or unanswered in memo:
+            return revision
+        from huggingface_hub import HfApi, constants
+
+        api = HfApi()
+    except Exception:
+        return revision
+    try:
+        ask = functools.partial(api.model_info, timeout = constants.HF_HUB_ETAG_TIMEOUT)
+        info = _load_model_info(model_name, revision, token, api = api, ask = ask)
+        if info.sha != commit:
+            return revision
+        files = [sibling.rfilename for sibling in info.siblings or ()]
+    except Exception as error:
+        memo[unanswered] = True
+        if getattr(getattr(error, "response", None), "status_code", None) in (401, 403, 404):
+            memo[("refused", *_model_info_key(api, model_name, revision, token))] = _copy_error(
+                error
+            )
+        return revision
+    whole = 0 < len(files) < _LISTING_TRUST_LIMIT
+    # transformers warns about new repo code only without a revision, and converts .bin weights only on "main".
+    if revision is None:
+        has_code = not whole or any(name.endswith(".py") for name in files)
+        return revision if memo.runs_repo_code and has_code else commit
+    has_safetensors = whole and any(name.endswith(".safetensors") for name in files)
+    return revision if revision == "main" and not has_safetensors else commit
+
+
 def _resolved_revision(
     model_name,
     revision,
@@ -2469,9 +2540,12 @@ def _resolved_revision(
 ):
     """Only for transformers `revision =` args: a ResolvedRevision equals "main", not None."""
     memo = _load_memo()
+    if memo is not None and _hub_resolve_revision is None:
+        return _older_resolved_revision(
+            memo, model_name, revision, token, local_files_only, cache_dir
+        )
     if (
         memo is None
-        or _hub_resolve_revision is None
         or not isinstance(model_name, str)
         or not model_name
         or isinstance(revision, _ResolvedRevision)
@@ -2645,7 +2719,7 @@ def _load_model_info(
     api = None,
     ask = None,
 ):
-    """model_info, asked once per load for a repo, ref and token; errors are not kept."""
+    """model_info, asked once per load for a repo, ref and token; an error is kept only if the Hub refused."""
     if api is None:
         from huggingface_hub import HfApi
         api = HfApi()
@@ -2656,6 +2730,9 @@ def _load_model_info(
     key = _model_info_key(api, repo_id, revision, token)
     if key in memo:
         return memo[key]
+    refused = memo.get(("refused", *key))
+    if refused is not None:
+        raise _copy_error(refused)
     info = ask(repo_id, revision = revision, token = token)
     sha, commit = getattr(info, "sha", None), _pinned_commit(revision)
     # huggingface_hub asks for a ResolvedRevision by its branch, which may have moved on.
@@ -2685,7 +2762,96 @@ def _load_repo_files(
     return [sibling.rfilename for sibling in siblings]
 
 
+def _lacks_more_chat_templates(
+    repo_id,
+    path_in_repo,
+    options,
+    api = None,
+):
+    # Only the chat template folder: any other missing path stays the Hub's own error.
+    if path_in_repo != "additional_chat_templates" or options.get("repo_type") not in (
+        None,
+        "model",
+    ):
+        return False
+    files = _load_repo_files(repo_id, options.get("revision"), options.get("token"), api = api)
+    return files is not None and not any(f.startswith(path_in_repo) for f in files)
+
+
+def _share_older_transformers_answers():
+    """transformers < 5.18 sends some or all requests of a load through these functions, not its shared object."""
+    try:
+        import huggingface_hub
+        from huggingface_hub.utils import EntryNotFoundError
+        from transformers import tokenization_utils_base
+        from transformers.utils import hub
+    except Exception:
+        return
+
+    def known_info(repo_id, **options):
+        if set(options) <= {"revision", "token"}:
+            api = huggingface_hub.HfApi()
+            return _load_memo().get(
+                _model_info_key(api, repo_id, options.get("revision"), options.get("token"))
+            )
+
+    def known_files(repo_id, **options):
+        if set(options) <= {"revision", "token"}:
+            return _load_repo_files(repo_id, **options)
+
+    def known_tree(
+        repo_id,
+        path_in_repo = None,
+        **options,
+    ):
+        return iter(()) if _lacks_more_chat_templates(repo_id, path_in_repo, options) else None
+
+    def known_missing(
+        repo_id,
+        filename,
+        *,
+        subfolder = None,
+        cache_dir = None,
+        **options,
+    ):
+        if options.get("force_download") or options.get("repo_type") not in (None, "model"):
+            return None
+        path = f"{subfolder}/{filename}" if subfolder else filename
+        # The Hub's own functions look for this note only behind a branch name.
+        if _cached_as_missing(repo_id, path, options.get("revision"), cache_dir):
+            raise EntryNotFoundError(f"{path} is not in {repo_id} at {options['revision']}")
+
+    def share(module, name, known):
+        ask = getattr(module, name, None)
+        if ask is None or getattr(ask, "_unsloth_one_listing", False):
+            return
+
+        @functools.wraps(ask)
+        def shared(*args, **options):
+            if _load_memo() is not None and not _env_says_offline():
+                try:
+                    answer = known(*args, **options)
+                except EntryNotFoundError:
+                    raise
+                except Exception:
+                    answer = None
+                if answer is not None:
+                    return answer
+            return ask(*args, **options)
+
+        shared._unsloth_one_listing = True
+        setattr(module, name, shared)
+
+    # The tokenizer's tag lookup imports model_info from huggingface_hub at each call.
+    share(huggingface_hub, "model_info", known_info)
+    share(tokenization_utils_base, "list_repo_files", known_files)
+    share(hub, "list_repo_tree", known_tree)
+    share(hub, "hf_hub_download", known_missing)
+
+
 def _share_transformers_model_info():
+    if _hub_resolve_revision is None:
+        _share_older_transformers_answers()
     try:
         from transformers.utils import hub
         api = hub.hf_api()
@@ -2726,13 +2892,8 @@ def _share_transformers_model_info():
             *args,
             **options,
         ):
-            # Only the chat template folder: any other missing path stays the Hub's own error.
-            if path_in_repo == "additional_chat_templates" and not args:
-                if options.get("repo_type") in (None, "model"):
-                    where = options.get("revision"), options.get("token")
-                    files = _load_repo_files(repo_id, *where, api = self)
-                    if files is not None and not any(f.startswith(path_in_repo) for f in files):
-                        return iter(())
+            if not args and _lacks_more_chat_templates(repo_id, path_in_repo, options, api = self):
+                return iter(())
             return super().list_repo_tree(repo_id, path_in_repo, *args, **options)
 
         def __reduce_ex__(self, protocol):
@@ -6937,10 +7098,10 @@ def _load_commit(
     memo = _load_memo()
     if memo is None or _env_says_offline():
         return None
-    resolved = _resolved_revision(model_name, revision, token, cache_dir = cache_dir)
-    if _ResolvedRevision is not None and isinstance(resolved, _ResolvedRevision):
-        return resolved.resolved
-    # transformers < 5.18 resolves no revision itself.
+    commit = _pinned_commit(_resolved_revision(model_name, revision, token, cache_dir = cache_dir))
+    if commit is not None:
+        return commit
+    # The Hub did not name the commit yet.
     key = ("load_commit", model_name, revision, token)
     if key not in memo:
         commit = _hub_live_commit(model_name, revision, token)
