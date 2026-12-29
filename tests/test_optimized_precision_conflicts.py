@@ -497,7 +497,7 @@ def test_modelscope_conflicts_do_not_download_weights(
     assert "config.json" in downloaded
     assert "adapter_config.json" in downloaded
     assert "configuration_custom.py" in downloaded
-    assert len(calls) == 1
+    assert all(patterns is not None for _, patterns in calls)
 
 
 def test_modelscope_adapter_with_network_share_base_is_refused(

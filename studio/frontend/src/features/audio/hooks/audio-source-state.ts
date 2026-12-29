@@ -14,50 +14,26 @@ export type AudioSourceStatus =
   | { phase: "error"; message: string }
   | { phase: "expired" };
 
-interface AudioSourcePreview {
-  key: string | null;
-  /** Local key of the just-uploaded file, so its late decode still lands. */
-  localKey?: string | null;
-  peaks: number[] | null;
-  durationS: number | null;
-  url: string | null;
-}
-
 interface AudioSourceState {
   status: AudioSourceStatus;
-  preview: AudioSourcePreview;
+  key: string | null;
 }
 
 type AudioSourceAction =
   | { type: "record-start"; now: number }
   | { type: "record-stop" }
-  | { type: "upload-start"; name: string; key: string }
+  | { type: "upload-start"; name: string }
   | { type: "upload-progress"; progress: number | null }
   | { type: "upload-done"; key: string }
   | { type: "load-start"; key: string }
   | { type: "load-done" }
-  | {
-      type: "preview";
-      key: string;
-      peaks: number[] | null;
-      durationS: number | null;
-      url: string | null;
-    }
-  | { type: "link"; key: string; url: string | null }
   | { type: "fail"; message: string }
   | { type: "expire" }
   | { type: "reset" };
 
-const EMPTY_PREVIEW: AudioSourcePreview = {
-  key: null,
-  peaks: null,
-  durationS: null,
-  url: null,
-};
-
 export const INITIAL_AUDIO_SOURCE_STATE: AudioSourceState = {
   status: { phase: "idle" },
-  preview: EMPTY_PREVIEW,
+  key: null,
 };
 
 /** Mirrors `CONVERT_EXPIRED_DETAIL` on the server. */
@@ -87,7 +63,7 @@ export function audioSourceReducer(
     case "upload-start":
       return {
         status: { phase: "uploading", name: action.name, progress: 0 },
-        preview: { ...EMPTY_PREVIEW, key: action.key },
+        key: null,
       };
     case "upload-progress":
       if (state.status.phase !== "uploading") return state;
@@ -102,48 +78,17 @@ export function audioSourceReducer(
         },
       };
     case "upload-done":
-      return {
-        status: { phase: "ready" },
-        preview: {
-          ...state.preview,
-          key: action.key,
-          localKey: state.preview.key?.startsWith("local:")
-            ? state.preview.key
-            : null,
-        },
-      };
+      return { status: { phase: "ready" }, key: action.key };
     case "load-start":
-      return {
-        status: { phase: "loading" },
-        preview: { ...EMPTY_PREVIEW, key: action.key },
-      };
+      return { status: { phase: "loading" }, key: action.key };
     case "load-done":
       return state.status.phase === "loading"
         ? { ...state, status: { phase: "ready" } }
         : state;
-    case "preview":
-      if (
-        state.preview.key !== action.key &&
-        state.preview.localKey !== action.key
-      )
-        return state;
-      return {
-        ...state,
-        preview: {
-          ...state.preview,
-          peaks: action.peaks,
-          durationS: action.durationS ?? state.preview.durationS,
-          url: action.url ?? state.preview.url,
-        },
-      };
-    case "link":
-      return state.preview.key === action.key
-        ? { ...state, preview: { ...state.preview, url: action.url } }
-        : state;
     case "fail":
       return { ...state, status: { phase: "error", message: action.message } };
     case "expire":
-      return { status: { phase: "expired" }, preview: EMPTY_PREVIEW };
+      return { status: { phase: "expired" }, key: null };
     case "reset":
       return INITIAL_AUDIO_SOURCE_STATE;
     default:

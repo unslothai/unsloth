@@ -387,8 +387,7 @@ def test_an_sdxl_file_diffusers_saves_in_two_spellings_keeps_its_strength(
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
 
 
-@pytest.mark.parametrize("spelling", ["lora_linear_layer", "peft"])
-def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spelling):
+def _tiny_clip():
     transformers = pytest.importorskip("transformers")
     config = transformers.CLIPTextConfig(
         vocab_size = 32,
@@ -398,9 +397,13 @@ def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spell
         num_attention_heads = 2,
         max_position_embeddings = 8,
     )
+    return transformers.CLIPTextModel(config)
+
+
+@pytest.mark.parametrize("spelling", ["lora_linear_layer", "peft"])
+def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spelling):
     pipe = _sdxl()
-    pipe.text_encoder = transformers.CLIPTextModel(config)
-    pipe.text_encoder_2 = transformers.CLIPTextModel(config)
+    pipe.text_encoder, pipe.text_encoder_2 = _tiny_clip(), _tiny_clip()
     names = {
         "unet.mid_block.attentions.0.proj_in": ("lora_A", "lora_B"),
         f"unet.{_SDXL_BLOCK}.attn1.to_q": ("lora.down", "lora.up"),
@@ -469,6 +472,311 @@ def test_a_mixed_dora_file_keeps_its_magnitudes_and_strength(tmp_path, family):
 )
 def test_only_files_diffusers_misreads_are_respelled(keys, misread):
     assert lf._diffusers_misreads(keys) is misread
+
+
+def flux2():
+    return _pipe(
+        "Flux2LoraLoaderMixin",
+        _model(
+            "Flux2Transformer2DModel",
+            patch_size = 1,
+            in_channels = 4,
+            num_layers = 1,
+            num_single_layers = 1,
+            attention_head_dim = 16,
+            num_attention_heads = 2,
+            joint_attention_dim = 32,
+            timestep_guidance_channels = 16,
+            axes_dims_rope = (4, 4, 4, 4),
+        ),
+    )
+
+
+def ideogram4():
+    return _pipe(
+        "Ideogram4LoraLoaderMixin",
+        _model(
+            "Ideogram4Transformer2DModel",
+            in_channels = 16,
+            num_layers = 1,
+            attention_head_dim = 16,
+            num_attention_heads = 2,
+            intermediate_size = 32,
+            adaln_dim = 16,
+            llm_features_dim = 16,
+            mrope_section = (4, 2, 2),
+        ),
+    )
+
+
+def lumina2():
+    return _pipe(
+        "Lumina2LoraLoaderMixin",
+        _model(
+            "Lumina2Transformer2DModel",
+            sample_size = 8,
+            in_channels = 4,
+            hidden_size = 32,
+            num_layers = 1,
+            num_refiner_layers = 1,
+            num_attention_heads = 2,
+            num_kv_heads = 2,
+            multiple_of = 8,
+            axes_dim_rope = (4, 4, 8),
+            axes_lens = (16, 16, 16),
+            cap_feat_dim = 16,
+        ),
+    )
+
+
+def hidream():
+    return _pipe(
+        "HiDreamImageLoraLoaderMixin",
+        _model(
+            "HiDreamImageTransformer2DModel",
+            patch_size = 2,
+            in_channels = 4,
+            out_channels = 4,
+            num_layers = 1,
+            num_single_layers = 1,
+            attention_head_dim = 8,
+            num_attention_heads = 2,
+            caption_channels = [16, 16],
+            text_emb_dim = 16,
+            num_routed_experts = 2,
+            num_activated_experts = 2,
+            axes_dims_rope = (4, 2, 2),
+            max_resolution = (32, 32),
+            llama_layers = (0,),
+        ),
+    )
+
+
+_OWN_NAMES = {
+    "chroma": flux1,
+    "flux.1": flux1,
+    "flux.2-dev": flux2,
+    "flux.2-klein": flux2,
+    FLUX3: flux3,
+    "hidream-i1": hidream,
+    "ideogram-4": ideogram4,
+    "lumina-2": lumina2,
+    "qwen-image": qwen,
+    "qwen-image-2.1": qwen21,
+    "qwen-image-edit": qwen,
+    "qwen-image-layered": qwen,
+    "sdxl": _sdxl,
+    "z-image": zimage,
+}
+
+
+def _own_names_file(pipe, spelling, alpha, family):
+    root = "unet" if family == "sdxl" else "transformer"
+    down, up = spelling
+    state, want = {}, {}
+    for i, (module, layer) in enumerate(pipe.transformer.named_modules()):
+        if not isinstance(layer, torch.nn.Linear) or ".0." not in module:
+            continue
+        a, b = _pair(layer.in_features, layer.out_features, i)
+        stem = f"{root}.{module}"
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = a, b
+        state[f"{stem}.alpha"] = torch.tensor(alpha)
+        want[module] = (alpha or RANK) / RANK * (b @ a)
+    return state, want
+
+
+def _assert_changes(pipe, want):
+    got = {name: s * (b @ a) for name, (a, b, s) in _adapters(pipe).items()}
+    assert sorted(got) == sorted(want)
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 2.0, 8.0])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
+@pytest.mark.parametrize("family", sorted(_OWN_NAMES))
+def test_diffusers_names_with_alpha_reach_every_layer_at_their_strength(
+    tmp_path, family, spelling, alpha
+):
+    if alpha == 0.0 and family in ("flux.1", "chroma") and spelling[0] == "lora.down":
+        pytest.skip("diffusers reads alpha 0 as strength 0 here")
+    pipe = _OWN_NAMES[family]()
+    state, want = _own_names_file(pipe, spelling, alpha, family)
+    assert len(want) > 3
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "qwen-image", "z-image"])
+def test_text_encoder_layers_with_alpha_do_not_stop_the_transformer(tmp_path, family):
+    pipe = _OWN_NAMES[family]()
+    state, want = _own_names_file(pipe, ("lora_A", "lora_B"), 2.0, family)
+    stem = "text_encoder.layers.0.self_attn.q_proj"
+    state[f"{stem}.lora_A.weight"], state[f"{stem}.lora_B.weight"] = _pair(16, 16, 90)
+    state[f"{stem}.alpha"] = torch.tensor(2.0)
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
+@pytest.mark.parametrize(
+    "family", ["flux.2-klein", "qwen-image", "qwen-image-2.1", "sdxl", "z-image"]
+)
+def test_half_a_layer_with_alpha_does_not_stop_the_whole_ones(tmp_path, family, spelling, missing):
+    pipe = _OWN_NAMES[family]()
+    state, want = _own_names_file(pipe, spelling, 2.0, family)
+    module = next(iter(want))
+    del want[module]
+    root = "unet" if family == "sdxl" else "transformer"
+    del state[f"{root}.{module}.{spelling[missing]}.weight"]
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
+def test_an_sdxl_file_with_alpha_scales_each_text_encoder(tmp_path):
+    pipe = _sdxl()
+    pipe.text_encoder, pipe.text_encoder_2 = _tiny_clip(), _tiny_clip()
+    state, want = _own_names_file(pipe, ("lora_A", "lora_B"), 2.0, "sdxl")
+    encoders = {}
+    for i, (root, alpha) in enumerate((("text_encoder", 1.0), ("text_encoder_2", 8.0))):
+        name = next(n for n, _ in getattr(pipe, root).named_modules() if n.endswith("q_proj"))
+        a, b = _pair(16, 16, 70 + i)
+        state[f"{root}.{name}.lora_A.weight"], state[f"{root}.{name}.lora_B.weight"] = a, b
+        state[f"{root}.{name}.alpha"] = torch.tensor(alpha)
+        encoders[root] = (name, alpha / RANK * (b @ a))
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", "sdxl")
+    _assert_changes(pipe, want)
+    for root, (name, delta) in encoders.items():
+        layer = getattr(pipe, root).get_submodule(name)
+        got = layer.scaling["x"] * (layer.lora_B["x"].weight @ layer.lora_A["x"].weight)
+        torch.testing.assert_close(got.detach(), delta, rtol = 1e-4, atol = 1e-5)
+
+
+def test_a_picture_with_diffusers_names_and_alpha_is_the_picture_of_the_reference_names(
+    tmp_path, monkeypatch
+):
+    if not hasattr(diffusers, "QwenImage21Pipeline"):
+        pytest.skip("this diffusers has no Qwen-Image-2.1")
+    from test_diffusion_cache_root_change_offline import _tiny_qwen21
+
+    from core.inference import diffusion, diffusion_lora
+
+    monkeypatch.setattr(diffusion_lora, "loras_dir", lambda: tmp_path)
+    monkeypatch.setattr(diffusion_lora, "_scan_folder_roots", lambda: [])
+    root = tmp_path / "Qwen-Image-2.1-Turbo"
+    pipe = _tiny_qwen21()
+    pipe.save_pretrained(str(root))
+    stem = "transformer_blocks.0.attn.to_q"
+    rows, cols = pipe.transformer.get_submodule(stem).weight.shape
+    a, b = _pair(cols, rows, 7)
+    for name, prefix in (("prefixed", "transformer"), ("reference", "diffusion_model")):
+        _save(
+            tmp_path,
+            {
+                f"{prefix}.{stem}.lora_A.weight": a,
+                f"{prefix}.{stem}.lora_B.weight": b,
+                f"{prefix}.{stem}.alpha": torch.tensor(2.0),
+            },
+            f"{name}.safetensors",
+        )
+
+    backend = diffusion.DiffusionBackend()
+    monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda *a, **k: ("cpu", torch.float32))
+
+    def picture(loras):
+        return backend.generate(
+            prompt = "snow", width = 256, height = 256, steps = 2, guidance = 1.0, seeds = [70], loras = loras
+        )["images"][0].tobytes()
+
+    try:
+        backend.load_pipeline(str(root), model_kind = "pipeline", local_files_only = True)
+        plain = picture([])
+        reference = picture([("reference", 1.0)])
+        assert reference != plain
+        assert picture([("prefixed", 1.0)]) == reference
+        assert picture([]) == plain
+    finally:
+        backend.unload()
+
+
+def _flux2_file(lead, spelling, alpha, native):
+    down, up = spelling
+    pipe = flux2()
+    file, want = {}, {}
+
+    def put(stem, modules, i):
+        layers = [pipe.transformer.get_submodule(m) for m in modules]
+        a, b = _pair(layers[0].in_features, sum(x.out_features for x in layers), 500 + i)
+        file[f"{lead}{stem}.{down}.weight"], file[f"{lead}{stem}.{up}.weight"] = a, b
+        if alpha is not None:
+            file[f"{lead}{stem}.alpha"] = torch.tensor(alpha)
+        for module, rows in zip(modules, b.split([x.out_features for x in layers])):
+            want[module] = (alpha or RANK) / RANK * (rows @ a)
+
+    block, single = "transformer_blocks.0", "single_transformer_blocks.0"
+    names = {
+        "double_blocks.0.img_attn.qkv": [f"{block}.attn.to_{c}" for c in "qkv"],
+        "double_blocks.0.txt_attn.qkv": [f"{block}.attn.add_{c}_proj" for c in "qkv"],
+        "double_blocks.0.img_mlp.2": [f"{block}.ff.linear_out"],
+        "single_blocks.0.linear1": [f"{single}.attn.to_qkv_mlp_proj"],
+        "single_blocks.0.linear2": [f"{single}.attn.to_out"],
+        "double_stream_modulation_img.lin": ["double_stream_modulation_img.linear"],
+        "img_in": ["x_embedder"],
+        "final_layer.linear": ["proj_out"],
+    }
+    if not native:
+        names = {module: [module] for modules in names.values() for module in modules}
+    for i, (stem, modules) in enumerate(names.items()):
+        put(stem, modules, i)
+    return pipe, file, want
+
+
+@pytest.mark.parametrize("alpha", [None, 0.0, 2.0, 8.0])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora_down", "lora_up")])
+@pytest.mark.parametrize(
+    "lead, native",
+    [("diffusion_model.", True), ("base_model.model.", True), ("", True), ("", False)],
+)
+@pytest.mark.parametrize("family", ["flux.2-klein", "flux.2-dev"])
+def test_every_flux2_spelling_reaches_every_layer(tmp_path, family, lead, native, spelling, alpha):
+    pipe, file, want = _flux2_file(lead, spelling, alpha, native)
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", family)
+    _assert_changes(pipe, want)
+
+
+def test_a_flux2_file_diffusers_reads_loads_by_path(tmp_path, monkeypatch):
+    seen = []
+    real = lf._load_lora_weights
+    monkeypatch.setattr(lf, "_load_lora_weights", lambda p, s, n: (seen.append(s), real(p, s, n)))
+    for lead, native in (("diffusion_model.", True), ("transformer.", False)):
+        pipe, file, want = _flux2_file(lead, ("lora_A", "lora_B"), None, native)
+        path = _save(tmp_path, file)
+        lf.load_adapter(pipe, path, "x", "flux.2-klein")
+        _assert_changes(pipe, want)
+        assert seen.pop() == path
+
+
+_OWN = ["transformer.a.lora_A.weight", "transformer.a.lora_B.weight"]
+
+
+@pytest.mark.parametrize(
+    "family, keys, misread",
+    [
+        ("qwen-image", [*_OWN, "transformer.a.alpha"], True),
+        ("sdxl", ["unet.a.lora.down.weight", "unet.a.lora.up.weight", "unet.a.alpha"], True),
+        ("qwen-image", [*_OWN, "text_encoder.b.alpha"], True),
+        ("flux.1", [*_OWN, "transformer.a.alpha"], False),
+        ("chroma", [*_OWN, "transformer.a.alpha"], False),
+        ("qwen-image", _OWN, False),
+        ("qwen-image", [*_OWN, "transformer.b.alpha"], False),
+        ("qwen-image", [*_OWN, "transformer.b.lora_A.weight", "transformer.b.alpha"], True),
+        ("qwen-image", ["diffusion_model.a.lora_A.weight", "diffusion_model.a.alpha"], False),
+        ("qwen-image", ["lora_unet_a.lora_down.weight", "lora_unet_a.alpha"], False),
+    ],
+)
+def test_only_alphas_diffusers_misreads_are_folded_in(family, keys, misread):
+    assert lf._alpha_misread(keys, family) is misread
 
 
 _KOHYA_Q = {
@@ -660,6 +968,132 @@ def test_flux3_non_diffusers_files_reach_every_layer(tmp_path, layout):
     lf.load_adapter(got, path, "x", FLUX3)
     _assert_same(_adapters(got), want)
     assert len(want) == len(_FLUX3_BFL)
+
+
+_FLUX3_BLOCKS = [stem[: -len("q_proj")] for stem in _FLUX3_BFL if stem.endswith("q_proj")]
+
+
+def _flux3_fused_file(
+    lead,
+    spelling,
+    alpha = None,
+):
+    down, up = spelling
+    file, pairs = {}, {}
+
+    def put(stem, a, b):
+        name = "lora_unet_" + stem.replace(".", "_") if lead == "lora_unet_" else lead + stem
+        file[f"{name}.{down}.weight"], file[f"{name}.{up}.weight"] = a, b
+        if alpha is not None:
+            file[f"{name}.alpha"] = torch.tensor(alpha)
+
+    for i, block in enumerate(_FLUX3_BLOCKS):
+        a, b = _pair(16, 48, 200 + i)
+        put(block + "qkv", a, b)
+        for name, rows in zip("qkv", b.chunk(3)):
+            pairs[f"{block}{name}_proj"] = (a.clone(), rows.clone())
+        for j, (leaf, in_f, out_f) in enumerate((("attn_out", 16, 16), ("mlp_in", 16, 96))):
+            pairs[block + leaf] = _pair(in_f, out_f, 300 + 10 * i + j)
+            put(block + leaf, *pairs[block + leaf])
+    return file, pairs
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
+@pytest.mark.parametrize("alpha", [None, 0.0, 2.0, 8.0])
+@pytest.mark.parametrize(
+    "lead, spelling",
+    [
+        ("diffusion_model.", ("lora_down", "lora_up")),
+        ("diffusion_model.", ("lora_A", "lora_B")),
+        ("model.diffusion_model.", ("lora_A", "lora_B")),
+        ("lora_unet_", ("lora_down", "lora_up")),
+    ],
+)
+def test_a_flux3_qkv_layer_is_the_same_adapter_as_separate_layers(
+    tmp_path, lead, spelling, alpha, family
+):
+    file, pairs = _flux3_fused_file(lead, spelling, alpha)
+    want = _load_expected(tmp_path, _flux3_expected(pairs, (alpha or RANK) / RANK))
+    pipe = flux3()
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", family)
+    got = _adapters(pipe)
+    _assert_same(got, want)
+    assert len(want) == 5 * len(_FLUX3_BLOCKS)
+    for i, block in enumerate(_FLUX3_BLOCKS):
+        a, b = _pair(16, 48, 200 + i)
+        layers = [got[lf.flux3_module_name(f"{block}{name}_proj")[0]] for name in "qkv"]
+        whole = torch.cat([up for _, up, _ in layers]) @ layers[0][0]
+        assert torch.equal(whole, ((alpha or RANK) / RANK * b) @ a)
+
+
+@pytest.mark.parametrize("alpha, rslora", [(8, False), (8, True), (0, False)])
+@pytest.mark.parametrize("fused", [True, False])
+@pytest.mark.parametrize("lead", ["diffusion_model.", "model.diffusion_model."])
+def test_flux3_alpha_pattern_in_the_names_of_the_file_sets_the_strength(
+    tmp_path, lead, fused, alpha, rslora
+):
+    a, b = _pair(16, 48, 95)
+    block = "single_blocks.0."
+    layers = {"qkv": b} if fused else {f"{c}_proj": rows for c, rows in zip("qkv", b.chunk(3))}
+    file = {}
+    for layer, up in layers.items():
+        file[f"{lead}{block}{layer}.lora_A.weight"] = a.clone()
+        file[f"{lead}{block}{layer}.lora_B.weight"] = up.contiguous()
+    patterns = {block + layer: alpha for layer in layers}
+    config = {"r": RANK, "lora_alpha": RANK, "use_rslora": rslora, "alpha_pattern": patterns}
+    saved = json.dumps({f"transformer.{k}": v for k, v in config.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(file, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    pipe = flux3()
+    lf.load_adapter(pipe, path, "x", FLUX3)
+    scale = alpha / RANK ** (0.5 if rslora else 1)
+    want = {
+        f"single_transformer_blocks.0.attn.to_{c}": scale * rows @ a
+        for c, rows in zip("qkv", b.chunk(3))
+    }
+    _assert_changes(pipe, want)
+
+
+def test_a_flux3_file_with_qkv_and_separate_layers_loads_both(tmp_path):
+    file, pairs = _flux3_fused_file("diffusion_model.", ("lora_down", "lora_up"), 2.0)
+    block = "single_blocks.0."
+    for part in ("lora_down.weight", "lora_up.weight", "alpha"):
+        del file[f"diffusion_model.{block}qkv.{part}"]
+    for name, target in zip("qkv", ("to_q", "to_k", "to_v")):
+        a, b = pairs[f"{block}{name}_proj"]
+        stem = f"transformer.single_transformer_blocks.0.attn.{target}"
+        file[f"{stem}.lora_A.weight"], file[f"{stem}.lora_B.weight"] = a, b
+        file[f"{stem}.alpha"] = torch.tensor(2.0)
+    want = _load_expected(tmp_path, _flux3_expected(pairs, 2.0 / RANK))
+    pipe = flux3()
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", FLUX3)
+    _assert_same(_adapters(pipe), want)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "diffusion_model.single_blocks.0.k_proj.lora_A.weight",
+        "diffusion_model.single_blocks.0.k_proj.lora_down.weight",
+        "transformer.single_transformer_blocks.0.attn.to_k.lora_A.weight",
+    ],
+)
+def test_a_flux3_layer_adapted_twice_is_refused(tmp_path, other):
+    a, b = _pair(16, 48, 92)
+    stem = "diffusion_model.single_blocks.0.qkv"
+    up = other.replace("lora_A", "lora_B").replace("lora_down", "lora_up")
+    file = {f"{stem}.lora_A.weight": a, f"{stem}.lora_B.weight": b, other: a.clone()}
+    file[up] = b[:16].clone()
+    with pytest.raises(lf.LoraFileError, match = "already adapts"):
+        lf.load_adapter(flux3(), _save(tmp_path, file), "x", FLUX3)
+
+
+def test_a_flux3_qkv_layer_that_is_not_three_equal_parts_is_refused(tmp_path):
+    a, b = _pair(16, 46, 93)
+    stem = "diffusion_model.single_blocks.0.qkv"
+    path = _save(tmp_path, {f"{stem}.lora_A.weight": a, f"{stem}.lora_B.weight": b})
+    with pytest.raises(lf.LoraFileError, match = "46 rows cannot be split"):
+        lf.load_adapter(flux3(), path, "x", FLUX3)
 
 
 def test_flux3_bfl_file_diffusers_already_maps_loads_by_path(tmp_path, monkeypatch):

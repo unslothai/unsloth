@@ -40,6 +40,7 @@ BUSY_POLLS: dict[str, tuple[float, str]] = {
     "/api/inference/images/generate-progress": (0.3, "declared"),
     "/api/inference/video/generate-progress": (0.3, "declared"),
     "/api/inference/images/load-progress": (1.0, "declared"),
+    "/api/inference/images/computers/load": (1.0, "declared"),
     "/api/inference/video/load-progress": (1.0, "declared"),
     "/api/inference/images/prompt-upsampler/status": (1.0, "declared"),
     "/api/train/diffusion/status": (1.5, "declared"),
