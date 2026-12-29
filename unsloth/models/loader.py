@@ -2833,10 +2833,17 @@ class FastLanguageModel(FastLlamaModel):
         )
         is_peft = peft_config is not None
         adapter_commit = revision
+        hub_adapter = None
         # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
         if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
+            hub_adapter = dict(
+                token = token,
+                revision = adapter_revision,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
             )
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
@@ -3023,7 +3030,9 @@ class FastLanguageModel(FastLlamaModel):
             use_gradient_checkpointing, max_seq_length, dtype
         )
 
-        tokenizer_name = _resolve_checkpoint_tokenizer_name(old_model_name, kwargs)
+        tokenizer_name = _resolve_checkpoint_tokenizer_name(
+            old_model_name, kwargs, False, hub_adapter
+        )
 
         if fast_inference:
             fast_inference, model_name = fast_inference_setup(model_name, model_config)
@@ -3841,10 +3850,17 @@ class FastModel(FastBaseModel):
             return _dispatch_diffusion()
         is_peft = peft_config is not None
         adapter_commit = revision
+        hub_adapter = None
         # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
         if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
+            hub_adapter = dict(
+                token = token,
+                revision = adapter_revision,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
             )
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
@@ -4291,7 +4307,7 @@ class FastModel(FastBaseModel):
         # T5 / BART end in ForConditionalGeneration too but ship a tokenizer, not a processor.
         _ckpt_is_vlm = _ckpt_is_vlm and not _is_text_seq2seq_config(model_config)
         tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, require_processor = _ckpt_is_vlm
+            old_model_name, kwargs, _ckpt_is_vlm, hub_adapter
         )
 
         _qwen3_asr_key_mapping = None

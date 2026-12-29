@@ -8123,15 +8123,61 @@ def _load_pretrained_tokenizer_fast(
     )
 
 
+def _hub_adapter_tokenizer_name(
+    repo_id,
+    require_processor = False,
+    **hub_kwargs,
+):
+    """The adapter's repo, or offline its cached folder, if it has all files of a tokenizer; else None."""
+    lfo = bool(hub_kwargs.pop("local_files_only", False)) or _env_says_offline()
+    try:
+        if lfo:
+            raise FileNotFoundError(repo_id)
+        info = _load_model_info(repo_id, hub_kwargs.get("revision"), hub_kwargs.get("token"))
+        files = {sibling.rfilename for sibling in info.siblings}
+    except Exception:
+        folder = _resolve_hub_repo_local_dir(
+            repo_id, filenames = ("tokenizer_config.json",), **hub_kwargs
+        )
+        name = folder and _resolve_checkpoint_tokenizer_name(folder, {}, require_processor)
+    else:
+        vocabs = (
+            {"tokenizer.json"},
+            {"tokenizer.model"},
+            {"vocab.json", "merges.txt"},
+            {"vocab.txt"},
+            {"spiece.model"},
+        )
+        processor = {"processor_config.json", "preprocessor_config.json"}
+        whole = "tokenizer_config.json" in files and any(names <= files for names in vocabs)
+        name = repo_id if whole and (not require_processor or files & processor) else None
+    if name is None or transformers_version >= Version("5.0.0"):
+        return name
+    try:
+        from transformers import AutoTokenizer
+        AutoTokenizer.from_pretrained(name, local_files_only = lfo, **hub_kwargs)
+    except Exception as error:
+        # transformers 4 cannot read every tokenizer that transformers 5 saved.
+        print(
+            f"Unsloth: Using the base model's tokenizer, as transformers {transformers_version} "
+            f"cannot load the one of {repo_id}: {error}"
+        )
+        return None
+    return name
+
+
 def _resolve_checkpoint_tokenizer_name(
     old_model_name,
     kwargs,
     require_processor = False,
+    hub_adapter = None,
 ):
     """Always pops tokenizer_name from kwargs, since callers also pass it explicitly downstream."""
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
+    if hub_adapter is not None and not os.path.isdir(old_model_name):
+        return _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
     has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
     if not (has_config and _has_local_tokenizer_files(old_model_name)):
         return None
