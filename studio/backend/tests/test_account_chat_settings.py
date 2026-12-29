@@ -674,6 +674,8 @@ def test_a_full_list_takes_no_more_pins_but_other_edits_still_apply(client):
     client.put("/settings/pinned-models", json = {"pinned": full})
     assert _edit_pins(client, ["new"], ("add", "new")) == full
     assert _edit_pins(client, ["new"], ("remove", "org/0"), ("add", "new")) == ["new", *full[1:]]
+    order = ["newer", "new", *full[2:]]
+    assert _edit_pins(client, order, ("add", "newer"), ("remove", "org/1")) == order
 
 
 @pytest.mark.parametrize(

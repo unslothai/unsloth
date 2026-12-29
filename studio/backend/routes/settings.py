@@ -2679,9 +2679,13 @@ def _apply_pin_edits(
         elif edit.kind == "move":
             if edit.pin in pins:
                 placed.add(edit.pin)
-        elif edit.pin not in pins and len(pins) < MAX_PINNED_MODELS:
+        elif edit.pin not in pins:
             pins[edit.pin] = None
             placed.add(edit.pin)
+    # After every edit, since a later removal can make room for an earlier add.
+    for pin in list(pins)[MAX_PINNED_MODELS:]:
+        del pins[pin]
+        placed.discard(pin)
     order = list(dict.fromkeys(order))
     unplaced = placed.difference(order)
     result = [pin for pin in pins if pin in unplaced] + [pin for pin in pins if pin not in placed]
