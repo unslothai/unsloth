@@ -356,6 +356,7 @@ def _sanitize_request(
             "websitePolicy",
             "stopWhenUnattended",
             "pastedText",
+            "inlinePastes",
         }
         if (
             not request.deep_research_armed

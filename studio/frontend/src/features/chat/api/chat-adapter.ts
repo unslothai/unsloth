@@ -209,7 +209,7 @@ import {
   localCompactionTrigger,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
-import { requestHoldsPaste } from "../utils/pasted-text";
+import { requestHoldsPaste, splitInlinePastes } from "../utils/pasted-text";
 import {
   chatAutoCompactPercent,
   localAutoCompactPercent,
@@ -5223,6 +5223,10 @@ async function deepResearchRunSettings(
           autoinject_min_score: runtime.ragAutoInjectMinScore,
         }
       : undefined;
+  const texts = userTexts(messages);
+  const inlinePastes = researchExternalSelection ? [] : splitInlinePastes(texts.at(-1) ?? "")
+    .filter((part) => part.pasted)
+    .map((part) => part.text.trim());
   return {
     inferenceRequest,
     ...(researchInstructions ? { instructions: researchInstructions } : {}),
@@ -5238,7 +5242,8 @@ async function deepResearchRunSettings(
       blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
     },
     ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
-    ...(requestHoldsPaste(userTexts(messages)) ? { pastedText: true } : {}),
+    ...(requestHoldsPaste(texts) ? { pastedText: true } : {}),
+    ...(inlinePastes.length ? { inlinePastes: [...new Set(inlinePastes)] } : {}),
   };
 }
 

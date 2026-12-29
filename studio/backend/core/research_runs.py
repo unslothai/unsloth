@@ -3955,6 +3955,15 @@ class ResearchSupervisor:
                 documents, inventory = await asyncio.to_thread(_thread_documents, run, question)
             except Exception:
                 logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
+        # A local handoff can summarize away details pasted into the last message.
+        # Admit only text from that message, after search decisions, under the same
+        # untrusted-material and size limits as files attached to the composer.
+        inline = {}
+        if not _external_provider_run(_run_inference_request(run)):
+            for text in run["config"].get("inlinePastes") or ():
+                if text and text in user_text and not any(text in body for body in attachments):
+                    inline[text] = "Pasted text"
+            attachments.update({text: name for text, name in inline.items() if text not in question})
         attachments_are_only_evidence = pictures_are_only_evidence = False
         documents_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
@@ -3962,6 +3971,7 @@ class ResearchSupervisor:
             attached = await asyncio.to_thread(
                 _research_attachments, run["threadId"], run["userMessageId"], "", changed
             )
+            attached.update(inline)
             readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
             if not readable and made:
                 readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
