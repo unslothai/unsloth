@@ -47,7 +47,6 @@ def _single(first, n):
     return [(c,) for c in range(first, first + n)]
 
 
-# name: siblings, P-core CPUs, vendor, threads now, threads of a llama.cpp that counts by halves
 HOSTS = {
     "core_ultra_9_285k": (_single(0, 24), range(8), "GenuineIntel", 8, 4),
     "core_ultra_5_245k": (_single(0, 14), range(6), "GenuineIntel", 6, 3),
@@ -166,7 +165,6 @@ def test_the_launch_gets_the_count(monkeypatch, tmp_path):
     assert _quota._launched_threads(tmp_path) == "5"
     monkeypatch.delenv("UNSLOTH_CPU_THREADS")
     assert _quota._launched_threads(tmp_path, extra_args = ["--threads", "2"]) == "2"
-    # Fewer CPUs than the PC has: Studio passes the count it always passed there.
     for limit, want in ((2, "2"), (6, "4"), (12, "4")):
         monkeypatch.setattr(_quota.cpu_quota, "_cgroup_cpu_limit", lambda *a, n = limit, **k: n)
         assert _quota._launched_threads(tmp_path) == want

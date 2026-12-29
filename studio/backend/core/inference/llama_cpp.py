@@ -8619,7 +8619,7 @@ _VRAM_FIT_VOIDING_ENV_VARS = (
     "LLAMA_ARG_SPLIT_MODE",
 )
 _THREAD_OVERRIDE_FLAGS = frozenset({"-t", "--threads"})
-# llama.cpp counts the P-cores of a hybrid Intel CPU by their thread siblings when it knows this switch.
+# llama.cpp counts hybrid P-cores by thread siblings when its build knows this switch.
 _CPU_HYBRID_TOPOLOGY_ENV = "LLAMA_CPU_HYBRID_TOPOLOGY"
 _HYBRID_CPU_THREADS_ENV = "UNSLOTH_HYBRID_CPU_THREADS"
 _GENERATION_CPU_AFFINITY_FLAGS = frozenset({"-C", "--cpu-mask", "-Cr", "--cpu-range"})
@@ -8635,7 +8635,7 @@ def _linux_math_core_count(
     probe_affinity: Optional[bool] = None,
     halved: bool = True,
 ) -> Optional[int]:
-    """Physical cores as llama.cpp counts them: half the P-cores of a hybrid Intel CPU without hyper-threading, unless ``halved = False``."""
+    """llama.cpp's core count: half the hybrid P-cores without SMT, unless ``halved = False``."""
     if logical_cpus is not None and logical_cpus < 1:
         return None
 
@@ -18772,7 +18772,7 @@ def _inkling2_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _threads_set_by_user(cmd: Sequence[str]) -> bool:
-    """False too for the P-core count that Studio itself passes (_hybrid_cpu_default_threads)."""
+    """A --threads equal to the P-core count Studio passes is not set by the user."""
     if not _extra_args_set_any_flag(cmd, _THREAD_OVERRIDE_FLAGS):
         return False
     return _cpu_restricted() or _last_flag_value(cmd, _THREAD_OVERRIDE_FLAGS) != str(
@@ -64060,7 +64060,7 @@ class LlamaCppBackend:
                     )
 
                 _mem_policy_for_cmd = _snapshot_policy_for_cmd()
-                # Drop inherited LLAMA_ARG_THREADS: it would force hardware_concurrency(), and --threads wins anyway.
+                # Inherited LLAMA_ARG_THREADS would force hardware_concurrency() without --threads.
                 env.pop("LLAMA_ARG_THREADS", None)
                 if (
                     not any(token in cmd for token in ("-c", "--ctx-size"))
