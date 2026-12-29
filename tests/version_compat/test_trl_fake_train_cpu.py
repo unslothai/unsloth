@@ -425,6 +425,7 @@ def _preference_trainer(algo, args):
 
 
 def _eval_config(algo, tmp_path, source):
+    """A config whose evaluation batch is 8, from `source`. Only a hand-written Unsloth config made it a choice."""
     import dataclasses
     import warnings
 
@@ -483,6 +484,7 @@ def _reloaded(config, tmp_path):
     ],
 )
 def test_only_a_chosen_eval_batch_of_8_is_kept(tmp_path, algo, source, expected):
+    """TRL's own default is 8 too: nobody chose that one, and it can run out of memory."""
     if algo == "GRPO":
         _skip_if_unsloth_refuses_grpo()
     if algo == "RLOO":
