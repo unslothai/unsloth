@@ -247,12 +247,25 @@ function passageMatcher(
     const total = weights.reduce((sum, w) => sum + w, 0);
     let best: IndexedPassage | undefined;
     let most = MIN_SHARE;
+    const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
+    let bestSupport = 0;
     for (const passage of indexed) {
       const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
       const share = held.reduce((sum, w) => sum + w, 0) / total;
-      const wins =
-        share === most ? !(best && best.number < passage.number) : share > most;
-      if (wins) [best, most] = [passage, share];
+      if (share < most) continue;
+      // A price elsewhere in the paragraph may belong to another item. A
+      // multi-number summary can legitimately draw on more than one sentence.
+      let support = 0;
+      if (numbers.length === 1) {
+        const highlighted = bestSentence(new Set(wanted), passage.sentences());
+        const found = new Set(terms(highlighted ?? ""));
+        if (!found.has(numbers[0]!) && [...found].some((term) => HAS_NUMBER.test(term))) continue;
+        support = wanted.filter((term) => found.has(term)).length;
+      }
+      if (share === most && best) {
+        if (support < bestSupport || (support === bestSupport && best.number < passage.number)) continue;
+      }
+      [best, most, bestSupport] = [passage, share, support];
     }
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
