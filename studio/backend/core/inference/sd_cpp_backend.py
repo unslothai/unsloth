@@ -3674,7 +3674,6 @@ def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
 
 
 def _engine_card_free_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optional[int]]":
-    """Of several cards, the one an offloaded load draws on: the pinned one, else the first."""
     rows = [] if os.environ.get("CUDA_VISIBLE_DEVICES") is not None else _nvidia_card_rows()
     card = int(ordinal or 0)
     return rows[card] if 0 <= card < len(rows) else (None, None)
@@ -3684,15 +3683,14 @@ _CARD_TIE_MIB = 256
 
 
 def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
-    """With its weights in RAM the engine takes the first card, not the emptiest (that is its auto-fit, off then).
-    Another one only if the first lacks the room and this has more."""
+    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, DENOISE_HEADROOM_MIB, file_mib
 
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
         return None
     try:
         free = [row[0] for row in _nvidia_card_rows()]
-    except Exception as exc:  # noqa: BLE001 -- an unreadable card keeps the engine's own choice
+    except Exception as exc:  # noqa: BLE001
         logger.debug("sd_cpp.placement: NVIDIA cards unreadable: %s", exc)
         return None
     if len(free) < 2:
@@ -3968,7 +3966,6 @@ def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
 
 
 def _radeon_of_several_mib(row: Optional[dict]) -> "Optional[tuple[int, Optional[int]]]":
-    """The engine's own Radeon by its PCI address: beside a Ryzen's graphics the kernel lists two AMD chips."""
     from core.inference.video_minimax_h3 import amdgpu_vram_reading, vulkan_device_is_amd
 
     if row is None or not row.get("pci_id") or not vulkan_device_is_amd(row.get("name")):
@@ -5119,7 +5116,6 @@ class SdCppDiffusionBackend:
             if sd_cpp_args_mod.forces_cpu_backend(device):
                 device = "cpu"
             torch_device = device
-            # Resolved late: a deferred upgrade can move a CPU-bundle load to the GPU.
             selected_ordinal = gpu_ordinal
 
             def _running() -> tuple[Optional[str], Optional[str]]:
