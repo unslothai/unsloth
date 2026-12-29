@@ -21,7 +21,8 @@ def _no_card(monkeypatch):
 
 def _logits(model):
     with torch.no_grad():
-        return model.eval()(input_ids = IDS).logits.float()
+        device = next(model.parameters()).device
+        return model.eval()(input_ids = IDS.to(device)).logits.float().cpu()
 
 
 def _load(folder, bits = 16):
