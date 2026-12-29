@@ -216,10 +216,10 @@ def test_two_long_chats_on_a_16gb_card_keep_free_memory(tmp_path):
         old_env, old = off[cell][0]["env_added"], off[cell][2]
         if profile == "r24_2" and quant != "iq3xxs_v35":
             assert _flag(old, "-c") == "167680" and (env.pop(FLOOR), env.pop(WHOLE)) == (
-                "256",
+                "344",
                 "0.10",
             )
-            old = _more_reserve(old, 256)
+            old = _more_reserve(old, 320)
         assert (argv, env) == (old, old_env), cell
 
 
