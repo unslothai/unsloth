@@ -196,7 +196,6 @@ def test_ram_the_unpinned_blocks_are_read_through_is_not_free(
     monkeypatch.setattr(residency, "h3_offload_groups", lambda _denoiser: (None, blocks))
     room = (L4_TOTAL, _keep() + 3, None)
     if small_radeon:
-        # a clip's whole need stays free beside such blocks: a 2.4 GB copy in it sent up to 5.6 GB to swap
         assert not te.keep_h3_te_resident(encoder, groups = groups, host_ram = room, denoiser = denoiser)
         more = te._H3_CLIP_RAM_MIB - sh._ENCODER_RESIDENT_RUNTIME_MIB
         room = (L4_TOTAL, _keep() + more + 3, None)

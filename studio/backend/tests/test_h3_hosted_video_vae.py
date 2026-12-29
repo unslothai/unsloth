@@ -381,7 +381,6 @@ def test_a_small_pc_with_a_radeon_reads_the_vae_straight_into_pinned_ram(
     assert all(inside) if case == "pinned" else not any(inside)
     assert ("straight into pinned RAM" in logged[-1]) == (case == "pinned")
     assert bool(arenas) == (case in ("pinned", "refused"))
-    # its 5 GB stay in the file cache otherwise, beside the pinned copy
     vae_file.close()
     assert dropped == ([(True, 0, 0, 4)] if case == "pinned" else [])
     monkeypatch.setattr(hosted, "_pin_while_reading", lambda: False)

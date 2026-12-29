@@ -149,8 +149,6 @@ def test_quick_blocks_queue_up_and_long_ones_do_not():
 
 
 class _Card:
-    """Blocks run one after another; the thread needs `prepare` seconds of its own for each of them."""
-
     def __init__(
         self,
         monkeypatch,
@@ -184,13 +182,11 @@ class _Card:
 def test_one_slow_block_does_not_hold_back_the_rest_of_the_clip(monkeypatch):
     even = _Card(monkeypatch).run([0.25] * 100)
     slow = _Card(monkeypatch).run([0.25] * 10 + [1.0] + [0.25] * 89)
-    # Two or three blocks may wait for the thread, not the 89 that follow.
     assert slow.idle - even.idle < 4 * 0.06
 
 
 def test_blocks_that_are_all_slow_are_not_queued(monkeypatch):
     card = _Card(monkeypatch).run([0.8] * 40)
-    # After the first ones a Stop never finds a second block waiting.
     late = _Card(monkeypatch).run([0.8] * 4)
     assert card.longest_stop == late.longest_stop <= 0.8
     assert card.idle > 30 * 0.06

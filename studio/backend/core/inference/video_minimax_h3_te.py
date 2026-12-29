@@ -1369,7 +1369,7 @@ def keep_h3_te_resident(
         room = _h3_clip_room_mib(target, freed_heap_mib)
         unlocked = _unlocked_blocks_mib(denoiser)
         if unlocked:
-            room = _H3_CLIP_RAM_MIB  # what the clip takes would push these blocks out, or the server into swap
+            room = _H3_CLIP_RAM_MIB  # less than the full clip need pushes these blocks out, or the server into swap
         if available is not None:
             available = max(0, int(available) - unlocked)
         share, why = encoder_resident_share_mib(

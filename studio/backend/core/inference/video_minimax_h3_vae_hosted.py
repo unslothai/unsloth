@@ -220,14 +220,13 @@ def _reader(path: str) -> dict[str, str]:
 
 
 def _drop_cached_file(path: str) -> None:
-    """The weights are in pinned RAM now: their 5 GB in the file cache made Linux swap the server out."""
     try:
         with open(path, "rb") as file:
             os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
     except (
         AttributeError,
         OSError,
-    ):  # not Linux, or refused: Linux drops the pages when it needs the RAM
+    ):
         pass
 
 

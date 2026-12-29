@@ -1109,7 +1109,6 @@ def _small_radeon_pc() -> bool:
 
 
 def _drop_file_pages(hosts: list) -> int:
-    """Pages of blocks that are on the card now: Linux kept 7 GB of them and swapped the server out instead."""
     from .diffusion_offload_prefetch import source_page_dropper
 
     drop = source_page_dropper() if hosts else None

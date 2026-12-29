@@ -278,7 +278,6 @@ def test_a_rebuild_restores_the_load_reserve_not_just_the_floor(monkeypatch):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
 @pytest.mark.parametrize("small_radeon", [True, False])
 def test_the_file_pages_of_a_block_on_the_card_leave_ram(tmp_path, monkeypatch, small_radeon):
-    """On a 32 GB PC with a 16 GB Radeon they filled 7 GB, and Linux swapped the server out instead."""
     from core.inference import video_minimax_h3_residency as res
 
     monkeypatch.setattr(res, "_small_radeon_pc", lambda: small_radeon)

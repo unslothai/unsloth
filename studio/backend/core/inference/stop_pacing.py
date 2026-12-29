@@ -71,7 +71,6 @@ def paced_check(
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
 ) -> Callable[..., None]:
-    """Before each call: waits for call n-2 (older if quick), or for all while a wait takes long_call_s."""
     record = record_event or record_device_event
     pending: list = []
     queued = 1
@@ -101,7 +100,7 @@ def paced_check(
             if long_call_s is not None and waited >= long_call_s:
                 queued = 0
             elif not queued:
-                # One slow call (a compile, weights read from the disk) must not hold back the rest of the clip.
+                # one slow call must not hold back the rest of the clip
                 queued = 1
             elif short_call_s is not None and busy and queued and waited < short_call_s:
                 queued = min(queued + 1, _MAX_QUEUED)
