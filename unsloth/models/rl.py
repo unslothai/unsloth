@@ -3552,8 +3552,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         # trainers default to 4, so 8 is a wish here, and their eval loss can depend on the whole batch.
         shrink_eval = "True"
         if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer", "kto_trainer"):
-            extra_args += "from unsloth.models._utils import _is_unsloth_tensor_parallel\n"
-            shrink_eval = "_is_unsloth_tensor_parallel(model)"
+            extra_args += (
+                "from unsloth.models._utils import _is_unsloth_tensor_parallel, _unsloth_env_size\n"
+            )
+            # UNSLOTH_TP_SIZE splits the model only after this point.
+            shrink_eval = (
+                "(_is_unsloth_tensor_parallel(model) or _unsloth_env_size('UNSLOTH_TP_SIZE') > 1)"
+            )
         eval_changes = (
             "if getattr(args, 'eval_strategy', 'no') != 'no':\n"
             "    eval_bsz = getattr(args, 'per_device_eval_batch_size', 8)\n"
