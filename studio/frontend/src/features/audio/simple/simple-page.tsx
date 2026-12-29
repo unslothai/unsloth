@@ -20,7 +20,7 @@ import { ClipList, type Waiting, clipsFound, members } from "./clip-list";
 import { Examples, useExamples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
-import { LINK, PAGE_TITLE, SOFT } from "./look";
+import { LINK, LoadFailed, PAGE_TITLE, SOFT } from "./look";
 import { Player } from "./player";
 import { type PageTool, pairOf, tabOf } from "./tools";
 import "./simple.css";
@@ -266,18 +266,9 @@ export function SimplePage({
                   ) : status === "ready" ? (
                     <Examples {...lent} onUse={onUse} />
                   ) : status === "error" ? (
-                    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[20px] bg-wash-4 p-4">
-                      <p className="flex-1 text-ui-14 text-muted-foreground">
-                        Could not load your clips.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void useLibraryStore.getState().refresh()}
-                        className={SOFT}
-                      >
-                        Try again
-                      </button>
-                    </div>
+                    <LoadFailed onRetry={() => void useLibraryStore.getState().refresh()}>
+                      Could not load your clips.
+                    </LoadFailed>
                   ) : null
                 }
               />

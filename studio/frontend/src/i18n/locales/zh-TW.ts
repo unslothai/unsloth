@@ -1346,6 +1346,7 @@ export const zhTW = {
     cancel: "取消",
     close: "關閉",
     delete: "刪除",
+    discard: "捨棄",
     done: "完成",
     error: "錯誤",
     export: "匯出",
@@ -4883,7 +4884,7 @@ export const zhTW = {
         sectionTitle: "備份與還原",
         make: "立即備份",
         makeDescription: "將聊天、上傳的檔案、文件搜尋、檔案庫和設定儲存到一個檔案中。",
-        makeHint: "不包含模型、訓練輸出、專案資料夾、密碼和登入資訊。",
+        makeHint: "不包含模型、訓練輸出、專案資料夾、連結的技能、已安裝的套件、密碼和登入資訊。",
         makeAction: "備份",
         running: "備份中… {percent}%",
         checking: "檢查中… {percent}%",
@@ -4905,7 +4906,7 @@ export const zhTW = {
         automatic: "自動",
         restore: "還原",
         restoreTitle: "要還原此備份嗎？",
-        restoreDescription: "下次啟動 Unsloth 時，它會取代您的聊天、檔案和設定。檔案會還原至預設資料夾。自訂儲存資料夾中的原有檔案會保留在原處。",
+        restoreDescription: "下次啟動 Unsloth 時，它會取代您的聊天、檔案和設定。檔案會還原至預設資料夾。自訂儲存資料夾中的原有檔案會保留在原處。這台電腦上更嚴格的限制（例如核准和網站存取）會保留。",
         pending: "重新啟動 Unsloth 以還原 {name}。",
         cancelRestore: "取消還原",
         restored: "已還原 {name}。您先前的資料位於 {folder}。自訂儲存資料夾中的原有檔案仍在原處。",
@@ -4951,6 +4952,11 @@ export const zhTW = {
         label: "絕不在這部電腦上執行工具",
         description:
           "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
+      },
+      holdMcpTools: {
+        label: "保持 MCP 工具清單不變",
+        description:
+          "將新符合的 MCP 工具加在你的訊息之後，伺服器就不必重新讀取整個對話。如果模型漏用工具或呼叫了錯誤的工具，請關閉此選項。",
       },
       firstTokenWait: {
         useSettings: "依照設定",
@@ -6633,6 +6639,11 @@ export const zhTW = {
       knowledgeBaseHint: "新聊天在回答前會搜尋的文件。",
       noKnowledgeBase: "無",
       missingKnowledgeBase: "已不存在的知識庫",
+      folder: "資料夾",
+      folderHint: "新聊天共用此專案的檔案、來源和工作資料夾。",
+      noFolder: "無",
+      newFolder: "新增資料夾",
+      missingFolder: "已不存在的資料夾",
       replyLanguage: "回覆語言",
       replyLanguageHint: "留空則以每則訊息的語言回覆。",
       replyLanguagePlaceholder: "例如：西班牙文",
@@ -8355,6 +8366,7 @@ export const zhTW = {
       queueTextAndReadyOnly: "回應生成中或提示詞佇列執行時，只能將文字提示詞和已就緒的附件排入佇列。",
       modelLoading: "模型正在載入",
       modelLoadingDescription: "請等待載入完成，或先取消載入。",
+      changesKept: "你對 {model} 的變更已保留，載入該模型後會恢復。",
       finishDictatingBeforeList: "請先完成聽寫，再執行清單",
       waitForTranscriptionBeforeList: "請等待轉錄完成，再執行清單",
       removeAttachmentBeforeList: "請先移除待傳送的附件，再執行清單",
@@ -8403,6 +8415,9 @@ export const zhTW = {
       retrySend: "請重新傳送。",
       waitingForResponse: "正在等待目前的回應完成",
       waitingForImages: "正在等待拖入的圖片",
+      waitingForPhoto: "正在準備您的相片…",
+      editedPhotoNotKept:
+        "此瀏覽器無法保留您編輯過的相片。請在重新載入頁面前傳送訊息，或稍後重新附加相片。",
       waitingForAudio: "正在等待拖入的音訊",
       waitingForVideo: "正在等待拖入的影片",
       waitingForSettings: "正在載入此聊天的設定",
@@ -9666,6 +9681,7 @@ export const zhTW = {
   chatExtras: {
     edits: {
       note: "來自對話的編輯呼叫，而非從磁碟讀取",
+      scopeNote: "此對話編輯過的檔案。僅由指令變更的檔案不會列出。",
       filesOne: "1 個檔案",
       files: "{count} 個檔案",
       added: "由此對話建立",
@@ -9691,6 +9707,7 @@ export const zhTW = {
       filter: "篩選檔案",
       noMatch: "沒有相符的檔案",
       binary: "二進位檔案，沒有可比較的文字",
+      noLines: "無法逐行顯示此變更",
       loadFailed: "無法載入此變更",
       firstFiles: "顯示前 {count} 個檔案",
       onlyRenamed: "僅重新命名，沒有其他變更",
@@ -9954,6 +9971,7 @@ export const zhTW = {
         saved: "已為此模型儲存",
         unsaved: "未儲存的變更",
         willForget: "已儲存的設定將被清除",
+        afterLoad: "模型載入完成後將會儲存",
       },
     },
     browserUse: {

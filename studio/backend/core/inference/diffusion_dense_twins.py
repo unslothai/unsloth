@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 DENSE_TWINS_ENV = "UNSLOTH_DIFFUSION_DENSE_TWINS"
 # Off: a twin outside hash-named blobs is hashed again in every process.
 TWIN_SHA_CACHE_ENV = "UNSLOTH_DIFFUSION_TWIN_SHA_CACHE"
@@ -391,6 +393,7 @@ def dense_twin_pipe_kwargs(
                     folder,
                 )
         except Exception as exc:  # noqa: BLE001
+            raise_if_load_stopped()
             if logger is not None:
                 logger.warning(
                     "diffusion.dense_twins: could not read %s for %s from its cached twin (%r); loading it normally",

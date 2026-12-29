@@ -4619,6 +4619,189 @@ def test_auto_mode_stays_silent_inside_allowlisted_roots_python(code):
     assert is_high_risk_tool_call("python", {"code": code}) is False
 
 
+_LIBRARY_OPENS = (
+    "import fitz\nprint(fitz.open('{p}')[0].get_text())",
+    "import fitz as f\nwith f.open('{p}') as d:\n    print(d[0].get_text())",
+    "from fitz import open as read_pdf\nprint(read_pdf('{p}')[0].get_text())",
+    "import pymupdf\nprint(pymupdf.Document('{p}').page_count)",
+    "import docx\nprint(docx.Document('{p}').paragraphs)",
+    "from docx import Document\npath = '{p}'\nprint(Document(path).paragraphs)",
+    "from docx import Document\nfrom pathlib import Path\nprint(Document(Path('{p}')).paragraphs)",
+    "from docx import Document as Word\nprint(Word(docx = '{p}').paragraphs)",
+    "from docx import Document\nd = Document()\nd.add_picture('{p}')",
+    "import fitz\nd = fitz.open()\np = d.new_page()\np.insert_image(p.rect, filename = '{p}')",
+    "from pptx import Presentation\nprint(Presentation('{p}').slides)",
+    "from pptx import Presentation\nprint(Presentation(pptx = '{p}').slides)",
+    "from pypdf import PdfReader\nprint(PdfReader('{p}').pages[0].extract_text())",
+    "from pypdf import PdfReader\nprint(PdfReader(stream = '{p}').pages)",
+    "import PyPDF2\nprint(PyPDF2.PdfFileReader('{p}').numPages)",
+    "import pdfplumber\nwith pdfplumber.open('{p}') as d:\n    print(d.pages[0].extract_text())",
+    "import pikepdf\nprint(pikepdf.open('{p}').pages)",
+    "from pikepdf import Pdf\nprint(Pdf.open('{p}').pages)",
+    "from pypdf import PdfWriter\nw = PdfWriter()\nw.append('{p}')",
+    "from markitdown import MarkItDown\nprint(MarkItDown().convert('{p}').text_content)",
+    "import tabula\nprint(tabula.read_pdf('{p}'))",
+    "import xlrd\nprint(xlrd.open_workbook('{p}').sheet_names())",
+    "import pypdfium2 as pdfium\nprint(len(pdfium.PdfDocument('{p}')))",
+    "from pdfminer.high_level import extract_text\nprint(extract_text('{p}'))",
+    "import pdfminer.high_level\nprint(pdfminer.high_level.extract_text(pdf_file = '{p}'))",
+    "from pdf2image import convert_from_path\nprint(convert_from_path('{p}'))",
+    "import docx2txt\nprint(docx2txt.process('{p}'))",
+    "from ebooklib import epub\nprint(epub.read_epub('{p}'))",
+    "import py7zr\nprint(py7zr.SevenZipFile('{p}').getnames())",
+    "import soundfile as sf\nx, sr = sf.read('{p}')",
+    "from soundfile import read\nx, sr = read('{p}')",
+    "import soundfile as sf\nprint(sf.info(file = '{p}'))",
+    "import soundfile as sf\nwith sf.SoundFile('{p}') as f:\n    print(f.frames)",
+    "from scipy.io import wavfile\nsr, x = wavfile.read('{p}')",
+    "from scipy.io import wavfile as wf\nsr, x = wf.read('{p}')",
+    "import scipy.io.wavfile\nsr, x = scipy.io.wavfile.read('{p}')",
+    "import scipy.io.wavfile as wav\nsr, x = wav.read('{p}')",
+    "import librosa\ny, sr = librosa.load('{p}')",
+    "from pydub import AudioSegment\nprint(len(AudioSegment.from_mp3('{p}')))",
+    "from moviepy import VideoFileClip\nprint(VideoFileClip('{p}').duration)",
+    "import torchaudio\nx, sr = torchaudio.load(uri = '{p}')",
+    "from torchcodec.decoders import AudioDecoder\nprint(AudioDecoder('{p}').metadata)",
+    "import av\nprint(av.open('{p}').duration)",
+    "import cv2\nprint(cv2.VideoCapture('{p}').isOpened())",
+    "from torchvision.io import decode_image\nprint(decode_image('{p}').shape)",
+    "import whisper\nm = whisper.load_model('base')\nprint(m.transcribe('{p}')['text'])",
+    "import whisper\nprint(whisper.load_model('base').transcribe(audio = '{p}'))",
+    "from faster_whisper import WhisperModel\nm = WhisperModel('small')\nprint(m.transcribe('{p}'))",
+    "import mailbox\nprint(len(mailbox.mbox('{p}')))",
+    "from mailbox import Maildir\nprint(len(Maildir('{p}')))",
+    "import torch\nprint(torch.load('{p}', weights_only = True).keys())",
+    "import joblib\nprint(joblib.load('{p}'))",
+    "from safetensors.torch import load_file\nprint(load_file('{p}').keys())",
+    "from safetensors import safe_open\nwith safe_open('{p}', framework = 'pt') as f:\n    print(f.keys())",
+    "from datasets import load_dataset\nprint(load_dataset('csv', data_files = '{p}'))",
+    "from datasets import load_dataset\nprint(load_dataset('csv', data_files = {{'train': ['{p}']}}))",
+    "from datasets import load_dataset\nfiles = {{'train': '{p}'}}\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import load_dataset\nfiles = {{'train': ['{p}']}}\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import load_dataset\ntrain = '{p}'\nfiles = {{'train': train}}\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import load_dataset\ntrain = '{p}'\nfiles = [train]\nprint(load_dataset('csv', data_files = files))",
+    "from datasets import Dataset\nprint(Dataset.from_json('{p}'))",
+    "from datasets import Dataset\nprint(Dataset.from_json(['{p}']))",
+    "from datasets import Dataset\nfiles = ['{p}']\nprint(Dataset.from_json(files))",
+    "import polars as pl\nprint(pl.scan_csv('{p}').collect())",
+    "import pyarrow as pa\nprint(pa.ipc.open_file('{p}').read_all())",
+)
+_LIBRARY_WRITES = (
+    "import soundfile as sf\nsf.write('{p}', [0.0], 16000)",
+    "from soundfile import write\nwrite('{p}', [0.0], 16000)",
+    "import soundfile as sf\nsf.write(file = '{p}', data = [0.0], samplerate = 16000)",
+    "import soundfile as sf\nf = sf.SoundFile('{p}', 'w', 16000, 1)",
+    "import soundfile as sf\nmode = 'w'\nf = sf.SoundFile('{p}', mode = mode, samplerate = 16000, channels = 1)",
+    "import soundfile as sf\nmode = 'w'\nf = sf.SoundFile('{p}', mode, 16000, 1)",
+    "from scipy.io import wavfile\nwavfile.write('{p}', 16000, x)",
+    "from scipy.io.wavfile import write\nwrite('{p}', 16000, x)",
+    "import scipy.io.wavfile\nscipy.io.wavfile.write('{p}', 16000, x)",
+    "import av\nc = av.open('{p}', 'w')",
+)
+
+_LIBRARY_READS_WITH_OPTIONS = (
+    "import fitz\nprint(fitz.open('{p}', None, 'pdf')[0].get_text())",
+    "import pymupdf\nprint(pymupdf.open('{p}', None, 'pdf')[0].get_text())",
+    "from fitz import open as read_pdf\nprint(read_pdf('{p}', None, 'pdf')[0].get_text())",
+    "import fitz\noptions = {{'filetype': 'pdf'}}\nprint(fitz.open('{p}', **options).page_count)",
+    "import pdfplumber\nwith pdfplumber.open('{p}', [1, 2]) as d:\n    print(d.pages)",
+    "from pdfplumber import open\nprint(open('{p}', [1]).pages)",
+    "from pdfplumber import open\nprint(open('{p}').pages)",
+    "from pdfplumber import open\nprint(open('{p}', password = secret).pages)",
+    "from fitz import open\nprint(open('{p}', None, 'pdf').page_count)",
+    "from pdfplumber import open as pdf_open\nprint(pdf_open('{p}', wanted).pages)",
+    "import pdfplumber\nprint(pdfplumber.open('{p}', wanted).pages)",
+    "import pikepdf\noptions = {{'password': 'x'}}\nprint(pikepdf.open('{p}', **options).pages)",
+    "import pikepdf\noptions = {{'password': 'x'}}\nprint(pikepdf.Pdf.open('{p}', **options).pages)",
+    "from pikepdf import Pdf\noptions = {{'password': 'x'}}\nprint(Pdf.open('{p}', **options).pages)",
+    "import av\nprint(av.open('{p}', None, 'mp3').duration)",
+)
+
+_ARCHIVE_SOURCES = (
+    "import py7zr\nwith py7zr.SevenZipFile('out.7z', 'w') as z:\n    z.write('{p}')",
+    "import py7zr\nwith py7zr.SevenZipFile('out.7z', 'w') as z:\n    z.write('{p}', 'a.txt')",
+    "import py7zr\nwith py7zr.SevenZipFile('out.7z', 'w') as z:\n    z.writeall('{p}', 'data')",
+    "from py7zr import SevenZipFile as Z\nz = Z('out.7z', mode = 'w')\nz.write('{p}')",
+)
+
+_LIBRARY_NAMES_WITHOUT_A_FILE = (
+    "import fitz\nd = fitz.open()\nd.new_page()\nd.save('out.pdf')",
+    "import fitz\nd = fitz.open(stream = open('a.pdf', 'rb').read(), filetype = 'pdf')",
+    "from docx import Document\nd = Document()\nd.add_paragraph('/media/alice/x')\nd.save('a.docx')",
+    "from langchain_core.documents import Document\nprint(Document('/v1/users lists users'))",
+    "from haystack import Document\nprint(Document(content = '/v1/users'))",
+    "def extract_text(value):\n    return value.split('/')[-1]\nprint(extract_text('/users/42'))",
+    "def transcribe(text):\n    return text.upper()\nprint(transcribe('/tɹænˈskraɪb/'))",
+    "class Lab:\n    def transcribe(self, dna):\n        return dna\nprint(Lab().transcribe('/ACGT/'))",
+    "import base64\ndef decode_image(data):\n    return base64.b64decode(data)\ndecode_image('/9j/4AAQSkZJRg==')",
+    "def process(route):\n    return route.strip('/')\nprint(process('/api/users'))",
+    "def read(route):\n    return route\nprint(read('/api/users'))",
+    "f = open('routes.txt', 'w')\nf.write('/api/users')",
+    "wavfile = 'music/a.wav'\nprint(wavfile.replace('/', '_'))",
+    "import torch\ntorch.hub.load('pytorch/vision', 'resnet18')",
+    "from datasets import load_dataset\nload_dataset('unsloth/alpaca', split = 'train')",
+    "from datasets import load_dataset\nbase = 'https://example.com/'\nfiles = {'train': [base + 'a.csv']}\nload_dataset('csv', data_files = files)",
+    "from datasets import load_dataset\nroutes = {'get': ['/api/users']}\nfiles = {'train': ['a.csv']}\nload_dataset('csv', data_files = files)",
+    "config = {'out': 'a.txt', 'routes': ['/api/users']}\nprint(open(config['out']).read())",
+    "import cv2\nprint(cv2.VideoCapture(0).isOpened())",
+)
+
+
+@pytest.mark.parametrize("code", _LIBRARY_OPENS + _LIBRARY_WRITES)
+def test_auto_mode_prompts_when_a_library_opens_an_outside_file(code):
+    outside = code.format(p = "/media/kuser/MEDIA_SSD/file.bin")
+    assert is_high_risk_tool_call("python", {"code": outside}) is True
+    assert is_high_risk_tool_call("python", {"code": code.format(p = "file.bin")}) is False
+
+
+@pytest.mark.parametrize("code", _LIBRARY_WRITES)
+def test_a_library_write_asks_even_where_reads_are_silent(code):
+    system_file = code.format(p = "/usr/share/sounds/file.wav")
+    assert is_high_risk_tool_call("python", {"code": system_file}) is True
+
+
+@pytest.mark.parametrize("code", _LIBRARY_READS_WITH_OPTIONS)
+def test_a_library_read_with_options_is_not_a_write(code):
+    from core.inference import tools
+
+    outside = "/media/kuser/MEDIA_SSD/file.bin"
+    assert tools._host_path_operands("python", code.format(p = outside)) == [(outside, False)]
+    system_file = code.format(p = "/usr/share/doc/file.bin")
+    assert is_high_risk_tool_call("python", {"code": system_file}) is False
+
+
+@pytest.mark.parametrize("library", ["fitz", "pymupdf", "pdfplumber", "pikepdf"])
+@pytest.mark.parametrize(
+    "mode",
+    ["'w'", "'ab'", "'x'", "'r+'", "mode = 'w'", "m", "mode = m", "m + 'b'", "*rest", "**options"],
+)
+def test_a_reader_named_open_in_a_helper_keeps_other_writes(library, mode):
+    from core.inference import tools
+
+    outside = "/media/kuser/MEDIA_SSD/out.txt"
+    code = (
+        f"def pages(p):\n    from {library} import open\n    return open(p)\n"
+        f"with open('{outside}', {mode}) as f:\n    f.write('x')"
+    )
+    assert tools._host_path_operands("python", code) == [(outside, True)]
+    system_file = code.replace(outside, "/usr/share/doc/out.txt")
+    assert is_high_risk_tool_call("python", {"code": system_file}) is True
+
+
+@pytest.mark.parametrize("code", _ARCHIVE_SOURCES)
+def test_a_file_packed_into_a_7z_is_read(code):
+    from core.inference import tools
+
+    outside = "/media/kuser/MEDIA_SSD/file.bin"
+    assert (outside, False) in tools._host_path_operands("python", code.format(p = outside))
+    assert is_high_risk_tool_call("python", {"code": code.format(p = "file.bin")}) is False
+
+
+@pytest.mark.parametrize("code", _LIBRARY_NAMES_WITHOUT_A_FILE)
+def test_library_names_stay_silent_without_an_outside_file(code):
+    assert is_high_risk_tool_call("python", {"code": code}) is False
+
+
 def test_configured_cache_reads_stay_silent():
     """Reads under this install's own sandbox or model cache are ordinary work, not prompts."""
     from core.inference import tool_path_approval as path_gate

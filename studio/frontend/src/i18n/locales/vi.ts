@@ -1402,6 +1402,7 @@ export const vi = {
     cancel: "Hủy",
     close: "Đóng",
     delete: "Xóa",
+    discard: "Hủy bỏ",
     done: "Xong",
     error: "Lỗi",
     export: "Xuất",
@@ -5088,7 +5089,7 @@ export const vi = {
         sectionTitle: "Sao lưu và khôi phục",
         make: "Sao lưu ngay",
         makeDescription: "Lưu các cuộc trò chuyện, tệp đã tải lên, tìm kiếm tài liệu, Thư viện và cài đặt vào một tệp.",
-        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, mật khẩu và phiên đăng nhập.",
+        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, kỹ năng là liên kết, gói đã cài đặt, mật khẩu và phiên đăng nhập.",
         makeAction: "Sao lưu",
         running: "Đang sao lưu… {percent}%",
         checking: "Đang kiểm tra… {percent}%",
@@ -5110,7 +5111,7 @@ export const vi = {
         automatic: "Tự động",
         restore: "Khôi phục",
         restoreTitle: "Khôi phục bản sao lưu này?",
-        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
+        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí. Các giới hạn chặt hơn trên máy tính này, như phê duyệt và truy cập trang web, vẫn được giữ nguyên.",
         pending: "Khởi động lại Unsloth để khôi phục {name}.",
         cancelRestore: "Hủy khôi phục",
         restored: "Đã khôi phục {name}. Dữ liệu trước đó của bạn nằm trong {folder}. Các tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
@@ -5158,6 +5159,11 @@ export const vi = {
         label: "Không bao giờ chạy công cụ trên máy tính này",
         description:
           "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
+      },
+      holdMcpTools: {
+        label: "Giữ nguyên danh sách công cụ MCP",
+        description:
+          "Thêm các công cụ MCP mới khớp vào sau tin nhắn của bạn, để máy chủ không phải đọc lại toàn bộ cuộc trò chuyện. Hãy tắt nếu mô hình bỏ sót công cụ hoặc gọi sai công cụ.",
       },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",
@@ -6924,6 +6930,11 @@ export const vi = {
       knowledgeBaseHint: "Tài liệu mà các cuộc trò chuyện mới tìm kiếm trước khi trả lời.",
       noKnowledgeBase: "Không có",
       missingKnowledgeBase: "Một cơ sở kiến thức không còn tồn tại",
+      folder: "Thư mục",
+      folderHint: "Các cuộc trò chuyện mới dùng chung tệp, nguồn và thư mục làm việc của dự án này.",
+      noFolder: "Không có",
+      newFolder: "Thư mục mới",
+      missingFolder: "Một thư mục không còn tồn tại",
       replyLanguage: "Ngôn ngữ trả lời",
       replyLanguageHint: "Để trống để trả lời bằng ngôn ngữ của từng tin nhắn.",
       replyLanguagePlaceholder: "Ví dụ: tiếng Tây Ban Nha",
@@ -8709,6 +8720,7 @@ export const vi = {
         "Chỉ có thể đưa lời nhắc dạng văn bản và tệp đính kèm đã sẵn sàng vào hàng đợi khi phản hồi đang chạy hoặc hàng đợi lời nhắc đang hoạt động.",
       modelLoading: "Một mô hình đang được nạp",
       modelLoadingDescription: "Hãy chờ nạp xong hoặc hủy trước.",
+      changesKept: "Các thay đổi của bạn cho {model} vẫn được giữ và sẽ trở lại khi bạn nạp mô hình này.",
       finishDictatingBeforeList: "Hãy đọc chính tả xong trước khi chạy danh sách",
       waitForTranscriptionBeforeList: "Hãy chờ chép lời xong trước khi chạy danh sách",
       removeAttachmentBeforeList: "Hãy xóa tệp đính kèm đang chờ trước khi chạy danh sách",
@@ -8762,6 +8774,9 @@ export const vi = {
       retrySend: "Vui lòng thử gửi lại.",
       waitingForResponse: "Đang chờ phản hồi hiện tại hoàn tất",
       waitingForImages: "Đang chờ hình ảnh đã thả",
+      waitingForPhoto: "Đang chuẩn bị ảnh của bạn…",
+      editedPhotoNotKept:
+        "Trình duyệt này không thể giữ lại ảnh bạn đã chỉnh sửa. Hãy gửi tin nhắn trước khi tải lại trang, hoặc đính kèm lại ảnh sau.",
       waitingForAudio: "Đang chờ âm thanh đã thả",
       waitingForVideo: "Đang chờ video đã thả",
       waitingForSettings: "Đang tải cài đặt của cuộc trò chuyện này",
@@ -10062,6 +10077,7 @@ export const vi = {
   chatExtras: {
     edits: {
       note: "Từ các lệnh gọi chỉnh sửa của cuộc trò chuyện, không đọc từ ổ đĩa",
+      scopeNote: "Các tệp mà cuộc trò chuyện này đã chỉnh sửa. Tệp chỉ bị lệnh thay đổi không được liệt kê.",
       filesOne: "1 tệp",
       files: "{count} tệp",
       added: "Do cuộc trò chuyện này tạo",
@@ -10087,6 +10103,7 @@ export const vi = {
       filter: "Lọc tệp",
       noMatch: "Không có tệp nào khớp",
       binary: "Tệp nhị phân, không có văn bản để so sánh",
+      noLines: "Không thể hiển thị thay đổi này theo từng dòng",
       loadFailed: "Không thể tải thay đổi này",
       firstFiles: "Đang hiển thị {count} tệp đầu tiên",
       onlyRenamed: "Đã đổi tên, không có thay đổi nào khác",
@@ -10350,6 +10367,7 @@ export const vi = {
         saved: "Đã lưu cho mô hình này",
         unsaved: "Thay đổi chưa lưu",
         willForget: "Cài đặt đã lưu sẽ bị quên",
+        afterLoad: "Sẽ được lưu khi mô hình nạp xong",
       },
     },
     browserUse: {

@@ -43,6 +43,7 @@ import { useSourceSound } from "../transcript/use-source-sound";
 import { clipWorkflow } from "../workflows";
 import { ClipArt } from "./clip-list";
 import {
+  ANY_WAY,
   CHOICE,
   FindField,
   LIFTED,
@@ -622,8 +623,8 @@ export function PickSound({
 function Names({ title, line }: { title: string; line: string }) {
   return (
     <span className="grid min-w-0 flex-1">
-      <span className="truncate text-ui-14 font-medium">{title}</span>
-      <span className="truncate text-ui-13 text-muted-foreground">{line}</span>
+      <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-14 font-medium")}>{title}</span>
+      <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-13 text-muted-foreground")}>{line}</span>
     </span>
   );
 }

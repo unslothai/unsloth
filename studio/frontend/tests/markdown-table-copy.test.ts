@@ -6,10 +6,13 @@ import test from "node:test";
 
 import { createMathPlugin } from "@streamdown/math";
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
-import { createElement } from "react";
+import * as react from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import * as jsxRuntime from "react/jsx-runtime";
 import * as streamdown from "streamdown";
 
+import type * as CitationChipModule from "../src/components/assistant-ui/citation-chip.tsx";
+import { CITATION_REF_TAG, rehypeCitationRefs } from "../src/components/assistant-ui/citation-refs.ts";
 import type * as MarkdownTableModule from "../src/components/assistant-ui/markdown-table.tsx";
 import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -34,6 +37,23 @@ const { MarkdownTable } = loadWithStubs<typeof MarkdownTableModule>(
   { relativePassthrough: true },
 );
 
+const Shown = ({ children }: { children?: react.ReactNode }) => children;
+const { CitationRef, CitationsProvider } = loadWithStubs<typeof CitationChipModule>(
+  new URL("../src/components/assistant-ui/citation-chip.tsx", import.meta.url),
+  {
+    react,
+    "react/jsx-runtime": jsxRuntime,
+    "@/components/ui/hover-card": { HoverCard: Shown, HoverCardTrigger: Shown, HoverCardContent: () => null },
+    "@/features/rag": { RagDocumentTrigger: Shown },
+    "@/lib/file-icon": {},
+    "@assistant-ui/react": {},
+    "./citation-refs": { supportingSentence: () => null },
+  },
+  { relativePassthrough: true },
+);
+const passages = [1, 2].map((number) => ({ id: `${number}`, number, filename: "lease.pdf", text: "", documentId: "d" }));
+const citations = { numbers: [1, 2], passages: [], byNumber: new Map(passages.map((passage) => [passage.number, passage])) };
+
 type Child = FakeElement | string;
 
 class FakeElement {
@@ -41,10 +61,10 @@ class FakeElement {
   readonly name: string;
   readonly classes: string[];
   readonly nodes: Child[];
-  readonly width: string | null;
+  readonly attributes: Record<string, string>;
 
-  constructor(name: string, classes: string[], nodes: Child[], width: string | null = null) {
-    this.width = width;
+  constructor(name: string, classes: string[], nodes: Child[], attributes: Record<string, string> = {}) {
+    this.attributes = attributes;
     this.name = name;
     this.classes = classes;
     this.nodes = nodes;
@@ -67,14 +87,42 @@ class FakeElement {
   get textContent(): string {
     return this.nodes.map((node) => (typeof node === "string" ? node : node.textContent)).join("");
   }
+  get nodeName(): string {
+    return this.name.toUpperCase();
+  }
+  get childNodes(): object[] {
+    const { nodes } = this;
+    return nodes.map((node, index) =>
+      typeof node === "string"
+        ? {
+            nodeName: "#text",
+            hasChildNodes: (): boolean => false,
+            get textContent() {
+              return nodes[index] as string;
+            },
+            set textContent(text: string) {
+              nodes[index] = text;
+            },
+          }
+        : node,
+    );
+  }
+  get html(): string {
+    const inner = this.nodes.map((node) => (typeof node === "string" ? node : node.html)).join("");
+    return this.name === "br" ? "<br>" : `<${this.name}>${inner}</${this.name}>`;
+  }
 
   getAttribute(name: string): string | null {
-    return name === "width" ? this.width : null;
+    return this.attributes[name] ?? null;
   }
   matches(selectors: string): boolean {
     return selectors
       .split(", ")
-      .some((selector) => (selector.startsWith(".") ? this.classes.includes(selector.slice(1)) : this.name === selector));
+      .some((selector) =>
+        selector.startsWith(".")
+          ? this.classes.includes(selector.slice(1))
+          : selector === `[data-slot="${this.attributes["data-slot"]}"]` || this.name === selector,
+      );
   }
   inside(selector: string): boolean {
     return this.parent !== null && (this.parent.matches(selector) || this.parent.inside(selector));
@@ -92,6 +140,9 @@ class FakeElement {
     return this.querySelectorAll(selectors)[0] ?? null;
   }
 
+  hasChildNodes(): boolean {
+    return this.nodes.length > 0;
+  }
   append(text: string) {
     this.nodes.push(text);
   }
@@ -111,7 +162,7 @@ class FakeElement {
       this.name,
       this.classes,
       this.nodes.map((node) => (typeof node === "string" ? node : node.cloneNode())),
-      this.width,
+      this.attributes,
     );
   }
 }
@@ -120,8 +171,8 @@ function fake(node: DefaultTreeAdapterMap["childNode"]): Child {
   if ("value" in node) return node.value;
   if (!("tagName" in node)) return "";
   const classes = node.attrs.find(({ name }) => name === "class")?.value.split(" ") ?? [];
-  const width = node.attrs.find(({ name }) => name === "width")?.value ?? null;
-  return new FakeElement(node.tagName, classes, node.childNodes.map(fake), width);
+  const attributes = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
+  return new FakeElement(node.tagName, classes, node.childNodes.map(fake), attributes);
 }
 
 const math = createMathPlugin({ singleDollarTextMath: true });
@@ -133,13 +184,18 @@ const FORMATS = {
     streamdown.tableDataToMarkdown({ headers: ["Cell"], rows: [row] }).split("\n").at(-1),
 };
 
-function pick(format: keyof typeof FORMATS, ...cells: string[]) {
+function copiedTable(format: keyof typeof FORMATS, ...cells: string[]): FakeElement {
   const rows = cells.map((cell) => `| ${cell} |`).join("\n");
   const html = renderToStaticMarkup(
-    createElement(streamdown.Streamdown, {
-      mode: "static",
-      plugins: { math },
-      children: `| Cell |\n| --- |\n${rows}`,
+    react.createElement(CitationsProvider, {
+      value: citations,
+      children: react.createElement(streamdown.Streamdown, {
+        mode: "static",
+        plugins: { math },
+        rehypePlugins: [...Object.values(streamdown.defaultRehypePlugins), [rehypeCitationRefs, { numbers: citations.numbers }]],
+        components: { [CITATION_REF_TAG]: CitationRef } as streamdown.StreamdownProps["components"],
+        children: `| Cell |\n| --- |\n${rows}`,
+      }),
     }),
   );
   const page = new FakeElement("div", [], parseFragment(html).childNodes.map(fake));
@@ -152,11 +208,15 @@ function pick(format: keyof typeof FORMATS, ...cells: string[]) {
   )!.props as Record<string, ((event?: object) => void) | undefined>;
 
   actions.onClickCapture?.({ target: { textContent: format } });
-  const read = streamdown.extractTableDataFromElement(page.querySelector("table") as unknown as HTMLElement);
+  const table = page.querySelector("table")!;
   actions.onClick?.();
   assert.equal(page.textContent, shown, "the page is as it was after the click");
+  return table;
+}
 
-  return read.rows.map(FORMATS[format]);
+function pick(format: keyof typeof FORMATS, ...cells: string[]) {
+  const table = copiedTable(format, ...cells) as unknown as HTMLElement;
+  return streamdown.extractTableDataFromElement(table).rows.map(FORMATS[format]);
 }
 
 test("a formula is copied once, as the page shows it", () => {
@@ -193,4 +253,73 @@ test("a line break in a cell stays readable in every format", () => {
 test("a table without formulas or line breaks is copied as before", () => {
   const cells = ["1,200", "**bold** and *italic*", "`x = 1`", "[link](https://example.com)", "a \\| b", "5 < 6 & 7"];
   assert.deepEqual(pick("TSV", ...cells), ["1,200", "bold and italic", "x = 1", "link", "a | b", "5 < 6 & 7"]);
+});
+
+test("source numbers of an answer from files don't stick to the copied cells", () => {
+  const cases = {
+    "up to £600 [1].": "up to £600.",
+    "£48 [1], £54 [2] a year": "£48, £54 a year",
+    "**£950** [1]": "£950",
+    "£950 **[1]** a month": "£950 a month",
+    "$950$ [1]": "950",
+    "[lease](https://example.com) [1]": "lease",
+    "`x = 1` [2]": "x = 1",
+    "paid [1, 2]": "paid",
+    "paid [1], [2].": "paid.",
+    "paid ([1]) (see [2])": "paid (see)",
+    "paid [1]-[2]": "paid",
+    "£950 [1]-£980 [2]": "£950-£980",
+    "£950 [1]per month": "£950 per month",
+    "12 <b>[1]</b>34": "12 34",
+    "annual <em>[1]</em>premium": "annual premium",
+    "12 ([1])34": "12 34",
+    "paid ([1]), ([2]).": "paid.",
+    "payé [1]annuellement": "payé annuellement",
+    "١٢ [1]٣٤": "١٢ ٣٤",
+    "賃料[1]は950円": "賃料は950円",
+    "٩٥٠ ريال [1]، نقدا": "٩٥٠ ريال، نقدا",
+    "£45 [7]": "£45 [7]",
+    "\uFFFC logo [1]": "\uFFFC logo",
+    "`argv[1]`": "argv[1]",
+    "[1](https://example.com)": "1",
+  };
+  assert.deepEqual(pick("TSV", ...Object.keys(cases)), Object.values(cases));
+});
+
+test("a source number with no text before it stays readable", () => {
+  const cases = {
+    "[1]": "[1]",
+    "**[2]**": "[2]",
+    "[3]": "[3]",
+    "[1, 2]": "[1][2]",
+    "[1], [2]": "[1],[2]",
+    "[1]–[2]": "[1]–[2]",
+    "[1] and [2]": "[1] and[2]",
+    "[1] oder [2]": "[1] oder[2]",
+    "[1] versus [2]": "[1] versus[2]",
+    "[1] अथवा [2]": "[1] अथवा[2]",
+    "[1] и [2]": "[1] и[2]",
+    "([1])": "([1])",
+    "([1]), ([2])": "([1]), ([2])",
+    "([1]) and ([2])": "([1]) and ([2])",
+    "[1] vs. [2]": "[1] vs.[2]",
+    "([1], [2])": "([1],[2])",
+    "[1] Quiet hours [2].": "[1] Quiet hours.",
+  };
+  assert.deepEqual(pick("TSV", ...Object.keys(cases)), Object.values(cases));
+});
+
+test("source numbers around a line break", () => {
+  const times = "11:00 [1]<br>15:00 [2]";
+  const files = "[1] lease.pdf<br>[2] rota.pdf [1]";
+  assert.deepEqual(pick("CSV", times, files), ['"11:00\n15:00"', '"[1] lease.pdf\n[2] rota.pdf"']);
+  assert.deepEqual(pick("TSV", times, files), ["11:00 15:00", "[1] lease.pdf [2] rota.pdf"]);
+  assert.deepEqual(pick("Markdown", times, files), ["| 11:00<br>15:00 |", "| [1] lease.pdf<br>[2] rota.pdf |"]);
+});
+
+test("a cell keeps its formatting in the HTML that is copied along", () => {
+  const cells = ["~~old~~ *new*", "[lease](https://example.com) `x = 1`", "H<sub>2</sub>O", "9:00<br>10:30", "**£950** a month"];
+  const html = (...written: string[]) => copiedTable("CSV", ...written).html.replaceAll("<span></span>", "");
+  assert.equal(html(...cells.map((cell) => `${cell} [1]`)), html(...cells));
+  assert.equal(html("9:00 [1]<br>*10:30* [2]."), html("9:00<br>*10:30*."));
 });

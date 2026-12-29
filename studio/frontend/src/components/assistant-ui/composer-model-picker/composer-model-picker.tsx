@@ -2010,7 +2010,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const navigate = useNavigate();
   const pane = source?.selection;
   const reasoning = useComposerReasoning(
-    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+    pane?.reasoningPane && pane.pairId ? { key: pane.reasoningPane, pairId: pane.pairId, id: pane.id } : null,
   );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
