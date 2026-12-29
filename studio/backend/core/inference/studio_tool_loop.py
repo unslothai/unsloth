@@ -2259,6 +2259,7 @@ async def _stream_with_studio_tools(
                 prompted = needs_confirmation,
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
+                session_id = session_id,
                 python_analyses = python_analyses,
             )
             approval_id = new_approval_id() if needs_confirmation else ""

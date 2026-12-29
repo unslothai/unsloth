@@ -2925,6 +2925,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 setattr(forward_with_varlen, attribute, getattr(forward_orig, attribute))
             except Exception:
                 pass
+        forward_with_varlen._unsloth_wrapped_forward = forward_orig
         if forward_sig is not None:
             # Bound below, so callers see forward_orig's parameters once `self` is dropped.
             self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_ONLY)

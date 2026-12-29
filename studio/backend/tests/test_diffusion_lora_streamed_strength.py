@@ -228,14 +228,24 @@ def test_scales_held_before_the_model_starts_to_stream_stay_adjustable():
         torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(0.5, 2.0))
 
 
-def test_every_lora_off_on_a_recorded_graph_still_asks_for_a_reload(monkeypatch):
-    # Off bypasses the layers, so the graph would be recorded again, which fails on streamed blocks.
-    backend, state, pipe, _counter, resets, pinned = _load(monkeypatch, graph = True)
-    before = pipe._unsloth_loras
+def test_every_lora_off_and_on_again_on_a_recorded_graph(monkeypatch):
+    backend, state, pipe, counter, resets, pinned = _load(monkeypatch, graph = True)
     assert pinned
-    with pytest.raises(dl.LoraReloadRequiredError):
-        backend._apply_loras(state, [], threading.Event())
-    assert pipe._unsloth_loras == before and resets == []
+    with torch.no_grad():
+        pipe.transformer(**_inputs())
+    frames = counter.frame_count
+    for loras, wa, wb in (
+        ([("a", 0.0), ("b", 0.0)], 0.0, 0.0),
+        ([("a", 0.5), ("b", 1.0)], 0.5, 1.0),
+        ([], 0.0, 0.0),
+        ([("b", 0.8)], 0.0, 0.8),
+    ):
+        backend._apply_loras(state, loras, threading.Event())
+        assert [w for _n, _p, w in pipe._unsloth_loras] == [wa, wb]
+        assert dict(diff._active_lora_pairs(pipe)) == {n: w for n, w in (("a", wa), ("b", wb)) if w}
+        with torch.no_grad():
+            torch.testing.assert_close(pipe.transformer(**_inputs())[0], _expected(wa, wb))
+    assert counter.frame_count == frames and resets == []
 
 
 def test_steps_recorded_while_every_lora_was_off_ask_for_a_reload(monkeypatch):

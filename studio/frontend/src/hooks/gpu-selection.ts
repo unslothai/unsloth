@@ -18,6 +18,7 @@ export interface SystemGpuDevice {
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
+  nativeOnly?: boolean;
   noLlamaKernels?: boolean;
 }
 

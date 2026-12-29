@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+diffusers = pytest.importorskip("diffusers")
+
+from core.inference import diffusion_families as families  # noqa: E402
+
+from .test_diffusion_cache_root_change_offline import (  # noqa: E402,F401
+    _load_offline,
+    _qwen_text_config,
+    _snapshot,
+    _tiny_krea2,
+    _tokenizer,
+    _write_model,
+    two_roots,
+)
+
+TURBO = "krea/Krea-2-Turbo"
+RAW = "krea/Krea-2-Raw"
+KLEIN = "black-forest-labs/FLUX.2-klein-4B"
+KLEIN_BASE = "black-forest-labs/FLUX.2-klein-base-4B"
+HIDREAM = "HiDream-ai/HiDream-I1-"
+SDXL = "stabilityai/stable-diffusion-xl-base-1.0"
+
+
+def _tiny_klein():
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+    torch.manual_seed(0)
+    return diffusers.Flux2KleinPipeline(
+        transformer = diffusers.Flux2Transformer2DModel(
+            patch_size = 1,
+            in_channels = 16,
+            num_layers = 1,
+            num_single_layers = 1,
+            attention_head_dim = 16,
+            num_attention_heads = 2,
+            joint_attention_dim = 48,
+            timestep_guidance_channels = 32,
+            mlp_ratio = 3.0,
+            axes_dims_rope = (4, 4, 4, 4),
+            guidance_embeds = False,
+        ),
+        vae = diffusers.AutoencoderKLFlux2(
+            in_channels = 3,
+            out_channels = 3,
+            down_block_types = ("DownEncoderBlock2D",),
+            up_block_types = ("UpDecoderBlock2D",),
+            block_out_channels = (4,),
+            layers_per_block = 1,
+            latent_channels = 4,
+            norm_num_groups = 1,
+            use_quant_conv = False,
+            use_post_quant_conv = False,
+        ),
+        scheduler = diffusers.FlowMatchEulerDiscreteScheduler(use_dynamic_shifting = True),
+        text_encoder = Qwen3ForCausalLM(Qwen3Config(**_qwen_text_config(16))).eval(),
+        tokenizer = _tokenizer(),
+        is_distilled = True,
+    )
+
+
+@pytest.mark.parametrize(
+    "filename, companions, distilled",
+    [
+        ("krea2_raw_fp8_scaled.safetensors", TURBO, False),
+        ("Krea-2-Base-Q4_K_M.gguf", TURBO, False),
+        ("krea2_turbo_fp8_scaled.safetensors", TURBO, True),
+        ("krea2_turbo_fp8_scaled.safetensors", RAW, True),
+        ("krea2_raw_fp8_scaled.safetensors", RAW, False),
+        ("krea2_my_style.safetensors", RAW, False),
+        ("model.safetensors", TURBO, True),
+        ("model.safetensors", RAW, False),
+        ("model.gguf", TURBO, True),
+        ("model.safetensors", KLEIN, True),
+        ("model.safetensors", KLEIN_BASE, False),
+        ("flux-2-klein-base-4b.safetensors", KLEIN, False),
+        ("flux-2-klein-4b.safetensors", KLEIN, True),
+    ],
+)
+def test_a_loaded_file_has_its_own_models_flag(
+    two_roots, tmp_path, monkeypatch, filename, companions, distilled
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_compat
+
+    klein = "klein" in filename
+    monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", lambda *a, **k: None)
+    source = _tiny_klein() if klein else _tiny_krea2()
+    source.register_to_config(is_distilled = companions in (TURBO, KLEIN))
+    source.save_pretrained(
+        _snapshot(two_roots[1], d.prefer_ungated_mirror(companions, None), "a" * 40)
+    )
+    repo = _snapshot(two_roots[1], "someone/files", "b" * 40)
+    _write_model(source.transformer, repo / filename)
+    monkeypatch.setattr(d, "_hf_base_model", lambda *a, **k: companions)
+    progress, pipe = _load_offline(
+        "someone/files",
+        d.resolve_model_kind(filename),
+        gguf_filename = filename,
+        family_override = "flux.2-klein" if klein else "krea-2",
+        text_encoder_quant = "off",
+        speed_mode = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+    assert bool(pipe.config.get("is_distilled")) is distilled
+
+
+@pytest.mark.parametrize("folder", ["krea2_raw", "krea2_turbo", "model"])
+@pytest.mark.parametrize("distilled", [True, False])
+def test_a_model_folder_keeps_what_it_says_itself(
+    two_roots, tmp_path, monkeypatch, folder, distilled
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_file_recipe
+
+    asked = []
+    real = diffusion_file_recipe.apply_file_recipe
+    monkeypatch.setattr(d, "apply_file_recipe", lambda *a, **k: asked.append(a) or real(*a, **k))
+    source = _tiny_krea2()
+    source.register_to_config(is_distilled = distilled)
+    source.save_pretrained(tmp_path / folder)
+    progress, pipe = _load_offline(
+        str(tmp_path / folder),
+        family_override = "krea-2",
+        text_encoder_quant = "off",
+        speed_mode = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+    assert bool(pipe.config.is_distilled) is distilled
+    for key, value in source.scheduler.config.items():
+        assert key.startswith("_") or pipe.scheduler.config[key] == value, key
+    assert not asked
+
+
+def _scheduler(name):
+    if name == "unipc":
+        return diffusers.UniPCMultistepScheduler(
+            prediction_type = "flow_prediction", use_flow_sigmas = True, flow_shift = 3.0
+        )
+    if name.startswith("lcm"):
+        return diffusers.FlowMatchLCMScheduler(shift = float(name[3:]))
+    betas = {"beta_start": 0.00085, "beta_end": 0.012, "beta_schedule": "scaled_linear"}
+    if name == "sdxl":
+        return diffusers.EulerDiscreteScheduler(**betas, steps_offset = 1, timestep_spacing = "leading")
+    return diffusers.EulerAncestralDiscreteScheduler(
+        **betas, steps_offset = 1, timestep_spacing = "trailing"
+    )
+
+
+@pytest.mark.parametrize(
+    "family, filename, base, shipped, wanted",
+    [
+        ("hidream-i1", "hidream_i1_dev_fp8.safetensors", HIDREAM + "Full", "unipc", "lcm6"),
+        ("hidream-i1", "hidream-i1-fast-Q4_K_M.gguf", HIDREAM + "Full", "unipc", "lcm3"),
+        ("hidream-i1", "hidream_i1_fast_fp8.safetensors", HIDREAM + "Dev", "lcm6", "lcm3"),
+        ("hidream-i1", "hidream_i1_full_fp8.safetensors", HIDREAM + "Dev", "lcm6", "unipc"),
+        ("hidream-i1", "hidream_i1_full_fp8.safetensors", HIDREAM + "Full", "unipc", None),
+        ("sdxl", "sd_xl_turbo_1.0_fp16.safetensors", SDXL, "sdxl", "turbo"),
+        ("sdxl", "sd_xl_base_1.0.safetensors", SDXL, "sdxl", None),
+        ("sdxl", "dreamshaperXL_v21TurboDPMSDE.safetensors", SDXL, "sdxl", None),
+        ("sdxl", "sd_xl_turbo_1.0_fp16.safetensors", "/my/own/folder", "sdxl", None),
+        ("sdxl", "model.safetensors", SDXL, "sdxl", None),
+        ("hidream-i1", "model.safetensors", HIDREAM + "Full", "unipc", None),
+        ("hidream-i1", "model.gguf", HIDREAM + "Dev", "lcm6", None),
+    ],
+)
+def test_a_file_gets_the_published_schedule_of_its_model(family, filename, base, shipped, wanted):
+    from core.inference.diffusion_file_recipe import apply_file_recipe
+
+    fam = families.detect_family(family)
+    pipe = types.SimpleNamespace(scheduler = _scheduler(shipped))
+    before = pipe.scheduler
+    assert apply_file_recipe(pipe, fam, base, filename, None, "/files") is (wanted is not None)
+    if wanted is None:
+        assert pipe.scheduler is before
+        return
+    expected = _scheduler(wanted)
+    assert type(pipe.scheduler) is type(expected)
+    for steps in (1, 4, 16):
+        pipe.scheduler.set_timesteps(steps)
+        expected.set_timesteps(steps)
+        assert torch.equal(pipe.scheduler.timesteps, expected.timesteps)
+        assert torch.equal(pipe.scheduler.sigmas, expected.sigmas)
+
+
+@pytest.mark.parametrize(
+    "family, filename, base, differs",
+    [
+        ("krea-2", "Krea-2-Raw-Q4_K_M.gguf", TURBO, True),
+        ("krea-2", "Krea-2-Turbo-Q4_K_M.gguf", TURBO, False),
+        ("krea-2", "krea2-my-style-Q4_K_M.gguf", TURBO, False),
+        ("krea-2", "model.gguf", TURBO, False),
+        ("krea-2", "model.gguf", RAW, False),
+        ("z-image", "model.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+        ("qwen-image", "model.gguf", "Qwen/Qwen-Image", False),
+        ("krea-2", "krea2_raw_turbo_merge-Q4_K_M.gguf", TURBO, False),
+        ("hidream-i1", "hidream-i1-dev-Q4_K_M.gguf", HIDREAM + "Full", True),
+        ("z-image", "z-image-Q4_K_M.gguf", "Tongyi-MAI/Z-Image-Turbo", True),
+        ("z-image", "z_image_turbo-Q4_K_M.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+        ("z-image", "z-image-my-style-Q4_K_M.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+        ("qwen-image", "qwen-image-2512-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
+        ("qwen-image", "Qwen_Image-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
+        ("flux.2-klein", "flux-2-klein-base-4b-Q4_K_M.gguf", KLEIN, True),
+        ("flux.2-klein", "flux-2-klein-base-4b-Q4_K_M.gguf", KLEIN_BASE, False),
+    ],
+)
+def test_a_quantized_gguf_pick_is_not_replaced_by_the_other_model(family, filename, base, differs):
+    fam = families.detect_family(family)
+    assert families.transformer_variant_differs_from_base(fam, base, filename, "/files") is differs
+
+
+def test_an_sdxl_turbo_file_offers_one_step():
+    assert families.default_generation_params("sd_xl_turbo_1.0_fp16.safetensors") == (1, 0.0)
+    assert families.default_generation_params("sd_xl_base_1.0.safetensors", SDXL) == (25, 7.0)
