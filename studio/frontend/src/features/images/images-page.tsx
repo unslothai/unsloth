@@ -7067,11 +7067,13 @@ export function ImagesPage({
     const before = lastWatched.current;
     lastWatched.current = { watched, shelved };
     if (!shelved || before.shelved || before.watched !== watched) return;
-    setOlderVersion(null);
-    if (initSourceId === null) return;
-    pictureAwaited.current = true;
+    const archived = (id: string) =>
+      useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
+    if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
+    if (initSourceId === null || !archived(initSourceId)) return;
+    pictureAwaited.current = !stripPickShowsOnly(workflow);
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, handleInitChange]);
+  }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     setWorkflow(next);
@@ -7586,7 +7588,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample
+                  onExample && (stageUpload || !stripPickShowsOnly(workflow))
                     ? stageExample?.id
                     : stageUpload || !selected
                       ? null
@@ -7782,18 +7784,18 @@ export function ImagesPage({
                             Before
                           </Button>
                         )}
-                        {initImage && !sourceOnStage && stagePicture && busy !== "generating" && (
+                        {(initImage || workflow === "reference") && !sourceOnStage && stagePicture && busy !== "generating" && (
                           <Button
                             size="sm"
                             variant="ghost"
                             title={
-                              workflow === "reference" && !unifiedEdit
+                              workflow === "reference"
                                 ? "Make this picture the reference for the next run"
                                 : "Make this result the picture the next run starts from"
                             }
                             onClick={() => takePicture(stagePicture)}
                           >
-                            {workflow === "reference" && !unifiedEdit ? "Use as reference" : "Continue from this"}
+                            {workflow === "reference" ? "Use as reference" : "Continue from this"}
                           </Button>
                         )}
                       </div>
