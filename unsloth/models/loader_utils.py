@@ -8222,13 +8222,17 @@ def _adapter_tokenizer_for_vllm(
         return None
     hub = {k: v for k, v in (hub_adapter or {}).items() if k in ("token", "revision", "cache_dir")}
     try:
-        # As the engine reads it: without remote code. A Hub repo is in the cache afterwards.
+        # As the engine reads it: False, since None asks on the terminal. A Hub repo is in the cache afterwards.
         tokenizer = AutoTokenizer.from_pretrained(
-            name, local_files_only = bool((hub_adapter or {}).get("local_files_only")), **hub
+            name,
+            local_files_only = bool((hub_adapter or {}).get("local_files_only")),
+            trust_remote_code = False,
+            **hub,
         )
         if not os.path.isdir(name):
             folder = _resolve_hub_repo_local_dir(name, filenames = ("tokenizer_config.json",), **hub)
         largest = max(tokenizer.get_vocab().values())
+        rows = int(config.get_text_config().vocab_size)
     except Exception as error:
         folder, reason = None, f"could not be read ({type(error).__name__})"
     if folder is None:
@@ -8236,9 +8240,7 @@ def _adapter_tokenizer_for_vllm(
             return name
         print(f"Unsloth: the tokenizer of {name} {reason} for vLLM. {keep}")
         return None
-    text = getattr(config, "text_config", None) or config
-    rows = getattr(text, "vocab_size", None) or getattr(config, "vocab_size", None)
-    if isinstance(rows, int) and largest >= rows:
+    if largest >= rows:
         print(
             f"Unsloth: the tokenizer of {name} has token ids up to {largest}, but vLLM runs the base model with "
             f"{rows} tokens. {keep}"

@@ -98,7 +98,9 @@ def _tokenizer(path, tokens):
 
 @pytest.fixture
 def for_vllm(tmp_path, monkeypatch):
+    from transformers import LlamaConfig, LlavaConfig
     from unsloth_zoo import vllm_utils
+
     def run(
         tokens = 32,
         from_hub = True,
@@ -119,7 +121,7 @@ def for_vllm(tmp_path, monkeypatch):
         (folder / "adapter_config.json").write_text("{}")
         _tokenizer(str(folder), tokens)
         hub = dict(token = None, revision = None, cache_dir = str(tmp_path), local_files_only = True)
-        config = SimpleNamespace(text_config = SimpleNamespace(vocab_size = 32), vocab_size = 8)
+        config = LlavaConfig(text_config = LlamaConfig(vocab_size = 32))
         name = L._resolve_checkpoint_tokenizer_name(
             REPO if from_hub else str(folder),
             kwargs,
@@ -164,7 +166,12 @@ def test_an_older_unsloth_zoo_and_a_local_adapter(for_vllm):
 def test_a_tokenizer_that_the_engine_cannot_read(for_vllm, monkeypatch, from_hub, capsys):
     from transformers import AutoTokenizer
 
-    def refuse(*args, **kwargs):
+    def refuse(
+        *args,
+        trust_remote_code = None,
+        **kwargs,
+    ):
+        assert trust_remote_code is False  # None would ask on the terminal
         raise ValueError("needs trust_remote_code")
 
     monkeypatch.setattr(L, "_hub_adapter_tokenizer_name", lambda name, *args, **kwargs: name)
@@ -179,7 +186,18 @@ def test_an_explicit_tokenizer_name_wins_for_vllm_too(for_vllm):
     assert name == "other/repo" and not kwargs
 
 
-def test_a_modelscope_adapter_is_read_from_its_folder(tmp_path, monkeypatch):
+def test_without_vllm_the_engine_argument_is_dropped():
+    from unsloth.models.loader import _drop_vllm_engine_kwargs
+
+    kwargs = {"tokenizer_path": "folder", "cache_dir": "kept"}
+    _drop_vllm_engine_kwargs(kwargs)
+    assert kwargs == {"cache_dir": "kept"}
+
+
+@pytest.mark.parametrize("token", [None, "hf_test"])
+def test_a_modelscope_adapter_and_its_base_are_read_from_their_folders(
+    tmp_path, monkeypatch, token
+):
     import json
     import sys
     from types import ModuleType
@@ -190,9 +208,10 @@ def test_a_modelscope_adapter_is_read_from_its_folder(tmp_path, monkeypatch):
         pass
 
     def snapshot_download(repo_id, **kwargs):
-        if repo_id != REPO:
+        folders = {REPO: tmp_path, "user/base": tmp_path / "base"}
+        if repo_id not in folders:
             raise OSError(repo_id)
-        return str(tmp_path)
+        return str(folders[repo_id])
 
     def resolve(name, *args):
         raise Stop(name)
@@ -200,7 +219,7 @@ def test_a_modelscope_adapter_is_read_from_its_folder(tmp_path, monkeypatch):
     _tokenizer(str(tmp_path / "base"), 32)
     base = dict(model_type = "llama", architectures = ["LlamaForCausalLM"], vocab_size = 32)
     (tmp_path / "base" / "config.json").write_text(json.dumps(base))
-    adapter = dict(peft_type = "LORA", base_model_name_or_path = str(tmp_path / "base"), r = 2)
+    adapter = dict(peft_type = "LORA", base_model_name_or_path = "user/base", r = 2)
     (tmp_path / "adapter_config.json").write_text(json.dumps(adapter))
     modelscope = ModuleType("modelscope")
     modelscope.snapshot_download = snapshot_download
@@ -209,7 +228,38 @@ def test_a_modelscope_adapter_is_read_from_its_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(loader, "_resolve_checkpoint_tokenizer_name", resolve)
     for model_class in (loader.FastLanguageModel, loader.FastModel):
         with pytest.raises(Stop, match = str(tmp_path)):
-            model_class.from_pretrained(REPO, max_seq_length = 32, load_in_4bit = False)
+            model_class.from_pretrained(REPO, max_seq_length = 32, load_in_4bit = False, token = token)
+
+
+def test_the_base_of_a_modelscope_diffusion_adapter_comes_from_its_folder(tmp_path, monkeypatch):
+    import json
+    from unsloth.models import diffusion, loader
+
+    def stop(name, *args, **kwargs):
+        raise InterruptedError(name)
+
+    adapter = dict(peft_type = "LORA", base_model_name_or_path = "user/base", r = 2)
+    (tmp_path / "adapter_config.json").write_text(json.dumps(adapter))
+    monkeypatch.setattr(loader, "USE_MODELSCOPE", True)
+    monkeypatch.setattr(loader, "_modelscope_snapshot_or_none", {"user/base": "folder"}.get)
+    monkeypatch.setattr(diffusion, "_load_diffusion_config", stop)
+    with pytest.raises(InterruptedError, match = "folder"):
+        diffusion.FastDiffusionModel.from_pretrained(str(tmp_path))
+
+
+def test_a_failed_modelscope_load_does_not_ask_the_hub(monkeypatch):
+    from unsloth.models import gguf_packed
+
+    def load(model_name):
+        raise OSError("the real error")
+
+    def hub(*args):
+        raise AssertionError("asked the Hub")
+
+    monkeypatch.setenv("UNSLOTH_USE_MODELSCOPE", "1")
+    monkeypatch.setattr(gguf_packed, "recorded_gguf_retry_kwargs", hub)
+    with pytest.raises(OSError, match = "the real error"):
+        gguf_packed.gguf_packed_config_scope(load)(REPO)
 
 
 def test_speech_without_architectures_needs_a_processor(resolve):
