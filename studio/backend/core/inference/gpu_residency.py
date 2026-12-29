@@ -118,7 +118,6 @@ def _weights_place(owner: str) -> str:
         return "ram"
     if not getattr(server, "weights_read", True):
         return "pending"
-    # False: the engine's own placement left some weights off the card.
     return "ram" if getattr(server, "weights_on_device", None) is False else "card"
 
 
