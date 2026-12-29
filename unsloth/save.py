@@ -8761,10 +8761,7 @@ def _subfolder_merge_base(
     save_directory = None,
     cleanup = None,
 ):
-    """The local folder to merge into, for a model loaded from a subfolder, a variant or a file its config names.
-
-    Only a merge passes `cleanup`, an ExitStack: checks before it need no folder with just the loaded weights.
-    `save_directory` is None for a push."""
+    """The local folder to merge into, for a load by subfolder, variant or file name; `cleanup` (ExitStack) only for a merge."""
     from unsloth._loaded_weights import (
         loaded_weights,
         names_other_weights,

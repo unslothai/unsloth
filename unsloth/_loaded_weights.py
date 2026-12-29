@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which weight files of a checkpoint folder a model was loaded from. A folder can hold more than one save."""
+"""Which weight files of a folder that holds several saves a model was loaded from."""
 
 import json
 import os
@@ -50,9 +50,7 @@ def _is_one_save(saves, indexes):
 
 
 def loaded_weights(model, folder):
-    """({file: name without a variant}, index, other files) in the order transformers looks for them.
-
-    None if there is nothing to pick, or for vLLM, which follows the index on its own."""
+    """({file: plain name}, index, other files) as transformers picks them, None for one save or vLLM (follows the index)."""
     if getattr(model, "vllm_engine", None) is not None:
         return None
     names = set(os.listdir(folder))
