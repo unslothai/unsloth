@@ -24190,6 +24190,10 @@ def _info_once_per_load(msg: str, *args) -> None:
 # AMD's Windows drivers hide what other processes hold; 0 restores the raw readings.
 _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
+# With less than this beside its non-expert weights, llama.cpp refuses the launch (#28094).
+_WINDOWS_AMD_LEFT_MIN_MIB = 2048
+# A stopped llama-server can stay in Windows' counter for a moment.
+_WINDOWS_AMD_RELEASE_WAIT_S = 5.0
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
 # Windows charges an iGPU's memory to commit, even its firmware-reserved part; Vulkan does not report it. "0" turns it off.
@@ -35872,6 +35876,27 @@ class LlamaCppBackend:
         host = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), extra_args, os.environ)
         return max(0, gguf_size - host)
 
+    def _windows_expert_bytes(self, model_path: Optional[str]) -> int:
+        if sys.platform != "win32" or not self.n_moe_layers:
+            return 0
+        return (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+
+    def _windows_amd_others_after_stop(self, held: int, total_mib: int, need_mib: int) -> int:
+        """Others' bytes without a llama-server this backend has just stopped: waits while the counter still falls."""
+        mib, stopped = 1024 * 1024, getattr(self, "_last_kill_monotonic", 0.0) or 0.0
+        deadline = stopped + _WINDOWS_AMD_RELEASE_WAIT_S if stopped else 0.0
+        steady = 0
+        while held >= _WINDOWS_AMD_OTHERS_MIN_MIB * mib and time.monotonic() < deadline:
+            time.sleep(0.25)
+            now = _windows_amd_others_bytes(total_mib * mib)
+            if now is None:
+                break
+            steady = 0 if held - now >= 256 * mib else steady + 1
+            held = now
+            if steady >= 4 and total_mib - held // mib >= need_mib:
+                break
+        return held
+
     def _net_of_windows_amd_others(
         self,
         gpu_mem: list[tuple[int, int, int]],
@@ -35879,6 +35904,7 @@ class LlamaCppBackend:
         is_vulkan_backend: bool,
         model: Optional[tuple[str, int]] = None,
         moe_gpu_bytes: int = 0,
+        expert_bytes: int = 0,
     ) -> tuple[list[tuple[int, int, int]], int]:
         """Free memory less others' share, unseen by llama.cpp's fitter; an assumed RAM share needs a prior abort."""
         self._windows_amd_assumed = None
@@ -35902,11 +35928,15 @@ class LlamaCppBackend:
             or "hip" not in self._installed_ggml_backends(binary)
         ):
             return gpu_mem, 0
+        need_mib = _WINDOWS_AMD_LEFT_MIN_MIB
+        need_mib += max(0, moe_gpu_bytes - expert_bytes) // (1024 * 1024)
         held = (
             _windows_amd_others_bytes(None if reserve_mib else total_mib * 1024 * 1024)
             if total_mib > 0
             else None
         )
+        if held and not reserve_mib:
+            held = self._windows_amd_others_after_stop(held, total_mib, need_mib)
         held_mib = (held or 0) // (1024 * 1024)
         beside = held is not None and (
             held_mib >= _WINDOWS_AMD_OTHERS_MIN_MIB or self._other_servers_running()
@@ -35970,6 +36000,21 @@ class LlamaCppBackend:
         if commit_mib is not None:
             left_mib = min(left_mib, max(0, commit_mib - _WINDOWS_AMD_COMMIT_LEFT_MIB))
         if left_mib >= free_mib:
+            return gpu_mem, 0
+        if not reserve_mib and left_mib < (need_mib if beside else _WINDOWS_AMD_LEFT_MIN_MIB):
+            # Windows moves the memory of idle programs to system RAM, so this can still load.
+            logger.warning(
+                "Windows: other programs and loaded models hold %d MiB of the AMD GPU's %d MiB. The %d "
+                "MiB left are too few for this model, so the load is planned as if the card were free. "
+                "It may be slow until they are closed.",
+                held_mib,
+                total_mib,
+                left_mib,
+            )
+            self._record_load_warning(
+                f"Other programs or models use {held_mib / 1024:.1f} GB of the GPU's "
+                f"{total_mib / 1024:.0f} GB. This model may be slow until they are closed."
+            )
             return gpu_mem, 0
         logger.info(
             "Windows: other programs and loaded models hold %d MiB of the AMD GPU, which its driver "
@@ -50344,6 +50389,7 @@ class LlamaCppBackend:
                         is_vulkan_backend,
                         (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
                         self._moe_gpu_weight_bytes(model_path, gguf_size, extra_args),
+                        self._windows_expert_bytes(model_path),
                     )
                     if (
                         0 < _amd_others_mib < _WINDOWS_AMD_OTHERS_MIN_MIB

@@ -74,9 +74,16 @@ def _net(
     *,
     vulkan = True,
     moe_mib = 0,
+    expert_mib = 0,
+    stopped = 0.0,
 ):
     backend = B.__new__(B)
-    return backend._net_of_windows_amd_others(rows, None, vulkan, moe_gpu_bytes = moe_mib * MIB)
+    backend._last_load_warning, backend._last_kill_monotonic = None, stopped
+    got = backend._net_of_windows_amd_others(
+        rows, None, vulkan, moe_gpu_bytes = moe_mib * MIB, expert_bytes = expert_mib * MIB
+    )
+    _net.warning = backend._last_load_warning
+    return got
 
 
 def test_strix_halo_counts_two_idle_servers(amd_windows):
@@ -248,6 +255,102 @@ def test_a_spilling_moe_counts_the_desktop(amd_windows, monkeypatch, held, moe_m
     fits = 16368 - held - 1024
     assert _net([row], vulkan = False, moe_mib = fits) == ([row], 0)
     assert _net([row], vulkan = False) == ([row], 0)
+
+
+XTX, XTX_ROW = 24560, (0, 24410, 24560)
+
+
+@pytest.fixture
+def xtx(amd_windows, monkeypatch):
+    def read(*held):
+        left = list(held)
+
+        def one(luid, names = ("Dedicated Usage", "Shared Usage")):
+            return (left.pop(0) if len(left) > 1 else left[0]) * MIB
+
+        monkeypatch.setattr(hw, "_rocm_windows_adapter_memory_bytes", one)
+
+    import utils.hardware.hardware as hw
+
+    amd_windows["records"] = {0xB: {"dedicated_memory_bytes": XTX * MIB}}
+    monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
+    monkeypatch.setattr(B, "_installed_ggml_backends", staticmethod(lambda binary = None: {"hip"}))
+    probe = [{"index": 0, "name": "AMD Radeon RX 7900 XTX", "total_mib": XTX}]
+    monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
+    clock = [1000.0]
+    monkeypatch.setattr(lc.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(lc.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    read.clock = clock
+    return read
+
+
+@pytest.mark.parametrize("vulkan", [False, True])
+def test_a_card_that_other_programs_fill_does_not_refuse_the_load(xtx, vulkan):
+    # #28094: --fit-target became 24,839 MiB on a 24,560 MiB card.
+    xtx(24253)
+    qwen4 = dict(vulkan = vulkan, moe_mib = 20756, expert_mib = 18432)
+    assert _net([XTX_ROW], **qwen4) == ([XTX_ROW], 0)
+    assert "23.7 GB of the GPU's 24 GB" in _net.warning
+    xtx(XTX - 2324 - 2048 - 1)
+    assert _net([XTX_ROW], **qwen4) == ([(0, 4373, XTX)], 24410 - 4373) and _net.warning is None
+    xtx(XTX - 2324 - 2048 + 1)
+    assert _net([XTX_ROW], **qwen4)[1] == 0
+    xtx(XTX - 2048)
+    assert _net([XTX_ROW], vulkan = vulkan)[0] == [(0, 2048, XTX)]
+
+
+@pytest.mark.parametrize("commit", [2000, 9000, 60000])
+@pytest.mark.parametrize("total", [2048, 3072, 4096, 6144, 8176, 12272, 16368, 24560, 32624, 49136])
+def test_no_card_is_planned_below_what_llama_cpp_needs(
+    xtx, amd_windows, monkeypatch, total, commit
+):
+    row = (0, total - 150, total)
+    amd_windows["records"] = {0xB: {"dedicated_memory_bytes": total * MIB}}
+    amd_windows["commit"] = (commit, 0)
+    probe = [{"index": 0, "name": "AMD Radeon RX", "total_mib": total}]
+    monkeypatch.setattr(B, "_run_vulkan_probe", staticmethod(lambda binary = None: probe))
+    counted = 0
+    for share in range(0, 105, 5):
+        xtx(total * share // 100)
+        # (weights, experts): dense, or an MoE whose other weights stay on the GPU.
+        for moe, expert in ((0, 0), (20756, 18432), (12500, 11800), (70000, 60000)):
+            for vulkan in (False, True):
+                rows, others = _net([row], vulkan = vulkan, moe_mib = moe, expert_mib = expert)
+                if not others:
+                    assert rows == [row]
+                    continue
+                # Refused below about 270 MiB; others go into --fit-target.
+                counted += 1
+                assert rows[0][1] == row[1] - others >= 2048, (share, moe, vulkan)
+    assert counted or total <= 2048 or commit == 2000
+
+
+def test_too_little_commit_is_left_to_the_page_file_check(xtx, amd_windows):
+    amd_windows["commit"] = (4000, 0)
+    xtx(3100)
+    assert _net([XTX_ROW]) == ([XTX_ROW], 0)
+    amd_windows["commit"] = (8000, 0)
+    assert _net([XTX_ROW])[0] == [(0, 8000 - 3072, XTX)]
+
+
+def test_a_server_of_ours_that_just_stopped_is_not_another_program(xtx):
+    xtx(24253, 24253, 13000, 2585)
+    assert _net([XTX_ROW], stopped = 999.5) == ([XTX_ROW], 0)
+    assert xtx.clock[0] < 1001.5
+    # A program that stays is waited for only while it could still be ours.
+    xtx(12000)
+    assert _net([XTX_ROW], stopped = xtx.clock[0])[0] == [(0, XTX - 12000, XTX)]
+    start = xtx.clock[0]
+    assert _net([XTX_ROW], stopped = start - 60)[0] == [(0, XTX - 12000, XTX)]
+    assert xtx.clock[0] == start
+    xtx(24253)
+    assert _net([XTX_ROW], stopped = start)[1] == 0 and xtx.clock[0] <= start + 5.25
+
+
+def test_an_integrated_gpu_still_counts_a_model_that_fills_it(amd_windows):
+    amd_windows["read"] = {**TWO_IDLE, "Total Committed": 97000}
+    # Its memory is system RAM, where a second model past the limit aborts.
+    assert _net([(0, VK_ROW, 0)])[0][0][1] < 2048 and _net.warning is None
 
 
 def test_a_moe_on_an_integrated_gpu_ignores_the_desktop(amd_windows):
