@@ -737,13 +737,20 @@ def _cpu_declare_own_mean_loss(model):
         forward = ast.parse(textwrap.dedent(inspect.getsource(type(head).forward))).body[0]
     except Exception:
         return
+    nodes = list(ast.walk(forward))
+    if any(
+        "num_items_in_batch" in [getattr(n, k, None) for k in ("arg", "id", "value")] for n in nodes
+    ):
+        return  # remote code can divide by it outside the loss call
     own_mean = False
-    for call in (node for node in ast.walk(forward) if isinstance(node, ast.Call)):
+    for call in (node for node in nodes if isinstance(node, ast.Call)):
         name = getattr(call.func, "attr", getattr(call.func, "id", ""))
         if "loss" not in name.lower() and name != "cross_entropy":
             continue
-        if any(keyword.arg in (None, "num_items_in_batch") for keyword in call.keywords):
-            return
+        for keyword in call.keywords:
+            reduction = getattr(keyword.value, "value", None)
+            if keyword.arg is None or (keyword.arg == "reduction" and reduction != "mean"):
+                return
         own_mean = own_mean or name in ("CrossEntropyLoss", "cross_entropy", "loss_function")
     if own_mean:
         # Marked as a guess, so apply_accepts_loss_kwargs_fix decides again when it runs.

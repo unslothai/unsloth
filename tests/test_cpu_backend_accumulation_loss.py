@@ -3,6 +3,7 @@
 
 """CPU training: the first loss and gradient norm do not depend on how four rows are split into accumulation steps."""
 
+import ast
 import json
 import os
 import subprocess
@@ -141,3 +142,93 @@ def test_loss_and_gradient_do_not_grow_with_the_accumulation_steps(tmp_path, nee
     for loss, norm in split:
         assert loss == pytest.approx(whole[0], rel = 1e-3), got["out"]
         assert norm == pytest.approx(whole[1], rel = 5e-3), got["out"]
+
+
+class _PlainMean:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return self.loss_function(logits, labels)
+
+
+class _PassesKwargs:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return self.loss_function(logits, labels, **kwargs)
+
+
+class _DividesItself:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        num_items_in_batch = None,
+        **kwargs,
+    ):
+        return cross_entropy(logits, labels) * labels.numel() / num_items_in_batch  # noqa: F821
+
+
+class _PassesCountByPosition:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return self.loss_function(logits, labels, kwargs.get("num_items_in_batch"))
+
+
+class _Sum:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return cross_entropy(logits, labels, reduction = "sum")  # noqa: F821
+
+
+class _Declared(_PlainMean):
+    accepts_loss_kwargs = True
+
+
+def _declare():
+    tree = ast.parse((_ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8"))
+    name = "_cpu_declare_own_mean_loss"
+    node = next(n for n in tree.body if getattr(n, "name", "") == name)
+    ns = {}
+    exec(compile(ast.Module([node], []), "_cpu_init.py", "exec"), ns)
+    return ns[name]
+
+
+def test_only_a_plain_mean_is_marked():
+    declare = _declare()
+    model = _PlainMean()
+    declare(model)
+    guess = dict(accepts_loss_kwargs = False, _unsloth_guessed_accepts_loss_kwargs = False)
+    assert vars(model) == guess
+    no_source = {}
+    exec(
+        "class NoSource:\n    def forward(self, x, **kwargs):\n        return cross_entropy(x)",
+        no_source,
+    )
+    others = (_PassesKwargs, _DividesItself, _PassesCountByPosition, _Sum, _Declared)
+    for cls in (*others, no_source["NoSource"]):
+        model = cls()
+        declare(model)
+        assert vars(model) == {}, cls.__name__
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_value_the_user_set_stays(value):
+    model = _PlainMean()
+    model.accepts_loss_kwargs = value
+    _declare()(model)
+    assert vars(model) == {"accepts_loss_kwargs": value}
