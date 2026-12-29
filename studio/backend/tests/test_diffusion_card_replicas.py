@@ -849,8 +849,6 @@ def test_the_card_is_freed_between_two_primary_renders_before_the_replica_starts
 
 
 class _Block(torch.nn.Module):
-    """A block whose weights sit on ``card``; only the split's boundary brings its inputs there."""
-
     def __init__(self):
         super().__init__()
         self.lin = torch.nn.Linear(256, 256)
@@ -877,7 +875,6 @@ class _CutDenoiser(torch.nn.Module):
 
 
 def test_forced_copies_leave_a_layer_split_model_alone(monkeypatch):
-    """Two pretend cards, blocks 2 and 3 and the VAE on the second: a second request must not break the renders."""
     from core.inference import diffusion_fast_load as fl
     from core.inference import diffusion_layer_split as ls
     from core.inference import diffusion_layer_split_plan as lsp
