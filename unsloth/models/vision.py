@@ -6738,7 +6738,13 @@ class FastBaseModel:
         # Not for a checkpoint folder in the Hub cache, whose files are shared.
         _tokenizer_files_are_local = os.path.isdir(tokenizer_name or model_name)
         if tokenizer_name is None:
-            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, _revision, is_vlm)
+            tokenizer_name = _checkpoint_tokenizer_dir(
+                model_name,
+                kwargs,
+                token,
+                _revision,
+                auto_processor is AutoProcessor or try_repo_processor,
+            )
         # The loader normally resolves this; the fallback below covers a direct call.
         _tokenizer_revision = _tokenizer_revision_arg
         if _tokenizer_revision is None and tokenizer_name == _revision_repo:

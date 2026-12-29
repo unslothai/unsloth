@@ -63,6 +63,11 @@ def test_the_checkpoint_brings_its_config_and_tokenizer(loads, entry, case, size
     assert "checkpoint-1" not in got[2] and got[3] == [], got
 
 
+@not_mlx
+def test_an_audio_checkpoint_without_a_processor_uses_the_one_above(loads):
+    assert loads["whisper"] == "WhisperProcessor", loads["whisper"]
+
+
 @pytest.mark.parametrize(
     "own, above, expected",
     [

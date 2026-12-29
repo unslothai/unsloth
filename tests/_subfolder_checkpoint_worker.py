@@ -52,6 +52,46 @@ def adapter(base):
         return {path.name: path.read_bytes() for path in Path(folder).glob("adapter_*")}
 
 
+def whisper():
+    """The run has the processor, the checkpoint only the tokenizer."""
+    config = transformers.WhisperConfig(
+        vocab_size = 8,
+        d_model = 8,
+        encoder_layers = 1,
+        decoder_layers = 1,
+        encoder_attention_heads = 2,
+        decoder_attention_heads = 2,
+        encoder_ffn_dim = 8,
+        decoder_ffn_dim = 8,
+        **{f"{name}_token_id": 1 for name in ("pad", "bos", "eos", "decoder_start")},
+    )
+    vocab = {"a": 0, "<|endoftext|>": 1, "<|startoftranscript|>": 2, "<|notimestamps|>": 3}
+    tokenizer = {
+        "vocab.json": json.dumps(vocab).encode(),
+        "merges.txt": b"#version: 0.2\n",
+        "tokenizer_config.json": b'{"tokenizer_class": "WhisperTokenizer"}',
+    }
+    with CudaIsHostMemory(), tempfile.TemporaryDirectory() as folder:
+        transformers.WhisperForConditionalGeneration(config).save_pretrained(folder)
+        transformers.WhisperFeatureExtractor().save_pretrained(folder)
+        files = {path.name: path.read_bytes() for path in Path(folder).iterdir()} | tokenizer
+    own = {f"{SUB}/{name}": data for name, data in files.items() if "processor" not in name}
+    HUB.commit("org/whisper", {**files, **own})
+    try:
+        with CudaIsHostMemory():
+            _, processor = unsloth.FastModel.from_pretrained(
+                "org/whisper",
+                subfolder = SUB,
+                dtype = torch.float32,
+                load_in_4bit = False,
+                device_map = {"": "cpu"},
+                auto_model = transformers.WhisperForConditionalGeneration,
+            )
+    except Exception:
+        return traceback.format_exc()[-1500:]
+    return type(processor).__name__
+
+
 def load(entry, name, **kwargs):
     try:
         with CudaIsHostMemory():
@@ -105,4 +145,5 @@ def scenarios(entry):
 if __name__ == "__main__":
     for module in (peft.peft_model, peft.utils.save_and_load):
         module.infer_device = lambda: "cpu"  # the spoof claims a card
-    print("RESULT " + json.dumps({e: scenarios(e) for e in ("FastLanguageModel", "FastModel")}))
+    loads = {entry: scenarios(entry) for entry in ("FastLanguageModel", "FastModel")}
+    print("RESULT " + json.dumps({**loads, "whisper": whisper()}))
