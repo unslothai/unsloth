@@ -88,6 +88,8 @@ export interface DiffusionStatus {
   fallback_reason?: string | null;
   // UNSLOTH_DIFFUSION_ENGINE pin; a load's engine pick is ignored while set.
   engine_forced?: string | null;
+  // Native engine: the load's own sd.cpp arguments.
+  sd_cpp_args?: string[] | null;
   native_engine_eligible?: boolean;
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
@@ -220,6 +222,8 @@ export interface DiffusionLoadRequest {
   // torchao int8/fp8 only take LoRAs baked at load, before quantisation.
   loras?: LoraSpecInput[];
   allow_oversized_load?: boolean;
+  // Native engine only: extra sd.cpp flags, one token per entry; they win over Studio's.
+  sd_cpp_args?: string[];
 }
 
 export interface DraftSpec {
