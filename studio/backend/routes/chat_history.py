@@ -487,6 +487,7 @@ class StudioDevice(BaseModel):
 
 class ChatProjectCreate(ChatProject):
     nativePathLease: Optional[str] = Field(default = None, min_length = 1)
+    serverPath: Optional[str] = Field(default = None, min_length = 1, max_length = 4096)
     reuseExisting: bool = False
 
 
@@ -1743,18 +1744,30 @@ def _require_instructions_owner() -> None:
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
-    if lease is not None and not is_owner_context():
+    server_path = getattr(payload, "serverPath", None)
+    linked = lease is not None or server_path is not None
+    if linked and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
     if payload.instructionsFile:
         _require_instructions_owner()
     if payload.skillChoices and get_chat_project(payload.id) is None:
         _require_ui_for_project_skills()
     try:
-        project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
-        if lease is None:
+        project = payload.model_dump(exclude = {"nativePathLease", "serverPath", "reuseExisting"})
+        if not linked:
             ensure_chat_project_workspace(project["id"])
             return _project_out(upsert_chat_project(project))
-        working_folder = _resolve_project_working_folder(lease)
+        if lease is None and get_chat_project(project["id"]) is not None:
+            # Lost-reply retry: set the folder first, so a refusal changes nothing.
+            set_project_working_folder(
+                project["id"], ChatProjectWorkingFolder(serverPath = server_path), current_subject
+            )
+            return _project_out(upsert_chat_project(project))
+        working_folder = (
+            _resolve_project_working_folder(lease)
+            if lease is not None
+            else _resolve_server_working_folder(server_path)
+        )
         if payload.reuseExisting:
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
@@ -1786,7 +1799,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
             log = logger,
         ) from exc
     except Exception as exc:
-        if lease is None:
+        if not linked:
             raise
         # The grant is spent: HTTPException keeps CORS so the webview does not resend it (#13131).
         raise log_and_http_error(
@@ -1918,11 +1931,11 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
         raise HTTPException(
             status_code = 403,
             detail = (
-                "Choosing a folder from the browser only works on this computer with remote "
-                "access off. Use Unsloth Desktop, or turn off remote access."
+                "This server only accepts a folder while it is reachable from this computer alone. "
+                "Turn off LAN and remote access, then choose the folder again."
             ),
         )
-    target = _resolve_browse_target(server_path, _build_browse_allowlist())
+    target = _resolve_browse_target(server_path, _build_browse_allowlist(), exact = True)
     _refuse_reserved_project_folder(os.path.realpath(str(target)))
     try:
         path = folder_sync.validate_folder_path(str(target))

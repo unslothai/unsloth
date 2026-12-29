@@ -1008,6 +1008,13 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
     return flags
 
 
+@functools.lru_cache(maxsize = 16)
+def _template_effort_levels(served_template: Optional[str], model: str) -> tuple[str, ...]:
+    if not served_template:
+        return ()
+    return tuple(_served_reasoning_flags(served_template, model)["reasoning_effort_levels"])
+
+
 def _served_off_effort(served_template: str, flags: dict[str, Any]) -> Optional[str]:
     from core.inference.llama_cpp import _template_off_alias
 
@@ -1065,6 +1072,21 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
     }
 
 
+def _with_listed_efforts(
+    reasoning: Optional[dict[str, Any]], listed: dict[str, Any]
+) -> dict[str, Any]:
+    reasoning = reasoning or {}
+    mandatory = listed["mandatory"] or bool(reasoning.get("mandatory"))
+    offered = [*([] if mandatory else ["none"]), *listed["supported_efforts"]]
+    defaults = (listed["default_effort"], reasoning.get("default_effort"))
+    return {
+        **reasoning,
+        "supported_efforts": listed["supported_efforts"],
+        "mandatory": mandatory,
+        "default_effort": next((level for level in defaults if level in offered), None),
+    }
+
+
 def _resident_model_ids(models: list[dict[str, Any]]) -> list[str]:
     # A llama-server router loads any model /props names, so only the ones already up are asked.
     ids = []
@@ -1080,15 +1102,16 @@ def llama_server_effort(
     effort: str,
     served_template: Optional[str],
     model: str = "",
+    published: Sequence[str] = (),
 ) -> str:
-    """llama-server's effort is clamped to the served template's levels, as in a Studio load, else low | medium | high."""
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
-    if served_template:
+    levels = _template_effort_levels(served_template, model) if served_template else ()
+    if not levels and effort in _LOCAL_SERVER_EFFORT_ALIASES:
+        levels = published
+    if levels:
         from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
-        levels = _served_reasoning_flags(served_template, model)["reasoning_effort_levels"]
-        if levels:
-            return _clamp_reasoning_effort_to_levels(effort, levels) or effort
+        return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
 
 
@@ -1098,20 +1121,25 @@ def llama_cpp_template_controls(
     preserve_thinking: Optional[bool],
     served_template: Optional[str] = None,
     model: str = "",
+    published: Sequence[str] = (),
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
-    controls = _llama_cpp_controls(enable_thinking, effort, served_template, model)
+    controls = _llama_cpp_controls(enable_thinking, effort, served_template, model, published)
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
     return tuple(sorted(controls.items()))
 
 
 def _llama_cpp_controls(
-    enable_thinking: Optional[bool], effort: str, served_template: Optional[str], model: str
+    enable_thinking: Optional[bool],
+    effort: str,
+    served_template: Optional[str],
+    model: str,
+    published: Sequence[str] = (),
 ) -> dict[str, Any]:
     controls = _local_template_controls(
-        enable_thinking, llama_server_effort(effort, served_template, model)
+        enable_thinking, llama_server_effort(effort, served_template, model, published)
     )
     if served_template and effort == "none":
         off = _served_off_effort(served_template, _served_reasoning_flags(served_template, model))
@@ -1130,6 +1158,17 @@ def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> di
     return controls
 
 
+async def efforts_beyond_template(
+    client, reasoning_effort: Optional[str], served_template: Optional[str], model: str
+) -> list[str]:
+    effort = (reasoning_effort or "").strip().lower()
+    if effort not in _LOCAL_SERVER_EFFORT_ALIASES or _template_effort_levels(
+        served_template, model
+    ):
+        return []
+    return await client.published_efforts(model)
+
+
 async def self_hosted_template_controls(
     client,
     provider_type: str,
@@ -1142,12 +1181,17 @@ async def self_hosted_template_controls(
         template = None
         if effort == "none" or effort in _REASONING_EFFORT_LEVELS:
             template = await client.served_chat_template(model)
-        return _llama_cpp_controls(enable_thinking, effort, template, model)
+        if not template and effort not in _LOCAL_SERVER_EFFORT_ALIASES:
+            return _local_template_controls(enable_thinking, effort)
+        published = await efforts_beyond_template(client, effort, template, model)
+        return _llama_cpp_controls(enable_thinking, effort, template, model, published)
     if effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():
-            effort = ""
+            from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+            published = await client.published_efforts(model)
+            effort = _clamp_reasoning_effort_to_levels(effort, published) or ""
     return _local_template_controls(enable_thinking, effort)
 
 
@@ -2226,6 +2270,7 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
+        self._listed_efforts: dict[str, list[str]] = {}
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
         self._answers_ahead: list[asyncio.Future] = []
@@ -8522,6 +8567,15 @@ class ExternalProviderClient:
             or reasoning_effort not in ("minimal", "xhigh", "max")
         ):
             return []
+        return await self.published_efforts(model)
+
+    async def published_efforts(self, model: str) -> list[str]:
+        # One answer per client, even a failed read: the dated system prompt states the effort the body sends.
+        if model not in self._listed_efforts:
+            self._listed_efforts[model] = await self._read_published_efforts(model)
+        return self._listed_efforts[model]
+
+    async def _read_published_efforts(self, model: str) -> list[str]:
         now = time.monotonic()
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _published_efforts.get(key)
@@ -8754,10 +8808,16 @@ class ExternalProviderClient:
         if self.provider_type != "llama_cpp":
             return await self._thought_capabilities()
         capabilities = []
-        for model in _resident_model_ids(await self.list_models()):
+        models = await self.list_models()
+        listed = {e["id"]: e["reasoning"] for e in provider_model_capabilities("custom", models)}
+        for model in _resident_model_ids(models):
             template = await self.served_chat_template(model, autoload = False)
-            if template:
-                capabilities.append({"id": model, "reasoning": _served_reasoning(template, model)})
+            reasoning = _served_reasoning(template, model) if template else None
+            # Basalt's /props has a placeholder for a model without a Jinja template.
+            if model in listed and not _template_effort_levels(template, model):
+                reasoning = _with_listed_efforts(reasoning, listed[model])
+            if template or reasoning:
+                capabilities.append({"id": model, "reasoning": reasoning})
         return capabilities
 
     async def serves_ollama(self) -> bool:
