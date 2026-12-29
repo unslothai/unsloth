@@ -253,7 +253,8 @@ def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
 def _fork_clones(conn, deleting: Optional[set[str]] = None) -> set[str]:
     clones = {row[0] for row in conn.execute("SELECT message_id FROM chat_usage_clones")}
     keepers = {}
-    inherited = []
+    children = {}
+    copied = set()
     for mid, thread, source, stamp, role, original in conn.execute(
         """
         SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role,
@@ -270,8 +271,18 @@ def _fork_clones(conn, deleting: Optional[set[str]] = None) -> set[str]:
         owner = source if original else keepers.setdefault(key, thread)
         if owner != thread:
             clones.add(mid)
-            if deleting and owner in deleting and thread not in deleting:
+            if deleting:
+                children.setdefault((owner, stamp, role), []).append((thread, mid))
+                copied.add((thread, stamp, role))
+    # A later prune of an intermediate fork must not turn a grandchild into a new original.
+    pending = [key for key in children if key[0] in deleting and key not in copied]
+    inherited = []
+    while pending:
+        key = pending.pop()
+        for thread, mid in children.pop(key, ()):
+            if thread not in deleting:
                 inherited.append((mid,))
+            pending.append((thread, key[1], key[2]))
     if inherited:
         conn.executemany("INSERT INTO chat_usage_clones (message_id) VALUES (?)", inherited)
     return clones

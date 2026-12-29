@@ -2020,6 +2020,23 @@ def test_fork_usage_survives_deletion(stats_db, action):
     assert _usage_view() == before
 
 
+@pytest.mark.parametrize("fork_first", [True, False])
+def test_archived_usage_is_not_recounted_after_pruning_a_middle_fork(stats_db, fork_first):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "root", "m", [(start, _metadata(100, 50))])
+        conn.commit()
+    studio_db.fork_chat_thread("root", None, "mid", _ms(start) + 20000, iter("ab").__next__)
+    if not fork_first:
+        studio_db.delete_chat_threads(["root"])
+    studio_db.fork_chat_thread("mid", None, "leaf", _ms(start) + 30000, iter("cd").__next__)
+    if fork_first:
+        studio_db.delete_chat_threads(["root"])
+    studio_db.sync_chat_messages("mid", [], prune_missing = True, deleted_message_ids = ["a", "b"])
+    assert len(studio_db.list_chat_messages("leaf")) == 2
+    assert _usage_view()["totals"]["totalTokens"] == 150
+
+
 def test_delete_keeps_usage_outside_sqlite_integer_range(stats_db):
     with closing(studio_db.get_connection()) as conn:
         _seed_thread(conn, "large", "m", [(datetime.now(), _metadata(2**64, 0))])

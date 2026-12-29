@@ -6268,6 +6268,11 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
+        conn.executemany(
+            "INSERT INTO chat_usage_clones (message_id) "
+            "SELECT ? FROM chat_usage_clones WHERE message_id = ?",
+            ((new, old) for old, new in id_map.items()),
+        )
         # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(
             "INSERT INTO chat_cast (thread_id, character_id, position, muted)"
