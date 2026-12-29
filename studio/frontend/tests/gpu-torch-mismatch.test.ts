@@ -312,12 +312,12 @@ test("the repair row hides itself for an externally started backend", async () =
   const provider = await readSrcAsync("app/provider.tsx");
   const memo = provider.slice(provider.indexOf("const repairController"));
   assert.match(
-    memo.slice(0, 300),
+    memo.slice(0, 700),
     /isExternalServer,/,
     "the provider has to publish the flag",
   );
   assert.match(
-    memo.slice(0, 300),
+    memo.slice(0, 700),
     /\[isExternalServer\]/,
     "and list it as a dependency, or the context freezes on the first render's value",
   );

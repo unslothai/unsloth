@@ -3343,7 +3343,7 @@ def test_every_footprint_group_gets_its_own_resolve_call():
     effect = effect.split("const variantOptionKeys = useMemo(", 1)[0]
     assert "for (const footprintVariant of footprintVariants) {" in effect
     assert "resolveDownloadFootprint(repoId, {" in effect
-    assert "next.set(dependencyKey, companion);" in effect
+    assert "next.set(dependencyKey, known);" in effect
     assert "const next = new Map(previous);" in effect
     assert "setCompanionBytesByKey(new Map());" in effect
 
@@ -3424,13 +3424,13 @@ def test_the_backend_keys_the_footprint_on_family_and_text_encoders():
     assert "dependency_key: Optional[str] = Field(" in schema
 
 
-def test_the_diffusion_gpu_choices_are_memoized():
+def test_the_diffusion_gpu_choices_keep_their_array():
     """A new array each render re-POSTs download plans on every poll."""
     src = " ".join(_read("hooks/use-gpu-info.ts").split())
     choices = src[src.index("export function useDiffusionGpuChoices") :]
     choices = choices[: choices.index("export function gpuDeviceCacheReady(")]
-    assert "return useMemo(() => {" in choices
-    assert "}, [devices]);" in choices
+    assert "const choices = steadyGpuChoices(held, devices);" in choices
+    assert "if (choices !== held) setHeld(choices);" in choices
 
 
 def test_the_media_gpu_pick_survives_a_reload():

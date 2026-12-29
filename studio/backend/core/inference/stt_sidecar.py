@@ -24,6 +24,7 @@ from typing import Iterable, Optional
 
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
+from core.inference.torch_free import torch_absent, torch_required_for
 from utils.code_integrity import refused_library_message
 from utils.media_tracks import UnreadableTrack
 
@@ -177,6 +178,15 @@ def _downloaded_file_bytes(
 
 class SttUnavailableError(RuntimeError):
     """The STT backend (PyTorch/Transformers or PyAV) is not installed."""
+
+    http_status = 501
+
+
+class SttTorchRequiredError(SttUnavailableError):
+    http_status = 400
+
+    def __init__(self) -> None:
+        super().__init__(torch_required_for("Speech-to-text with Transformers"))
 
 
 class SttLoadCancelledError(RuntimeError):
@@ -362,7 +372,16 @@ def _known_whisper_languages() -> Optional[frozenset[str]]:
     return frozenset(LANGUAGES)
 
 
+def refuse_download_without_torch(model: Optional[str]) -> None:
+    """Only where the checkpoint could never run: on a Mac a custom id may be MLX, which needs no PyTorch."""
+    from core.inference.stt_mlx import mlx_stt_available
+    if torch_absent() and (resolve_model_id(model) in STT_MODELS or not mlx_stt_available()):
+        raise SttTorchRequiredError()
+
+
 def ensure_stt_available(*, mlx: bool = False) -> None:
+    if not mlx and torch_absent():
+        raise SttTorchRequiredError()
     try:
         import av  # noqa: F401
         if mlx:

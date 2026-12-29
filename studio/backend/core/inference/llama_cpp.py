@@ -9762,6 +9762,10 @@ _QSA_KV_ROWS_RE = re.compile(rb"indexer_sel_rows")
 _KV_ROWS_DISABLE_ENV = "LLAMA_KV_ROWS_DISABLE"
 # ggml-cuda reads K/V through row lists only with Turing MMA (fattn.cu), else it builds the dense mask.
 _QSA_KV_ROWS_MIN_SM = 75
+# The q8_0 / q4_0 decode kernel of ggml-cuda; "0" keeps the older ones.
+_CUDA_FA_VEC_Q_ENV = "GGML_CUDA_FA_VEC_Q"
+# Below it the package's code has no 8-bit dot product.
+_CUDA_FA_VEC_Q_MIN_SM = 61
 
 
 def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] = None) -> bool:
@@ -34254,6 +34258,13 @@ class LlamaCppBackend:
                 logger.debug(
                     f"vulkan GPU probe exited {result.returncode}: {result.stderr.strip()}"
                 )
+                # An x64 Python on Windows ARM64 cannot load the ARM64 module; llama-server itself can.
+                if "[WinError 193]" in result.stderr:
+                    rows = LlamaCppBackend._listed_vulkan_rows(binary)
+                    if rows:
+                        _load_probe_memo_put("vulkan_outcome", binary, "devices")
+                        _load_probe_memo_put("vulkan", binary, rows)
+                        return rows
                 # Suspect only, never proof: a driver can fault on exit after listing a device.
                 _crashed = LlamaCppBackend._is_signal_crash(result.returncode) or (
                     sys.platform == "win32" and LlamaCppBackend._is_abort_exit(result.returncode)
@@ -34304,6 +34315,27 @@ class LlamaCppBackend:
             _outcome = "error" if result.stdout.strip() else "none"
         _load_probe_memo_put("vulkan_outcome", binary, _outcome)
         _load_probe_memo_put("vulkan", binary, rows)
+        return rows
+
+    @staticmethod
+    def _listed_vulkan_rows(binary: str) -> list[dict]:
+        rows = []
+        for ident, description in LlamaCppBackend._run_list_device_rows(binary, timeout = 15) or ():
+            memory = _LISTED_DEVICE_MEMORY_RE.match(description)
+            if memory and re.fullmatch(r"Vulkan\d+", ident):
+                total, free = int(memory[2]), int(memory[3])
+                rows.append(
+                    {
+                        "index": int(ident[len("Vulkan") :]),
+                        "free_mib": min(free, total),
+                        # The listing names no type, and a GPU on Windows ARM64 shares the RAM.
+                        "is_igpu": True,
+                        "total_mib": total,
+                        "name": memory[1],
+                        "type_known": False,
+                        "pci_id": "",
+                    }
+                )
         return rows
 
     @staticmethod
@@ -47791,6 +47823,89 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
             logger.debug("Inkling 2 ROCm prompt kernel probe failed: %s", exc)
 
+    def _launch_cuda_cards(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+    ) -> tuple[dict, bool]:
+        """(id -> SM of this launch's cards, True), or (every card of the host, False) if they cannot be told apart."""
+        caps = self._cuda_compute_caps()
+        certain = (
+            bool(caps)
+            and self._GPU_IDS_ARE_PCI_INDICES is not False
+            and not self._visibility_mask_is_unmappable()
+        )
+        order = child_gpu_physical_ids
+        if order is None:
+            order = self._resolve_visible_physical_ids()
+        pinned = order is not None
+        if pinned and not any(i >= 0 for i in order):
+            return {}, True
+        order = list(caps if order is None else order)
+
+        named = self._effective_device_ids(cmd, env)
+        main = self._effective_main_gpu(cmd, env)
+        if certain and (named or main is not None):
+            tokens = named or [f"CUDA{i}" for i in range(len(order))]
+            if main is not None:
+                tokens = tokens[main : main + 1] if main >= 0 else []
+            tokens += (_extra_args_draft_device(cmd) or "").split(",")
+            at = [int(m.group(2)) for t in tokens if (m := _GPU_DEVICE_TOKEN_RE.match(t.strip()))]
+            # CUDA<n> counts in the child's order, which is nvidia-smi's only under PCI_BUS_ID.
+            certain = bool(at) and (pinned or env.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID")
+            order = [order[i] for i in at if i < len(order)]
+        if certain:
+            return {i: caps[i] for i in order if i in caps}, True
+
+        from utils.hardware import nvidia
+
+        host = nvidia.get_compute_capabilities()
+        return {i: major * 10 + minor for i, (major, minor) in host.items()}, False
+
+    def _old_card_attention_spawn_env(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+        *,
+        cpu_only: Optional[bool] = None,
+    ) -> Optional[dict]:
+        """Since llama.cpp b13656, pre-Turing cards send prompts to the CPU via K/V row lists; those lists are turned off."""
+        if not cmd or _KV_ROWS_DISABLE_ENV in env or env.get(_CUDA_FA_VEC_Q_ENV) == "0":
+            return None
+        if cpu_only is None:
+            cpu_only = _device_selection_is_cpu(cmd, env)
+        if cpu_only or (child_gpu_physical_ids is not None and not child_gpu_physical_ids):
+            return None
+        try:
+            if "cuda" not in self._installed_ggml_backends(cmd[0]):
+                return None
+            sms = self._installed_llama_cuda_sms(cmd[0])
+            cards, certain = self._launch_cuda_cards(cmd, env, child_gpu_physical_ids)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Old card attention probe failed: %s", exc)
+            return None
+        # A card older than all of the package's code runs nothing, so it does not count.
+        ran = [
+            max(s for s in sms if s <= sm) if sms else sm
+            for sm in cards.values()
+            if not sms or min(sms) <= sm
+        ]
+        # One old card is enough, but only if the launch surely uses it.
+        if not ran or (min if certain else max)(ran) >= _QSA_KV_ROWS_MIN_SM:
+            return None
+        # A P100 writes 6% slower with the kernel; without it llama.cpp drops the lists by itself. sm_61 and sm_70 do not.
+        if max(ran) < _CUDA_FA_VEC_Q_MIN_SM and _CUDA_FA_VEC_Q_ENV not in env:
+            added = {_CUDA_FA_VEC_Q_ENV: "0"}
+        else:
+            added = {_KV_ROWS_DISABLE_ENV: "1"}
+        logger.info(
+            "Launching with %s: these GPUs run code older than Turing, which reads prompts without K/V row lists.",
+            " ".join(f"{k}={v}" for k, v in added.items()),
+        )
+        return {**env, **added}
+
     def _fp4_act_prec_spawn_env(
         self,
         cmd: Sequence[str],
@@ -47963,6 +48078,9 @@ class LlamaCppBackend:
         if _pin_env is not None:
             env = _pin_env
         cmd = _dflash_copy_drafts_argv(cmd, env)
+        _old_card_env = self._old_card_attention_spawn_env(cmd, env, child_gpu_physical_ids)
+        if _old_card_env is not None:
+            env = _old_card_env
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
@@ -66732,6 +66850,14 @@ class LlamaCppBackend:
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
                         _spawn_argv = _dflash_copy_drafts_argv(_spawn_argv, _attempt_env)
+                        _old_card_env = self._old_card_attention_spawn_env(
+                            _spawn_argv,
+                            _attempt_env,
+                            _child_gpu_physical_ids,
+                            cpu_only = _spawn_cpu_only,
+                        )
+                        if _old_card_env is not None:
+                            _attempt_env = _old_card_env
                         _fp4_env = self._fp4_act_prec_spawn_env(
                             _spawn_argv,
                             _attempt_env,

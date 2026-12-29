@@ -42,6 +42,38 @@ def test_cold_health_and_liveness_do_not_start_detection(cold, monkeypatch):
     assert starts == []
 
 
+@pytest.mark.parametrize(
+    "platform, absent, light, reason",
+    [
+        ("win32", True, True, "no_torch"),
+        ("linux", True, True, "no_torch"),
+        ("linux", False, True, None),
+        ("linux", True, False, None),
+        # An MLX repair or an Intel CPU can still change what a Mac is told.
+        ("darwin", True, True, None),
+    ],
+)
+def test_deferred_health_already_names_a_light_install(
+    cold, monkeypatch, platform, absent, light, reason
+):
+    from core.inference import torch_free
+
+    async def subject(request):
+        return "owner"
+
+    monkeypatch.setattr(cold, "_health_subject", subject)
+    monkeypatch.setattr(cold.sys, "platform", platform)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: absent)
+    monkeypatch.setattr(cold._hw_module, "_installed_without_torch", lambda: light)
+    monkeypatch.setattr(cold, "start_background_detection", lambda: pytest.fail("detected"))
+    app = FastAPI()
+    app.add_api_route("/api/health", cold.health_check)
+    with TestClient(app) as client:
+        reply = client.get("/api/health").json()
+    assert reply["hardware_detection_deferred"] is True and reply["chat_only"] is True
+    assert reply.get("chat_only_reason") == reason
+
+
 def test_deferred_authed_health_still_names_the_host_platform(cold, monkeypatch):
     async def subject(request):
         return "owner"

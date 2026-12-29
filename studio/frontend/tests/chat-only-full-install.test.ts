@@ -8,13 +8,15 @@ import { readSrcAsync, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { canUpgradeToFullInstall } = await import("../src/hooks/tauri-repair-context.ts");
+const { canUpgradeToFullInstall, fullInstallCommand } = await import(
+  "../src/hooks/tauri-repair-context.ts"
+);
 const { SETTINGS_SEARCH_KEYWORDS, createSettingsSearchIndex, renderedSearchEntries } =
   await import("../src/features/settings/settings-search.ts");
 const { en } = await import("../src/i18n/locales/en.ts");
 
-const managed = { repairInstall: () => Promise.resolve(), isExternalServer: false };
-const external = { repairInstall: () => Promise.resolve(), isExternalServer: true };
+const managed = { repairInstall: () => Promise.resolve(), upgradeToFull: () => Promise.resolve(), isExternalServer: false };
+const external = { repairInstall: () => Promise.resolve(), upgradeToFull: () => Promise.resolve(), isExternalServer: true };
 
 const MAC_HINT = "Training on this Mac needs MLX, which requires macOS 14 or later.";
 
@@ -64,9 +66,6 @@ test("the Chat only confirm copy states the download and does not claim a reinst
   for (const unlocked of ["training", "export", "video", "safetensors", "image generation"]) {
     assert.match(full.confirmDescription, new RegExp(unlocked));
   }
-  const repair = en.settings.general.repairInstall;
-  assert.match(repair.confirmDescriptionChatOnly, /upgrades it to the full install with PyTorch/);
-  assert.doesNotMatch(repair.confirmDescriptionChatOnly, /reinstalls/);
 });
 
 test("the CPU-only Chat only copy offers CPU training and none of the GPU features", () => {
@@ -106,12 +105,14 @@ test("the greyed Train row opens the full install dialog when the upgrade is off
   const row = /train: \{[\s\S]*?\n    \},\n/.exec(source);
   assert.ok(row, "could not find the train nav row");
   assert.match(row[0], /disabled: trainBlocked && !fullInstall,/);
-  assert.match(row[0], /dimmed: trainBlocked && fullInstall !== null,/);
-  assert.match(row[0], /setFullInstallOpen\(true\)/);
+  // A light install is the default, so a greyed Train would look broken to every new user.
+  assert.doesNotMatch(row[0], /dimmed/);
+  assert.match(row[0], /openFullInstall\("\/studio"\)/);
   assert.match(row[0], /5 GB/);
   assert.match(row[0], /if \(trainBlocked\) \{[\s\S]*?return;\n        \}\n        navigateFromRow/);
   assert.match(row[0], /onIntent: \(\) => \{\n        if \(trainBlocked\) return;/);
   assert.match(source, /<FullInstallDialog\s+open=\{fullInstallOpen\}/);
+  assert.match(source, /onConfirm=\{\(\) => void fullInstall\.upgradeToFull\(openAfterFullInstall\)\}/);
   assert.match(en.settings.general.fullInstall.confirmDescription, /at least 5 GB of disk space/);
 });
 
@@ -121,7 +122,7 @@ test("the Train hint and the Export banner both carry an Install Training button
   assert.ok(row, "could not find the train nav row");
   assert.match(
     row[0],
-    /tooltipAction: fullInstall\s*\? \{ label: "Install Training", onClick: \(\) => setFullInstallOpen\(true\) \}\s*: undefined,/,
+    /tooltipAction: fullInstall\s*\? \{ label: "Install Training", onClick: \(\) => openFullInstall\("\/studio"\) \}\s*: undefined,/,
   );
   assert.match(sidebar, /tooltipAction=\{rowState\.pending \? undefined : row\.tooltipAction\}/);
   assert.match(sidebar, /<Button size="xs" onClick=\{tooltipAction\.onClick\}>/);
@@ -140,4 +141,41 @@ test("the Train hint and the Export banner both carry an Install Training button
     /const offerFullInstall = canUpgrade && hardware\.exportUnsupportedReason === "no_torch";/,
   );
   assert.match(exportPage, /<FullInstallDialog\s+open=\{fullInstallOpen\}/);
+});
+
+test("the desktop app leaves PyTorch out unless it is ticked, and a Mac keeps it", async () => {
+  const source = await readSrcAsync("components/tauri/startup-screen.tsx");
+  assert.match(
+    source,
+    /const \[training, setTraining\] = useState\(\s*\(\) => usePlatformStore\.getState\(\)\.deviceType === "mac",\s*\);\s*const chatOnly = !training;/,
+  );
+  assert.match(source, /id="install-training"\s+checked=\{training\}/);
+  assert.match(en.desktopStartup.includeTraining, /5 GB.*later/);
+  assert.equal(source.match(/onInstall\(\{[^}]*chatOnly \}\)/g)?.length, 3);
+});
+
+test("the web app shows the command of its own system, which also picks the newest PyTorch", async () => {
+  assert.equal(
+    fullInstallCommand("linux"),
+    "curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_TORCH_UPGRADE=1 sh",
+  );
+  assert.equal(fullInstallCommand("mac"), fullInstallCommand("linux"));
+  assert.equal(
+    fullInstallCommand("windows"),
+    "$env:UNSLOTH_TORCH_UPGRADE='1'; irm https://unsloth.ai/install.ps1 | iex",
+  );
+  const dialog = await readSrcAsync("features/settings/components/full-install-dialog.tsx");
+  assert.match(dialog, /\{!isTauri && \([\s\S]*?<CommandBlock command=\{fullInstallCommand\(deviceType\)\} \/>/);
+  assert.match(dialog, /\{isTauri && \(\s*<Button[\s\S]*?onConfirm\(\);/);
+  const hook = await readSrcAsync("hooks/use-full-install-upgrade.ts");
+  assert.match(hook, /if \(isTauri\) return repair;\s*return isOwner \? BY_COMMAND : null;/);
+});
+
+test("Train opens by itself once the upgrade has restarted the server", async () => {
+  const provider = await readSrcAsync("app/provider.tsx");
+  assert.match(provider, /openAfterUpgradeRef\.current = openAfter \?\? null;/);
+  assert.match(
+    provider,
+    /if \(!canMountApp \|\| !openAfter\) return;\s*openAfterUpgradeRef\.current = null;\s*void navigate\(\{ to: openAfter \}\);/,
+  );
 });
