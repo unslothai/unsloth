@@ -165,7 +165,7 @@ def _place(
         monkeypatch.setattr(
             lsp, "refine_plan_for_layer_split", lambda *a, **k: seen.append(1) or real(*a, **k)
         )
-    with mg.selection_scope(mg.make_selection(0, [0, 1], automatic = automatic)):
+    with mg.selection_scope(mg.make_selection(0, range(len(cards)), automatic = automatic)):
         two = mg.refine_plan_for_multigpu(pipe, one, card_reserve_mib = reserve)
         return one, two, mg.placement_decision(pipe)
 
@@ -268,6 +268,61 @@ def test_moss_image_and_flux2_klein_4b_stay_whole(
     assert any(r.kind == "layer_split" and "whole denoiser" in r.reason for r in decision.rejected)
 
 
+@pytest.mark.parametrize("guided", [False, True], ids = ["one-pass", "guided"])
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize(
+    "cards",
+    [
+        [_card(0, 12288), _card(1, 12288, name = "NVIDIA GeForce RTX 4070", cap = (8, 9))],
+        [_card(0, 12288), _card(1, 8192)],
+        [_card(0, 8192, cap = (8, 6)), _card(1, 12288)],
+        [_card(0, 12288), _card(1, 12288), _card(2, 12288)],
+    ],
+    ids = ["other-model", "other-size", "small-card-first", "three-cards"],
+)
+@NEW_MODELS
+def test_cards_that_are_not_two_equal_ones_keep_their_plan(
+    monkeypatch, model, sizes, peak, cards, policy, guided
+):
+    def place():
+        if guided:
+            _note_guided(monkeypatch)
+        _, two, decision = _place(monkeypatch, cards, sizes, policy, model = model, peak = peak)
+        return two, decision
+
+    two, decision = place()
+    with monkeypatch.context() as patch:
+        patch.setattr(mg, "_WHOLE_FIRST_ON_EQUAL_CARDS", ())
+        expected, before = place()
+    assert two.offload_policy == expected.offload_policy
+    assert two.stream_text_encoders == expected.stream_text_encoders
+    assert (two.layer_split is None) == (expected.layer_split is None)
+    assert (decision.chosen, decision.summary) == (before.chosen, before.summary)
+    assert decision.rejected == before.rejected
+
+
+@pytest.mark.parametrize(
+    "names, totals, equal",
+    [
+        (("A", "A"), (12288, 12288), True),
+        (("A", "A"), (12288, 12282), True),
+        (("A", "A"), (16380, 8188), False),
+        (("A", "B"), (12288, 12288), False),
+        (("A", "A"), (12288, None), False),
+        ((None, None), (12288, 12288), False),
+    ],
+)
+def test_only_two_cards_of_one_model_and_size_are_equal(monkeypatch, names, totals, equal):
+    def name(ordinal = 0):
+        if names[ordinal] is None:
+            raise RuntimeError("no name")
+        return names[ordinal]
+
+    monkeypatch.setattr(torch.cuda, "get_device_name", name)
+    monkeypatch.setattr(mg, "_free_total_mib", lambda o: (totals[o], totals[o]))
+    assert mg._two_equal_cards(mg.MultiGpuSelection(0, (1,))) is equal
+
+
 def _note_guided(monkeypatch):
     monkeypatch.setattr(
         mg,
@@ -302,7 +357,9 @@ def test_flux2_klein_9b_that_one_card_cannot_hold_is_not_held_whole(monkeypatch)
         monkeypatch, _pair(12288), KLEIN2_9B, dm.OFFLOAD_STREAMING, model = Flux2Transformer2DModel
     )
     assert one.resident_transformer_mib < KLEIN2_9B["transformer"][0]
-    assert mg._whole_denoiser_plan(_flux2_pipe(), one, KLEIN2_9B) is None
+    pair = mg.MultiGpuSelection(0, (1,))
+    assert mg._two_equal_cards(pair)
+    assert mg._whole_denoiser_plan(_flux2_pipe(), one, KLEIN2_9B, pair) is None
 
 
 def _flux2_pipe():

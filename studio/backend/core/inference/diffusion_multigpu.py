@@ -2383,22 +2383,41 @@ SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
 
 # Kept whole on one card, measured on two RTX 3060; other models stay cut until a pair has run them.
 _WHOLE_FIRST_DENOISERS = (
-    "Flux2Transformer2DModel",
     "Flux3Transformer2DModel",
-    "MOSSImageTransformer",
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
+# The same, but only on exactly two equal cards.
+_WHOLE_FIRST_ON_EQUAL_CARDS = ("Flux2Transformer2DModel", "MOSSImageTransformer")
+# Two cards of one model may report a few MiB apart.
+_EQUAL_CARDS_MIB = 256
+
+
+def _two_equal_cards(selection: Any) -> bool:
+    """Exactly two cards of one model and memory size; an unreadable name or size is not equal."""
+    if len(selection.secondaries) != 1:
+        return False
+    cards = (int(selection.primary), int(selection.secondaries[0]))
+    try:
+        cuda = _torch().cuda
+        names = [str(cuda.get_device_name(o)) for o in cards]
+    except Exception:  # noqa: BLE001
+        return False
+    totals = [_free_total_mib(o)[1] for o in cards]
+    return names[0] == names[1] and all(totals) and abs(totals[0] - totals[1]) <= _EQUAL_CARDS_MIB
 
 
 def _whole_denoiser_plan(
-    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]], selection: Any
 ) -> Optional[Any]:
     """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
     policy = getattr(plan, "offload_policy", None)
     if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
         return None
-    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
+    name = type(getattr(pipe, "transformer", None)).__name__
+    if name not in _WHOLE_FIRST_DENOISERS and not (
+        name in _WHOLE_FIRST_ON_EQUAL_CARDS and _two_equal_cards(selection)
+    ):
         return None
     if not bool(getattr(plan, "stream_transformer", True)):
         return None  # never cut: refine_plan_for_layer_split declines it
@@ -2550,7 +2569,7 @@ def refine_plan_for_multigpu(
     held = int((card_reserve_mib or {}).get(primary, 0) or 0)
     set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
     whole = (
-        _whole_denoiser_plan(pipe, plan, sizes)
+        _whole_denoiser_plan(pipe, plan, sizes, selection)
         if held <= 0 and set_up_for_cut is not True
         else None
     )
