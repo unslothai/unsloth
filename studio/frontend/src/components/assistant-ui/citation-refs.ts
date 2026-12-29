@@ -325,22 +325,31 @@ function unknownMarks(marks: string, known: ReadonlySet<number>): string {
 function belongsToText(
   before: string,
   after: string,
-  subscript: boolean,
-  writtenInFile: boolean,
+  marks: string,
+  inFiles: ReadonlySet<string>,
+  mixed: boolean,
 ): boolean {
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
+  const subscript = /^\[\d+\]/.test(marks);
   if (
-    subscript && /[\p{L}\p{N}_-]$/u.test(before) &&
-    /^(?:\.(?:[a-z]|[A-Z]{2})|[ \t]*=)/.test(after)
+    subscript &&
+    /[\p{L}\p{N}_-]$/u.test(before) &&
+    /^(?:\.(?:[a-z]|[A-Z]{2})|[ \t]*[+\-*/%&|^<>?:]{0,3}=)/.test(after)
   )
     return true;
-  return (
-    (writtenInFile || (subscript && /[A-Za-z_]$/.test(before))) &&
-    /^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) &&
-    !/[.!?…:;][*_"'”’)]*\s*$/.test(before)
-  );
+  const attached = subscript && /[\p{Script=Latin}\p{M}_]$/u.test(before);
+  if (mixed && attached) return true;
+  if (
+    !/^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) ||
+    /[.!?…:;][*_"'”’)]*\s*$/.test(before)
+  )
+    return false;
+  if (attached || !inFiles.size) return attached;
+  for (const [mark] of marks.matchAll(MARKER))
+    if (inFiles.has(mark)) return true;
+  return false;
 }
 
 export function withoutSourceMarks(
@@ -419,17 +428,18 @@ export function withoutSourceMarks(
     if (marks !== shown.slice(...found[index])) continue;
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
-    const after = markdown.slice(to, to + 8);
+    const after = markdown.slice(to);
     const left = unknownMarks(marks, known);
-    const subscript = /^\[\d+\]/.test(marks);
-    if (
-      left !== marks &&
-      !(left && subscript && /[A-Za-z_]$/.test(before)) &&
-      !belongsToText(before, after, subscript, inFiles.has(marks))
-    ) {
+    if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
       const gap = left || /^(?:[*_~`]+|!?\[)?[\p{L}\p{N}]/u.test(after);
       kept += markdown.slice(at, gap ? from : line + before.trimEnd().length) + left;
-      if (!left && /[A-Za-z]$/.test(before) && /^[A-Za-z]/.test(after)) kept += " ";
+      if (
+        !left &&
+        /[\p{L}\p{M}]$/u.test(before) &&
+        /^\p{L}/u.test(after) &&
+        !UNSPACED.test(before.slice(-1) + after[0])
+      )
+        kept += " ";
       at = to;
     }
   }

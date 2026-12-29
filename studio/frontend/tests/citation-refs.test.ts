@@ -172,6 +172,7 @@ test("a copied reply loses its source marks", () => {
     ["| Rent |\n| --- |\n| £950 [1] |", "| Rent |\n| --- |\n| £950 |"],
     ["Bins 【1】free, 家賃【2】です", "Bins free, 家賃です"],
     ["The rent【1】is due [2]_every Friday_.", "The rent is due _every Friday_."],
+    ["The Café【1】is open. Miete【2】überweisen.", "The Café is open. Miete überweisen."],
     ["A fee [1]**must** be paid. See [2]`fees`.", "A fee **must** be paid. See `fees`."],
     ["Pay the rent[1].The fee is £25[2].", "Pay the rent.The fee is £25."],
     ["£950 [1], [9]. £25 [9] [2]. Due ([1]; [9]; [2]).", "£950 [9]. £25 [9]. Due ([9])."],
@@ -194,7 +195,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "See [1].\n\n[1]: https://a.example",
     "Under clause [7].",
     "Open report[1].pdf, report[2].PDF or Müllplan-2024[1].docx.",
-    "Set coords[1] = 20.",
+    "Set coords[1] = 20. Then coords[1] += 20 and coords[2] *= 3.",
     "Under clauses [7], [8] and [1, 9].",
     "Read grid[1][9].",
     "| No. | Rule |\n| --- | --- |\n| [1] | Noise |",
@@ -208,7 +209,8 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "~~[1]~~\n\nPay by Friday.",
   ])
     assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th [2].`, LEASE), `${kept}\n\nDue on the 5th.`);
-  const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }];
+  const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }, LEASE[1]];
+  assert.equal(withoutSourceMarks("Clauses [1], [2] govern the rent [1].", rules), "Clauses [1], [2] govern the rent.");
   assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
   assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
   const code = [{ number: 1, text: "Read argv[1], grid[1] and grid[1][2]." }, LEASE[1]];
