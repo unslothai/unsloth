@@ -759,6 +759,17 @@ def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
     assert _text(path) == "Status: Approved until March."
 
 
+def test_odt_keeps_paragraph_boundaries_in_inline_text_boxes(tmp_path):
+    path = _odf(
+        tmp_path / "estimate.odt",
+        "<office:text><text:p>Estimate"
+        '<draw:frame text:anchor-type="as-char"><draw:text-box>'
+        "<text:p>120</text:p><text:p><text:span>45</text:span>0</text:p>"
+        "</draw:text-box></draw:frame>USD</text:p></office:text>",
+    )
+    assert _text(path) == "Estimate\n120\n450\nUSD"
+
+
 def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
     path = _odf(
         tmp_path / "ruby.odt",
