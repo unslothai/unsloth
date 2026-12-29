@@ -143,6 +143,26 @@ def test_two_chats_on_an_almost_empty_12gb_card_keep_the_drafter(tmp_path, files
     assert (env[FLOOR], env[WHOLE]) == ("344", "0.10")
 
 
+@pytest.mark.parametrize("target", ["512", "700"])
+def test_a_typed_fit_target_does_not_bring_the_drafter_without_its_room(tmp_path, target):
+    card, total, _ = CARDS["12"]
+    profiles = {
+        "typed": {
+            "cuda_card": card,
+            "total_mib": total,
+            "free_mib": 11950,
+            "width": 16,
+            "avail_mib": 57 * 1024,
+            "n_parallel": 2,
+            "extra_args": ["--fit-target", target],
+        }
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|typed"
+    ((row, _, argv),) = H.plan_variants(tmp_path, [([cell], {}, RELEASE)], profiles)[0].values()
+    assert (_flag(argv, "--spec-type"), _flag(argv, "--fit-target")) == ("none", target)
+    assert FLOOR not in row["env_added"]
+
+
 @pytest.mark.parametrize("quant", ["q4kxl", "iq3xxs"])
 def test_a_t4_with_several_chats_gets_the_floor_too(tmp_path, quant):
     t4 = {"cuda_card": ("Tesla T4", "7.5"), "total_mib": 15360, "width": 16, "avail_mib": 48 * 1024}

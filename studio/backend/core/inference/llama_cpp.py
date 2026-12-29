@@ -49370,6 +49370,9 @@ class LlamaCppBackend:
                     return bool(
                         n_parallel == 2
                         and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+                        # A fit target the user set is not raised, so the drafter would have no room.
+                        and fit_target_margin_in(extra_args, os.environ) is None
+                        and self._as_auto_fit_target is None
                         and _x86_64_linux()
                         and self._architecture in _QWEN4_ARCHS
                         and os.path.basename(model_path or "")
@@ -49378,6 +49381,9 @@ class LlamaCppBackend:
                         and len(_detected_gpus or ()) == 1
                         and low < total_by_idx.get(_detected_gpus[0][0], 0) <= high
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and _lib_reads_env(
+                            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV
+                        )
                     )
 
                 def _may_draft_below_floor(share: Optional[float]) -> bool:
