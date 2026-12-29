@@ -401,6 +401,56 @@ def test_an_alpha_in_the_file_wins_over_the_metadata(tmp_path):
     assert got["transformer.layers.0.proj.o.alpha"] == 3.0
 
 
+@pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
+@pytest.mark.parametrize(
+    "lead, down, up",
+    [
+        ("diffusion_model.content_mode_blocks.image.0.", "lora_down.weight", "lora_up.weight"),
+        ("diffusion_model.txt_mode_blocks.4.", "lora_A.weight", "lora_B.weight"),
+        ("transformer.single_blocks.27.", "lora_down.weight", "lora_up.weight"),
+    ],
+)
+def test_a_flux3_qkv_layer_reaches_the_engine_as_three_layers(tmp_path, family, lead, down, up):
+    original = {**_pair(f"{lead}qkv", down, up, 3 * H), **_pair(f"{lead}attn_out", down, up)}
+    original[f"{lead}qkv.alpha"] = np.float32(2.0)
+    linked, got = _staged(tmp_path, original, family)
+    assert not linked and not any("qkv" in key for key in got)
+    rows = np.split(original[f"{lead}qkv.{up}"].astype(np.float32), 3)
+    for name, part in zip("qkv", rows):
+        want = original[f"{lead}qkv.{down}"].astype(np.float32)
+        assert np.array_equal(got[f"{lead}{name}_proj.{down}"], want)
+        assert np.array_equal(got[f"{lead}{name}_proj.{up}"], part)
+        assert got[f"{lead}{name}_proj.alpha"] == 2.0
+    want = original[f"{lead}attn_out.{up}"].astype(np.float32)
+    assert np.array_equal(got[f"{lead}attn_out.{up}"], want)
+
+
+def test_a_flux3_qkv_layer_keeps_the_scale_of_its_metadata(tmp_path):
+    lead = "transformer.content_mode_blocks.image.0."
+    tensors = _pair(f"{lead}qkv", rows = 3 * H)
+    _linked, got = _staged(tmp_path, tensors, "flux.3-klein", _config(lora_alpha = 2 * RANK, r = RANK))
+    assert [got[f"{lead}{name}_proj.scale"] for name in "qkv"] == [2.0] * 3
+
+
+@pytest.mark.parametrize(
+    "extra, reason",
+    [
+        ({"rows": 3 * H + 1}, "damaged"),
+        ({"twice": True}, "damaged"),
+        ({"lokr": True}, "q, k and v as one layer"),
+    ],
+)
+def test_a_flux3_qkv_layer_that_cannot_be_split_is_refused(tmp_path, extra, reason):
+    lead = "diffusion_model.single_blocks.0."
+    tensors = _pair(f"{lead}qkv", rows = extra.get("rows", 3 * H))
+    if "twice" in extra:
+        tensors |= _pair(f"{lead}k_proj")
+    if "lokr" in extra:
+        tensors = {f"{lead}qkv.lokr_w1": np.ones((3, 1)), f"{lead}qkv.lokr_w2": np.ones((H, H))}
+    with pytest.raises(dl.LoraSelectionError, match = reason):
+        _staged(tmp_path, tensors, "flux.3-klein")
+
+
 @pytest.mark.parametrize("family", ["flux.3-klein", "moss-image"])
 def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     good = "layers.0.proj.o" if family == "moss-image" else "mode_blocks.image.0.attn.to_q"

@@ -237,6 +237,7 @@ class FastDiffusionModel:
 
         adapter_name = None
         adapter_revision = None
+        modelscope_repo_id = modelscope_dir = None
         try:
             from peft import PeftConfig
             adapter_config = PeftConfig.from_pretrained(
@@ -254,8 +255,16 @@ class FastDiffusionModel:
         except Exception:
             pass
         if adapter_name is not None:
-            from .loader import _refuse_network_share_adapter_base
+            from .loader import (
+                USE_MODELSCOPE,
+                _modelscope_snapshot_or_none,
+                _refuse_network_share_adapter_base,
+            )
             _refuse_network_share_adapter_base(adapter_name, adapter_config)
+            if USE_MODELSCOPE and not os.path.exists(model_name):
+                modelscope_dir = _modelscope_snapshot_or_none(model_name)
+                if modelscope_dir is not None:
+                    modelscope_repo_id, model_name = model_name, modelscope_dir
 
         config = kwargs.pop("config", None)
         if config is None:
@@ -419,6 +428,10 @@ class FastDiffusionModel:
         model._unsloth_slow_diffusion = True
         if profile is not None:
             model._unsloth_diffusion_profile = profile.name
+
+        if modelscope_repo_id is not None:
+            from .loader import _record_modelscope_repo_id
+            _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
 
         if adapter_name is not None:
             from peft import PeftModel

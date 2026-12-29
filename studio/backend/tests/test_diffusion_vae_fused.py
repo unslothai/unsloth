@@ -889,3 +889,48 @@ def test_wan_shortcut_bias_fold_matches_stock(monkeypatch):
     with torch.inference_mode():
         assert torch.allclose(fast(x), ref, atol = 1e-5)
     assert F.ENGAGED.get("bias_fold", 0) == 0
+
+
+def test_a_stop_during_the_first_decodes_check_leaves_the_check_for_the_next(monkeypatch):
+    from core.inference.stop_pacing import StopRequested, stop_before_calls
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm, self.act = torch.nn.GroupNorm(2, 4), torch.nn.SiLU()
+            self.conv = torch.nn.Conv2d(4, 4, 3, padding = 1)
+
+        def forward(self, x):
+            return self.conv(self.act(self.norm(x)))
+
+    class Vae(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.decoder = torch.nn.Sequential(Block(), Block())
+
+        def _decode(
+            self,
+            z,
+            return_dict = True,
+        ):
+            return (self.decoder(z),)
+
+    class OnCard(torch.Tensor):
+        is_cuda = True
+
+    monkeypatch.setattr(F, "runtime_ok", lambda *_a: True)
+    monkeypatch.setattr(F, "_load_pairing", lambda *_a, **_kw: None)
+    vae = Vae().eval()
+    assert F.install_structural(vae) == 2
+    calls = []
+
+    def stopped():
+        calls.append(1)
+        if len(calls) > 1:
+            raise StopRequested("Generation cancelled.")
+
+    z = torch.randn(1, 4, 8, 8).as_subclass(OnCard)
+    with stop_before_calls(list(vae.decoder), stopped), pytest.raises(StopRequested):
+        vae._decode(z)
+    assert vae._unsloth_vae_structural.status == "pending"
+    assert not any("forward" in vars(m) for b in vae.decoder for m in (b.norm, b.act))
