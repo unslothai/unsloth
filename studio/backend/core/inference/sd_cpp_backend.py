@@ -819,9 +819,10 @@ def sd_cpp_device_name_for_ordinal(binary: Optional[str], ordinal: Optional[int]
     from core.inference.torch_free import torch_absent
 
     if torch_absent():
-        # The ordinal is a row of nvidia-smi and CUDA may count the fastest card first: only the name tells.
+        # The ordinal is a row of nvidia-smi and CUDA may count the fastest card first: the name tells.
         name, position = physical_card_name(ordinal)
-        return sd_cpp_device_named(binary, name, position = position)
+        if named := sd_cpp_device_named(binary, name, position = position):
+            return named
     text = sd_cpp_device_listing(binary)
     if text is not None:
         for line in text.splitlines():
