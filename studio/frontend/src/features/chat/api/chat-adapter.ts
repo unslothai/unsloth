@@ -203,7 +203,7 @@ import {
   localCompactionTrigger,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
-import { holdsInlinePaste } from "../utils/pasted-text";
+import { requestHoldsPaste } from "../utils/pasted-text";
 import {
   chatAutoCompactPercent,
   localAutoCompactPercent,
@@ -5125,8 +5125,7 @@ async function deepResearchRunSettings(
       blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
     },
     ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
-    // A short reply is read together with the message before it.
-    ...(userTexts(messages).slice(-2).some(holdsInlinePaste) ? { pastedText: true } : {}),
+    ...(requestHoldsPaste(userTexts(messages)) ? { pastedText: true } : {}),
   };
 }
 

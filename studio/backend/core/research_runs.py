@@ -452,6 +452,18 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
     return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
 
 
+def _unanswered_turns(typed: str, earlier: list[dict[str, str]]) -> list[dict[str, str]]:
+    """A new question, or one after an answer, does not take the wishes of the request before it."""
+    if "?" in typed:
+        return []
+    answers = [
+        index
+        for index, turn in enumerate(earlier, 1)
+        if turn["role"] == "assistant" and not _asks_back(turn["content"])
+    ]
+    return earlier[answers[-1] :] if answers else earlier
+
+
 def _wishes_prompt(run: dict, question: str, language_prompt: str) -> str:
     # A pasted mail can say how to answer it, which is not the user's wish.
     if run["config"].get("pastedText"):
@@ -459,7 +471,7 @@ def _wishes_prompt(run: dict, question: str, language_prompt: str) -> str:
     _, earlier, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
-    turns = request_turns(typed, json.loads(earlier))
+    turns = request_turns(typed, _unanswered_turns(typed, json.loads(earlier)))
     asked = [own_request(turn) for turn in turns]
     if not typed or not all(asked):
         return ""

@@ -128,6 +128,31 @@ def test_a_short_reply_keeps_the_wishes_of_the_request_before_it(tmp_path, monke
     assert f"<user_message>\n{ASKED}\n{reply}\n</user_message>" in report
 
 
+REPORT = "# Heat pumps\n\nYes, it pays off [Costs](https://example.test/k)."
+
+
+def test_a_reply_to_a_question_back_keeps_the_wishes(tmp_path, monkeypatch):
+    back = "Which country is the house in?"
+    prompts = _prompts(tmp_path, monkeypatch, "England", QUESTION, earlier = ASKED, answer = back)
+    report = prompts["synthesis"][-1]["content"]
+    assert f"<user_message>\n{ASKED}\nEngland\n</user_message>" in report
+
+
+@pytest.mark.parametrize(
+    "message, answer",
+    [
+        ("What is CRISPR?", REPORT),
+        ("What is CRISPR?", "It is worth it. Do you want the costs too?"),
+        ("Research CRISPR", REPORT),
+    ],
+)
+def test_a_short_new_question_leaves_earlier_wishes_behind(tmp_path, monkeypatch, message, answer):
+    question = "What is CRISPR and how does gene editing with it work?"
+    prompts = _prompts(tmp_path, monkeypatch, message, question, earlier = ASKED, answer = answer)
+    assert "300 words" not in prompts["synthesis"][-1]["content"].split("</untrusted_evidence>")[1]
+    assert _asks_as_before(prompts)
+
+
 def test_a_new_question_leaves_earlier_wishes_behind(tmp_path, monkeypatch):
     message = "And how loud is a heat pump at night?"
     prompts = _prompts(tmp_path, monkeypatch, message, QUESTION, earlier = ASKED)

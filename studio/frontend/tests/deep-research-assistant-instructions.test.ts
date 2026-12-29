@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCharacterPrompt, systemText } from "../src/features/characters/prompt/build.ts";
 import { composeChatInstructions } from "../src/features/chat/utils/agents-md.ts";
-import { holdsInlinePaste, rememberInlinePaste } from "../src/features/chat/utils/pasted-text.ts";
+import { rememberInlinePaste, requestHoldsPaste } from "../src/features/chat/utils/pasted-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
 
@@ -38,7 +38,7 @@ const stubs = {
   resolveSystemPromptVariables: (prompt: string) => prompt,
   systemPromptClock: () => new Date(),
   tabCloseRunFields: () => ({}),
-  holdsInlinePaste,
+  requestHoldsPaste,
 };
 const settings = new Function(...Object.keys(stubs), `${outputText}; return deepResearchRunSettings;`)(...Object.values(stubs));
 const runtime = {
@@ -92,6 +92,8 @@ test("a run is told when its request holds text pasted into the box", async () =
   assert.equal(await sent(user(`Is this right?\n\n${mail}`)), true);
   assert.equal(await sent(user(`Is this right?\n\n${mail}`), answer, user("England")), true);
   assert.equal(await sent(user(`Right?\n${mail}`), answer, user("Thanks"), answer, user("Is a heat pump worth it?")), undefined);
+  assert.equal(await sent(user(`Right?\n${mail}`), answer, user("Is a heat pump worth it?")), undefined);
+  assert.equal(await sent(user(`Is this right?\n\n${mail}`), answer, user("England"), answer, user("yes please")), true);
   assert.equal(await sent(user(mail)), undefined);
   assert.equal(await sent(user("Who repairs a boiler?\n\nWrite an email, 150 words max.")), undefined);
 });

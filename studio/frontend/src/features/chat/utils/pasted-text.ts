@@ -430,6 +430,17 @@ export function pasteLongTextAsFile(
   return true;
 }
 
+/** A short reply is read together with the messages before it, as request_turns in language.py does. */
+export function requestHoldsPaste(userTexts: readonly string[]): boolean {
+  let words = 0;
+  for (const text of [...userTexts].reverse()) {
+    if (holdsInlinePaste(text)) return true;
+    words += text.match(/\p{L}+/gu)?.length ?? 0;
+    if (words >= 4) return false;
+  }
+  return false;
+}
+
 /** A paste with nothing typed around it is the request itself. */
 export function holdsInlinePaste(text: string): boolean {
   const parts = splitInlinePastes(text);

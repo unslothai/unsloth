@@ -30,6 +30,7 @@ def _prompts(
     earlier = None,
     earlier_attachments = None,
     pasted = False,
+    answer = None,
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
@@ -49,12 +50,23 @@ def _prompts(
                 "createdAt": 5,
             }
         )
+    if answer:
+        studio_db.upsert_chat_message(
+            {
+                "id": "a",
+                "threadId": "t",
+                "role": "assistant",
+                "parentId": "e",
+                "content": [{"type": "text", "text": answer}],
+                "createdAt": 7,
+            }
+        )
     studio_db.upsert_chat_message(
         {
             "id": "q",
             "threadId": "t",
             "role": "user",
-            "parentId": "e" if has_earlier else None,
+            "parentId": "a" if answer else "e" if has_earlier else None,
             "content": [{"type": "text", "text": message}] if message else [],
             "attachments": attachments,
             "createdAt": 10,
