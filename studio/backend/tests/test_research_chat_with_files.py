@@ -351,6 +351,10 @@ def test_attached_and_chat_files_each_keep_their_own_place(
     assert run["report"] == REPORT
 
 
+def _catalog(text):
+    return text.split("<document_source_catalog>")[1].split("</document_source_catalog>")[0]
+
+
 @pytest.mark.parametrize("page", [3, 4])
 def test_a_page_no_search_found_can_be_cited(research_home, monkeypatch, page):
     _add_file()
@@ -367,7 +371,7 @@ def test_a_page_no_search_found_can_be_cited(research_home, monkeypatch, page):
 
     text = _text(prompts, "synthesis")
     assert f"Document: lease.pdf, page {page}\nClause {4 * page - 3}." in text
-    assert f"[Document: lease.pdf, p. {page}]" in text.split(WHOLE)[1].split("Clause 1.")[0]
+    assert f"[Document: lease.pdf, p. {page}]" in _catalog(text)
     assert f"lease.pdf, p. {page}]" in text.split("<untrusted_synthesis_audit_json>")[1]
     assert run["report"] == cited
 
@@ -379,6 +383,10 @@ def test_a_file_no_search_found_is_still_read_and_listed(research_home, monkeypa
     prompts, run, _ = _run(monkeypatch, 65_536, found = [], web = web, report = cited)
 
     assert _missing(prompts, "synthesis") == []
+    for phase in ("synthesis_audit", "synthesis"):
+        catalog = _catalog(_text(prompts, phase))
+        assert [n for n in range(1, 5) if f"[Document: lease.pdf, p. {n}]" not in catalog] == []
+        assert "no document sources gathered" not in catalog
     assert run["report"] == cited
     assert [source["filename"] for source in run["documentSources"]] == ["lease.pdf"]
 
@@ -437,6 +445,38 @@ def test_a_long_file_as_the_only_evidence_is_cut_only_for_a_local_model(
     if inference is None:
         assert CLAUSES[0] in _text(prompts, "synthesis").split(WHOLE)[1]
         assert run["report"].endswith("*Read only in part, because of length: `lease.pdf`*")
+
+
+@pytest.mark.parametrize("context_length", [32_768, 65_536, 131_072])
+@pytest.mark.parametrize(
+    "filename, sentence",
+    [
+        ("Annual report.pdf", "Revenue in the northern region rose by 12% while costs stayed flat. " * 26),
+        ("年度经济报告.pdf", "北部地区的收入增长了12%，而成本保持不变，因此建议继续执行现行政策。" * 25),
+    ],
+)
+def test_only_the_pages_of_a_cut_book_that_were_read_can_be_cited(
+    research_home, monkeypatch, context_length, filename, sentence
+):
+    from core import research_runs as worker
+
+    pages = [f"Chapter {n}. {sentence}" for n in range(1, 301)]
+    _add_file(filename, [part for page in pages for part in (page, "", "", "")])
+    cited = f"## Findings\n\nRevenue rose [Document: {filename}, p. {{}}]."
+    report = f"{cited.format(1)} Costs fell [Document: {filename}, p. 300]."
+    prompts, run, _ = _run(
+        monkeypatch, context_length, found = [], web = "No results found.", report = report
+    )
+
+    for phase in ("synthesis_audit", "synthesis"):
+        text = "".join(message["content"] for message in prompts[phase][-1])
+        sent = [n for n in range(1, 301) if f"Chapter {n}." in text]
+        assert [n for n in range(1, 301) if f"p. {n}]" in _catalog(text)] == sent
+        assert 10 < len(sent) < 300
+        window = worker._prompt_char_budget(worker._SYNTHESIS_MAX_TOKENS)
+        assert 0.8 * window < worker._prompt_cost(text) <= window
+    assert f"[Document: {filename}, p. 1]" in run["report"]
+    assert "p. 300]" not in run["report"]
 
 
 def test_a_resumed_run_reads_the_file_whole(research_home, monkeypatch):
