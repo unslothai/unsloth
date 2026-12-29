@@ -20654,6 +20654,17 @@ _OFFERED_ENGINES_FOR = {
 }
 
 
+def _checkpoint_quantization(metadata):
+    if not isinstance(metadata, dict):
+        return None, ""
+    text_config = metadata.get("text_config")
+    quant = metadata.get("quantization_config") or (
+        text_config.get("quantization_config") if isinstance(text_config, dict) else None
+    )
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return quant, method.strip().lower() if isinstance(method, str) else ""
+
+
 def _managed_engine_offer(
     metadata, *, engine, is_gguf, is_lora, is_audio, supported
 ) -> Optional[dict]:
@@ -20666,14 +20677,7 @@ def _managed_engine_offer(
         or not isinstance(metadata, dict)
     ):
         return None
-    text_config = metadata.get("text_config")
-    quant = metadata.get("quantization_config") or (
-        text_config.get("quantization_config") if isinstance(text_config, dict) else None
-    )
-    method = quant.get("quant_method") if isinstance(quant, dict) else None
-    if not isinstance(method, str):
-        return None
-    method = method.strip().lower()
+    _, method = _checkpoint_quantization(metadata)
     if method not in _MANAGED_ENGINE_QUANTIZATIONS:
         return None
     import importlib.util
@@ -20705,30 +20709,52 @@ def _managed_engine_offer(
     }
 
 
-def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
+def _managed_engine_offer_for(
+    config,
+    hf_token,
+    *,
+    loading = False,
+) -> Optional[dict]:
+    if getattr(config, "is_gguf", False):
+        return None
     try:
-        if config.is_local:
-            path = Path(config.path) / "config.json"
+        folder = getattr(config, "config_dir", None) or (config.path if config.is_local else None)
+        if folder:
+            metadata = json.loads((Path(folder) / "config.json").read_text(encoding = "utf-8-sig"))
         else:
-            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+            from huggingface_hub import try_to_load_from_cache
+            from hub.utils.hf_tokens import cached_read_refused
+            from utils.hf_cache_settings import active_hf_hub_cache
+            from utils.models.model_config import _read_raw_config_json
 
-            # Resolving the model already cached config.json; this avoids a Hub round trip.
-            cached = try_to_load_from_cache(config.identifier, "config.json")
-            path = Path(
-                cached
-                if isinstance(cached, str)
-                else hf_hub_download(config.identifier, "config.json", token = hf_token)
+            cached = try_to_load_from_cache(
+                config.identifier, "config.json", cache_dir = active_hf_hub_cache()
             )
-        metadata = json.loads(path.read_text(encoding = "utf-8"))
+            if isinstance(cached, str):
+                if cached_read_refused(hf_token, repo_id = config.identifier, is_cached = lambda: True):
+                    return None
+                metadata = json.loads(Path(cached).read_text(encoding = "utf-8-sig"))
+            else:
+                metadata = _read_raw_config_json(config.identifier, hf_token)
+    except Exception as exc:
+        logger.debug("Managed engine metadata unavailable for '%s': %s", config.identifier, exc)
+        return None
+
+    quant, method = _checkpoint_quantization(metadata)
+    if loading and method != "exl3":
+        return None
+    reasons = []
+    try:
         from core.inference.engine_install import (
             _driver_rows,
             gpu_platform,
             rocm_loads_quantization,
             support_reason,
         )
-
         def supported(name, method):
-            if support_reason(name) is not None:
+            reason = support_reason(name)
+            if reason is not None:
+                reasons.append(reason)
                 return False
             if name not in _OFFERED_ENGINES:
                 return True
@@ -20736,15 +20762,7 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
                 if method in ("auto-round", "fbgemm_fp8"):
                     # Unmeasured on ROCm vLLM; an explicit vLLM load still gets to try (#7997).
                     return False
-                text_config = metadata.get("text_config")
-                return rocm_loads_quantization(
-                    metadata.get("quantization_config")
-                    or (
-                        text_config.get("quantization_config")
-                        if isinstance(text_config, dict)
-                        else None
-                    )
-                )
+                return rocm_loads_quantization(quant)
             if name != "sglang" or method != "compressed-tensors":
                 return True
             # SGLang 0.5.20's compressed-tensors NVFP4 needs SM 10.0; vLLM falls back to Marlin from 7.5.
@@ -20755,7 +20773,7 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
             except ValueError:
                 return False
 
-        return _managed_engine_offer(
+        offer = _managed_engine_offer(
             metadata,
             engine = "auto",
             is_gguf = getattr(config, "is_gguf", False),
@@ -20765,56 +20783,17 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
         )
     except Exception as exc:
         logger.debug("Managed engine offer check failed for '%s': %s", config.identifier, exc)
-        return None
+        offer = None
 
-
-def _engine_only_format_refusal(config) -> Optional[str]:
-    try:
-        if getattr(config, "is_gguf", False):
-            return None
-        if config.is_local:
-            path = Path(config.path) / "config.json"
-        else:
-            from huggingface_hub import try_to_load_from_cache
-
-            cached = try_to_load_from_cache(config.identifier, "config.json")
-            if not isinstance(cached, str):
-                return None
-            path = Path(cached)
-        metadata = json.loads(path.read_text(encoding = "utf-8"))
-        if not isinstance(metadata, dict):
-            return None
-        text_config = metadata.get("text_config")
-        quant = metadata.get("quantization_config") or (
-            text_config.get("quantization_config") if isinstance(text_config, dict) else None
-        )
-        method = quant.get("quant_method") if isinstance(quant, dict) else None
-        if not isinstance(method, str):
-            return None
-        method = method.strip().lower()
-        if method in ("gguf", "safetensors"):
-            return None
-        from core.inference.engine_install import ENGINE_NAMES, support_reason
-        from core.inference.engine_specs import managed_server_engines
-
-        reasons = {
-            name: support_reason(name)
-            for name, server in managed_server_engines().items()
-            if method in server.formats
-        }
-        if not reasons:
-            return None
-        message = f"{method.upper()} models do not run on the Default engine."
-        usable = [
-            ENGINE_NAMES.get(name, name) for name, reason in reasons.items() if reason is None
-        ]
-        if usable:
-            return f"{message} Set Inference engine to {' or '.join(usable)} in the run settings."
-        # Default reads the weights as plain safetensors and generates noise, so refuse here.
-        return " ".join([message, *dict.fromkeys(reasons.values())])
-    except Exception as exc:
-        logger.debug("Engine-only format check failed for '%s': %s", config.identifier, exc)
-        return None
+    if method == "exl3" and (loading or not offer):
+        message = "EXL3 models do not run on the Default engine."
+        if offer:
+            names = " or ".join(offer["names"].values())
+            message += f" Set Inference engine to {names} in the run settings."
+        elif reasons:
+            message += " " + " ".join(dict.fromkeys(reasons))
+        raise HTTPException(status_code = 400, detail = message)
+    return offer
 
 
 def _diagnosis_text(msg: str) -> str:
@@ -23708,10 +23687,15 @@ async def _load_model_impl(
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
         gguf_intent: Optional[GgufLoadIntent] = None
         _tensor_intent_overall = False
-        if request.engine == "auto":
-            _engine_only_refusal = await asyncio.to_thread(_engine_only_format_refusal, config)
-            if _engine_only_refusal is not None:
-                raise HTTPException(status_code = 400, detail = _engine_only_refusal)
+        if request.engine == "auto" and not config.is_gguf:
+            await asyncio.to_thread(
+                _offline_guarded,
+                config.identifier,
+                _managed_engine_offer_for,
+                config,
+                False if anonymous_hf_access else request.hf_token,
+                loading = True,
+            )
         if request.engine != "auto":
             _reject_unsupported_managed_kind(request, config)
             if _server_engine_takes_gguf(request, config):
@@ -25176,11 +25160,6 @@ async def validate_model(
                 config,
                 request.hf_token,
             )
-            if managed_engine_offer is None:
-                # Refuse before the picker unloads the resident model.
-                _engine_only_refusal = await asyncio.to_thread(_engine_only_format_refusal, config)
-                if _engine_only_refusal is not None:
-                    raise HTTPException(status_code = 400, detail = _engine_only_refusal)
 
         return restore_inventory_handles(
             ValidateModelResponse(
