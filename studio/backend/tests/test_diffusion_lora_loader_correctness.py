@@ -1381,3 +1381,31 @@ def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
     got = flux3()
     lf.load_adapter(got, path, "x", FLUX3)
     _assert_same(_adapters(got), _adapters(want))
+
+
+@pytest.mark.parametrize("alpha", [8, 0])
+@pytest.mark.parametrize("family", ["flux.1", "chroma", "flux.2-klein"])
+def test_saved_settings_in_the_names_of_the_file_set_the_strength(tmp_path, family, alpha):
+    pipe = flux2() if family == "flux.2-klein" else flux1()
+    layer = pipe.transformer.transformer_blocks[0].attn.to_q
+    a, b = _pair(layer.in_features, 3 * layer.out_features, 95)
+    name = "double_blocks.0.img_attn.qkv"
+    file = {
+        f"diffusion_model.{name}.lora_A.weight": a,
+        f"diffusion_model.{name}.lora_B.weight": b,
+    }
+    config = {
+        "r": RANK,
+        "lora_alpha": RANK,
+        "target_modules": [name],
+        "alpha_pattern": {name: alpha},
+    }
+    saved = json.dumps({f"transformer.{k}": v for k, v in config.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(file, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    lf.load_adapter(pipe, path, "x", family)
+    want = {
+        f"transformer_blocks.0.attn.to_{c}": alpha / RANK * rows @ a
+        for c, rows in zip("qkv", b.chunk(3))
+    }
+    _assert_changes(pipe, want)

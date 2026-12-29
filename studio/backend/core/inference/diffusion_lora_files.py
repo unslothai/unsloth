@@ -1160,6 +1160,8 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
         or (native and any(k.startswith("transformer.") for k in named))
         # a lora_down file without alphas gets them from _fill_missing_alphas
         or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
+        # saved settings name the layers as the file does: diffusers finds none of them after it renamed the layers
+        or (native and _rewrite_metadata(path))
     ):
         return None
     from diffusers.loaders.lora_conversion_utils import (
