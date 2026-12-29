@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -126,7 +127,9 @@ def _writer(
         "Path": pathlib.Path,
         "IS_WINDOWS": False,
         "gguf_folder_name": lambda name: name,
-        "_LORA_CONVERTER_RUNNER": _module_constant("_LORA_CONVERTER_RUNNER"),
+        "_LORA_CONVERTER_RUNNER": runpy.run_path(str(_SAVE.parent / "_lora_gguf_converter.py"))[
+            "LORA_CONVERTER_RUNNER"
+        ],
         "_WINDOWS_MAX_PATH_CHARS": 259,
     }
     names = {
