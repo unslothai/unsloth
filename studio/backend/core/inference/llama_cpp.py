@@ -19837,7 +19837,6 @@ def _qwen4_spill_chain(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# RTX 5060 Ti 16 GB, UD-Q4_K_M, two chats: long prompts 1.13x, writing 0.997x, 283 instead of 127 MiB stay free.
 _QWEN4_SPILL_PIN = _PinOptIn(
     _LM_POOL_ENV,
     _PROMPT_FREE_FLOOR_SWITCH,
