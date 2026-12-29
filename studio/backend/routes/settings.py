@@ -18,7 +18,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictBool,
@@ -63,6 +62,7 @@ from core.rag.config import (
     effective_gguf_repo_for_embedding_model,
 )
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.utils import safe_curated_detail, safe_error_detail, log_and_http_error
 from utils.device_sync_settings import (
     MAX_BACKGROUND_IMAGE_BYTES,

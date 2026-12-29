@@ -181,6 +181,48 @@ test("a wall that shows the examples keeps them while it is out of sight", async
   assert.deepEqual([ids(), stage().includes("starter cards")], seen);
 });
 
+test("a redraw of the page hands an example the same things, and a click still reaches the newest handler", async () => {
+  const icon: never[] = [];
+  const calls: string[] = [];
+  let draw = 0;
+  const { world, settle, page } = await wall(
+    {
+      examples: [SAMPLE],
+      empty: null,
+      get onExample() {
+        const at = ++draw;
+        return () => calls.push(`use ${at}`);
+      },
+      get toolStart() {
+        const at = draw;
+        return { label: "Edit", icon, onPick: () => calls.push(`tool ${at}`) };
+      },
+    },
+    [],
+  );
+  world.active = false;
+  await settle();
+  world.active = true;
+  await settle();
+  const tile = () => {
+    const { children } = page.find("li")[0].props;
+    return (children as { props: Props }).props;
+  };
+  const first = tile();
+  const before = draw;
+  await settle();
+  const later = tile();
+  assert.ok(draw > before);
+  assert.notEqual(later, first);
+  assert.deepEqual(Object.keys(later), Object.keys(first));
+  for (const [name, value] of Object.entries(later)) {
+    assert.ok(Object.is(value, first[name]), `${name} is new on each redraw`);
+  }
+  (first.onUse as (...given: unknown[]) => void)(SAMPLE, "prompt");
+  (first.toolStart as { onPick: (one: unknown) => void }).onPick(SAMPLE);
+  assert.deepEqual(calls, [`use ${draw}`, `tool ${draw}`]);
+});
+
 test("the glow of a running picture stands still once a preview covers it", async () => {
   const { load } = createShell({
     "./run-viewer": { previewBlur: () => ({}), runText: () => "" },

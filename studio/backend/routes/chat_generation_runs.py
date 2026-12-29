@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from auth.authentication import get_current_subject
 from auth import policy
@@ -35,6 +35,7 @@ from utils.current_date_prompt_settings import (
     CURRENT_DATE_TIMEZONE_HEADER,
     CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
 )
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
