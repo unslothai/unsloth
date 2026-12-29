@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+"""RTX 50 and the RTX / DGX Spark: block FP8 runs our kernel with a tile known in advance, so nothing times 48 variants per weight shape."""
 
 import contextlib
 import sys
