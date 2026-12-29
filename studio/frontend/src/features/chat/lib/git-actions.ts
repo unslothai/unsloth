@@ -90,12 +90,25 @@ export function branchNameFor(title: string): string {
   return words.replace(/^-+|-+$/g, "") || "changes";
 }
 
-export function newPullUrl(state: GitState): string | null {
+const PULL_URL_MAX = 2000;
+
+export function newPullUrl(
+  state: GitState,
+  written?: { title: string; body: string },
+): string | null {
   const { branch } = state;
   const repository = githubRepository(state);
   if (!branch || !repository) return null;
   const name = branch.split("/").map(encodeURIComponent).join("/");
-  return `https://github.com/${repository}/pull/new/${name}`;
+  const site = `https://github.com/${repository}`;
+  const plain = `${site}/pull/new/${name}`;
+  if (!written?.title.trim()) return plain;
+  const { title, body } = written;
+  const page = `${site}/compare/${name}?${new URLSearchParams({ quick_pull: "1", title })}`;
+  if (page.length > PULL_URL_MAX) return plain;
+  if (page.length + body.length > PULL_URL_MAX || !body.trim()) return page;
+  const filled = `${page}&${new URLSearchParams({ body })}`;
+  return filled.length <= PULL_URL_MAX ? filled : page;
 }
 
 export type Unticked = {
@@ -103,6 +116,13 @@ export type Unticked = {
   head: string | null;
   paths: readonly string[];
 };
+
+export function untickedPlace(
+  projectId: string | null,
+  folder: string | null | undefined,
+): string {
+  return JSON.stringify([projectId, folder]);
+}
 
 const isListed = (files: readonly { path: string }[], path: string) =>
   files.some((file) => file.path === path);

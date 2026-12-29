@@ -110,7 +110,7 @@ export function SimpleTranscripts({
         ))}
       </ul>
       {records.length === 0 && !loading && (
-        <p className="px-2.5 py-6 text-ui-14 text-muted-foreground">
+        <p className="px-2.5 py-6 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
           {query.trim() ? `Nobody says “${query.trim()}”.` : archived
               ? "Nothing archived."
               : "All your transcripts are archived."}

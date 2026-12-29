@@ -3055,7 +3055,7 @@ export function AudioPage({
     <CreatePanel
       kind="audio"
       title="Audio settings"
-      empty={false}
+      empty={storyOpen !== null}
       onApi={
         connection
           ? undefined
@@ -3217,7 +3217,14 @@ export function AudioPage({
               <SimplePage
                 tool={pageTool}
                 favorite={favoritesOpen}
-                tools={<ToolBar {...tools} dataTour="audio-mode" />}
+                tools={
+                  <ToolBar
+                    {...tools}
+                    dataTour="audio-mode"
+                    // The rail goes by the page's width, and this bar sits in a narrower container.
+                    className="@min-[44rem]/page:tool-rail:hidden low:@min-[36rem]/page:tool-rail:hidden"
+                  />
+                }
                 box={
                   voicesOpen ? (
                     <SimpleVoices
@@ -3279,7 +3286,7 @@ export function AudioPage({
                 {stageShown ? transcribeAnnouncement : announcement}
               </output>
             </div>
-            <div className={storyOpen ? "hidden" : "contents"}>{settingsPanel}</div>
+            {settingsPanel}
             </div>
           </SettingsSlot.Provider>
         </div>

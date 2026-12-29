@@ -55,9 +55,14 @@ def _kb_scopes(kb_id: str | Sequence[str] | None) -> list[str]:
     return [kb_scope(i) for i in ids if i]
 
 
+def _thread_scopes(thread_id: str | Sequence[str] | None) -> list[str]:
+    ids = [thread_id] if isinstance(thread_id, str) else (thread_id or [])
+    return [thread_scope(i) for i in ids]
+
+
 def _resolve_scope(
     scope_kb_id: str | Sequence[str] | None,
-    scope_thread_id: str | None,
+    scope_thread_id: str | Sequence[str] | None,
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
 ) -> str | list[str] | None:
@@ -67,8 +72,8 @@ def _resolve_scope(
     scopes = _kb_scopes(scope_kb_id)
     if scope_project_id:
         scopes.append(project_scope(scope_project_id))
-    if scope_thread_id and not scope_kb_id:
-        scopes.append(thread_scope(scope_thread_id))
+    if not scope_kb_id:
+        scopes.extend(_thread_scopes(scope_thread_id))
     if not scopes:
         return None
     return scopes[0] if len(scopes) == 1 else scopes
@@ -438,7 +443,7 @@ def search_knowledge_base_with_sources(
     *,
     query: str,
     scope_kb_id: str | Sequence[str] | None = None,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
     top_k: int | None = None,
@@ -509,7 +514,7 @@ def search_for_autoinject(
     *,
     query: str,
     scope_kb_id: str | Sequence[str] | None = None,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     scope_project_id: str | None = None,
     top_k: int | None = None,
     min_dense_score: float | None = 0.70,
@@ -552,7 +557,8 @@ def search_for_autoinject(
             # Below the floor, callers' unfloored fallback searches reserve the named file themselves.
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:
-                named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
+                threads = _thread_scopes(scope_thread_id)
+                named_scopes = [s for s in named_scopes if s not in threads]
             strong = _prioritize_named_documents(
                 conn, named_scopes, query, admitted, k, hits, {d["id"] for d in documents}
             )
@@ -657,10 +663,12 @@ def _sources_in_order(rows) -> list[dict]:
     return sources
 
 
-def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
+def document_opening(*, scope_thread_id: str | Sequence[str], document_id: str) -> list[dict]:
     conn = rag_db.get_connection()
     try:
-        rows = opening_chunks(conn, thread_scope(scope_thread_id), config.CHUNK_TOKENS, document_id)
+        rows = []
+        for scope in _thread_scopes(scope_thread_id):
+            rows = rows or opening_chunks(conn, scope, config.CHUNK_TOKENS, document_id)
     finally:
         conn.close()
     return _sources_in_order(rows)
@@ -668,7 +676,7 @@ def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
 
 def whole_document_context(
     *,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     max_tokens: int,
     count_tokens: Callable[[str], float] | None = None,
 ) -> tuple[str, list[dict]] | None:
@@ -678,7 +686,7 @@ def whole_document_context(
     # A non-positive budget disables whole-document injection, not the limit.
     if max_tokens <= 0:
         return None
-    scope = thread_scope(scope_thread_id)
+    scope = _thread_scopes(scope_thread_id)
     conn = rag_db.get_connection()
     try:
         # Stored counts are the embedder's and may run high, so a real count gets the last word.
@@ -705,7 +713,7 @@ def search_knowledge_base(
     *,
     query: str,
     scope_kb_id: str | Sequence[str] | None = None,
-    scope_thread_id: str | None = None,
+    scope_thread_id: str | Sequence[str] | None = None,
     scope_project_id: str | None = None,
     top_k: int | None = None,
     min_score: float = 0.0,

@@ -816,6 +816,11 @@ class _StateOffloader:
             free, total = torch.cuda.mem_get_info(device)
         except Exception:
             return None
+        try:
+            from .._windows_commit import spare_gpu_bytes
+            free = spare_gpu_bytes(free, device)
+        except ImportError:  # this file loaded on its own
+            pass
         reserved = torch.cuda.memory_reserved(device)
         peak = torch.cuda.max_memory_reserved(device)
         try:

@@ -8,6 +8,7 @@ import json
 import sqlite3
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -701,21 +702,36 @@ def test_an_older_database_gains_the_column(tmp_path, monkeypatch):
     assert row["summary"] == "kept" and row["provider_state"] is None
 
 
-def test_claude_refusing_signed_thinking_is_asked_again_without_it():
-    thinking = {"type": "thinking", "thinking": "hm", "signature": "s"}
-    use = {"type": "tool_use", "id": "t1", "name": "look_up", "input": {}}
-    chat = [
-        {"role": "user", "content": "q"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {"id": "t1", "type": "function", "function": {"name": "look_up", "arguments": "{}"}}
-            ],
-            "extra_content": {"anthropic": {"content": [thinking, use]}},
-        },
-        {"role": "tool", "tool_call_id": "t1", "content": "found"},
-    ]
+@pytest.mark.parametrize(
+    "reason, keeps_earlier",
+    [
+        ("The block is bound to a different conversation.", False),
+        ("messages.4.content.0: Invalid `signature` in `thinking` block.", True),
+    ],
+)
+def test_thinking_claude_refuses_is_left_out_from_then_on(monkeypatch, reason, keeps_earlier):
+    monkeypatch.setattr(ep_mod, "_refused_thinking", OrderedDict(), raising = False)
+
+    def step(tool_id, signature):
+        thinking = {"type": "thinking", "thinking": "hm", "signature": signature}
+        use = {"type": "tool_use", "id": tool_id, "name": "look_up", "input": {}}
+        function = {"name": "look_up", "arguments": "{}"}
+        return [thinking, use], [
+            {"role": "user", "content": "q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": tool_id, "type": "function", "function": function}],
+                "extra_content": {"anthropic": {"content": [thinking, use]}},
+            },
+            {"role": "tool", "tool_call_id": tool_id, "content": "found"},
+        ]
+
+    (first, before), (second, broken), (third, after) = (
+        step("t1", "fits"),
+        step("t2", "moved"),
+        step("t3", "new"),
+    )
     recorded: list[dict] = []
 
     class Bound(_Api):
@@ -724,15 +740,24 @@ def test_claude_refusing_signed_thinking_is_asked_again_without_it():
             super().do_POST()
 
         def _claude(self, body: dict, beta: str) -> None:
-            if '"thinking"' in json.dumps(body["messages"]):
-                return self._refuse(
-                    400, "The block at messages.1 is bound to a different conversation."
-                )
+            if '"moved"' in json.dumps(body["messages"]) and body["messages"][0]["content"] == "q":
+                return self._refuse(400, reason)
             super()._claude(body, beta)
 
-    chunks, _ = _proxy("anthropic", chat, handler = Bound, model = CLAUDE, tools = [TOOL])
-    assert _reply(chunks) == "ok" and len(recorded) == 2
-    assert recorded[1]["messages"][1]["content"] == [use]
+    def ask(chat, thread = "copy"):
+        chunks, _ = _proxy(
+            "anthropic", chat, handler = Bound, model = CLAUDE, tools = [TOOL], thread_id = thread
+        )
+        assert _reply(chunks) == "ok"
+        return [turn["content"] for turn in recorded[-1]["messages"] if turn["role"] == "assistant"]
+
+    old = [first if keeps_earlier else first[1:], second[1:]]
+    assert ask(before + broken) == old and len(recorded) == 2
+    assert ask(before + broken + after) == [*old, third] and len(recorded) == 3
+    original = [{"role": "user", "content": "original"}, *before[1:], *broken]
+    assert ask(original, "original") == [first, second] and len(recorded) == 4
+    assert ask(before + broken, None) == old and len(recorded) == 6
+    assert ask(original, None) == [first, second] and len(recorded) == 7
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai_codex"])

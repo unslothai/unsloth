@@ -1414,6 +1414,7 @@ export const nl = {
     cancel: "Annuleren",
     close: "Sluiten",
     delete: "Verwijderen",
+    discard: "Verwerpen",
     done: "Gereed",
     error: "Fout",
     export: "Exporteren",
@@ -5133,7 +5134,7 @@ export const nl = {
         sectionTitle: "Back-up en herstel",
         make: "Nu back-up maken",
         makeDescription: "Slaat chats, geüploade bestanden, documentzoekopdrachten, je bibliotheek en instellingen op in één bestand.",
-        makeHint: "Modellen, trainingsuitvoer, projectmappen, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
+        makeHint: "Modellen, trainingsuitvoer, projectmappen, gelinkte skills, geïnstalleerde pakketten, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
         makeAction: "Back-up maken",
         running: "Back-up maken… {percent}%",
         checking: "Controleren… {percent}%",
@@ -5155,7 +5156,7 @@ export const nl = {
         automatic: "Automatisch",
         restore: "Herstellen",
         restoreTitle: "Deze back-up herstellen?",
-        restoreDescription: "Hiermee worden je chats, bestanden en instellingen vervangen zodra Unsloth opnieuw start. Bestanden worden teruggezet in de standaardmappen. Bestanden in zelfgekozen mappen blijven staan.",
+        restoreDescription: "Hiermee worden je chats, bestanden en instellingen vervangen zodra Unsloth opnieuw start. Bestanden worden teruggezet in de standaardmappen. Bestanden in zelfgekozen mappen blijven staan. Strengere limieten op deze computer, zoals voor goedkeuringen en websites, blijven gelden.",
         pending: "Herstart Unsloth om {name} te herstellen.",
         cancelRestore: "Herstel annuleren",
         restored: "{name} is hersteld. Je eerdere gegevens staan in {folder}. Bestanden uit zelfgekozen mappen staan daar nog steeds.",
@@ -5203,6 +5204,11 @@ export const nl = {
         label: "Tools nooit op deze computer uitvoeren",
         description:
           "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
+      },
+      holdMcpTools: {
+        label: "MCP-toollijst ongewijzigd laten",
+        description:
+          "Voegt nieuw gevonden MCP-tools toe na je bericht, zodat de server niet de hele chat opnieuw leest. Zet dit uit als het model tools mist of de verkeerde aanroept.",
       },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",
@@ -8772,6 +8778,7 @@ export const nl = {
         "Terwijl een antwoord loopt of de promptwachtrij actief is, kun je alleen tekstprompts en gereedstaande bijlagen in de wachtrij zetten.",
       modelLoading: "Er wordt een model geladen",
       modelLoadingDescription: "Wacht tot het klaar is of annuleer het eerst.",
+      changesKept: "Je wijzigingen voor {model} blijven bewaard en komen terug wanneer je het laadt.",
       finishDictatingBeforeList: "Rond het dicteren af voordat je een lijst uitvoert",
       waitForTranscriptionBeforeList:
         "Wacht tot de transcriptie klaar is voordat je een lijst uitvoert",
@@ -8829,6 +8836,9 @@ export const nl = {
       retrySend: "Probeer opnieuw te versturen.",
       waitingForResponse: "Wachten tot het huidige antwoord klaar is",
       waitingForImages: "Wachten op neergezette afbeeldingen",
+      waitingForPhoto: "Je foto wordt klaargemaakt…",
+      editedPhotoNotKept:
+        "Deze browser kan je bewerkte foto niet bewaren. Verstuur het bericht voordat je de pagina opnieuw laadt, of voeg de foto later opnieuw toe.",
       waitingForAudio: "Wachten op neergezette audio",
       waitingForVideo: "Wachten op neergezette video",
       waitingForSettings: "Instellingen van deze chat laden",
@@ -10137,6 +10147,7 @@ export const nl = {
   chatExtras: {
     edits: {
       note: "Uit de bewerkingsaanroepen van de chat, niet van schijf gelezen",
+      scopeNote: "Bestanden die deze chat heeft bewerkt. Bestanden die alleen door opdrachten zijn gewijzigd, staan er niet bij.",
       filesOne: "1 bestand",
       files: "{count} bestanden",
       added: "Gemaakt door deze chat",
@@ -10162,6 +10173,7 @@ export const nl = {
       filter: "Bestanden filteren",
       noMatch: "Geen overeenkomende bestanden",
       binary: "Binair bestand, geen tekst om te vergelijken",
+      noLines: "Deze wijziging kan niet regel voor regel worden getoond",
       loadFailed: "Kan deze wijziging niet laden",
       firstFiles: "De eerste {count} bestanden worden getoond",
       onlyRenamed: "Hernoemd, verder niets gewijzigd",
@@ -10425,6 +10437,7 @@ export const nl = {
         saved: "Opgeslagen voor dit model",
         unsaved: "Niet-opgeslagen wijzigingen",
         willForget: "Opgeslagen instellingen worden vergeten",
+        afterLoad: "Wordt opgeslagen zodra het model is geladen",
       },
     },
     browserUse: {

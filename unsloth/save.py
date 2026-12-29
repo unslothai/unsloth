@@ -100,6 +100,7 @@ from .models._utils import (
     lora_saved_relative_to_original_base,
     map_through_disk,
 )
+from ._lora_gguf_converter import LORA_CONVERTER_RUNNER as _LORA_CONVERTER_RUNNER
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
@@ -1592,10 +1593,12 @@ def _gpt_oss_mxfp4_method(
         name = getattr(model.config, "_name_or_path", None)
         try:
             from unsloth_zoo.saving_utils import determine_base_model_source
+            from ._no_network import cache_with_the_base_of
 
             name = _merge_base_model_name(name, load_in_4bit = False)
             # The merge finds the packed base beside a "-BF16" one by itself.
-            *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
+            with cache_with_the_base_of(model):
+                *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
             if quantized and kind == "mxfp4":
                 return "mxfp4"
             why = f"the base model {name} is not in it"
@@ -7302,20 +7305,6 @@ def save_lora_to_custom_dir(model, tokenizer, save_directory):
     )
 
 
-# Runs convert_lora_to_gguf.py with the `ndim` its LoRA tensors lack (the Muse Glimmer mapping reads it).
-_LORA_CONVERTER_RUNNER = """
-import os, sys
-path = sys.argv[1]
-sys.argv, sys.path[0], __file__ = sys.argv[1:], os.path.dirname(path), path
-with open(path, encoding = "utf-8") as f:
-    source = f.read()
-method = "    def dim(self) -> int:\\n"
-if "def ndim(self)" not in source:
-    ndim = "    @property\\n    def ndim(self) -> int:\\n        return len(self.shape)\\n\\n"
-    source = source.replace(method, ndim + method, 1)
-exec(compile(source, path, "exec"))
-"""
-
 # Valid output float types for llama.cpp's convert_lora_to_gguf.py.
 _LORA_GGUF_OUTTYPES = ("f32", "f16", "bf16", "q8_0", "auto")
 
@@ -9662,8 +9651,11 @@ def unsloth_generic_save(
         # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
         if not in_place:
+            from unsloth._no_network import cache_with_the_base_of
             from unsloth.models.qat_expert_stacks import release_export_caches
+
             _merge_stack.callback(release_export_caches)
+            _merge_stack.enter_context(cache_with_the_base_of(model))
         try:
             if not in_place and _merge_reads_live_4bit_base(model, save_method):
                 from unsloth.models.float8_training import int8_nf4_masters_resident
@@ -9890,22 +9882,37 @@ def _refuse_offloaded_gguf_experts(model):
         )
 
 
+def say_lora_is_not_uploaded(save_directory):
+    print(
+        f"Unsloth: the LoRA is saved in {save_directory}, but NOT uploaded: PEFT ignores push_to_hub in "
+        f"save_pretrained. Upload the saved files with: hf upload YOUR_NAME/REPO_NAME {save_directory}"
+    )
+
+
 def _tp_collective_save(method):
     """Tensor parallel: all ranks must call save (rank 0 writes, others wait); own `state_dict` passes through."""
 
     def decorate(fn):
-        @functools.wraps(fn)
-        def wrapper(self, *args, **kwargs):
+        def save(self, *args, **kwargs):
             if not isinstance(self, PeftModel):
                 whole_layers_for_export(self)  # on every rank, before the shards are gathered
             if isinstance(self, torch.nn.Module) and _is_unsloth_pipeline_parallel(self):
                 from .models import tp_replica
+
                 arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
+                if method == "save_pretrained" and isinstance(self, PeftModel):
+                    from .models.pp_env import pp_copy_saved_adapter
+                    if pp_copy_saved_adapter(self, arguments.get("save_directory")):
+                        return None
                 if not tp_replica._ACTIVE and arguments.get("state_dict") is None:
-                    from .models.pp_env import pp_collective, pp_save_adapter
+                    from .models.pp_env import pp_collective, pp_push_adapter, pp_save_adapter
 
                     if method == "save_pretrained" and isinstance(self, PeftModel):
                         return pp_save_adapter(self, args, kwargs)
+                    if method == "push_to_hub" and isinstance(self, PeftModel):
+                        safe = arguments.get("safe_serialization")
+                        options = {} if safe is None else {"safe_serialization": safe}
+                        return pp_push_adapter(self, lambda: fn(self, *args, **kwargs), options)
                     if method == "save_pretrained" and not isinstance(self, PeftModel):
                         from .models.pp_env import pp_saves_whole
                         if pp_saves_whole(self):
@@ -9928,6 +9935,20 @@ def _tp_collective_save(method):
                 from .models.tp_replica import tp_world_push
                 return tp_world_push(method, lambda: fn(self, *args, **kwargs))
             return fn(self, *args, **kwargs)
+
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            result = save(self, *args, **kwargs)
+            if (
+                method == "save_pretrained"
+                and kwargs.get("push_to_hub")
+                and isinstance(self, PeftModel)
+            ):
+                if _fsdp2_rank() == 0:
+                    say_lora_is_not_uploaded(
+                        kwargs.get("save_directory", args[0] if args else None)
+                    )
+            return result
 
         return wrapper
 

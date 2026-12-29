@@ -1403,6 +1403,7 @@ export const id = {
     cancel: "Batal",
     close: "Tutup",
     delete: "Hapus",
+    discard: "Buang",
     done: "Selesai",
     error: "Kesalahan",
     export: "Ekspor",
@@ -5089,7 +5090,7 @@ export const id = {
         sectionTitle: "Cadangan & pemulihan",
         make: "Cadangkan sekarang",
         makeDescription: "Menyimpan chat, file yang diunggah, pencarian dokumen, Pustaka, dan pengaturan dalam satu file.",
-        makeHint: "Model, hasil pelatihan, folder proyek, kata sandi, dan sesi masuk tidak disertakan.",
+        makeHint: "Model, hasil pelatihan, folder proyek, skill berupa tautan, paket terinstal, kata sandi, dan sesi masuk tidak disertakan.",
         makeAction: "Cadangkan",
         running: "Mencadangkan… {percent}%",
         checking: "Memeriksa… {percent}%",
@@ -5111,7 +5112,7 @@ export const id = {
         automatic: "Otomatis",
         restore: "Pulihkan",
         restoreTitle: "Pulihkan cadangan ini?",
-        restoreDescription: "Chat, file, dan pengaturan Anda akan diganti saat Unsloth dimulai lagi. File dipulihkan ke folder default. File di folder penyimpanan khusus tetap di tempatnya.",
+        restoreDescription: "Chat, file, dan pengaturan Anda akan diganti saat Unsloth dimulai lagi. File dipulihkan ke folder default. File di folder penyimpanan khusus tetap di tempatnya. Batasan yang lebih ketat di komputer ini, seperti persetujuan dan akses situs web, tetap berlaku.",
         pending: "Mulai ulang Unsloth untuk memulihkan {name}.",
         cancelRestore: "Batalkan pemulihan",
         restored: "{name} telah dipulihkan. Data Anda sebelumnya ada di {folder}. File dari folder penyimpanan khusus masih ada di sana.",
@@ -5159,6 +5160,11 @@ export const id = {
         label: "Jangan pernah jalankan alat di komputer ini",
         description:
           "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
+      },
+      holdMcpTools: {
+        label: "Pertahankan daftar alat MCP",
+        description:
+          "Menambahkan alat MCP yang baru cocok setelah pesan Anda, sehingga server tidak membaca ulang seluruh obrolan. Matikan jika model melewatkan alat atau memanggil alat yang salah.",
       },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",
@@ -8716,6 +8722,7 @@ export const id = {
         "Hanya prompt teks dan lampiran yang sudah siap yang dapat diantrekan saat respons sedang berjalan atau antrean prompt aktif.",
       modelLoading: "Model sedang dimuat",
       modelLoadingDescription: "Tunggu hingga selesai atau batalkan terlebih dahulu.",
+      changesKept: "Perubahan Anda untuk {model} tetap tersimpan dan kembali saat Anda memuatnya.",
       finishDictatingBeforeList: "Selesaikan dikte sebelum menjalankan daftar",
       waitForTranscriptionBeforeList: "Tunggu transkripsi selesai sebelum menjalankan daftar",
       removeAttachmentBeforeList: "Hapus lampiran yang disiapkan sebelum menjalankan daftar",
@@ -8768,6 +8775,9 @@ export const id = {
       retrySend: "Silakan coba kirim lagi.",
       waitingForResponse: "Menunggu respons saat ini selesai",
       waitingForImages: "Menunggu gambar yang diletakkan",
+      waitingForPhoto: "Menyiapkan foto Anda…",
+      editedPhotoNotKept:
+        "Browser ini tidak dapat menyimpan foto Anda yang sudah diedit. Kirim pesan sebelum memuat ulang halaman, atau lampirkan lagi fotonya nanti.",
       waitingForAudio: "Menunggu audio yang diletakkan",
       waitingForVideo: "Menunggu video yang diletakkan",
       waitingForSettings: "Memuat pengaturan chat ini",
@@ -10069,6 +10079,7 @@ export const id = {
   chatExtras: {
     edits: {
       note: "Dari panggilan edit chat, bukan dibaca dari disk",
+      scopeNote: "File yang diedit chat ini. File yang hanya diubah oleh perintah tidak dicantumkan.",
       filesOne: "1 file",
       files: "{count} file",
       added: "Dibuat oleh chat ini",
@@ -10094,6 +10105,7 @@ export const id = {
       filter: "Filter file",
       noMatch: "Tidak ada file yang cocok",
       binary: "File biner, tidak ada teks untuk dibandingkan",
+      noLines: "Perubahan ini tidak dapat ditampilkan baris demi baris",
       loadFailed: "Tidak dapat memuat perubahan ini",
       firstFiles: "Menampilkan {count} file pertama",
       onlyRenamed: "Diganti nama, tidak ada perubahan lain",
@@ -10357,6 +10369,7 @@ export const id = {
         saved: "Tersimpan untuk model ini",
         unsaved: "Perubahan belum disimpan",
         willForget: "Pengaturan tersimpan akan dilupakan",
+        afterLoad: "Akan disimpan setelah model dimuat",
       },
     },
     browserUse: {
