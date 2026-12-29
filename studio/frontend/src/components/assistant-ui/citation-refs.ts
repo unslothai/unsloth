@@ -302,6 +302,10 @@ function untouchable(markdown: string) {
 
 const BETWEEN = String.raw`[ \t,;،、，]*`;
 const SUBSCRIPT = new RegExp(String.raw`^((?:\[\d+\])+)` + BETWEEN);
+const FILE_REF = new RegExp(
+  String.raw`\b[a-zA-Z_]\w*(?:\[\d+\])+|` + MARKER.source,
+  "gi",
+);
 const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
 const MARKS_IN_TEXT = new RegExp(String.raw`\(${MARKS}\)|${MARKS}`, "gi");
 const MARK_AND_GAP = new RegExp(`(?:${MARKER.source})${BETWEEN}`, "gi");
@@ -343,14 +347,9 @@ export function withoutSourceMarks(
   if (!passages.length) return markdown;
   const known = new Set(passages.map(({ number }) => number));
   if (!hasCitationMarker(markdown, known)) return markdown;
-  const inFiles = new Set<number>();
-  const indexed = new Set<string>();
+  const inFiles = new Set<string>();
   for (const { text } of passages) {
-    for (const match of text.matchAll(MARKER)) {
-      for (const number of citedNumbers(match)) inFiles.add(number);
-    }
-    for (const [token] of text.matchAll(/\b[a-zA-Z_]\w*(?:\[\d+\])+/g))
-      indexed.add(token);
+    for (const [token] of text.matchAll(FILE_REF)) inFiles.add(token);
   }
   const escapes: TextEdit[] = [];
   const passes = [escapes];
@@ -374,10 +373,10 @@ export function withoutSourceMarks(
       let from = start + index;
       const to = from + marks.length;
       if (literal.some(([open, close]) => open < from && from < close)) continue;
-      const subscript = indexed.size && SUBSCRIPT.exec(marks);
+      const subscript = inFiles.size && SUBSCRIPT.exec(marks);
       if (subscript) {
         const name = /\b[a-zA-Z_]\w*$/.exec(text.slice(0, index))?.[0];
-        if (name && indexed.has(name + subscript[1])) from += subscript[0].length;
+        if (name && inFiles.has(name + subscript[1])) from += subscript[0].length;
       }
       if (from < to) found.push([from, to]);
     }
@@ -400,9 +399,7 @@ export function withoutSourceMarks(
   let at = 0;
   for (const [index, [from, to]] of spans.entries()) {
     const marks = markdown.slice(from, to);
-    // A mark inside a rewritten formula maps back to the whole formula.
     if (marks !== shown.slice(...found[index])) continue;
-    const numbers = marks.match(/\d+/g)?.map(Number) ?? [];
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
     const after = markdown.slice(to, to + 8);
@@ -410,11 +407,7 @@ export function withoutSourceMarks(
     if (
       left !== marks &&
       !(left && /[A-Za-z_]$/.test(before)) &&
-      !belongsToText(
-        before,
-        after,
-        numbers.some((number) => inFiles.has(number)),
-      )
+      !belongsToText(before, after, inFiles.has(marks))
     ) {
       const gap = left || /^[\p{L}\p{N}]/u.test(after);
       kept += markdown.slice(at, gap ? from : line + before.trimEnd().length) + left;

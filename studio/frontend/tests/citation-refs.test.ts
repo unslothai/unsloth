@@ -209,6 +209,7 @@ test("a copied reply keeps numbers that are no source marks", () => {
   assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
   assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
   const code = [{ number: 1, text: "Read argv[1] and grid[1][2]." }];
+  assert.equal(withoutSourceMarks("資料【1】です。 Run [1] now.", code), "資料です。 Run now.");
   assert.equal(
     withoutSourceMarks("Read argv[1]. Use grid[1][2] [1].", code),
     "Read argv[1]. Use grid[1][2].",
