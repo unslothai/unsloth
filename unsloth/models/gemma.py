@@ -67,7 +67,7 @@ def fast_geglu_inference(self, X):
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(
-        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+        self.down_proj, gate, out = narrow_scratch(up, hd) if up.shape[-1] >= hd else None
     )
     return down
 
