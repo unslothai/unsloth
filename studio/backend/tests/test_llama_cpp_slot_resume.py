@@ -43,7 +43,6 @@ def _slots_endpoint_unreachable(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _fixed_cap(monkeypatch):
-    # As if the user set the limit; the tests of the default one opt back in with _default_cap.
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0)
 
 
@@ -1130,7 +1129,6 @@ def test_a_save_cap_the_user_set_is_final(monkeypatch, limit):
 def test_long_chat_with_many_checkpoints_is_saved_when_the_disk_has_room(
     monkeypatch, tmp_path, free_gib, saves
 ):
-    # #9037: 105k tokens (6.4 GiB) and 64 checkpoints of 160 MiB (10 GiB), in a 131k window.
     backend = _long_context_backend(tmp_path, monkeypatch)
     backend._kv_cache_context_total = 131072
     backend._slot_ctx_checkpoints = 64
@@ -1178,7 +1176,6 @@ def test_checkpoints_of_an_emptied_slot_do_not_count(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("roomy", [32 << 30, 0])
 def test_a_large_save_gets_the_whole_budget_when_its_size_is_unknown(monkeypatch, tmp_path, roomy):
-    # A slot restored by the last reload reports no tokens; roomy = 0 is a cap the user set.
     from core.inference.chat_swap_kv import SWAP_KV_SAVE_BUDGET_S
 
     assert llama_cpp._SLOT_SAVE_DEFAULT_TIMEOUT == SWAP_KV_SAVE_BUDGET_S

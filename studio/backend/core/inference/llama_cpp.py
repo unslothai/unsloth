@@ -4545,7 +4545,7 @@ def _hf_offline_if_unreachable_for(model_name):
     return _hf_offline_if_unreachable()
 
 
-# (limit, limit on a disk with room for it): #9037. A size the user sets is final.
+# A size the user sets is final, so no roomy limit (#9037).
 try:
     _SLOT_SAVE_MAX_BYTES = int(os.environ["UNSLOTH_SLOT_SAVE_MAX_BYTES"])
     _SLOT_SAVE_ROOMY_MAX_BYTES = 0
@@ -4553,7 +4553,6 @@ except (KeyError, ValueError):
     _SLOT_SAVE_MAX_BYTES = 10 << 30
     _SLOT_SAVE_ROOMY_MAX_BYTES = 32 << 30
 
-# Seconds; bounded because the idle loop holds the lifecycle gate across a save. Equals SWAP_KV_SAVE_BUDGET_S.
 _SLOT_SAVE_DEFAULT_TIMEOUT = 45.0
 try:
     _SLOT_SAVE_HTTP_TIMEOUT = float(
@@ -4568,7 +4567,6 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
-# A restore cannot be cancelled, so giving up early only loses the file: allow for a slow disk.
 _SLOT_RESTORE_MIN_BYTES_PER_S = 50 << 20
 
 
@@ -71800,7 +71798,6 @@ class LlamaCppBackend:
                 )
 
             estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
-            # A slot emptied since then no longer holds the checkpoints it logged.
             estimate += int(
                 sum(
                     size
