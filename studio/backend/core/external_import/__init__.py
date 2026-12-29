@@ -83,7 +83,7 @@ class Transcript:
     # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
     on_new: Optional[Callable[[], None]] = None
-    forward_parents: bool = False
+    forward_parents: dict[str, str] = field(default_factory = dict)
 
 
 @dataclass(frozen = True)
@@ -736,6 +736,13 @@ def _import_session(
             for m in _late_tool_results(transcript, stored)
             if not (transcript.cursors and m["id"] in replayed)
         ]
+        if transcript.forward_parents:
+            updates = {m["id"]: m for m in late}
+            for row in stored:
+                parent = transcript.forward_parents.get(row["id"])
+                if parent in replayed and row["id"] not in replayed:
+                    updates[row["id"]] = {**updates.get(row["id"], row), "parentId": parent}
+            late = list(updates.values())
         pending = upgraded + late + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,

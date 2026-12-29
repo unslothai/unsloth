@@ -609,25 +609,44 @@ def test_claude_keeps_prompts_typed_while_it_was_working(claude_home):
     assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
 
 
-@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("resume", ["fresh", "before", "between"])
 def test_claude_queued_prompts_written_child_first_stay_on_one_branch(claude_home, resume):
     path = _session(claude_home)
-    if resume:
+    if resume == "before":
         run_import(claude.SOURCE)
+    _append(path, [c_queued("q2", "Second", "q1")])
+    if resume == "between":
+        run_import(claude.SOURCE)
+        child = _messages(claude.SOURCE, "s1")[-1]
+        edited = {**child, "content": [{"type": "text", "text": "Edited"}]}
+        studio_db.sync_chat_messages(child["threadId"], [edited], prune_missing = False)
     _append(
         path,
         [
-            c_queued("q2", "Second", "q1"),
             c_queued("q1", "First", "a1"),
             c_asst("a2", "Done.", parent = "q2", ts = "2026-08-01T10:00:03Z"),
         ],
     )
     run_import(claude.SOURCE)
     rows = {m["content"][0]["text"]: m for m in _messages(claude.SOURCE, "s1")}
-    assert rows["Done."]["parentId"] == rows["Second"]["id"]
-    assert rows["Second"]["parentId"] == rows["First"]["id"]
+    second = rows["Edited" if resume == "between" else "Second"]
+    assert rows["Done."]["parentId"] == second["id"]
+    assert second["parentId"] == rows["First"]["id"]
     assert rows["First"]["parentId"] == rows["Fixed it."]["id"]
     assert run_import(claude.SOURCE).messages == 0
+
+
+def test_claude_queued_prompt_before_parallel_calls_follows_the_last_block(claude_home):
+    first = c_asst("a1", "Checking", parent = "u")
+    last = c_asst("a2", [{"type": "tool_use", "id": "t", "name": "Read"}], parent = "a1")
+    first["message"]["id"] = last["message"]["id"] = "reply"
+    path = _session(
+        claude_home,
+        records = [c_user("u", "Start"), c_queued("q", "More", "a1"), first, last],
+    )
+    _, queued, first, last = claude.read_transcript(path, "t", "s1").messages
+    assert last["parentId"] == first["id"]
+    assert queued["parentId"] == last["id"]
 
 
 def test_claude_a_prompt_written_before_its_parent_stays_in_the_conversation(claude_home):

@@ -350,12 +350,15 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     if active_blocks:
         tail_of.update((block, active_blocks[-1]) for block in active_blocks)
     # A queued prompt can precede its parent in the file. Keep the ledger in file order.
+    forward_parents = {}
     for index, node in forward:
         parent = parents[node]
         while parent is not None and parent not in imported:
             parent = parents[parent]
         if parent is not None and parent > node:
-            messages[index]["parentId"] = imported[parent]
+            message = messages[index]
+            message["parentId"] = imported[tail_of.get(parent, parent)]
+            forward_parents[message["id"]] = message["parentId"]
     fallback = title_from(first_user_text(messages), "Claude session")
     return Transcript(
         session_id = session_id,
@@ -365,7 +368,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
         revision = _REVISION,
-        forward_parents = bool(forward),
+        forward_parents = forward_parents,
         earlier = {"": legacy_ends, "commands": command_ends, "notes": note_ends},
         auto_titles = frozenset(
             {fallback, title_from(first_prompt, "Claude session"), *titles} - {""}
