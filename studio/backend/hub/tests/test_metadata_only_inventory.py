@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from hub.utils import download_manifest
 
 REPO_ID = "Org/Text-Model"
 REV = "a" * 40
+BLOBS_FROM_SNAPSHOT = Path("../../blobs")
 
 
 def _repo(
@@ -31,7 +33,7 @@ def _repo(
         blobs = repo / "blobs"
         blobs.mkdir()
         (blobs / "metadata-blob").write_text("{}", encoding = "utf-8")
-        (snapshot / filename).symlink_to("../../blobs/metadata-blob")
+        (snapshot / filename).symlink_to(BLOBS_FROM_SNAPSHOT / "metadata-blob")
     return repo, snapshot
 
 
@@ -84,7 +86,7 @@ def test_embedding_probe_becomes_visible_when_download_starts(tmp_path):
     assert row.model_id == REPO_ID and row.partial and not row.companion_prefetch
 
     blob.rename(repo / "blobs" / "model-blob")
-    (snapshot / "model.safetensors").symlink_to("../../blobs/model-blob")
+    (snapshot / "model.safetensors").symlink_to(BLOBS_FROM_SNAPSHOT / "model-blob")
     (row,) = local_inventory._scan_hf_cache(tmp_path)
     assert row.model_id == REPO_ID and not row.partial
 
@@ -128,7 +130,7 @@ def test_hf_inventory_preserves_metadata_with_possible_model_download(tmp_path, 
     elif evidence == "shard":
         (snapshot / "model-00001-of-00002.safetensors").write_bytes(b"weights")
     elif evidence == "broken-link":
-        (snapshot / "model.safetensors").symlink_to("../../blobs/missing")
+        (snapshot / "model.safetensors").symlink_to(BLOBS_FROM_SNAPSHOT / "missing")
     elif evidence == "unknown-file":
         (snapshot / "future-weights.blob").write_bytes(b"weights")
     elif evidence == "older-weights":
