@@ -2642,7 +2642,6 @@ class UnslothTrainer:
                     use_pissa = use_pissa,
                 )
 
-            # The CLI, unlike Studio, only sends a list for an explicit selection.
             if auto_vision_targets is None:
                 auto_vision_targets = not target_modules
             if isinstance(target_modules, list) and "all-linear" in target_modules:
