@@ -25,6 +25,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # CUTLASS is header-only here; pinned by commit so a rebuild is the same source.
   CUTLASS_SHA: b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd
 

@@ -1417,13 +1417,13 @@ def _rtf_text(data: str) -> str:
     fonts = _rtf_font_codecs(data)
     document_codepage, default_font = "cp1252", None
     codepage = document_codepage
-    stack: list[tuple[bool, int, bool, str, bool, list[str]]] = []
+    stack: list[tuple[bool, int, bool, bool, str, bool, list[str]]] = []
     skip, uc, to_skip = False, 1, 0
     in_table = False
     sink = out
     notes: list[list[str]] = []
     note_refs: list[tuple[int, int]] = []
-    deleted = False
+    deleted = hidden = False
     ignorable = False
     upr = False  # the next group is \upr's ANSI branch
 
@@ -1453,21 +1453,21 @@ def _rtf_text(data: str) -> str:
             flush()
             if len(stack) >= _RTF_MAX_DEPTH:
                 raise ValueError("RTF groups are nested too deeply")
-            stack.append((skip, uc, deleted, codepage, in_table, sink))
+            stack.append((skip, uc, deleted, hidden, codepage, in_table, sink))
             ignorable = False
             if upr:
                 # \upr{ANSI}{\*\ud{Unicode}}: the Unicode branch follows.
                 skip, upr = True, False
         elif brace == "}":
             flush()
-            skip, uc, deleted, codepage, in_table, sink = (
-                stack.pop() if stack else (False, 1, False, codepage, False, out)
+            skip, uc, deleted, hidden, codepage, in_table, sink = (
+                stack.pop() if stack else (False, 1, False, False, codepage, False, out)
             )
             upr = False
         elif symbol is not None:
             if symbol == "*":
                 ignorable = True
-            elif skip or deleted:
+            elif skip or deleted or hidden:
                 pass
             elif symbol in "\\{}":
                 # Kept with pending bytes: it can end a double-byte character.
@@ -1497,20 +1497,24 @@ def _rtf_text(data: str) -> str:
                 uc = int(arg)
             elif word == "deleted":
                 deleted = arg != "0"
+            elif word == "v":
+                hidden = arg != "0"
             elif word == "upr":
                 upr = True
             elif word == "ud":
                 ignorable = False
             elif word == "plain":
                 flush()
-                deleted = False
+                deleted = hidden = False
                 codepage = fonts.get(default_font, document_codepage)
             elif word == "footnote" and not skip:
                 # Also {\*\footnote, as LibreOffice writes it.
                 flush()
                 ignorable = False
-                if deleted:
-                    skip = True  # the \plain in a note would end the deletion
+                if deleted or hidden:
+                    if note_refs and note_refs[-1][1] == len(notes):
+                        note_refs.pop()
+                    skip = True  # A note can reset character formatting with \plain.
                     continue
                 sink = []
                 notes.append(sink)
@@ -1526,24 +1530,24 @@ def _rtf_text(data: str) -> str:
             elif word == "u" and arg:
                 flush()
                 code = int(arg)
-                if not deleted:
+                if not (deleted or hidden):
                     sink.append(chr(code + 65536 if code < 0 else code))
                 to_skip = uc
             elif word in ("intbl", "pard"):
                 in_table = word == "intbl"
-            elif word == "chftn" and sink is out and not deleted:
+            elif word == "chftn" and sink is out and not (deleted or hidden):
                 flush()
                 note_refs.append((len(out), len(notes)))
                 out.append("")
-            elif word in _RTF_BREAKS:
+            elif word in _RTF_BREAKS and (not hidden or word in ("cell", "nestcell", "row")):
                 flush()
                 if word in ("cell", "nestcell") and sink[-1:] == [" "]:
                     sink.pop()  # the \par that ended the cell's last paragraph
                 sink.append(" " if word == "par" and in_table else _RTF_BREAKS[word])
         elif hex_byte is not None:
-            if not (skip or deleted):
+            if not (skip or deleted or hidden):
                 pending.append(int(hex_byte, 16))
-        elif text is not None and not (skip or deleted):
+        elif text is not None and not (skip or deleted or hidden):
             # Literal 8-bit text is in the document code page, like \'hh escapes.
             pending += text.encode("latin-1")
     flush()

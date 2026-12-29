@@ -3,6 +3,7 @@
 
 """Maps model names to chat templates and response markers for dataset processing."""
 
+# A row replaces the checkpoint's own template, so only list models whose own template is this format.
 TEMPLATE_TO_MODEL_MAPPER = {
     "phi-3.5": (
         "unsloth/Phi-3.5-mini-instruct-bnb-4bit",
@@ -47,26 +48,11 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Mixtral-8x7B-Instruct-v0.1",
         "mistralai/Mixtral-8x7B-Instruct-v0.1",
         "unsloth/Mixtral-8x7B-Instruct-v0.1-bnb-4bit",
-        "unsloth/Mistral-Nemo-Instruct-2407-bnb-4bit",
-        "unsloth/Mistral-Nemo-Instruct-2407",
-        "mistralai/Mistral-Nemo-Instruct-2407",
         "unsloth/Mistral-Large-Instruct-2407-bnb-4bit",
         "mistralai/Mistral-Large-Instruct-2407",
         "unsloth/Mistral-Small-Instruct-2409-bnb-4bit",
         "unsloth/Mistral-Small-Instruct-2409",
         "mistralai/Mistral-Small-Instruct-2409",
-        "unsloth/Mistral-Small-24B-Instruct-2501-unsloth-bnb-4bit",
-        "unsloth/Mistral-Small-24B-Instruct-2501",
-        "mistralai/Mistral-Small-24B-Instruct-2501",
-        "unsloth/Mistral-Small-24B-Instruct-2501-bnb-4bit",
-        "unsloth/Mistral-Small-3.1-24B-Instruct-2503-unsloth-bnb-4bit",
-        "unsloth/Mistral-Small-3.1-24B-Instruct-2503",
-        "mistralai/Mistral-Small-3.1-24B-Instruct-2503",
-        "unsloth/Mistral-Small-3.1-24B-Instruct-2503-bnb-4bit",
-        "unsloth/Mistral-Small-3.2-24B-Instruct-2506-unsloth-bnb-4bit",
-        "unsloth/Mistral-Small-3.2-24B-Instruct-2506",
-        "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
-        "unsloth/Mistral-Small-3.2-24B-Instruct-2506-bnb-4bit",
     ),
     "llama": (
         "meta-llama/Llama-2-13b-chat-hf",
@@ -316,8 +302,6 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Qwen3-4B-Instruct-2507-bnb-4bit",
         "unsloth/Qwen3-30B-A3B-Instruct-2507",
         "Qwen/Qwen3-30B-A3B-Instruct-2507",
-        "unsloth/Qwen3-Coder-30B-A3B-Instruct",
-        "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "unsloth/Qwen3-4B-Instruct-2507-unsloth-bnb-4bit",
         "unsloth/Qwen3-4B-Instruct-2507",
         "Qwen/Qwen3-4B-Instruct-2507",
