@@ -10339,8 +10339,12 @@ def grpo_trainer_compute_loss(function_name, function):
             logit_scale_multiply, logit_scale_divide = _unsloth_resolve_logit_scales(model_config)
 
         max_left_pad = inputs.get("max_left_pad", 0)
-        # Of the rollout and its old scores. `args` can already hold that of the next trial.
+        # The values the rollout was made with, as TRL. `args` can already hold those of the next trial.
         temperature = getattr(self, "temperature", self.args.temperature)
+        loss_type = getattr(self, "loss_type", self.args.loss_type)
+        max_completion_length = getattr(
+            self, "max_completion_length", self.args.max_completion_length
+        )
         # importance_sampling_level is absent before TRL 0.20.0 (token level).
         importance_sampling_level = getattr(
             self,
@@ -10383,11 +10387,11 @@ def grpo_trainer_compute_loss(function_name, function):
                 advantages,
                 pixel_values = pixel_values,
                 image_grid_thw = image_grid_thw,
-                loss_type = self.args.loss_type,
+                loss_type = loss_type,
                 importance_sampling_level = importance_sampling_level,
                 epsilon_low = self.epsilon_low,
                 epsilon_high = self.epsilon_high,
-                max_completion_length = self.args.max_completion_length,
+                max_completion_length = max_completion_length,
                 delta = _loss_delta,
                 temperature = temperature,
                 max_left_pad = max_left_pad,
@@ -10524,11 +10528,11 @@ def grpo_trainer_compute_loss(function_name, function):
                     old_logps = old_logps,
                     ref_logps = ref_logps,
                     n_chunks = self.args.unsloth_num_chunks,
-                    loss_type = self.args.loss_type,
+                    loss_type = loss_type,
                     importance_sampling_level = importance_sampling_level,
                     epsilon_low = self.epsilon_low,
                     epsilon_high = self.epsilon_high,
-                    max_completion_length = self.args.max_completion_length,
+                    max_completion_length = max_completion_length,
                     delta = _loss_delta,
                     temperature = temperature,
                     max_left_pad = max_left_pad,

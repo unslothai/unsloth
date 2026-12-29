@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One GRPO step whose config gets another temperature after the trainer was made, against one whose config does not."""
+"""GRPO steps whose config is changed for the next trial after the trainer was made, against a config of its own."""
 
 import sys
 from pathlib import Path
@@ -17,8 +17,16 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 _spoof.apply()
 
 
-@pytest.mark.parametrize("beta", [0.0, 0.04])
-def test_the_loss_uses_the_temperature_of_the_rollout(tmp_path, beta):
+@pytest.mark.parametrize(
+    "beta, loss_type, setting, next_value",
+    [
+        (0.0, "grpo", "temperature", 0.25),
+        (0.04, "grpo", "temperature", 0.25),
+        (0.0, "grpo", "loss_type", "cispo"),
+        (0.0, "dr_grpo", "max_completion_length", 24),
+    ],
+)
+def test_the_loss_uses_the_settings_of_the_rollout(tmp_path, beta, loss_type, setting, next_value):
     from datasets import Dataset
     from trl import GRPOConfig, GRPOTrainer
     from unsloth import FastModel
@@ -45,7 +53,7 @@ def test_the_loss_uses_the_temperature_of_the_rollout(tmp_path, beta):
             output_dir = str(tmp_path),
             temperature = 1.0,
             beta = beta,
-            loss_type = "grpo",
+            loss_type = loss_type,
             per_device_train_batch_size = 2,
             num_generations = 2,
             max_completion_length = 6,
@@ -68,7 +76,7 @@ def test_the_loss_uses_the_temperature_of_the_rollout(tmp_path, beta):
             args = args,
         )
         if change:
-            args.temperature = 0.25  # for the next trial, before this one runs
+            setattr(args, setting, next_value)  # for the next trial, before this one runs
         torch.manual_seed(3407)
         before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
         trainer.train()
