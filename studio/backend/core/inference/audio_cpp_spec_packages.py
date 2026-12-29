@@ -88,6 +88,7 @@ def with_new_folders(
     known = _packages(packages)
     names = _names(present)
     taken = {p.strip_prefix for p in known}
+    ids = {p.id for p in known}
     found = []
     for package in known:
         parent, _sep, leaf = package.strip_prefix.rpartition("/")
@@ -105,9 +106,10 @@ def with_new_folders(
                 continue
             taken.add(root)
             package_id = package.id.replace(_id_words(leaf), _id_words(folder))
-            if package_id == package.id:
+            while package_id in ids:
                 # Two packages under one id would share a variant key, and so load each other's files.
-                package_id = f"{package.id}_{_id_words(folder)}"
+                package_id = f"{package_id}_{_id_words(folder)}"
+            ids.add(package_id)
             found.append(
                 replace(
                     package,

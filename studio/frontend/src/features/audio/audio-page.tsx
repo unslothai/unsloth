@@ -2025,7 +2025,7 @@ export function AudioPage({
       searching: audioSearch.searching,
       error: audioSearch.error,
       onRetry: () => {
-        if (pickerQuery) searchAudioAgain(pickerQuery);
+        if (pickerQuery !== null) searchAudioAgain(pickerQuery);
       },
     };
   }, [

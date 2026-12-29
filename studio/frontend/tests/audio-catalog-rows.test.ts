@@ -298,3 +298,16 @@ test("a search that ends with rows still pending is not kept as the whole answer
   await store.search("voice");
   assert.equal(asked, 21);
 });
+
+test("a search that Hugging Face only partly answered is asked again", async () => {
+  let asked = 0;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    return { models: [row({})], pending: 0, complete: asked > 1 };
+  });
+  await store.search("");
+  assert.equal(store.getSnapshot().rows.length, 1);
+  await store.search("");
+  await store.search("");
+  assert.equal(asked, 2);
+});

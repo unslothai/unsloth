@@ -12,6 +12,7 @@ from core.inference import audio_cpp_files, audio_cpp_search, audio_cpp_server
 from core.inference import audio_cpp_models as acm
 from core.inference.audio_cpp_models import AudioCppHeader, RepoFile
 from hub.utils import state_dir
+from models.inference import AudioCatalogModel
 
 CHAT = AudioCppHeader("llama", None, None)
 
@@ -317,6 +318,35 @@ def test_a_package_copied_to_a_new_folder_gets_its_own_id():
     ]
     found = spec_packages.with_new_folders(spec_packages.spec_packages(spec), names)
     assert len(found) == 2 and len(set(spec_packages.variant_keys(found).values())) == 2
+    # A declared package may already carry the name the copy would get.
+    other = {"id": "tts_main_large", "files": ["b/x.gguf"], "strip_prefix": "b"}
+    spec["packages"].append({**spec["packages"][0], **other})
+    found = spec_packages.with_new_folders(spec_packages.spec_packages(spec), names)
+    assert len(found) == 3 and len(set(spec_packages.variant_keys(found).values())) == 3
+
+
+def test_a_search_that_was_only_partly_answered_says_so(monkeypatch):
+    info = SimpleNamespace(
+        id = "ann/voices",
+        sha = "1",
+        downloads = 1,
+        siblings = [SimpleNamespace(rfilename = "voices.gguf")],
+    )
+    lanes = {tag: [] for tag in acm.REPO_TAGS}
+    monkeypatch.setattr(audio_cpp_search, "hf_env_offline", lambda: False)
+    monkeypatch.setattr(audio_cpp_search, "mark_downloaded", lambda rows: rows)
+    monkeypatch.setattr(audio_cpp_search, "_list", lambda _query, lane: lanes.get(lane))
+    with pytest.raises(audio_cpp_search.HubUnreachable):
+        audio_cpp_search.search("voices")
+    row = AudioCatalogModel(
+        id = "ann/voices", repo_id = "ann/voices", source = "community", display_name = "voices"
+    )
+    monkeypatch.setattr(audio_cpp_search, "_row", lambda _info: (row, True))
+    lanes[next(iter(acm.REPO_TAGS))] = [info]
+    assert audio_cpp_search.search("voices").complete is False
+    lanes["gguf"] = []
+    answer = audio_cpp_search.search("voices")
+    assert answer.complete and [m.id for m in answer.models] == ["ann/voices"]
 
 
 @pytest.mark.parametrize(

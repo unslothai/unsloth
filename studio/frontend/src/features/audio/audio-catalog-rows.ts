@@ -51,6 +51,7 @@ export interface AudioCatalogRow {
 export interface AudioSearchResponse {
   models: AudioCatalogRow[];
   pending: number;
+  complete?: boolean;
 }
 
 export interface AudioCatalogResponse {
@@ -356,11 +357,11 @@ export function createAudioSearchStore(
       last = query;
       show({ searching: true, error: null, ...(same ? {} : { rows: [] }) });
       try {
-        let left = 1;
+        let whole = false;
         for (let round = 0; round < 20; round += 1) {
-          const { models, pending } = await fetchSearch(query);
+          const { models, pending, complete } = await fetchSearch(query);
           if (turn !== asked) return;
-          left = pending;
+          whole = pending === 0 && complete !== false;
           show({
             rows: models,
             byId: new Map([...snapshot.byId, ...catalogById(models)]),
@@ -371,7 +372,7 @@ export function createAudioSearchStore(
           if (turn !== asked) return;
         }
         // A part answer is asked again next time.
-        answeredAt = left === 0 ? Date.now() : 0;
+        answeredAt = whole ? Date.now() : 0;
         show({ searching: false });
       } catch (error) {
         if (turn !== asked) return;

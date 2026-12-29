@@ -54,7 +54,8 @@ def forget_searches() -> None:
 
 def search(query: str = "", *, wait_seconds: float = _ANSWER_SECONDS) -> AudioSearchResponse:
     query = " ".join(query.split())[:96]
-    found = _candidates(query)[:_MAX_REPOS]
+    listed, whole = _candidates(query)
+    found = listed[:_MAX_REPOS]
     keys = [(str(info.id), str(getattr(info, "sha", None) or "")) for info in found]
     now = time.monotonic()
     with _lock:
@@ -69,19 +70,21 @@ def search(query: str = "", *, wait_seconds: float = _ANSWER_SECONDS) -> AudioSe
         rows = [row for row in answers if row is not None]
         pending = sum(key in _reading for key in keys)
         unread = sum(key in _partly and key not in _rows for key in keys)
-    if unread and not rows and not pending:
+    whole = whole and not unread
+    if not whole and not rows and not pending:
         raise HubUnreachable("Hugging Face did not answer.")
     if not query:
         rows = [row for row in rows if not row.unsupported_reason]
-    return AudioSearchResponse(models = mark_downloaded(rows), pending = pending)
+    return AudioSearchResponse(models = mark_downloaded(rows), pending = pending, complete = whole)
 
 
-def _candidates(query: str) -> list[Any]:
+def _candidates(query: str) -> tuple[list[Any], bool]:
+    """The repos found, and whether every part of the search answered."""
     low = query.lower()
     with _lock:
         hit = _queries.get(low)
     if hit is not None and time.monotonic() - hit[0] < _QUERY_TTL_SECONDS:
-        return hit[1]
+        return hit[1], True
     if hf_env_offline():
         raise HubUnreachable("Unsloth Studio is offline.")
     lanes = [*acm.REPO_TAGS, *(["gguf"] if query else [])]
@@ -104,12 +107,13 @@ def _candidates(query: str) -> list[Any]:
                     continue
             found.setdefault(info.id.lower(), info)
     ranked = sorted(found.values(), key = lambda info: -(info.downloads or 0))
-    if all(answer is not None for answer in answers):
+    whole = all(answer is not None for answer in answers)
+    if whole:
         with _lock:
             _queries[low] = (time.monotonic(), ranked)
             while len(_queries) > _MAX_QUERIES:
                 _queries.popitem(last = False)
-    return ranked
+    return ranked, whole
 
 
 def _list(query: str, lane: str) -> Optional[list[Any]]:
