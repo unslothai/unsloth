@@ -177,9 +177,10 @@ def _too_big(value) -> bool:
 
 
 def _zipped(row) -> tuple:
-    known = [_items(v) for v in row if isinstance(v, tuple)]
+    if not any(isinstance(v, tuple) for v in row):
+        return ()
     lists = [_items(v) if isinstance(v, tuple) else itertools.repeat(None) for v in row]
-    rows = tuple(zip(*lists)) if known else ()
+    rows = tuple(zip(*lists))
     return _maybe(rows) if any(isinstance(v, _Mixed) for v in row) else rows
 
 
@@ -202,9 +203,18 @@ def _as_code(value, original = None):
     return original
 
 
+def _literal_call(node) -> bool:
+    return (
+        isinstance(node.func, ast.Name)
+        and all(isinstance(arg, ast.Constant) for arg in node.args)
+        and all(isinstance(kw.value, ast.Constant) for kw in node.keywords)
+    )
+
+
 class _Values:
-    def __init__(self, tree, ctors, joins):
+    def __init__(self, tree, ctors, joins, aliases):
         self._ctors, self._joins = ctors, joins
+        self._aliases = aliases
         self._folds = frozenset(
             (*ctors, *joins, "join", "joinpath", "format", "glob", "rglob", "iglob")
         ) | (_gate._tools._PATH_NAME_REWRITES | _gate._tools._PATH_PASSTHROUGH_ATTRS)
@@ -353,8 +363,10 @@ class _Values:
     def _assign(self, node, scope, at) -> None:
         looped = self._reach(scope.runner, at) > at
         self._filling = node, looped and getattr(node, "grows", False)
-        values = self._values(node.value, scope)
-        self._filling = None, False
+        try:
+            values = self._values(node.value, scope)
+        finally:
+            self._filling = None, False
         for target in node.targets:
             self._bind(target, values, node, scope, at)
 
@@ -688,11 +700,16 @@ class _Values:
 
     # The place of the mode among the receiver, the arguments and the keywords.
     def _mode_at(self, node, on_path: bool) -> int:
-        if _name_of(node.func) not in _gate._PY_MODE_CALLS:
+        name = _name_of(node.func)
+        if isinstance(node.func, ast.Name):
+            name = self._aliases.get(name, name)
+        if name not in _gate._PY_MODE_CALLS:
             return 0
-        names = [None] * (len(node.args) + 1) + [keyword.arg for keyword in node.keywords]
+        for i, keyword in enumerate(node.keywords, len(node.args) + 1):
+            if keyword.arg == "mode":
+                return i
         at = 1 if on_path else 2
-        return names.index("mode") if "mode" in names else at if at <= len(node.args) else 0
+        return at if at <= len(node.args) else 0
 
     def _is_sure(self, columns, parts, at: int, scope) -> bool:
         modes = columns[at]
@@ -710,7 +727,7 @@ class _Values:
 
     def _write_out(self, node, scope) -> None:
         func = node.func
-        if self._scopes_in(func, scope):
+        if _literal_call(node) or self._scopes_in(func, scope):
             return
         receiver = self._values(func.value, scope) if isinstance(func, ast.Attribute) else []
         parts = [*node.args, *(k.value for k in node.keywords)]
@@ -747,8 +764,10 @@ class _Values:
 
 
 # Calls with the values written in, and those where a value only may be the one.
-def calls_with_values(tree, ctors, joins) -> "tuple[list, list]":
-    return _Values(tree, ctors, joins).calls()
+def calls_with_values(tree, ctors, joins, aliases) -> "tuple[list, list]":
+    if all(_literal_call(node) for node in _gate._tree_nodes(tree) if isinstance(node, ast.Call)):
+        return [], []
+    return _Values(tree, ctors, joins, aliases).calls()
 
 
 from . import tool_path_approval as _gate  # noqa: E402

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
 import time
 
 import pytest
 
-from core.inference import tool_path_values
+from core.inference import tool_path_approval
 from core.inference.tools import _host_path_operands, is_high_risk_tool_call
 
 _FILE = "/media/alice/notes.txt"
@@ -190,6 +191,21 @@ def test_allow_opens_what_each_call_opens(code, places):
     assert set(_host_path_operands("python", code)) == places
 
 
+def test_literal_calls_are_only_scanned_once():
+    tree = ast.parse(f"open('{_FILE}', mode='r')")
+    assert tool_path_approval._python_followed_operands(tree) == [(_FILE, False)]
+
+
+@pytest.mark.parametrize("alias", ["from io import open as read", "read = open"])
+def test_aliased_opener_uses_the_same_modes(alias):
+    code = (
+        "def show(paths, mode):\n    for p in paths:\n        open(p, mode)\n"
+        f"show([], 'w')\nshow(['{_A}', '{_B}'], 'r')"
+    )
+    aliased = alias + "\n" + code.replace("open(", "read(")
+    assert set(_host_path_operands("python", aliased)) == {(_A, False), (_B, False), ("/**", False)}
+
+
 _ANY_ORDER = [
     "sorted(both, reverse = True)",
     "sorted(both, key = len)",
@@ -264,6 +280,8 @@ def test_every_item_is_written_whatever_the_order():
 
 @pytest.mark.parametrize("step", ["__init__", "_collect", "_follow", "_values", "_write_out"])
 def test_an_error_leaves_at_least_the_check_of_the_script_as_written(monkeypatch, step):
+    from core.inference import tool_path_values
+
     def fail(*_args, **_kwargs):
         raise RecursionError
 
@@ -274,6 +292,8 @@ def test_an_error_leaves_at_least_the_check_of_the_script_as_written(monkeypatch
 
 
 def test_an_error_in_one_line_costs_only_that_line(monkeypatch):
+    from core.inference import tool_path_values
+
     follow = tool_path_values._Values._pass_on
 
     def fail_once(self, node, scope, at):

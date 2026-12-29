@@ -2911,14 +2911,18 @@ def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
     return any(not reached.isdisjoint(parts(node)) for node in opened)
 
 
-def _python_path_operands(tree) -> "list[tuple[str, bool]]":
+def _python_path_aliases(tree):
     ctors, joins = _python_path_fold_aliases(tree)
+    modules = _python_module_aliases(tree)
+    return ctors, joins, modules, _python_function_aliases(tree, modules)
+
+
+def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
+    ctors, joins, module_aliases, function_aliases = aliases or _python_path_aliases(tree)
     qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
     bindings = _python_path_bindings(tree, ctors, joins)
     rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
-    module_aliases = _python_module_aliases(tree)
-    function_aliases = _python_function_aliases(tree, module_aliases)
     # Function aliases (`from zipfile import ZipFile as Z`) count like module ones.
     archive_aliases = {**module_aliases, **function_aliases}
     archive_ctors = _python_archive_ctor_names(tree)
@@ -3209,12 +3213,15 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
 # The same check with what the script's own functions, loops and classes hand on.
 def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
     try:
-        handed, unsure = _path_values.calls_with_values(tree, *_python_path_fold_aliases(tree))
-        found = _python_path_operands(ast.Module(body = [tree, *handed]))
+        aliases = _python_path_aliases(tree)
+        ctors, joins, _, functions = aliases
+        handed, unsure = _path_values.calls_with_values(tree, ctors, joins, functions)
+        expanded = ast.Module(body = [tree, *handed]) if handed else tree
+        found = _python_path_operands(expanded, aliases)
         if unsure:
             # Which file gets what isn't certain: it asks, but Allow opens none of these for writing.
-            every = _python_path_operands(ast.Module(body = [tree, *handed, *unsure]))
-            more = dict.fromkeys(every).keys() - set(found)
+            every = _python_path_operands(ast.Module(body = [tree, *handed, *unsure]), aliases)
+            more = set(every).difference(found)
             found += [(path, False) for path, _writing in sorted(more)]
             if any(writing and _path_needs_approval(path, writing = True) for path, writing in more):
                 found.append(("/**", False))
