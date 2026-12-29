@@ -211,6 +211,9 @@ class TestEvaluate:
             "r$'m' -rf x",
             "$'r\\x6d' -rf x",
             'r$""m -rf x',
+            "rm$'\\0junk' -rf x",
+            "rm$'\\x00junk' -rf x",
+            "rm$'\\c@junk' -rf x",
         ],
     )
     def test_an_anchored_pattern_matches_every_command_in_the_line(self, rules, owner, command):

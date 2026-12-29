@@ -331,7 +331,10 @@ def _ansi_c_char(match: re.Match) -> str:
 
 
 def _decode_ansi_c(text: str) -> str:
-    text = _ANSI_C_QUOTE.sub(lambda m: _ANSI_C_ESCAPE.sub(_ansi_c_char, m.group(1)), text)
+    # bash ends the string at a decoded NUL, so rm$'\0junk' runs `rm`.
+    text = _ANSI_C_QUOTE.sub(
+        lambda m: _ANSI_C_ESCAPE.sub(_ansi_c_char, m.group(1)).split("\0", 1)[0], text
+    )
     return text.replace('$"', '"')
 
 
