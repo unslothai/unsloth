@@ -220,7 +220,7 @@ def test_a_chat_opens_a_file_the_loader_has(hub, index):  # noqa: F811
     assert _file_of_a_chat(index) == str(new / "chat-Q8_0.gguf")
 
 
-def test_a_chat_request_does_not_wait_for_a_new_scan(hub, index, monkeypatch):  # noqa: F811
+def test_a_chat_request_does_not_wait_for_a_new_scan(loads, hub, index, monkeypatch):  # noqa: F811
     _with_chat_file(hub)
     built = (time.monotonic() - 60, index())
     monkeypatch.setattr(local_model_resolver, "_snapshot", lambda: built)
