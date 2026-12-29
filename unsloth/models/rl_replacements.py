@@ -9156,7 +9156,7 @@ def _unsloth_grpo_rollout_logps_as_old(
         reason = "there are no rollout logprobs (needs use_vllm=True or a rollout_func)"
     elif grpo_subclass_compute_loss(trainer) is not None:
         reason = f"{type(trainer).__name__} overrides _compute_loss, which reads TRL's old_per_token_logps"
-    elif getattr(trainer.args, "loss_type", None) == "vespo":
+    elif getattr(trainer, "loss_type", getattr(trainer.args, "loss_type", None)) == "vespo":
         reason = "loss_type='vespo' weights by the vLLM importance ratio itself"
     elif not hasattr(trainer.args, "loss_type"):
         reason = "this TRL version predates loss_type"
@@ -9467,7 +9467,7 @@ def _unsloth_grpo_sample_weight(
             trainer._unsloth_sample_weight_warned = True
         return None
     exclude, prompt_level = settings
-    loss_type = getattr(trainer.args, "loss_type", None)
+    loss_type = getattr(trainer, "loss_type", getattr(trainer.args, "loss_type", None))
     if (prompt_level and loss_type == "luspo") or (
         not prompt_level and loss_type not in ("bnpo", "dapo", "cispo", "vespo")
     ):
@@ -10341,7 +10341,7 @@ def grpo_trainer_compute_loss(function_name, function):
         max_left_pad = inputs.get("max_left_pad", 0)
         # The values the rollout was made with, as TRL. `args` can already hold those of the next trial.
         temperature = getattr(self, "temperature", self.args.temperature)
-        loss_type = getattr(self, "loss_type", self.args.loss_type)
+        loss_type = getattr(self, "loss_type", getattr(self.args, "loss_type", None))
         max_completion_length = getattr(
             self, "max_completion_length", self.args.max_completion_length
         )
@@ -14716,3 +14716,43 @@ def rl_trainer_paged_generation_fallback(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_fallback)
 RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)
+
+
+def _unsloth_follow_trainer_temperature(trainer):
+    """The loss reads `trainer.temperature`, but TRL's samplers keep the value of __init__: pass a later change on."""
+    temperature = trainer.temperature
+    if temperature == getattr(trainer, "_unsloth_rollout_temperature", temperature):
+        return
+    trainer._unsloth_rollout_temperature = temperature
+    if "temperature" in (getattr(trainer.args, "generation_kwargs", None) or {}):
+        return
+    for name in ("generation_config", "vllm_generation"):
+        sampler = getattr(trainer, name, None)
+        if sampler is not None:
+            sampler.temperature = temperature
+    kwargs = getattr(trainer, "generation_kwargs", None)
+    if isinstance(kwargs, dict) and "temperature" in kwargs:
+        kwargs["temperature"] = temperature
+
+
+def rl_trainer_follow_temperature(function_name, function):
+    if function_name != "_generate_and_score_completions":
+        return function
+    return _insert_after_docstring(function, ["_unsloth_follow_trainer_temperature(self)"])
+
+
+def rloo_trainer_follow_temperature(function_name, function):
+    import trl.trainer.utils as trl_utils
+
+    # This head keeps the temperature of __init__ in RLOO's loss, so the sampler has to keep it too.
+    if hasattr(trl_utils, "add_fused_lm_head"):
+        return function
+    return rl_trainer_follow_temperature(function_name, function)
+
+
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_follow_temperature)
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_follow_temperature)
+for _temperature_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_PRE_ITEMS[_temperature_trainer].append(
+        inspect.getsource(_unsloth_follow_trainer_temperature)
+    )

@@ -4187,6 +4187,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
 
     # fast_inference sizes vLLM max_num_seqs before the trainer exists, so warn if one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_post += "self._unsloth_rollout_temperature = getattr(self, 'temperature', None)\n"
         RLTrainer_post += (
             "try:\n"
             "    from unsloth.models._vllm_batch_cap import grpo_check_max_num_seqs as _unsloth_check_max_num_seqs\n"
@@ -8077,10 +8078,11 @@ def _async_grpo_stop_token_ids(trainer):
 
 
 def _pin_async_grpo_server_url(args, kwargs):
-    # TRL >= 1.18 pickles the config at train start, after the user's URL is restored: use a copy.
+    # TRL >= 1.18 pickles the config at train start, after the user's URL is restored or the config was edited for the
+    # next trial, while its loss keeps the temperature of __init__: use a copy.
     positional = len(args) > 0 and hasattr(args[0], "vllm_server_base_url")
     config = args[0] if positional else kwargs.get("config")
-    if getattr(config, "vllm_server_base_url", None) not in _ASYNC_GRPO_SERVER_URLS:
+    if config is None:
         return args, kwargs
     config = copy.copy(config)
     if positional:
