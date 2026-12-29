@@ -111,6 +111,35 @@ def find(key: str) -> Optional[tuple]:
     return (*tables()[max(found, key = _build_order)], False) if found else None
 
 
+# sha256 of a Windows library -> the version whose tables fit it: they were timed with the Linux library, and all 509
+# kernels of the two hold the same machine code, byte for byte (only their names differ)
+_SAME_KERNELS = {"03f720b8c426f5a821aef4716977935b11e628cd5777b19d329904202b30cbe1": "1.0.2"}
+
+
+@lru_cache(maxsize = 2)
+def _file_digest(path: str) -> str:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _find_for_same_kernels(key: str) -> Optional[tuple]:
+    """Never the exact build: this system has other drivers, so each choice is timed once here."""
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+
+    lib = cut.library_path()
+    version = _SAME_KERNELS.get(_file_digest(lib)) if lib else None
+    if version is None:
+        return None
+    mine, code = g8._sources_digest(lib), g8._sources_digest(None)
+    for _name, doc in tables().values():
+        if doc.get("library") == version and doc.get("race_code") == code:
+            theirs = doc["key"].removesuffix("|paired_rows").rsplit("|", 1)[1]
+            found = find(key.replace(f"|{mine}", f"|{theirs}"))
+            return None if found is None else (*found[:2], False)
+    return None
+
+
 def mem_gib(total_bytes: int) -> int:
     """CUDA reports less than the label, so rounding up to even GiB keeps one model on one key."""
     return int(math.ceil(int(total_bytes) / 2**31 - 1e-9)) * 2
@@ -307,7 +336,7 @@ def seed(
                         _forget(g8, i, touched)
             return 0
         mem = _mem_gib(index)
-        found = find(seed_key(ckey, mem))
+        found = find(seed_key(ckey, mem)) or _find_for_same_kernels(seed_key(ckey, mem))
         if found is not None and not _power_ok(ckey, found[1]):
             if logger is not None:
                 logger.info(
