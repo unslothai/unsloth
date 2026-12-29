@@ -16213,6 +16213,7 @@ def _qwen4_keep_env(
     lib_dir: Path,
     *,
     lean_ram: bool = False,
+    reads_2048: bool = False,
 ) -> dict[str, str]:
     """Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
@@ -16226,7 +16227,9 @@ def _qwen4_keep_env(
     if (
         not model.startswith(quant)
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        # UD-IQ3_XXS reads 2048 from about 11,970 MiB free; a T4 at 12,050 MiB kept 481 MiB free with these, 255 without.
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+        not in (("1536", "2048") if reads_2048 and kv is None else ("1536",))
         or _last_flag_value(cmd, frozenset({"--cache-type-k"})) != kv
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name.startswith("LLAMA_KV_LEND_") for name in env)
@@ -19566,7 +19569,7 @@ _QWEN4_24GB_DESKTOP_LAUNCH = (
 def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _extra_args_requests_mtp(cmd, env)
-        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) in ("1536", "2048")
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
@@ -64710,7 +64713,14 @@ class LlamaCppBackend:
                             _lend_args = (run_cmd, env, _llama_lib_dir(binary))
                             _attempt_env = {
                                 **env,
-                                **_qwen4_keep_env(*_lend_args, lean_ram = _lean_ram),
+                                **_qwen4_keep_env(
+                                    *_lend_args,
+                                    lean_ram = _lean_ram,
+                                    # An RTX 40 has no run at 2048 with these.
+                                    reads_2048 = _x86_64_linux()
+                                    and len(_detected_gpus or ()) == 1
+                                    and self._single_cuda_gpu_sm(_detected_gpus[0][0]) == 86,
+                                ),
                                 **_qwen4_prompt_room_env(*_lend_args, lean_ram = _lean_ram),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
