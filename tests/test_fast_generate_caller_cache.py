@@ -97,7 +97,6 @@ def _gemma3():
 
 @pytest.mark.parametrize("length", [5, 20])
 def test_a_returned_cache_continues_when_the_first_layer_does_not_slide(length):
-    """transformers 4.57 does not count the all-zero rows of padding in a full-attention layer."""
     from unsloth.models._cache_kwarg import output_cache
 
     model = _gemma3()
@@ -123,7 +122,6 @@ def test_a_returned_cache_continues_when_the_first_layer_does_not_slide(length):
 
 @pytest.mark.parametrize("length", [5, 20])
 def test_ring_ordered_windows_are_put_back_in_order(monkeypatch, length):
-    """Newer transformers keep position p of a sliding layer in slot p % window."""
     from unsloth.models._cache_kwarg import output_cache
 
     model = _gemma3()

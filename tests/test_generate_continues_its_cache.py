@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The cache that generate returns can be given to the next generate call."""
-
 import importlib.util
 import os
 import re
@@ -18,7 +16,6 @@ def test_generate_continues_the_cache_it_returned():
     for name in ("torch", "trl"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
-    # A real load patches Trainer for the whole process, so it gets its own.
     command = [
         sys.executable,
         "-m",

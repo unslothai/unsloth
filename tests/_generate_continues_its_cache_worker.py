@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads tiny models with Unsloth and gives the cache of one generate call to the next, as in a chat."""
-
 import sys
 from pathlib import Path
 
@@ -41,7 +39,7 @@ def model(request):
     return FastModel.for_inference(model) or model
 
 
-# 1,100 tokens are longer than the sliding window of this Gemma 3.
+# 1,100 tokens exceed this Gemma 3's sliding window.
 @pytest.mark.parametrize("length", [20, 1100])
 @pytest.mark.parametrize("name", ["past_key_values", "cache"])
 def test_the_returned_cache_can_be_continued(model, length, name):
@@ -64,10 +62,8 @@ def test_the_returned_cache_can_be_continued(model, length, name):
         for a, b in zip(out.logits, fresh.logits):
             torch.testing.assert_close(a, b, atol = 1e-3, rtol = 1e-3)
         cache = output_cache(out)
-        # Another chat in between must not write into the held cache.
         other = torch.randint(5, 200, ids.shape, generator = generator)
         model.generate(input_ids = other, **OPTIONS)
-        # The next question.
         question = torch.randint(5, 200, (2, 5), generator = generator)
         ids = torch.cat((out.sequences, question), dim = 1)
         mask = torch.cat((mask, mask.new_ones((2, ids.shape[1] - mask.shape[1]))), dim = 1)
