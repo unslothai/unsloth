@@ -29,7 +29,7 @@ import { approvalAction } from "../approval-text";
 import { useClawThread } from "../claw-thread-context";
 import { jobTitle } from "../jobs/job-name";
 import { useClawStore } from "../store";
-import { CLAW_BUBBLE, CLAW_BUBBLE_MAX, CLAW_FIRST_GAP, CLAW_GAP } from "./bubble-classes";
+import { CLAW_BUBBLE, CLAW_BUBBLE_MAX, CLAW_FIRST_GAP, CLAW_GAP, CLAW_JOINED_GAP } from "./bubble-classes";
 import { ApprovalIcon } from "./claw-approval-item";
 import { useClawReplyDue } from "./claw-queue";
 import { type JobNotice, isJobNotice, jobNotice, shownBefore } from "./job-notice";
@@ -60,7 +60,7 @@ export function ClawBubbleActions({ side, children }: { side: "start" | "end"; c
 
 export function ClawBubble({ children, actions }: { children: ReactNode; actions?: ReactNode }): ReactElement {
   return (
-    <div className={cn("claw-row relative w-fit", CLAW_BUBBLE_MAX)}>
+    <div className={cn("claw-row relative w-fit", CLAW_BUBBLE_MAX, actions && "@max-md/bubbles:not-last:mb-7")}>
       <div className={cn(CLAW_BUBBLE, CLAW_AGENT_FILL)} data-claw-bubble="agent">
         {children}
       </div>
@@ -83,11 +83,11 @@ export const ClawMessageGap: FC = () => {
     return startsNewTime(own, before && messageTimestamp(before), Date.now()) ? own : undefined;
   });
   const first = useAuiState(({ thread, message }) => shownBefore(thread.messages, message.index) === undefined);
-  if (at === undefined) return <div aria-hidden={true} className={joined ? "h-1" : first ? CLAW_FIRST_GAP : CLAW_GAP} />;
+  if (at === undefined) return <div aria-hidden={true} className={joined ? CLAW_JOINED_GAP : first ? CLAW_FIRST_GAP : CLAW_GAP} />;
   return (
     <time
       dateTime={new Date(at).toISOString()}
-      className="block w-full pt-6 pb-4 text-center text-ui-12 text-muted-foreground tabular-nums select-none"
+      className="block w-full pt-6 pb-4 @max-md/bubbles:pt-7 text-center text-ui-12 text-muted-foreground tabular-nums select-none"
       data-claw-time=""
     >
       {formatMessageDate(at, Date.now(), locale, {
@@ -116,7 +116,7 @@ export const ClawJobNotice: FC = () => {
   const { state, job, heartbeat } = JSON.parse(said) as JobNotice;
   const name = heartbeat ? t("claw.jobs.heartbeat") : jobTitle(job);
   return (
-    <div className={cn("mx-auto flex w-full max-w-(--thread-content-max-width) justify-center py-3", first && "pt-6")} data-claw-job-notice={state}>
+    <div className={cn("mx-auto flex w-full max-w-(--thread-content-max-width) justify-center py-3 @max-md/bubbles:pt-7", first && "pt-6")} data-claw-job-notice={state}>
       <button
         type="button"
         onClick={() => setPane("jobs")}

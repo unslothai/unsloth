@@ -19,6 +19,7 @@ import {
   CLAW_BUBBLE_MAX,
   CLAW_FIRST_GAP,
   CLAW_GAP,
+  CLAW_JOINED_GAP,
   CLAW_THREAD_TOP,
   CLAW_USER_FILL,
   ClawAskBubble,
@@ -2681,6 +2682,7 @@ export const Thread: FC<{
   const threadId = targetThreadId ?? activeThreadId ?? null;
   const inCharacterChat = useInCharacterChat();
   const inClawThread = useInClawThread();
+  const bubbles = useClawBubbles();
   const aui = useAui();
   useThreadForkCounts();
   useTrackForkBoundaryAnchor(threadId);
@@ -3005,6 +3007,7 @@ export const Thread: FC<{
                 ? "pt-4"
                 : "[--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))] mt-[var(--studio-chat-scroller-top,0px)] pt-[var(--thread-header-offset)]",
               inClawThread && CLAW_THREAD_TOP,
+              bubbles && "@container/bubbles",
             )}
           />
           {!hideComposer && <ThreadGlassCover />}
@@ -9679,7 +9682,7 @@ const AssistantMessage: FC = () => {
       <MessagePrimitive.Root
       className={cn(
         "group/assistant-message aui-assistant-message-root relative mx-auto min-w-0 w-full max-w-(--thread-content-max-width) text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
-        bubbles ? "@container/bubbles" : clawOpening ? "pt-6 pb-4" : "pt-0.5 pb-4",
+        !bubbles && (clawOpening ? "pt-6 pb-4" : "pt-0.5 pb-4"),
       )}
       data-role="assistant"
       data-claw-bubble-row={bubbles ? "" : undefined}
@@ -10641,7 +10644,7 @@ const ClawAnsweringTurn: FC = () => {
       <>
         {visible.map((send, index) => (
           <div key={send.clientId} className={cn("aui-user-message-root", row)} data-claw-answering="">
-            <div aria-hidden={true} className={index > 0 || lastRole === "user" ? "h-1" : lastRole ? CLAW_GAP : CLAW_FIRST_GAP} />
+            <div aria-hidden={true} className={index > 0 || lastRole === "user" ? CLAW_JOINED_GAP : lastRole ? CLAW_GAP : CLAW_FIRST_GAP} />
             <div
               dir="auto"
               className={cn("aui-user-message-content ml-auto whitespace-pre-wrap", CLAW_BUBBLE, CLAW_BUBBLE_MAX, CLAW_USER_FILL)}
@@ -10725,7 +10728,7 @@ const UserMessage: FC = () => {
     <MessagePrimitive.Root
       className={cn(
         "aui-user-message-root mx-auto flex w-full max-w-(--thread-content-max-width) flex-col items-end gap-y-2 pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
-        bubbles && "relative @container/bubbles gap-y-0 pt-0 pb-0",
+        bubbles && "relative gap-y-0 pt-0 pb-0",
         arriving && "fade-in slide-in-from-bottom-1 animate-in",
         characterParts && "relative block min-w-0 pt-0.5",
       )}

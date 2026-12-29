@@ -56,6 +56,7 @@ export {
   CLAW_BUBBLE_MAX,
   CLAW_FIRST_GAP,
   CLAW_GAP,
+  CLAW_JOINED_GAP,
   CLAW_THREAD_TOP,
   CLAW_USER_FILL,
 } from "./chat/bubble-classes";
