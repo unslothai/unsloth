@@ -139,10 +139,13 @@ def test_the_seconds_are_the_ones_that_play_not_the_ones_in_the_header(tmp_path)
     with av.open(io.BytesIO(webm)) as container:
         assert container.duration is None
     assert _outline_of(webm, tmp_path)[1] == pytest.approx(4, abs = 0.05)
-    wav = bytearray(_pcm(np.full((20, 1), 9000)))
-    at = wav.index(b"data") + 4
-    wav[at : at + 4] = struct.pack("<I", 0x7FFFFF00)
-    assert _outline_of(bytes(wav), tmp_path)[1] == pytest.approx(0.0025, abs = 0.0006)
+    plain = _pcm(np.full((8000, 1), 9000))
+    art = b"LIST" + struct.pack("<I", 48000) + bytes(48000)
+    for wav in (plain, plain[:12] + art + plain[12:]):
+        streamed = bytearray(wav)
+        at = wav.index(b"data") + 4
+        streamed[at : at + 4] = struct.pack("<I", 0x7FFFFF00)
+        assert _outline_of(wav, tmp_path)[1] == _outline_of(bytes(streamed), tmp_path)[1] == 1.0
 
 
 def test_a_file_that_is_not_audio_is_refused(tmp_path):

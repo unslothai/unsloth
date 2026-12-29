@@ -112,9 +112,11 @@ def _wav_peaks(handle: BinaryIO) -> tuple[np.ndarray, float]:
     peaks = np.zeros(BARS)
     handle.seek(0)
     with wave.open(handle, "rb") as reader:
+        channels = reader.getnchannels()
         # A WAV written to a pipe names a length it does not have.
         size = os.fstat(handle.fileno()).st_size
-        total = min(reader.getnframes(), size // reader.getnchannels() // 2)
+        total = min(reader.getnframes(), size // channels // 2)
+        heard = 0
         for bar in range(BARS if total else 0):
             at = bar * total // BARS
             end = max(at + 1, (bar + 1) * total // BARS)
@@ -125,8 +127,9 @@ def _wav_peaks(handle: BinaryIO) -> tuple[np.ndarray, float]:
                 if not block.size:
                     break
                 peaks[bar] = max(peaks[bar], int(block.max()), -int(block.min()))
+                heard = at + block.size // channels
                 at += _READ_FRAMES
-        return peaks / 32768, total / max(1, reader.getframerate())
+        return peaks / 32768, heard / max(1, reader.getframerate())
 
 
 def _level(samples: np.ndarray) -> float:
