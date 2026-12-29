@@ -6182,6 +6182,14 @@ def _retry_failed_auto_tensor_split(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         self._auto_tensor_launch_key = None
+        runtime = getattr(intent, "runtime", None)
+        if runtime is not None and not runtime.allows_stock_recovery:
+            # The named launch is qualified for its immutable device/argv plan.
+            # Never record or retry it as a stock tensor-split failure.
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                self._auto_tensor_launch_key = None
         try:
             loaded = load(self, intent, load_cancel_event = load_cancel_event)
             error = None
@@ -6232,6 +6240,9 @@ def _plan_again_within_assumed_limit(load: Callable):
             try:
                 return load(self, intent, load_cancel_event = load_cancel_event)
             except _AssumedLimitPlan:
+                runtime = getattr(intent, "runtime", None)
+                if runtime is not None and not runtime.allows_stock_recovery:
+                    raise RuntimeError("Named llama.cpp runtime cannot retry with an unqualified stock memory plan") from None
                 if self._cancel_event.is_set() or (
                     load_cancel_event is not None and load_cancel_event.is_set()
                 ):
@@ -50279,7 +50290,7 @@ class LlamaCppBackend:
                         ),
                         smi_rows = nvidia_smi_rows,
                     )
-                    if _auto_tp_reason is None:
+                    if not selected_named and _auto_tp_reason is None:
                         logger.info(
                             "Auto: --split-mode tensor across GPUs %s (dense model, matching "
                             "idle pair); %s=0 keeps the layer split.",
@@ -66844,7 +66855,8 @@ class LlamaCppBackend:
                             # A later failure (an MTP probe respawn) must not undo a proven runtime.
                             _rocm_signal_undo = None
                             if (
-                                not label
+                                not selected_named
+                                and not label
                                 and not _spawn_attempt
                                 and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                                 and self._windows_amd_assumed
@@ -67050,7 +67062,8 @@ class LlamaCppBackend:
                                 _did_keep_tail_retry = True
                                 continue
                         if (
-                            not label
+                            not selected_named
+                            and not label
                             and not _spawn_attempt
                             and _startup_crashed
                             and not _capability_crash
