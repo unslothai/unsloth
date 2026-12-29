@@ -68,7 +68,7 @@ export function ImageDropzone({
   label?: string;
   removeLabel?: string;
   className?: string;
-  /** Larger uploads are downscaled to this per side; null keeps them as chosen. */
+  /** Larger uploads are downscaled to this per side; null keeps their size. */
   maxSide?: number | null;
   cropSubject?: string;
   compact?: boolean;
@@ -107,7 +107,7 @@ export function ImageDropzone({
           onChange(null);
           return;
         }
-        const dataUrl = maxSide ? await fitImageDataUrl(reader.result, maxSide) : reader.result;
+        const dataUrl = await fitImageDataUrl(reader.result, maxSide ?? Infinity);
         if (!mounted.current || claimed !== selection.current) return;
         onChange(dataUrl, galleryId);
       };
@@ -166,7 +166,7 @@ export function ImageDropzone({
         const file = await readNativeAttachmentFile(intent.path.token);
         if (!mounted.current || claimed !== selection.current) return;
         const raw = `data:${file.mimeType};base64,${file.base64}`;
-        const dataUrl = maxSide ? await fitImageDataUrl(raw, maxSide) : raw;
+        const dataUrl = await fitImageDataUrl(raw, maxSide ?? Infinity);
         if (!mounted.current || claimed !== selection.current) return;
         onChange(dataUrl);
       } catch (error) {
