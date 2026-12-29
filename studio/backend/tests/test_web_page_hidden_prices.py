@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import re
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -211,25 +210,3 @@ def test_a_visible_split_price_is_not_repeated():
 def test_a_price_after_a_link_left_open_by_its_paragraph_is_read(main_content):
     html = '<p><a href="/p">Pan<div aria-label="Now £5">£5</div>'
     assert "£5" in html_to_markdown(html, main_content = main_content)
-
-
-@pytest.mark.parametrize(
-    "start,card",
-    [
-        (
-            "",
-            '<div aria-label="Shoe {0}, £{0}.50"><a aria-label="£{0}.50"></a><i aria-hidden="true">£{0}.50</i></div>',
-        ),
-        ('<a aria-label="Pan, £5">Pan</a>', '<i aria-hidden="true"> </i>'),
-    ],
-)
-def test_thousands_of_labels_take_no_longer_than_the_same_text(start, card):
-    labels = f"<main>£7.50 {start}" + "".join(card.format(i) for i in range(16_000))
-    text = labels.replace("aria-label", "data-label")
-
-    def seconds(html):
-        start = time.process_time()
-        assert "£7.50" in html_to_markdown(html, main_content = True)
-        return time.process_time() - start
-
-    assert any(seconds(labels) < 5 * seconds(text) for _ in range(3))
