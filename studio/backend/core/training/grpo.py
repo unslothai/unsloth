@@ -735,7 +735,6 @@ _AND = _re.compile(r"(?:,\s*)?(?:\\text\s*\{\s*and\s*\}|\band\b)")
 
 
 def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
-    """The numbers of an ordered answer such as (2, 3), else None."""
     if "," not in text and "=" not in text:
         return None
     text = _MATH_LAYOUT.sub(" ", _plain_math(text))
@@ -743,14 +742,12 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
         found = _ORDERED_ANSWER.fullmatch(text.strip(" ."))
         inner = found[1] if found else ""
     else:
-        # "x = 2, y = 3" and "2, 3" are the same answer.
         plain, found = _ASSIGNED.sub("", text), None
         for found in _ORDERED_ANSWER.finditer(plain):
             pass
         if found and not any(map(str.isdecimal, plain[found.end() :])):
             inner = found[1]
         else:
-            # Closing prose or a lone "\]" may follow the answer line.
             lines = reversed(text.splitlines())
             line = next((line for line in lines if any(map(str.isdecimal, line))), "")
             inner = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1]
@@ -759,7 +756,7 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
             inner = _AND.sub(",", inner).strip(" .*")
     if not _COORDINATES.fullmatch(inner):
         return None
-    # "(1,234)" is one number and "(1,000, 2,000)" two, but "(100,200)" may answer "(100, 200)".
+    # A reference "(1,234)" is one number; a reply "(100,200)" may answer "(100, 200)".
     grouped = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), inner)
     if is_reference and "," not in grouped:
         return None
