@@ -6501,6 +6501,7 @@ def _plan_again_whole_on_card(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         with self._serial_load_lock:
+            # The load again for the CPU runs inside this one.
             _WHOLE_CARD_PLAN.plan = None
             try:
                 while True:
