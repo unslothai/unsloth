@@ -17326,6 +17326,13 @@ class VideoBackend:
 
                 shortfall = _load_refusal(vram_floor_mib)
                 if shortfall is not None:
+                    # Another program may have left the card while the files were read.
+                    now_mib = _planned_free_less_user_reserve_mib(snapshot_device_memory(target))
+                    if now_mib is not None:
+                        now_mib += other_programs_mib(target.torch_device)
+                        free_mib = max(free_mib, now_mib)
+                        shortfall = _load_refusal(vram_floor_mib)
+                if shortfall is not None:
                     streamed = _stream_encoder_plan(pipe, plan, target.torch_device, _load_refusal)
                     if streamed is not plan:
                         logger.info("video.memory: %s", streamed.reasons[-1])
