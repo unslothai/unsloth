@@ -3432,6 +3432,8 @@ def save_to_gguf(
         if created_gguf_directory:
             _remove_empty_directory(gguf_directory)
         conversion_staging, created_gguf_directory = None, False
+    # Deleted after quantizing (want_full_precision below), so it must never take a prior export's name.
+    intermediate_is_transient = not is_gpt_oss and first_conversion not in quantization_method
     try:
         initial_files, is_vlm_update = _convert_into_gguf_directory(
             model_name = model_name,
@@ -3444,9 +3446,7 @@ def save_to_gguf(
             print_output = print_output,
             gguf_directory = gguf_directory,
             conversion_staging = conversion_staging,
-            # Deleted after quantizing, so it must never take a prior export's name.
-            intermediate_is_transient = not is_gpt_oss
-            and first_conversion not in quantization_method,
+            intermediate_is_transient = intermediate_is_transient,
         )
     except BaseException:
         if conversion_staging is not None:
@@ -3602,6 +3602,14 @@ def save_to_gguf(
             for m in methods_to_quantize
             if os.path.exists(os.path.join(gguf_directory, f"{model_name}.{m.upper()}.gguf"))
         }
+
+        def _drop_transient_intermediate():
+            # A retry would take a leftover intermediate for a prior export and never remove it.
+            if intermediate_is_transient:
+                for f in initial_files:
+                    if "-mmproj" not in os.path.basename(f).lower():
+                        Path(f).unlink(missing_ok = True)
+
         # Each llama-quantize pass loads the whole base GGUF into RAM, so two at once need headroom for two copies.
         try:
             base_bytes = sum(
@@ -3650,6 +3658,7 @@ def save_to_gguf(
                         Path(
                             os.path.join(gguf_directory, f"{model_name}.{method.upper()}.gguf")
                         ).unlink(missing_ok = True)
+                    _drop_transient_intermediate()
                     raise first_exc
                 for fut, i in future_to_idx.items():
                     quantized_files[i] = fut.result()
@@ -3659,7 +3668,11 @@ def save_to_gguf(
                 print(
                     f"Unsloth: [2] Converting GGUF {first_conversion_dtype} into {quant_method}. This might take 10 minutes..."
                 )
-                quantized_files.append(_quantize_one(quant_method))
+                try:
+                    quantized_files.append(_quantize_one(quant_method))
+                except BaseException:
+                    _drop_transient_intermediate()
+                    raise
 
         made = {**already_made, **dict(zip(methods_to_quantize, quantized_files))}
         quantized_files = [made[m] for m in second_pass_methods]
