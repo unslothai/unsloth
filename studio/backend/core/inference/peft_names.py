@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Adapter names that PEFT and torch accept."""
-
 from __future__ import annotations
 
 from typing import Iterable
@@ -18,7 +16,6 @@ def adapter_name(raw: str) -> str:
 
 
 def adapter_names(aliases: Iterable[str]) -> list[str]:
-    """One distinct name per LoRA, in order."""
     out: list[str] = []
     for alias in aliases:
         name = base = adapter_name(alias)

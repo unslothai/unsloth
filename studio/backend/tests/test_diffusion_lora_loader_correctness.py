@@ -875,7 +875,6 @@ _ALPHAS = {
 @pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
 @pytest.mark.parametrize("family", sorted(_OWN_NAMES))
 def test_a_layer_without_alpha_keeps_its_own_strength(tmp_path, family, spelling, alphas, saved):
-    """Neither the other layers' alpha nor the one of a layer with the same last name; else the saved settings."""
     pipe = _OWN_NAMES[family]()
     root = "unet" if family == "sdxl" else "transformer"
     state, want = {}, {}
@@ -920,7 +919,6 @@ def flux1_guided():
     )
 
 
-# Original layer names; single_blocks.*.linear1 is left out, diffusers splits it at FLUX.1's real width only.
 _FLUX1_BLOCKS = {
     f"double_blocks.0.{side}_{old}": [f"transformer_blocks.0.{new}" for new in names]
     for side, old, names in (
@@ -954,7 +952,6 @@ def _flux1_native_file(pipe, names, lead, spelling, alphas):
         alpha = _ALPHAS[alphas](i, native)
         if alpha is not None:
             state[f"{stem}.alpha"] = torch.tensor(alpha)
-        # the checkpoint keeps [shift; scale] here, diffusers [scale; shift]
         up = torch.cat(b.chunk(2)[::-1]) if "adaLN" in native else b
         for module, part in zip(modules, up.chunk(len(modules))):
             want[module] = (alpha or RANK) / RANK * (part @ a)
@@ -1024,7 +1021,6 @@ def test_a_flux1_file_diffusers_reads_whole_loads_by_path(tmp_path, monkeypatch)
 
 
 def test_outer_flux1_layers_of_another_variant_are_left_out(tmp_path, monkeypatch):
-    """diffusers would widen x_embedder to a Fill or Depth LoRA; schnell has no guidance embedder."""
     said = []
     monkeypatch.setattr(lf.logger, "warning", lambda text, *args: said.append(text % args))
     pipe = flux1_guided()

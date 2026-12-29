@@ -1188,10 +1188,7 @@ _FLUX1_KOHYA_OUTER = re.compile(
 
 
 def _flux1_names(pipe: Any, path: str, family: Optional[str], name: str) -> Optional[dict]:
-    """The weights of a file with FLUX.1's original layer names in diffusers' names; None when diffusers reads it.
-
-    Its converter knows ``diffusion_model.`` with ``lora_down`` only, and loses the layers outside the blocks.
-    """
+    """FLUX.1 layer names renamed for diffusers, since its converter drops outer layers; None when diffusers reads it."""
     if family not in _ALPHA_READ_FAMILIES:
         return None
     keys = _source_keys(path)
@@ -1199,14 +1196,13 @@ def _flux1_names(pipe: Any, path: str, family: Optional[str], name: str) -> Opti
         "lokr_" in k or "hada_" in k or "_norm.scale" in k or k.startswith("transformer.")
         for k in keys
     ):
-        return None  # LyCORIS files and control LoRAs have their own converters
+        return None
     native = [k for k in keys if ".lora" in k and _FLUX1_NATIVE.match(k)]
     if not (
         any(".lora_down." not in k and ".lora_up." not in k for k in native)
         or any(not k.startswith("diffusion_model.") for k in native)
         or any(_FLUX1_KOHYA_OUTER.match(k) for k in keys)
         or any("_blocks." not in k for k in native)
-        # diffusers would scale these by the alphas and by the saved settings
         or (
             any(
                 k.endswith(".alpha") and (k.startswith("lora_unet_") or _FLUX1_NATIVE.match(k))
@@ -1242,7 +1238,6 @@ def _flux1_names(pipe: Any, path: str, family: Optional[str], name: str) -> Opti
 
 
 def _without_foreign_outer_layers(pipe: Any, state: dict, name: str) -> dict:
-    """FLUX.1 variants differ outside the blocks: a wider ``x_embedder`` would make diffusers widen the model."""
     layers = {n.replace("_orig_mod.", ""): m for n, m in pipe.transformer.named_modules()}
     left_out = set()
     for key, down in state.items():
@@ -1476,7 +1471,6 @@ def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
             saved = _METADATA_KEY in (handle.metadata() or {})
     except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return None
-    # diffusers refuses alphas beside saved settings in the families where it reads both
     both = (
         saved
         and family in _ALPHA_READ_FAMILIES
