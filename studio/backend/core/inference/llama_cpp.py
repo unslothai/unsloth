@@ -18712,6 +18712,12 @@ def _inkling2_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _inkling2_reads_in_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return env.get("LLAMA_PROMPT_ONE_PASS_MIN") == "12000" and all(
+        env.get(k) == v for k, v in _INKLING2_GROUPS_SETS
+    )
+
+
 def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # An explicit =on is handled by _cuda_pin_env and _hip_pin_env, not here.
     return (
@@ -21736,6 +21742,20 @@ _PIN_OPT_INS = (
         when = _several_slots,
         host = _x86_64_linux_or_windows,
         value = "25",
+    ),
+    # Timed beside a 33,500-token prompt on an RTX 5060 Ti at PCIe 4.0 x8.
+    _PinOptIn(
+        "LLAMA_SERVER_WRITE_SHARE",
+        "UNSLOTH_SERVER_WRITE_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS,
+        when = _inkling2_reads_in_groups,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "5",
+        free_mib = _KV_LEND_FREE_MIB_16,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        max_link_gbps = 16.0,
     ),
     # Strix Halo: the question behind a 48K prompt starts after 3 s, not 82 s. Other Radeon cards: not measured.
     _PinOptIn(
