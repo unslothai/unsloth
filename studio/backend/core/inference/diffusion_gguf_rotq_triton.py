@@ -281,10 +281,12 @@ def _launch(raw: Any, fmt: int, nbytes: int, k: int) -> tuple:
         torch.empty((n,), device = raw.device, dtype = torch.float32),
     )
     step = max(4, _MAX_ELEMS // k // 4 * 4)  # 4 scales are 16 bytes: other alignments recompile
+    whole = (raw, *out)
+    # a split costs about 40 us of host time per launch
+    parts = [whole] if n <= step else zip(*(t.split(step) for t in whole))
     with torch.cuda.device(raw.device):
-        for i in range(0, n, step):
-            part = tuple(t[i : i + step] for t in out)
-            grid, args, options = _arguments(raw[i : i + step], fmt, nbytes, k, part)
+        for rows, *part in parts:
+            grid, args, options = _arguments(rows, fmt, nbytes, k, part)
             _kernels().gguf_rotq_i8[grid](*args, **options)
     return out
 
