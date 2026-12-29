@@ -315,6 +315,28 @@ def _set_generate_param(
         setattr(config, name, value)
 
 
+def _own_pad_token_id(model, eos_token_id):
+    """Mask-less pad id: the tokenizer's first, as generation_config may name an ordinary token."""
+    config = model.config
+    if getattr(config, "is_encoder_decoder", False):
+        return eos_token_id
+    generation = getattr(model, "generation_config", None)
+    tokenizer = getattr(model, "_saved_temp_tokenizer", None)
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    pad = getattr(tokenizer, "pad_token_id", None)
+    if pad is None:
+        pad = getattr(generation, "pad_token_id", None)
+    if type(pad) is not int or pad < 0:
+        return eos_token_id
+    for source in (generation, tokenizer):
+        for name in ("bos_token_id", "eos_token_id"):
+            ids = getattr(source, name, None)
+            if pad in (ids if isinstance(ids, (list, tuple)) else (ids,)):
+                return eos_token_id
+    rows = getattr(getattr(config, "text_config", None) or config, "vocab_size", None)
+    return eos_token_id if isinstance(rows, int) and pad >= rows else pad
+
+
 def _iter_wrapped_models(model):
     seen = set()
     current = model
@@ -17819,6 +17841,48 @@ def _host_first_picks(
         if need[device] <= 0:
             del need[device]
     return sorted(picks)
+
+
+_TRAINING_SIDE = "_unsloth_training_padding_side"
+
+
+def set_processor_padding_side(tokenizer, side):
+    """A processor pads by its text tokenizer. `side` = None puts back the training side that for_inference replaced."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not hasattr(inner, "padding_side") or getattr(inner, "_unsloth_keep_padding_side", False):
+        return
+    if side is None:
+        inner.padding_side = vars(inner).pop(_TRAINING_SIDE, inner.padding_side)
+    elif inner.padding_side != side:
+        setattr(inner, _TRAINING_SIDE, inner.padding_side)
+        inner.padding_side = side
+
+
+def keep_processor_padding_side(generate):
+    """generate() runs for_inference, but the batches after it (a callback inside of training) keep their side."""
+
+    @functools.wraps(generate)
+    def keeping(self, *args, **kwargs):
+        found, m = {}, self
+        while m is not None and id(m) not in found:
+            inner = getattr(m.__dict__.get("_saved_temp_tokenizer"), "tokenizer", None)
+            found[id(m)] = inner if hasattr(inner, "padding_side") else None
+            m = getattr(m, "model", None)
+        before = [
+            (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
+            for t in found.values()
+            if t is not None
+        ]
+        try:
+            return generate(self, *args, **kwargs)
+        finally:
+            for t, side, training_side in before:
+                t.padding_side = side
+                vars(t).pop(_TRAINING_SIDE, None)
+                if training_side is not None:
+                    setattr(t, _TRAINING_SIDE, training_side)
+
+    return keeping
 
 
 def eval_generate_state(model):

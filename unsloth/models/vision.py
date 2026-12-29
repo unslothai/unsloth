@@ -252,6 +252,7 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _own_pad_token_id,
     _set_generate_param,
 )
 from ._utils import *
@@ -259,6 +260,7 @@ from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
@@ -3008,7 +3010,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     # Encoder-decoders keep their own pad (T5: pad 0, EOS 1), used to infer the encoder mask.
-    default_pad_token_id = model_eos_token_id
+    default_pad_token_id = _own_pad_token_id(self, model_eos_token_id)
     config_pad_token_id = getattr(self.config, "pad_token_id", None)
     model_type = getattr(self.config, "model_type", None)
     is_dia = model_type == "dia"
@@ -7151,9 +7153,11 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    _generate_restoring_training_mode(
-                        with_generation_blas(
-                            generate_with_decode_promote(unsloth_base_fast_generate)
+                    keep_processor_padding_side(
+                        _generate_restoring_training_mode(
+                            with_generation_blas(
+                                generate_with_decode_promote(unsloth_base_fast_generate)
+                            )
                         )
                     ),
                     model,
@@ -8157,9 +8161,9 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                _set_padding_side(
-                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
-                )
+                side = _generation_padding_side(getattr(m, "config", None))
+                _set_padding_side(m._saved_temp_tokenizer, side)
+                set_processor_padding_side(m._saved_temp_tokenizer, side)
             m._flag_for_generation = True
 
         m = model
@@ -8216,6 +8220,7 @@ class FastBaseModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 _set_padding_side(m._saved_temp_tokenizer, "right")
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.
