@@ -582,8 +582,11 @@ def _lora_state(pipe: Any, skips_denoisers: bool = False) -> Any:
                 )
             )
     try:
-        return _plain(loras)
-    except TypeError:
+        # a replaced file keeps its name and path, but may change the text encoder in another way
+        files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
+        stamps = [files.get(entry[1]) for entry in loras] if files else ()
+        return _plain((loras, stamps) if any(stamps) else loras)
+    except (TypeError, IndexError):
         return None
 
 

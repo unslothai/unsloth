@@ -68,10 +68,14 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 
 def read_lora_file(path: str) -> dict:
+    """Copied: an adapter in RAM must not follow a mapped file that the next checkpoint overwrites."""
     from safetensors.torch import load_file
 
     from .safetensors_pread import shared_memory_backend
-    return load_file(str(path), **shared_memory_backend())
+
+    backend = shared_memory_backend()
+    state = load_file(str(path), **backend)
+    return state if backend else {k: v.clone() for k, v in state.items()}
 
 
 # "0": a rewritten file ignores its diffusers lora_adapter_metadata.
@@ -308,10 +312,8 @@ def _without_half_layers(source: Any, name: str) -> Optional[dict]:
 @contextlib.contextmanager
 def _file_read_into_memory(pipe: Any) -> Iterator[None]:
     """diffusers maps a LoRA it gets by path; only a path keeps the file's metadata."""
-    from .safetensors_pread import shared_memory_backend
-
     read = getattr(pipe, "lora_state_dict", None)
-    if read is None or not shared_memory_backend():
+    if read is None:
         yield
         return
 
