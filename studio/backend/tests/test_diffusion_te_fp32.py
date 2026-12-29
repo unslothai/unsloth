@@ -1120,36 +1120,40 @@ def test_the_encode_runs_without_the_speed_profiles_fp16_accumulation(fp16_gemm,
     assert seen and not any(seen)
 
 
-@pytest.mark.parametrize("times, checked", [(1, True), (2, False)])
-def test_a_deadlock_in_tritons_imports_is_asked_again_once(monkeypatch, times, checked):
-    from importlib._bootstrap import _DeadlockError
-
+def _prepared(monkeypatch, *answers):
+    """The state after ``prepare`` with a check that raises or returns each of ``answers`` in turn."""
     from core.inference import diffusion_te_fused as fused
 
-    calls = []
+    left = list(answers)
 
     def check(config, device):
-        calls.append(1)
-        if len(calls) <= times:
-            raise _DeadlockError("deadlock detected")
-        return True
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     monkeypatch.setattr(fused, "check", check)
     state = types.SimpleNamespace(logger = None, checked = False, worker = None)
     fused.prepare(None, state, "cpu")
-    assert fused.ready(state) is checked and len(calls) == 2
+    fused.ready(state)
+    return state, len(left)
+
+
+@pytest.mark.parametrize("name", ["_DeadlockError", "ImportError"])
+def test_a_race_in_tritons_imports_is_asked_again_once(monkeypatch, name):
+    import importlib._bootstrap as bootstrap
+
+    error = getattr(bootstrap, name, None) or ImportError
+    state, left = _prepared(monkeypatch, error("met"), True)
+    assert state.checked is True and left == 0
+    state, left = _prepared(monkeypatch, error("met"), error("met"), True)
+    assert state.checked is False and left == 1
+    state, left = _prepared(monkeypatch, error("met"), False)
+    assert (
+        state.checked is False and state.check_error is None
+    )  # the kernels were inexact, not the import
 
 
 def test_a_check_that_fails_otherwise_is_not_asked_again(monkeypatch):
-    from core.inference import diffusion_te_fused as fused
-
-    calls = []
-
-    def check(config, device):
-        calls.append(1)
-        raise RuntimeError("no kernel")
-
-    monkeypatch.setattr(fused, "check", check)
-    state = types.SimpleNamespace(logger = None, checked = False, worker = None)
-    fused.prepare(None, state, "cpu")
-    assert fused.ready(state) is False and len(calls) == 1
+    state, left = _prepared(monkeypatch, RuntimeError("no kernel"), True)
+    assert state.checked is False and left == 1

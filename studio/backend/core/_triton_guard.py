@@ -102,8 +102,8 @@ def _build_driver() -> None:
 
 
 def _load_triton_compiler() -> None:
-    """The first kernel build imports these modules, which import each other: threads that meet there get a
-    _DeadlockError, and that kernel is then refused. Load them before the threads of a load start."""
+    """These modules import each other, so threads whose first kernel builds meet there can fail with a
+    _DeadlockError or ImportError. Call before a load starts its threads."""
     for _ in range(3):
         try:
             import triton.compiler.code_generator  # noqa: F401, PLC0415
