@@ -310,6 +310,72 @@ def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
     assert "Unsloth" not in str(raised.value)
 
 
+def _collated(tmp_path, collator, rows, completion_only_loss):
+    from trl import SFTTrainer
+
+    args = _config(tmp_path, False)
+    args.completion_only_loss = completion_only_loss
+    trainer = SFTTrainer(
+        model = _load(VLMS[2])[0],
+        processing_class = collator.processor,
+        args = args,
+        data_collator = collator,
+        train_dataset = rows,
+        eval_dataset = rows,
+    )
+    batch = _first_batch(trainer)
+    evaluated = next(iter(trainer.get_eval_dataloader()))
+    assert batch["labels"].tolist() == evaluated["labels"].tolist()
+    return batch
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_vision_full_loss_keeps_earlier_answers_unless_collator_overrides(tmp_path, explicit):
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[2])
+    rows = [
+        {
+            "images": row["images"],
+            "prompt": row["messages"][:-1],
+            "completion": row["messages"][-1:],
+        }
+        for row in _vision_rows()
+    ]
+    options = {"completion_only_loss": True} if explicit else {}
+    collator = UnslothVisionDataCollator(model, processor, **options)
+    kept = _kept(processor, _collated(tmp_path, collator, rows, False))
+    assert "It is red." in kept
+    assert ("A red square." in kept) == (not explicit)
+    assert ("What color is it?" in kept) == (not explicit)
+    assert collator.completion_only_loss is True
+    alone = collator(rows)["labels"].tolist()
+    for setting in (None, True):
+        assert _collated(tmp_path, collator, rows, setting)["labels"].tolist() == alone
+
+
+def test_vision_full_loss_leaves_chats_split_by_the_collator_alone(tmp_path):
+    """Chats split at the generation prompt: its last token must stay untrained."""
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[2])
+    rows = [dict(row, messages = row["messages"][:2]) for row in _vision_rows()]
+    collator = UnslothVisionDataCollator(
+        model,
+        processor,
+        train_on_responses_only = True,
+        instruction_part = "<start_of_turn>user",
+        response_part = "<start_of_turn>model",
+    )
+    if not hasattr(collator, "split_generation_prompt"):
+        pytest.skip("this unsloth_zoo does not split chats")
+    collator.split_generation_prompt = True
+    unset, full = (
+        _collated(tmp_path, collator, rows, setting)["labels"].tolist() for setting in (None, False)
+    )
+    assert full == unset
+
+
 def test_vision_without_assistant_only_loss_is_unchanged(tmp_path):
     from datasets import Dataset
     from trl import SFTTrainer

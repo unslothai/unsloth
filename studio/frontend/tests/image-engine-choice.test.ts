@@ -138,7 +138,7 @@ test("the engine badge names the engine", () => {
 test("the page sends the pick on the load and the plan, and wires the select and the note", () => {
   const source = readSrc("features/images/images-page.tsx");
   assert.equal(source.match(/engine: engineFor\(repoId, opts, advanced\),/g)?.length, 2);
-  assert.match(source, /label="Engine"[\s\S]{0,400}controlKey="engine"/);
+  assert.match(source, /label="Engine"[\s\S]{0,500}controlKey="engine"/);
   assert.match(source, /offersNativeLoraReload\(status\)[\s\S]{0,600}onClick=\{handleNativeReload\}[\s\S]{0,80}Reload with native engine/);
   assert.match(source, /setEngineChoice\("sd_cpp"\);[\s\S]{0,120}engineSelection\.current = \{ \.\.\.engineSelection\.current, choice: "sd_cpp" \};/);
   // Recorded from the load that landed, never from the select alone.

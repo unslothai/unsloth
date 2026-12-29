@@ -13,15 +13,14 @@ import {
 import { usePlatformStore } from "@/config/env";
 import { CommandBlock } from "@/features/settings/components/agent-command-block";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
-import type { TauriRepairController } from "@/hooks/tauri-repair-context";
+import { type TauriRepairController, fullInstallCommand } from "@/hooks/tauri-repair-context";
 import { Cancel01Icon, CheckmarkCircle02Icon, Clock01Icon, HardDriveIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 
-const FULL_INSTALL_COMMAND = "curl -fsSL https://unsloth.ai/install.sh | sh";
-
 export function NativeVideoNotice({ active, repair }: { active: boolean; repair: TauriRepairController | null }) {
-  const isMac = usePlatformStore((s) => s.deviceType === "mac");
+  const deviceType = usePlatformStore((s) => s.deviceType);
+  const isMac = deviceType === "mac";
   const [seen, setSeen] = usePersistedToggle("unsloth_video_native_notice_seen");
   const [open, setOpen] = useState(false);
   const facts = [
@@ -29,14 +28,14 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
     { icon: Clock01Icon, text: repair ? "Restarts Unsloth and can take several minutes" : "Can take several minutes" },
     { icon: CheckmarkCircle02Icon, text: "Keeps your chats, models and settings" },
   ];
-  if (!(active && isMac) || (seen && !open)) return null;
+  if (!active || (seen && !open)) return null;
   const close = () => {
     setOpen(false);
     setSeen(true);
   };
   const upgrade = () => {
     close();
-    void repair?.repairInstall();
+    void repair?.upgradeToFull();
   };
   return (
     <>
@@ -45,7 +44,9 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
         role="status"
         className="create-rise create-notice mx-auto flex w-fit max-w-full items-center gap-1 rounded-full bg-white py-1 pl-4 pr-1 text-ui-13 shadow-[var(--composer-shadow)] dark:bg-card"
       >
-        <span className="min-w-0 truncate">The full install makes video faster.</span>
+        <span className="min-w-0 truncate">
+          {isMac ? "The full install makes video faster." : "The full install adds more video models and settings."}
+        </span>
         <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setOpen(true)}>
           See how
         </Button>
@@ -64,9 +65,10 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
         }}
       >
         <DialogHeader>
-          <DialogTitle>Want faster video?</DialogTitle>
+          <DialogTitle>{isMac ? "Want faster video?" : "Want more video models?"}</DialogTitle>
           <DialogDescription>
-            Video already works on this Chat only install. The full install adds PyTorch for faster generation.
+            Video already works on this light install. The full install adds PyTorch{" "}
+            {isMac ? "for faster generation." : "for more models, restyling and training."}
           </DialogDescription>
         </DialogHeader>
         <ul className="grid gap-3 rounded-2xl bg-muted/50 px-4 py-3.5">
@@ -79,8 +81,8 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
         </ul>
         {!repair && (
           <div className="grid gap-2">
-            <p className="text-muted-foreground">To upgrade, quit Unsloth and run this in Terminal:</p>
-            <CommandBlock command={FULL_INSTALL_COMMAND} />
+            <p className="text-muted-foreground">To upgrade, quit Unsloth and run this in {deviceType === "windows" ? "PowerShell" : "Terminal"}:</p>
+            <CommandBlock command={fullInstallCommand(deviceType)} />
           </div>
         )}
         <DialogFooter>

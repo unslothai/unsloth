@@ -1107,7 +1107,8 @@ def test_diffusers_weight_only_change_matches_a_fresh_load(monkeypatch, tmp_path
     assert fast._unsloth_loras == fresh._unsloth_loras
 
 
-def test_diffusers_weight_change_reloads_a_rewritten_adapter_file(monkeypatch, tmp_path):
+@pytest.mark.parametrize("weight", [0.5, 1.0])
+def test_diffusers_reload_a_rewritten_adapter_file(monkeypatch, tmp_path, weight):
     import threading
 
     _real_file_specs(monkeypatch, tmp_path)
@@ -1116,14 +1117,15 @@ def test_diffusers_weight_change_reloads_a_rewritten_adapter_file(monkeypatch, t
     b._apply_loras(_fake_state(pipe), [("styleA", 1.0)], threading.Event())
     target = tmp_path / "styleA.safetensors"
     st = target.stat()
-    target.write_bytes(b"retrained adapter, same name")
+    head = b'{"retrained": {"dtype": "U8", "shape": [1], "data_offsets": [0, 1]}}'
+    target.write_bytes(len(head).to_bytes(8, "little") + head + b"x")
     os.utime(target, ns = (st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
 
-    b._apply_loras(_fake_state(pipe), [("styleA", 0.5)], threading.Event())
+    b._apply_loras(_fake_state(pipe), [("styleA", weight)], threading.Event())
 
     assert pipe.unloaded == 1
     assert pipe.loaded == [(str(target), "styleA")]
-    assert pipe.active == (["styleA"], [0.5])
+    assert pipe.active == (["styleA"], [weight])
 
 
 @pytest.mark.parametrize(
