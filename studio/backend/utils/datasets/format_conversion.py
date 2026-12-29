@@ -1586,6 +1586,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     from tqdm import tqdm
     from utils.account_context import current_account
     from .chat_templates import _row_tools, accepted_tool_turns
+    from .format_detection import is_text_chat
 
     account = current_account()
     own_tokens = [getattr(tokenizer, name, None) for name in ("image_token", "boi_token")]
@@ -1659,7 +1660,14 @@ def convert_sharegpt_with_images_to_vlm_format(
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            if marker_count not in (0, len(image_data)) or not (image_data or first_image is None):
+            missing = not image_data and first_image is not None
+            if missing and (messages_column, image_column) == ("messages", "images"):
+                # In TRL's columns an empty list is a chat without pictures, not a missing one.
+                missing = not is_text_chat(conversation) or not any(
+                    turn.get("role") == "assistant" and str(text or "").strip()
+                    for turn, text in zip(conversation, texts)
+                )
+            if missing or marker_count not in (0, len(image_data)):
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
