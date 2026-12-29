@@ -2791,6 +2791,23 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("dflash_unasked"):
         B._dflash_fits_beside_ctx = lambda self, *x, **k: True
     backend = B()
+    waits = []
+    if "last_stop_s" in prof:
+        # A switch: a server of ours stopped this many seconds ago.
+        backend._last_kill_monotonic = time.monotonic() - prof["last_stop_s"]
+        _wait, _begin, _passes = B._wait_for_vram_settle, B._begin_load_warnings, []
+
+        def _waited(**kw):
+            waits.append(len(_passes))
+            return _wait(**kw)
+
+        def _next_pass(self):
+            _passes.append(1)
+            if len(_passes) == 2:
+                os.environ.update(prof.get("second_pass_env", {}))
+            return _begin(self)
+
+        B._wait_for_vram_settle, B._begin_load_warnings = staticmethod(_waited), _next_pass
     err = None
     try:
         backend.load_model(intent)
@@ -2812,6 +2829,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     return dict(
         id = cell["id"],
         started = started,
+        vram_waits = waits,
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),

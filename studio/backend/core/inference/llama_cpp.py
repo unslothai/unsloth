@@ -6091,6 +6091,7 @@ def _with_gguf_load_marker(load: Callable):
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
             with hub_replay.chat_load(intent) as session:
+                hub_replay.keep_answers()
                 loaded = load(self, intent, load_cancel_event = load_cancel_event)
                 if session is not None:
                     session.complete = loaded
@@ -23555,6 +23556,7 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "hip_listed_arch", None),
         getattr(_LOAD_PROBE_STATE, "hip_igpu_survivors", None),
     )
+    _LOAD_PROBE_STATE.vram_settled = None
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
@@ -23566,7 +23568,7 @@ def _load_probe_memo_scope():
         yield
     finally:
         _LOAD_PROBE_STATE.armed = False
-        _LOAD_PROBE_STATE.rows = None
+        _LOAD_PROBE_STATE.rows = _LOAD_PROBE_STATE.vram_settled = None
         (
             _LOAD_PROBE_STATE.metal_transient,
             _LOAD_PROBE_STATE.logged,
@@ -23575,6 +23577,25 @@ def _load_probe_memo_scope():
             _LOAD_PROBE_STATE.hip_listed_arch,
             _LOAD_PROBE_STATE.hip_igpu_survivors,
         ) = prev
+
+
+# How long the wait of one pass over a load's plan holds for the next one.
+_VRAM_SETTLED_FOR_S = 3.0
+
+
+def _note_vram_settled(binary: Optional[str], at: float) -> None:
+    from utils import gpu_memory_events
+    _LOAD_PROBE_STATE.vram_settled = at, binary, gpu_memory_events.generation()
+
+
+def _vram_settled_at(binary: Optional[str]) -> Optional[float]:
+    """When an earlier pass of this load saw the cards settle; None once anything of ours has started or ended."""
+    from utils import gpu_memory_events
+
+    at, *seen = getattr(_LOAD_PROBE_STATE, "vram_settled", None) or (0.0,)
+    if seen != [binary, gpu_memory_events.generation()]:
+        return None
+    return at if time.monotonic() - at <= _VRAM_SETTLED_FOR_S else None
 
 
 # Whole-lookup budget: the time a slow link gets for the main listing (_GGUF_LISTING_TIMEOUTS).
@@ -37084,13 +37105,15 @@ class LlamaCppBackend:
         tolerance_mib: int = 256,
         since_kill: float = 0.0,
         baseline: Optional[dict[int, tuple[int, float]]] = None,
-    ) -> None:
-        """Polls until VRAM settles after a kill; with baseline, first awaits release (max _VRAM_RELEASE_WAIT_S)."""
+    ) -> bool:
+        """Polls until VRAM settles after a kill; with baseline, first awaits release (max _VRAM_RELEASE_WAIT_S).
+
+        True if two readings agreed."""
         now = time.monotonic()
         if since_kill <= 0.0:
-            return
+            return False
         if now - since_kill > LlamaCppBackend._VRAM_SETTLE_WINDOW_S:
-            return
+            return False
         deadline = now + max_wait
 
         def _probe_or_none():
@@ -37115,7 +37138,7 @@ class LlamaCppBackend:
 
         prev = _probe_or_none()
         if prev is None or not prev:
-            return
+            return False
         # A GPU the probe no longer lists cannot be tracked.
         awaiting_release = (
             bool(baseline) and set(baseline) <= {idx for idx, _free in prev} and not _released(prev)
@@ -37131,7 +37154,7 @@ class LlamaCppBackend:
                 break
             curr = _probe_or_none()
             if curr is None or not curr or len(curr) != len(prev):
-                return
+                return False
             if awaiting_release:
                 if _released(curr):
                     awaiting_release = False
@@ -37150,7 +37173,7 @@ class LlamaCppBackend:
                     stable = False
                     break
             if stable:
-                return
+                return True
             prev = curr
         if awaiting_release:
             logger.warning(
@@ -37159,6 +37182,7 @@ class LlamaCppBackend:
                 max(max_wait, LlamaCppBackend._VRAM_RELEASE_WAIT_S),
                 sum(held for _before, held in baseline.values()),
             )
+        return False
 
     # VRAM pin fraction vs --fit (guards fragmentation); 0.90 sent 91-94% fits to CPU offload.
     _GPU_PIN_VRAM_FRACTION = 0.97
@@ -48537,7 +48561,12 @@ class LlamaCppBackend:
             _replaying_cpu_fallback = intent.cpu_fallback
             with self._lock:
                 self._begin_load_warnings()
+                # Planning again: the pass before waited for the last server's memory. The cards are still read anew.
+                _settled_at = _vram_settled_at(binary) if self._process is None else None
                 self._kill_process()
+                if _settled_at is not None:
+                    # Nothing ran, so nothing was stopped here.
+                    _note_vram_settled(binary, _settled_at)
                 if not _replaying_cpu_fallback:
                     self._cpu_fallback_reason = None
                     self._cleanup_cpu_fallback_runtime()
@@ -48907,10 +48936,11 @@ class LlamaCppBackend:
             self._resumes_thoughts = self.resumes_thoughts(binary)
 
             # Outside self._lock so /unload, /cancel, /status aren't blocked.
-            self._wait_for_vram_settle(
+            if _settled_at is None and self._wait_for_vram_settle(
                 since_kill = self._last_kill_monotonic,
                 baseline = getattr(self, "_last_kill_vram_baseline", None),
-            )
+            ):
+                _note_vram_settled(binary, time.monotonic())
             if _AS_AUTO_PLAN.cards and not _AS_AUTO_PLAN.silent:
                 # Read while the last server's memory was still coming back.
                 _AS_AUTO_PLAN.cards.clear()
